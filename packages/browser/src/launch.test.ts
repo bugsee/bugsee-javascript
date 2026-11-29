@@ -2976,20 +2976,20 @@ describe('launch', () => {
 
   describe('logException of a failed dynamic import (stackless module-load failure)', () => {
     // Chrome ships only the header line as the stack: no frames.
-    const importFailure = () => {
-      const message =
-        'Failed to fetch dynamically imported module: https://app.example.com/chunk-ABC123.js';
+    const importFailure = (
+      message = 'Failed to fetch dynamically imported module: https://app.example.com/chunk-ABC123.js',
+    ) => {
       const error = new TypeError(message);
       error.stack = `TypeError: ${message}`;
       return error;
     };
-    const crashOf = async (options: BugseeLaunchOptions) => {
+    const crashOf = async (options: BugseeLaunchOptions, failure: Error = importFailure()) => {
       const transport = uploadTransport();
       const client = await launchTracked(
         'tok',
         baseOptions({ transport, captureStore: memStore(), ...options }),
       );
-      await client.logException(importFailure());
+      await client.logException(failure);
       const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
       const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
       return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as {
@@ -3003,6 +3003,12 @@ describe('launch', () => {
       expect(crash.handled).toBe(true);
       expect(crash.exception.frames.length).toBe(1);
       expect(crash.exception.frames[0]?.trace).toContain('chunk-ABC123.js');
+    });
+
+    it("groups Safari's nameless failure under the unknown-module frame", async () => {
+      const crash = await crashOf({}, importFailure('Importing a module script failed.'));
+      expect(crash.exception.frames.length).toBe(1);
+      expect(crash.exception.frames[0]?.trace).toContain('<unknown module>');
     });
 
     it('does so even with async-origin capture off', async () => {
