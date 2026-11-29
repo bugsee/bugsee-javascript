@@ -162,7 +162,8 @@ function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
       !(typeof entry.decodedBodySize === 'number' && entry.decodedBodySize > 0) &&
       typeof entry.responseEnd === 'number' &&
       entry.responseEnd > 0 &&
-      !(typeof entry.responseStatus === 'number' && entry.responseStatus >= 400);
+      // `responseStatus` is CORS-gated: a real status (> 0) means CORS is already in place, so the hint would be wrong.
+      !(typeof entry.responseStatus === 'number' && entry.responseStatus > 0);
     const host = url.hostname.toLowerCase();
     hosts.set(host, (hosts.get(host) ?? false) || noCors);
   }

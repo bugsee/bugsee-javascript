@@ -95,6 +95,15 @@ describe('createFailureTracker', () => {
 });
 
 describe('createFailureTracker details', () => {
+  it('ignores abort, close, open and message stages even with an error status', () => {
+    const tr = createFailureTracker(() => 0);
+    for (const stage of ['abort', 'close', 'open', 'message']) {
+      tr.observe(stage, ev({ url: 'https://a.test/', status: 500 }));
+      tr.observe(stage, ev({ url: 'https://a.test/' }));
+    }
+    expect(tr.recent(5000)).toEqual([]);
+  });
+
   it('counts only the complete stage by status, and clamps a backwards clock to age 0', () => {
     let t = 1000;
     const tr = createFailureTracker(() => t);
@@ -248,6 +257,7 @@ describe('describeOpaqueScriptError', () => {
       { transferSize: 0, decodedBodySize: 10 },
       { transferSize: 10 },
       { transferSize: 0, responseStatus: 404 },
+      { transferSize: 0, responseStatus: 200 }, // a real status means CORS is in place
       { transferSize: 0, responseEnd: 0 },
       { transferSize: undefined },
     ]) {
@@ -263,7 +273,7 @@ describe('describeOpaqueScriptError', () => {
           transferSize: 0,
           encodedBodySize: 0,
           decodedBodySize: 0,
-          responseStatus: 200,
+          responseStatus: 0,
         }),
       ]),
       noFailures,
@@ -413,7 +423,7 @@ describe('attribution details', () => {
     ) as string;
     expect(plainFirst).toContain('Hint: a.test');
     const at400 = describeOpaqueScriptError(
-      env([script('https://a.test/1.js', { transferSize: 0, responseStatus: 400 })]),
+      env([script('https://a.test/1.js', { transferSize: 0, responseStatus: 1 })]),
       noFailures,
     ) as string;
     expect(at400).not.toContain('Hint');
