@@ -25,7 +25,11 @@ export function normalizeIgnoreErrors(value: unknown): IgnoreErrorRule[] | undef
     for (const entry of value as unknown[]) {
       if (typeof entry === 'string' && entry !== '') {
         rules.push(entry);
-      } else if (isRegExp(entry)) {
+      } else if (
+        isRegExp(entry) &&
+        typeof entry.source === 'string' &&
+        typeof entry.flags === 'string'
+      ) {
         rules.push({ source: entry.source, flags: entry.flags });
       } else {
         return undefined;

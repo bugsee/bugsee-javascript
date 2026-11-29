@@ -150,6 +150,12 @@ describe('createReportIgnorer', () => {
     expect(ignorerFor(['segv'])(native('other'))).toBe(false);
   });
 
+  it('rejects a RegExp-branded object whose source/flags are not strings', () => {
+    expect(normalizeIgnoreErrors([{ [Symbol.toStringTag]: 'RegExp' }])).toBeUndefined();
+    const bad = { [Symbol.toStringTag]: 'RegExp', source: 'x', flags: 1 };
+    expect(normalizeIgnoreErrors([bad])).toBeUndefined();
+  });
+
   it('a hostile option value is merely invalid, it never throws', () => {
     const spoof = {
       [Symbol.toStringTag]: 'RegExp',
@@ -177,7 +183,7 @@ describe('createReportIgnorer', () => {
     expect(normalizeIgnoreErrors([foreign])).toEqual([{ source: 'x', flags: 'i' }]);
   });
 
-  it('keeps u/s/m/i/d flags and strips every g and y', () => {
+  it('keeps u/s/m flags and gives g/y rules a stateless match', () => {
     expect(ignorerFor([{ source: '\\p{Lu}+', flags: 'u' }])(request({ summary: 'ÄÖ' }))).toBe(true);
     expect(ignorerFor([{ source: 'a.b', flags: 's' }])(request({ summary: 'a\nb' }))).toBe(true);
     expect(ignorerFor([{ source: '^b$', flags: 'm' }])(request({ summary: 'a\nb' }))).toBe(true);

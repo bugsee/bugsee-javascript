@@ -1413,11 +1413,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     } catch (error) {
       onErrorSafe(error);
     }
-    const ignore = filters.report?.ignore;
-    if (ignore === undefined) {
-      return false;
-    }
     try {
+      const ignore = filters.report?.ignore;
+      if (ignore == null) {
+        return false;
+      }
       const verdict: unknown = ignore(request);
       if (isThenable(verdict)) {
         // An async filter cannot decide in time: send the report and swallow its rejection.

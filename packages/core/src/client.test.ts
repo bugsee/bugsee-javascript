@@ -4575,4 +4575,22 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     fire(request);
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
   });
+
+  it('a null ignore is tolerated silently, and a throwing ignore getter fails open', async () => {
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
+    client.setReportHandler({ ignore: null as never });
+    await client.logException(new Error('a'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    const handler = {
+      get ignore(): never {
+        throw new Error('getter');
+      },
+    };
+    client.setReportHandler(handler as never);
+    await client.logException(new Error('b'));
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'getter' }));
+  });
 });
