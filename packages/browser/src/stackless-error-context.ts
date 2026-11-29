@@ -1,5 +1,5 @@
 import type { FrameEnricher, StackFrame } from '@bugsee/core';
-import { parseLocation } from '@bugsee/core';
+import { composeFrameEnrichers, parseLocation } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 
 // Context for an error the browser reports WITHOUT a stack, so the report is more than "TypeError at Unknown location".
@@ -30,6 +30,8 @@ const RECENT_SCRIPTS = 5;
 
 /** The failed module's frame function. Frames of one unknown module share a file so they group together. */
 export const IMPORT_FRAME_FUNCTION = 'import()';
+/** Frame function when the module was GUESSED from the Resource Timing buffer (Safari), so a report never presents it as fact. */
+export const INFERRED_IMPORT_FRAME_FUNCTION = 'import() [inferred]';
 export const UNKNOWN_MODULE = '<unknown module>';
 
 interface ResourceEntryLike {
@@ -200,7 +202,10 @@ export function engineLocationFrame(value: unknown): StackFrame | undefined {
 
 /** The frame that stands for a failed import: the module when known, else one fixed placeholder so occurrences group. */
 function importFrame(failure: ModuleLoadFailure): StackFrame {
-  return { function: IMPORT_FRAME_FUNCTION, file: failure.failedUrl ?? UNKNOWN_MODULE };
+  return {
+    function: failure.source === 'timing' ? INFERRED_IMPORT_FRAME_FUNCTION : IMPORT_FRAME_FUNCTION,
+    file: failure.failedUrl ?? UNKNOWN_MODULE,
+  };
 }
 
 /**
@@ -238,6 +243,20 @@ export function createStacklessFrameEnricher(env?: StacklessEnv): FrameEnricher 
     const added = stacklessFrames(error, env);
     return added.length > 0 ? added : frames;
   };
+}
+
+/**
+ * THE frame enricher for every browser-engine client (browser, webview, web/service worker, Electron renderer): the async-origin
+ * enricher first when the platform records one (a platform rejection's call site), then the stackless context for what is still
+ * empty (a failed dynamic import). One definition of the order, so a client that builds its own `createClient` cannot forget the
+ * second half and ship `frames: []` for a failed `import()` reported through `logException`.
+ */
+export function createBrowserFrameEnricher(asyncOrigin?: FrameEnricher): FrameEnricher {
+  // Never empty (the stackless enricher is always present), so the compose helper's `undefined` case cannot occur.
+  return composeFrameEnrichers([
+    ...(asyncOrigin !== undefined ? [asyncOrigin] : []),
+    createStacklessFrameEnricher(),
+  ]) as FrameEnricher;
 }
 
 /** Report-description lines for a failed import: which module, where the page was, what had just loaded, connectivity. */
