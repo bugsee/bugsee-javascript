@@ -319,7 +319,8 @@ export const COMMON_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     key: IGNORE_ERRORS_OPTION_KEY,
     default: undefined, // absent from sdk.options unless the host supplied rules
     normalize: normalizeIgnoreErrors,
-    expected: 'an array of non-empty strings and RegExps',
+    expected:
+      'an array of non-empty strings, RegExps and { source, flags } objects with a valid pattern',
   },
   // `notify()` batching window in ms (Android `NotifyFlushDelay`); 0 = send as soon as the tick ends.
   {

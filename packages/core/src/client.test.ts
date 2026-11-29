@@ -4566,7 +4566,8 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     Object.defineProperty(request.report, 'type', {
       get() {
         reads += 1;
-        if (reads === 1) {
+        if (reads === 2) {
+          // read 1 is the default-severity step; read 2 is the filter's classification
           throw new Error('hostile type');
         }
         return 'crash';
@@ -4605,13 +4606,57 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     Object.defineProperty(request.report, 'type', {
       get() {
         reads += 1;
-        if (reads === 1) {
+        if (reads === 2) {
+          // read 1 is the default-severity step; read 2 is the filter's classification
           throw new Error('hostile type');
         }
-        return 'bug';
+        return reads === 1 ? 'crash' : 'bug'; // after the classification fails it reads as a bug report
       },
     });
     fire(request);
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('a hostile summary with a throwing host sink still sends the report (option step fails open)', async () => {
+    const { client, enqueue } = ignoring(['x'], () => {
+      throw new Error('sink broke');
+    });
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    const request = createReportingRequest({ source: { type: 'crash' } });
+    let reads = 0;
+    Object.defineProperty(request.report, 'summary', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile getter');
+        }
+        return 'fine';
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('ignore() sees the configured default severity, like before()', async () => {
+    const upload = fakeUpload();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: createOptionsContainer({
+        [BugseeOption.ReportingDefaultErrorPriority]: 'low',
+      }),
+    });
+    const seen: string[] = [];
+    client.setReportHandler({
+      ignore: (r) => {
+        seen.push(r.report.severity);
+        return false;
+      },
+    });
+    await client.logException(new Error('x'));
+    expect(seen).toEqual(['low']);
   });
 });

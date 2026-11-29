@@ -29,7 +29,12 @@ export function normalizeIgnoreErrors(value: unknown): IgnoreErrorRule[] | undef
     for (const entry of value as unknown[]) {
       if (typeof entry === 'string' && entry !== '') {
         rules.push(entry);
-      } else if (isRuleObject(entry) && entry.source !== '' && entry.source !== '(?:)') {
+      } else if (
+        isRuleObject(entry) &&
+        entry.source !== '' &&
+        entry.source !== '(?:)' &&
+        compile({ source: entry.source, flags: entry.flags }) !== undefined
+      ) {
         // A RegExp, or its serialised `{ source, flags }` (what survives JSON through an adapter's config). An
         // empty pattern would match every report, like the empty string.
         rules.push({ source: entry.source, flags: entry.flags });

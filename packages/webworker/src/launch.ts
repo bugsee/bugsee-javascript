@@ -161,7 +161,7 @@ export interface BugseeWorkerLaunchOptions {
    * reported through `onError`.
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
-  ignoreErrors?: ReadonlyArray<string | RegExp>;
+  ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /** Capture a body even when its Content-Type is missing/blank. Default false. */
   captureNetworkBodyWithoutType?: boolean;
   /** Detect global `error` + `unhandledrejection` on the worker scope. Default true. */

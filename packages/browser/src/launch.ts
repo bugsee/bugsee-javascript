@@ -549,7 +549,7 @@ export interface BugseeLaunchOptions {
    * reported through `onError`.
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
-  ignoreErrors?: ReadonlyArray<string | RegExp>;
+  ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
    * Session replay (rrweb). **On by default** — parity with the iOS/Android SDKs, which record by default.
    * An options object customises it; `false` opts out entirely. Masking is FAIL-CLOSED (mask all

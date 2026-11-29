@@ -54,7 +54,7 @@ export type SpanFilter = (span: FilterableSpan) => FilterableSpan | null;
 export interface ReportHandler {
   /**
    * The FILTER: return `true` to DROP the report (Sentry `beforeSend` returning null, Bugsnag `onError` returning
-   * false, Rollbar `checkIgnore`). It sees every crash and handled-error report the SDK builds (never a user-initiated bug report), including an opaque
+   * false, Rollbar `checkIgnore`). It sees every crash and handled-error report the SDK builds (never a user-initiated bug report) with the configured default severity already applied, including an opaque
    * cross-origin "Script error." (not a native crash recovered on the next launch). It must be synchronous and must not mutate (use `before`); an async `ignore` is reported and the report is sent. FAILS OPEN: a throwing `ignore` is routed to
    * `onError` and the report is SENT, because a buggy filter must not silently lose reports.
    */

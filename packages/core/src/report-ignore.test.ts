@@ -163,6 +163,11 @@ describe('createReportIgnorer', () => {
     expect(JSON.stringify(/a/)).toBe('{}'); // why the form exists
   });
 
+  it('rejects a { source, flags } rule that cannot compile, so the whole option is reported invalid', () => {
+    expect(normalizeIgnoreErrors([{ source: '[a-', flags: '' }])).toBeUndefined();
+    expect(normalizeIgnoreErrors(['ok', { source: 'a', flags: 'x' }])).toBeUndefined();
+  });
+
   it('rejects an empty pattern, which would match every report', () => {
     expect(normalizeIgnoreErrors([/(?:)/])).toBeUndefined();
     expect(normalizeIgnoreErrors([{ source: '', flags: '' }])).toBeUndefined();

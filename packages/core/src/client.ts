@@ -1441,10 +1441,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // Before the handler runs, a crash/error report whose severity was only DERIVED takes the configured
   // `reportDefault{Crash,Error,Bug}Priority`; the handler (and any explicit severity) still wins.
   const applyReportBefore = (request: ReportingRequest): ReportingRequest | null => {
-    // Filters first: a dropped report must cost nothing. Both FAIL OPEN (a throw is reported and the report sent).
-    if (shouldIgnoreReport(request)) {
-      return null;
-    }
     const { report } = request;
     if (hasDefaultSeverity(report)) {
       if (report.type === 'crash') {
@@ -1454,6 +1450,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } else if (report.type === 'bug') {
         report.severity = bugPriority;
       }
+    }
+    // The filters run next, on the report as `before` will see it (configured default severity applied) and
+    // before anything is persisted or uploaded, so a dropped report costs nothing. Both FAIL OPEN.
+    if (shouldIgnoreReport(request)) {
+      return null;
     }
     return runFilter(filters.report?.before ?? null, request, onError);
   };

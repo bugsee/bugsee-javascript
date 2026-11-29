@@ -218,7 +218,7 @@ export interface BugseeWebViewLaunchOptions {
    * reported through `onError`.
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
-  ignoreErrors?: ReadonlyArray<string | RegExp>;
+  ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
    * Stream the viewport rects of sensitive elements (password / payment inputs + `.bugsee-hide`) so native masks
    * them in its captured frames. Default true. When on, the SDK declares the `obscuring` capability and streams
