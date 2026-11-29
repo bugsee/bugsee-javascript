@@ -81,16 +81,16 @@ The SDK protects the origin's storage quota by default whenever it persists to I
 Noisy third-party errors (an opaque cross-origin `Script error.` from a chat widget, a browser-extension error) can be dropped before they are sent. Two ways, both applying to crash and handled-error reports (never to a user-initiated bug report) and both running before anything is persisted or uploaded, so a dropped report leaves no queued bundle, recovery marker or attachment:
 
 ```ts
-launch(appToken, {
+const client = await launch(appToken, {
   // A string matches as a substring, a RegExp as a search; anchor it for an exact match.
   ignoreErrors: ['ResizeObserver loop', /^Script error\.$/],
 });
 
-// Programmatic: return true to drop. Runs before `before` (the scrubber).
+// Programmatic (applies once `launch` has resolved): return true to drop. Runs before `before` (the scrubber).
 client.setReportHandler({ ignore: (request) => request.report.summary?.includes('chat-widget') === true });
 ```
 
-Rules are matched against the report summary, the exception reason and `Name: reason`. The report is built first and filtered afterwards, so the opaque `Script error.` (no stack, no file) is visible to the filter. A RegExp rule is never run on a message longer than 1000 characters (that report is sent), and a pattern with catastrophic backtracking (`/(a+)+$/`) is your responsibility: it runs synchronously on the report path. Both fail open: an invalid `ignoreErrors` value ignores nothing, and a throwing `ignore` sends the report; each is reported through `onError`. `ReportHandler.before` is the scrubber and stays fail-closed (a throwing `before` drops the report, since it may be half-redacted); it can still veto by returning `null`.
+A framework adapter that serialises its options to JSON (Astro, Nuxt runtime config) turns a RegExp into `{}`: pass `{ source: '^Script error\\.$', flags: '' }` there instead. Rules are matched against the report summary, the exception reason and `Name: reason`. The report is built first and filtered afterwards, so the opaque `Script error.` (no stack, no file) is visible to the filter. A RegExp rule is never run on a message longer than 1000 characters (that report is sent), and a pattern with catastrophic backtracking (`/(a+)+$/`) is your responsibility: it runs synchronously on the report path. Both fail open: an invalid `ignoreErrors` value ignores nothing, and a throwing `ignore` sends the report; each is reported through `onError`. `ReportHandler.before` is the scrubber and stays fail-closed (a throwing `before` drops the report, since it may be half-redacted); it can still veto by returning `null`.
 
 ## License
 

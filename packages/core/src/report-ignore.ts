@@ -8,11 +8,15 @@ import type { ReportingRequest } from './reporting';
 /** A rule in its serialisable form: a substring, or a RegExp as `{ source, flags }` (it travels in `sdk.options`). */
 export type IgnoreErrorRule = string | { source: string; flags: string };
 
-const isRegExp = (value: unknown): value is RegExp =>
-  Object.prototype.toString.call(value) === '[object RegExp]';
+/** A RegExp (any realm) or its `{ source, flags }` form: an object with string `source` and `flags`. */
+const isRuleObject = (value: unknown): value is { source: string; flags: string } =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as { source?: unknown }).source === 'string' &&
+  typeof (value as { flags?: unknown }).flags === 'string';
 
 /**
- * Validate the `ignoreErrors` option: an array of non-empty strings and RegExps. Any other value, or any bad
+ * Validate the `ignoreErrors` option: an array of non-empty strings, RegExps and `{ source, flags }` objects. Any other value, or any bad
  * entry, makes the WHOLE option invalid (`undefined`; the resolver then reports it and nothing is ignored, so
  * reports still flow). An empty string is refused because it would match every report.
  */
@@ -25,11 +29,9 @@ export function normalizeIgnoreErrors(value: unknown): IgnoreErrorRule[] | undef
     for (const entry of value as unknown[]) {
       if (typeof entry === 'string' && entry !== '') {
         rules.push(entry);
-      } else if (
-        isRegExp(entry) &&
-        typeof entry.source === 'string' &&
-        typeof entry.flags === 'string'
-      ) {
+      } else if (isRuleObject(entry) && entry.source !== '' && entry.source !== '(?:)') {
+        // A RegExp, or its serialised `{ source, flags }` (what survives JSON through an adapter's config). An
+        // empty pattern would match every report, like the empty string.
         rules.push({ source: entry.source, flags: entry.flags });
       } else {
         return undefined;

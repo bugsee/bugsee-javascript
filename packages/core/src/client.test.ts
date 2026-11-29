@@ -4593,4 +4593,25 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     expect(enqueue).toHaveBeenCalledTimes(2);
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'getter' }));
   });
+
+  it('a request that cannot be classified is not handed to ignore() either', async () => {
+    const { client, enqueue } = ignoring([]);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    client.setReportHandler({ ignore: () => true });
+    const request = createReportingRequest({ source: { type: 'crash' }, summary: 'x' });
+    let reads = 0;
+    Object.defineProperty(request.report, 'type', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile type');
+        }
+        return 'bug';
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
 });

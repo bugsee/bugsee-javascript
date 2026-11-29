@@ -1407,6 +1407,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (!isFilterableReport(request)) {
         return false; // a user-initiated report is never filtered
       }
+    } catch (error) {
+      onErrorSafe(error);
+      return false; // a request that cannot even be classified is not filtered at all
+    }
+    try {
       if (ignoredByOption(request)) {
         return true;
       }

@@ -150,10 +150,23 @@ describe('createReportIgnorer', () => {
     expect(ignorerFor(['segv'])(native('other'))).toBe(false);
   });
 
-  it('rejects a RegExp-branded object whose source/flags are not strings', () => {
+  it('rejects an object whose source/flags are not strings', () => {
     expect(normalizeIgnoreErrors([{ [Symbol.toStringTag]: 'RegExp' }])).toBeUndefined();
     const bad = { [Symbol.toStringTag]: 'RegExp', source: 'x', flags: 1 };
     expect(normalizeIgnoreErrors([bad])).toBeUndefined();
+    expect(normalizeIgnoreErrors([{ source: 'x', flags: undefined }])).toBeUndefined();
+  });
+
+  it('accepts the serialised { source, flags } form (a RegExp after JSON in an adapter config)', () => {
+    const viaJson = JSON.parse(JSON.stringify({ r: { source: '^a$', flags: 'i' } })).r;
+    expect(normalizeIgnoreErrors(['x', viaJson])).toEqual(['x', { source: '^a$', flags: 'i' }]);
+    expect(JSON.stringify(/a/)).toBe('{}'); // why the form exists
+  });
+
+  it('rejects an empty pattern, which would match every report', () => {
+    expect(normalizeIgnoreErrors([/(?:)/])).toBeUndefined();
+    expect(normalizeIgnoreErrors([{ source: '', flags: '' }])).toBeUndefined();
+    expect(normalizeIgnoreErrors([/a?/])).toEqual([{ source: 'a?', flags: '' }]);
   });
 
   it('a hostile option value is merely invalid, it never throws', () => {
