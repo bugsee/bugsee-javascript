@@ -4,6 +4,7 @@ import {
   type AttributionEnv,
   createFailureTracker,
   describeOpaqueScriptError,
+  FAILURE_WINDOW_MS,
 } from './cross-origin-attribution';
 
 const ev = (p: Partial<NetworkEvent>): NetworkEvent =>
@@ -90,6 +91,19 @@ describe('createFailureTracker', () => {
     expect(tr.recent(5000).map((f) => f.host)).toEqual(['a.test']);
     tr.clear();
     expect(tr.recent(5000)).toEqual([]);
+  });
+});
+
+describe('createFailureTracker details', () => {
+  it('counts only the complete stage by status, and clamps a backwards clock to age 0', () => {
+    let t = 1000;
+    const tr = createFailureTracker(() => t);
+    tr.observe('redirect', ev({ url: 'https://a.test/', status: 500 }));
+    tr.observe('timing', ev({ url: 'https://b.test/', status: 500 }));
+    expect(tr.recent(5000)).toEqual([]);
+    tr.observe('error', ev({ url: 'https://c.test/' }));
+    t = 900;
+    expect(tr.recent(5000)).toEqual([{ host: 'c.test', ageMs: 0 }]);
   });
 });
 
@@ -294,5 +308,88 @@ describe('describeOpaqueScriptError', () => {
         noFailures,
       ),
     ).toBeUndefined();
+  });
+});
+
+describe('attribution details', () => {
+  it('asks the tracker for failures within FAILURE_WINDOW_MS (5 s) only', () => {
+    let asked = -1;
+    describeOpaqueScriptError(env([]), {
+      recent: (w) => {
+        asked = w;
+        return [];
+      },
+    });
+    expect(asked).toBe(FAILURE_WINDOW_MS);
+    expect(FAILURE_WINDOW_MS).toBe(5000);
+  });
+
+  it('ranks failure matches before the cap, and prints no "more" line at exactly 5', () => {
+    const entries = Array.from({ length: 8 }, (_, i) => script(`https://h${i}.test/a.js`));
+    const text = describeOpaqueScriptError(env(entries), {
+      recent: () => [{ host: 'api.h7.test', ageMs: 1 }],
+    }) as string;
+    expect(text).toContain('h7.test (network failure');
+    const five = describeOpaqueScriptError(env(entries.slice(0, 5)), noFailures) as string;
+    expect(five).not.toContain('more)');
+    expect(describeOpaqueScriptError(env(entries.slice(0, 6)), noFailures)).toContain('(+1 more)');
+  });
+
+  it('compares full origins: the same host on another port or scheme is cross-origin, and listed once', () => {
+    const text = describeOpaqueScriptError(
+      env([script('https://app.test:8443/a.js'), script('http://app.test/b.js')]),
+      noFailures,
+    ) as string;
+    expect(text.split('\n').filter((l) => l === '  app.test')).toHaveLength(1);
+  });
+
+  it('clips long hosts in the failure note, the unmatched line and the hint', () => {
+    const long = `${'a'.repeat(150)}.test`;
+    const clipped = `${'a'.repeat(100)}…`;
+    const matched = describeOpaqueScriptError(
+      env([script(`https://x.${long}/a.js`, { transferSize: 0 })]),
+      {
+        recent: () => [{ host: long, ageMs: 1 }],
+      },
+    ) as string;
+    expect(matched).not.toContain('a'.repeat(101));
+    expect(matched).toContain(`failure to ${clipped}`);
+    const unmatched = describeOpaqueScriptError(env([]), {
+      recent: () => [{ host: long, ageMs: 1 }],
+    }) as string;
+    expect(unmatched).toContain(`request: ${clipped} 1`);
+    const hint = describeOpaqueScriptError(
+      env([script(`https://${long}/a.js`, { transferSize: 0 })]),
+      noFailures,
+    ) as string;
+    expect(hint).toContain(`Hint: ${clipped} likely`);
+  });
+
+  it('keeps the no-CORS flag whichever entry of a host comes first, and honours the 400 boundary', () => {
+    const plainFirst = describeOpaqueScriptError(
+      env([script('https://a.test/1.js'), script('https://a.test/2.js', { transferSize: 0 })]),
+      noFailures,
+    ) as string;
+    expect(plainFirst).toContain('Hint: a.test');
+    const at400 = describeOpaqueScriptError(
+      env([script('https://a.test/1.js', { transferSize: 0, responseStatus: 400 })]),
+      noFailures,
+    ) as string;
+    expect(at400).not.toContain('Hint');
+  });
+
+  it('keeps IP hosts whole and three-label sites under co.<tld> only for 2-letter TLDs', () => {
+    const ips = describeOpaqueScriptError(env([script('http://10.0.0.1/a.js')]), {
+      recent: () => [{ host: '10.9.0.1', ageMs: 1 }],
+    }) as string;
+    expect(ips).not.toContain('(network failure');
+    const shop = describeOpaqueScriptError(env([script('https://a.co.shop/a.js')]), {
+      recent: () => [{ host: 'b.co.shop', ageMs: 1 }],
+    }) as string;
+    expect(shop).toContain('(network failure to b.co.shop 1 ms before)'); // 2-label site: shop is not a ccTLD pair
+    const uk = describeOpaqueScriptError(env([script('https://a.x.co.uk/a.js')]), {
+      recent: () => [{ host: 'b.y.co.uk', ageMs: 1 }],
+    }) as string;
+    expect(uk).not.toContain('(network failure');
   });
 });

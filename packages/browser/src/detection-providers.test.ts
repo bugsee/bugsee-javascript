@@ -305,7 +305,7 @@ describe('createWindowErrorProvider', () => {
       expect(crash.exception.frames).toEqual([{ trace: 'at <cross-origin script>', user: true }]);
     });
 
-    it('still reports with no description when the page exposes nothing, or a hostile Performance API', () => {
+    it('still reports with no description when the Performance API is hostile', () => {
       const w = fakeWindow();
       Object.assign(w.win, {
         location: { origin: 'https://app.test' },
@@ -346,6 +346,34 @@ describe('createWindowErrorProvider', () => {
       expect(net.size()).toBe(0);
     });
 
+    it('forgets failures when stopped, so a restart starts clean', () => {
+      const net = fakeNetwork();
+      const w = pageWindow([]);
+      const provider = createWindowErrorProvider(w.win, undefined, net.source);
+      started(provider);
+      net.emit('error', { mechanism: 'ws', url: 'wss://vsb85.tawk.to/s' });
+      provider.stop();
+      const requests = started(provider);
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toBeUndefined();
+    });
+
+    it('ignores failures older than the 5 s window', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(1_000_000);
+        const net = fakeNetwork();
+        const w = pageWindow([]);
+        const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+        net.emit('error', { mechanism: 'ws', url: 'wss://old.test/s' });
+        vi.setSystemTime(1_006_000);
+        w.emit('error', opaque);
+        expect(requests[0]?.report.description).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('works without a network source', () => {
       const w = pageWindow([
         {
@@ -378,6 +406,7 @@ describe('createWindowErrorProvider', () => {
       const hostileRequests = started(createWindowErrorProvider(hostile.win));
       hostile.emit('error', opaque);
       expect(hostileRequests).toHaveLength(1);
+      expect(hostileRequests[0]?.report.description).toBeUndefined();
       const bare = fakeWindow();
       const bareRequests = started(createWindowErrorProvider(bare.win));
       bare.emit('error', opaque);
