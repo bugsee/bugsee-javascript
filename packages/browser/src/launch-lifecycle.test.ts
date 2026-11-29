@@ -13,8 +13,8 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resetBrowserDeviceIdCache } from './device-id';
 import { createWindowErrorProvider } from './detection-providers';
+import { resetBrowserDeviceIdCache } from './device-id';
 import type { BrowserProbe } from './environment';
 import {
   type Bugsee,

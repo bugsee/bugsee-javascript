@@ -39,6 +39,7 @@ vi.mock('@bugsee/browser', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bugsee/browser')>();
   return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
 });
+
 import type {
   BatchMessage,
   ByeMessage,
