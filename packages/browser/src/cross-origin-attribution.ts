@@ -211,9 +211,9 @@ export function describeOpaqueScriptError(
     }
     const unmatched = recent.find(
       (f) =>
-        !candidates.some(
-          (c) => c.failure !== undefined && siteOf(c.failure.host) === siteOf(f.host),
-        ),
+        !candidates
+          .slice(0, MAX_CANDIDATES)
+          .some((c) => c.failure !== undefined && siteOf(c.failure.host) === siteOf(f.host)),
     );
     if (unmatched !== undefined) {
       lines.push(

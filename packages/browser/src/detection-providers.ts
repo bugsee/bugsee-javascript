@@ -149,7 +149,8 @@ function crashOfErrorEvent(event: ErrorEvent, origins?: AsyncOriginReporting): C
 
 // Describe an ErrorEvent: prefer the thrown value (`event.error`); when it's absent (a cross-origin
 // "Script error." carries none), fall back to the event message + a synthetic frame from
-// filename:lineno:colno (path-scrubbed via parseLocation), or no description when there is no filename.
+// filename:lineno:colno (path-scrubbed via parseLocation); with no filename (opaque) the description is the
+// best-effort attribution text (cross-origin-attribution), when there is any.
 function describeErrorEvent(
   event: ErrorEvent,
   origins?: AsyncOriginReporting,

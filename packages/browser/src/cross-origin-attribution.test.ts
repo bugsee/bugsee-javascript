@@ -621,3 +621,18 @@ describe('attribution final details', () => {
     expect(text).not.toContain('…');
   });
 });
+
+describe('attribution of a failure hidden behind the cap', () => {
+  it('still names a failure whose only matching candidate is not shown', () => {
+    const entries = Array.from({ length: 6 }, (_, i) => script(`https://h${i}.test/a.js`));
+    const text = describeOpaqueScriptError(env(entries), {
+      recent: () => [{ host: 'api.h5.test', ageMs: 7 }],
+    }) as string;
+    // h5 is ranked first by its failure, so it is shown; a hidden one is exercised below
+    expect(text).toContain('h5.test (network failure to api.h5.test 7 ms before)');
+    const many = Array.from({ length: 6 }, (_, i) => ({ host: `api.h${i}.test`, ageMs: i + 1 }));
+    const all = describeOpaqueScriptError(env(entries), { recent: () => many }) as string;
+    expect(all).toContain('(+1 more)');
+    expect(all).toContain('Recent failed network request: api.h5.test 6 ms before.');
+  });
+});
