@@ -100,7 +100,7 @@ import {
   BrowserProbeToken,
   buildBrowserEnvironment,
   realBrowserProbe,
-  withoutUptime,
+  withoutPageState,
 } from './environment';
 import {
   type AsyncEnvironment,
@@ -444,10 +444,21 @@ export interface BugseeLaunchOptions {
    * behind a `private_mode_detected` system event, emitted only for a `yes` answer and never as a certainty
    * (constrained storage can false-positive).
    * Default in the browser launch: `true` (the protocol layer defines the option key and its boolean type, not a
-   * default); pass `false` to turn it off. A non-boolean value is treated as off and reported. Language and time-zone changes (`language_changed`, `timezone_changed`) are always observed. Hint and
-   * permission states are not read at all.
+   * default); pass `false` to turn it off. A non-boolean value is treated as off and reported. Language and time-zone changes (`language_changed`, `timezone_changed`) are always observed. Hint states are not read at all;
+   * permission states only with `capturePermissions`.
    */
   captureEnvironmentHints?: boolean;
+  /**
+   * Add a snapshot of the page's permission grants (`geolocation`, `notifications`, `camera`, `microphone`, clipboard, …) to
+   * the environment as `app.permissions`. Read-only (the Permissions API reports a state and never prompts). Default FALSE: a
+   * grant is user state, and it explains denied-permission failures only for the apps that care. Only boolean `true` enables it.
+   */
+  capturePermissions?: boolean;
+  /**
+   * Add the GPU vendor, renderer and architecture (WebGPU adapter info) to the environment as `hardware.gpu`. Default FALSE:
+   * requesting an adapter can start the browser's GPU process. Deferred to idle time when on. Only boolean `true` enables it.
+   */
+  captureGpu?: boolean;
   /**
    * Record the `user_idle_state` system trace (`active` / `idle` / `locked`, from the Idle Detection API). Default
    * FALSE: it is behavioural data, and a page's own `idle-detection` grant is not consent to upload it. Even when
@@ -866,17 +877,35 @@ async function buildLaunch(
   } catch (error) {
     reportGuarded(options.onError, error); // a throwing custom probe omits the field, never breaks launch
   }
-  // UA-CH, permissions and the GPU resolve asynchronously: fetched once, merged into every report built after they
-  // arrive. A report built before that simply lacks them. Skipped when the host supplied its own probe, which means
-  // the environment is meant to be exactly what that probe says.
+  // UA-CH (always), permissions and the GPU (each opt-in) resolve asynchronously: fetched once, merged into every report
+  // built after they arrive, so a report built earlier simply lacks them. Deferred to idle so none of it runs on the launch
+  // path (a WebGPU adapter request can start the GPU process). Skipped when the host supplied its own probe (the environment
+  // is meant to be exactly what that probe says) or its own window: the default probe reads the GLOBAL navigator, and values
+  // from a different navigator would be merged into the wrong environment.
   let asyncEnv: AsyncEnvironment | undefined;
-  if (options.systemProbe === undefined) {
-    // Never rejects (every source is guarded inside), so there is no failure branch to handle.
-    void collectAsyncEnvironment(
-      hostRead(() => (win as { navigator?: NavigatorLike }).navigator, options.onError),
-    ).then((collected) => {
-      asyncEnv = collected;
-    });
+  const winNavigator = hostRead(
+    () => (win as { navigator?: NavigatorLike }).navigator,
+    options.onError,
+  );
+  if (
+    options.systemProbe === undefined &&
+    winNavigator !== undefined &&
+    winNavigator === hostRead(() => globalThis.navigator as NavigatorLike, options.onError)
+  ) {
+    const collect = (): void => {
+      // Never rejects (every source is guarded inside), so there is no failure branch to handle.
+      void collectAsyncEnvironment(winNavigator, undefined, {
+        permissions: options.capturePermissions === true,
+        gpu: options.captureGpu === true,
+      }).then((collected) => {
+        asyncEnv = collected;
+      });
+    };
+    const idle = (
+      win as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }
+    ).requestIdleCallback;
+    if (typeof idle === 'function') idle.call(win, collect, { timeout: 2000 });
+    else setTimeout(collect, 0);
   }
   const getEnvironment = () =>
     buildBrowserEnvironment(
@@ -1516,7 +1545,7 @@ async function buildLaunch(
                   // a recovered incident belongs to a PRIOR page/process: this launch's uptime would be wrong for it
                   context: () => ({
                     appToken,
-                    environment: withoutUptime(getEnvironment()),
+                    environment: withoutPageState(getEnvironment()),
                     clock,
                   }),
                   uploadPipeline: baseUploadPipeline,

@@ -19,7 +19,9 @@ export interface NavigatorLike {
   /** Safari's installed-web-app flag. */
   standalone?: boolean;
   userAgentData?: { getHighEntropyValues?(hints: string[]): Promise<HighEntropyValues> };
-  permissions?: { query(descriptor: { name: string }): Promise<{ state: string }> };
+  permissions?: {
+    query(descriptor: { name: string; userVisibleOnly?: boolean }): Promise<{ state: string }>;
+  };
   gpu?: { requestAdapter(): Promise<GpuAdapterLike | null> };
 }
 
@@ -120,7 +122,8 @@ export function preciseOsVersion(
     if (Number.isNaN(major)) return parsed;
     return major >= 13 ? '11' : parsed;
   }
-  return platformVersion;
+  // `14.0.0` and `14` are the same Android; the user-agent parse says `14`, so one version is one string.
+  return platformVersion.replace(/(?:\.0)+$/, '') || '0';
 }
 
 /** The full browser version from UA-CH's brand list: the browser's own brand first, then Chromium; never the GREASE entry. */
@@ -192,7 +195,9 @@ async function readPermissions(
   if (permissions === undefined) return undefined;
   const states = await Promise.all(
     WEB_PERMISSIONS.map(async (name) => {
-      const result = await within(() => permissions.query({ name }), ms);
+      // Chromium rejects a push query that does not say so.
+      const descriptor = name === 'push' ? { name, userVisibleOnly: true } : { name };
+      const result = await within(() => permissions.query(descriptor), ms);
       return result === undefined ? undefined : ([name, result.state === 'granted'] as const);
     }),
   );
@@ -217,17 +222,24 @@ async function readGpu(nav: NavigatorLike, ms: number): Promise<AsyncEnvironment
   return Object.keys(result).length === 0 ? undefined : result;
 }
 
+/** Which of the sources with a cost or a privacy weight to read. UA-CH is always read: versions, nothing about the user. */
+export interface AsyncSources {
+  permissions?: boolean;
+  gpu?: boolean;
+}
+
 export async function collectAsyncEnvironment(
   nav: NavigatorLike = globalThis.navigator as NavigatorLike,
   timeoutMs: number = SOURCE_TIMEOUT_MS,
+  sources: AsyncSources = {},
 ): Promise<AsyncEnvironment> {
   const getHighEntropyValues = guarded(() => nav.userAgentData?.getHighEntropyValues);
   const [uaData, permissions, gpu] = await Promise.all([
     getHighEntropyValues === undefined
       ? undefined
       : within(() => getHighEntropyValues.call(nav.userAgentData, HIGH_ENTROPY_HINTS), timeoutMs),
-    readPermissions(nav, timeoutMs),
-    readGpu(nav, timeoutMs),
+    sources.permissions === false ? undefined : readPermissions(nav, timeoutMs),
+    sources.gpu === false ? undefined : readGpu(nav, timeoutMs),
   ]);
   return {
     ...(uaData !== undefined ? { uaData } : {}),

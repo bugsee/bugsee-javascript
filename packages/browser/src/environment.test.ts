@@ -3,7 +3,7 @@ import {
   type BrowserProbe,
   buildBrowserEnvironment,
   realBrowserProbe,
-  withoutUptime,
+  withoutPageState,
 } from './environment';
 import type { AsyncEnvironment } from './environment-extras';
 
@@ -466,24 +466,48 @@ describe('buildBrowserEnvironment — app.uptime_s (document lifetime at session
   });
 });
 
-describe('withoutUptime', () => {
+describe('withoutPageState', () => {
   it('drops app.uptime_s and keeps every other field, without mutating the input', () => {
     const env = buildBrowserEnvironment(
       { sdkVersion: '1.0.0', appVersion: '2.0.0', uptimeSeconds: 5 },
       fullProbe,
     );
     expect(env.app?.uptime_s).toBe(5);
-    const stripped = withoutUptime(env);
+    const stripped = withoutPageState(env);
     expect('uptime_s' in (stripped.app ?? {})).toBe(false);
     expect(stripped.app?.version).toBe('2.0.0');
     expect(stripped.sdk).toEqual(env.sdk);
     expect(env.app?.uptime_s).toBe(5);
   });
 
+  it('also drops the permission snapshot, which belongs to the page that crashed, not this one', () => {
+    const env = buildBrowserEnvironment(
+      {
+        sdkVersion: '1.0.0',
+        uptimeSeconds: 5,
+        asyncEnv: { permissions: { camera: true } },
+      },
+      fullProbe,
+    );
+    const stripped = withoutPageState(env);
+    expect(stripped.app).not.toHaveProperty('permissions');
+    expect(stripped.app).not.toHaveProperty('uptime_s');
+    expect(stripped.app?.package_id).toBe('unknown');
+    expect(env.app?.permissions).toEqual({ camera: true }); // input untouched
+  });
+
+  it('drops a permission snapshot even when there is no uptime to drop', () => {
+    const env = buildBrowserEnvironment(
+      { sdkVersion: '1.0.0', asyncEnv: { permissions: { camera: false } } },
+      fullProbe,
+    );
+    expect(withoutPageState(env).app).not.toHaveProperty('permissions');
+  });
+
   it('returns an envelope that has no uptime (or no app) unchanged', () => {
     const noUptime = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, fullProbe);
-    expect(withoutUptime(noUptime)).toBe(noUptime);
+    expect(withoutPageState(noUptime)).toBe(noUptime);
     const noApp = { ...noUptime, app: undefined };
-    expect(withoutUptime(noApp)).toBe(noApp);
+    expect(withoutPageState(noApp)).toBe(noApp);
   });
 });

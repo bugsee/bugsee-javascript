@@ -31,7 +31,15 @@ describe('architectureOf — spelled the way symbol files spell it', () => {
 describe('preciseOsVersion — the frozen user agent is not the OS version', () => {
   it('uses the UA-CH platform version where there is one', () => {
     expect(preciseOsVersion('macos', '26.6.2', '10.15.7')).toBe('26.6.2');
-    expect(preciseOsVersion('android', '14.0.0', '14')).toBe('14.0.0');
+    expect(preciseOsVersion('android', '14.0.0', '14')).toBe('14');
+  });
+
+  it('trims trailing .0 segments so it reads like the user-agent parse (one string per OS version)', () => {
+    expect(preciseOsVersion('android', '14.0.0', '14')).toBe('14');
+    expect(preciseOsVersion('ios', '17.4.0', '17.4')).toBe('17.4');
+    expect(preciseOsVersion('macos', '26.0.0', '10.15.7')).toBe('26');
+    expect(preciseOsVersion('macos', '15.0.1', '10.15.7')).toBe('15.0.1');
+    expect(preciseOsVersion('macos', '0.0.0', '10.15.7')).toBe('0');
   });
 
   it('reads Windows 11 from a UA-CH major of 13 or more, because its NT version still says 10', () => {
@@ -201,6 +209,9 @@ describe('collectAsyncEnvironment', () => {
     });
     const result = await collectAsyncEnvironment({ permissions: { query } });
     expect(query).toHaveBeenCalledTimes(WEB_PERMISSIONS.length);
+    // Chromium rejects a push query that does not say userVisibleOnly.
+    expect(query).toHaveBeenCalledWith({ name: 'push', userVisibleOnly: true });
+    expect(query).toHaveBeenCalledWith({ name: 'camera' });
     expect(result.permissions?.geolocation).toBe(true);
     expect(result.permissions?.notifications).toBe(false);
     expect(result.permissions?.camera).toBe(false);
@@ -265,6 +276,22 @@ describe('collectAsyncEnvironment', () => {
     expect(result.uaData).toBeUndefined();
     expect(result.permissions).toBeUndefined();
     expect(result.gpu).toEqual({ vendor: 'intel' });
+  });
+
+  it('reads only the sources it is asked for', async () => {
+    const nav = {
+      userAgentData: { getHighEntropyValues: async () => ({ platformVersion: '1.2.3' }) },
+      permissions: { query: async () => ({ state: 'granted' }) },
+      gpu: { requestAdapter: async () => ({ info: { vendor: 'apple' } }) },
+    };
+    const off = await collectAsyncEnvironment(nav, 100, { permissions: false, gpu: false });
+    expect(off).toEqual({ uaData: { platformVersion: '1.2.3' } });
+    const gpuOnly = await collectAsyncEnvironment(nav, 100, { permissions: false, gpu: true });
+    expect(gpuOnly.permissions).toBeUndefined();
+    expect(gpuOnly.gpu).toEqual({ vendor: 'apple' });
+    const permsOnly = await collectAsyncEnvironment(nav, 100, { permissions: true, gpu: false });
+    expect(permsOnly.gpu).toBeUndefined();
+    expect(permsOnly.permissions?.camera).toBe(true);
   });
 
   it('uses the real navigator by default and never throws', async () => {

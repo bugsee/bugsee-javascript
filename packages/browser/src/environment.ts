@@ -108,12 +108,12 @@ export interface BrowserEnvironmentInput {
 }
 
 /**
- * The environment WITHOUT `app.uptime_s`, for rebuilding a PRIOR process's incident at recovery: the live
- * session's uptime is the new process's, so it would be wrong for the old incident. Omitted rather than wrong.
+ * The environment WITHOUT the state of THIS page, for rebuilding a PRIOR page's incident at recovery: `app.uptime_s` and the
+ * permission snapshot are the live page's, so they would be wrong for the old incident. Omitted rather than wrong.
  */
-export function withoutUptime(env: EnvironmentEnvelope): EnvironmentEnvelope {
-  if (env.app === undefined || !('uptime_s' in env.app)) return env;
-  const { uptime_s: _dropped, ...app } = env.app;
+export function withoutPageState(env: EnvironmentEnvelope): EnvironmentEnvelope {
+  if (env.app === undefined || !('uptime_s' in env.app || 'permissions' in env.app)) return env;
+  const { uptime_s: _uptime, permissions: _permissions, ...app } = env.app;
   return { ...env, app };
 }
 
