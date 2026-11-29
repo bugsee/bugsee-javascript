@@ -282,7 +282,7 @@ export interface BugseeLaunchOptions {
    */
   propagateTrace?: boolean;
   /** Targets (substring or RegExp) allowed to receive the trace headers — your own downstream services. */
-  tracePropagationTargets?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
+  tracePropagationTargets?: ReadonlyArray<string | RegExp>;
   /**
    * BE→FE return headers on instrumented incoming responses (return path), so a browser
    * frontend can adopt the backend's span as a child. Both default OFF — there is no consumer until
@@ -356,7 +356,7 @@ export interface BugseeLaunchOptions {
    * reported through `onError`.
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
-  ignoreErrors?: ReadonlyArray<string | RegExp>;
+  ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /** Detect main-thread/event-loop hangs and report them (Android BugseeDetectionHang). Default true. */
   detectHangs?: boolean;
   /**
