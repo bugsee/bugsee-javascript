@@ -263,13 +263,18 @@ describe('createWindowErrorProvider', () => {
       };
     }
     const opaque = { error: null, message: 'Script error.', filename: '', lineno: 0, colno: 0 };
-    const stubPage = (entries: unknown[]) => {
-      vi.stubGlobal('location', { origin: 'https://www.bugsee.com' });
-      vi.stubGlobal('performance', { getEntriesByType: () => entries, now: () => 0 });
+    // The surfaces come from the PROVIDER'S window, never the executing realm's globals.
+    const pageWindow = (entries: unknown[]) => {
+      const w = fakeWindow();
+      Object.assign(w.win, {
+        location: { origin: 'https://www.bugsee.com' },
+        performance: { getEntriesByType: () => entries, now: () => 0 },
+      });
+      return w;
     };
 
     it('adds ranked candidates to the description and KEEPS the single fixed frame', () => {
-      stubPage([
+      const w = pageWindow([
         {
           name: 'https://cdn.other.test/a.js?k=SECRET',
           initiatorType: 'script',
@@ -284,7 +289,6 @@ describe('createWindowErrorProvider', () => {
         },
       ]);
       const net = fakeNetwork();
-      const w = fakeWindow();
       const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
       net.emit('error', { mechanism: 'ws', url: 'wss://vsb85.tawk.to/s?x=1' });
       w.emit('error', opaque);
@@ -302,13 +306,15 @@ describe('createWindowErrorProvider', () => {
     });
 
     it('still reports with no description when the page exposes nothing, or a hostile Performance API', () => {
-      vi.stubGlobal('location', { origin: 'https://app.test' });
-      vi.stubGlobal('performance', {
-        getEntriesByType: () => {
-          throw new Error('old Safari');
+      const w = fakeWindow();
+      Object.assign(w.win, {
+        location: { origin: 'https://app.test' },
+        performance: {
+          getEntriesByType: () => {
+            throw new Error('old Safari');
+          },
         },
       });
-      const w = fakeWindow();
       const requests = started(createWindowErrorProvider(w.win, undefined, fakeNetwork().source));
       w.emit('error', opaque);
       expect(requests).toHaveLength(1);
@@ -316,7 +322,7 @@ describe('createWindowErrorProvider', () => {
     });
 
     it('does not decorate an error that has a filename, and subscribes/unsubscribes with the provider', () => {
-      stubPage([
+      const w = pageWindow([
         {
           name: 'https://cdn.x.test/a.js',
           initiatorType: 'script',
@@ -325,7 +331,6 @@ describe('createWindowErrorProvider', () => {
         },
       ]);
       const net = fakeNetwork();
-      const w = fakeWindow();
       const provider = createWindowErrorProvider(w.win, undefined, net.source);
       const requests = started(provider);
       expect(net.size()).toBe(1);
@@ -342,7 +347,7 @@ describe('createWindowErrorProvider', () => {
     });
 
     it('works without a network source', () => {
-      stubPage([
+      const w = pageWindow([
         {
           name: 'https://cdn.x.test/a.js',
           initiatorType: 'script',
@@ -350,7 +355,6 @@ describe('createWindowErrorProvider', () => {
           responseEnd: 1,
         },
       ]);
-      const w = fakeWindow();
       const provider = createWindowErrorProvider(w.win);
       const requests = started(provider);
       w.emit('error', opaque);
@@ -358,27 +362,26 @@ describe('createWindowErrorProvider', () => {
       expect(() => provider.stop()).not.toThrow();
     });
 
-    it('survives hostile globals', () => {
+    it('survives a window whose surfaces throw, and omits (never borrows) an absent one', () => {
       vi.stubGlobal('location', { origin: 'https://app.test' });
-      Object.defineProperty(globalThis, 'performance', {
-        configurable: true,
+      vi.stubGlobal('performance', {
+        getEntriesByType: () => [
+          { name: 'https://global.test/a.js', initiatorType: 'script', transferSize: 5 },
+        ],
+      });
+      const hostile = fakeWindow();
+      Object.defineProperty(hostile.win, 'performance', {
         get() {
           throw new Error('no');
         },
       });
-      try {
-        const w = fakeWindow();
-        const requests = started(createWindowErrorProvider(w.win));
-        w.emit('error', opaque);
-        expect(requests).toHaveLength(1);
-      } finally {
-        Object.defineProperty(globalThis, 'performance', {
-          configurable: true,
-          writable: true,
-          value: undefined,
-        });
-        vi.unstubAllGlobals();
-      }
+      const hostileRequests = started(createWindowErrorProvider(hostile.win));
+      hostile.emit('error', opaque);
+      expect(hostileRequests).toHaveLength(1);
+      const bare = fakeWindow();
+      const bareRequests = started(createWindowErrorProvider(bare.win));
+      bare.emit('error', opaque);
+      expect(bareRequests[0]?.report.description).toBeUndefined();
     });
   });
 

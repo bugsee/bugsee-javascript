@@ -167,11 +167,11 @@ function describeErrorEvent(
   return attribution === undefined ? { summary } : { summary, description: attribution };
 }
 
-/** Page globals through a guarded cast (a worker has `performance` but a different `location`; either may be absent). */
-function hostAttributionEnv(): AttributionEnv {
-  const g = globalThis as unknown as Partial<AttributionEnv>;
+/** The surfaces of the window the error came from (never another realm's); an absent or throwing one is omitted. */
+function windowAttributionEnv(win: WindowEvents): AttributionEnv {
+  const w = win as Partial<AttributionEnv>;
   try {
-    return { performance: g.performance, location: g.location };
+    return { performance: w.performance, location: w.location };
   } catch {
     return {};
   }
@@ -213,11 +213,13 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'error' as const;
   readonly #failures = createFailureTracker();
+  readonly #window: WindowEvents;
   readonly #network: NetworkSource | undefined;
   #offNetwork: (() => void) | undefined;
 
   constructor(win: WindowEvents, origins?: AsyncOriginReporting, network?: NetworkSource) {
     super(win, origins);
+    this.#window = win;
     this.#network = network;
   }
 
@@ -237,7 +239,7 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   protected onDetected(event: Event): void {
     const errorEvent = event as ErrorEvent;
     const { summary, description } = describeErrorEvent(errorEvent, this.origins, () =>
-      describeOpaqueScriptError(hostAttributionEnv(), this.#failures),
+      describeOpaqueScriptError(windowAttributionEnv(this.#window), this.#failures),
     );
     // The thrown value (absent for a cross-origin "Script error." → no crash.json).
     const crash = crashOfErrorEvent(errorEvent, this.origins);

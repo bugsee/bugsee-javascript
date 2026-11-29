@@ -1488,6 +1488,13 @@ describe('launch — network capture wiring', () => {
     return settled;
   };
 
+  it('leaves fetch untouched when captureNetwork is off (opaque-error attribution must not patch it)', () => {
+    const original = async () => new Response('x');
+    vi.stubGlobal('fetch', original);
+    track('tok', baseOptions({ captureNetwork: false, carrier: {} }));
+    expect((globalThis as unknown as { fetch?: unknown }).fetch).toBe(original);
+  });
+
   it('captures a fetch — url, method and the RESPONSE BODY (bodies default ON)', async () => {
     const store = memStore();
     const doFetch = stubFetch('the-response-payload');

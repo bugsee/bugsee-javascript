@@ -41,13 +41,28 @@ function parse(url: unknown): URL | undefined {
   }
 }
 
-/** Registrable-ish site key: last two labels (three under a short ccTLD pair like `co.uk`); an IP stays whole. */
+// Second-level labels that are public suffix parts under a ccTLD (`co.uk`, `com.au`), NOT any short label: `sap.de` is a site.
+const COMPOUND_SECOND_LEVELS = new Set([
+  'co',
+  'com',
+  'org',
+  'net',
+  'gov',
+  'edu',
+  'ac',
+  'or',
+  'ne',
+  'go',
+]);
+
+/** Registrable-ish site key: last two labels (three under a compound suffix like `co.uk`); an IP stays whole. */
 function siteOf(host: string): string {
   if (/^[\d.]+$/.test(host) || host.includes(':')) return host;
   const labels = host.split('.');
-  const second = labels[labels.length - 2];
-  const keep = (labels[labels.length - 1] ?? '').length === 2 && (second ?? '').length <= 3 ? 3 : 2;
-  return labels.slice(-keep).join('.');
+  const compound =
+    (labels[labels.length - 1] ?? '').length === 2 &&
+    COMPOUND_SECOND_LEVELS.has(labels[labels.length - 2] ?? '');
+  return labels.slice(compound ? -3 : -2).join('.');
 }
 
 /**

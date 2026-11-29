@@ -165,8 +165,14 @@ describe('describeOpaqueScriptError', () => {
       { recent: () => [{ host: 'api.foo.co.uk', ageMs: 1 }] },
     ) as string;
     const lines = text.split('\n');
-    expect(lines.find((l) => l.includes('x.foo.co.uk'))).toContain('network failure');
-    expect(lines.find((l) => l.includes('x.other.co.uk'))).not.toContain('network failure');
+    const lineOf = (host: string) => lines.find((l) => l.trim().split(' ')[0] === host);
+    expect(lineOf('x.foo.co.uk')).toContain('network failure');
+    expect(lineOf('x.other.co.uk')).not.toContain('network failure');
+    // a short ordinary second-level label is a site, not a public suffix
+    const de = describeOpaqueScriptError(env([script('https://cdn.sap.de/a.js')]), {
+      recent: () => [{ host: 'api.sap.de', ageMs: 1 }],
+    }) as string;
+    expect(de).toContain('(network failure to api.sap.de 1 ms before)');
     const ip = describeOpaqueScriptError(env([script('http://10.0.0.1/a.js')]), {
       recent: () => [{ host: '10.0.0.2', ageMs: 1 }],
     }) as string;

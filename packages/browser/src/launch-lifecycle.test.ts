@@ -212,6 +212,19 @@ describe('status', () => {
   });
 });
 
+describe('captureNetwork: false', () => {
+  it('leaves fetch untouched (the opaque-error attribution must not activate network patching)', async () => {
+    const originalFetch = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', originalFetch);
+    const client = await launch('tok', opts({ captureNetwork: false }));
+    try {
+      expect(globalThis.fetch).toBe(originalFetch);
+    } finally {
+      await client.stop();
+    }
+  });
+});
+
 describe('launch -> stop -> launch cycles leave nothing behind', () => {
   it('3 cycles: window/document listeners, the fetch patch, the Web Lock and IDB connections all return to baseline', async () => {
     const win = fakeTarget();

@@ -1943,6 +1943,18 @@ describe('launch (webview)', () => {
     expect(JSON.stringify(report?.p)).toContain('kaboom-wv'); // the report carries the incident, not an empty trigger
   });
 
+  it('leaves fetch untouched when captureNetwork is off (opaque-error attribution must not patch it)', () => {
+    const original = async () => new Response('x');
+    vi.stubGlobal('fetch', original);
+    const win = fakeEventTarget();
+    track(
+      'tok',
+      baseOptions({ window: win.target as unknown as WindowEvents, captureNetwork: false }),
+    );
+    expect(win.count('error')).toBe(1); // the provider that would subscribe IS running
+    expect((globalThis as unknown as { fetch?: unknown }).fetch).toBe(original);
+  });
+
   it('detectHttpErrors: a 5xx fetch triggers a native report; off by default and for 4xx', async () => {
     // The interceptor wraps whatever `fetch` is at activation: switch the status through a variable.
     let status = 503;
