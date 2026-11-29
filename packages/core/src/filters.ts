@@ -46,8 +46,24 @@ export interface FilterableSpan {
  */
 export type SpanFilter = (span: FilterableSpan) => FilterableSpan | null;
 
-/** Report handler: `before` mutates/returns a new request, or null to veto the report. */
+/**
+ * Report handler. Order at report entry: the `ignoreErrors` option, then `ignore`, then `before`; all of them run
+ * before the recovery marker, assembly and upload, so a dropped report leaves no queued bundle, marker or
+ * attachment behind, and `after` is not called for it.
+ */
 export interface ReportHandler {
+  /**
+   * The FILTER: return `true` to DROP the report (Sentry `beforeSend` returning null, Bugsnag `onError` returning
+   * false, Rollbar `checkIgnore`). It sees every crash and handled-error report the SDK builds, including an opaque
+   * cross-origin "Script error.". It must not mutate (use `before`). FAILS OPEN: a throwing `ignore` is routed to
+   * `onError` and the report is SENT, because a buggy filter must not silently lose reports.
+   */
+  ignore?: (request: ReportingRequest) => boolean;
+  /**
+   * Mutates the request, or returns null to veto it. This is the SCRUBBER, so it fails CLOSED: a throwing `before`
+   * is routed to `onError` and the report is dropped (it may have been half-redacted). To drop reports safely use
+   * `ignore`.
+   */
   before?: (request: ReportingRequest) => ReportingRequest | null;
   /**
    * Runs once the report exists (Android `ReportHandler.onAfterReportCreated`): after `before`, and BEFORE

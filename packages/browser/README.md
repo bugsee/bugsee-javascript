@@ -76,6 +76,22 @@ The same sanitizer is applied to the other places the SDK writes the page addres
 
 The SDK protects the origin's storage quota by default whenever it persists to IndexedDB (set `diskProtection: false` to opt out; any other value keeps it on). It watches `navigator.storage.estimate()` headroom (`quota - usage`; an estimate, not device free space) every 5 minutes, and every 30 seconds once headroom is under 500 MiB. Under 50 MiB it stops writing replay, logs and network data to IndexedDB, and under 10 MiB it writes nothing, except that, when the state comes from a storage READING, the small `capture` state record of the system traces is still written so that a recovered report can say why it is empty (a `QuotaExceededError`, `AbortError` or `InvalidStateError` on a write pins the state and blocks that exception too; traces, events, input and breadcrumbs keep being written until then); the in-memory window is kept either way, so a report built while the page is alive holds everything the page still has in memory (records already written to a database the browser can no longer read are not in it; records still queued for it or refused by it are, and a database that stops answering is given up on after 5 seconds without progress; while it stays unreadable a report waits at most 2 seconds for it and is built from what is queued or refused, and once a read of the database completes again, even a slow one, every record it holds is back in the next report: a read that overruns its 2 seconds is not abandoned but finishes in the background, so a slow but healthy database is never treated as dead for good; its data is discarded and it does not delay the deletion of an evicted part), and what a crash or reload loses is the data that was not written. A state is left only 10 MiB above its threshold, and a write refused with `QuotaExceededError` moves it to the out-of-space state until a write succeeds again. Chromium reports a flat, generous headroom from `estimate()`, so on Chrome a refused write (Chrome reports it as `QuotaExceededError`, `AbortError` or `InvalidStateError`) is what triggers the protection. When replay has been written again for 5 seconds the recorder restarts with a fresh full snapshot. `captureDiskSpace: true` (off by default; only the boolean `true` counts) adds the telemetry: with replay on, the `capture` system trace also states `low_disk_space` and `no_disk_space`. It needs the protection and a durable store, and is reported once through `onError` when there is none.
 
+## Dropping reports you do not want
+
+Noisy third-party errors (an opaque cross-origin `Script error.` from a chat widget, a browser-extension error) can be dropped before they are sent. Two ways, both applying to crash and handled-error reports (never to a user-initiated bug report) and both running before anything is persisted or uploaded, so a dropped report leaves no queued bundle, recovery marker or attachment:
+
+```ts
+launch(appToken, {
+  // A string matches as a substring, a RegExp as a search; anchor it for an exact match.
+  ignoreErrors: ['ResizeObserver loop', /^Script error\.$/],
+});
+
+// Programmatic: return true to drop. Runs before `before` (the scrubber).
+client.setReportHandler({ ignore: (request) => request.report.summary?.includes('chat-widget') === true });
+```
+
+Rules are matched against the report summary, the exception reason and `Name: reason`. The report is built first and filtered afterwards, so the opaque `Script error.` (no stack, no file) is visible to the filter. Both fail open: an invalid `ignoreErrors` value ignores nothing, and a throwing `ignore` sends the report; each is reported through `onError`. `ReportHandler.before` is the scrubber and stays fail-closed (a throwing `before` drops the report, since it may be half-redacted); it can still veto by returning `null`.
+
 ## License
 
 MIT. See the LICENSE file.

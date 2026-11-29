@@ -539,6 +539,15 @@ export interface BugseeLaunchOptions {
    */
   notifyFlushDelay?: number;
   /**
+   * Drop crash and handled-error reports whose message matches: a string matches as a SUBSTRING, a RegExp as a
+   * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
+   * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
+   * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
+   * is never dropped. An invalid value ignores nothing (reports keep flowing) and is reported through `onError`.
+   * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
+   */
+  ignoreErrors?: Array<string | RegExp>;
+  /**
    * Session replay (rrweb). **On by default** — parity with the iOS/Android SDKs, which record by default.
    * An options object customises it; `false` opts out entirely. Masking is FAIL-CLOSED (mask all
    * text/inputs, block all media) whether or not the option is given.

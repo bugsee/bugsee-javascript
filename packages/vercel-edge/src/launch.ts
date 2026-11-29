@@ -171,6 +171,15 @@ export interface BugseeEdgeLaunchOptions {
   reportDefaultBugPriority?: SeverityLevel;
   /** `notify()` batching window in ms (0 = send as soon as the tick ends). Default 0. */
   notifyFlushDelay?: number;
+  /**
+   * Drop crash and handled-error reports whose message matches: a string matches as a SUBSTRING, a RegExp as a
+   * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
+   * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
+   * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
+   * is never dropped. An invalid value ignores nothing (reports keep flowing) and is reported through `onError`.
+   * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
+   */
+  ignoreErrors?: Array<string | RegExp>;
   /** Capture a body even when its Content-Type is missing/blank. Default false. */
   captureNetworkBodyWithoutType?: boolean;
   /** Detect global `unhandledrejection` (floating-promise rejections). Default true. */

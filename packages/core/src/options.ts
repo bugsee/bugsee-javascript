@@ -2,6 +2,7 @@ import { BugseeOption } from '@bugsee/protocol';
 import type { OptionGate } from './capture-coordinator';
 import type { OptionsContainer } from './contracts';
 import { parseLogLevelName } from './log-level';
+import { normalizeIgnoreErrors } from './report-ignore';
 import { parseSeverityName } from './reporting';
 
 // Default OptionsContainer over a plain values map (Android OptionsContainer parity): the launch
@@ -126,6 +127,12 @@ export function resolveFailOnBoolean(value: unknown, fallback: boolean): boolean
 export function resolveFailClosedBoolean(value: unknown, fallback: boolean): boolean {
   return value === undefined ? fallback : value === true;
 }
+
+/**
+ * Canonical identifier of the (JS-only, every runtime) `ignoreErrors` option: no cross-SDK identity. Held in the
+ * resolved record as a serialisable rule list (a RegExp becomes `{ source, flags }`).
+ */
+export const IGNORE_ERRORS_OPTION_KEY = 'com.bugsee.option.js.ignore-errors';
 
 const boolean = BOOLEAN_OPTION;
 const failClosed = FAIL_CLOSED_BOOLEAN_OPTION;
@@ -295,6 +302,15 @@ export const COMMON_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     key: BugseeOption.ReportingDefaultBugPriority,
     default: 'high',
     ...severity,
+  },
+  // Drop crash/error reports whose message matches (string = substring, RegExp = search; anchor for exact). An
+  // invalid value ignores nothing (reports keep flowing) and is reported.
+  {
+    friendly: 'ignoreErrors',
+    key: IGNORE_ERRORS_OPTION_KEY,
+    default: undefined, // absent from sdk.options unless the host supplied rules
+    normalize: normalizeIgnoreErrors,
+    expected: 'an array of non-empty strings and RegExps',
   },
   // `notify()` batching window in ms (Android `NotifyFlushDelay`); 0 = send as soon as the tick ends.
   {

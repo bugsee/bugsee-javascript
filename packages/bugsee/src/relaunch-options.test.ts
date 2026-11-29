@@ -185,6 +185,7 @@ const RESET_OPTIONS: readonly string[] = [
   'hangMediumMs',
   'hangSevereMs',
   'holdBlackout',
+  'ignoreErrors',
   'instrumentIncomingRequests',
   'ipcMain',
   'launch',

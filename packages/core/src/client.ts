@@ -93,8 +93,9 @@ import {
 import { isLogLevelEnabled, parseLogLevelName } from './log-level';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import { createOperationDispatcher } from './operation-dispatcher';
-import { createOptionsContainer } from './options';
+import { createOptionsContainer, IGNORE_ERRORS_OPTION_KEY } from './options';
 import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
+import { createReportIgnorer, type IgnoreErrorRule } from './report-ignore';
 import type { ReportMarkerStore } from './report-marker-store';
 import {
   createReportingRequest,
@@ -1393,10 +1394,39 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
   };
 
+  // `ignoreErrors` (declarative) then `ReportHandler.ignore` (programmatic). Neither can throw out of here.
+  const configuredIgnores = launchOptions.get<unknown>(IGNORE_ERRORS_OPTION_KEY, []);
+  const ignoredByOption = createReportIgnorer(
+    Array.isArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
+  );
+  const shouldIgnoreReport = (request: ReportingRequest): boolean => {
+    try {
+      if (ignoredByOption(request)) {
+        return true;
+      }
+    } catch (error) {
+      onError(error);
+    }
+    const ignore = filters.report?.ignore;
+    if (ignore === undefined) {
+      return false;
+    }
+    try {
+      return ignore(request) === true;
+    } catch (error) {
+      onError(error);
+      return false;
+    }
+  };
+
   // Apply the report handler's `before` (mutate/veto) at report entry — before assembly. null = veto.
   // Before the handler runs, a crash/error report whose severity was only DERIVED takes the configured
   // `reportDefault{Crash,Error,Bug}Priority`; the handler (and any explicit severity) still wins.
   const applyReportBefore = (request: ReportingRequest): ReportingRequest | null => {
+    // Filters first: a dropped report must cost nothing. Both FAIL OPEN (a throw is reported and the report sent).
+    if (shouldIgnoreReport(request)) {
+      return null;
+    }
     const { report } = request;
     if (hasDefaultSeverity(report)) {
       if (report.type === 'crash') {
