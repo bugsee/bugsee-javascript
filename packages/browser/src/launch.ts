@@ -102,6 +102,11 @@ import {
   realBrowserProbe,
   withoutUptime,
 } from './environment';
+import {
+  type AsyncEnvironment,
+  collectAsyncEnvironment,
+  type NavigatorLike,
+} from './environment-extras';
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
 import { installPageHideFlush } from './page-lifecycle';
@@ -861,10 +866,23 @@ async function buildLaunch(
   } catch (error) {
     reportGuarded(options.onError, error); // a throwing custom probe omits the field, never breaks launch
   }
+  // UA-CH, permissions and the GPU resolve asynchronously: fetched once, merged into every report built after they
+  // arrive. A report built before that simply lacks them. Skipped when the host supplied its own probe, which means
+  // the environment is meant to be exactly what that probe says.
+  let asyncEnv: AsyncEnvironment | undefined;
+  if (options.systemProbe === undefined) {
+    // Never rejects (every source is guarded inside), so there is no failure branch to handle.
+    void collectAsyncEnvironment(
+      hostRead(() => (win as { navigator?: NavigatorLike }).navigator, options.onError),
+    ).then((collected) => {
+      asyncEnv = collected;
+    });
+  }
   const getEnvironment = () =>
     buildBrowserEnvironment(
       {
         sdkVersion,
+        ...(asyncEnv !== undefined ? { asyncEnv } : {}),
         deviceId,
         options: resolved.canonical,
         ...(sessionUptimeSeconds !== undefined ? { uptimeSeconds: sessionUptimeSeconds } : {}),

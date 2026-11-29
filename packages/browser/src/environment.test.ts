@@ -5,6 +5,7 @@ import {
   realBrowserProbe,
   withoutUptime,
 } from './environment';
+import type { AsyncEnvironment } from './environment-extras';
 
 // A probe with every reader populated (the Chromium-rich case).
 const CHROME_MAC_UA =
@@ -108,7 +109,11 @@ describe('buildBrowserEnvironment — platform is the OS, not the runtime', () =
 describe('buildBrowserEnvironment — browser identity', () => {
   it('fills the browser block the backend has always declared', () => {
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, fullProbe);
-    expect(env.browser).toEqual({ type: 'Chrome', version: '119.0.0.0' });
+    expect(env.browser).toEqual({
+      type: 'Chrome',
+      version: '119.0.0.0',
+      user_agent: CHROME_MAC_UA,
+    });
   });
 
   it('puts the BROWSER version in runtime.version, which used to be empty', () => {
@@ -133,14 +138,128 @@ describe('buildBrowserEnvironment — browser identity', () => {
     expect(env.platform.version).toBe('');
   });
 
-  it('omits the browser block entirely when the agent cannot be identified', () => {
-    // A half-filled `{type: '', version: ''}` would render as an empty, icon-less Browser section in
-    // the viewer. Absent is better than blank.
+  it('names an unidentifiable agent "unknown" and ships its raw user agent, the one case that needs it', () => {
+    // A bare `{type: '', version: ''}` would render as an empty, icon-less Browser section, so the block
+    // says "unknown" — and carries the raw string, which is what lets someone work out what it was.
     const unknown: BrowserProbe = { ...fullProbe, userAgent: () => 'SomeRobot/1.0' };
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, unknown);
-    expect(env.browser).toBeUndefined();
-    expect('browser' in env).toBe(false);
+    expect(env.browser).toEqual({ type: 'unknown', version: '', user_agent: 'SomeRobot/1.0' });
     expect(env.runtime).toEqual({ type: 'web', version: '' });
+  });
+});
+
+describe('buildBrowserEnvironment — what the browser itself can add', () => {
+  const rich: AsyncEnvironment = {
+    uaData: {
+      platformVersion: '26.6.2',
+      architecture: 'arm',
+      bitness: '64',
+      model: 'Pixel 9',
+      formFactors: ['Mobile'],
+      fullVersionList: [{ brand: 'Google Chrome', version: '156.0.8078.4' }],
+    },
+    permissions: { geolocation: true, notifications: false },
+    gpu: { vendor: 'apple', renderer: 'Apple M3', architecture: 'metal-3' },
+  };
+  const hintsProbe: BrowserProbe = {
+    ...fullProbe,
+    hints: () => ({
+      languages: ['en-US', 'de'],
+      webdriver: true,
+      cookiesEnabled: true,
+      secureContext: true,
+      standalone: false,
+      maxTouchPoints: 5,
+    }),
+  };
+
+  it('replaces the frozen OS and browser versions with the real ones', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0', asyncEnv: rich }, fullProbe);
+    expect(env.platform.version).toBe('26.6.2');
+    expect(env.browser?.version).toBe('156.0.8078.4');
+    expect(env.runtime.version).toBe('156.0.8078.4');
+  });
+
+  it('fills architecture, model, form factors and the GPU from UA-CH and WebGPU', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0', asyncEnv: rich }, fullProbe);
+    expect(env.hardware).toMatchObject({
+      arch: 'arm64',
+      model: 'Pixel 9',
+      form_factors: ['Mobile'],
+      gpu: { vendor: 'apple', renderer: 'Apple M3', architecture: 'metal-3' },
+    });
+  });
+
+  it('leaves out an empty model and an unrecognised architecture rather than writing blanks', () => {
+    const env = buildBrowserEnvironment(
+      {
+        sdkVersion: '1.0.0',
+        asyncEnv: { uaData: { model: '', architecture: 'riscv', formFactors: [] } },
+      },
+      fullProbe,
+    );
+    expect('model' in (env.hardware as object)).toBe(false);
+    expect('arch' in (env.hardware as object)).toBe(false);
+    expect('form_factors' in (env.hardware as object)).toBe(false);
+  });
+
+  it('reports permissions under app.permissions', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0', asyncEnv: rich }, fullProbe);
+    expect(env.app?.permissions).toEqual({ geolocation: true, notifications: false });
+  });
+
+  it('turns navigator.languages into the structured locale the viewer already renders', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, hintsProbe);
+    expect(env.platform.locale_extended_info).toEqual({
+      chosen_locales: ['en-US', 'de'],
+      format_locale: 'en-GB',
+      display_locale: 'en-US',
+    });
+  });
+
+  it('carries the navigator hints into the browser and hardware blocks', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, hintsProbe);
+    expect(env.browser).toEqual({
+      type: 'Chrome',
+      version: '119.0.0.0',
+      user_agent: CHROME_MAC_UA,
+      automated: true,
+      cookies_enabled: true,
+      secure_context: true,
+      standalone: false,
+    });
+    expect((env.hardware as { max_touch_points?: number }).max_touch_points).toBe(5);
+  });
+
+  it('changes nothing when there is no async data and no hints (an older probe or browser)', () => {
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, fullProbe);
+    expect(env.platform).toEqual({
+      type: 'macos',
+      version: '10.15.7',
+      utc_offset: -480,
+      locale: 'en-GB',
+    });
+    expect(env.browser).toEqual({
+      type: 'Chrome',
+      version: '119.0.0.0',
+      user_agent: CHROME_MAC_UA,
+    });
+    expect(env.app?.permissions).toBeUndefined();
+    expect('locale_extended_info' in env.platform).toBe(false);
+  });
+
+  it('survives a probe whose hints throw', () => {
+    const throwing: BrowserProbe = {
+      ...fullProbe,
+      hints: () => {
+        throw new Error('custom probe broke');
+      },
+    };
+    expect(buildBrowserEnvironment({ sdkVersion: '1.0.0' }, throwing).browser?.type).toBe('Chrome');
+  });
+
+  it('the real probe reads the hints from the live navigator', () => {
+    expect(realBrowserProbe.hints?.()).toBeTypeOf('object');
   });
 });
 
@@ -148,9 +267,7 @@ describe('buildBrowserEnvironment — hardware', () => {
   it('maps screen/pixel/cpu/memory, with device_id from input', () => {
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0', deviceId: 'dev-1' }, fullProbe);
     expect(env.hardware).toEqual({
-      screen_width: 1920,
-      screen_height: 1080,
-      pixel_ratio: 2,
+      screen: { width: 1920, height: 1080, width_px: 3840, height_px: 2160, scale: 2 },
       device_id: 'dev-1',
       cpu_count: 16,
     });
@@ -159,9 +276,7 @@ describe('buildBrowserEnvironment — hardware', () => {
   it('omits cpu_count and memory_total when unsupported, defaults device_id to null', () => {
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, minimalProbe);
     expect(env.hardware).toEqual({
-      screen_width: 1920,
-      screen_height: 1080,
-      pixel_ratio: 2,
+      screen: { width: 1920, height: 1080, width_px: 3840, height_px: 2160, scale: 2 },
       device_id: null,
     });
     // The keys must be truly ABSENT, not present-with-undefined (which toEqual silently ignores).
@@ -317,8 +432,8 @@ describe('realBrowserProbe', () => {
     vi.stubGlobal('window', { devicePixelRatio: 1 });
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' });
     expect(env.platform.type).toBe('linux');
-    expect(env.browser).toEqual({ type: 'Chrome', version: '119.0.0.0' });
-    expect((env.hardware as { screen_width: number }).screen_width).toBe(1024);
+    expect(env.browser).toMatchObject({ type: 'Chrome', version: '119.0.0.0' });
+    expect((env.hardware as { screen: { width: number } }).screen.width).toBe(1024);
   });
 });
 

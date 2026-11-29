@@ -3015,7 +3015,7 @@ describe('launch', () => {
     // version, and the runtime/browser identity has its own blocks.
     expect(env.platform.type).toBe('macos');
     expect(env.platform.version).toBe('10.15.7');
-    expect(env.browser).toEqual({ type: 'Chrome', version: '119.0.0.0' });
+    expect(env.browser).toMatchObject({ type: 'Chrome', version: '119.0.0.0' });
     expect(env.runtime).toEqual({ type: 'web', version: '119.0.0.0' });
     expect(env.sdk.options).toMatchObject({
       [optionKeyToWire(BugseeOption.CaptureLogs)]: true,
@@ -4132,6 +4132,38 @@ describe('launch — capture recovery (multi-instance)', () => {
 
 // launchCore() is the seam the umbrella uses: it returns the same public client launch() returns, PLUS
 // the internal wiring (api/transport/baseUrl/getEnvironment/network/app metadata) the umbrella needs to
+describe('launchCore — async environment values (UA-CH, permissions, GPU)', () => {
+  const uaNavigator = {
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36',
+    userAgentData: {
+      platform: 'macOS',
+      getHighEntropyValues: async () => ({
+        platformVersion: '26.6.2',
+        fullVersionList: [{ brand: 'Google Chrome', version: '156.0.8078.4' }],
+      }),
+    },
+  };
+
+  it('merges the values into reports built after they resolve (real probe)', async () => {
+    vi.stubGlobal('navigator', uaNavigator);
+    vi.stubGlobal('screen', { width: 100, height: 200 });
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    const { client, internals } = await launchCore('tok', baseOptions({ systemProbe: undefined }));
+    clients.push(client);
+    await vi.waitFor(() => expect(internals?.getEnvironment().platform.version).toBe('26.6.2'));
+    expect(internals?.getEnvironment().browser?.version).toBe('156.0.8078.4');
+  });
+
+  it('does not read the real navigator when the host supplied its own probe', async () => {
+    vi.stubGlobal('navigator', uaNavigator);
+    const { client, internals } = await launchCore('tok', baseOptions());
+    clients.push(client);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(internals?.getEnvironment().platform.version).not.toBe('26.6.2');
+  });
+});
+
 // build the performance `send` + http-span source. launch() is just `launchCore(...).client`.
 describe('launchCore', () => {
   it('returns the public client plus a populated internals bag', async () => {

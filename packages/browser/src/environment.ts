@@ -1,5 +1,13 @@
 import { serviceToken } from '@bugsee/core';
 import { type EnvironmentEnvelope, optionsToWire } from '@bugsee/protocol';
+import {
+  type AsyncEnvironment,
+  architectureOf,
+  type NavigatorHints,
+  preciseBrowserVersion,
+  preciseOsVersion,
+  readNavigatorHints,
+} from './environment-extras';
 import { detectBrowser, detectOs, UNKNOWN_OS } from './user-agent';
 
 // Builds the environment envelope for the browser from navigator/screen/window/Intl. System reads
@@ -40,6 +48,11 @@ export interface BrowserProbe {
   /** navigator.hardwareConcurrency; undefined on browsers that don't expose it. */
   cpuCount(): number | undefined;
   /**
+   * Synchronous navigator hints (languages, webdriver, cookies, secure context, standalone, touch points). OPTIONAL and
+   * called optionally, for the same reason as `uaDataPlatform`.
+   */
+  hints?(): NavigatorHints;
+  /**
    * Seconds since the document's time origin (`performance.now() / 1000`, fractional). OPTIONAL and called
    * optionally: a probe without a clock leaves `app.uptime_s` out.
    */
@@ -65,6 +78,7 @@ export const realBrowserProbe: BrowserProbe = {
   },
   cpuCount: () => (navigator as { hardwareConcurrency?: number }).hardwareConcurrency,
   uptimeSeconds: () => performance.now() / 1000,
+  hints: () => readNavigatorHints(),
 };
 
 export interface BrowserEnvironmentInput {
@@ -89,6 +103,8 @@ export interface BrowserEnvironmentInput {
    * once by the caller). Written as `app.uptime_s`, floored; omitted when absent or not a finite number >= 0.
    */
   uptimeSeconds?: number;
+  /** UA-CH, permission and GPU values resolved after launch (see environment-extras.ts); absent until they arrive. */
+  asyncEnv?: AsyncEnvironment;
 }
 
 /**
@@ -99,6 +115,15 @@ export function withoutUptime(env: EnvironmentEnvelope): EnvironmentEnvelope {
   if (env.app === undefined || !('uptime_s' in env.app)) return env;
   const { uptime_s: _dropped, ...app } = env.app;
   return { ...env, app };
+}
+
+/** A custom probe's hints must never break report assembly. */
+function readHints(probe: BrowserProbe): NavigatorHints {
+  try {
+    return probe.hints?.() ?? {};
+  } catch {
+    return {};
+  }
 }
 
 export function buildBrowserEnvironment(
@@ -116,35 +141,77 @@ export function buildBrowserEnvironment(
   const userAgent = probe.userAgent();
   const os = detectOs(userAgent, probe.uaDataPlatform?.());
   const browser = detectBrowser(userAgent);
+  const hints = readHints(probe);
+  const uaData = input.asyncEnv?.uaData;
+  const gpu = input.asyncEnv?.gpu;
+  // The UA-CH values are the real ones; the user agent is frozen (macOS stays 10.15.7, Chrome ends in .0.0.0).
+  const osVersion = preciseOsVersion(os.type, uaData?.platformVersion, os.version);
+  const browserVersion =
+    preciseBrowserVersion(browser.type, uaData?.fullVersionList) ?? browser.version;
+  const arch = architectureOf(uaData?.architecture, uaData?.bitness);
   return {
     // The OS, matching what every other Bugsee SDK puts here.
     platform: {
       type: os.type || UNKNOWN_OS,
-      version: os.version,
+      version: osVersion,
       utc_offset: probe.utcOffsetMinutes(),
       locale: probe.locale(),
+      ...(hints.languages !== undefined
+        ? {
+            locale_extended_info: {
+              chosen_locales: hints.languages,
+              format_locale: probe.locale(),
+              display_locale: hints.languages[0],
+            },
+          }
+        : {}),
     },
-    // Omitted rather than half-filled: a `{type: '', version: ''}` block renders as an empty,
-    // icon-less Browser section in the viewer, which is worse than no section.
-    ...(browser.type !== '' ? { browser: { type: browser.type, version: browser.version } } : {}),
+    // Always present: an agent the parser cannot place is "unknown", and the raw string is what lets someone work out
+    // what it was. (A bare `{type: '', version: ''}` would render as an empty, icon-less section.)
+    browser: {
+      type: browser.type !== '' ? browser.type : 'unknown',
+      version: browserVersion,
+      user_agent: userAgent,
+      ...(hints.webdriver !== undefined ? { automated: hints.webdriver } : {}),
+      ...(hints.cookiesEnabled !== undefined ? { cookies_enabled: hints.cookiesEnabled } : {}),
+      ...(hints.secureContext !== undefined ? { secure_context: hints.secureContext } : {}),
+      ...(hints.standalone !== undefined ? { standalone: hints.standalone } : {}),
+    },
     // `type` stays the closed RuntimeType enum ('web'); the browser's own version is the nearest
     // thing a page has to a runtime version, and this field shipped empty until it had a parser.
     runtime: {
       type: 'web',
-      version: browser.version,
+      version: browserVersion,
     },
     hardware: {
-      screen_width: probe.screenWidth(),
-      screen_height: probe.screenHeight(),
-      pixel_ratio: probe.pixelRatio(),
+      // CSS pixels in width/height, device pixels in *_px, `scale` the ratio between them: the shape the appserver
+      // declares and the viewer reads. This used to be `screen_width`/`screen_height`/`pixel_ratio`, which no schema
+      // declares, so all three were dropped on ingest.
+      screen: {
+        width: probe.screenWidth(),
+        height: probe.screenHeight(),
+        width_px: Math.round(probe.screenWidth() * probe.pixelRatio()),
+        height_px: Math.round(probe.screenHeight() * probe.pixelRatio()),
+        scale: probe.pixelRatio(),
+      },
       device_id: input.deviceId ?? null,
       ...(cpuCount !== undefined ? { cpu_count: cpuCount } : {}),
+      ...(arch !== undefined ? { arch } : {}),
+      ...(uaData?.model ? { model: uaData.model } : {}),
+      ...(uaData?.formFactors !== undefined && uaData.formFactors.length > 0
+        ? { form_factors: uaData.formFactors }
+        : {}),
+      ...(hints.maxTouchPoints !== undefined ? { max_touch_points: hints.maxTouchPoints } : {}),
+      ...(gpu !== undefined ? { gpu } : {}),
     },
     app: {
       package_id: input.appId ?? 'unknown',
       version: input.appVersion ?? '0.0.0',
       build: input.appBuild ?? '0',
       debuggable: input.debuggable ?? false,
+      ...(input.asyncEnv?.permissions !== undefined
+        ? { permissions: input.asyncEnv.permissions }
+        : {}),
       ...(input.uptimeSeconds !== undefined &&
       Number.isFinite(input.uptimeSeconds) &&
       input.uptimeSeconds >= 0
