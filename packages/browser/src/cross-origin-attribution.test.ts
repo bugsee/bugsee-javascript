@@ -312,6 +312,47 @@ describe('describeOpaqueScriptError', () => {
 });
 
 describe('attribution details', () => {
+  it('resolves a schemeless failed request against the page URL', () => {
+    const tr = createFailureTracker(
+      () => 0,
+      () => 'https://app.test/page',
+    );
+    tr.observe('error', ev({ url: '//api.widget.test/poll' }));
+    tr.observe('error', ev({ url: '/relative' }));
+    expect(tr.recent(5000).map((f) => f.host)).toEqual(['app.test', 'api.widget.test']);
+    const none = createFailureTracker(() => 0);
+    none.observe('error', ev({ url: '//api.widget.test/poll' }));
+    expect(none.recent(5000)).toEqual([]);
+  });
+
+  it('ignores failures of the own site of the page, including its CDN, and lists one failing site once', () => {
+    const text = describeOpaqueScriptError(
+      {
+        performance: {
+          getEntriesByType: () => [
+            script('https://cdn.app.test/a.js'),
+            script('https://w.widget.test/a.js'),
+          ],
+        },
+        location: { origin: 'https://www.app.test' },
+      },
+      {
+        recent: () => [
+          { host: 'api.app.test', ageMs: 1 },
+          { host: 'a.widget.test', ageMs: 2 },
+          { host: 'b.widget.test', ageMs: 3 },
+        ],
+      },
+    ) as string;
+    const lines = text.split('\n');
+    expect(lines.find((l) => l.startsWith('  cdn.app.test'))).toBe('  cdn.app.test');
+    expect(lines.find((l) => l.startsWith('  w.widget.test'))).toContain(
+      'network failure to a.widget.test 2 ms',
+    );
+    expect(text).not.toContain('api.app.test');
+    expect(text).not.toContain('Recent failed network request');
+  });
+
   it('asks the tracker for failures within FAILURE_WINDOW_MS (5 s) only', () => {
     let asked = -1;
     describeOpaqueScriptError(env([]), {
@@ -391,5 +432,142 @@ describe('attribution details', () => {
       recent: () => [{ host: 'b.y.co.uk', ageMs: 1 }],
     }) as string;
     expect(uk).not.toContain('(network failure');
+  });
+});
+
+describe('attribution robustness and table details', () => {
+  const reportedFailure = { recent: () => [{ host: 'api.widget.test', ageMs: 3 }] };
+
+  it('lists a valid script next to junk entries, and survives an opaque page origin', () => {
+    const text = describeOpaqueScriptError(
+      env([null, 5, { name: 3 }, script('not a url'), script('https://c.test/a.js')]),
+      noFailures,
+    ) as string;
+    expect(text).toContain('  c.test');
+    const sandboxed = describeOpaqueScriptError(
+      {
+        performance: { getEntriesByType: () => [script('https://c.test/a.js')] },
+        location: { origin: 'null' },
+      },
+      noFailures,
+    ) as string;
+    expect(sandboxed).toContain('  c.test');
+  });
+
+  it('still names a recent failure with no performance, no location, or a non-array entry list', () => {
+    const line = 'Recent failed network request: api.widget.test 3 ms before.';
+    expect(describeOpaqueScriptError({}, reportedFailure)).toBe(line);
+    expect(
+      describeOpaqueScriptError({ location: { origin: 'https://app.test' } }, reportedFailure),
+    ).toBe(line);
+    expect(
+      describeOpaqueScriptError(
+        {
+          performance: { getEntriesByType: () => 'nope' as unknown as unknown[] },
+          location: { origin: 'https://app.test' },
+        },
+        reportedFailure,
+      ),
+    ).toBe(line);
+  });
+
+  it('notes the matched failure AND names an unrelated failed host; two unrelated name the newest', () => {
+    const text = describeOpaqueScriptError(env([script('https://cdn.widget.test/a.js')]), {
+      recent: () => [
+        { host: 'api.widget.test', ageMs: 1 },
+        { host: 'x.other.test', ageMs: 2 },
+        { host: 'y.third.test', ageMs: 3 },
+      ],
+    }) as string;
+    expect(text).toContain('cdn.widget.test (network failure to api.widget.test 1 ms before)');
+    expect(text).toContain('Recent failed network request: x.other.test 2 ms before.');
+    expect(text).not.toContain('y.third.test');
+  });
+
+  it('keeps the full newest-last eviction order', () => {
+    const tr = createFailureTracker(() => 1);
+    for (let i = 0; i < 30; i++) tr.observe('error', ev({ url: `wss://h${i}.test/` }));
+    expect(tr.recent(5000).map((f) => f.host)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `h${29 - i}.test`),
+    );
+  });
+
+  it('ignores ports everywhere: failures, scripts and the page origin', () => {
+    const tr = createFailureTracker(() => 0);
+    tr.observe('error', ev({ url: 'wss://x.tawk.to:8443/s' }));
+    expect(tr.recent(5000)[0]?.host).toBe('x.tawk.to');
+    const text = describeOpaqueScriptError(
+      {
+        performance: {
+          getEntriesByType: () => [
+            script('https://embed.tawk.to:444/a.js'),
+            script('http://localhost:3000/b.js'),
+          ],
+        },
+        location: { origin: 'http://localhost:3000' },
+      },
+      {
+        recent: () => [
+          { host: 'x.tawk.to', ageMs: 1 },
+          { host: 'localhost', ageMs: 1 },
+        ],
+      },
+    ) as string;
+    expect(text).toContain('  embed.tawk.to (network failure to x.tawk.to 1 ms before)');
+    expect(text.split('\n').filter((l) => l.startsWith('  ') && l.includes(':'))).toEqual([]);
+    expect(text.split('\n').filter((l) => l.includes('localhost'))).toEqual([]);
+  });
+
+  it('lists http and https scripts', () => {
+    const text = describeOpaqueScriptError(
+      env([script('http://plain.test/a.js')]),
+      noFailures,
+    ) as string;
+    expect(text).toContain('  plain.test');
+  });
+
+  it.each([
+    'cloudfront.net',
+    'amazonaws.com',
+    'github.io',
+    'herokuapp.com',
+    'azurewebsites.net',
+    'vercel.app',
+    'netlify.app',
+    'pages.dev',
+    'workers.dev',
+    'web.app',
+    'firebaseapp.com',
+  ])('does not merge tenants of the shared suffix %s', (suffix) => {
+    const text = describeOpaqueScriptError(env([script(`https://a.${suffix}/x.js`)]), {
+      recent: () => [{ host: `b.${suffix}`, ageMs: 1 }],
+    }) as string;
+    expect(text).not.toContain('(network failure');
+  });
+
+  it.each([
+    'co',
+    'com',
+    'org',
+    'net',
+    'gov',
+    'edu',
+    'ac',
+    'or',
+    'ne',
+    'go',
+  ])('treats %s.uk-style hosts as a compound suffix', (second) => {
+    const text = describeOpaqueScriptError(env([script(`https://a.x.${second}.uk/x.js`)]), {
+      recent: () => [{ host: `b.y.${second}.uk`, ageMs: 1 }],
+    }) as string;
+    expect(text).not.toContain('(network failure');
+  });
+
+  it('notes the failure on every candidate of the failing site', () => {
+    const text = describeOpaqueScriptError(
+      env([script('https://cdn.tawk.to/a.js'), script('https://embed.tawk.to/a.js')]),
+      { recent: () => [{ host: 'vsb85.tawk.to', ageMs: 4 }] },
+    ) as string;
+    expect(text.match(/network failure to vsb85\.tawk\.to 4 ms before/g)).toHaveLength(2);
   });
 });

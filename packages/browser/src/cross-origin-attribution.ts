@@ -19,7 +19,7 @@ const MAX_TRACKED_FAILURES = 20;
 
 export interface AttributionEnv {
   performance?: { getEntriesByType(type: string): unknown[] };
-  location?: { origin: string };
+  location?: { origin: string; href?: string };
 }
 
 export interface RecentFailure {
@@ -33,9 +33,9 @@ export interface FailureTracker {
   clear(): void;
 }
 
-function parse(url: unknown): URL | undefined {
+function parse(url: unknown, base?: string): URL | undefined {
   try {
-    return new URL(String(url));
+    return new URL(String(url), base);
   } catch {
     return undefined;
   }
@@ -85,7 +85,11 @@ function siteOf(host: string): string {
  * Remembers hosts with a recent FAILED request, fed from the network capture's events. Bounded; the newest failure of a
  * host replaces its older one.
  */
-export function createFailureTracker(now: () => number = () => Date.now()): FailureTracker {
+export function createFailureTracker(
+  now: () => number = () => Date.now(),
+  /** The page URL a schemeless request URL (`//host/path`, `/path`) resolves against; the interceptor events carry the raw one. */
+  baseUrl: () => string | undefined = () => undefined,
+): FailureTracker {
   const failures = new Map<string, number>();
   return {
     observe(stage, event) {
@@ -94,7 +98,7 @@ export function createFailureTracker(now: () => number = () => Date.now()): Fail
           stage === 'error' ||
           (stage === 'complete' && typeof event.status === 'number' && event.status >= 400);
         if (!failed) return;
-        const host = parse(event.url)?.hostname.toLowerCase();
+        const host = parse(event.url, baseUrl())?.hostname.toLowerCase();
         if (host === undefined || host === '') return;
         const at = now();
         failures.delete(host);
@@ -179,7 +183,9 @@ export function describeOpaqueScriptError(
   try {
     const scripts = crossOriginScripts(env);
     const ownHost = parse(env.location?.origin)?.hostname.toLowerCase();
-    const recent = failures.recent(FAILURE_WINDOW_MS).filter((f) => f.host !== ownHost);
+    // The page's own site (its API, its CDN) fails routinely and says nothing about a third-party script.
+    const ownSite = ownHost === undefined ? undefined : siteOf(ownHost);
+    const recent = failures.recent(FAILURE_WINDOW_MS).filter((f) => siteOf(f.host) !== ownSite);
     const candidates: Candidate[] = [...scripts].map(([host, noCors]) => ({
       host,
       noCors,
@@ -202,7 +208,12 @@ export function describeOpaqueScriptError(
         lines.push(`  (+${candidates.length - MAX_CANDIDATES} more)`);
       }
     }
-    const unmatched = recent.find((f) => !candidates.some((c) => c.failure === f));
+    const unmatched = recent.find(
+      (f) =>
+        !candidates.some(
+          (c) => c.failure !== undefined && siteOf(c.failure.host) === siteOf(f.host),
+        ),
+    );
     if (unmatched !== undefined) {
       lines.push(
         `Recent failed network request: ${clip(unmatched.host)} ${unmatched.ageMs} ms before.`,

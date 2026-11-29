@@ -212,7 +212,7 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   readonly name = 'browser-window-error';
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'error' as const;
-  readonly #failures = createFailureTracker();
+  readonly #failures: ReturnType<typeof createFailureTracker>;
   readonly #window: WindowEvents;
   readonly #network: NetworkSource | undefined;
   #offNetwork: (() => void) | undefined;
@@ -220,6 +220,10 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   constructor(win: WindowEvents, origins?: AsyncOriginReporting, network?: NetworkSource) {
     super(win, origins);
     this.#window = win;
+    this.#failures = createFailureTracker(
+      undefined,
+      () => windowAttributionEnv(win).location?.href,
+    );
     this.#network = network;
   }
 

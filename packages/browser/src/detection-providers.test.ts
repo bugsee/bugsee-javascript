@@ -267,7 +267,7 @@ describe('createWindowErrorProvider', () => {
     const pageWindow = (entries: unknown[]) => {
       const w = fakeWindow();
       Object.assign(w.win, {
-        location: { origin: 'https://www.bugsee.com' },
+        location: { origin: 'https://www.bugsee.com', href: 'https://www.bugsee.com/page' },
         performance: { getEntriesByType: () => entries, now: () => 0 },
       });
       return w;
@@ -341,9 +341,38 @@ describe('createWindowErrorProvider', () => {
         lineno: 1,
         colno: 2,
       });
-      expect(requests[0]?.report.description).not.toContain('Opaque');
+      expect(requests[0]?.report.description).toBe(
+        '    at <anonymous> (https://app.test/p.js:1:2)',
+      );
       provider.stop();
       expect(net.size()).toBe(0);
+    });
+
+    it('resolves a schemeless failed request URL against the window page URL', () => {
+      const net = fakeNetwork();
+      const w = pageWindow([]);
+      const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+      net.emit('error', { mechanism: 'xhr', url: '//vsb85.tawk.to/poll' });
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toMatch(
+        /^Recent failed network request: vsb85\.tawk\.to /,
+      );
+    });
+
+    it('leaves an error that carries a thrown value undecorated', () => {
+      const w = pageWindow([
+        {
+          name: 'https://cdn.x.test/a.js',
+          initiatorType: 'script',
+          transferSize: 5,
+          responseEnd: 1,
+        },
+      ]);
+      const requests = started(createWindowErrorProvider(w.win));
+      const error = new Error('boom');
+      error.stack = 'Error: boom\n    at f (https://app.test/p.js:1:2)';
+      w.emit('error', { error, message: 'boom', filename: '', lineno: 0, colno: 0 });
+      expect(requests[0]?.report.description).toBe('    at f (https://app.test/p.js:1:2)');
     });
 
     it('forgets failures when stopped, so a restart starts clean', () => {
