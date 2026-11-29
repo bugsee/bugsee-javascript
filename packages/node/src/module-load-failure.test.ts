@@ -5,6 +5,7 @@ import {
   IMPORT_FRAME_FUNCTION,
   moduleLoadFrameEnricher,
   REQUIRE_FRAME_FUNCTION,
+  withModuleLoadFrames,
 } from './module-load-failure';
 
 // Shapes copied from what node 26 and bun 1.4 really produce (see the module's header).
@@ -50,6 +51,14 @@ function bunBuildError(column: number | null = 17): Error {
         position: { file: '/app/syntax.mjs', line: 1, column: column ?? undefined },
       },
     ],
+  });
+}
+
+function bunBuildErrorAt(file: string): Error {
+  const error = new Error('1 error building');
+  error.name = 'AggregateError';
+  return Object.assign(error, {
+    errors: [{ name: 'BuildMessage', position: { file, line: 1, column: 1 } }],
   });
 }
 
@@ -212,8 +221,53 @@ describe('moduleLoadFrameEnricher', () => {
 
   it('is the only frame when the runtime gave none (bun)', () => {
     expect(moduleLoadFrameEnricher(bunResolve(), [])).toEqual([
-      { function: IMPORT_FRAME_FUNCTION, file: './nope-dep.mjs' },
+      { function: IMPORT_FRAME_FUNCTION, file: '/app/nope-dep.mjs' },
     ]);
+  });
+
+  it('resolves a relative specifier against its importer, so two importers of ./util.mjs do not share a frame', () => {
+    const a = moduleLoadFrameEnricher(
+      bunResolve({ specifier: './util.mjs', referrer: '/app/a/main.mjs' }),
+      [],
+    );
+    const b = moduleLoadFrameEnricher(
+      bunResolve({ specifier: '../util.mjs', referrer: 'file:///app/b/main.mjs' }),
+      [],
+    );
+    expect(a[0]?.file).toBe('/app/a/util.mjs');
+    expect(b[0]?.file).toBe('/app/util.mjs');
+  });
+
+  it('leaves a relative specifier as said when the importer is not absolute', () => {
+    expect(
+      moduleLoadFrameEnricher(bunResolve({ specifier: './util.mjs', referrer: 'main.mjs' }), [])[0]
+        ?.file,
+    ).toBe('./util.mjs');
+    const noImporter = Object.assign(new Error('Cannot find module'), {
+      name: 'ResolveMessage',
+      specifier: './util.mjs',
+    });
+    expect(moduleLoadFrameEnricher(noImporter, [])[0]?.file).toBe('./util.mjs');
+  });
+
+  it('does not truncate real paths that contain # or ?', () => {
+    const file = (extra: Record<string, unknown>) =>
+      moduleLoadFrameEnricher(bunResolve(extra), [])[0]?.file;
+    expect(file({ specifier: './nope.mjs', referrer: '/Users/me/C#/app/main.mjs' })).toBe(
+      '/Users/me/C#/app/nope.mjs',
+    );
+    expect(moduleLoadFrameEnricher(bunBuildErrorAt('/srv/build#42/a?b.mjs'), [])[0]?.file).toBe(
+      '/srv/build#42/a?b.mjs',
+    );
+  });
+
+  it('drops a query / fragment from the specifier but keeps a package imports alias', () => {
+    const file = (specifier: string) =>
+      moduleLoadFrameEnricher(bunResolve({ specifier, referrer: '/app/dep.mjs' }), [])[0]?.file;
+    expect(file('./nope.mjs?token=SECRET')).toBe('/app/nope.mjs');
+    expect(file('./nope.mjs#frag=SECRET')).toBe('/app/nope.mjs');
+    expect(file('https://cdn.example.com/x.mjs?sig=SECRET')).not.toContain('SECRET');
+    expect(file('#internal/x')).toBe('#internal/x');
   });
 
   it('names a require()', () => {
@@ -518,5 +572,33 @@ describe('probed Node message shapes (v26)', () => {
       ),
     );
     expect(failure?.module).toBe('/r/foo/a in b/c');
+  });
+});
+
+describe('withModuleLoadFrames', () => {
+  const missing = () => bunResolve();
+  const mark = (file: string) =>
+    ({ file, line: 1, column: 1 }) as import('@bugsee/core').StackFrame;
+
+  it('adds the failed module when no other enricher is configured', () => {
+    const out = withModuleLoadFrames()(missing(), [], { depth: 0 });
+    expect(out).toHaveLength(1);
+    expect(out[0]?.file).toContain('nope-dep.mjs');
+  });
+
+  it('runs the configured enrichers first, so the failed module ends up ahead of what they produced', () => {
+    const seen: number[] = [];
+    const configured = (_e: unknown, frames: import('@bugsee/core').StackFrame[]) => {
+      seen.push(frames.length);
+      return [...frames, mark('locals.js')];
+    };
+    const out = withModuleLoadFrames(configured)(missing(), [], { depth: 0 });
+    expect(seen).toEqual([0]); // the configured enricher saw the runtime's frames, before the failed module was added
+    expect(out.map((f) => f.file)).toEqual([expect.stringContaining('nope-dep.mjs'), 'locals.js']);
+  });
+
+  it('leaves an unrelated error as the configured enrichers left it', () => {
+    const frames = [mark('app.js')];
+    expect(withModuleLoadFrames()(new Error('x'), frames, { depth: 0 })).toBe(frames);
   });
 });

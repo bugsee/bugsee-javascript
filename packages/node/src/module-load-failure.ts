@@ -1,3 +1,4 @@
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FrameEnricher, StackFrame } from '@bugsee/core';
 import { parseLocation } from '@bugsee/core';
@@ -206,8 +207,9 @@ export function detectModuleLoadFailure(value: unknown): ModuleLoadFailure | und
     exportedModule =
       pkg === undefined ? exported?.[1] : subpath === undefined ? pkg : `${pkg}/${subpath}`;
   }
+  const specifier = str(value, 'specifier');
   const module =
-    str(value, 'specifier') ??
+    (specifier !== undefined ? stripQuery(specifier) : undefined) ??
     (url !== undefined ? toPath(url) : undefined) ??
     exportedModule ??
     (NOT_FOUND.exec(message) ??
@@ -246,12 +248,31 @@ export function detectModuleLoadFailure(value: unknown): ModuleLoadFailure | und
   };
 }
 
+/**
+ * Drop the query / fragment from a SPECIFIER (`./x.mjs?token=...`): it can carry a secret and is not part of the module's identity.
+ * Only for a value the runtime reported as a specifier, never for a real filesystem path (`/srv/build#42/x.mjs` is legal). A
+ * leading `#` is a package `imports` alias (`#internal/x`), not a fragment.
+ */
+function stripQuery(specifier: string): string {
+  return specifier.replace(/(?!^)[?#].*$/s, '');
+}
+
 function scrub(path: string): string {
   // A `data:` / `blob:` specifier IS its payload (inline source, possibly a secret): keep the scheme, drop the rest.
   const inline = /^(data|blob):/i.exec(path);
   if (inline !== null) return `${(inline[1] as string).toLowerCase()}:<elided>`;
   const file = parseLocation(path).file ?? path;
   return file.length > MAX_SPECIFIER ? `${file.slice(0, MAX_SPECIFIER)}...` : file;
+}
+
+/**
+ * A relative specifier is only meaningful next to its importer: two files that both fail on `./util.mjs` must not share a frame.
+ * Resolved against the importer when that is an absolute path or `file:` URL; anything else is left as the runtime said it.
+ */
+function qualified(module: string, importer: string | undefined): string {
+  if (importer === undefined || !/^\.\.?\//.test(module)) return module;
+  const from = toPath(importer);
+  return isAbsolute(from) ? resolve(dirname(from), module) : module;
 }
 
 /** The frame that stands for the failed load, placed at the top of the stack so the report names it. */
@@ -271,13 +292,14 @@ function failureFrame(failure: ModuleLoadFailure): StackFrame | undefined {
         : failure.via === 'import'
           ? IMPORT_FRAME_FUNCTION
           : LOAD_FRAME_FUNCTION,
-    file: scrub(failure.module),
+    file: scrub(qualified(failure.module, failure.importer)),
   };
 }
 
 /**
  * A frame enricher that puts the failed module (or the syntax error's position) FIRST. The frames the runtime did give are kept
  * after it: they are loader internals, but they are the only stack there is, and a frame that is already first is not repeated.
+ * The added frame sits at the TOP, so a caller-supplied `skipFrames` (only user code passes it; adapters do not) can hide it.
  */
 export const moduleLoadFrameEnricher: FrameEnricher = (error, frames) => {
   const failure = detectModuleLoadFailure(error);
@@ -287,6 +309,20 @@ export const moduleLoadFrameEnricher: FrameEnricher = (error, frames) => {
   if (first !== undefined && first.file === added.file && first.line === added.line) return frames;
   return [added, ...frames];
 };
+
+/**
+ * Any frame enrichers the platform configured (locals, source context), then the failed module LAST so it sees the runtime's own
+ * frames. The one definition of that order: the uncaught-error providers and the client (`logException`, so every framework
+ * adapter's error boundary) both build their enricher with it, so neither path can forget the failed module.
+ */
+export function withModuleLoadFrames(enrichFrames?: FrameEnricher): FrameEnricher {
+  return (error, frames, info) =>
+    moduleLoadFrameEnricher(
+      error,
+      enrichFrames === undefined ? frames : enrichFrames(error, frames, info),
+      info,
+    );
+}
 
 /** Description lines for a module-load error, or undefined when `value` is not one. */
 export function describeModuleLoadFailure(value: unknown): string | undefined {
