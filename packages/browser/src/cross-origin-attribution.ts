@@ -20,6 +20,8 @@ const MAX_TRACKED_FAILURES = 20;
 export interface AttributionEnv {
   performance?: { getEntriesByType(type: string): unknown[] };
   location?: { origin: string; href?: string };
+  /** The window's document: its `baseURI` (a `<base href>` may differ from `location`) resolves relative request URLs. */
+  document?: { baseURI?: string };
 }
 
 export interface RecentFailure {
@@ -44,7 +46,6 @@ function parse(url: unknown, base?: string): URL | undefined {
 // Shared hosting suffixes where unrelated tenants share a two-label name (`d1.cloudfront.net` vs `d2.cloudfront.net`).
 const SHARED_SUFFIXES = new Set([
   'cloudfront.net',
-  'amazonaws.com',
   'github.io',
   'herokuapp.com',
   'azurewebsites.net',
@@ -77,6 +78,8 @@ function siteOf(host: string): string {
   const compound =
     (labels[labels.length - 1] ?? '').length === 2 &&
     COMPOUND_SECOND_LEVELS.has(labels[labels.length - 2] ?? '');
+  // AWS names tenants at varying depth (`bucket.s3.us-west-2.amazonaws.com`): with the boundary unknown keep the whole host.
+  if (labels.slice(-2).join('.') === 'amazonaws.com') return labels.join('.');
   const shared = SHARED_SUFFIXES.has(labels.slice(-2).join('.'));
   return labels.slice(compound || shared ? -3 : -2).join('.');
 }

@@ -538,7 +538,6 @@ describe('attribution robustness and table details', () => {
 
   it.each([
     'cloudfront.net',
-    'amazonaws.com',
     'github.io',
     'herokuapp.com',
     'azurewebsites.net',
@@ -634,5 +633,25 @@ describe('attribution of a failure hidden behind the cap', () => {
     const all = describeOpaqueScriptError(env(entries), { recent: () => many }) as string;
     expect(all).toContain('(+1 more)');
     expect(all).toContain('Recent failed network request: api.h5.test 6 ms before.');
+  });
+});
+
+describe('multi-label AWS hosts', () => {
+  it('keeps tenants of regional amazonaws.com endpoints apart', () => {
+    const text = describeOpaqueScriptError(
+      env([script('https://tenant-a.s3.us-west-2.amazonaws.com/x.js')]),
+      {
+        recent: () => [
+          { host: 'tenant-b.s3.us-west-2.amazonaws.com', ageMs: 1 },
+          { host: 'abc.execute-api.us-west-2.amazonaws.com', ageMs: 2 },
+        ],
+      },
+    ) as string;
+    expect(text).not.toContain('(network failure');
+    const same = describeOpaqueScriptError(
+      env([script('https://tenant-a.s3.us-west-2.amazonaws.com/x.js')]),
+      { recent: () => [{ host: 'tenant-a.s3.us-west-2.amazonaws.com', ageMs: 1 }] },
+    ) as string;
+    expect(same).toContain('(network failure to tenant-a.s3.us-west-2.amazonaws.com 1 ms before)');
   });
 });

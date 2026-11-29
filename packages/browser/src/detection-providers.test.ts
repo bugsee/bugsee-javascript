@@ -375,6 +375,18 @@ describe('createWindowErrorProvider', () => {
       expect(requests[0]?.report.description).toBe('    at f (https://app.test/p.js:1:2)');
     });
 
+    it('resolves a relative request URL against the document base URL (<base href>), not the page URL', () => {
+      const net = fakeNetwork();
+      const w = pageWindow([]);
+      Object.assign(w.win, { document: { baseURI: 'https://widget.test/' } });
+      const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+      net.emit('error', { mechanism: 'xhr', url: '/poll' });
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toMatch(
+        /^Recent failed network request: widget\.test /,
+      );
+    });
+
     it('forgets failures when stopped, so a restart starts clean', () => {
       const net = fakeNetwork();
       const w = pageWindow([]);

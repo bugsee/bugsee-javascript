@@ -172,7 +172,7 @@ function describeErrorEvent(
 function windowAttributionEnv(win: WindowEvents): AttributionEnv {
   const w = win as Partial<AttributionEnv>;
   try {
-    return { performance: w.performance, location: w.location };
+    return { performance: w.performance, location: w.location, document: w.document };
   } catch {
     return {};
   }
@@ -221,10 +221,11 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   constructor(win: WindowEvents, origins?: AsyncOriginReporting, network?: NetworkSource) {
     super(win, origins);
     this.#window = win;
-    this.#failures = createFailureTracker(
-      undefined,
-      () => windowAttributionEnv(win).location?.href,
-    );
+    this.#failures = createFailureTracker(undefined, () => {
+      const env = windowAttributionEnv(win);
+      // Relative request URLs resolve against the document base URL (`<base href>`), not the page URL.
+      return env.document?.baseURI ?? env.location?.href;
+    });
     this.#network = network;
   }
 
