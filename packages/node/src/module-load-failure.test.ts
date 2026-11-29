@@ -213,8 +213,42 @@ describe('moduleLoadFrameEnricher', () => {
 
   it('is the only frame when the runtime gave none (bun)', () => {
     expect(moduleLoadFrameEnricher(bunResolve(), [])).toEqual([
-      { function: IMPORT_FRAME_FUNCTION, file: './nope-dep.mjs' },
+      { function: IMPORT_FRAME_FUNCTION, file: '/app/nope-dep.mjs' },
     ]);
+  });
+
+  it('resolves a relative specifier against its importer, so two importers of ./util.mjs do not share a frame', () => {
+    const a = moduleLoadFrameEnricher(
+      bunResolve({ specifier: './util.mjs', referrer: '/app/a/main.mjs' }),
+      [],
+    );
+    const b = moduleLoadFrameEnricher(
+      bunResolve({ specifier: '../util.mjs', referrer: 'file:///app/b/main.mjs' }),
+      [],
+    );
+    expect(a[0]?.file).toBe('/app/a/util.mjs');
+    expect(b[0]?.file).toBe('/app/util.mjs');
+  });
+
+  it('leaves a relative specifier as said when the importer is not absolute', () => {
+    expect(
+      moduleLoadFrameEnricher(bunResolve({ specifier: './util.mjs', referrer: 'main.mjs' }), [])[0]
+        ?.file,
+    ).toBe('./util.mjs');
+    const noImporter = Object.assign(new Error('Cannot find module'), {
+      name: 'ResolveMessage',
+      specifier: './util.mjs',
+    });
+    expect(moduleLoadFrameEnricher(noImporter, [])[0]?.file).toBe('./util.mjs');
+  });
+
+  it('drops a query / fragment from the specifier but keeps a package imports alias', () => {
+    const file = (specifier: string) =>
+      moduleLoadFrameEnricher(bunResolve({ specifier, referrer: '/app/dep.mjs' }), [])[0]?.file;
+    expect(file('./nope.mjs?token=SECRET')).toBe('/app/nope.mjs');
+    expect(file('./nope.mjs#frag=SECRET')).toBe('/app/nope.mjs');
+    expect(file('https://cdn.example.com/x.mjs?sig=SECRET')).not.toContain('SECRET');
+    expect(file('#internal/x')).toBe('#internal/x');
   });
 
   it('names a require()', () => {
