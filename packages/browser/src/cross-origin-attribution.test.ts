@@ -184,6 +184,17 @@ describe('describeOpaqueScriptError', () => {
     expect(v6).not.toContain('(network failure');
   });
 
+  it('does not merge unrelated tenants of a shared hosting suffix', () => {
+    const text = describeOpaqueScriptError(env([script('https://d111.cloudfront.net/a.js')]), {
+      recent: () => [{ host: 'd222.cloudfront.net', ageMs: 1 }],
+    }) as string;
+    expect(text).not.toContain('(network failure');
+    const same = describeOpaqueScriptError(env([script('https://d111.cloudfront.net/a.js')]), {
+      recent: () => [{ host: 'd111.cloudfront.net', ageMs: 1 }],
+    }) as string;
+    expect(same).toContain('(network failure to d111.cloudfront.net 1 ms before)');
+  });
+
   it('names a recent cross-origin failure even when no script matches it, but not a same-host one', () => {
     const text = describeOpaqueScriptError(env([]), {
       recent: () => [
@@ -199,7 +210,7 @@ describe('describeOpaqueScriptError', () => {
       env([script('https://cdn.nocors.test/a.js', { transferSize: 0 })]),
       noFailures,
     ) as string;
-    expect(text).toContain('Hint: cdn.nocors.test likely loaded without CORS');
+    expect(text).toContain('Hint: cdn.nocors.test likely withheld its timing details');
     expect(text).toContain('crossorigin="anonymous"');
     expect(text).toContain('Access-Control-Allow-Origin');
   });
@@ -219,6 +230,8 @@ describe('describeOpaqueScriptError', () => {
 
   it('gives no CORS hint for a script with a transfer size, a failed status, or no finish time', () => {
     for (const extra of [
+      { transferSize: 0, encodedBodySize: 10 }, // a cached, timing-allowed script keeps its body sizes
+      { transferSize: 0, decodedBodySize: 10 },
       { transferSize: 10 },
       { transferSize: 0, responseStatus: 404 },
       { transferSize: 0, responseEnd: 0 },
@@ -231,7 +244,14 @@ describe('describeOpaqueScriptError', () => {
       expect(text).not.toContain('crossorigin');
     }
     const ok = describeOpaqueScriptError(
-      env([script('https://cdn.test/a.js', { transferSize: 0, responseStatus: 200 })]),
+      env([
+        script('https://cdn.test/a.js', {
+          transferSize: 0,
+          encodedBodySize: 0,
+          decodedBodySize: 0,
+          responseStatus: 200,
+        }),
+      ]),
       noFailures,
     ) as string;
     expect(ok).toContain('crossorigin');

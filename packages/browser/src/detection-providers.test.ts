@@ -295,7 +295,7 @@ describe('createWindowErrorProvider', () => {
 
       const report = requests[0]?.report;
       expect(report?.summary).toBe('Script error.');
-      expect(report?.description).toMatch(/^Opaque cross-origin script error/);
+      expect(report?.description).toMatch(/^No source information was available/);
       expect(report?.description).toMatch(
         /embed\.tawk\.to \(network failure to vsb85\.tawk\.to \d+ ms before\)/,
       );

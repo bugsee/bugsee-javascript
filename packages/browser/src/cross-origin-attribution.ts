@@ -41,6 +41,21 @@ function parse(url: unknown): URL | undefined {
   }
 }
 
+// Shared hosting suffixes where unrelated tenants share a two-label name (`d1.cloudfront.net` vs `d2.cloudfront.net`).
+const SHARED_SUFFIXES = new Set([
+  'cloudfront.net',
+  'amazonaws.com',
+  'github.io',
+  'herokuapp.com',
+  'azurewebsites.net',
+  'vercel.app',
+  'netlify.app',
+  'pages.dev',
+  'workers.dev',
+  'web.app',
+  'firebaseapp.com',
+]);
+
 // Second-level labels that are public suffix parts under a ccTLD (`co.uk`, `com.au`), NOT any short label: `sap.de` is a site.
 const COMPOUND_SECOND_LEVELS = new Set([
   'co',
@@ -62,7 +77,8 @@ function siteOf(host: string): string {
   const compound =
     (labels[labels.length - 1] ?? '').length === 2 &&
     COMPOUND_SECOND_LEVELS.has(labels[labels.length - 2] ?? '');
-  return labels.slice(compound ? -3 : -2).join('.');
+  const shared = SHARED_SUFFIXES.has(labels.slice(-2).join('.'));
+  return labels.slice(compound || shared ? -3 : -2).join('.');
 }
 
 /**
@@ -115,6 +131,8 @@ interface ResourceEntryLike {
   name?: unknown;
   initiatorType?: unknown;
   transferSize?: unknown;
+  encodedBodySize?: unknown;
+  decodedBodySize?: unknown;
   responseEnd?: unknown;
   responseStatus?: unknown;
 }
@@ -135,6 +153,9 @@ function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
     // Finished loading, not an error status, yet zero transfer size: what a response without Timing-Allow-Origin looks like.
     const noCors =
       entry.transferSize === 0 &&
+      // A cache hit of a timing-allowed script also reports zero transfer but keeps its body sizes.
+      !(typeof entry.encodedBodySize === 'number' && entry.encodedBodySize > 0) &&
+      !(typeof entry.decodedBodySize === 'number' && entry.decodedBodySize > 0) &&
       typeof entry.responseEnd === 'number' &&
       entry.responseEnd > 0 &&
       !(typeof entry.responseStatus === 'number' && entry.responseStatus >= 400);
@@ -169,7 +190,7 @@ export function describeOpaqueScriptError(
     const lines: string[] = [];
     if (candidates.length > 0) {
       lines.push(
-        'Opaque cross-origin script error: the browser withheld the source. Third-party script hosts on this page (candidates, not verified):',
+        'No source information was available for this error (typical of a cross-origin script). Third-party script hosts on this page (candidates, not verified):',
       );
       for (const c of candidates.slice(0, MAX_CANDIDATES)) {
         const note = c.failure
@@ -190,8 +211,8 @@ export function describeOpaqueScriptError(
     const noCors = candidates.filter((c) => c.noCors).slice(0, 2);
     if (noCors.length > 0) {
       lines.push(
-        `Hint: ${noCors.map((c) => clip(c.host)).join(', ')} likely loaded without CORS (zero transfer size). ` +
-          'Adding crossorigin="anonymous" to its <script> tag and Access-Control-Allow-Origin on its server would expose the real error.',
+        `Hint: ${noCors.map((c) => clip(c.host)).join(', ')} likely withheld its timing details (zero transfer size; probably no CORS / Timing-Allow-Origin). ` +
+          'Adding crossorigin="anonymous" to its <script> tag and Access-Control-Allow-Origin on its server would likely expose the real error.',
       );
     }
     return lines.length === 0 ? undefined : lines.join('\n');
