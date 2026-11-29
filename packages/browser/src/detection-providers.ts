@@ -1,4 +1,4 @@
-import type { AsyncOriginReporting } from '@bugsee/capture';
+import type { AsyncOriginReporting, NetworkSource } from '@bugsee/capture';
 import type { CrashJson, DetectionProvider, StackFrame } from '@bugsee/core';
 import {
   applyDebugIds,
@@ -10,6 +10,11 @@ import {
   parseLocation,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
+import {
+  type AttributionEnv,
+  createFailureTracker,
+  describeOpaqueScriptError,
+} from './cross-origin-attribution';
 import { parseStack } from './stack';
 import {
   createBrowserFrameEnricher,
@@ -148,6 +153,7 @@ function crashOfErrorEvent(event: ErrorEvent, origins?: AsyncOriginReporting): C
 function describeErrorEvent(
   event: ErrorEvent,
   origins?: AsyncOriginReporting,
+  opaqueContext?: () => string | undefined,
 ): { summary: string; description?: string } {
   if (event.error != null) {
     return describeError(event.error, origins);
@@ -156,7 +162,19 @@ function describeErrorEvent(
   if (event.filename) {
     return { summary, description: formatStack([errorEventFrame(event)]) };
   }
-  return { summary };
+  // Opaque: non-authoritative attribution (candidate third-party hosts, a recent failed request, a CORS hint).
+  const attribution = opaqueContext?.();
+  return attribution === undefined ? { summary } : { summary, description: attribution };
+}
+
+/** Page globals through a guarded cast (a worker has `performance` but a different `location`; either may be absent). */
+function hostAttributionEnv(): AttributionEnv {
+  const g = globalThis as unknown as Partial<AttributionEnv>;
+  try {
+    return { performance: g.performance, location: g.location };
+  } catch {
+    return {};
+  }
 }
 
 abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
@@ -194,10 +212,33 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   readonly name = 'browser-window-error';
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'error' as const;
+  readonly #failures = createFailureTracker();
+  readonly #network: NetworkSource | undefined;
+  #offNetwork: (() => void) | undefined;
+
+  constructor(win: WindowEvents, origins?: AsyncOriginReporting, network?: NetworkSource) {
+    super(win, origins);
+    this.#network = network;
+  }
+
+  protected override onStart(): void {
+    super.onStart();
+    // Feeds the attribution of an opaque cross-origin error: hosts with a failed request just before it.
+    this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
+  }
+
+  protected override onStop(): void {
+    super.onStop();
+    this.#offNetwork?.();
+    this.#offNetwork = undefined;
+    this.#failures.clear();
+  }
 
   protected onDetected(event: Event): void {
     const errorEvent = event as ErrorEvent;
-    const { summary, description } = describeErrorEvent(errorEvent, this.origins);
+    const { summary, description } = describeErrorEvent(errorEvent, this.origins, () =>
+      describeOpaqueScriptError(hostAttributionEnv(), this.#failures),
+    );
     // The thrown value (absent for a cross-origin "Script error." → no crash.json).
     const crash = crashOfErrorEvent(errorEvent, this.origins);
     this.handleReportingRequest(
@@ -237,8 +278,9 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
 export function createWindowErrorProvider(
   win: WindowEvents = window,
   origins?: AsyncOriginReporting,
+  network?: NetworkSource,
 ): DetectionProvider {
-  return new WindowErrorProvider(win, origins);
+  return new WindowErrorProvider(win, origins, network);
 }
 
 /** Detect a window `unhandledrejection` event and report it as an error. */

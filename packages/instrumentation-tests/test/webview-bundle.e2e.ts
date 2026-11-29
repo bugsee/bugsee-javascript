@@ -42,9 +42,13 @@ const KB = 1024;
 // the same failure, so the context is kept rather than split out. Raised again, on purpose (2026-11-29), to 210 KiB raw (gzip budget
 // unchanged): the browser tier's environment gaps (UA-CH / permissions / WebGPU / navigator hints, `environment-extras`) and the
 // stackless-frame enricher now wired into the WebView client together took the bundle to 208.1 KiB raw against 208, by 119 bytes.
+// Raised again, on purpose (2026-11-29), to 72 KiB gzip / 214 KiB raw: the attribution for an opaque cross-origin "Script error."
+// (`cross-origin-attribution`: candidate third-party script hosts, a recent failed request, a missing-CORS hint) is shared with
+// the WebView's window error provider and added about 2.7 KB raw / 0.5 KB gzip (210.9 KiB / 71.4 KiB measured). A page inside a
+// WebView loads the same third-party widgets, so it is kept rather than split out.
 // The artifact size stays logged by the test below.
-const GZIP_BUDGET = 71 * KB;
-const RAW_BUDGET = 210 * KB;
+const GZIP_BUDGET = 72 * KB;
+const RAW_BUDGET = 214 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 

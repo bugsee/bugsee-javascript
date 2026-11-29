@@ -1,0 +1,186 @@
+import type { NetworkEvent } from '@bugsee/protocol';
+
+// Best-effort ATTRIBUTION for an opaque cross-origin "Script error." (no `error`, no `filename`). The browser hides
+// everything about such an error on purpose, so the page cannot say which script threw. What it CAN do is list the
+// likely suspects from data it already holds, clearly labelled as non-authoritative:
+//  - cross-origin script hosts from Resource Timing (HOST ONLY — never path/query/fragment: third-party script URLs
+//    routinely carry tokens or account ids, and the host is enough to recognise the vendor);
+//  - ranked first: a host with a failed network request (fetch/xhr/ws/sse error, or a 4xx/5xx) in the SDK's own
+//    network capture just before the error, matched by site (a widget's script host and its socket host differ);
+//  - a "likely no CORS" hint when a cross-origin script finished loading yet reports a zero transfer size.
+// It only produces report description text — no new wire field, and the crash frame stays the single fixed
+// `at <cross-origin script>` so grouping is unchanged. Everything here is pure reads that never throw.
+
+/** A failure counts as "just before the error" within this window. */
+export const FAILURE_WINDOW_MS = 5000;
+const MAX_CANDIDATES = 5;
+const MAX_HOST_LENGTH = 100;
+const MAX_TRACKED_FAILURES = 20;
+
+export interface AttributionEnv {
+  performance?: { getEntriesByType(type: string): unknown[] };
+  location?: { origin: string };
+}
+
+export interface RecentFailure {
+  host: string;
+  ageMs: number;
+}
+
+export interface FailureTracker {
+  observe(stage: string, event: NetworkEvent): void;
+  recent(windowMs: number): RecentFailure[];
+  clear(): void;
+}
+
+function parse(url: unknown): URL | undefined {
+  try {
+    return new URL(String(url));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Registrable-ish site key: last two labels (three under a short ccTLD pair like `co.uk`); an IP stays whole. */
+function siteOf(host: string): string {
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return host;
+  const labels = host.split('.');
+  const second = labels[labels.length - 2];
+  const keep = (labels[labels.length - 1] ?? '').length === 2 && (second ?? '').length <= 3 ? 3 : 2;
+  return labels.slice(-keep).join('.');
+}
+
+/**
+ * Remembers hosts with a recent FAILED request, fed from the network capture's events. Bounded; the newest failure of a
+ * host replaces its older one.
+ */
+export function createFailureTracker(now: () => number = () => Date.now()): FailureTracker {
+  const failures = new Map<string, number>();
+  return {
+    observe(stage, event) {
+      try {
+        const failed =
+          stage === 'error' ||
+          (stage === 'complete' && typeof event.status === 'number' && event.status >= 400);
+        if (!failed) return;
+        const host = parse(event.url)?.hostname.toLowerCase();
+        if (host === undefined || host === '') return;
+        const at = now();
+        failures.delete(host);
+        failures.set(host, at);
+        if (failures.size > MAX_TRACKED_FAILURES) {
+          failures.delete(failures.keys().next().value as string);
+        }
+      } catch {
+        // best effort: a failing clock or odd event never reaches the application's request
+      }
+    },
+    recent(windowMs) {
+      try {
+        const at = now();
+        return [...failures]
+          .map(([host, when]) => ({ host, ageMs: Math.max(0, at - when) }))
+          .filter((f) => f.ageMs <= windowMs)
+          .reverse();
+      } catch {
+        return [];
+      }
+    },
+    clear: () => failures.clear(),
+  };
+}
+
+interface Candidate {
+  host: string;
+  failure?: RecentFailure;
+  noCors: boolean;
+}
+
+interface ResourceEntryLike {
+  name?: unknown;
+  initiatorType?: unknown;
+  transferSize?: unknown;
+  responseEnd?: unknown;
+  responseStatus?: unknown;
+}
+
+/** Cross-origin script host → "looks like it loaded without CORS". */
+function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
+  const hosts = new Map<string, boolean>();
+  const origin = env.location?.origin;
+  if (typeof origin !== 'string') return hosts;
+  const entries = env.performance?.getEntriesByType('resource');
+  if (!Array.isArray(entries)) return hosts;
+  for (const raw of entries) {
+    const entry = raw as ResourceEntryLike | null;
+    if (entry === null || typeof entry !== 'object' || entry.initiatorType !== 'script') continue;
+    const url = parse(entry.name);
+    if (url === undefined || (url.protocol !== 'http:' && url.protocol !== 'https:')) continue;
+    if (url.origin === origin) continue;
+    // Finished loading, not an error status, yet zero transfer size: what a response without Timing-Allow-Origin looks like.
+    const noCors =
+      entry.transferSize === 0 &&
+      typeof entry.responseEnd === 'number' &&
+      entry.responseEnd > 0 &&
+      !(typeof entry.responseStatus === 'number' && entry.responseStatus >= 400);
+    const host = url.hostname.toLowerCase();
+    hosts.set(host, (hosts.get(host) ?? false) || noCors);
+  }
+  return hosts;
+}
+
+const clip = (host: string): string =>
+  host.length > MAX_HOST_LENGTH ? `${host.slice(0, MAX_HOST_LENGTH)}…` : host;
+
+/**
+ * The description text for an opaque cross-origin script error, or undefined when nothing useful is known.
+ * Never throws.
+ */
+export function describeOpaqueScriptError(
+  env: AttributionEnv,
+  failures: { recent(windowMs: number): RecentFailure[] },
+): string | undefined {
+  try {
+    const scripts = crossOriginScripts(env);
+    const ownHost = parse(env.location?.origin)?.hostname.toLowerCase();
+    const recent = failures.recent(FAILURE_WINDOW_MS).filter((f) => f.host !== ownHost);
+    const candidates: Candidate[] = [...scripts].map(([host, noCors]) => ({
+      host,
+      noCors,
+      failure: recent.find((f) => siteOf(f.host) === siteOf(host)),
+    }));
+    const rank = (c: Candidate): number => (c.failure ? 0 : c.noCors ? 1 : 2);
+    candidates.sort((a, b) => rank(a) - rank(b)); // stable: ties keep load order
+    const lines: string[] = [];
+    if (candidates.length > 0) {
+      lines.push(
+        'Opaque cross-origin script error: the browser withheld the source. Third-party script hosts on this page (candidates, not verified):',
+      );
+      for (const c of candidates.slice(0, MAX_CANDIDATES)) {
+        const note = c.failure
+          ? ` (network failure to ${clip(c.failure.host)} ${c.failure.ageMs} ms before)`
+          : '';
+        lines.push(`  ${clip(c.host)}${note}`);
+      }
+      if (candidates.length > MAX_CANDIDATES) {
+        lines.push(`  (+${candidates.length - MAX_CANDIDATES} more)`);
+      }
+    }
+    const unmatched = recent.find((f) => !candidates.some((c) => c.failure === f));
+    if (unmatched !== undefined) {
+      lines.push(
+        `Recent failed network request: ${clip(unmatched.host)} ${unmatched.ageMs} ms before.`,
+      );
+    }
+    const noCors = candidates.filter((c) => c.noCors).slice(0, 2);
+    if (noCors.length > 0) {
+      lines.push(
+        `Hint: ${noCors.map((c) => clip(c.host)).join(', ')} likely loaded without CORS (zero transfer size). ` +
+          'Adding crossorigin="anonymous" to its <script> tag and Access-Control-Allow-Origin on its server would expose the real error.',
+      );
+    }
+    return lines.length === 0 ? undefined : lines.join('\n');
+  } catch {
+    return undefined;
+  }
+}

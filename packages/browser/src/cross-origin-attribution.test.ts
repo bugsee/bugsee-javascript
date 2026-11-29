@@ -1,0 +1,272 @@
+import type { NetworkEvent } from '@bugsee/protocol';
+import { describe, expect, it } from 'vitest';
+import {
+  type AttributionEnv,
+  createFailureTracker,
+  describeOpaqueScriptError,
+} from './cross-origin-attribution';
+
+const ev = (p: Partial<NetworkEvent>): NetworkEvent =>
+  ({
+    timestamp: 0,
+    id: '1',
+    sequence: '1',
+    mechanism: 'ws',
+    url: '',
+    method: 'GET',
+    type: 'error',
+    ...p,
+  }) as NetworkEvent;
+
+function env(entries: unknown[]): AttributionEnv {
+  return {
+    performance: { getEntriesByType: () => entries },
+    location: { origin: 'https://app.test' },
+  };
+}
+const script = (name: string, extra: Record<string, unknown> = {}) => ({
+  name,
+  initiatorType: 'script',
+  transferSize: 1000,
+  responseEnd: 10,
+  ...extra,
+});
+const noFailures = { recent: () => [] };
+
+describe('createFailureTracker', () => {
+  it('records failed stages with their age, newest first, and ignores healthy traffic', () => {
+    let t = 1000;
+    const tr = createFailureTracker(() => t);
+    tr.observe('complete', ev({ mechanism: 'fetch', url: 'https://ok.test/a', status: 200 }));
+    tr.observe('complete', ev({ mechanism: 'fetch', url: 'https://nostatus.test/a' }));
+    tr.observe('before', ev({ mechanism: 'fetch', url: 'https://before.test/a' }));
+    tr.observe('error', ev({ url: 'wss://A.tawk.to/s?token=SECRET' }));
+    t = 1500;
+    tr.observe('complete', ev({ mechanism: 'fetch', url: 'https://api.test/x', status: 503 }));
+    t = 1504;
+    expect(tr.recent(5000)).toEqual([
+      { host: 'api.test', ageMs: 4 },
+      { host: 'a.tawk.to', ageMs: 504 },
+    ]);
+  });
+
+  it('treats status 400 as failed but 399 as not', () => {
+    const tr = createFailureTracker(() => 0);
+    tr.observe('complete', ev({ url: 'https://a.test/', status: 399 }));
+    tr.observe('complete', ev({ url: 'https://b.test/', status: 400 }));
+    expect(tr.recent(5000).map((f) => f.host)).toEqual(['b.test']);
+  });
+
+  it('drops failures older than the window (inclusive) and refreshes a repeated host', () => {
+    let t = 0;
+    const tr = createFailureTracker(() => t);
+    tr.observe('error', ev({ url: 'wss://a.test/' }));
+    t = 5000;
+    expect(tr.recent(5000)).toEqual([{ host: 'a.test', ageMs: 5000 }]);
+    t = 9000;
+    tr.observe('error', ev({ url: 'wss://b.test/' }));
+    expect(tr.recent(5000)).toEqual([{ host: 'b.test', ageMs: 0 }]);
+    tr.observe('error', ev({ url: 'wss://a.test/' }));
+    expect(tr.recent(5000).map((f) => f.host)).toEqual(['a.test', 'b.test']);
+  });
+
+  it('is bounded, ignores unparsable urls and a throwing clock', () => {
+    const tr = createFailureTracker(() => 1);
+    for (let i = 0; i < 100; i++) tr.observe('error', ev({ url: `wss://h${i}.test/` }));
+    tr.observe('error', ev({ url: 'not a url' }));
+    tr.observe('error', ev({ url: 'file:///x' }));
+    expect(tr.recent(5000)).toHaveLength(20);
+    expect(tr.recent(5000)[0]?.host).toBe('h99.test');
+    const bad = createFailureTracker(() => {
+      throw new Error('x');
+    });
+    expect(() => bad.observe('error', ev({ url: 'wss://a.test/' }))).not.toThrow();
+    expect(bad.recent(5000)).toEqual([]);
+  });
+
+  it('uses the system clock by default and clear() forgets everything', () => {
+    const tr = createFailureTracker();
+    tr.observe('error', ev({ url: 'wss://a.test/' }));
+    expect(tr.recent(5000).map((f) => f.host)).toEqual(['a.test']);
+    tr.clear();
+    expect(tr.recent(5000)).toEqual([]);
+  });
+});
+
+describe('describeOpaqueScriptError', () => {
+  it('is undefined when there is nothing to attribute', () => {
+    expect(describeOpaqueScriptError(env([]), noFailures)).toBeUndefined();
+  });
+
+  it('lists cross-origin script hosts only (no path, query or fragment), deduped, same-origin excluded', () => {
+    const text = describeOpaqueScriptError(
+      env([
+        script('https://app.test/main.js'),
+        script('https://cdn.a.test/x.js?key=SECRET#frag'),
+        script('https://cdn.a.test/y.js?key=SECRET2'),
+        script('https://b.test:8443/z.js', { initiatorType: 'img' }),
+        script('https://c.test/z.js'),
+      ]),
+      noFailures,
+    ) as string;
+    expect(text).toContain('  cdn.a.test\n');
+    expect(text).toContain('  c.test');
+    expect(text.match(/cdn\.a\.test/g)).toHaveLength(1);
+    expect(text).not.toContain('app.test');
+    expect(text).not.toContain('b.test');
+    expect(text).not.toMatch(/SECRET|frag|x\.js|key=/);
+    expect(text).toMatch(/candidates, not verified/);
+  });
+
+  it('caps the list at 5 hosts and truncates long hosts', () => {
+    const entries = Array.from({ length: 9 }, (_, i) => script(`https://h${i}.test/a.js`));
+    const text = describeOpaqueScriptError(env(entries), noFailures) as string;
+    expect(text.match(/h\d\.test/g)).toHaveLength(5);
+    expect(text).toContain('(+4 more)');
+    const long = describeOpaqueScriptError(
+      env([script(`https://${'a'.repeat(200)}.test/a.js`)]),
+      noFailures,
+    ) as string;
+    expect(long).toContain(`${'a'.repeat(100)}…`);
+    expect(long).not.toContain('a'.repeat(101));
+  });
+
+  it('ranks a host with a recent network failure first and annotates it (BW-1)', () => {
+    const text = describeOpaqueScriptError(
+      env([script('https://cdn.other.test/a.js'), script('https://embed.tawk.to/widget.js')]),
+      { recent: () => [{ host: 'vsb85.tawk.to', ageMs: 4 }] },
+    ) as string;
+    const lines = text.split('\n');
+    const first = lines.findIndex((l) => l.includes('embed.tawk.to'));
+    const other = lines.findIndex((l) => l.includes('cdn.other.test'));
+    expect(first).toBeGreaterThan(-1);
+    expect(first).toBeLessThan(other);
+    expect(lines[first]).toContain('(network failure to vsb85.tawk.to 4 ms before)');
+    expect(text).not.toContain('Recent failed network request');
+  });
+
+  it('ranks a no-CORS candidate ahead of a plain one but behind a failure match', () => {
+    const text = describeOpaqueScriptError(
+      env([
+        script('https://plain.test/a.js'),
+        script('https://nocors.test/a.js', { transferSize: 0 }),
+        script('https://fail.test/a.js'),
+      ]),
+      { recent: () => [{ host: 'x.fail.test', ageMs: 1 }] },
+    ) as string;
+    const order = ['fail.test', 'nocors.test', 'plain.test'].map((h) => text.indexOf(`  ${h}`));
+    expect(order[0]).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it('matches by site across co.uk-style suffixes and never across unrelated sites or IPs', () => {
+    const text = describeOpaqueScriptError(
+      env([script('https://x.other.co.uk/a.js'), script('https://x.foo.co.uk/a.js')]),
+      { recent: () => [{ host: 'api.foo.co.uk', ageMs: 1 }] },
+    ) as string;
+    const lines = text.split('\n');
+    expect(lines.find((l) => l.includes('x.foo.co.uk'))).toContain('network failure');
+    expect(lines.find((l) => l.includes('x.other.co.uk'))).not.toContain('network failure');
+    const ip = describeOpaqueScriptError(env([script('http://10.0.0.1/a.js')]), {
+      recent: () => [{ host: '10.0.0.2', ageMs: 1 }],
+    }) as string;
+    expect(ip).not.toContain('(network failure');
+    expect(ip).toContain('Recent failed network request: 10.0.0.2 1 ms before.');
+    const v6 = describeOpaqueScriptError(env([script('http://[::1]:81/a.js')]), {
+      recent: () => [{ host: '[::2]', ageMs: 1 }],
+    }) as string;
+    expect(v6).not.toContain('(network failure');
+  });
+
+  it('names a recent cross-origin failure even when no script matches it, but not a same-host one', () => {
+    const text = describeOpaqueScriptError(env([]), {
+      recent: () => [
+        { host: 'app.test', ageMs: 2 },
+        { host: 'vsb85.tawk.to', ageMs: 4 },
+      ],
+    }) as string;
+    expect(text).toBe('Recent failed network request: vsb85.tawk.to 4 ms before.');
+  });
+
+  it('hints at missing CORS for a loaded cross-origin script with transferSize 0, honestly worded', () => {
+    const text = describeOpaqueScriptError(
+      env([script('https://cdn.nocors.test/a.js', { transferSize: 0 })]),
+      noFailures,
+    ) as string;
+    expect(text).toContain('Hint: cdn.nocors.test likely loaded without CORS');
+    expect(text).toContain('crossorigin="anonymous"');
+    expect(text).toContain('Access-Control-Allow-Origin');
+  });
+
+  it('keeps the no-CORS flag when a host has several entries, and names at most two hosts', () => {
+    const text = describeOpaqueScriptError(
+      env([
+        script('https://a.test/1.js', { transferSize: 0 }),
+        script('https://a.test/2.js'),
+        script('https://b.test/1.js', { transferSize: 0 }),
+        script('https://c.test/1.js', { transferSize: 0 }),
+      ]),
+      noFailures,
+    ) as string;
+    expect(text).toContain('Hint: a.test, b.test likely');
+  });
+
+  it('gives no CORS hint for a script with a transfer size, a failed status, or no finish time', () => {
+    for (const extra of [
+      { transferSize: 10 },
+      { transferSize: 0, responseStatus: 404 },
+      { transferSize: 0, responseEnd: 0 },
+      { transferSize: undefined },
+    ]) {
+      const text = describeOpaqueScriptError(
+        env([script('https://cdn.test/a.js', extra)]),
+        noFailures,
+      ) as string;
+      expect(text).not.toContain('crossorigin');
+    }
+    const ok = describeOpaqueScriptError(
+      env([script('https://cdn.test/a.js', { transferSize: 0, responseStatus: 200 })]),
+      noFailures,
+    ) as string;
+    expect(ok).toContain('crossorigin');
+  });
+
+  it('never throws on a hostile or missing environment', () => {
+    const hostile = {
+      get performance(): never {
+        throw new Error('no');
+      },
+      location: { origin: 'https://app.test' },
+    } as unknown as AttributionEnv;
+    expect(describeOpaqueScriptError(hostile, noFailures)).toBeUndefined();
+    expect(describeOpaqueScriptError({}, noFailures)).toBeUndefined();
+    expect(
+      describeOpaqueScriptError(
+        { performance: { getEntriesByType: () => [script('https://c.test/a.js')] } },
+        noFailures,
+      ),
+    ).toBeUndefined();
+    expect(
+      describeOpaqueScriptError(
+        env([null, 5, { name: 3 }, script('not a url'), script('ftp://x.test/a.js')]),
+        noFailures,
+      ),
+    ).toBeUndefined();
+    expect(
+      describeOpaqueScriptError(env([]), {
+        recent: () => {
+          throw new Error('x');
+        },
+      }),
+    ).toBeUndefined();
+    expect(
+      describeOpaqueScriptError(
+        {
+          performance: { getEntriesByType: () => 'nope' as unknown as unknown[] },
+          location: { origin: 'https://app.test' },
+        },
+        noFailures,
+      ),
+    ).toBeUndefined();
+  });
+});

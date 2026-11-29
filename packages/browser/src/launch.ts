@@ -1490,7 +1490,7 @@ async function buildLaunch(
       stop: () => asyncOrigins.stop(),
     });
   }
-  client.addDetectionProvider(createWindowErrorProvider(win, originReporting));
+  client.addDetectionProvider(createWindowErrorProvider(win, originReporting, network.interceptor));
   client.addDetectionProvider(createUnhandledRejectionProvider(win, originReporting));
   // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
   client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
