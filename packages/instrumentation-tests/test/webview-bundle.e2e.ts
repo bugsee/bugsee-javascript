@@ -39,9 +39,12 @@ const KB = 1024;
 // failed-module-import context (stackless-error-context: the failed module's frame, the page route and the recently loaded scripts
 // for Safari's nameless `Importing a module script failed.`) is shared with the WebView's error providers and adds about 3.0 KB raw
 // / 1.0 KB gzip; the bundle measured 206.2 KiB raw / 69.7 KiB gzip against 203.2 / 68.7 before it. A web page inside a WebView hits
-// the same failure, so the context is kept rather than split out. The artifact size stays logged by the test below.
+// the same failure, so the context is kept rather than split out. Raised again, on purpose (2026-11-29), to 210 KiB raw (gzip budget
+// unchanged): the browser tier's environment gaps (UA-CH / permissions / WebGPU / navigator hints, `environment-extras`) and the
+// stackless-frame enricher now wired into the WebView client together took the bundle to 208.1 KiB raw against 208, by 119 bytes.
+// The artifact size stays logged by the test below.
 const GZIP_BUDGET = 71 * KB;
-const RAW_BUDGET = 208 * KB;
+const RAW_BUDGET = 210 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 

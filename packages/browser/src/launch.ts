@@ -100,8 +100,13 @@ import {
   BrowserProbeToken,
   buildBrowserEnvironment,
   realBrowserProbe,
-  withoutUptime,
+  withoutPageState,
 } from './environment';
+import {
+  type AsyncEnvironment,
+  collectAsyncEnvironment,
+  type NavigatorLike,
+} from './environment-extras';
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
 import { installPageHideFlush } from './page-lifecycle';
@@ -169,6 +174,12 @@ export const CAPTURE_USER_IDLE_OPTION_KEY = 'com.bugsee.option.browser.capture-u
  * launch, which shares the producers, declares the very same option.
  */
 export const CAPTURE_URL_OPTION_KEY = 'com.bugsee.option.browser.capture-url';
+
+/** Canonical identifiers of the (browser-local) `capturePermissions` / `captureGpu` switches: no cross-SDK identity. */
+const CAPTURE_PERMISSIONS_OPTION_KEY = 'com.bugsee.option.browser.capture-permissions';
+const CAPTURE_GPU_OPTION_KEY = 'com.bugsee.option.browser.capture-gpu';
+/** How long launch waits for UA-CH, so the very first report and the session carry the real OS and browser versions. */
+const UA_CH_LAUNCH_WAIT_MS = 500;
 
 /** Whether the page exposes an IndexedDB object; a throwing getter (sandboxed frames) counts as absent. */
 const indexedDbPresent = (): boolean => {
@@ -314,6 +325,20 @@ const BROWSER_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     default: true,
     ...FAIL_CLOSED_BOOLEAN_OPTION,
   },
+  // Permission grants are user state and a WebGPU adapter request can start the GPU process, so both are OPT-IN: only
+  // boolean `true` enables them, anything else stays OFF (and an invalid value is reported).
+  {
+    friendly: 'capturePermissions',
+    key: CAPTURE_PERMISSIONS_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
+  {
+    friendly: 'captureGpu',
+    key: CAPTURE_GPU_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
 ];
 
 /** Session-replay options (a structural subset of `@bugsee/replay`'s options — no runtime dep here; replay
@@ -440,10 +465,21 @@ export interface BugseeLaunchOptions {
    * behind a `private_mode_detected` system event, emitted only for a `yes` answer and never as a certainty
    * (constrained storage can false-positive).
    * Default in the browser launch: `true` (the protocol layer defines the option key and its boolean type, not a
-   * default); pass `false` to turn it off. A non-boolean value is treated as off and reported. Language and time-zone changes (`language_changed`, `timezone_changed`) are always observed. Hint and
-   * permission states are not read at all.
+   * default); pass `false` to turn it off. A non-boolean value is treated as off and reported. Language and time-zone changes (`language_changed`, `timezone_changed`) are always observed. Hint states are not read at all;
+   * permission states only with `capturePermissions`.
    */
   captureEnvironmentHints?: boolean;
+  /**
+   * Add a snapshot of the page's permission grants (`geolocation`, `notifications`, `camera`, `microphone`, clipboard, …) to
+   * the environment as `app.permissions`. Read-only (the Permissions API reports a state and never prompts). It is a LAUNCH-TIME snapshot, taken once at idle: a grant or revocation made later is not reflected, so read it as "what the page could do when it started". Default FALSE: a
+   * grant is user state, and it explains denied-permission failures only for the apps that care. Only boolean `true` enables it.
+   */
+  capturePermissions?: boolean;
+  /**
+   * Add the GPU vendor, renderer and architecture (WebGPU adapter info) to the environment as `hardware.gpu`. Default FALSE:
+   * requesting an adapter can start the browser's GPU process. Deferred to idle time when on. Only boolean `true` enables it.
+   */
+  captureGpu?: boolean;
   /**
    * Record the `user_idle_state` system trace (`active` / `idle` / `locked`, from the Idle Detection API). Default
    * FALSE: it is behavioural data, and a page's own `idle-detection` grant is not consent to upload it. Even when
@@ -862,10 +898,50 @@ async function buildLaunch(
   } catch (error) {
     reportGuarded(options.onError, error); // a throwing custom probe omits the field, never breaks launch
   }
+  // UA-CH (always on: versions, nothing about the user) is awaited here, bounded, so the first report and the session
+  // (created once, from the first environment) carry the real OS and browser versions instead of the frozen ones. The
+  // permissions and the GPU (each opt-in) are deferred to idle, so none of that runs on the launch path (a WebGPU adapter
+  // request can start the GPU process), and merged into every report built after they arrive. Skipped when the host supplied
+  // its own probe (the environment is meant to be exactly what that probe says) or its own window: the default probe reads
+  // the GLOBAL navigator, and values from a different navigator would be merged into the wrong environment.
+  let asyncEnv: AsyncEnvironment | undefined;
+  let envCollectionStopped = false;
+  const winNavigator = hostRead(
+    () => (win as { navigator?: NavigatorLike }).navigator,
+    options.onError,
+  );
+  if (
+    options.systemProbe === undefined &&
+    winNavigator !== undefined &&
+    winNavigator === hostRead(() => globalThis.navigator as NavigatorLike, options.onError)
+  ) {
+    // Never rejects: every source is guarded inside.
+    asyncEnv = await collectAsyncEnvironment(winNavigator, UA_CH_LAUNCH_WAIT_MS);
+    const permissions = resolved.options.get<boolean>(CAPTURE_PERMISSIONS_OPTION_KEY, false);
+    const gpu = resolved.options.get<boolean>(CAPTURE_GPU_OPTION_KEY, false);
+    if (permissions || gpu) {
+      const collect = (): void => {
+        if (envCollectionStopped) return;
+        void collectAsyncEnvironment(winNavigator, undefined, {
+          uaData: false,
+          permissions,
+          gpu,
+        }).then((collected) => {
+          if (!envCollectionStopped) asyncEnv = { ...asyncEnv, ...collected };
+        });
+      };
+      const idle = (
+        win as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }
+      ).requestIdleCallback;
+      if (typeof idle === 'function') idle.call(win, collect, { timeout: 2000 });
+      else setTimeout(collect, 0);
+    }
+  }
   const getEnvironment = () =>
     buildBrowserEnvironment(
       {
         sdkVersion,
+        ...(asyncEnv !== undefined ? { asyncEnv } : {}),
         deviceId,
         options: resolved.canonical,
         ...(sessionUptimeSeconds !== undefined ? { uptimeSeconds: sessionUptimeSeconds } : {}),
@@ -1497,7 +1573,7 @@ async function buildLaunch(
                   // a recovered incident belongs to a PRIOR page/process: this launch's uptime would be wrong for it
                   context: () => ({
                     appToken,
-                    environment: withoutUptime(getEnvironment()),
+                    environment: withoutPageState(getEnvironment()),
                     clock,
                   }),
                   uploadPipeline: baseUploadPipeline,
@@ -1541,7 +1617,12 @@ async function buildLaunch(
     },
   );
   // The public client. stop() clears the process Carrier slot so a later launch() starts fresh.
-  const stopCore = client.stop;
+  const stopCoreRaw = client.stop;
+  // A stopped client must not start reading permissions or the GPU after the fact.
+  const stopCore: typeof stopCoreRaw = (...args) => {
+    envCollectionStopped = true;
+    return stopCoreRaw(...args);
+  };
   // WHEN the lock is released: it follows the ONE shared real drain, not any single stop() call. Every
   // stop() leaves a background observer on that drain (a stop(timeout) that gave up still gets its release when
   // the upload finishes), and the caller of a stop() that sees the drain finish releases too; whoever is first
