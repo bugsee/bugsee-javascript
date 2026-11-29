@@ -3015,7 +3015,11 @@ describe('launch', () => {
     // version, and the runtime/browser identity has its own blocks.
     expect(env.platform.type).toBe('macos');
     expect(env.platform.version).toBe('10.15.7');
-    expect(env.browser).toMatchObject({ type: 'Chrome', version: '119.0.0.0' });
+    expect(env.browser).toEqual({
+      type: 'Chrome',
+      version: '119.0.0.0',
+      user_agent: probe.userAgent(),
+    });
     expect(env.runtime).toEqual({ type: 'web', version: '119.0.0.0' });
     expect(env.sdk.options).toMatchObject({
       [optionKeyToWire(BugseeOption.CaptureLogs)]: true,
@@ -4144,86 +4148,209 @@ describe('launchCore — async environment values (UA-CH, permissions, GPU)', ()
       }),
     },
   };
-
-  it('merges the values into reports built after they resolve (real probe)', async () => {
-    vi.stubGlobal('navigator', uaNavigator);
-    vi.stubGlobal('screen', { width: 100, height: 200 });
-    vi.stubGlobal('window', { devicePixelRatio: 1 });
-    const { client, internals } = await launchCore('tok', baseOptions({ systemProbe: undefined }));
-    clients.push(client);
-    await vi.waitFor(() => expect(internals?.getEnvironment().platform.version).toBe('26.6.2'));
-    expect(internals?.getEnvironment().browser?.version).toBe('156.0.8078.4');
-  });
-
   const richNavigator = {
     ...uaNavigator,
     permissions: { query: async () => ({ state: 'granted' }) },
     gpu: { requestAdapter: async () => ({ info: { vendor: 'apple' } }) },
   };
-
-  it('leaves permissions and the GPU out by default', async () => {
-    vi.stubGlobal('navigator', richNavigator);
+  const stubBrowser = (navigator: unknown): void => {
+    vi.stubGlobal('navigator', navigator);
     vi.stubGlobal('screen', { width: 100, height: 200 });
     vi.stubGlobal('window', { devicePixelRatio: 1 });
-    const off = await launchCore('tok', baseOptions({ systemProbe: undefined }));
-    clients.push(off.client);
-    await vi.waitFor(() => expect(off.internals?.getEnvironment().platform.version).toBe('26.6.2'));
-    expect(off.internals?.getEnvironment().app?.permissions).toBeUndefined();
-    expect(off.internals?.getEnvironment().hardware).not.toHaveProperty('gpu');
+  };
+  const launchReal = async (over: Partial<BugseeLaunchOptions> = {}) => {
+    const launched = await launchCore('tok', baseOptions({ systemProbe: undefined, ...over }));
+    clients.push(launched.client);
+    return launched;
+  };
+  const withRequestIdle = (requestIdleCallback: (cb: () => void) => void) => {
+    const base = baseOptions({ systemProbe: undefined });
+    return Object.create(base.window as object, {
+      requestIdleCallback: { value: requestIdleCallback },
+    });
+  };
+
+  it('has the real OS and browser versions in the very first environment, with no waiting', async () => {
+    stubBrowser(uaNavigator);
+    const { internals } = await launchReal();
+    expect(internals?.getEnvironment().platform.version).toBe('26.6.2');
+    expect(internals?.getEnvironment().browser?.version).toBe('156.0.8078.4');
   });
 
-  it('reads permissions and the GPU once the host opts in', async () => {
-    vi.stubGlobal('navigator', richNavigator);
-    vi.stubGlobal('screen', { width: 100, height: 200 });
-    vi.stubGlobal('window', { devicePixelRatio: 1 });
-    {
-      const on = await launchCore(
-        'tok',
-        baseOptions({ systemProbe: undefined, capturePermissions: true, captureGpu: true }),
-      );
-      clients.push(on.client);
-      await vi.waitFor(() => expect(on.internals?.getEnvironment().hardware).toHaveProperty('gpu'));
-      expect(
-        (on.internals?.getEnvironment().app?.permissions as Record<string, boolean> | undefined)
-          ?.camera,
-      ).toBe(true);
-      expect(on.internals?.getEnvironment().hardware).toMatchObject({ gpu: { vendor: 'apple' } });
+  it('does not wait on a UA-CH that never answers: launch completes within its cap, without the versions', async () => {
+    stubBrowser({
+      ...uaNavigator,
+      userAgentData: {
+        platform: 'macOS',
+        getHighEntropyValues: () => new Promise<never>(() => {}),
+      },
+    });
+    const started = Date.now();
+    const { internals } = await launchReal();
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(internals?.getEnvironment().platform.version).toBe('10.15.7');
+  });
+
+  it('asks UA-CH exactly once', async () => {
+    const getHighEntropyValues = vi.fn(async () => ({ platformVersion: '26.6.2' }));
+    stubBrowser({ ...uaNavigator, userAgentData: { platform: 'macOS', getHighEntropyValues } });
+    await launchReal();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(getHighEntropyValues).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves permissions and the GPU out by default', async () => {
+    stubBrowser(richNavigator);
+    const { internals } = await launchReal();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(internals?.getEnvironment().platform.version).toBe('26.6.2');
+    expect(internals?.getEnvironment().app?.permissions).toBeUndefined();
+    expect(internals?.getEnvironment().hardware).not.toHaveProperty('gpu');
+  });
+
+  it('reads only the permissions when only capturePermissions is on', async () => {
+    stubBrowser(richNavigator);
+    const { internals } = await launchReal({ capturePermissions: true });
+    await vi.waitFor(() => expect(internals?.getEnvironment().app?.permissions).toBeDefined());
+    expect(internals?.getEnvironment().hardware).not.toHaveProperty('gpu');
+  });
+
+  it('reads only the GPU when only captureGpu is on', async () => {
+    stubBrowser(richNavigator);
+    const { internals } = await launchReal({ captureGpu: true });
+    await vi.waitFor(() => expect(internals?.getEnvironment().hardware).toHaveProperty('gpu'));
+    expect(internals?.getEnvironment().app?.permissions).toBeUndefined();
+  });
+
+  it('reads both once the host opts in, keeping the UA-CH values', async () => {
+    stubBrowser(richNavigator);
+    const { internals } = await launchReal({ capturePermissions: true, captureGpu: true });
+    await vi.waitFor(() => expect(internals?.getEnvironment().hardware).toHaveProperty('gpu'));
+    const env = internals?.getEnvironment();
+    expect((env?.app?.permissions as Record<string, boolean>).camera).toBe(true);
+    expect(env?.hardware).toMatchObject({ gpu: { vendor: 'apple' } });
+    expect(env?.platform.version).toBe('26.6.2');
+  });
+
+  it('turns on only for a boolean true: "yes" and 1 stay off, and are reported', async () => {
+    stubBrowser(richNavigator);
+    const onError = vi.fn();
+    const { internals } = await launchReal({
+      capturePermissions: 'yes' as unknown as boolean,
+      captureGpu: 1 as unknown as boolean,
+      onError,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(internals?.getEnvironment().app?.permissions).toBeUndefined();
+    expect(internals?.getEnvironment().hardware).not.toHaveProperty('gpu');
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it('shows the opt-ins in the SDK options a report carries', async () => {
+    stubBrowser(richNavigator);
+    const { internals } = await launchReal({ capturePermissions: true });
+    expect(JSON.stringify(internals?.getEnvironment().sdk.options)).toContain(
+      'capture-permissions',
+    );
+  });
+
+  it('waits for an idle moment when the window has one, calling it on the window', async () => {
+    stubBrowser(richNavigator);
+    const queued: Array<() => void> = [];
+    const win = withRequestIdle(function (this: unknown, cb: () => void) {
+      if (this !== win) throw new TypeError('Illegal invocation');
+      queued.push(cb);
+    });
+    const launched = await launchCore('tok', {
+      ...baseOptions({ systemProbe: undefined, capturePermissions: true }),
+      window: win,
+    });
+    clients.push(launched.client);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(queued).toHaveLength(1);
+    expect(launched.internals?.getEnvironment().app?.permissions).toBeUndefined(); // not collected yet
+    queued[0]?.();
+    await vi.waitFor(() =>
+      expect(launched.internals?.getEnvironment().app?.permissions).toBeDefined(),
+    );
+  });
+
+  it('falls back to a zero-delay timer without requestIdleCallback', async () => {
+    stubBrowser(richNavigator);
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const { internals } = await launchReal({ capturePermissions: true });
+      expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
+      await vi.waitFor(() => expect(internals?.getEnvironment().app?.permissions).toBeDefined());
+    } finally {
+      timer.mockRestore();
     }
   });
 
-  it('waits for an idle moment when the window has one, instead of running on the launch path', async () => {
-    vi.stubGlobal('navigator', uaNavigator);
-    vi.stubGlobal('screen', { width: 100, height: 200 });
-    vi.stubGlobal('window', { devicePixelRatio: 1 });
+  it('does not read permissions after stop(), when the idle callback fires late', async () => {
+    stubBrowser(richNavigator);
     const queued: Array<() => void> = [];
-    const requestIdleCallback = vi.fn((cb: () => void) => void queued.push(cb));
-    const base = baseOptions({ systemProbe: undefined });
-    const win = Object.create(base.window as object, {
-      requestIdleCallback: { value: requestIdleCallback },
+    const query = vi.fn(async () => ({ state: 'granted' }));
+    stubBrowser({ ...richNavigator, permissions: { query } });
+    const win = withRequestIdle((cb) => void queued.push(cb));
+    const launched = await launchCore('tok', {
+      ...baseOptions({ systemProbe: undefined, capturePermissions: true }),
+      window: win,
     });
-    const { client, internals } = await launchCore('tok', { ...base, window: win });
-    clients.push(client);
-    expect(requestIdleCallback).toHaveBeenCalledWith(expect.any(Function), { timeout: 2000 });
+    await launched.client.stop();
+    queued[0]?.();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(internals?.getEnvironment().platform.version).not.toBe('26.6.2'); // not collected yet
-    for (const run of queued) run();
-    await vi.waitFor(() => expect(internals?.getEnvironment().platform.version).toBe('26.6.2'));
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('does not mix in a different window’s navigator', async () => {
-    vi.stubGlobal('navigator', { userAgent: uaNavigator.userAgent });
-    vi.stubGlobal('screen', { width: 100, height: 200 });
-    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    stubBrowser({ userAgent: uaNavigator.userAgent });
     const base = baseOptions({ systemProbe: undefined });
     const other = Object.create(base.window as object, { navigator: { value: uaNavigator } });
-    const { client, internals } = await launchCore('tok', { ...base, window: other });
-    clients.push(client);
+    const launched = await launchCore('tok', { ...base, window: other });
+    clients.push(launched.client);
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(internals?.getEnvironment().platform.version).not.toBe('26.6.2');
+    expect(launched.internals?.getEnvironment().platform.version).not.toBe('26.6.2');
+  });
+
+  it('survives a window whose navigator getter throws, reporting it', async () => {
+    stubBrowser(uaNavigator);
+    const onError = vi.fn();
+    const base = baseOptions({ systemProbe: undefined, onError });
+    const hostile = Object.create(base.window as object, {
+      navigator: {
+        get() {
+          throw new Error('blocked frame');
+        },
+      },
+    });
+    const launched = await launchCore('tok', { ...base, window: hostile });
+    clients.push(launched.client);
+    expect(launched.client.isLaunched()).toBe(true);
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it('survives a window with no navigator at all', async () => {
+    stubBrowser(uaNavigator);
+    const base = baseOptions({ systemProbe: undefined });
+    const bare = Object.create(base.window as object, { navigator: { value: undefined } });
+    const launched = await launchCore('tok', { ...base, window: bare });
+    clients.push(launched.client);
+    expect(launched.client.isLaunched()).toBe(true);
+    expect(launched.internals?.getEnvironment().platform.version).not.toBe('26.6.2');
+  });
+
+  it('carries the live navigator hints into the environment through the real probe', async () => {
+    stubBrowser({ ...uaNavigator, webdriver: true, languages: ['de-DE', 'en'], maxTouchPoints: 2 });
+    const { internals } = await launchReal();
+    const env = internals?.getEnvironment();
+    expect(env?.browser).toMatchObject({ automated: true });
+    expect(env?.platform.locale_extended_info).toMatchObject({ chosen_locales: ['de-DE', 'en'] });
+    expect((env?.hardware as { max_touch_points?: number }).max_touch_points).toBe(2);
   });
 
   it('does not read the real navigator when the host supplied its own probe', async () => {
-    vi.stubGlobal('navigator', uaNavigator);
+    stubBrowser(uaNavigator);
     const { client, internals } = await launchCore('tok', baseOptions());
     clients.push(client);
     await new Promise((resolve) => setTimeout(resolve, 10));

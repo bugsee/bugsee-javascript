@@ -18,7 +18,7 @@ export interface NavigatorLike {
   maxTouchPoints?: number;
   /** Safari's installed-web-app flag. */
   standalone?: boolean;
-  userAgentData?: { getHighEntropyValues?(hints: string[]): Promise<HighEntropyValues> };
+  userAgentData?: { getHighEntropyValues?(hints: string[]): Promise<unknown> };
   permissions?: {
     query(descriptor: { name: string; userVisibleOnly?: boolean }): Promise<{ state: string }>;
   };
@@ -123,7 +123,7 @@ export function preciseOsVersion(
     return major >= 13 ? '11' : parsed;
   }
   // `14.0.0` and `14` are the same Android; the user-agent parse says `14`, so one version is one string.
-  return platformVersion.replace(/(?:\.0)+$/, '') || '0';
+  return platformVersion.replace(/(?:\.0)+$/, '');
 }
 
 /** The full browser version from UA-CH's brand list: the browser's own brand first, then Chromium; never the GREASE entry. */
@@ -134,8 +134,11 @@ export function preciseBrowserVersion(
   if (list === undefined) return undefined;
   const wanted = browserType.toLowerCase();
   const usable = list.filter((entry) => entry.version !== '');
-  const own = usable.find((entry) => entry.brand.toLowerCase().includes(wanted) && wanted !== '');
-  const chromium = usable.find((entry) => entry.brand === 'Chromium');
+  const own = usable.find((entry) => wanted !== '' && entry.brand.toLowerCase().includes(wanted));
+  // The Chromium engine version stands in only for a Chromium-family browser: a user-agent switcher that claims Firefox
+  // or Safari must not get a Chromium version stamped on it.
+  const chromiumFamily = wanted !== 'firefox' && wanted !== 'safari';
+  const chromium = chromiumFamily ? usable.find((entry) => entry.brand === 'Chromium') : undefined;
   return (own ?? chromium)?.version;
 }
 
@@ -153,7 +156,10 @@ export function readNavigatorHints(
   win: WindowLike = globalThis as unknown as WindowLike,
 ): NavigatorHints {
   const hints: NavigatorHints = {};
-  const languages = guarded(() => nav.languages)?.filter((l): l is string => typeof l === 'string');
+  const rawLanguages = guarded(() => nav.languages);
+  const languages = Array.isArray(rawLanguages)
+    ? rawLanguages.filter((l): l is string => typeof l === 'string')
+    : undefined;
   if (languages !== undefined && languages.length > 0) hints.languages = languages;
   const webdriver = guarded(() => nav.webdriver);
   if (typeof webdriver === 'boolean') hints.webdriver = webdriver;
@@ -224,8 +230,39 @@ async function readGpu(nav: NavigatorLike, ms: number): Promise<AsyncEnvironment
 
 /** Which of the sources with a cost or a privacy weight to read. UA-CH is always read: versions, nothing about the user. */
 export interface AsyncSources {
+  /** UA-CH high-entropy values. Default true. */
+  uaData?: boolean;
+  /** Permission states. Default FALSE (opt-in). */
   permissions?: boolean;
+  /** WebGPU adapter info. Default FALSE (opt-in). */
   gpu?: boolean;
+}
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+
+/**
+ * UA-CH values come from the browser, or from an extension or polyfill that replaces it: keep only what has the documented
+ * type, so a malformed value is dropped here instead of throwing later, inside report assembly.
+ */
+function normalizeHighEntropy(raw: unknown): HighEntropyValues | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const value = raw as Record<string, unknown>;
+  const result: HighEntropyValues = {};
+  if (isString(value.platformVersion)) result.platformVersion = value.platformVersion;
+  if (isString(value.architecture)) result.architecture = value.architecture;
+  if (isString(value.bitness)) result.bitness = value.bitness;
+  if (isString(value.model)) result.model = value.model;
+  if (Array.isArray(value.formFactors)) result.formFactors = value.formFactors.filter(isString);
+  if (Array.isArray(value.fullVersionList)) {
+    result.fullVersionList = value.fullVersionList.filter(
+      (entry): entry is { brand: string; version: string } =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        isString((entry as { brand?: unknown }).brand) &&
+        isString((entry as { version?: unknown }).version),
+    );
+  }
+  return Object.keys(result).length === 0 ? undefined : result;
 }
 
 export async function collectAsyncEnvironment(
@@ -235,14 +272,15 @@ export async function collectAsyncEnvironment(
 ): Promise<AsyncEnvironment> {
   const getHighEntropyValues = guarded(() => nav.userAgentData?.getHighEntropyValues);
   const [uaData, permissions, gpu] = await Promise.all([
-    getHighEntropyValues === undefined
+    getHighEntropyValues === undefined || sources.uaData === false
       ? undefined
       : within(() => getHighEntropyValues.call(nav.userAgentData, HIGH_ENTROPY_HINTS), timeoutMs),
-    sources.permissions === false ? undefined : readPermissions(nav, timeoutMs),
-    sources.gpu === false ? undefined : readGpu(nav, timeoutMs),
+    sources.permissions === true ? readPermissions(nav, timeoutMs) : undefined,
+    sources.gpu === true ? readGpu(nav, timeoutMs) : undefined,
   ]);
+  const normalized = normalizeHighEntropy(uaData);
   return {
-    ...(uaData !== undefined ? { uaData } : {}),
+    ...(normalized !== undefined ? { uaData: normalized } : {}),
     ...(permissions !== undefined ? { permissions } : {}),
     ...(gpu !== undefined ? { gpu } : {}),
   };

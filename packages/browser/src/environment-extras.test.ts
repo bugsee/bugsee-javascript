@@ -46,6 +46,8 @@ describe('preciseOsVersion — the frozen user agent is not the OS version', () 
     expect(preciseOsVersion('windows', '15.0.0', '10')).toBe('11');
     expect(preciseOsVersion('windows', '13.0.0', '10')).toBe('11');
     expect(preciseOsVersion('windows', '10.0.0', '10')).toBe('10');
+    expect(preciseOsVersion('windows', '12.0.0', '10')).toBe('10');
+    expect(preciseOsVersion('windows', '11.0.0', '10')).toBe('10');
     expect(preciseOsVersion('windows', '0.3.0', '8.1')).toBe('8.1');
   });
 
@@ -87,6 +89,26 @@ describe('preciseBrowserVersion', () => {
       undefined,
     );
   });
+
+  it('never takes the GREASE entry for an unidentified browser, and falls back to Chromium for it', () => {
+    const grease = { brand: 'Not A;Brand', version: '99.0.0.0' };
+    expect(preciseBrowserVersion('', [grease])).toBeUndefined();
+    expect(preciseBrowserVersion('', [grease, { brand: 'Chromium', version: '156.0.1.2' }])).toBe(
+      '156.0.1.2',
+    );
+  });
+
+  it('does not stamp a Chromium version on a browser the user agent says is Firefox or Safari', () => {
+    const list = [{ brand: 'Chromium', version: '156.0.1.2' }];
+    expect(preciseBrowserVersion('Firefox', list)).toBeUndefined();
+    expect(preciseBrowserVersion('Safari', list)).toBeUndefined();
+  });
+
+  it('matches the brand regardless of case', () => {
+    expect(preciseBrowserVersion('chrome', [{ brand: 'GOOGLE CHROME', version: '5.6.7.8' }])).toBe(
+      '5.6.7.8',
+    );
+  });
 });
 
 describe('readNavigatorHints', () => {
@@ -120,6 +142,28 @@ describe('readNavigatorHints', () => {
       ['fr'],
     );
     expect(readNavigatorHints({ languages: [] }, {}).languages).toBeUndefined();
+  });
+
+  it('prefers navigator.standalone over the display-mode media query, and survives it throwing', () => {
+    const matchMedia = () => ({ matches: true });
+    expect(readNavigatorHints({ standalone: false }, { matchMedia }).standalone).toBe(false);
+    const hostile = {};
+    Object.defineProperty(hostile, 'standalone', {
+      get() {
+        throw new Error('blocked');
+      },
+    });
+    expect(readNavigatorHints(hostile, { matchMedia }).standalone).toBe(true);
+  });
+
+  it('keeps only boolean and number hints, and tolerates a non-array languages', () => {
+    const nav = {
+      webdriver: 'yes',
+      cookieEnabled: 1,
+      maxTouchPoints: '5',
+      languages: 'en-US',
+    } as unknown as NavigatorLike;
+    expect(readNavigatorHints(nav, { isSecureContext: 'true' as unknown as boolean })).toEqual({});
   });
 
   it('detects the installed-PWA display mode on browsers without navigator.standalone', () => {
@@ -207,7 +251,9 @@ describe('collectAsyncEnvironment', () => {
       }
       return Promise.resolve({ state: 'granted' });
     });
-    const result = await collectAsyncEnvironment({ permissions: { query } });
+    const result = await collectAsyncEnvironment({ permissions: { query } }, undefined, {
+      permissions: true,
+    });
     expect(query).toHaveBeenCalledTimes(WEB_PERMISSIONS.length);
     // Chromium rejects a push query that does not say userVisibleOnly.
     expect(query).toHaveBeenCalledWith({ name: 'push', userVisibleOnly: true });
@@ -221,7 +267,10 @@ describe('collectAsyncEnvironment', () => {
 
   it('omits permissions when none could be read or the API is absent', async () => {
     const query = () => Promise.reject(new TypeError('nope'));
-    expect((await collectAsyncEnvironment({ permissions: { query } })).permissions).toBeUndefined();
+    expect(
+      (await collectAsyncEnvironment({ permissions: { query } }, undefined, { permissions: true }))
+        .permissions,
+    ).toBeUndefined();
     expect((await collectAsyncEnvironment({})).permissions).toBeUndefined();
   });
 
@@ -229,7 +278,9 @@ describe('collectAsyncEnvironment', () => {
     const requestAdapter = vi.fn().mockResolvedValue({
       info: { vendor: 'apple', architecture: 'metal-3', device: '', description: 'Apple M3' },
     });
-    const result = await collectAsyncEnvironment({ gpu: { requestAdapter } });
+    const result = await collectAsyncEnvironment({ gpu: { requestAdapter } }, undefined, {
+      gpu: true,
+    });
     expect(result.gpu).toEqual({ vendor: 'apple', renderer: 'Apple M3', architecture: 'metal-3' });
   });
 
@@ -237,17 +288,21 @@ describe('collectAsyncEnvironment', () => {
     const adapter = {
       requestAdapterInfo: () => Promise.resolve({ vendor: 'nvidia', device: 'RTX 4090' }),
     };
-    const result = await collectAsyncEnvironment({
-      gpu: { requestAdapter: () => Promise.resolve(adapter) },
-    });
+    const result = await collectAsyncEnvironment(
+      { gpu: { requestAdapter: () => Promise.resolve(adapter) } },
+      undefined,
+      { gpu: true },
+    );
     expect(result.gpu).toEqual({ vendor: 'nvidia', renderer: 'RTX 4090' });
   });
 
   it('prefers the description over the device name for the renderer', async () => {
     const info = { vendor: 'nvidia', device: 'ad102', description: 'NVIDIA GeForce RTX 4090' };
-    const result = await collectAsyncEnvironment({
-      gpu: { requestAdapter: () => Promise.resolve({ info }) },
-    });
+    const result = await collectAsyncEnvironment(
+      { gpu: { requestAdapter: () => Promise.resolve({ info }) } },
+      undefined,
+      { gpu: true },
+    );
     expect(result.gpu?.renderer).toBe('NVIDIA GeForce RTX 4090');
   });
 
@@ -256,11 +311,11 @@ describe('collectAsyncEnvironment', () => {
     const empty = { gpu: { requestAdapter: () => Promise.resolve({ info: {} }) } };
     const failing = { gpu: { requestAdapter: () => Promise.reject(new Error()) } };
     const noInfo = { gpu: { requestAdapter: () => Promise.resolve({}) } };
-    expect((await collectAsyncEnvironment(none)).gpu).toBeUndefined();
-    expect((await collectAsyncEnvironment(empty)).gpu).toBeUndefined();
-    expect((await collectAsyncEnvironment(failing)).gpu).toBeUndefined();
-    expect((await collectAsyncEnvironment(noInfo)).gpu).toBeUndefined();
-    expect((await collectAsyncEnvironment({})).gpu).toBeUndefined();
+    expect((await collectAsyncEnvironment(none, undefined, { gpu: true })).gpu).toBeUndefined();
+    expect((await collectAsyncEnvironment(empty, undefined, { gpu: true })).gpu).toBeUndefined();
+    expect((await collectAsyncEnvironment(failing, undefined, { gpu: true })).gpu).toBeUndefined();
+    expect((await collectAsyncEnvironment(noInfo, undefined, { gpu: true })).gpu).toBeUndefined();
+    expect((await collectAsyncEnvironment({}, undefined, { gpu: true })).gpu).toBeUndefined();
   });
 
   it('gives up on a source that never answers, and still returns the others', async () => {
@@ -272,10 +327,113 @@ describe('collectAsyncEnvironment', () => {
         gpu: { requestAdapter: () => Promise.resolve({ info: { vendor: 'intel' } }) },
       },
       20,
+      { permissions: true, gpu: true },
     );
     expect(result.uaData).toBeUndefined();
     expect(result.permissions).toBeUndefined();
     expect(result.gpu).toEqual({ vendor: 'intel' });
+  });
+
+  it('reads neither permissions nor the GPU unless asked: the defaults are the safe side', async () => {
+    const query = vi.fn(async () => ({ state: 'granted' }));
+    const requestAdapter = vi.fn(async () => ({ info: { vendor: 'apple' } }));
+    const result = await collectAsyncEnvironment({
+      permissions: { query },
+      gpu: { requestAdapter },
+    });
+    expect(query).not.toHaveBeenCalled();
+    expect(requestAdapter).not.toHaveBeenCalled();
+    expect(result).toEqual({});
+  });
+
+  it('calls the host methods on their own objects (a detached call throws "Illegal invocation" in a browser)', async () => {
+    const userAgentData = {
+      getHighEntropyValues(this: unknown) {
+        if (this !== userAgentData) throw new TypeError('Illegal invocation');
+        return Promise.resolve({ platformVersion: '1.2.3' });
+      },
+    };
+    const permissions = {
+      query(this: unknown) {
+        if (this !== permissions) throw new TypeError('Illegal invocation');
+        return Promise.resolve({ state: 'granted' });
+      },
+    };
+    const gpu = {
+      requestAdapter(this: unknown) {
+        if (this !== gpu) throw new TypeError('Illegal invocation');
+        return Promise.resolve({ info: { vendor: 'apple' } });
+      },
+    };
+    const result = await collectAsyncEnvironment({ userAgentData, permissions, gpu }, undefined, {
+      permissions: true,
+      gpu: true,
+    });
+    expect(result.uaData?.platformVersion).toBe('1.2.3');
+    expect(result.permissions?.camera).toBe(true);
+    expect(result.gpu?.vendor).toBe('apple');
+  });
+
+  it('never throws on hostile getters: a throwing navigator.userAgentData / permissions / gpu resolves to nothing', async () => {
+    const nav = {};
+    for (const key of ['userAgentData', 'permissions', 'gpu']) {
+      Object.defineProperty(nav, key, {
+        get() {
+          throw new Error('blocked');
+        },
+      });
+    }
+    await expect(
+      collectAsyncEnvironment(nav, undefined, { permissions: true, gpu: true }),
+    ).resolves.toEqual({});
+  });
+
+  it('gives up on a hung GPU adapter and on one hung permission, keeping the rest', async () => {
+    const never = new Promise<never>(() => {});
+    const gpuHung = await collectAsyncEnvironment({ gpu: { requestAdapter: () => never } }, 20, {
+      gpu: true,
+    });
+    expect(gpuHung.gpu).toBeUndefined();
+    const query = ({ name }: { name: string }) =>
+      name === 'camera' ? never : Promise.resolve({ state: 'granted' });
+    const some = await collectAsyncEnvironment({ permissions: { query } }, 20, {
+      permissions: true,
+    });
+    expect('camera' in (some.permissions ?? {})).toBe(false);
+    expect(some.permissions?.geolocation).toBe(true);
+  });
+
+  it('keeps only well-typed UA-CH values, so a polyfill or extension cannot break report assembly later', async () => {
+    const bad = {
+      userAgentData: {
+        getHighEntropyValues: async () => ({
+          platformVersion: 15,
+          architecture: null,
+          model: ['x'],
+          formFactors: null,
+          fullVersionList: [null, { brand: 'Chromium' }, { brand: 'Chromium', version: '9.9' }],
+        }),
+      },
+    };
+    const result = await collectAsyncEnvironment(bad);
+    expect(result.uaData).toEqual({ fullVersionList: [{ brand: 'Chromium', version: '9.9' }] });
+    const empty = { userAgentData: { getHighEntropyValues: async () => 'nope' } };
+    expect((await collectAsyncEnvironment(empty)).uaData).toBeUndefined();
+    const notAList = {
+      userAgentData: {
+        getHighEntropyValues: async () => ({ fullVersionList: 'x', formFactors: ['A', 3] }),
+      },
+    };
+    expect((await collectAsyncEnvironment(notAList)).uaData).toEqual({ formFactors: ['A'] });
+  });
+
+  it('can skip UA-CH, which the launch uses for the deferred opt-in read', async () => {
+    const getHighEntropyValues = vi.fn(async () => ({ platformVersion: '1' }));
+    const result = await collectAsyncEnvironment({ userAgentData: { getHighEntropyValues } }, 100, {
+      uaData: false,
+    });
+    expect(getHighEntropyValues).not.toHaveBeenCalled();
+    expect(result).toEqual({});
   });
 
   it('reads only the sources it is asked for', async () => {

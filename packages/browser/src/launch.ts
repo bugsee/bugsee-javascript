@@ -174,6 +174,12 @@ export const CAPTURE_USER_IDLE_OPTION_KEY = 'com.bugsee.option.browser.capture-u
  */
 export const CAPTURE_URL_OPTION_KEY = 'com.bugsee.option.browser.capture-url';
 
+/** Canonical identifiers of the (browser-local) `capturePermissions` / `captureGpu` switches: no cross-SDK identity. */
+const CAPTURE_PERMISSIONS_OPTION_KEY = 'com.bugsee.option.browser.capture-permissions';
+const CAPTURE_GPU_OPTION_KEY = 'com.bugsee.option.browser.capture-gpu';
+/** How long launch waits for UA-CH, so the very first report and the session carry the real OS and browser versions. */
+const UA_CH_LAUNCH_WAIT_MS = 500;
+
 /** Whether the page exposes an IndexedDB object; a throwing getter (sandboxed frames) counts as absent. */
 const indexedDbPresent = (): boolean => {
   try {
@@ -317,6 +323,20 @@ const BROWSER_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     key: CAPTURE_URL_OPTION_KEY,
     default: true,
     ...FAIL_CLOSED_BOOLEAN_OPTION,
+  },
+  // Permission grants are user state and a WebGPU adapter request can start the GPU process, so both are OPT-IN: only
+  // boolean `true` enables them, anything else stays OFF (and an invalid value is reported).
+  {
+    friendly: 'capturePermissions',
+    key: CAPTURE_PERMISSIONS_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
+  {
+    friendly: 'captureGpu',
+    key: CAPTURE_GPU_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
   },
 ];
 
@@ -877,12 +897,14 @@ async function buildLaunch(
   } catch (error) {
     reportGuarded(options.onError, error); // a throwing custom probe omits the field, never breaks launch
   }
-  // UA-CH (always), permissions and the GPU (each opt-in) resolve asynchronously: fetched once, merged into every report
-  // built after they arrive, so a report built earlier simply lacks them. Deferred to idle so none of it runs on the launch
-  // path (a WebGPU adapter request can start the GPU process). Skipped when the host supplied its own probe (the environment
-  // is meant to be exactly what that probe says) or its own window: the default probe reads the GLOBAL navigator, and values
-  // from a different navigator would be merged into the wrong environment.
+  // UA-CH (always on: versions, nothing about the user) is awaited here, bounded, so the first report and the session
+  // (created once, from the first environment) carry the real OS and browser versions instead of the frozen ones. The
+  // permissions and the GPU (each opt-in) are deferred to idle, so none of that runs on the launch path (a WebGPU adapter
+  // request can start the GPU process), and merged into every report built after they arrive. Skipped when the host supplied
+  // its own probe (the environment is meant to be exactly what that probe says) or its own window: the default probe reads
+  // the GLOBAL navigator, and values from a different navigator would be merged into the wrong environment.
   let asyncEnv: AsyncEnvironment | undefined;
+  let envCollectionStopped = false;
   const winNavigator = hostRead(
     () => (win as { navigator?: NavigatorLike }).navigator,
     options.onError,
@@ -892,20 +914,27 @@ async function buildLaunch(
     winNavigator !== undefined &&
     winNavigator === hostRead(() => globalThis.navigator as NavigatorLike, options.onError)
   ) {
-    const collect = (): void => {
-      // Never rejects (every source is guarded inside), so there is no failure branch to handle.
-      void collectAsyncEnvironment(winNavigator, undefined, {
-        permissions: options.capturePermissions === true,
-        gpu: options.captureGpu === true,
-      }).then((collected) => {
-        asyncEnv = collected;
-      });
-    };
-    const idle = (
-      win as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }
-    ).requestIdleCallback;
-    if (typeof idle === 'function') idle.call(win, collect, { timeout: 2000 });
-    else setTimeout(collect, 0);
+    // Never rejects: every source is guarded inside.
+    asyncEnv = await collectAsyncEnvironment(winNavigator, UA_CH_LAUNCH_WAIT_MS);
+    const permissions = resolved.options.get<boolean>(CAPTURE_PERMISSIONS_OPTION_KEY, false);
+    const gpu = resolved.options.get<boolean>(CAPTURE_GPU_OPTION_KEY, false);
+    if (permissions || gpu) {
+      const collect = (): void => {
+        if (envCollectionStopped) return;
+        void collectAsyncEnvironment(winNavigator, undefined, {
+          uaData: false,
+          permissions,
+          gpu,
+        }).then((collected) => {
+          if (!envCollectionStopped) asyncEnv = { ...asyncEnv, ...collected };
+        });
+      };
+      const idle = (
+        win as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }
+      ).requestIdleCallback;
+      if (typeof idle === 'function') idle.call(win, collect, { timeout: 2000 });
+      else setTimeout(collect, 0);
+    }
   }
   const getEnvironment = () =>
     buildBrowserEnvironment(
@@ -1589,7 +1618,12 @@ async function buildLaunch(
     },
   );
   // The public client. stop() clears the process Carrier slot so a later launch() starts fresh.
-  const stopCore = client.stop;
+  const stopCoreRaw = client.stop;
+  // A stopped client must not start reading permissions or the GPU after the fact.
+  const stopCore: typeof stopCoreRaw = (...args) => {
+    envCollectionStopped = true;
+    return stopCoreRaw(...args);
+  };
   // WHEN the lock is released: it follows the ONE shared real drain, not any single stop() call. Every
   // stop() leaves a background observer on that drain (a stop(timeout) that gave up still gets its release when
   // the upload finishes), and the caller of a stop() that sees the drain finish releases too; whoever is first

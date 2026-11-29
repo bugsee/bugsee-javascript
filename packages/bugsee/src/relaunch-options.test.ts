@@ -169,6 +169,8 @@ const RESET_OPTIONS: readonly string[] = [
   'captureSystemTraces',
   'captureUrl',
   'captureUserIdle',
+  'capturePermissions',
+  'captureGpu',
   'captureViewHierarchy',
   'controlNonce',
   'crashReporter',

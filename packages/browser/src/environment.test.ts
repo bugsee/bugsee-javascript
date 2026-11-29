@@ -258,8 +258,56 @@ describe('buildBrowserEnvironment — what the browser itself can add', () => {
     expect(buildBrowserEnvironment({ sdkVersion: '1.0.0' }, throwing).browser?.type).toBe('Chrome');
   });
 
-  it('the real probe reads the hints from the live navigator', () => {
-    expect(realBrowserProbe.hints?.()).toBeTypeOf('object');
+  it('keeps a real false and 0: the diagnostic values are exactly those', () => {
+    const falsy: BrowserProbe = {
+      ...fullProbe,
+      hints: () => ({
+        webdriver: false,
+        cookiesEnabled: false,
+        secureContext: false,
+        standalone: false,
+        maxTouchPoints: 0,
+      }),
+    };
+    const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, falsy);
+    expect(env.browser).toMatchObject({
+      automated: false,
+      cookies_enabled: false,
+      secure_context: false,
+      standalone: false,
+    });
+    expect((env.hardware as { max_touch_points?: number }).max_touch_points).toBe(0);
+  });
+
+  it('never takes the GREASE brand as the version of an agent it could not identify', () => {
+    const unknown: BrowserProbe = { ...fullProbe, userAgent: () => 'SomeRobot/1.0' };
+    const env = buildBrowserEnvironment(
+      {
+        sdkVersion: '1.0.0',
+        asyncEnv: { uaData: { fullVersionList: [{ brand: 'Not A;Brand', version: '99.0.0.0' }] } },
+      },
+      unknown,
+    );
+    expect(env.browser?.version).toBe('');
+    expect(env.runtime.version).toBe('');
+  });
+
+  it('the real probe reads the hints from the live navigator and window', () => {
+    vi.stubGlobal('navigator', {
+      userAgent: 'UA/9',
+      languages: ['fr-FR', 'en'],
+      webdriver: false,
+      cookieEnabled: true,
+      maxTouchPoints: 3,
+    });
+    vi.stubGlobal('isSecureContext', true);
+    expect(realBrowserProbe.hints?.()).toMatchObject({
+      languages: ['fr-FR', 'en'],
+      webdriver: false,
+      cookiesEnabled: true,
+      secureContext: true,
+      maxTouchPoints: 3,
+    });
   });
 });
 
@@ -267,7 +315,7 @@ describe('buildBrowserEnvironment — hardware', () => {
   it('maps screen/pixel/cpu/memory, with device_id from input', () => {
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0', deviceId: 'dev-1' }, fullProbe);
     expect(env.hardware).toEqual({
-      screen: { width: 1920, height: 1080, width_px: 3840, height_px: 2160, scale: 2 },
+      screen: { width: 1920, height: 1080, scale: 2 },
       device_id: 'dev-1',
       cpu_count: 16,
     });
@@ -276,7 +324,7 @@ describe('buildBrowserEnvironment — hardware', () => {
   it('omits cpu_count and memory_total when unsupported, defaults device_id to null', () => {
     const env = buildBrowserEnvironment({ sdkVersion: '1.0.0' }, minimalProbe);
     expect(env.hardware).toEqual({
-      screen: { width: 1920, height: 1080, width_px: 3840, height_px: 2160, scale: 2 },
+      screen: { width: 1920, height: 1080, scale: 2 },
       device_id: null,
     });
     // The keys must be truly ABSENT, not present-with-undefined (which toEqual silently ignores).
@@ -502,6 +550,30 @@ describe('withoutPageState', () => {
       fullProbe,
     );
     expect(withoutPageState(env).app).not.toHaveProperty('permissions');
+  });
+
+  it('drops the live page’s display mode and secure-context flags, keeping the rest of the browser block', () => {
+    const env = buildBrowserEnvironment(
+      { sdkVersion: '1.0.0' },
+      {
+        ...fullProbe,
+        hints: () => ({ standalone: true, secureContext: true, webdriver: true }),
+      },
+    );
+    const stripped = withoutPageState(env);
+    expect(stripped.browser).not.toHaveProperty('standalone');
+    expect(stripped.browser).not.toHaveProperty('secure_context');
+    expect(stripped.browser).toMatchObject({ type: 'Chrome', automated: true });
+    expect(env.browser).toMatchObject({ standalone: true }); // input untouched
+  });
+
+  it('drops standalone alone, and secure_context alone', () => {
+    const only = (hints: Record<string, boolean>) =>
+      withoutPageState(
+        buildBrowserEnvironment({ sdkVersion: '1.0.0' }, { ...fullProbe, hints: () => hints }),
+      );
+    expect(only({ standalone: true }).browser).not.toHaveProperty('standalone');
+    expect(only({ secureContext: true }).browser).not.toHaveProperty('secure_context');
   });
 
   it('returns an envelope that has no uptime (or no app) unchanged', () => {

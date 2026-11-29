@@ -21,7 +21,7 @@ import { detectBrowser, detectOs, UNKNOWN_OS } from './user-agent';
 // This used to be deferred to the backend — `platform.type: 'web'` with the raw UA string as
 // `platform.version` — which left a browser session as the only kind naming no OS at all, in the very
 // field the backend indexes as `os_version`. Doing it here also costs the
-// server nothing per report. hardware.model / manufacturer stay omitted: no browser exposes them.
+// server nothing per report. hardware.manufacturer stays omitted: no browser exposes it (hardware.model comes from UA-CH, Android only).
 // deviceMemory + hardwareConcurrency are non-standard / not-everywhere, so their readers are optional
 // and the builder omits absent fields.
 
@@ -108,13 +108,25 @@ export interface BrowserEnvironmentInput {
 }
 
 /**
- * The environment WITHOUT the state of THIS page, for rebuilding a PRIOR page's incident at recovery: `app.uptime_s` and the
- * permission snapshot are the live page's, so they would be wrong for the old incident. Omitted rather than wrong.
+ * The environment WITHOUT the state of THIS page, for rebuilding a PRIOR page's incident at recovery: `app.uptime_s`, the
+ * permission snapshot and the display mode / secure-context flags are the live page's, so they would be wrong for the old incident. Omitted rather than wrong.
  */
 export function withoutPageState(env: EnvironmentEnvelope): EnvironmentEnvelope {
-  if (env.app === undefined || !('uptime_s' in env.app || 'permissions' in env.app)) return env;
-  const { uptime_s: _uptime, permissions: _permissions, ...app } = env.app;
-  return { ...env, app };
+  const { uptime_s: _uptime, permissions: _permissions, ...app } = env.app ?? {};
+  const {
+    standalone: _standalone,
+    secure_context: _secure,
+    ...browser
+  } = (env.browser ?? {}) as Record<string, unknown>;
+  const touchesApp = env.app !== undefined && ('uptime_s' in env.app || 'permissions' in env.app);
+  const touchesBrowser =
+    env.browser !== undefined && ('standalone' in env.browser || 'secure_context' in env.browser);
+  if (!touchesApp && !touchesBrowser) return env;
+  return {
+    ...env,
+    ...(touchesApp ? { app } : {}),
+    ...(touchesBrowser ? { browser: browser as typeof env.browser } : {}),
+  };
 }
 
 /** A custom probe's hints must never break report assembly. */
@@ -184,14 +196,14 @@ export function buildBrowserEnvironment(
       version: browserVersion,
     },
     hardware: {
-      // CSS pixels in width/height, device pixels in *_px, `scale` the ratio between them: the shape the appserver
-      // declares and the viewer reads. This used to be `screen_width`/`screen_height`/`pixel_ratio`, which no schema
-      // declares, so all three were dropped on ingest.
+      // The screen in CSS pixels, and the raw `devicePixelRatio` as `scale`: the shape the appserver declares and the viewer
+      // reads (this used to be `screen_width`/`screen_height`/`pixel_ratio`, which no schema declares, so all three were
+      // dropped on ingest). No `width_px`/`height_px`: on Chromium `screen.width` ignores page zoom while `devicePixelRatio`
+      // includes it, so their product is inflated by the zoom factor. The `displays` trace carries the device pixels, with
+      // the zoom correction and the rules for when it can be trusted.
       screen: {
         width: probe.screenWidth(),
         height: probe.screenHeight(),
-        width_px: Math.round(probe.screenWidth() * probe.pixelRatio()),
-        height_px: Math.round(probe.screenHeight() * probe.pixelRatio()),
         scale: probe.pixelRatio(),
       },
       device_id: input.deviceId ?? null,
