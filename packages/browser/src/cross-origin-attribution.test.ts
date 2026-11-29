@@ -233,7 +233,7 @@ describe('describeOpaqueScriptError', () => {
       env([script('https://cdn.nocors.test/a.js', { transferSize: 0 })]),
       noFailures,
     ) as string;
-    expect(text).toContain('Hint: cdn.nocors.test likely withheld its timing details');
+    expect(text).toContain('Hint: cdn.nocors.test likely withheld timing details');
     expect(text).toContain('crossorigin="anonymous"');
     expect(text).toContain('Access-Control-Allow-Origin');
   });
@@ -416,7 +416,7 @@ describe('attribution details', () => {
     expect(hint).toContain(`Hint: ${clipped} likely`);
   });
 
-  it('keeps the no-CORS flag whichever entry of a host comes first, and honours the 400 boundary', () => {
+  it('keeps the no-CORS flag whichever entry of a host comes first, and honours the responseStatus boundary', () => {
     const plainFirst = describeOpaqueScriptError(
       env([script('https://a.test/1.js'), script('https://a.test/2.js', { transferSize: 0 })]),
       noFailures,
@@ -579,5 +579,45 @@ describe('attribution robustness and table details', () => {
       { recent: () => [{ host: 'vsb85.tawk.to', ageMs: 4 }] },
     ) as string;
     expect(text.match(/network failure to vsb85\.tawk\.to 4 ms before/g)).toHaveLength(2);
+  });
+});
+
+describe('attribution final details', () => {
+  it('strips a trailing dot before deriving the site', () => {
+    const text = describeOpaqueScriptError(env([script('https://cdn.widget.com./a.js')]), {
+      recent: () => [
+        { host: 'api.unrelated.com.', ageMs: 1 },
+        { host: 'api.widget.com.', ageMs: 2 },
+      ],
+    }) as string;
+    expect(text).toContain('(network failure to api.widget.com. 2 ms before)');
+    const own = describeOpaqueScriptError(
+      { performance: { getEntriesByType: () => [] }, location: { origin: 'https://www.app.com.' } },
+      { recent: () => [{ host: 'api.widget.com.', ageMs: 2 }] },
+    ) as string;
+    expect(own).toContain('api.widget.com.');
+  });
+
+  it('names in the hint only hosts that are shown in the list', () => {
+    const entries = [
+      ...Array.from({ length: 5 }, (_, i) => script(`https://w${i}.test/a.js`)),
+      script('https://hidden.nocors.test/a.js', { transferSize: 0 }),
+    ];
+    const text = describeOpaqueScriptError(env(entries), {
+      recent: () => Array.from({ length: 5 }, (_, i) => ({ host: `api.w${i}.test`, ageMs: i })),
+    }) as string;
+    expect(text).toContain('(+1 more)');
+    expect(text).not.toContain('hidden.nocors.test');
+    expect(text).not.toContain('Hint');
+  });
+
+  it('clips at exactly 100 characters, not before', () => {
+    const exact = `${'a'.repeat(96)}.com`; // 100 chars
+    const text = describeOpaqueScriptError(
+      env([script(`https://${exact}/a.js`)]),
+      noFailures,
+    ) as string;
+    expect(text).toContain(`  ${exact}`);
+    expect(text).not.toContain('…');
   });
 });
