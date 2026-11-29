@@ -17,21 +17,38 @@ const isRegExp = (value: unknown): value is RegExp =>
  * reports still flow). An empty string is refused because it would match every report.
  */
 export function normalizeIgnoreErrors(value: unknown): IgnoreErrorRule[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const rules: IgnoreErrorRule[] = [];
-  for (const entry of value as unknown[]) {
-    if (typeof entry === 'string' && entry !== '') {
-      rules.push(entry);
-    } else if (isRegExp(entry)) {
-      rules.push({ source: entry.source, flags: entry.flags });
-    } else {
+  try {
+    if (!Array.isArray(value)) {
       return undefined;
     }
+    const rules: IgnoreErrorRule[] = [];
+    for (const entry of value as unknown[]) {
+      if (typeof entry === 'string' && entry !== '') {
+        rules.push(entry);
+      } else if (isRegExp(entry)) {
+        rules.push({ source: entry.source, flags: entry.flags });
+      } else {
+        return undefined;
+      }
+    }
+    return rules;
+  } catch {
+    return undefined; // a hostile entry/array (throwing getter, Proxy) is just an invalid value
   }
-  return rules;
 }
+
+/**
+ * Longest text a RegExp rule is run against. A user RegExp runs synchronously on the report path, so a message
+ * longer than this is never handed to one (the report is SENT, failing open) rather than truncated, which would
+ * change what `$` and negative lookaheads mean. String rules are linear and always see the full text. This bounds
+ * only the polynomial cost on a huge message; it cannot make a catastrophic pattern (`/(a+)+$/`) safe, which is the
+ * pattern author's responsibility.
+ */
+export const MAX_MATCH_LENGTH = 1000;
+
+/** Only crash and error reports are ever filtered: a user-initiated report (bug, upload, dialog, shake) never is. */
+export const isFilterableReport = (request: ReportingRequest): boolean =>
+  request.report.type === 'crash' || request.report.type === 'error';
 
 type Matcher = (text: string) => boolean;
 
@@ -40,25 +57,36 @@ const compile = (rule: IgnoreErrorRule): Matcher | undefined => {
     return (text) => text.includes(rule);
   }
   try {
-    // Without g/y the RegExp keeps no lastIndex, so a match never depends on the previous call.
-    const pattern = new RegExp(rule.source, rule.flags.replace(/[gy]/g, ''));
-    return (text) => pattern.test(text);
+    if (typeof rule.source !== 'string' || typeof rule.flags !== 'string') {
+      return undefined; // a malformed rule must never become the match-everything RegExp(undefined)
+    }
+    const pattern = new RegExp(rule.source, rule.flags);
+    return (text) => {
+      if (text.length > MAX_MATCH_LENGTH) {
+        return false;
+      }
+      // g/y keep a lastIndex between calls: start every match from 0 so the result never depends on history
+      // (and a sticky rule keeps its meaning: it matches at the start only).
+      pattern.lastIndex = 0;
+      return pattern.test(text);
+    };
   } catch {
     return undefined; // an uncompilable rule is skipped; the others still apply
   }
 };
 
-/** The texts a rule is matched against: the summary, the exception reason, and `Name: reason`. */
-const candidates = (request: ReportingRequest): string[] => {
+/** The distinct texts a rule is matched against: the summary, the exception reason, and `Name: reason`. */
+const candidates = (request: ReportingRequest): Set<string> => {
   const { summary, crash } = request.report;
-  const texts: string[] = [];
+  const texts = new Set<string>();
   if (summary !== undefined) {
-    texts.push(summary);
+    texts.add(summary);
   }
   if (crash !== undefined && 'exception' in crash) {
     const { name, reason } = crash.exception;
     if (reason !== undefined) {
-      texts.push(reason, `${name}: ${reason}`);
+      texts.add(reason);
+      texts.add(`${name}: ${reason}`);
     }
   }
   return texts;
@@ -73,11 +101,10 @@ export function createReportIgnorer(
     return () => false;
   }
   return (request) => {
-    const { type } = request.report;
-    if (type !== 'crash' && type !== 'error') {
+    if (!isFilterableReport(request)) {
       return false;
     }
-    const texts = candidates(request);
+    const texts = [...candidates(request)];
     return matchers.some((matches) => texts.some(matches));
   };
 }

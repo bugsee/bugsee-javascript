@@ -95,7 +95,7 @@ import { createMemoryCaptureStore } from './memory-capture-store';
 import { createOperationDispatcher } from './operation-dispatcher';
 import { createOptionsContainer, IGNORE_ERRORS_OPTION_KEY } from './options';
 import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
-import { createReportIgnorer, type IgnoreErrorRule } from './report-ignore';
+import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from './report-ignore';
 import type { ReportMarkerStore } from './report-marker-store';
 import {
   createReportingRequest,
@@ -1400,21 +1400,34 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     Array.isArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
   );
   const shouldIgnoreReport = (request: ReportingRequest): boolean => {
+    // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
+    // decide FAILS OPEN (the report is sent). `onErrorSafe`, not `onError`: a throwing host sink must not
+    // turn a failed filter into a lost report.
     try {
+      if (!isFilterableReport(request)) {
+        return false; // a user-initiated report is never filtered
+      }
       if (ignoredByOption(request)) {
         return true;
       }
     } catch (error) {
-      onError(error);
+      onErrorSafe(error);
     }
     const ignore = filters.report?.ignore;
     if (ignore === undefined) {
       return false;
     }
     try {
-      return ignore(request) === true;
+      const verdict: unknown = ignore(request);
+      if (isThenable(verdict)) {
+        // An async filter cannot decide in time: send the report and swallow its rejection.
+        Promise.resolve(verdict).catch(onErrorSafe);
+        onErrorSafe(new Error('ReportHandler.ignore must be synchronous; the report was sent'));
+        return false;
+      }
+      return verdict === true;
     } catch (error) {
-      onError(error);
+      onErrorSafe(error);
       return false;
     }
   };

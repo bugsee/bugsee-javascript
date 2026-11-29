@@ -212,7 +212,9 @@ export interface BugseeWebViewLaunchOptions {
    * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
    * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
    * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
-   * is never dropped. An invalid value ignores nothing (reports keep flowing) and is reported through `onError`.
+   * is never dropped. A RegExp is never run on a message longer than 1000 characters (the report is sent) and must
+   * itself be safe from catastrophic backtracking. An invalid value ignores nothing (reports keep flowing) and is
+   * reported through `onError`.
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
   ignoreErrors?: Array<string | RegExp>;

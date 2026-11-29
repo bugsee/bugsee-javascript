@@ -4323,7 +4323,7 @@ describe('createClient — wire-level options are not reachable from the public 
 });
 
 describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore)', () => {
-  const ignoring = (rules: unknown, onError = vi.fn()) => {
+  const ignoring = (rules: unknown, onError: (error: unknown) => void = vi.fn()) => {
     const resolved = resolveLaunchOptions(
       { ignoreErrors: rules },
       COMMON_OPTION_DEFINITIONS,
@@ -4484,5 +4484,95 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     });
     await client.logException(new Error('junk'));
     expect(upload.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('ReportHandler.ignore never sees or drops a user-initiated report', async () => {
+    const { client, enqueue } = ignoring([]);
+    const ignore = vi.fn(() => true);
+    client.setReportHandler({ ignore });
+    await client.upload({ summary: 'user bug' });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(ignore).not.toHaveBeenCalled();
+  });
+
+  it('a rule that does not match leaves the decision to ignore(); a match skips ignore()', async () => {
+    const { client, enqueue } = ignoring(['rule']);
+    const ignore = vi.fn(() => true);
+    client.setReportHandler({ ignore });
+    await client.logException(new Error('rule hit'));
+    expect(ignore).not.toHaveBeenCalled();
+    await client.logException(new Error('other'));
+    expect(ignore).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('a throwing option step still lets ignore() decide', async () => {
+    const { client, enqueue } = ignoring(['x']);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    client.setReportHandler({ ignore: () => true });
+    const request = createReportingRequest({ source: { type: 'crash' } });
+    let reads = 0;
+    Object.defineProperty(request.report, 'summary', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile getter');
+        }
+        return 'fine';
+      },
+    });
+    fire(request);
+    await flushMicrotasks();
+    expect(enqueue).not.toHaveBeenCalled(); // ignore() said true
+  });
+
+  it('FAILS OPEN even when the host onError itself throws', async () => {
+    const { client, enqueue } = ignoring([], () => {
+      throw new Error('sink broke');
+    });
+    client.setReportHandler({
+      ignore: () => {
+        throw new Error('filter bug');
+      },
+    });
+    await expect(client.logException(new Error('x'))).resolves.toBeDefined();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('an async ignore sends the report, swallows its rejection and says it must be synchronous', async () => {
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
+    client.setReportHandler({ ignore: (async () => Promise.reject(new Error('late'))) as never });
+    await client.logException(new Error('x'));
+    await flushMicrotasks();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('must be synchronous') }),
+    );
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'late' }));
+  });
+
+  it('a request whose type cannot be read is not filtered and still sent (even with a throwing host sink)', async () => {
+    const { client, enqueue } = ignoring(['x'], () => {
+      throw new Error('sink broke');
+    });
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    const request = createReportingRequest({ source: { type: 'crash' }, summary: 'x' });
+    let reads = 0;
+    Object.defineProperty(request.report, 'type', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile type');
+        }
+        return 'crash';
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
   });
 });

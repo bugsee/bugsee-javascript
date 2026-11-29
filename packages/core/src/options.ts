@@ -160,6 +160,15 @@ export interface ResolvedLaunchOptions {
   readonly isEnabled: OptionGate;
 }
 
+/** `String(value)` that cannot throw (a null-prototype object or Symbol inside an array, a hostile toString). */
+function describe(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return typeof value;
+  }
+}
+
 function reportInvalid(
   onError: ((error: Error) => void) | undefined,
   def: OptionDefinition,
@@ -169,7 +178,7 @@ function reportInvalid(
   try {
     onError?.(
       new Error(
-        `${def.friendly} must be ${def.expected ?? 'valid'} (got ${String(supplied)}); using ${String(effective)}`,
+        `${def.friendly} must be ${def.expected ?? 'valid'} (got ${describe(supplied)}); using ${describe(effective)}`,
       ),
     );
   } catch {

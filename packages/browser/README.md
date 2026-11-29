@@ -90,7 +90,7 @@ launch(appToken, {
 client.setReportHandler({ ignore: (request) => request.report.summary?.includes('chat-widget') === true });
 ```
 
-Rules are matched against the report summary, the exception reason and `Name: reason`. The report is built first and filtered afterwards, so the opaque `Script error.` (no stack, no file) is visible to the filter. Both fail open: an invalid `ignoreErrors` value ignores nothing, and a throwing `ignore` sends the report; each is reported through `onError`. `ReportHandler.before` is the scrubber and stays fail-closed (a throwing `before` drops the report, since it may be half-redacted); it can still veto by returning `null`.
+Rules are matched against the report summary, the exception reason and `Name: reason`. The report is built first and filtered afterwards, so the opaque `Script error.` (no stack, no file) is visible to the filter. A RegExp rule is never run on a message longer than 1000 characters (that report is sent), and a pattern with catastrophic backtracking (`/(a+)+$/`) is your responsibility: it runs synchronously on the report path. Both fail open: an invalid `ignoreErrors` value ignores nothing, and a throwing `ignore` sends the report; each is reported through `onError`. `ReportHandler.before` is the scrubber and stays fail-closed (a throwing `before` drops the report, since it may be half-redacted); it can still veto by returning `null`.
 
 ## License
 

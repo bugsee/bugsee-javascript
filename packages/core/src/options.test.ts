@@ -529,6 +529,14 @@ describe('option normalisers', () => {
     const bad = resolveLaunchOptions({ ignoreErrors: 'a' }, COMMON_OPTION_DEFINITIONS, onError);
     expect(bad.canonical[IGNORE_ERRORS_OPTION_KEY]).toBeUndefined();
     expect(onError).toHaveBeenCalledTimes(1);
+    expect(IGNORE_ERRORS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-errors');
+    // A value that cannot even be stringified is still reported (not swallowed with the stringify failure).
+    resolveLaunchOptions(
+      { ignoreErrors: [Object.create(null)] },
+      COMMON_OPTION_DEFINITIONS,
+      onError,
+    );
+    expect(onError).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(ok.canonical)).toContain('ignore-errors');
     expect(JSON.stringify(bad.canonical)).not.toContain('ignore-errors');
   });
