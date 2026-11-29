@@ -5,6 +5,7 @@ import {
   detectModuleLoadFailure,
   engineLocationFrame,
   IMPORT_FRAME_FUNCTION,
+  INFERRED_IMPORT_FRAME_FUNCTION,
   type StacklessEnv,
   stacklessFrames,
   UNKNOWN_MODULE,
@@ -126,9 +127,21 @@ describe('detectModuleLoadFailure', () => {
 });
 
 describe('stacklessFrames', () => {
-  it('stands a failed import in as one frame naming the module', () => {
+  it('marks a frame whose module was inferred from resource timing, so a guess is not shown as fact', () => {
     const frames = stacklessFrames(safari(), env([entry(`${ORIGIN}/chunk-LAZY.js`, FAILED)]));
-    expect(frames).toEqual([{ function: IMPORT_FRAME_FUNCTION, file: `${ORIGIN}/chunk-LAZY.js` }]);
+    expect(frames).toEqual([
+      { function: INFERRED_IMPORT_FRAME_FUNCTION, file: `${ORIGIN}/chunk-LAZY.js` },
+    ]);
+    expect(INFERRED_IMPORT_FRAME_FUNCTION).not.toBe(IMPORT_FRAME_FUNCTION);
+  });
+
+  it('keeps the plain frame function when the message itself names the module', () => {
+    const named = new TypeError(
+      `Failed to fetch dynamically imported module: ${ORIGIN}/chunk-NAMED.js`,
+    );
+    expect(stacklessFrames(named, env([entry(`${ORIGIN}/other.js`, FAILED)]))).toEqual([
+      { function: IMPORT_FRAME_FUNCTION, file: `${ORIGIN}/chunk-NAMED.js` },
+    ]);
   });
 
   it('uses one fixed placeholder when the module is unknown, so occurrences group', () => {

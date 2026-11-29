@@ -3011,6 +3011,25 @@ describe('launch', () => {
       expect(crash.exception.frames[0]?.trace).toContain('<unknown module>');
     });
 
+    it('marks the frame as inferred when Safari names nothing and Resource Timing supplies the module', async () => {
+      const spy = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+        {
+          name: 'https://app.example.com/chunk-GUESS.js',
+          initiatorType: 'script',
+          responseStatus: 404,
+          responseEnd: performance.now(),
+        },
+      ] as unknown as PerformanceEntryList);
+      try {
+        const crash = await crashOf({}, importFailure('Importing a module script failed.'));
+        expect(crash.exception.frames.length).toBe(1);
+        expect(crash.exception.frames[0]?.trace).toContain('chunk-GUESS.js');
+        expect(crash.exception.frames[0]?.trace).toContain('import() [inferred]');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('does so even with async-origin capture off', async () => {
       const crash = await crashOf({ captureAsyncOrigins: false });
       expect(crash.exception.frames[0]?.trace).toContain('chunk-ABC123.js');

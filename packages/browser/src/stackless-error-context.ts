@@ -30,6 +30,8 @@ const RECENT_SCRIPTS = 5;
 
 /** The failed module's frame function. Frames of one unknown module share a file so they group together. */
 export const IMPORT_FRAME_FUNCTION = 'import()';
+/** Frame function when the module was GUESSED from the Resource Timing buffer (Safari), so a report never presents it as fact. */
+export const INFERRED_IMPORT_FRAME_FUNCTION = 'import() [inferred]';
 export const UNKNOWN_MODULE = '<unknown module>';
 
 interface ResourceEntryLike {
@@ -200,7 +202,10 @@ export function engineLocationFrame(value: unknown): StackFrame | undefined {
 
 /** The frame that stands for a failed import: the module when known, else one fixed placeholder so occurrences group. */
 function importFrame(failure: ModuleLoadFailure): StackFrame {
-  return { function: IMPORT_FRAME_FUNCTION, file: failure.failedUrl ?? UNKNOWN_MODULE };
+  return {
+    function: failure.source === 'timing' ? INFERRED_IMPORT_FRAME_FUNCTION : IMPORT_FRAME_FUNCTION,
+    file: failure.failedUrl ?? UNKNOWN_MODULE,
+  };
 }
 
 /**
