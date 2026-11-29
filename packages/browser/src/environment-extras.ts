@@ -123,7 +123,9 @@ export function preciseOsVersion(
     return major >= 13 ? '11' : parsed;
   }
   // `14.0.0` and `14` are the same Android; the user-agent parse says `14`, so one version is one string.
-  return platformVersion.replace(/(?:\.0)+$/, '');
+  const parts = platformVersion.split('.');
+  while (parts.length > 1 && parts[parts.length - 1] === '0') parts.pop();
+  return parts.join('.');
 }
 
 /** The full browser version from UA-CH's brand list: the browser's own brand first, then Chromium; never the GREASE entry. */
@@ -204,7 +206,9 @@ async function readPermissions(
       // Chromium rejects a push query that does not say so.
       const descriptor = name === 'push' ? { name, userVisibleOnly: true } : { name };
       const result = await within(() => permissions.query(descriptor), ms);
-      return result === undefined ? undefined : ([name, result.state === 'granted'] as const);
+      return typeof result?.state === 'string'
+        ? ([name, result.state === 'granted'] as const)
+        : undefined;
     }),
   );
   const known = states.filter((entry) => entry !== undefined);
@@ -218,7 +222,7 @@ async function readGpu(nav: NavigatorLike, ms: number): Promise<AsyncEnvironment
     const adapter = await gpu.requestAdapter();
     return adapter?.info ?? (await adapter?.requestAdapterInfo?.());
   }, ms);
-  if (info === undefined) return undefined;
+  if (typeof info !== 'object' || info === null) return undefined;
   const renderer = info.description || info.device || undefined;
   const result = {
     ...(info.vendor ? { vendor: info.vendor } : {}),

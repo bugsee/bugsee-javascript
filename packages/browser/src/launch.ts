@@ -470,7 +470,7 @@ export interface BugseeLaunchOptions {
   captureEnvironmentHints?: boolean;
   /**
    * Add a snapshot of the page's permission grants (`geolocation`, `notifications`, `camera`, `microphone`, clipboard, …) to
-   * the environment as `app.permissions`. Read-only (the Permissions API reports a state and never prompts). Default FALSE: a
+   * the environment as `app.permissions`. Read-only (the Permissions API reports a state and never prompts). It is a LAUNCH-TIME snapshot, taken once at idle: a grant or revocation made later is not reflected, so read it as "what the page could do when it started". Default FALSE: a
    * grant is user state, and it explains denied-permission failures only for the apps that care. Only boolean `true` enables it.
    */
   capturePermissions?: boolean;

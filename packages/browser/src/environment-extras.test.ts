@@ -403,6 +403,39 @@ describe('collectAsyncEnvironment', () => {
     expect(some.permissions?.geolocation).toBe(true);
   });
 
+  it('survives a source that resolves null or a primitive (a polyfill or extension), keeping the rest', async () => {
+    const nav = {
+      permissions: {
+        query: async ({ name }: { name: string }) =>
+          name === 'camera'
+            ? (null as never)
+            : name === 'midi'
+              ? ('x' as never)
+              : { state: 'granted' },
+      },
+      gpu: { requestAdapter: async () => ({ requestAdapterInfo: async () => null as never }) },
+    };
+    const result = await collectAsyncEnvironment(nav, undefined, { permissions: true, gpu: true });
+    expect('camera' in (result.permissions ?? {})).toBe(false);
+    expect('midi' in (result.permissions ?? {})).toBe(false);
+    expect(result.permissions?.geolocation).toBe(true);
+    expect(result.gpu).toBeUndefined();
+    const primitive = { gpu: { requestAdapter: async () => ({ info: 5 as never }) } };
+    expect(
+      (await collectAsyncEnvironment(primitive, undefined, { gpu: true })).gpu,
+    ).toBeUndefined();
+  });
+
+  it('trims trailing .0 segments in linear time, even for a hostile value', () => {
+    const hostile = `${'.0'.repeat(200_000)}x`;
+    const started = Date.now();
+    expect(preciseOsVersion('macos', hostile, '1')).toBe(hostile);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(preciseOsVersion('macos', '1.0.0.0.0', '1')).toBe('1');
+    expect(preciseOsVersion('macos', '.0', '1')).toBe('');
+    expect(preciseOsVersion('macos', '10.0.5.0', '1')).toBe('10.0.5');
+  });
+
   it('keeps only well-typed UA-CH values, so a polyfill or extension cannot break report assembly later', async () => {
     const bad = {
       userAgentData: {
