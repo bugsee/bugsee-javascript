@@ -207,8 +207,9 @@ export function detectModuleLoadFailure(value: unknown): ModuleLoadFailure | und
     exportedModule =
       pkg === undefined ? exported?.[1] : subpath === undefined ? pkg : `${pkg}/${subpath}`;
   }
+  const specifier = str(value, 'specifier');
   const module =
-    str(value, 'specifier') ??
+    (specifier !== undefined ? stripQuery(specifier) : undefined) ??
     (url !== undefined ? toPath(url) : undefined) ??
     exportedModule ??
     (NOT_FOUND.exec(message) ??
@@ -247,14 +248,20 @@ export function detectModuleLoadFailure(value: unknown): ModuleLoadFailure | und
   };
 }
 
+/**
+ * Drop the query / fragment from a SPECIFIER (`./x.mjs?token=...`): it can carry a secret and is not part of the module's identity.
+ * Only for a value the runtime reported as a specifier, never for a real filesystem path (`/srv/build#42/x.mjs` is legal). A
+ * leading `#` is a package `imports` alias (`#internal/x`), not a fragment.
+ */
+function stripQuery(specifier: string): string {
+  return specifier.replace(/(?!^)[?#].*$/s, '');
+}
+
 function scrub(path: string): string {
   // A `data:` / `blob:` specifier IS its payload (inline source, possibly a secret): keep the scheme, drop the rest.
   const inline = /^(data|blob):/i.exec(path);
   if (inline !== null) return `${(inline[1] as string).toLowerCase()}:<elided>`;
-  // A query / fragment on a specifier (`./x.mjs?token=...`) can carry a secret and is never part of the module's identity. A
-  // leading `#` is a package `imports` alias (`#internal/x`), not a fragment.
-  const bare = path.replace(/(?!^)[?#].*$/s, '');
-  const file = parseLocation(bare).file ?? bare;
+  const file = parseLocation(path).file ?? path;
   return file.length > MAX_SPECIFIER ? `${file.slice(0, MAX_SPECIFIER)}...` : file;
 }
 

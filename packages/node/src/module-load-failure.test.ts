@@ -54,6 +54,14 @@ function bunBuildError(column: number | null = 17): Error {
   });
 }
 
+function bunBuildErrorAt(file: string): Error {
+  const error = new Error('1 error building');
+  error.name = 'AggregateError';
+  return Object.assign(error, {
+    errors: [{ name: 'BuildMessage', position: { file, line: 1, column: 1 } }],
+  });
+}
+
 function nodeSyntax(): Error {
   const error = new SyntaxError(
     "The requested module './exports.mjs' does not provide an export named 'nothere'",
@@ -240,6 +248,17 @@ describe('moduleLoadFrameEnricher', () => {
       specifier: './util.mjs',
     });
     expect(moduleLoadFrameEnricher(noImporter, [])[0]?.file).toBe('./util.mjs');
+  });
+
+  it('does not truncate real paths that contain # or ?', () => {
+    const file = (extra: Record<string, unknown>) =>
+      moduleLoadFrameEnricher(bunResolve(extra), [])[0]?.file;
+    expect(file({ specifier: './nope.mjs', referrer: '/Users/me/C#/app/main.mjs' })).toBe(
+      '/Users/me/C#/app/nope.mjs',
+    );
+    expect(moduleLoadFrameEnricher(bunBuildErrorAt('/srv/build#42/a?b.mjs'), [])[0]?.file).toBe(
+      '/srv/build#42/a?b.mjs',
+    );
   });
 
   it('drops a query / fragment from the specifier but keeps a package imports alias', () => {
