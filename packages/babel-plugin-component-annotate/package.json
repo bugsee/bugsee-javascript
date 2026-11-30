@@ -28,7 +28,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "peerDependencies": {
-    "@babel/core": "^7"
+    "@babel/core": "^7 || ^8"
   },
   "devDependencies": {
     "@babel/core": "^8.1.3",
