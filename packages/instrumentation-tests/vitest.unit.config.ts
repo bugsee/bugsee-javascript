@@ -14,6 +14,12 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
+    // The spec-drift tests parse EVERY product source file of every package, so their cost grows with the repo and is
+    // measured, not fixed: the literal-name scan took 5,141 ms on a CI runner (2026-11-30, main 503ec665) against vitest's
+    // 5,000 ms default and failed the gate with `Test timed out`, although it passes in about 4 s locally. A scan that
+    // needs more than the default is not a failure of the guard, so the bound is raised for the whole suite instead of
+    // being left to trip again as the repo grows.
+    testTimeout: 30_000,
     // transform (not externalise) the repo-root scripts/ module so coverage can see it
     server: { deps: { inline: [/spec-snapshot\/parse\.mjs/] } },
     // The spec-conformance tooling is code the guard's own trustworthiness rests on, so it carries the repo's coverage
