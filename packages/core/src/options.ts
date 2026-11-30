@@ -2,6 +2,7 @@ import { BugseeOption } from '@bugsee/protocol';
 import type { OptionGate } from './capture-coordinator';
 import type { OptionsContainer } from './contracts';
 import { parseLogLevelName } from './log-level';
+import { normalizeIgnoreErrors } from './report-ignore';
 import { parseSeverityName } from './reporting';
 
 // Default OptionsContainer over a plain values map (Android OptionsContainer parity): the launch
@@ -127,6 +128,12 @@ export function resolveFailClosedBoolean(value: unknown, fallback: boolean): boo
   return value === undefined ? fallback : value === true;
 }
 
+/**
+ * Canonical identifier of the (JS-only, every runtime) `ignoreErrors` option: no cross-SDK identity. Held in the
+ * resolved record as a serialisable rule list (a RegExp becomes `{ source, flags }`).
+ */
+export const IGNORE_ERRORS_OPTION_KEY = 'com.bugsee.option.js.ignore-errors';
+
 const boolean = BOOLEAN_OPTION;
 const failClosed = FAIL_CLOSED_BOOLEAN_OPTION;
 const flushDelay = {
@@ -153,6 +160,15 @@ export interface ResolvedLaunchOptions {
   readonly isEnabled: OptionGate;
 }
 
+/** `String(value)` that cannot throw (a null-prototype object or Symbol inside an array, a hostile toString). */
+function describe(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return typeof value;
+  }
+}
+
 function reportInvalid(
   onError: ((error: Error) => void) | undefined,
   def: OptionDefinition,
@@ -162,7 +178,7 @@ function reportInvalid(
   try {
     onError?.(
       new Error(
-        `${def.friendly} must be ${def.expected ?? 'valid'} (got ${String(supplied)}); using ${String(effective)}`,
+        `${def.friendly} must be ${def.expected ?? 'valid'} (got ${describe(supplied)}); using ${describe(effective)}`,
       ),
     );
   } catch {
@@ -295,6 +311,16 @@ export const COMMON_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     key: BugseeOption.ReportingDefaultBugPriority,
     default: 'high',
     ...severity,
+  },
+  // Drop crash/error reports whose message matches (string = substring, RegExp = search; anchor for exact). An
+  // invalid value ignores nothing (reports keep flowing) and is reported.
+  {
+    friendly: 'ignoreErrors',
+    key: IGNORE_ERRORS_OPTION_KEY,
+    default: undefined, // absent from sdk.options unless the host supplied rules
+    normalize: normalizeIgnoreErrors,
+    expected:
+      'an array of non-empty strings, RegExps and { source, flags } objects with a valid pattern',
   },
   // `notify()` batching window in ms (Android `NotifyFlushDelay`); 0 = send as soon as the tick ends.
   {
