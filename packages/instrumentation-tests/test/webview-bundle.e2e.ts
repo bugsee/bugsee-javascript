@@ -46,8 +46,11 @@ const KB = 1024;
 // (`cross-origin-attribution`: candidate third-party script hosts, a recent failed request, a missing-CORS hint) is shared with
 // the WebView's window error provider and added about 2.7 KB raw / 0.5 KB gzip (210.9 KiB / 71.4 KiB measured). A page inside a
 // WebView loads the same third-party widgets, so it is kept rather than split out.
+// Raised again, on purpose (2026-11-30), to 73 KiB gzip (raw budget unchanged): the `ignoreErrors` option and the
+// `ReportHandler.ignore` hook (`report-ignore`, in the shared core) took the bundle to 73,994 bytes gzip (72.3 KiB) against 72.
+// Both the option and the hook are part of the public launch surface on every runtime, so they are kept in the WebView too.
 // The artifact size stays logged by the test below.
-const GZIP_BUDGET = 72 * KB;
+const GZIP_BUDGET = 73 * KB;
 const RAW_BUDGET = 214 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
