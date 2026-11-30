@@ -952,7 +952,13 @@ export function launchWithSeams(
   // (triggerPipeline above) ALWAYS streams the incident as a `crash` entry; whether it ALSO opens a native bug
   // is gated by `reportTrigger` (default off). Skipped if there is no window.
   if (win !== undefined) {
-    client.addDetectionProvider(createWindowErrorProvider(win));
+    client.addDetectionProvider(
+      createWindowErrorProvider(
+        win,
+        undefined,
+        resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      ),
+    );
     client.addDetectionProvider(createUnhandledRejectionProvider(win));
   }
 

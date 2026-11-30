@@ -244,6 +244,217 @@ describe('createWindowErrorProvider', () => {
     expect(frames[2]).toEqual(frames[0]);
   });
 
+  describe('opaque cross-origin attribution (BW-1)', () => {
+    type Listener = (stage: string, event: unknown) => void;
+    function fakeNetwork() {
+      const listeners = new Set<Listener>();
+      const source = {
+        onAny: (l: Listener) => {
+          listeners.add(l);
+          return () => listeners.delete(l);
+        },
+      } as unknown as Parameters<typeof createWindowErrorProvider>[2];
+      return {
+        source,
+        size: () => listeners.size,
+        emit: (stage: string, event: unknown) => {
+          for (const l of listeners) l(stage, event);
+        },
+      };
+    }
+    const opaque = { error: null, message: 'Script error.', filename: '', lineno: 0, colno: 0 };
+    // The surfaces come from the PROVIDER'S window, never the executing realm's globals.
+    const pageWindow = (entries: unknown[]) => {
+      const w = fakeWindow();
+      Object.assign(w.win, {
+        location: { origin: 'https://www.bugsee.com', href: 'https://www.bugsee.com/page' },
+        performance: { getEntriesByType: () => entries, now: () => 0 },
+      });
+      return w;
+    };
+
+    it('adds ranked candidates to the description and KEEPS the single fixed frame', () => {
+      const w = pageWindow([
+        {
+          name: 'https://cdn.other.test/a.js?k=SECRET',
+          initiatorType: 'script',
+          transferSize: 5,
+          responseEnd: 1,
+        },
+        {
+          name: 'https://embed.tawk.to/w.js',
+          initiatorType: 'script',
+          transferSize: 0,
+          responseEnd: 1,
+        },
+      ]);
+      const net = fakeNetwork();
+      const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+      net.emit('error', { mechanism: 'ws', url: 'wss://vsb85.tawk.to/s?x=1' });
+      w.emit('error', opaque);
+
+      const report = requests[0]?.report;
+      expect(report?.summary).toBe('Script error.');
+      expect(report?.description).toMatch(/^No source information was available/);
+      expect(report?.description).toMatch(
+        /embed\.tawk\.to \(network failure to vsb85\.tawk\.to \d+ ms before\)/,
+      );
+      expect(report?.description).toContain('crossorigin="anonymous"');
+      expect(report?.description).not.toMatch(/SECRET/);
+      const crash = report?.crash as { exception: { name: string; frames: unknown[] } };
+      expect(crash.exception.frames).toEqual([{ trace: 'at <cross-origin script>', user: true }]);
+    });
+
+    it('still reports with no description when the Performance API is hostile', () => {
+      const w = fakeWindow();
+      Object.assign(w.win, {
+        location: { origin: 'https://app.test' },
+        performance: {
+          getEntriesByType: () => {
+            throw new Error('old Safari');
+          },
+        },
+      });
+      const requests = started(createWindowErrorProvider(w.win, undefined, fakeNetwork().source));
+      w.emit('error', opaque);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.report.description).toBeUndefined();
+    });
+
+    it('does not decorate an error that has a filename, and subscribes/unsubscribes with the provider', () => {
+      const w = pageWindow([
+        {
+          name: 'https://cdn.x.test/a.js',
+          initiatorType: 'script',
+          transferSize: 5,
+          responseEnd: 1,
+        },
+      ]);
+      const net = fakeNetwork();
+      const provider = createWindowErrorProvider(w.win, undefined, net.source);
+      const requests = started(provider);
+      expect(net.size()).toBe(1);
+      w.emit('error', {
+        error: null,
+        message: 'x',
+        filename: 'https://app.test/p.js',
+        lineno: 1,
+        colno: 2,
+      });
+      expect(requests[0]?.report.description).toBe(
+        '    at <anonymous> (https://app.test/p.js:1:2)',
+      );
+      provider.stop();
+      expect(net.size()).toBe(0);
+    });
+
+    it('resolves a schemeless failed request URL against the window page URL', () => {
+      const net = fakeNetwork();
+      const w = pageWindow([]);
+      const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+      net.emit('error', { mechanism: 'xhr', url: '//vsb85.tawk.to/poll' });
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toMatch(
+        /^Recent failed network request: vsb85\.tawk\.to /,
+      );
+    });
+
+    it('leaves an error that carries a thrown value undecorated', () => {
+      const w = pageWindow([
+        {
+          name: 'https://cdn.x.test/a.js',
+          initiatorType: 'script',
+          transferSize: 5,
+          responseEnd: 1,
+        },
+      ]);
+      const requests = started(createWindowErrorProvider(w.win));
+      const error = new Error('boom');
+      error.stack = 'Error: boom\n    at f (https://app.test/p.js:1:2)';
+      w.emit('error', { error, message: 'boom', filename: '', lineno: 0, colno: 0 });
+      expect(requests[0]?.report.description).toBe('    at f (https://app.test/p.js:1:2)');
+    });
+
+    it('resolves a relative request URL against the document base URL (<base href>), not the page URL', () => {
+      const net = fakeNetwork();
+      const w = pageWindow([]);
+      Object.assign(w.win, { document: { baseURI: 'https://widget.test/' } });
+      const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+      net.emit('error', { mechanism: 'xhr', url: '/poll' });
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toMatch(
+        /^Recent failed network request: widget\.test /,
+      );
+    });
+
+    it('forgets failures when stopped, so a restart starts clean', () => {
+      const net = fakeNetwork();
+      const w = pageWindow([]);
+      const provider = createWindowErrorProvider(w.win, undefined, net.source);
+      started(provider);
+      net.emit('error', { mechanism: 'ws', url: 'wss://vsb85.tawk.to/s' });
+      provider.stop();
+      const requests = started(provider);
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toBeUndefined();
+    });
+
+    it('ignores failures older than the 5 s window', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(1_000_000);
+        const net = fakeNetwork();
+        const w = pageWindow([]);
+        const requests = started(createWindowErrorProvider(w.win, undefined, net.source));
+        net.emit('error', { mechanism: 'ws', url: 'wss://old.test/s' });
+        vi.setSystemTime(1_006_000);
+        w.emit('error', opaque);
+        expect(requests[0]?.report.description).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('works without a network source', () => {
+      const w = pageWindow([
+        {
+          name: 'https://cdn.x.test/a.js',
+          initiatorType: 'script',
+          transferSize: 5,
+          responseEnd: 1,
+        },
+      ]);
+      const provider = createWindowErrorProvider(w.win);
+      const requests = started(provider);
+      w.emit('error', opaque);
+      expect(requests[0]?.report.description).toContain('cdn.x.test');
+      expect(() => provider.stop()).not.toThrow();
+    });
+
+    it('survives a window whose surfaces throw, and omits (never borrows) an absent one', () => {
+      vi.stubGlobal('location', { origin: 'https://app.test' });
+      vi.stubGlobal('performance', {
+        getEntriesByType: () => [
+          { name: 'https://global.test/a.js', initiatorType: 'script', transferSize: 5 },
+        ],
+      });
+      const hostile = fakeWindow();
+      Object.defineProperty(hostile.win, 'performance', {
+        get() {
+          throw new Error('no');
+        },
+      });
+      const hostileRequests = started(createWindowErrorProvider(hostile.win));
+      hostile.emit('error', opaque);
+      expect(hostileRequests).toHaveLength(1);
+      expect(hostileRequests[0]?.report.description).toBeUndefined();
+      const bare = fakeWindow();
+      const bareRequests = started(createWindowErrorProvider(bare.win));
+      bare.emit('error', opaque);
+      expect(bareRequests[0]?.report.description).toBeUndefined();
+    });
+  });
+
   it('uses String(value) and no description for a non-Error thrown value', () => {
     const w = fakeWindow();
     const requests = started(createWindowErrorProvider(w.win));

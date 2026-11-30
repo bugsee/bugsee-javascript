@@ -404,7 +404,13 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
   // Detection: global `error` → crash, `unhandledrejection` → error, on the worker scope (gated by
   // detectCrashes via each provider's controllingOption). Skipped if there is no worker global (non-worker).
   if (scope !== undefined) {
-    client.addDetectionProvider(createWindowErrorProvider(scope));
+    client.addDetectionProvider(
+      createWindowErrorProvider(
+        scope,
+        undefined,
+        resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      ),
+    );
     client.addDetectionProvider(createUnhandledRejectionProvider(scope));
   }
 
