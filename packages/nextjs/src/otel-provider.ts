@@ -41,16 +41,139 @@ export interface AttachOtelProviderOptions {
   load?: () => Promise<OtelTracerModules | undefined>;
 }
 
+/** The OTel `IdGenerator` shape (structural; the SDK is an optional peer so its type is not imported). */
+export interface OtelIdGenerator {
+  generateTraceId(): string;
+  generateSpanId(): string;
+}
+
+/** Read four 32-bit seed words once, at construction. Web Crypto when present, `Math.random` otherwise. */
+function drawSeed(): [number, number, number, number] {
+  const words = new Uint32Array(4);
+  const webCrypto = (globalThis as unknown as { crypto?: { getRandomValues?(a: Uint32Array): unknown } })
+    .crypto;
+  if (webCrypto?.getRandomValues) webCrypto.getRandomValues(words);
+  else for (let i = 0; i < 4; i++) words[i] = Math.floor(Math.random() * 0x1_0000_0000);
+  return [words[0]!, words[1]!, words[2]!, words[3]!];
+}
+
+/**
+ * An OTel id generator that is SAFE during Next.js `cacheComponents` prerendering (#259). The SDK default
+ * (`RandomIdGenerator`) calls `Math.random()` per id, which Next flags ("unstable value ... while prerendering") on
+ * every dynamic page. This one draws entropy ONCE when built (from `register()`, outside any render) and then
+ * runs a xoshiro128** PRNG, so generating an id touches neither `Math.random` nor `crypto` and is never flagged.
+ * Trace/span ids need uniqueness, not cryptographic strength (the SDK default is `Math.random` too).
+ */
+export function createIdGenerator(seed: readonly number[] = drawSeed()): OtelIdGenerator {
+  let s0 = seed[0]! >>> 0;
+  let s1 = seed[1]! >>> 0;
+  let s2 = seed[2]! >>> 0;
+  let s3 = seed[3]! >>> 0;
+  // xoshiro128** must never sit in the all-zero state (it would emit zeros forever).
+  if ((s0 | s1 | s2 | s3) === 0) s0 = 0x9e3779b9;
+  const next = (): number => {
+    const result = Math.imul(rotl(Math.imul(s1, 5), 7), 9) >>> 0;
+    const t = s1 << 9;
+    s2 ^= s0;
+    s3 ^= s1;
+    s1 ^= s2;
+    s0 ^= s3;
+    s2 ^= t;
+    s3 = rotl(s3, 11);
+    return result;
+  };
+  const hex = (words: number): string => {
+    let out = '';
+    for (let i = 0; i < words; i++) out += next().toString(16).padStart(8, '0');
+    return out;
+  };
+  return { generateTraceId: () => hex(4), generateSpanId: () => hex(2) };
+}
+
+function rotl(x: number, k: number): number {
+  return (x << k) | (x >>> (32 - k));
+}
+
 /** A provider class: `BasicTracerProvider` (sdk-trace-base 1.x/2.x) or `TracerProvider` (sdk-trace 2.9+, the only SDK package on 3.x). */
-type ProviderCtor = new (options: { spanProcessors: unknown[] }) => unknown;
+type ProviderCtor = new (options: {
+  spanProcessors: unknown[];
+  idGenerator?: OtelIdGenerator;
+}) => unknown;
 
 /** The module loaders {@link loadOtelModules} uses — injectable so every install shape is testable. */
 export interface OtelImporters {
-  api(): Promise<{ trace: { setGlobalTracerProvider(provider: never): boolean } }>;
+  api(): Promise<{
+    trace: { setGlobalTracerProvider(provider: never): boolean; setSpan?(ctx: never, span: never): unknown };
+    context?: { active(): unknown; with(ctx: never, fn: never, thisArg?: never, ...args: never[]): unknown };
+  }>;
+  /**
+   * `AsyncLocalStorage.snapshot()` — captured when the provider is built (from `register()`, outside any request) so
+   * span creation can run with every async store EMPTY, as it was then. Optional: absent → spans start in place.
+   */
+  captureSnapshot?(): Promise<(<R>(fn: () => R) => R) | undefined>;
   /** OTel JS 1.x/2.x. */
   sdkTraceBase(): Promise<{ BasicTracerProvider?: ProviderCtor }>;
   /** OTel JS 2.9+ and 3.x (3.x removed `sdk-trace-base` and renamed `BasicTracerProvider` to `TracerProvider`). */
   sdkTrace(): Promise<{ TracerProvider?: ProviderCtor }>;
+}
+
+type Fn = (...args: never[]) => unknown;
+interface MinimalApi {
+  trace: { setSpan(ctx: never, span: never): unknown };
+  context: { active(): unknown; with(ctx: never, fn: never, thisArg?: never, ...args: never[]): unknown };
+}
+interface MinimalTracer {
+  startSpan(name: string, options?: unknown, ctx?: unknown): unknown;
+  startActiveSpan(name: string, ...rest: unknown[]): unknown;
+}
+
+/**
+ * Wrap a provider so every span STARTS inside `snapshot` — the async-store state captured at registration, before
+ * any request. The SDK `Span` constructor reads `Date.now()`, which Next.js `cacheComponents` flags ("unstable
+ * value ... while prerendering") whenever it runs inside a prerender work unit (#259). Next keys that check on an
+ * `AsyncLocalStorage` store, so starting the span in the empty registration-time snapshot makes it invisible to
+ * the check, while the span itself is unchanged. The active OTel context is read OUTSIDE the snapshot and passed
+ * explicitly (parenting is preserved), and `startActiveSpan`'s callback runs OUTSIDE it (user/Next code keeps its
+ * own stores). Everything else (processors, `forceFlush`, `shutdown`, ...) is the provider's own.
+ */
+function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () => R) => R): object {
+  const wrapTracer = (tracer: MinimalTracer): MinimalTracer => {
+    const startSpan = (name: string, options?: unknown, ctx?: unknown): unknown => {
+      const parent = ctx ?? api.context.active();
+      return snapshot(() => tracer.startSpan(name, options, parent));
+    };
+    return new Proxy(tracer, {
+      get(target, prop, receiver) {
+        if (prop === 'startSpan') return startSpan;
+        if (prop === 'startActiveSpan') {
+          return (name: string, ...rest: unknown[]): unknown => {
+            const fn = rest[rest.length - 1] as Fn;
+            const options = rest.length > 1 ? rest[0] : undefined;
+            const ctx = rest.length > 2 ? rest[1] : undefined;
+            const parent = ctx ?? api.context.active();
+            const span = startSpan(name, options, parent);
+            return api.context.with(
+              api.trace.setSpan(parent as never, span as never) as never,
+              fn as never,
+              undefined,
+              span as never,
+            );
+          };
+        }
+        return Reflect.get(target, prop, receiver) as unknown;
+      },
+    });
+  };
+  return new Proxy(provider, {
+    get(target, prop, receiver) {
+      if (prop === 'getTracer') {
+        return (...args: unknown[]): unknown =>
+          wrapTracer((target as { getTracer: Fn }).getTracer(...(args as never[])) as MinimalTracer);
+      }
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      return typeof value === 'function' ? (value as Fn).bind(target) : value;
+    },
+  });
 }
 
 /**
@@ -78,9 +201,15 @@ export async function loadOtelModules(
     }
     if (Provider === undefined) return undefined;
     const ProviderClass = Provider;
+    const snapshot = await imports.captureSnapshot?.().catch(() => undefined);
     return {
       setGlobalTracerProvider: (provider) => api.trace.setGlobalTracerProvider(provider as never),
-      createProvider: (spanProcessors) => new ProviderClass({ spanProcessors }),
+      createProvider: (spanProcessors) => {
+        const provider = new ProviderClass({ spanProcessors, idGenerator: createIdGenerator() }) as object;
+        return snapshot === undefined || api.context === undefined || api.trace.setSpan === undefined
+          ? provider
+          : wrapProvider(provider, api as MinimalApi, snapshot);
+      },
     };
   } catch {
     return undefined; // peers absent → the coexistence path (onSpanProcessor) still stands
@@ -93,6 +222,7 @@ function defaultLoad(): Promise<OtelTracerModules | undefined> {
     api: () => import('@opentelemetry/api'),
     sdkTraceBase: () => import('@opentelemetry/sdk-trace-base') as never,
     sdkTrace: () => import('@opentelemetry/sdk-trace') as never,
+    captureSnapshot: async () => (await import('node:async_hooks')).AsyncLocalStorage.snapshot(),
   });
 }
 
