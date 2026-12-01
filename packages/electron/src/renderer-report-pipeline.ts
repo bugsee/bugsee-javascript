@@ -1,7 +1,7 @@
 import { encodeRequestForMarker, type ReportingRequest, type UploadResult } from '@bugsee/core';
 import { encodeReport } from './protocol';
 
-// The renderer report path. A
+// The renderer report path: a
 // `triggerPipeline` for the core Client: the Client routes EVERY report — detected uncaught error /
 // unhandledrejection, and explicit `logException` — here instead of assembling a bundle and uploading it.
 //
@@ -33,7 +33,7 @@ export interface ElectronRendererReportPipelineOptions {
   /** Internal-error sink; a post failure must never propagate into the host app's error handling. */
   onError?: (error: unknown) => void;
   /**
-   * How long an incident reported BEFORE the handshake waits for it. Default 10 000 ms. On expiry the queued
+   * How long, counted from the FIRST incident held before the handshake, the held incidents wait for it. Default 10 000 ms. On expiry the queued
    * incidents resolve `{ ok: false }` and `onError` is told the handshake never came (typically the preload
    * bridge is missing: `@bugsee/electron/preload` was not loaded, or failed to load in a sandboxed window).
    */
@@ -69,6 +69,7 @@ export function createElectronRendererReportPipeline(
   // Incidents reported before the handshake: held (not dropped) so an early `logException` still reaches main.
   let queue: Array<{ request: ReportingRequest; resolve: (r: UploadResult) => void }> = [];
   let timer: unknown;
+  let dropped = 0; // over-cap incidents since the last expiry, counted into its notification
 
   // A throwing host `onError` must never strand held incidents or abort a flush.
   const notify = (error: unknown): void => {
@@ -99,6 +100,7 @@ export function createElectronRendererReportPipeline(
         return Promise.resolve(send(request));
       }
       if (queue.length >= maxQueued) {
+        dropped++;
         return Promise.resolve({ ok: false });
       }
       return new Promise<UploadResult>((resolve) => {
@@ -110,15 +112,17 @@ export function createElectronRendererReportPipeline(
           for (const item of expired) {
             item.resolve({ ok: false });
           }
-          {
-            notify(
-              new Error(
-                `Bugsee Electron renderer: no session handshake from the main process within ${timeoutMs} ms; ` +
-                  `${expired.length} incident(s) not delivered. Is @bugsee/electron/preload loaded in this window ` +
-                  '(a sandboxed preload must be bundled), and is launchMain running?',
-              ),
-            );
-          }
+          const over = dropped;
+          dropped = 0;
+          notify(
+            new Error(
+              `Bugsee Electron renderer: no session handshake from the main process within ${timeoutMs} ms; ` +
+                `${expired.length + over} incident(s) not delivered` +
+                `${over > 0 ? ` (${over} over the ${maxQueued}-incident hold)` : ''}. ` +
+                'Is @bugsee/electron/preload loaded in this window (a sandboxed preload must be bundled), ' +
+                'and is launchMain running?',
+            ),
+          );
         }, timeoutMs);
       });
     },
@@ -127,6 +131,7 @@ export function createElectronRendererReportPipeline(
         clearTimer(timer);
         timer = undefined;
       }
+      dropped = 0;
       const held = queue;
       queue = [];
       for (const item of held) {
@@ -138,6 +143,7 @@ export function createElectronRendererReportPipeline(
         clearTimer(timer);
         timer = undefined;
       }
+      dropped = 0;
       const held = queue;
       queue = [];
       for (const item of held) {

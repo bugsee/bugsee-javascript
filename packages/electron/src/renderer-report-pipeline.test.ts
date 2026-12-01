@@ -156,6 +156,19 @@ describe('createElectronRendererReportPipeline', () => {
       expect((await Promise.all(results)).every((r) => r.ok)).toBe(true);
     });
 
+    it('counts over-cap drops into the timeout notification', async () => {
+      const t = timers();
+      const { p, errors } = pipeline({ canDeliver: () => false, maxQueued: 1, ...t });
+      const a = p.report(request());
+      await p.report(request());
+      await p.report(request());
+      t.pending[0]?.fn();
+      await a;
+      expect(String(errors[0])).toContain(
+        '3 incident(s) not delivered (2 over the 1-incident hold)',
+      );
+    });
+
     it('a throwing onError never strands held incidents (timeout path)', async () => {
       const t = timers();
       const { p } = pipeline({
