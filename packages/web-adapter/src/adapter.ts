@@ -177,7 +177,7 @@ export function setRouteName(name: string, options: RouteNamingOptions = {}): vo
           clientMethod(client, 'setRoute')?.call(client, name);
         }, options.onError);
       },
-      'route',
+      'latest-route',
     );
   }, options.onError);
 }
@@ -230,7 +230,7 @@ export function setViewName(name: unknown, type: string, options: AdapterClientO
           clientMethod(client, 'setView')?.call(client, { name: name.trim(), type });
         }, options.onError);
       },
-      'view',
+      'latest-view',
     );
   }, options.onError);
 }
