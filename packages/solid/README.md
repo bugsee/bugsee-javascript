@@ -20,7 +20,7 @@ Peer dependencies: `solid-js` >= 1.6 and `@solidjs/router` >= 0.10 (both optiona
 
 ## Usage
 
-Launch Bugsee as early as possible, at the top of your entry module. In the browser `launch()` returns a Promise of the client. Await it if you need the client right away, or to render the app after it resolves: errors thrown during the first render are not reported until the client is registered.
+Launch Bugsee as early as possible, at the top of your entry module. In the browser `launch()` returns a Promise of the client. Await it only if you need the client right away.
 
 ```tsx
 // index.tsx
