@@ -29,8 +29,9 @@ describe.each(
       collector.url,
     );
     mf = new Miniflare({
-      modules: true,
-      script,
+      // Explicit modules, as wrangler passes them (a `script` string makes Miniflare statically analyse the
+      // bundle and reject the SDK's deliberately dynamic `cloudflare:workers` specifier).
+      modules: [{ type: 'ESModule', path: 'worker.mjs', contents: script }],
       compatibilityFlags: ['nodejs_compat'],
       compatibilityDate: '2026-07-01',
     });
