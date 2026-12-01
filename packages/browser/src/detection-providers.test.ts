@@ -381,6 +381,24 @@ describe('createWindowErrorProvider', () => {
       early.release();
     });
 
+    it('an early ResizeObserver notice is filtered on replay while a real early error is still reported (#226 + #253)', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      w.emit('error', {
+        error: null,
+        message: 'ResizeObserver loop completed with undelivered notifications.',
+        filename: '',
+        lineno: 0,
+        colno: 0,
+      });
+      w.emit('error', { error: new Error('real early failure') });
+      const requests = started(
+        createWindowErrorProvider(w.win, undefined, undefined, undefined, early),
+      );
+      expect(requests.map((r) => r.report.summary)).toEqual(['real early failure']);
+      early.release();
+    });
+
     it('starts the observer with the provider and stops it with the provider', () => {
       const w = fakeWindow();
       const s = fakeSessions();
