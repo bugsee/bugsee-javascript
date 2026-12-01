@@ -216,6 +216,30 @@ describe('createElectronRendererReportPipeline', () => {
       expect(errors).toEqual([]);
     });
 
+    it('an abandon() triggered mid-flush (host onError stops the client) fails the remaining incidents unposted', async () => {
+      const t = timers();
+      let api: ReturnType<typeof pipeline>['p'] | undefined;
+      let n = 0;
+      const posts: string[] = [];
+      const made = pipeline({
+        canDeliver: () => false,
+        post: (raw) => {
+          if (n++ === 0) {
+            throw new Error('first fails');
+          }
+          posts.push(raw);
+        },
+        onError: () => api?.abandon(),
+        ...t,
+      });
+      api = made.p;
+      const a = made.p.report(request());
+      const b = made.p.report(request());
+      made.p.flush();
+      expect(await Promise.all([a, b])).toEqual([{ ok: false }, { ok: false }]);
+      expect(posts).toEqual([]);
+    });
+
     it('abandon with nothing held is a no-op', () => {
       const t = timers();
       const { p } = pipeline({ ...t });

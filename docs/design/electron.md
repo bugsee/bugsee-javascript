@@ -179,7 +179,7 @@ backend symbolicates. App native-module symbols upload at build time via `bugsee
   helper to compose into an existing one.
 - **Renderer↔main handshake ordering** — the renderer may capture before the session id arrives; buffer + backfill
   (the `HostBridge` bounded-buffer pattern already covers pre-attach).
-  Incidents (`logException`, uncaught errors) reported before the handshake are HELD by the renderer report pipeline (max 20)
+  Incidents (`logException`, uncaught errors) reported before the handshake are HELD by the renderer report pipeline (max 10)
   and flushed to main when the `session` reply lands; if no handshake arrives within 10 s they resolve `{ ok: false }` and
   `onError` explains the likely cause (preload bridge missing). `client.stop()` fails held incidents at once; an app `client.flush()` without a timeout before the handshake waits for them (up to the 10 s). Issue #262.
 - **Windows PDB** in `bugsee-cli` is a scaffold — native symbol upload for Windows needs it finished (CLI/backend, not JS).
