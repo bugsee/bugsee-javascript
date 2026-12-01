@@ -68,10 +68,10 @@ describe('@bugsee/nextjs — Next 16 cacheComponents server log', () => {
     for (let i = 0; i < 3; i++) {
       const res = await fetch(`http://127.0.0.1:${PORT}/dyn`);
       expect(res.status).toBe(200);
-      await res.text();
+      expect(await res.text()).toMatch(/<p>\d{4}-\d{2}-\d{2}T/); // the dynamic content (timestamp from `D`) streamed in
     }
     await new Promise((r) => setTimeout(r, 500));
     expect(log).toContain('Ready');
-    expect(log).not.toMatch(/Math\.random|unstable value/);
+    expect(log).not.toMatch(/Math\.random|unstable value|while prerendering/);
   });
 });

@@ -145,7 +145,8 @@ interface MinimalTracer {
  * `AsyncLocalStorage` store, so starting the span in the empty registration-time snapshot makes it invisible to
  * the check, while the span itself is unchanged. The active OTel context is read OUTSIDE the snapshot and passed
  * explicitly (parenting is preserved), and `startActiveSpan`'s callback runs OUTSIDE it (user/Next code keeps its
- * own stores). Everything else (processors, `forceFlush`, `shutdown`, ...) is the provider's own.
+ * own stores). The snapshot is only EMPTY if the provider is built outside a request, which `register()` guarantees
+ * (a lazy first launch from inside a handler would pin that request's stores). Everything else (processors, `forceFlush`, `shutdown`, ...) is the provider's own.
  */
 function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () => R) => R): object {
   // The SDK caches tracers per (name, version, schemaUrl); keep that identity (Next calls getTracer per span).
