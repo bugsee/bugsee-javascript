@@ -47,5 +47,9 @@
       }
     },
     "access": "public"
+  },
+  "devDependencies": {
+    "@bugsee/core": "workspace:*",
+    "hono": "^4.13.21"
   }
 }
