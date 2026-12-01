@@ -1,5 +1,5 @@
-import type { createEffect, Errored } from 'solid-js-v2';
 import * as solid2 from 'solid-js-v2';
+import { createEffect, type Errored } from 'solid-js-v2';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 // Contract pins against the REAL solid-js@2 package (installed under an alias next to the solid-js@1 dev
@@ -25,6 +25,12 @@ describe('Solid 2 compatibility (real solid-js@2)', () => {
   });
 
   it('createEffect takes a compute function AND an effect function (README: createEffect(matches, fn))', () => {
-    expectTypeOf<Parameters<typeof createEffect>['length']>().toEqualTypeOf<2 | 3>();
+    const compute = (): string[] => [];
+    createEffect(compute, (m) => {
+      expectTypeOf(m).toEqualTypeOf<string[]>();
+    });
+    // The Solid 1 single-function form no longer type-checks.
+    // @ts-expect-error Solid 2 requires the effect function
+    createEffect(compute);
   });
 });
