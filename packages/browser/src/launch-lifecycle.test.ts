@@ -13,6 +13,7 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createWindowErrorProvider } from './detection-providers';
 import { resetBrowserDeviceIdCache } from './device-id';
 import type { BrowserProbe } from './environment';
 import {
@@ -28,6 +29,12 @@ import {
 // introspectable launch options, and — the point — that a repeat cycle leaves nothing behind.
 
 vi.mock('@bugsee/replay', () => ({ registerReplay: vi.fn() }));
+
+// A passthrough spy, so the wiring of the opaque-error attribution's network source is observable.
+vi.mock('./detection-providers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./detection-providers')>();
+  return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
+});
 
 const TEST_DEVICE_ID = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
 const probe: BrowserProbe = {
@@ -209,6 +216,36 @@ describe('status', () => {
     expect(getCarrier().status).toBe(BugseeStatus.Launched); // the carrier state was not rewritten either
     expect(getStatus()).toBe(BugseeStatus.Launched);
     expect(await launch('tok', opts({ onError: () => {} }))).toBe(second); // still the singleton
+  });
+});
+
+describe('opaque-error attribution wiring', () => {
+  it('hands the window error provider the network source only when captureNetwork is on', async () => {
+    const spy = vi.mocked(createWindowErrorProvider);
+    spy.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('ok')),
+    );
+    const on = await launch('tok', opts({ captureNetwork: true }));
+    await on.stop();
+    expect(spy.mock.calls.at(-1)?.[2]).toBeDefined();
+    const off = await launch('tok', opts({ captureNetwork: false }));
+    await off.stop();
+    expect(spy.mock.calls.at(-1)?.[2]).toBeUndefined();
+  });
+});
+
+describe('captureNetwork: false', () => {
+  it('leaves fetch untouched (the opaque-error attribution must not activate network patching)', async () => {
+    const originalFetch = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', originalFetch);
+    const client = await launch('tok', opts({ captureNetwork: false }));
+    try {
+      expect(globalThis.fetch).toBe(originalFetch);
+    } finally {
+      await client.stop();
+    }
   });
 });
 

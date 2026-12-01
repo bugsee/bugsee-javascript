@@ -93,8 +93,9 @@ import {
 import { isLogLevelEnabled, parseLogLevelName } from './log-level';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import { createOperationDispatcher } from './operation-dispatcher';
-import { createOptionsContainer } from './options';
+import { createOptionsContainer, IGNORE_ERRORS_OPTION_KEY } from './options';
 import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
+import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from './report-ignore';
 import type { ReportMarkerStore } from './report-marker-store';
 import {
   createReportingRequest,
@@ -1393,6 +1394,49 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
   };
 
+  // `ignoreErrors` (declarative) then `ReportHandler.ignore` (programmatic). Neither can throw out of here.
+  const configuredIgnores = launchOptions.get<unknown>(IGNORE_ERRORS_OPTION_KEY, []);
+  const ignoredByOption = createReportIgnorer(
+    Array.isArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
+  );
+  const shouldIgnoreReport = (request: ReportingRequest): boolean => {
+    // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
+    // decide FAILS OPEN (the report is sent). `onErrorSafe`, not `onError`: a throwing host sink must not
+    // turn a failed filter into a lost report.
+    try {
+      if (!isFilterableReport(request)) {
+        return false; // a user-initiated report is never filtered
+      }
+    } catch (error) {
+      onErrorSafe(error);
+      return false; // a request that cannot even be classified is not filtered at all
+    }
+    try {
+      if (ignoredByOption(request)) {
+        return true;
+      }
+    } catch (error) {
+      onErrorSafe(error);
+    }
+    try {
+      const ignore = filters.report?.ignore;
+      if (ignore == null) {
+        return false;
+      }
+      const verdict: unknown = ignore(request);
+      if (isThenable(verdict)) {
+        // An async filter cannot decide in time: send the report and swallow its rejection.
+        Promise.resolve(verdict).catch(onErrorSafe);
+        onErrorSafe(new Error('ReportHandler.ignore must be synchronous; the report was sent'));
+        return false;
+      }
+      return verdict === true;
+    } catch (error) {
+      onErrorSafe(error);
+      return false;
+    }
+  };
+
   // Apply the report handler's `before` (mutate/veto) at report entry — before assembly. null = veto.
   // Before the handler runs, a crash/error report whose severity was only DERIVED takes the configured
   // `reportDefault{Crash,Error,Bug}Priority`; the handler (and any explicit severity) still wins.
@@ -1406,6 +1450,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } else if (report.type === 'bug') {
         report.severity = bugPriority;
       }
+    }
+    // The filters run next, on the report as `before` will see it (configured default severity applied) and
+    // before anything is persisted or uploaded, so a dropped report costs nothing. Both FAIL OPEN.
+    if (shouldIgnoreReport(request)) {
+      return null;
     }
     return runFilter(filters.report?.before ?? null, request, onError);
   };

@@ -150,6 +150,18 @@ export interface BugseeWorkerLaunchOptions {
   reportDefaultBugPriority?: SeverityLevel;
   /** `notify()` batching window in ms (0 = send as soon as the tick ends). Default 0. */
   notifyFlushDelay?: number;
+  /**
+   * Drop crash and handled-error reports whose message matches: a string matches as a SUBSTRING, a RegExp as a
+   * search (anchor it, `/^Script error\.$/`, for an exact match). Matched against the report summary, the exception
+   * reason and `Name: reason`. The report is built first and then dropped, so an opaque cross-origin "Script error."
+   * can be filtered. A dropped report is neither uploaded nor queued nor recovered, and a user-initiated bug report
+   * is never dropped. A rule may also be `{ source, flags }` (a RegExp that went through JSON, as in a framework
+   * adapter's config). A RegExp is never run on a message longer than 1000 characters (the report is sent) and must
+   * itself be safe from catastrophic backtracking. An invalid value ignores nothing (reports keep flowing) and is
+   * reported through `onError`.
+   * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
+   */
+  ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /** Capture a body even when its Content-Type is missing/blank. Default false. */
   captureNetworkBodyWithoutType?: boolean;
   /** Detect global `error` + `unhandledrejection` on the worker scope. Default true. */
@@ -404,7 +416,13 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
   // Detection: global `error` → crash, `unhandledrejection` → error, on the worker scope (gated by
   // detectCrashes via each provider's controllingOption). Skipped if there is no worker global (non-worker).
   if (scope !== undefined) {
-    client.addDetectionProvider(createWindowErrorProvider(scope));
+    client.addDetectionProvider(
+      createWindowErrorProvider(
+        scope,
+        undefined,
+        resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      ),
+    );
     client.addDetectionProvider(createUnhandledRejectionProvider(scope));
   }
 

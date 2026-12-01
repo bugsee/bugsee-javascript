@@ -1,4 +1,9 @@
-import { applicationTrackerFor, environmentTrackerFor, type WindowEvents } from '@bugsee/browser';
+import {
+  applicationTrackerFor,
+  createWindowErrorProvider,
+  environmentTrackerFor,
+  type WindowEvents,
+} from '@bugsee/browser';
 import {
   BUGSEE_SDK_VERSION,
   BugseeStatus,
@@ -28,6 +33,13 @@ import {
   SDK_VERSION,
 } from './launch';
 import { SECURE_INPUT_SELECTOR } from './obscuring-source';
+
+// A passthrough spy, so the wiring of the opaque-error attribution's network source is observable.
+vi.mock('@bugsee/browser', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@bugsee/browser')>();
+  return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
+});
+
 import type {
   BatchMessage,
   ByeMessage,
@@ -133,6 +145,7 @@ const clients: ReturnType<typeof launch>[] = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.stop()));
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   // The default-global test installs globalThis.__bugsee_bridge on a NON-CONFIGURABLE binding, so it cannot be deleted — `delete` here used to be the cleanup and now throws. It does not need
   // to be: `stop()` above puts the session inert, which is the state a fresh launch starts from anyway.
 });
@@ -1941,6 +1954,29 @@ describe('launch (webview)', () => {
     const report = fake.msgs().find((m): m is ReportMessage => m.k === 'report');
     expect(report?.t).toBe('crash');
     expect(JSON.stringify(report?.p)).toContain('kaboom-wv'); // the report carries the incident, not an empty trigger
+  });
+
+  it('hands the window error provider the network source only when captureNetwork is on', () => {
+    const spy = vi.mocked(createWindowErrorProvider);
+    vi.stubGlobal('fetch', async () => new Response('x'));
+    const win = fakeEventTarget();
+    const w = win.target as unknown as WindowEvents;
+    track('tok', baseOptions({ window: w, captureNetwork: true }));
+    expect(spy.mock.calls.at(-1)?.[2]).toBeDefined();
+    track('tok', baseOptions({ window: w, captureNetwork: false }));
+    expect(spy.mock.calls.at(-1)?.[2]).toBeUndefined();
+  });
+
+  it('leaves fetch untouched when captureNetwork is off (opaque-error attribution must not patch it)', () => {
+    const original = async () => new Response('x');
+    vi.stubGlobal('fetch', original);
+    const win = fakeEventTarget();
+    track(
+      'tok',
+      baseOptions({ window: win.target as unknown as WindowEvents, captureNetwork: false }),
+    );
+    expect(win.count('error')).toBe(1); // the provider that would subscribe IS running
+    expect((globalThis as unknown as { fetch?: unknown }).fetch).toBe(original);
   });
 
   it('detectHttpErrors: a 5xx fetch triggers a native report; off by default and for 4xx', async () => {
