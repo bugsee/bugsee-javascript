@@ -16,7 +16,13 @@ import type { recordOptions as BaseRecordOptions } from 'rrweb';
 export { record } from '@bugsee/rrweb-record';
 
 // The core event + handle types.
-export type { EventType, eventWithTime, listenerHandler } from '@rrweb/types';
+import type { EventType as RrwebEventType } from '@rrweb/types';
+
+export type { eventWithTime, listenerHandler } from '@rrweb/types';
+// An alias, NOT a `export type { EventType } from`: the d.ts inliner (tsup `dts.resolve`) would drop the
+// `type` modifier on a re-export of the enum and the d.ts would promise a runtime `EventType` value the JS
+// does not have. (Enum member access such as `EventType.FullSnapshot` stays a type-position-only use.)
+export type EventType = RrwebEventType;
 
 // Fail-closed attribute-value masker (fork-only): redacts attribute values (placeholder/title/aria-label/
 // value) that would otherwise leak into a recording.

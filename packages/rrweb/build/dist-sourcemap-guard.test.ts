@@ -79,6 +79,12 @@ describe('dist source-map-comment guard', () => {
       });
     }
 
+    it('d.ts value exports match the JS exports (no phantom EventType value)', () => {
+      const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
+      expect(dts).toMatch(/^export \{ record \};$/m);
+      expect(dts).not.toMatch(/^export \{[^}]*\bEventType\b[^}]*\};$/m);
+    });
+
     it('declares no runtime dependencies (rrweb is build-only)', () => {
       const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
         dependencies?: Record<string, string>;
