@@ -14,6 +14,7 @@ import {
   instanceLockName,
   type LockManagerLike,
   markerDatabaseName,
+  observeWorkerSessions,
 } from '@bugsee/browser-utils';
 import { createConsoleInterceptor } from '@bugsee/capture';
 import {
@@ -931,6 +932,61 @@ describe('launch (webworker)', () => {
     track('tok', baseOptions({ globalScope: s.scope, detectCrashes: false }));
     expect(s.count('error')).toBe(0); // the controllingOption gate kept the providers inert
     expect(s.count('unhandledrejection')).toBe(0);
+  });
+
+  describe('page-echo suppression (#265)', () => {
+    const url = 'https://app.test/worker.js';
+    const withLocation = (s: ReturnType<typeof fakeScope>) =>
+      Object.assign(s.scope, { location: { href: url } });
+    const settle = () => new Promise((r) => setTimeout(r, 40));
+
+    it('announces itself to a page observer while crash detection is on, and withdraws on stop', async () => {
+      const page = observeWorkerSessions({});
+      page.start();
+      const s = fakeScope();
+      const client = launch('tok', baseOptions({ globalScope: withLocation(s) }));
+      await settle();
+      expect(page.owns(url)).toBe(true);
+      await client.stop();
+      await settle();
+      expect(page.owns(url)).toBe(false);
+      page.stop();
+    });
+
+    it('forwards a failing channel to onError', () => {
+      const onError = vi.fn();
+      vi.stubGlobal(
+        'BroadcastChannel',
+        class {
+          constructor() {
+            throw new Error('no channel');
+          }
+        },
+      );
+      track('tok', baseOptions({ globalScope: withLocation(fakeScope()), onError }));
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'no channel' }));
+    });
+
+    it('does not announce when detectCrashes is off, for a Service Worker, or without a script URL', async () => {
+      const page = observeWorkerSessions({});
+      page.start();
+      track('tok', baseOptions({ globalScope: withLocation(fakeScope()), detectCrashes: false }));
+      await settle();
+      expect(page.owns(url)).toBe(false);
+      track(
+        'tok2',
+        baseOptions({ globalScope: withLocation(fakeScope()), platformType: 'service-worker' }),
+      );
+      const posted: unknown[] = [];
+      const spy = new BroadcastChannel('bugsee.worker-sessions');
+      spy.onmessage = (e) => posted.push(e.data);
+      track('tok3', baseOptions({ globalScope: fakeScope().scope }));
+      await settle();
+      expect(posted).toEqual([]); // no script URL: nothing announced at all
+      spy.close();
+      expect(page.owns(url)).toBe(false);
+      page.stop();
+    });
   });
 
   it('defaults the detection scope to the worker self (globalThis.self)', async () => {

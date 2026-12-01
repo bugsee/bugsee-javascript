@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'; // polyfills IDBKeyRange et al.; per-test `vi.stubGlobal('indexedDB', …)` still isolates
 import {
   type AsyncBlobStore,
+  announceWorkerSession,
   captureDatabaseName,
   coexistenceDatabaseName,
   createIdbBlobStore,
@@ -4941,13 +4942,14 @@ describe('flush on page hide', () => {
   it('removes the page-hide listener on stop()', async () => {
     const win = fakeWindow();
     const captureStore = flushableStore();
-    // System events off, so the only `pagehide` listener in play is the flush hook's — the system-event
-    // SOURCE also listens for one, and counting both would hide a leak in either.
+    // System events off, so the `pagehide` listeners in play are the flush hook's and the worker-session
+    // observer's (it parks its channel for the bfcache) — the system-event SOURCE also listens for one, and
+    // counting it would hide a leak in either.
     const client = await launchTracked(
       'tok',
       baseOptions({ window: win.win, captureStore, captureSystemEvents: false }),
     );
-    expect(win.count('pagehide')).toBe(1);
+    expect(win.count('pagehide')).toBe(2);
     await client.stop();
     expect(win.count('pagehide')).toBe(0);
     // stop() itself commits the store once (the shutdown flush); the hook must add nothing after that.
@@ -5186,5 +5188,66 @@ describe('launch — environment.app.uptime_s (snapshot at session start)', () =
     );
     clients.push(client);
     expect('uptime_s' in (internals?.getEnvironment().app ?? {})).toBe(false);
+  });
+});
+
+describe("launch — a Bugsee worker's echoed uncaught error (#265)", () => {
+  const workerUrl = 'https://app.test/worker.js';
+  const echo = (over: Record<string, unknown> = {}) => ({
+    error: null,
+    message: 'Uncaught Error: boom',
+    filename: workerUrl,
+    lineno: 1,
+    colno: 1,
+    ...over,
+  });
+  const puts = (transport: ReturnType<typeof uploadTransport>) =>
+    transport.mock.calls.filter(([url]) => url === 'https://s3.test/put');
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+
+  it('drops the echo of a worker that announced itself, but still reports other errors', async () => {
+    const w = fakeWindow();
+    const transport = uploadTransport();
+    const stopAnnouncing = announceWorkerSession({ url: workerUrl });
+    const client = await launchTracked('tok', baseOptions({ window: w.win, transport }));
+    await settle(); // the page's query reached the already-running worker and its answer came back
+    try {
+      w.emit('error', echo());
+      await client.flush();
+      expect(puts(transport)).toHaveLength(0);
+      w.emit(
+        'error',
+        echo({ filename: 'https://app.test/app.js', message: 'Uncaught Error: page' }),
+      );
+      await client.flush();
+      expect(puts(transport)).toHaveLength(1);
+      expect(w.count('pageshow')).toBe(1); // the observer parks its channel across bfcache navigations
+    } finally {
+      stopAnnouncing();
+    }
+  });
+
+  it('forwards a failing channel to onError', async () => {
+    const onError = vi.fn();
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class {
+        constructor() {
+          throw new Error('no channel');
+        }
+      },
+    );
+    await launchTracked('tok', baseOptions({ onError }));
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'no channel' }));
+  });
+
+  it('reports the echo when no worker announced itself', async () => {
+    const w = fakeWindow();
+    const transport = uploadTransport();
+    const client = await launchTracked('tok', baseOptions({ window: w.win, transport }));
+    await settle();
+    w.emit('error', echo());
+    await client.flush();
+    expect(puts(transport)).toHaveLength(1);
   });
 });

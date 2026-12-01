@@ -47,3 +47,13 @@ export {
   WEB_LOCKS_UNAVAILABLE_WARNING,
   type WebLockLiveness,
 } from './web-lock-liveness';
+export {
+  announceWorkerSession,
+  observeWorkerSessions,
+  type PageEvents,
+  WORKER_SESSIONS_CHANNEL,
+  type WorkerSessionChannel,
+  type WorkerSessionChannelFactory,
+  type WorkerSessionObserver,
+  type WorkerSessionOptions,
+} from './worker-sessions';
