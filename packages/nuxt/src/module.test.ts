@@ -209,6 +209,61 @@ describe('the Nitro plugin follows the RESOLVED preset', () => {
     } as NuxtLike & { fire: (nitro: unknown) => void };
   }
 
+  describe('sourceMaps (server output upload, #260)', () => {
+    type Handler = (nitro: unknown) => Promise<void>;
+    /** A Nitro whose hook bus records `compiled` subscribers. */
+    function hookedNitro(over: Record<string, unknown> = {}) {
+      const compiled: Handler[] = [];
+      const nitro = {
+        options: {
+          preset: 'node-server',
+          plugins: [],
+          output: { serverDir: '/o/server' },
+          ...over,
+        },
+        hooks: { hook: (name: string, fn: Handler) => name === 'compiled' && compiled.push(fn) },
+      };
+      return { nitro, compiled };
+    }
+
+    it('subscribes to Nitro `compiled` when `sourceMaps` is set', () => {
+      const nuxt = hookableNuxt();
+      setupBugseeModule({ appToken: 'tok', sourceMaps: true }, nuxt);
+      const { nitro, compiled } = hookedNitro();
+      nuxt.fire(nitro);
+      expect(compiled).toHaveLength(1);
+    });
+
+    it('the subscriber is the real upload handler: it needs a resolved token and the server dir', async () => {
+      const mod = await import('./source-maps');
+      const spy = vi.spyOn(mod, 'resolveServerSourceMaps');
+      const nuxt = hookableNuxt();
+      nuxt.options.rootDir = '/some/app';
+      setupBugseeModule({ appToken: 'tok', sourceMaps: { disabled: true } }, nuxt);
+      expect(spy).toHaveBeenCalledWith({ disabled: true }, 'tok', '/some/app');
+      const { nitro, compiled } = hookedNitro();
+      nuxt.fire(nitro);
+      await expect(compiled[0]?.(nitro)).resolves.toBeUndefined();
+      spy.mockRestore();
+    });
+
+    it('subscribes to nothing when `sourceMaps` is unset or false', () => {
+      for (const sourceMaps of [undefined, false] as const) {
+        const nuxt = hookableNuxt();
+        setupBugseeModule({ appToken: 'tok', sourceMaps }, nuxt);
+        const { nitro, compiled } = hookedNitro();
+        nuxt.fire(nitro);
+        expect(compiled).toHaveLength(0);
+      }
+    });
+
+    it('tolerates a Nitro without a hook bus', () => {
+      const nuxt = hookableNuxt();
+      setupBugseeModule({ appToken: 'tok', sourceMaps: true }, nuxt);
+      expect(() => nuxt.fire(fakeNitro('node-server', []))).not.toThrow();
+    });
+  });
+
   it('swaps in the EDGE plugin when the preset is only resolved at nitro:init', () => {
     const nuxt = hookableNuxt();
     setupBugseeModule({ appToken: 'tok' }, nuxt);

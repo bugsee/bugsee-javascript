@@ -44,7 +44,8 @@
     "@bugsee/core": "workspace:*",
     "@bugsee/vercel-edge": "workspace:*",
     "@bugsee/vue": "workspace:*",
-    "@bugsee/bugsee": "workspace:*"
+    "@bugsee/bugsee": "workspace:*",
+    "@bugsee/bundler-plugin-core": "workspace:*"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",

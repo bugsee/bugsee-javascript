@@ -14,7 +14,20 @@ export default defineNuxtConfig({
       captureSystemEvents: false,
     },
     client: { endpoint: '' },
+    // Opt-in server source maps for the source-maps e2e only (BUGSEE_E2E_SOURCEMAPS=keep|delete); the
+    // endpoint comes from BUGSEE_ENDPOINT (a mock collector). `keep` leaves the maps for the test to inspect.
+    ...(process.env.BUGSEE_E2E_SOURCEMAPS
+      ? {
+          sourceMaps: {
+            vcs: false,
+            registerBuild: false,
+            failOnError: true,
+            ...(process.env.BUGSEE_E2E_SOURCEMAPS === 'keep' ? { deleteMaps: false } : {}),
+          },
+        }
+      : {}),
   },
+  ...(process.env.BUGSEE_E2E_SOURCEMAPS ? { sourcemap: { server: true } } : {}),
   // The @bugsee/* + bugsee packages are consumed as TS SOURCE in the workspace — Nuxt/Vite must transpile
   // them (they are not pre-built to JS in dev).
   build: { transpile: [/bugsee/] },
