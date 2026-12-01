@@ -64,6 +64,7 @@
   },
   "devDependencies": {
     "@bugsee/core": "workspace:*",
-    "solid-js": "^1.9.20"
+    "solid-js": "^1.9.20",
+    "solid-js-v2": "npm:solid-js@2.0.0"
   }
 }

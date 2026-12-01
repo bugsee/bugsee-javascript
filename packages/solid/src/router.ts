@@ -13,6 +13,7 @@ import {
 // so the user wires it in an effect:
 //   const matches = useCurrentMatches();
 //   createEffect(() => setRouteNameFromSolidMatches(matches()));
+// @solidjs/router@2: `useRouteMatches()` (same match shape) + `createEffect(matches, (m) => …)`.
 
 // Re-export the shared route-naming seam + options (API stability — these are the generic primitives).
 export { type RouteNamingOptions, setRouteName } from '@bugsee/web-adapter';
@@ -58,7 +59,7 @@ export function viewNameFromSolidMatches(
 }
 
 /** Refine the active transaction to the matched route PATTERN. Call (in a reactive effect) with
- *  `useCurrentMatches()`'s value on each navigation. A no-op when there is no usable pattern. */
+ *  `useCurrentMatches()`'s (Solid Router 2: `useRouteMatches()`'s) value on each navigation. A no-op when there is no usable pattern. */
 export function setRouteNameFromSolidMatches(
   matches: readonly SolidRouteMatchLike[] | null | undefined,
   options: RouteNamingOptions = {},

@@ -58,6 +58,10 @@ updates:
         update-types: ['version-update:semver-major']
       - dependency-name: '@sveltejs/kit'
         update-types: ['version-update:semver-major']
+      # @bugsee/solid declares `solid-js >= 1.6` and keeps solid-js 1.x as its dev dependency; Solid 2 is pinned
+      # separately under the `solid-js-v2` alias (contract test), so a major is a compatibility decision.
+      - dependency-name: 'solid-js'
+        update-types: ['version-update:semver-major']
       - dependency-name: 'preact'
         update-types: ['version-update:semver-major']
       # unplugin 3 requires Node ^20.19 || >=22.12, but the shipped bundler plugins run in the user's build
