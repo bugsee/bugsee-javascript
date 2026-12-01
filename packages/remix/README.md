@@ -20,6 +20,8 @@ Optional peer dependency: `react` >= 18. Server code requires Node.js 18 or newe
 
 ## Usage
 
+Current React Router and Remix templates omit `entry.client.tsx` and `entry.server.tsx`. Generate them first with `npx react-router reveal` (React Router) or `npx remix reveal entry.client` / `npx remix reveal entry.server` (Remix v2).
+
 ### Server
 
 Launch Bugsee on the server and export `handleError` so unhandled server errors are reported.
@@ -40,7 +42,7 @@ export { handleError } from "@bugsee/remix";
 Launch the browser SDK at the top of `entry.client` and pass `bugseeOnError` to the router so React errors are reported with their component stack.
 
 ```tsx
-// app/entry.client.tsx
+// app/entry.client.tsx (React Router v7/v8, Vite)
 import { registerClient, bugseeOnError } from "@bugsee/remix/client";
 
 registerClient(import.meta.env.VITE_BUGSEE_TOKEN);
@@ -49,6 +51,68 @@ hydrateRoot(document, <HydratedRouter onError={bugseeOnError} />);
 ```
 
 `registerClient` returns a Promise of the client.
+
+`import.meta.env` is only defined when a Vite-based build replaces it, which covers React Router v7/v8. Remix v2 with Vite also works: keep `<RemixBrowser />` in your `entry.client`, call `registerClient(import.meta.env.VITE_BUGSEE_TOKEN)` before hydrating, and use the `ErrorBoundary` setup below. The Remix v2 classic compiler (`remix build` without Vite) leaves `import.meta.env` verbatim, so in the browser `import.meta.env.VITE_BUGSEE_TOKEN` throws a `TypeError` and hydration never starts. In that case pass the token from the root `loader` through an inline `window.ENV` script placed before `<Scripts />`:
+
+```tsx
+// app/root.tsx (Remix v2, classic compiler)
+import { json } from "@remix-run/node";
+import { Outlet, Scripts, useRouteLoaderData } from "@remix-run/react";
+import type { ReactNode } from "react";
+
+export async function loader() {
+  return json({ ENV: { BUGSEE_TOKEN: process.env.BUGSEE_TOKEN } });
+}
+
+// Layout also wraps the root ErrorBoundary, so the script is present on error renders too.
+export function Layout({ children }: { children: ReactNode }) {
+  const data = useRouteLoaderData<typeof loader>("root");
+  return (
+    <html lang="en">
+      <body>
+        {children}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `window.ENV = ${JSON.stringify(data?.ENV ?? {}).replace(/</g, "\\u003c")};`,
+          }}
+        />
+        <Scripts />
+      </body>
+    </html>
+  );
+}
+
+export default function App() {
+  return <Outlet />;
+}
+```
+
+```tsx
+// app/entry.client.tsx (Remix v2, classic compiler)
+import { registerClient } from "@bugsee/remix/client";
+import { RemixBrowser } from "@remix-run/react";
+import { startTransition } from "react";
+import { hydrateRoot } from "react-dom/client";
+
+declare global {
+  interface Window {
+    ENV?: { BUGSEE_TOKEN?: string };
+  }
+}
+
+// Root loader data is absent when the root loader does not run or throws (for example an unmatched
+// URL). Guard the read so hydration still starts; Bugsee is simply not launched in that tab.
+const token = window.ENV?.BUGSEE_TOKEN;
+if (token) registerClient(token);
+
+startTransition(() => {
+  hydrateRoot(document, <RemixBrowser />);
+});
+```
+
+The app token is a public client identifier, so exposing it to the browser is expected. Escaping `<` keeps the serialized value from closing the script tag.
+
+The classic-compiler snippet reads `process.env.BUGSEE_TOKEN` on the server, so no `VITE_` prefix is needed. Keep your existing `<head>`, `<Meta />`, `<Links />` and `<ScrollRestoration />` inside `Layout`; the snippet only shows the parts that matter here. If your template has no `Layout` export (older Remix v2), put the same `<script>` before `<Scripts />` in your root component.
 
 ### Remix v2
 
