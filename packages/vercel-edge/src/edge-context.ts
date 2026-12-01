@@ -96,12 +96,13 @@ function isRemoteDuplicate(error: unknown): boolean {
   const key = `${error.name}\0${error.message}`;
   const now = Date.now();
   const seenAt = recentCaptures.get(key);
-  if (
-    (error as { remote?: unknown }).remote === true &&
-    seenAt !== undefined &&
-    now - seenAt <= REMOTE_DEDUPE_WINDOW_MS
-  ) {
-    return true;
+  if ((error as { remote?: unknown }).remote === true) {
+    if (seenAt !== undefined && now - seenAt <= REMOTE_DEDUPE_WINDOW_MS) {
+      return true;
+    }
+    // A remote copy that is captured here is NOT recorded: only a LOCAL capture can claim a later copy, so a
+    // remote with no Bugsee of its own that keeps failing is reported every time, not once per window.
+    return false;
   }
   recentCaptures.delete(key); // re-insert so the Map order stays oldest-first
   recentCaptures.set(key, now);

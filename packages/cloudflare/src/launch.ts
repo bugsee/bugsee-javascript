@@ -58,7 +58,7 @@ function warnOnceIfIsolationDisabled(options: BugseeEdgeLaunchOptions): void {
 const launchedHere = new WeakMap<object, Bugsee>();
 
 /** The live client this package launched for `carrier` (default: the isolate), or `undefined`. A stopped client is
- *  not returned, so a launcher starts afresh after `stop()`; a client launched through the plain edge `launch` is
+ *  not returned, so a launcher that has not launched yet starts afresh after `stop()`; a client launched through the plain edge `launch` is
  *  not returned either (it may not partition by tenant, which the repeat-launch report warns about). */
 export function getLaunchedClient(carrier: object = globalThis): Bugsee | undefined {
   const client = launchedHere.get(carrier);
@@ -72,7 +72,10 @@ export function getLaunchedClient(carrier: object = globalThis): Bugsee | undefi
 export function launch(appToken: string, options: BugseeEdgeLaunchOptions = {}): Bugsee {
   warnOnceIfIsolationDisabled(options);
   const isolate: object = options.carrier ?? globalThis;
-  const nothingRunning = getStatus(isolate) === BugseeStatus.Stopped;
+  // `Stopping` counts as nothing running: `stop()` empties the client slot at once but leaves the status at
+  // `Stopping` until the drain ends, so a (re)launch in that window starts a fresh client that must be recorded.
+  const status = getStatus(isolate);
+  const nothingRunning = status === BugseeStatus.Stopped || status === BugseeStatus.Stopping;
   const client = launchEdge(appToken, {
     platformType: 'workers',
     asyncLocalStorage: new AsyncLocalStorage(),

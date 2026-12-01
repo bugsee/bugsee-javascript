@@ -73,4 +73,17 @@ describe('createLazyLauncher — one client per isolate across wrappers', () => 
     expect(getLaunchedClient(carrier)).toBeUndefined(); // not claimed as ours
     await foreign.stop(0);
   });
+
+  it('records a client launched while the previous one is still stopping (relaunch window)', async () => {
+    const carrier = {};
+    const onError = vi.fn();
+    const first = launch('tok', config(carrier, onError));
+    const stopping = first.stop(0); // slot is empty at once; status stays Stopping until the drain ends
+    const second = launch('tok', config(carrier, onError));
+    expect(second).not.toBe(first);
+    expect(createLazyLauncher(config(carrier, onError))({})).toBe(second);
+    expect(onError).not.toHaveBeenCalled();
+    await stopping;
+    await second.stop(0);
+  });
 });

@@ -308,6 +308,16 @@ describe('runInEdgeContext — the remote copy of an error already captured is n
       expect(logException).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps reporting a remote that nothing here captured (it never claims its own repeats)', async () => {
+      const { client, logException } = fakeClient();
+      for (let i = 0; i < 3; i++) {
+        await runInEdgeContext(client, ctx(), () => {
+          throw remote('uninstrumented remote keeps failing');
+        }).catch(() => undefined);
+      }
+      expect(logException).toHaveBeenCalledTimes(3);
+    });
+
     it('is captured when only the message OR only the name matches', async () => {
       const { client, logException } = fakeClient();
       await runInEdgeContext(client, ctx(), () => {
