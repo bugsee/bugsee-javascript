@@ -79,7 +79,12 @@ describe('dist source-map-comment guard', () => {
       });
     }
 
-    it('keeps EventType member access usable in type position without a runtime value', () => {
+    // ONE tsc run type-checks every consumer file against the built d.ts (lib.dom, skipLibCheck: false): the
+    // CLI has a multi-second cold-start under CI load, and three separate invocations (one per test) once blew
+    // the 30 s default timeout (CI run 46652244485). Per-file diagnostics are split below; the 120 s hook
+    // timeout is the safety net for a loaded runner, not the fix.
+    let tsc: { out: string; lines: string[] };
+    beforeAll(() => {
       writeFileSync(
         join(outDir, 'consumer.ts'),
         "import type { EventType, eventWithTime } from './index';\n" +
@@ -91,21 +96,7 @@ describe('dist source-map-comment guard', () => {
           'export const t: EventType = 2 as EventType.FullSnapshot;\n' +
           'export const ok: Full extends Pick<eventWithTime, "type"> ? true : false = true;\n',
       );
-      execFileSync(
-        resolve(pkgDir, '../../node_modules/.bin/tsc'),
-        [
-          '--noEmit',
-          '--skipLibCheck',
-          'false',
-          '--lib',
-          'es2022,dom',
-          '--target',
-          'es2022',
-          'consumer.ts',
-        ],
-        { cwd: outDir, stdio: 'pipe' },
-      );
-      // ...and it is NOT a runtime value: the JS exports no `EventType`, so a value use must not compile.
+      // a value use of EventType must NOT compile: the JS exports no `EventType` (type-only)
       writeFileSync(
         join(outDir, 'value.ts'),
         "import { EventType } from './index';\nexport const v = EventType.FullSnapshot;\n",
@@ -122,6 +113,9 @@ describe('dist source-map-comment guard', () => {
             'es2022,dom',
             '--target',
             'es2022',
+            // cwd = the temp dir, so no ambient @types/* from the workspace are auto-included.
+            'index.d.ts',
+            'consumer.ts',
             'value.ts',
           ],
           { cwd: outDir, stdio: 'pipe' },
@@ -129,7 +123,15 @@ describe('dist source-map-comment guard', () => {
       } catch (e) {
         out = String((e as { stdout?: Buffer }).stdout);
       }
-      expect(out).toContain('TS1362');
+      tsc = { out, lines: out.split('\n').filter((l) => /\berror TS\d+/.test(l)) };
+    }, 120_000);
+
+    it('keeps EventType member access usable in type position without a runtime value', () => {
+      // consumer.ts (type-position use) is clean; value.ts (value use) is rejected with TS1362 and nothing else
+      expect(tsc.lines.filter((l) => l.startsWith('consumer.ts'))).toEqual([]);
+      const valueErrors = tsc.lines.filter((l) => l.startsWith('value.ts'));
+      expect(valueErrors.length).toBeGreaterThan(0);
+      expect(valueErrors.every((l) => l.includes('TS1362'))).toBe(true);
     });
 
     it('inlines exactly one copy of the rrweb types', () => {
@@ -153,21 +155,13 @@ describe('dist source-map-comment guard', () => {
     });
 
     it('index.d.ts type-checks under lib.dom with skipLibCheck: false', () => {
-      execFileSync(
-        resolve(pkgDir, '../../node_modules/.bin/tsc'),
-        [
-          '--noEmit',
-          '--skipLibCheck',
-          'false',
-          '--lib',
-          'es2022,dom',
-          '--target',
-          'es2022',
-          'index.d.ts',
-        ],
-        // cwd = the temp dir, so no ambient @types/* from the workspace are auto-included.
-        { cwd: outDir, stdio: 'pipe' },
-      );
+      expect(tsc.lines.filter((l) => l.startsWith('index.d.ts'))).toEqual([]);
+      // the run really executed (value.ts's expected TS1362 proves tsc ran and reported)
+      expect(tsc.out).toContain('TS1362');
+      // catch-all (as strict as the former one-file-per-run form): the ONLY diagnostic anywhere, including
+      // unprefixed option errors and errors located in lib/@types files, is value.ts's expected TS1362
+      expect(tsc.lines.length).toBeGreaterThan(0);
+      expect(tsc.lines.every((l) => l.startsWith('value.ts') && l.includes('TS1362'))).toBe(true);
     });
 
     for (const [file, format] of [
