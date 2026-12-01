@@ -1,4 +1,4 @@
-import { setCarrierClient } from '@bugsee/core';
+import { setCarrierClient, setCarrierPendingLaunch } from '@bugsee/core';
 import {
   BugseeErrorBoundary as RealBugseeErrorBoundary,
   BugseeProfiler as RealBugseeProfiler,
@@ -12,7 +12,12 @@ const { launch } = vi.hoisted(() => ({ launch: vi.fn() }));
 vi.mock('@bugsee/bugsee', () => ({ launch }));
 
 import * as clientEntry from './client';
-import { createOnRouterTransitionStart, onRouterTransitionStart, registerClient } from './client';
+import {
+  createOnRouterTransitionStart,
+  onRouterTransitionStart,
+  registerClient,
+  reportNextError,
+} from './client';
 
 function fakeClient() {
   return { addBreadcrumb: vi.fn<(b: unknown) => void>() };
@@ -119,5 +124,107 @@ describe('createOnRouterTransitionStart', () => {
         }),
       );
     });
+  });
+});
+
+describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundaries, issue #254)', () => {
+  afterEach(() => {
+    launch.mockReset();
+    setCarrierPendingLaunch(undefined);
+  });
+
+  const fake = () => {
+    const logException = vi.fn(
+      (_e: unknown, _o?: { mechanism?: string }): Promise<{ ok: true }> =>
+        Promise.resolve({ ok: true }),
+    );
+    return { client: { logException } as never, logException };
+  };
+
+  it('reports a boundary error to the client with the uncaught mechanism', async () => {
+    const { client, logException } = fake();
+    const err = new Error('render failed');
+    await reportNextError(err, { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(err);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
+  });
+
+  it('WAITS for the launch the platform recorded on the carrier (also a direct launch(), not only registerClient)', async () => {
+    let resolveLaunch: () => void = () => undefined;
+    setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));
+    const { client, logException } = fake();
+    let launched = false;
+    const done = reportNextError(new Error('early'), {
+      getClient: () => (launched ? client : undefined),
+    });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(logException).not.toHaveBeenCalled();
+    launched = true;
+    resolveLaunch();
+    await done;
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('with the launch still pending, nothing is reported however many ticks pass', async () => {
+    setCarrierPendingLaunch(new Promise(() => undefined));
+    const { client, logException } = fake();
+    void reportNextError(new Error('x'), { getClient: () => client });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(logException).not.toHaveBeenCalled();
+  });
+
+  it('still reports (no throw, no rejection) when the launch rejected', async () => {
+    const failed = Promise.reject(new Error('launch failed'));
+    failed.catch(() => undefined);
+    setCarrierPendingLaunch(failed);
+    const { client, logException } = fake();
+    await expect(
+      reportNextError(new Error('x'), { getClient: () => client }),
+    ).resolves.toBeUndefined();
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores non-Error objects and nullish values (a getServerSideProps throw reaches _error as {})', async () => {
+    const { client, logException } = fake();
+    for (const v of [{}, { statusCode: 500 }, null, undefined]) {
+      await reportNextError(v, { getClient: () => client });
+    }
+    expect(logException).not.toHaveBeenCalled();
+  });
+
+  it('reports a thrown primitive string', async () => {
+    const { client, logException } = fake();
+    await reportNextError('boom', { getClient: () => client });
+    expect(logException).toHaveBeenCalledWith('boom', expect.anything());
+  });
+
+  it('never rejects when getClient throws', async () => {
+    await expect(
+      reportNextError(new Error('x'), {
+        getClient: () => {
+          throw new Error('app bug');
+        },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('resolves the carrier client by default (the README examples pass no getClient)', async () => {
+    const { client, logException } = fake();
+    setCarrierClient(client);
+    try {
+      const err = new Error('via carrier');
+      await reportNextError(err);
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe(err);
+    } finally {
+      setCarrierClient(undefined);
+    }
+  });
+
+  it('reports straight away when no launch is pending', async () => {
+    const { client, logException } = fake();
+    await reportNextError(new Error('x'), { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
   });
 });
