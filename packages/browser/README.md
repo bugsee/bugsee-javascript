@@ -78,6 +78,8 @@ The SDK protects the origin's storage quota by default whenever it persists to I
 
 ## Dropping reports you do not want
 
+The browser's benign `ResizeObserver loop completed with undelivered notifications` / `ResizeObserver loop limit exceeded` window notices (stackless, no thrown `Error`) are never reported as crashes; no option is needed.
+
 Noisy third-party errors (an opaque cross-origin `Script error.` from a chat widget, a browser-extension error) can be dropped before they are sent. Two ways, both applying to crash and handled-error reports (never to a user-initiated bug report) and both running before anything is persisted or uploaded, so a dropped report leaves no queued bundle, recovery marker or attachment:
 
 ```ts

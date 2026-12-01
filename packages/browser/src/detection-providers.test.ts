@@ -57,6 +57,50 @@ describe('createWindowErrorProvider', () => {
     expect(createWindowErrorProvider(fakeWindow().win).name).toBe('browser-window-error');
   });
 
+  describe('benign ResizeObserver notices (#226)', () => {
+    const notice = (message: string, extra: Record<string, unknown> = {}) => ({
+      error: null,
+      message,
+      filename: 'https://app.test/',
+      lineno: 0,
+      colno: 0,
+      ...extra,
+    });
+
+    it.each([
+      'ResizeObserver loop completed with undelivered notifications.',
+      'ResizeObserver loop limit exceeded',
+    ])('does not report %s', (message) => {
+      const w = fakeWindow();
+      const requests = started(createWindowErrorProvider(w.win));
+      w.emit('error', notice(message));
+      expect(requests).toHaveLength(0);
+    });
+
+    it('still reports an unrelated errorless event', () => {
+      const w = fakeWindow();
+      const requests = started(createWindowErrorProvider(w.win));
+      w.emit('error', notice('Script error.'));
+      w.emit('error', notice('Something about ResizeObserver loop limit exceeded'));
+      expect(requests).toHaveLength(2);
+    });
+
+    it('still reports a real thrown Error carrying that message', () => {
+      const w = fakeWindow();
+      const requests = started(createWindowErrorProvider(w.win));
+      const error = new Error('ResizeObserver loop limit exceeded');
+      w.emit('error', notice(error.message, { error }));
+      expect(requests).toHaveLength(1);
+    });
+
+    it('tolerates a non-string message', () => {
+      const w = fakeWindow();
+      const requests = started(createWindowErrorProvider(w.win));
+      w.emit('error', notice(undefined as unknown as string));
+      expect(requests).toHaveLength(1);
+    });
+  });
+
   it('reports a crash (mechanism uncaught) with summary + scrubbed stack from event.error', () => {
     const w = fakeWindow();
     const requests = started(createWindowErrorProvider(w.win));
