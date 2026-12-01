@@ -26,6 +26,9 @@ export interface RemixClientOptions extends BugseeLaunchOptionsWithPerformance {
  * registerClient(import.meta.env.VITE_BUGSEE_TOKEN);
  * hydrateRoot(document, <HydratedRouter onError={bugseeOnError} />);
  * ```
+ *
+ * `import.meta.env` needs a Vite-based build. With the Remix v2 classic compiler it is left verbatim and
+ * throws in the browser, so pass the token from the root `loader` via `window.ENV` instead (see the README).
  */
 export async function registerClient(
   appToken: string,
