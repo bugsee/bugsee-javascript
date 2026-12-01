@@ -325,7 +325,7 @@ function explain(located: Located, token: string | undefined): Rule {
     }
     if (token === undefined) {
       context.logger.warn(
-        `Bugsee: no app token was given, so launch() has the placeholder ${PLACEHOLDER}. Put your token there, and set ` +
+        `Bugsee: no app token was given, so launch() has the placeholder ${PLACEHOLDER}, and the SDK stays disabled (it warns at startup) until you replace it with your token. Also set ` +
           `BUGSEE_APP_TOKEN (or ${ENV_FILE}) wherever you run \`npm run ${SCRIPT}\`.`,
       );
     }

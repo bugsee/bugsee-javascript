@@ -71,7 +71,7 @@ Details and the measurements behind them: [source maps](https://github.com/bugse
 // main.ts
 import { launch } from "@bugsee/angular";
 
-launch("YOUR_APP_TOKEN");
+launch("YOUR_APP_TOKEN"); // replace with your token: the placeholder keeps the SDK disabled
 ```
 
 Register the Bugsee error handler in place of Angular's default `ErrorHandler`:
