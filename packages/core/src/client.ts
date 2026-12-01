@@ -144,7 +144,8 @@ const globalTimers = globalThis as unknown as {
   setInterval(cb: () => void, ms: number): unknown;
   clearInterval(handle: unknown): void;
 };
-const defaultScheduler: Scheduler = {
+/** The default scheduler: the global timers, unref'd where supported. */
+export const defaultScheduler: Scheduler = {
   setInterval: (callback, ms) => {
     const handle = globalTimers.setInterval(callback, ms);
     // A background cleanup timer must not keep a Node process alive; unref where supported (no-op

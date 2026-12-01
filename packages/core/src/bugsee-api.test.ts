@@ -1,7 +1,7 @@
 import type { EnvironmentEnvelope, RequestJson } from '@bugsee/protocol';
 import type { IssueId, RecordingId } from '@bugsee/types';
 import { strToU8 } from '@bugsee/util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createBugseeApi } from './bugsee-api';
 import type { HttpRequestOptions, HttpResponse } from './transport';
 
@@ -101,6 +101,26 @@ describe('createBugseeApi — ensureSession', () => {
     expect(a.sessionId).toMatch(/^[0-9a-f]{32}$/); // randomId()
     expect(a.sessionId).not.toBe(b.sessionId); // distinct per api/launch
     expect(a.sessionId).toBe(a.sessionId); // stable
+  });
+
+  it('mints the default session id LAZILY: constructing the api generates no random value (issue #249)', async () => {
+    // workerd forbids random generation in global scope, and the edge adapters launch at module scope. So
+    // the id must be drawn on first READ (a request handler), not at construction, and then stay stable.
+    const randomUUID = vi.fn(() => '11111111-2222-3333-4444-555555555555');
+    vi.stubGlobal('crypto', { randomUUID });
+    try {
+      const { transport, calls } = recorder(() => sessionOk());
+      const a = api(transport);
+      expect(randomUUID).not.toHaveBeenCalled();
+      expect(a.sessionId).toBe('11111111222233334444555555555555');
+      expect(a.sessionId).toBe('11111111222233334444555555555555');
+      expect(randomUUID).toHaveBeenCalledTimes(1);
+      await a.ensureSession(env);
+      expect((bodyJson(calls[0]?.options) as { session_id: string }).session_id).toBe(a.sessionId);
+      expect(randomUUID).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('memoizes the session (a second call issues no new request)', async () => {

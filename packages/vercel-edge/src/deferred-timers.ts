@@ -1,0 +1,88 @@
+import type { CaptureStore, Scheduler } from '@bugsee/core';
+
+// workerd refuses timers (and random values, and I/O) in GLOBAL scope — "Disallowed operation called within
+// global scope" — and the Nuxt / SvelteKit / Astro edge adapters launch the SDK at module scope. The
+// capture-store tick is the one timer the launch starts, so it must be able to wait for the first handler
+// invocation instead of throwing out of `launchEdge` (issue #249).
+//
+// The wrapper makes the scheduler tolerant: a refused `setInterval` is HELD, and re-attempted on the next
+// capture WRITE (see `retryOnAdd`). A write is the trigger because captures only happen once the isolate runs
+// request code, and every adapter funnels through the store — Nuxt/Nitro, for one, never opens a request
+// context, so a per-request hook would miss it. Outside global scope this is a straight pass-through.
+
+export interface DeferredTimers {
+  /** Hand to the client: a `setInterval` that never throws from global scope. */
+  scheduler: Scheduler;
+  /** Re-attempt every held interval (cheap no-op when none is held). */
+  retry(): void;
+}
+
+interface Held {
+  callback: () => void;
+  ms: number;
+  /** The real timer once started; undefined while held. */
+  real?: { handle: unknown };
+}
+
+export function createDeferredTimers(base: Scheduler): DeferredTimers {
+  const held: Held[] = [];
+  const entries = new WeakMap<object, Held>();
+
+  const start = (entry: Held): boolean => {
+    try {
+      entry.real = { handle: base.setInterval(entry.callback, entry.ms) };
+      return true;
+    } catch {
+      return false; // still global scope (or timers otherwise refused): stay held
+    }
+  };
+
+  const retry = (): void => {
+    // Timers are refused for everyone or no one, so stop at the first refusal.
+    while (held.length > 0 && start(held[0] as Held)) {
+      held.shift();
+    }
+  };
+
+  return {
+    scheduler: {
+      setInterval(callback, ms) {
+        const entry: Held = { callback, ms };
+        const token = {};
+        entries.set(token, entry);
+        if (!start(entry)) {
+          held.push(entry);
+        }
+        return token;
+      },
+      clearInterval(token) {
+        const entry = entries.get(token as object);
+        if (entry === undefined) return;
+        const index = held.indexOf(entry);
+        if (index >= 0) {
+          held.splice(index, 1);
+        }
+        if (entry.real !== undefined) {
+          base.clearInterval(entry.real.handle);
+        }
+      },
+    },
+    retry,
+  };
+}
+
+/** Wrap a capture store so every `add` first runs `hook`; every other member is the store's own. */
+export function retryOnAdd(store: CaptureStore, hook: () => void): CaptureStore {
+  return new Proxy(store, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (property === 'add') {
+        return (record: Parameters<CaptureStore['add']>[0]): void => {
+          hook();
+          target.add(record);
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
