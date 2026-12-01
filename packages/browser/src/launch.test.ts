@@ -2757,6 +2757,92 @@ describe('launch', () => {
     expect(w.count('unhandledrejection')).toBe(1);
   });
 
+  describe('window errors raised before launch() settles (issue #253)', () => {
+    const summaryOf = async (transport: ReturnType<typeof uploadTransport>) => {
+      await vi.waitFor(() => {
+        expect(transport.mock.calls.some(([url]) => url === 'https://s3.test/put')).toBe(true);
+      });
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as {
+        exception: { reason?: string; name?: string };
+      };
+    };
+
+    it('reports an error event that fired synchronously after an un-awaited launch()', async () => {
+      const w = fakeWindow();
+      const transport = uploadTransport();
+      const pending = launch(
+        'tok',
+        baseOptions({ window: w.win, transport, captureStore: memStore() }),
+      );
+      // The page throws 0 ms after launch() (a top-level throw in the bundle): no listener of the SDK's own exists yet.
+      w.emit('error', { error: new Error('top-level boom'), message: 'top-level boom' });
+      clients.push(await pending);
+      const crash = await summaryOf(transport);
+      expect(crash.exception.reason).toBe('top-level boom');
+      // The buffering listeners are gone once the real providers took over.
+      expect(w.count('error')).toBe(1);
+      expect(w.count('unhandledrejection')).toBe(1);
+    });
+
+    it('reports a rejection that fired before the launch settled', async () => {
+      const w = fakeWindow();
+      const transport = uploadTransport();
+      const pending = launch(
+        'tok',
+        baseOptions({ window: w.win, transport, captureStore: memStore() }),
+      );
+      w.emit('unhandledrejection', { reason: new Error('early rejection') });
+      clients.push(await pending);
+      expect((await summaryOf(transport)).exception.reason).toBe('early rejection');
+    });
+
+    it('does not buffer (and registers nothing) when detectCrashes is false', async () => {
+      const w = fakeWindow();
+      const pending = launch(
+        'tok',
+        baseOptions({ window: w.win, captureStore: memStore(), detectCrashes: false }),
+      );
+      expect(w.count('error')).toBe(0);
+      clients.push(await pending);
+      expect(w.count('error')).toBe(0);
+    });
+
+    it('releases the buffering listeners when the launch itself fails', async () => {
+      const w = fakeWindow();
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: w.win,
+            transport: () => Promise.reject(new Error('x')),
+            captureStore: undefined,
+            clock: {
+              now: () => {
+                throw new Error('boom');
+              },
+            } as never,
+          }),
+        ),
+      ).rejects.toBeDefined();
+      expect(w.count('error')).toBe(0);
+      expect(w.count('unhandledrejection')).toBe(0);
+    });
+
+    it('releases the buffering listeners when the launch fails or is a repeat', async () => {
+      const w = fakeWindow();
+      const first = await launchTracked(
+        'tok',
+        baseOptions({ window: fakeWindow().win, captureStore: memStore() }),
+      );
+      expect(first.isLaunched()).toBe(true);
+      await launch('tok', baseOptions({ window: w.win, captureStore: memStore() }));
+      expect(w.count('error')).toBe(0);
+      expect(w.count('unhandledrejection')).toBe(0);
+    });
+  });
+
   it('registers no detection listeners when detectCrashes is false', async () => {
     const w = fakeWindow();
     await launchTracked(

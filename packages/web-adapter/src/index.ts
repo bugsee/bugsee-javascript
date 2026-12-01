@@ -17,6 +17,7 @@ export {
   type RouteNamingOptions,
   reportError,
   resolveClient,
+  runWithClient,
   setRouteName,
   setViewName,
 } from './adapter';

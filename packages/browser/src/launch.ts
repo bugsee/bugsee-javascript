@@ -97,6 +97,7 @@ import type { WindowEvents } from './detection-providers';
 import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
 import { type DeviceIdEnv, realDeviceIdEnv, resolveBrowserDeviceId } from './device-id';
 import { startBrowserDiskPressureFeed } from './disk-pressure';
+import { bufferEarlyWindowErrors, type EarlyErrorBuffer } from './early-errors';
 import {
   type BrowserProbe,
   BrowserProbeToken,
@@ -768,7 +769,11 @@ export async function launchCore(
   // The build is async, so `relaunch()` must be able to wait for it: until the client exists there is
   // nothing on the carrier to stop, and a relaunch that ran now would build a second client (or be handed
   // this one back with its own options dropped). Registered synchronously, cleared when it settles.
-  const building = buildLaunch(appToken, options);
+  // Installed HERE, synchronously, before the first await of the build: a page that throws straight after an
+  // un-awaited `launch()` would otherwise raise an event nobody listens to yet. Released once the providers
+  // have taken it over (or the launch ends any other way).
+  const early = options.detectCrashes === false ? undefined : startEarlyErrorBuffer(options);
+  const building = buildLaunch(appToken, options, early);
   const inFlight = owned ? building.then(noop, noop) : undefined;
   if (inFlight !== undefined) {
     setCarrierPendingLaunch(inFlight, carrier);
@@ -786,10 +791,17 @@ export async function launchCore(
     }
     throw error;
   } finally {
+    early?.release();
     if (inFlight !== undefined && getCarrierPendingLaunch(carrier) === inFlight) {
       setCarrierPendingLaunch(undefined, carrier);
     }
   }
+}
+
+function startEarlyErrorBuffer(options: BugseeLaunchOptions): EarlyErrorBuffer {
+  return bufferEarlyWindowErrors(
+    options.window ?? (globalThis as { window?: Partial<WindowEvents> }).window,
+  );
 }
 
 const noop = (): void => {};
@@ -800,6 +812,7 @@ const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
 async function buildLaunch(
   appToken: string,
   options: BugseeLaunchOptions = {},
+  early?: EarlyErrorBuffer,
 ): Promise<LaunchResult> {
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const baseUrl = options.endpoint ?? DEFAULT_ENDPOINT;
@@ -1516,9 +1529,10 @@ async function buildLaunch(
         page: win as unknown as PageEvents,
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       }),
+      early,
     ),
   );
-  client.addDetectionProvider(createUnhandledRejectionProvider(win, originReporting));
+  client.addDetectionProvider(createUnhandledRejectionProvider(win, originReporting, early));
   // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
   client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
 

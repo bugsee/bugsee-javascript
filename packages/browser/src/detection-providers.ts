@@ -16,6 +16,7 @@ import {
   createFailureTracker,
   describeOpaqueScriptError,
 } from './cross-origin-attribution';
+import type { EarlyErrorBuffer } from './early-errors';
 import { parseStack } from './stack';
 import {
   createBrowserFrameEnricher,
@@ -193,14 +194,21 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
     neverThrow(() => this.onDetected(event));
   };
 
-  constructor(win: WindowEvents, origins?: AsyncOriginReporting) {
+  readonly #early: EarlyErrorBuffer | undefined;
+
+  constructor(win: WindowEvents, origins?: AsyncOriginReporting, early?: EarlyErrorBuffer) {
     super();
     this.#win = win;
     this.origins = origins;
+    this.#early = early;
   }
 
   protected onStart(): void {
     this.#win.addEventListener(this.event, this.#handler);
+    // Events the page raised while `launch()` was still being built (nobody was listening yet), in order.
+    for (const event of this.#early?.take(this.event) ?? []) {
+      this.#handler(event);
+    }
   }
 
   protected override onStop(): void {
@@ -225,8 +233,9 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
     origins?: AsyncOriginReporting,
     network?: NetworkSource,
     workerSessions?: WorkerSessionObserver,
+    early?: EarlyErrorBuffer,
   ) {
-    super(win, origins);
+    super(win, origins, early);
     this.#window = win;
     this.#workerSessions = workerSessions;
     this.#failures = createFailureTracker(undefined, () => {
@@ -304,14 +313,16 @@ export function createWindowErrorProvider(
   network?: NetworkSource,
   /** Workers that run Bugsee themselves: their echoed uncaught errors are not reported a second time. */
   workerSessions?: WorkerSessionObserver,
+  early?: EarlyErrorBuffer,
 ): DetectionProvider {
-  return new WindowErrorProvider(win, origins, network, workerSessions);
+  return new WindowErrorProvider(win, origins, network, workerSessions, early);
 }
 
 /** Detect a window `unhandledrejection` event and report it as an error. */
 export function createUnhandledRejectionProvider(
   win: WindowEvents = window,
   origins?: AsyncOriginReporting,
+  early?: EarlyErrorBuffer,
 ): DetectionProvider {
-  return new WindowUnhandledRejectionProvider(win, origins);
+  return new WindowUnhandledRejectionProvider(win, origins, early);
 }

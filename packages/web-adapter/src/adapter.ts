@@ -2,6 +2,7 @@ import type { Bugsee } from '@bugsee/browser';
 import {
   asInternalClient,
   getCarrierClient,
+  getCarrierPendingLaunch,
   guarded,
   type InternalLogExceptionOptions,
   neverThrow,
@@ -46,6 +47,56 @@ export function resolveClient(getClient?: () => Bugsee | undefined): Bugsee | un
   return (getClient ?? defaultGetClient)();
 }
 
+/** The most deliveries held across ONE pending launch. A launch settles in well under a second, so this is
+ *  generous for a first-render error burst yet bounds a pathological render loop. */
+const MAX_PRE_LAUNCH_BACKLOG = 50;
+let preLaunchBacklog = 0;
+/** Latest call number per "last one wins" feed (route, view): a held value must not overwrite a newer one. */
+const latestCall = new Map<string, number>();
+let callCounter = 0;
+
+/**
+ * Run `task` with the launched client; when there is none YET but a launch is in flight on the process
+ * carrier, hold it and run it (in order) once the launch settles with a client. This is the ONE place the
+ * pre-launch gap is closed for every adapter: `launch()` is async and an app that renders / mounts /
+ * hydrates straight after an un-awaited `launch(token)` throws before the carrier client exists, which
+ * used to drop the error (and the landing route) silently.
+ *
+ * Only the default (carrier) resolver buffers: an injected `getClient` stays exactly synchronous. Held work
+ * is bounded, in order, dropped when the launch ends without a client, and contained like the sync path.
+ */
+export function runWithClient(
+  options: AdapterClientOptions,
+  task: (client: Bugsee) => void,
+  latestWinsKey?: string,
+): void {
+  const call = ++callCounter;
+  if (latestWinsKey !== undefined) latestCall.set(latestWinsKey, call);
+  const client = resolveClient(options.getClient);
+  if (client !== undefined) {
+    task(client);
+    return;
+  }
+  if (options.getClient !== undefined || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG) return;
+  const pending = getCarrierPendingLaunch();
+  if (pending === undefined) return;
+  preLaunchBacklog++;
+  const deliver = (): void => {
+    preLaunchBacklog--;
+    neverThrow(() => {
+      if (latestWinsKey !== undefined && latestCall.get(latestWinsKey) !== call) return; // superseded
+      const ready = resolveClient();
+      if (ready !== undefined) task(ready);
+    }, options.onError);
+  };
+  // One macrotask after the launch settles: the umbrella (`@bugsee/bugsee`) wires the performance extension in the
+  // microtasks that follow the client's creation, and held work (a route name feeds `ext('performance')`) must see it.
+  const settled = (): void => {
+    setTimeout(deliver, 0);
+  };
+  pending.then(settled, settled);
+}
+
 const tryGetPerf = (client: Bugsee): PerformanceApi | undefined => {
   try {
     return client.ext('performance');
@@ -76,11 +127,15 @@ export function getPerformanceApi(
  */
 export function reportError(error: unknown, options: ReportErrorOptions = {}): void {
   neverThrow(() => {
-    const client = resolveClient(options.getClient);
-    if (client === undefined) return;
-    return asInternalClient(client).logException(error, {
-      mechanism: options.mechanism ?? 'uncaught',
-      ...(options.labels !== undefined ? { labels: options.labels } : {}),
+    runWithClient(options, (client) => {
+      neverThrow(
+        () =>
+          asInternalClient(client).logException(error, {
+            mechanism: options.mechanism ?? 'uncaught',
+            ...(options.labels !== undefined ? { labels: options.labels } : {}),
+          }),
+        options.onError,
+      );
     });
   }, options.onError);
 }
@@ -105,13 +160,19 @@ export function setRouteName(name: string, options: RouteNamingOptions = {}): vo
   // a navigation hook), and `getClient` is a public option that can throw. The rule is "every
   // host-facing entry point", and this one was missed in the first pass.
   // The client is resolved ONCE per call (a hot path: every navigation), and the two feeds are independent.
-  const client = neverThrow(() => resolveClient(options.getClient), options.onError);
-  if (client === undefined) return;
   neverThrow(() => {
-    tryGetPerf(client)?.setRouteName(name);
-  }, options.onError);
-  neverThrow(() => {
-    clientMethod(client, 'setRoute')?.call(client, name);
+    runWithClient(
+      options,
+      (client) => {
+        neverThrow(() => {
+          tryGetPerf(client)?.setRouteName(name);
+        }, options.onError);
+        neverThrow(() => {
+          clientMethod(client, 'setRoute')?.call(client, name);
+        }, options.onError);
+      },
+      'route',
+    );
   }, options.onError);
 }
 
@@ -156,8 +217,14 @@ export function isObtainableViewName(name: unknown): name is string {
 export function setViewName(name: unknown, type: string, options: AdapterClientOptions = {}): void {
   if (!isObtainableViewName(name)) return;
   neverThrow(() => {
-    const client = resolveClient(options.getClient);
-    if (client === undefined) return;
-    clientMethod(client, 'setView')?.call(client, { name: name.trim(), type });
+    runWithClient(
+      options,
+      (client) => {
+        neverThrow(() => {
+          clientMethod(client, 'setView')?.call(client, { name: name.trim(), type });
+        }, options.onError);
+      },
+      'view',
+    );
   }, options.onError);
 }

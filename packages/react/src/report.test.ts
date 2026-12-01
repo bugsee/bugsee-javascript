@@ -1,5 +1,5 @@
 import type { Bugsee } from '@bugsee/browser';
-import { BUGSEE_SDK_VERSION } from '@bugsee/core';
+import { BUGSEE_SDK_VERSION, setCarrierClient, setCarrierPendingLaunch } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { linkComponentStack, reportReactError, reportRouteError } from './report';
 
@@ -175,5 +175,29 @@ describe('reportRouteError', () => {
 
   it('never throws out of the app when there is no launched client', () => {
     expect(() => reportRouteError(new Error('x'), { getClient: () => undefined })).not.toThrow();
+  });
+});
+
+describe('reportReactError before the launch settles (issue #253)', () => {
+  it('holds a first-render error and links its component stack once the client exists', async () => {
+    const { client, logException } = fakeClient();
+    let finish!: () => void;
+    setCarrierPendingLaunch(
+      new Promise<void>((resolve) => {
+        finish = () => {
+          setCarrierClient(client);
+          resolve();
+        };
+      }),
+    );
+    const err = new Error('first render');
+    reportReactError(err, { componentStack: COMPONENT_STACK });
+    expect(logException).not.toHaveBeenCalled();
+    finish();
+    await new Promise((r) => setTimeout(r, 10));
+    setCarrierPendingLaunch(undefined);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(err);
+    expect((err.cause as Error).stack).toContain('Widget');
   });
 });
