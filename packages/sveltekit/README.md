@@ -52,6 +52,33 @@ registerClient(PUBLIC_BUGSEE_TOKEN);
 export const handleError = handleErrorWithBugsee();
 ```
 
+The example above is for SvelteKit 2. On SvelteKit 3, `$env/static/public` fails the client build with a missing export; declare the variable in `src/env.ts` and import it from `$app/env/public` instead (`$env/static/public` is only a deprecated alias there, and has no type declarations):
+
+```ts
+// src/env.ts
+import { defineEnvVars } from "@sveltejs/kit/env";
+
+export const variables = defineEnvVars({
+  PUBLIC_BUGSEE_TOKEN: {
+    public: true,
+    static: true,
+    // A declared variable without a schema is required at build and startup.
+    // This keeps a missing token non-fatal.
+    schema: (v) => v ?? "",
+  },
+});
+```
+
+```ts
+// src/hooks.client.ts (Kit 3)
+import { PUBLIC_BUGSEE_TOKEN } from "$app/env/public";
+import { registerClient, handleErrorWithBugsee } from "@bugsee/sveltekit/client";
+
+registerClient(PUBLIC_BUGSEE_TOKEN);
+
+export const handleError = handleErrorWithBugsee();
+```
+
 `registerClient` returns a Promise of the client. `handleErrorWithBugsee(appHandler?)` reports the error and then calls your own handler if you pass one.
 
 ### Component names in minified builds (optional)
