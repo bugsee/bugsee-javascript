@@ -85,6 +85,9 @@ describe('dist source-map-comment guard', () => {
         "import type { EventType, eventWithTime } from './index';\n" +
           'export type Full = { type: EventType.FullSnapshot };\n' +
           'export type Names = keyof typeof EventType;\n' +
+          "import { record } from './index';\n" +
+          'const events: eventWithTime[] = [];\n' +
+          'record({ emit(e) { events.push(e); } });\n' +
           'export const t: EventType = 2 as EventType.FullSnapshot;\n' +
           'export const ok: Full extends Pick<eventWithTime, "type"> ? true : false = true;\n',
       );
@@ -107,7 +110,8 @@ describe('dist source-map-comment guard', () => {
         join(outDir, 'value.ts'),
         "import { EventType } from './index';\nexport const v = EventType.FullSnapshot;\n",
       );
-      expect(() =>
+      let out = '';
+      try {
         execFileSync(
           resolve(pkgDir, '../../node_modules/.bin/tsc'),
           [
@@ -121,8 +125,11 @@ describe('dist source-map-comment guard', () => {
             'value.ts',
           ],
           { cwd: outDir, stdio: 'pipe' },
-        ),
-      ).toThrow();
+        );
+      } catch (e) {
+        out = String((e as { stdout?: Buffer }).stdout);
+      }
+      expect(out).toContain('TS1362');
     });
 
     it('d.ts value exports match the JS exports (EventType is type-only)', () => {
