@@ -563,4 +563,35 @@ describe('pre-launch buffering (issue #253)', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(setRoute.mock.calls).toEqual([['/home']]);
   });
+
+  it('a call made after the launch settled still runs AFTER the calls held before it (order is kept)', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    reportError('E1'); // held
+    finish(client);
+    await Promise.resolve();
+    await Promise.resolve(); // settled: the client exists, E1 is still waiting for its macrotask
+    setCarrierPendingLaunch(undefined, carrierOf());
+    reportError('E2');
+    expect(logException).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2']);
+    // once drained, calls run synchronously again
+    reportError('E3');
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2', 'E3']);
+  });
+
+  it('with the client present, a full backlog never drops a new call', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    for (let i = 0; i < 50; i++) reportError(i);
+    finish(client);
+    await Promise.resolve();
+    await Promise.resolve();
+    setCarrierPendingLaunch(undefined, carrierOf());
+    reportError('after-cap');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).toHaveBeenCalledTimes(51);
+    expect(logException.mock.calls.map((c) => c[0])).toContain('after-cap');
+  });
 });

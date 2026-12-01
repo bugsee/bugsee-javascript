@@ -77,13 +77,17 @@ export function runWithClient(
     if (latestWinsKey !== undefined) latestCall.set(latestWinsKey, call);
   };
   const client = resolveClient(options.getClient);
-  if (client !== undefined) {
+  // With the client present and nothing held, run now. With work still held (the launch just settled, its
+  // delivery waits one macrotask) a new call queues BEHIND it, so reports are never reordered.
+  const queueBehindHeld =
+    client !== undefined && options.getClient === undefined && preLaunchBacklog > 0;
+  if (client !== undefined && (!queueBehindHeld || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG)) {
     claim();
     task(client);
     return;
   }
   if (options.getClient !== undefined || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG) return;
-  const pending = getCarrierPendingLaunch();
+  const pending = getCarrierPendingLaunch() ?? (queueBehindHeld ? Promise.resolve() : undefined);
   if (pending === undefined) return;
   claim();
   preLaunchBacklog++;
