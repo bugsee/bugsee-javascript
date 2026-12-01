@@ -280,9 +280,8 @@ describe('withBugsee typing for Hono apps (issue #251)', () => {
 describe('withBugsee inline handler typing', () => {
   it('keeps env unknown and ctx an ExecutionContext for an inline handler', () => {
     withBugsee('tok', {
-      fetch: async (_req, env, ctx) => {
-        // @ts-expect-error env is unknown, not any
-        void env.anything;
+      fetch: async (_req, _env, ctx) => {
+        // env is `any` by default (so `(env) => env.TOKEN` compiles)
         // @ts-expect-error ctx is the structural ExecutionContext
         ctx.notAMethod();
         return new Response('ok');

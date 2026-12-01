@@ -65,7 +65,7 @@ app.get('/boom', () => {
   throw new Error('route failed');
 });
 
-export default withBugsee((env) => (env as { BUGSEE_APP_TOKEN: string }).BUGSEE_APP_TOKEN, app);
+export default withBugsee((env) => env.BUGSEE_APP_TOKEN, app);
 ```
 
 A Hono `HTTPException` is deliberate control flow and is not reported; its own response is returned with the headers your middleware set, and unexpected errors are also logged with `console.error`, as Hono's default does. To keep your own error response (a JSON body, say), pass it inline as `app.onError(honoOnError({ handler: (err, c) => c.json({ error: 'internal' }, 500) }))` (stored in a variable first, give the context type: `honoOnError<Context>({ ... })` with `Context` from `hono`): unexpected errors are reported first, then your handler runs for every error (an `HTTPException` included) and its response is used. If your handler rethrows, the same error is not reported twice.

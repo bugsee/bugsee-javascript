@@ -37,7 +37,7 @@ const isHttpException = (err: unknown): err is { getResponse(): Response } =>
  * ```ts
  * const app = new Hono();
  * app.onError(honoOnError());
- * export default withBugsee((env) => (env as { BUGSEE_APP_TOKEN: string }).BUGSEE_APP_TOKEN, app);
+ * export default withBugsee((env) => env.BUGSEE_APP_TOKEN, app);
  * ```
  *
  * Must run inside `withBugsee`, whose `ctx.waitUntil` flush delivers the report.
