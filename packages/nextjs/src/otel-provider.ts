@@ -148,12 +148,17 @@ interface MinimalTracer {
  * own stores). Everything else (processors, `forceFlush`, `shutdown`, ...) is the provider's own.
  */
 function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () => R) => R): object {
+  // The SDK caches tracers per (name, version, schemaUrl); keep that identity (Next calls getTracer per span).
+  const wrapped = new WeakMap<MinimalTracer, MinimalTracer>();
+  const bound = new WeakMap<Fn, Fn>();
   const wrapTracer = (tracer: MinimalTracer): MinimalTracer => {
+    const cached = wrapped.get(tracer);
+    if (cached !== undefined) return cached;
     const startSpan = (name: string, options?: unknown, ctx?: unknown): unknown => {
       const parent = ctx ?? api.context.active();
       return snapshot(() => tracer.startSpan(name, options, parent));
     };
-    return new Proxy(tracer, {
+    const proxy = new Proxy(tracer, {
       get(target, prop, receiver) {
         if (prop === 'startSpan') return startSpan;
         if (prop === 'startActiveSpan') {
@@ -176,6 +181,8 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
         return Reflect.get(target, prop, receiver) as unknown;
       },
     });
+    wrapped.set(tracer, proxy);
+    return proxy;
   };
   return new Proxy(provider, {
     get(target, prop, receiver) {
@@ -186,7 +193,13 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
           );
       }
       const value = Reflect.get(target, prop, receiver) as unknown;
-      return typeof value === 'function' ? (value as Fn).bind(target) : value;
+      if (typeof value !== 'function') return value;
+      let fn = bound.get(value as Fn);
+      if (fn === undefined) {
+        fn = (value as Fn).bind(target);
+        bound.set(value as Fn, fn);
+      }
+      return fn;
     },
   });
 }

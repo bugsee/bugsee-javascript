@@ -541,6 +541,27 @@ describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)'
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the SDK tracer identity: repeated lookups return the same wrapper (Next calls getTracer per span)', async () => {
+    // A real SDK provider caches per name; model that so the wrapper's memoisation is observable.
+    const cache = new Map<string, unknown>();
+    class CachingProvider extends FakeProvider {
+      override getTracer(name: string) {
+        if (!cache.has(name)) cache.set(name, super.getTracer(name));
+        return cache.get(name) as ReturnType<FakeProvider['getTracer']>;
+      }
+    }
+    const mods = await loadOtelModules({
+      api: () => Promise.resolve({ trace, context } as never),
+      sdkTraceBase: () => Promise.resolve({ BasicTracerProvider: CachingProvider as never }),
+      sdkTrace: absent,
+      captureSnapshot: () => Promise.resolve(snapshot),
+    });
+    const provider = mods!.createProvider([processor]) as CachingProvider;
+    expect(provider.getTracer('a')).toBe(provider.getTracer('a'));
+    expect(provider.getTracer('a')).not.toBe(provider.getTracer('b'));
+    expect(provider.ping).toBe(provider.ping); // bound methods are stable too
+  });
+
   it('passes every other tracer/provider member through untouched', async () => {
     const provider = await wrapped();
     expect(provider.tag).toBe('p');
