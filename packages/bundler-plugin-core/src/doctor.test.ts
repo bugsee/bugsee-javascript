@@ -456,6 +456,13 @@ describe('diagnoseBuildOutput', () => {
       expect(ids(report)).toContain('sri.unstamped-hazard');
     });
 
+    it('sri.unstamped-hazard: a registration without a valid debugId comment is not stamped', async () => {
+      const js = 'console.log(1);\nglobalThis._bugseeDebugIds={};\n//# debugId=nope\n';
+      put('app.js', js);
+      put('index.html', `<script src="app.js" integrity="${sri(js)}"></script>`);
+      expect(ids(await run())).toContain('sri.unstamped-hazard');
+    });
+
     it('a pin to a script that is not on disk is ignored', async () => {
       put('app.js', `c${stamp(ID_A)}`);
       put('index.html', `<script src="gone.js" integrity="${sri('x')}"></script>`);
