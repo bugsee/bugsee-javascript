@@ -9,13 +9,14 @@ import {
   loadBuildPluginEnv,
   mergeBuildPluginEnv,
   type ResolvedPluginOptions,
+  resolveIdentity,
   resolvePluginOptions,
   runPluginUpload,
 } from '@bugsee/bundler-plugin-core';
 
 /** The slice of Nitro the upload reads. */
 export interface CompiledNitroLike {
-  options: { dev?: boolean; output?: { serverDir?: string } };
+  options: { dev?: boolean; static?: boolean; output?: { serverDir?: string } };
 }
 
 /** Seams for tests. */
@@ -27,7 +28,7 @@ export interface ServerSourceMapsDeps {
 /** What the module option accepts: `true` for the defaults, or the plugin options. */
 export type SourceMapsOption = boolean | BugseePluginOptions;
 
-/** Resolve the plugin options once, at module-setup time, from the project directory (never throws). */
+/** Resolve the plugin options once, at module-setup time, from the project directory . */
 export function resolveServerSourceMaps(
   option: SourceMapsOption | undefined,
   appToken: string,
@@ -40,14 +41,25 @@ export function resolveServerSourceMaps(
   const given = option === true ? {} : option;
   const { values, problem } =
     given.disabled === true ? { values: {}, problem: undefined } : loadBuildPluginEnv(rootDir);
-  const warn = given.onNotice ?? console.warn;
   if (problem !== undefined) {
-    warn(`[bugsee] ${problem}`);
+    try {
+      (given.onNotice ?? console.warn)(`[bugsee] ${problem}`);
+    } catch {
+      // A throwing host logger must not cost the build.
+    }
   }
   const merged = mergeBuildPluginEnv(deps.env ?? process.env, values);
-  // The runtime token is the same app's; an explicit `sourceMaps.appToken` / BUGSEE_APP_TOKEN wins over it.
-  const base = resolvePluginOptions({ appToken, ...given }, merged);
-  return { ...base, projectRoot: base.projectRoot ?? rootDir };
+  // Precedence: `sourceMaps.appToken`, then BUGSEE_APP_TOKEN (env / env file), then the runtime token above.
+  let base = resolvePluginOptions(given, merged);
+  if (base.appToken === '' && !given.disabled) {
+    base = resolvePluginOptions({ ...given, appToken }, merged);
+  }
+  return {
+    ...base,
+    // Identity from the Nuxt project (not the process cwd, which in a monorepo is the workspace root).
+    ...resolveIdentity(given, merged, rootDir),
+    projectRoot: base.projectRoot ?? rootDir,
+  };
 }
 
 /** The Nitro `compiled` handler: stamp, upload and delete for the finished server output. Never throws unless
@@ -60,7 +72,13 @@ export function createCompiledHandler(
   return async (nitro) => {
     const dir = nitro.options.output?.serverDir;
     // `compiled` also fires on every dev rebuild: a dev server must not upload or delete anything.
-    if (nitro.options.dev === true || dir === undefined || !resolved.enabled) {
+    // A static build (`nuxi generate`) never writes the server dir.
+    if (
+      nitro.options.dev === true ||
+      nitro.options.static === true ||
+      dir === undefined ||
+      !resolved.enabled
+    ) {
       return;
     }
     try {

@@ -54,12 +54,42 @@ describe('resolveServerSourceMaps', () => {
     expect(r?.endpoint).toBe('https://collector.test');
   });
 
-  it('defaults to process.env', () => {
-    vi.stubEnv('BUGSEE_ENDPOINT', 'https://proc.test');
-    expect(resolveServerSourceMaps(true, 'tok', '/nonexistent-dir')?.endpoint).toBe(
-      'https://proc.test',
-    );
-    vi.unstubAllEnvs();
+  it('BUGSEE_APP_TOKEN in the env beats the runtime token', () => {
+    const r = resolveServerSourceMaps(true, 'runtime', '/p', {
+      env: { BUGSEE_APP_TOKEN: 'envtok' },
+    });
+    expect(r?.appToken).toBe('envtok');
+  });
+
+  it('an explicit sourceMaps.appToken beats both', () => {
+    const r = resolveServerSourceMaps({ appToken: 'opt' }, 'runtime', '/p', {
+      env: { BUGSEE_APP_TOKEN: 'envtok' },
+    });
+    expect(r?.appToken).toBe('opt');
+  });
+
+  it('a disabled plugin does not fall back to the runtime token', () => {
+    expect(resolveServerSourceMaps({ disabled: true }, 'runtime', '/p', NOENV)?.appToken).toBe('');
+  });
+
+  it('labels the upload with the Nuxt project version, not the process cwd', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-nuxt-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), '{"name":"app","version":"7.7.7"}');
+      expect(resolveServerSourceMaps(true, 'tok', dir, NOENV)?.appVersion).toBe('7.7.7');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe('process.env default', () => {
+    afterEach(() => vi.unstubAllEnvs());
+    it('is read when no env is injected', () => {
+      vi.stubEnv('BUGSEE_ENDPOINT', 'https://proc.test');
+      expect(resolveServerSourceMaps(true, 'tok', '/nonexistent-dir')?.endpoint).toBe(
+        'https://proc.test',
+      );
+    });
   });
 
   describe('env file', () => {
@@ -81,8 +111,8 @@ describe('resolveServerSourceMaps', () => {
 
     it('does not read it for a disabled plugin', () => {
       const dir = project('BUGSEE_APP_VERSION=9.9.9\n');
-      expect(resolveServerSourceMaps({ disabled: true }, 'tok', dir, NOENV)?.appVersion).not.toBe(
-        '9.9.9',
+      expect(resolveServerSourceMaps({ disabled: true }, 'tok', dir, NOENV)?.appVersion).toBe(
+        '0.0.0',
       );
     });
 
@@ -92,6 +122,22 @@ describe('resolveServerSourceMaps', () => {
       resolveServerSourceMaps({ onNotice }, 'tok', dir, NOENV);
       expect(onNotice).toHaveBeenCalledTimes(1);
       expect(onNotice.mock.calls[0]?.[0]).toMatch(/^\[bugsee\] /);
+    });
+
+    it('contains a throwing onNotice', () => {
+      const dir = project('not a key value line');
+      expect(() =>
+        resolveServerSourceMaps(
+          {
+            onNotice: () => {
+              throw new Error('logger down');
+            },
+          },
+          'tok',
+          dir,
+          NOENV,
+        ),
+      ).not.toThrow();
     });
 
     it('falls back to console.warn for that notice', () => {
@@ -123,6 +169,14 @@ describe('createCompiledHandler', () => {
     const upload = vi.fn(async () => undefined);
     await createCompiledHandler(resolved(), { upload })({
       options: { dev: true, output: { serverDir: '/x' } },
+    });
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('does nothing on a static build (no server output is written)', async () => {
+    const upload = vi.fn(async () => undefined);
+    await createCompiledHandler(resolved(), { upload })({
+      options: { static: true, output: { serverDir: '/x' } },
     });
     expect(upload).not.toHaveBeenCalled();
   });

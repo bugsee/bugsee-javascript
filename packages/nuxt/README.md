@@ -58,7 +58,7 @@ export default defineNuxtConfig({
 
 `@bugsee/vite-plugin` only sees the Vite builds (the browser bundle and the SSR entry). Nitro re-bundles the server with its own Rollup, so `.output/server/chunks/**` (routes, plugins, Nitro itself) never passes through it: those bundles stay without a debug-ID and their maps are neither uploaded nor deleted, with a green build.
 
-Set `sourceMaps` to cover that output. After Nitro finishes, the module runs `bugsee-cli` over `.output/server` (production builds only, never `nuxt dev`): every bundle with a map is stamped, its map uploaded, and the maps are deleted (`deleteMaps: false` keeps them). `appToken` defaults to the one above; `BUGSEE_APP_TOKEN` or `sourceMaps.appToken` overrides it.
+Set `sourceMaps` to cover that output. After Nitro finishes, the module runs `bugsee-cli` over Nitro's server output directory (`.output/server` for the default preset; production builds only, never `nuxt dev` or `nuxi generate`): every bundle with a map is stamped, its map uploaded, and the maps are deleted (`deleteMaps: false` keeps them). `appToken` defaults to the one above; `BUGSEE_APP_TOKEN` or `sourceMaps.appToken` overrides it.
 
 ```ts
 export default defineNuxtConfig({
@@ -69,7 +69,7 @@ export default defineNuxtConfig({
 });
 ```
 
-A failed upload is reported and does not fail the build unless `failOnError: true`.
+Presets that package the output in their own `compiled` hook (for example `azure-functions` zips it) run before this step, so their archive holds the unstamped bundles and the maps. A failed upload is reported and does not fail the build unless `failOnError: true`.
 
 ## Links
 

@@ -234,12 +234,17 @@ describe('the Nitro plugin follows the RESOLVED preset', () => {
       expect(compiled).toHaveLength(1);
     });
 
-    it('the subscriber runs the upload over the server dir (disabled plugin = real no-op)', async () => {
+    it('the subscriber is the real upload handler: it needs a resolved token and the server dir', async () => {
+      const mod = await import('./source-maps');
+      const spy = vi.spyOn(mod, 'resolveServerSourceMaps');
       const nuxt = hookableNuxt();
+      nuxt.options.rootDir = '/some/app';
       setupBugseeModule({ appToken: 'tok', sourceMaps: { disabled: true } }, nuxt);
+      expect(spy).toHaveBeenCalledWith({ disabled: true }, 'tok', '/some/app');
       const { nitro, compiled } = hookedNitro();
       nuxt.fire(nitro);
       await expect(compiled[0]?.(nitro)).resolves.toBeUndefined();
+      spy.mockRestore();
     });
 
     it('subscribes to nothing when `sourceMaps` is unset or false', () => {
@@ -256,14 +261,6 @@ describe('the Nitro plugin follows the RESOLVED preset', () => {
       const nuxt = hookableNuxt();
       setupBugseeModule({ appToken: 'tok', sourceMaps: true }, nuxt);
       expect(() => nuxt.fire(fakeNitro('node-server', []))).not.toThrow();
-    });
-
-    it('reads the project dir from nuxt.options.rootDir', () => {
-      const nuxt = hookableNuxt();
-      nuxt.options.rootDir = '/some/app';
-      expect(() =>
-        setupBugseeModule({ appToken: 'tok', sourceMaps: { disabled: true } }, nuxt),
-      ).not.toThrow();
     });
   });
 
