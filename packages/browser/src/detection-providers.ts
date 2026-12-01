@@ -230,6 +230,25 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
   protected abstract onDetected(event: Event): void;
 }
 
+// Chrome/Firefox fire these on `window` for a ResizeObserver delivery that was only deferred to the next frame: a
+// stackless notice (`error` is null), not an application failure. Matched as the whole message (a trailing period
+// is tolerated) and only when no Error object was thrown, so a real throw carrying the same text still reports.
+const BENIGN_RESIZE_OBSERVER_MESSAGES: ReadonlySet<string> = new Set([
+  'ResizeObserver loop completed with undelivered notifications',
+  'ResizeObserver loop limit exceeded',
+]);
+
+function isBenignResizeObserverNotice(event: ErrorEvent): boolean {
+  if (event.error !== null && event.error !== undefined) {
+    return false;
+  }
+  const message = event.message;
+  return (
+    typeof message === 'string' &&
+    BENIGN_RESIZE_OBSERVER_MESSAGES.has(message.endsWith('.') ? message.slice(0, -1) : message)
+  );
+}
+
 class WindowErrorProvider extends BrowserWindowDetectionProvider {
   readonly name = 'browser-window-error';
   readonly controllingOption = BugseeOption.DetectCrash;
@@ -291,6 +310,9 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
     // The browser echoes a dedicated worker's uncaught error on the page (`error` null: it crossed a realm). When
     // that worker runs Bugsee it files the crash itself, so this copy would be a duplicate (#265).
     if (errorEvent.error == null && this.#workerSessions?.owns(errorEvent.filename) === true) {
+      return;
+    }
+    if (isBenignResizeObserverNotice(errorEvent)) {
       return;
     }
     const { summary, description } = describeErrorEvent(errorEvent, this.origins, () =>
