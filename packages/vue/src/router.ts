@@ -19,13 +19,20 @@ export { type RouteNamingOptions, setRouteName } from '@bugsee/web-adapter';
 
 /** The minimal vue-router route shape we read — structurally matches `RouteLocationNormalized`. */
 export interface VueRouteLike {
-  matched?: ReadonlyArray<{ path?: string; components?: { default?: unknown } | null }>;
+  // `| undefined` on every optional: under `exactOptionalPropertyTypes` vue-router's own types
+  // (`components?: … | null | undefined`) are otherwise rejected.
+  matched?:
+    | ReadonlyArray<{
+        path?: string | undefined;
+        components?: { default?: unknown } | null | undefined;
+      }>
+    | undefined;
 }
 
 /** The minimal vue-router router shape we touch — structurally matches the `Router`'s `afterEach`. */
 export interface VueRouterLike {
   /** vue-router's `currentRoute` ref: its `value` is the committed route (`matched` is empty before the first navigation). */
-  currentRoute?: { value?: VueRouteLike } | null;
+  currentRoute?: { value?: VueRouteLike | undefined } | null | undefined;
   // `failure` (the third argument) is set for an aborted, redirected-away or duplicated navigation: `afterEach` fires for those too.
   afterEach: (guard: (to: VueRouteLike, from?: unknown, failure?: unknown) => void) => void;
 }

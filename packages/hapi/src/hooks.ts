@@ -49,7 +49,11 @@ export interface HapiToolkitLike {
 export type HapiExtension = (request: HapiRequestLike, h: HapiToolkitLike) => unknown;
 /** The minimal Hapi server surface setupHapi needs. */
 export interface HapiServerLike {
-  ext(event: 'onRequest' | 'onPreResponse', method: HapiExtension): unknown;
+  /**
+   * Deliberately loose: Hapi's `server.ext` is overloaded (and generic over the app state), so a precise
+   * structural signature rejects the real `Server`. The adapter narrows it internally (`extOf`).
+   */
+  ext(event: never, method: never, options?: never): unknown;
 }
 
 export interface HapiAdapterOptions {
@@ -69,6 +73,15 @@ export interface HapiAdapterOptions {
    */
   onError?: (error: unknown) => void;
 }
+
+/** Narrow the deliberately-loose `ext` back to the one overload the adapter calls. */
+const extOf = (
+  server: HapiServerLike,
+): ((event: 'onRequest' | 'onPreResponse', method: HapiExtension) => unknown) =>
+  server.ext.bind(server) as unknown as (
+    event: 'onRequest' | 'onPreResponse',
+    method: HapiExtension,
+  ) => unknown;
 
 const resolveStore = (client: Bugsee): RequestContextStore | undefined =>
   client.getServiceProvider(RequestContextStoreToken).getImmediate({ optional: true }) ?? undefined;
@@ -127,7 +140,8 @@ function setupHapiUnsafe(server: HapiServerLike, options: HapiAdapterOptions = {
   // Per-request span, keyed by the request object (GC'd with it; no request mutation).
   const spans = new WeakMap<object, ServerRequestSpan>();
 
-  server.ext('onRequest', (request, h) => {
+  const ext = extOf(server);
+  ext('onRequest', (request, h) => {
     try {
       const user = options.user?.(request);
       const route = request.route?.path; // usually undefined at onRequest (pre-routing); refined later
@@ -159,7 +173,7 @@ function setupHapiUnsafe(server: HapiServerLike, options: HapiAdapterOptions = {
     return h.continue;
   });
 
-  server.ext('onPreResponse', (request, h) => {
+  ext('onPreResponse', (request, h) => {
     try {
       const client = getClient();
       const response = request.response;

@@ -45,10 +45,22 @@ export interface ElysiaErrorContextLike extends ElysiaContextLike {
 }
 /** The minimal Elysia application surface setupElysia needs (hooks are chainable; we ignore the return). */
 export interface ElysiaAppLike {
+  /**
+   * Deliberately loose (`never` handler): Elysia's hook methods are heavily generic over the app's schema
+   * and context types, so any precise structural handler signature rejects the real `Elysia` instance
+   * under strict TypeScript. The adapter narrows them internally (`hooksOf`).
+   */
+  onRequest(handler: never): unknown;
+  onError(handler: never): unknown;
+  mapResponse(handler: never): unknown;
+}
+interface ElysiaHooks {
   onRequest(handler: (c: ElysiaContextLike) => unknown): unknown;
   onError(handler: (c: ElysiaErrorContextLike) => unknown): unknown;
   mapResponse(handler: (c: ElysiaContextLike) => unknown): unknown;
 }
+/** The loose app, viewed as the precise hook surface the adapter actually calls. */
+const hooksOf = (app: ElysiaAppLike): ElysiaHooks => app as unknown as ElysiaHooks;
 
 export interface ElysiaAdapterOptions {
   /** Extract the end-user identity for reports. Privacy-safe default: OFF. */
@@ -146,8 +158,9 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
   const getClient = options.getClient ?? defaultGetClient;
   // Per-request span + outcome, keyed by the request object (GC'd with it; no context mutation).
   const states = new WeakMap<object, RequestState>();
+  const hooks = hooksOf(app);
 
-  app.onRequest((c) => {
+  hooks.onRequest((c) => {
     try {
       const user = options.user?.(c);
       const traceparent = c.request.headers.get('traceparent') ?? undefined;
@@ -164,7 +177,7 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
     }
   });
 
-  app.onError((c) => {
+  hooks.onError((c) => {
     try {
       const client = getClient();
       if (client === undefined) {
@@ -204,7 +217,7 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
     }
   });
 
-  app.mapResponse((c) => {
+  hooks.mapResponse((c) => {
     try {
       const state = states.get(c.request);
       if (state === undefined) {

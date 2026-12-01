@@ -22,7 +22,7 @@ import {
   runInEdgeContext,
 } from '@bugsee/vercel-edge';
 import { relaunchEdge, rememberEdgeLaunch } from '@bugsee/vercel-edge/relaunch-edge';
-import type { SvelteKitHandle, SvelteKitResolveOptions } from './handle';
+import type { SvelteKitHandle, SvelteKitHandleInput, SvelteKitResolveOptions } from './handle';
 import { injectTraceMeta } from './handle';
 
 export interface SvelteKitEdgeOptions extends BugseeEdgeLaunchOptions {
@@ -82,7 +82,7 @@ export function createEdgeHandle(options: CreateEdgeHandleOptions = {}): SvelteK
       return undefined;
     }
   };
-  return ({ event, resolve }) => {
+  return <E, R>({ event, resolve }: SvelteKitHandleInput<E, R>): R | Promise<Awaited<R>> => {
     const resolveOptions: SvelteKitResolveOptions = {
       transformPageChunk: ({ html }) => injectTraceMeta(html, { getClient: resolveClient }),
     };
@@ -91,7 +91,7 @@ export function createEdgeHandle(options: CreateEdgeHandleOptions = {}): SvelteK
     return runInEdgeContext(
       client,
       { ctx: edgeCtxFromEvent(event), attributes: edgeAttributes(event) },
-      () => resolve(event, resolveOptions),
+      () => resolve(event, resolveOptions) as Awaited<R>,
     );
   };
 }

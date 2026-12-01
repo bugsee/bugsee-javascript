@@ -16,14 +16,18 @@ export interface SvelteKitResolveOptions {
   transformPageChunk?: (input: { html: string; done?: boolean }) => string;
 }
 
-/** The subset of SvelteKit's `Handle` input we use. */
-export interface SvelteKitHandleInput {
-  event: unknown;
-  resolve: (event: unknown, opts?: SvelteKitResolveOptions) => unknown;
+/**
+ * The subset of SvelteKit's `Handle` input we use. Generic over the event and the result so the hook is
+ * assignable to Kit's own `Handle` (`event: RequestEvent`, `resolve(...) => Promise<Response>`) — a fixed
+ * `unknown` event / `unknown` result is rejected by `sequence()` under strict TypeScript.
+ */
+export interface SvelteKitHandleInput<E = unknown, R = unknown> {
+  event: E;
+  resolve: (event: E, opts?: SvelteKitResolveOptions) => R | Promise<Awaited<R>>;
 }
 
-/** A SvelteKit `handle` hook. */
-export type SvelteKitHandle = (input: SvelteKitHandleInput) => unknown;
+/** A SvelteKit `handle` hook. Generic: it hands back what the framework's `resolve` returns (or its awaited value). */
+export type SvelteKitHandle = <E, R>(input: SvelteKitHandleInput<E, R>) => R | Promise<Awaited<R>>;
 
 export interface CreateHandleOptions extends TraceDataOptions {}
 

@@ -73,6 +73,11 @@ jobs:
       - name: Dependency cycles (madge)
         run: pnpm check:cycles
 
+      # The structural framework types (hapi/elysia/sveltekit/cloudflare under strict tsc via the package
+      # typecheck above; vue/react under exactOptionalPropertyTypes here) must accept the real objects.
+      - name: Strict consumer types
+        run: pnpm check:consumer-types
+
       # Every publishable package is public, carries npm's metadata and ships the one version the SDK
       # reports about itself — so a release never discovers a drift at publish time.
       - name: Publishable packages

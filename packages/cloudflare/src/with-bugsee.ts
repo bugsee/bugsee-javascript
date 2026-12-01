@@ -35,12 +35,14 @@ export interface WorkerEntrypointInstrumentOptions {
 // biome-ignore lint/suspicious/noExplicitAny: the class-mixin constraint needs `any[]` constructor args (see instrument-class.ts) so the returned subclass can `super(...args)` over the user's WorkerEntrypoint base.
 type WorkerEntrypointClass = new (...args: any[]) => object;
 
-export function withBugsee<Env, H extends ExportedHandler<Env>>(
-  config: BugseeWorkerConfig,
+// biome-ignore lint/suspicious/noExplicitAny: `Env` defaults to `any` so `(env) => env.TOKEN` compiles unannotated (see BugseeWorkerConfig).
+export function withBugsee<Env = any, H extends ExportedHandler<Env> = ExportedHandler<Env>>(
+  config: BugseeWorkerConfig<Env>,
   handler: H,
 ): H;
-export function withBugsee<C extends WorkerEntrypointClass>(
-  config: BugseeWorkerConfig,
+// biome-ignore lint/suspicious/noExplicitAny: as above.
+export function withBugsee<C extends WorkerEntrypointClass, Env = any>(
+  config: BugseeWorkerConfig<Env>,
   entrypoint: C,
   options?: WorkerEntrypointInstrumentOptions,
 ): C;

@@ -42,14 +42,6 @@ import { launch } from "@bugsee/bugsee/bun";
 import { setupElysia } from "@bugsee/elysia";
 ```
 
-If your Elysia app type does not unify with the adapter's structural type, cast it:
-
-```ts
-import { type ElysiaAppLike, setupElysia } from "@bugsee/elysia";
-
-setupElysia(app as unknown as ElysiaAppLike);
-```
-
 ## What it does
 
 Elysia hooks are additive, so `setupElysia` adds three without replacing yours:

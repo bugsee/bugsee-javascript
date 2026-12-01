@@ -9,15 +9,19 @@ import { getLaunchedClient, launch } from './launch';
 
 /** Launch config for a Cloudflare Worker: a CALLBACK that receives `env` (the usual case — the token is a
  *  Worker secret), or a static token string / options object when the token is a plain constant. */
-export type BugseeWorkerConfig =
+// `Env` defaults to `any` (not `unknown`): the documented `(env) => env.BUGSEE_APP_TOKEN` must compile
+// without the app declaring its bindings first. Annotate the parameter (`(env: Env) => env.TOKEN`) for a
+// checked read.
+// biome-ignore lint/suspicious/noExplicitAny: see above — an `unknown` env rejects the documented snippet.
+export type BugseeWorkerConfig<Env = any> =
   | string
   | (BugseeEdgeLaunchOptions & { appToken: string })
-  | ((env: unknown) => string | (BugseeEdgeLaunchOptions & { appToken: string }));
+  | ((env: Env) => string | (BugseeEdgeLaunchOptions & { appToken: string }));
 
 /** Resolve a config (invoking the callback with `env` when it is one) into `{ appToken, options }`. */
-export function resolveConfig(
-  config: BugseeWorkerConfig,
-  env: unknown,
+export function resolveConfig<Env>(
+  config: BugseeWorkerConfig<Env>,
+  env: Env,
 ): { appToken: string; options: BugseeEdgeLaunchOptions } {
   const value = typeof config === 'function' ? config(env) : config;
   // Anything that is not an options object is taken as the token itself — including the `undefined` an unset
@@ -32,9 +36,9 @@ export function resolveConfig(
 /** A lazy launcher: launches the Cloudflare client on the first call (from `env`) and caches it, so later
  *  invocations/constructions reuse the one started client. Launchers share the isolate's client (see
  *  `getLaunchedClient`), so wrapping a Worker AND a Durable Object launches once. */
-export function createLazyLauncher(config: BugseeWorkerConfig): (env: unknown) => Bugsee {
+export function createLazyLauncher<Env>(config: BugseeWorkerConfig<Env>): (env: Env) => Bugsee {
   let client: Bugsee | undefined;
-  return (env: unknown): Bugsee => {
+  return (env: Env): Bugsee => {
     if (client === undefined) {
       const { appToken, options } = resolveConfig(config, env);
       // `withBugsee` and `instrumentDurableObject` each own a launcher, but the isolate has ONE client: reuse the

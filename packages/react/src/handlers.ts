@@ -10,7 +10,7 @@ import { type ReportReactErrorOptions, reportReactError } from './report';
 
 /** React's error-info side-channel (`{ componentStack }`) passed to the root error handlers. */
 export interface ReactErrorInfo {
-  componentStack?: string | null;
+  componentStack?: string | null | undefined;
 }
 
 export interface ReactRootErrorHandlers {
