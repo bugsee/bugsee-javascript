@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -69,7 +69,7 @@ describe('dist source-map-comment guard', () => {
 
     // Issue #263: rrweb's own dependency `@types/css-font-loading-module` is an ambient global that collides
     // with lib.dom (TS2717/TS2403) for a consumer with `skipLibCheck: false`. The rrweb TYPES are therefore
-    // inlined into the .d.ts and `rrweb`/`@rrweb/types` are build-only, so nothing ambient is shipped.
+    // inlined into the .d.ts and `rrweb`/`@rrweb/types` are build-only, so no ambient @types package is shipped (the inlined `declare global` Window.FontFace is satisfied by lib.dom).
     for (const file of ['index.d.ts', 'index.d.cts']) {
       it(`${file} is self-contained: no bare imports, no ambient references`, () => {
         const dts = readFileSync(join(outDir, file), 'utf8');
@@ -79,10 +79,49 @@ describe('dist source-map-comment guard', () => {
       });
     }
 
-    it('d.ts value exports match the JS exports (no phantom EventType value)', () => {
-      const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
-      expect(dts).toMatch(/^export \{ record \};$/m);
-      expect(dts).not.toMatch(/^export \{[^}]*\bEventType\b[^}]*\};$/m);
+    it('keeps EventType member access usable in type position without a runtime value', () => {
+      writeFileSync(
+        join(outDir, 'consumer.ts'),
+        "import type { EventType, eventWithTime } from './index';\n" +
+          'export type Full = { type: EventType.FullSnapshot };\n' +
+          'export const t: EventType = 2 as EventType.FullSnapshot;\n' +
+          'export const ok: Full extends Pick<eventWithTime, "type"> ? true : false = true;\n',
+      );
+      execFileSync(
+        resolve(pkgDir, '../../node_modules/.bin/tsc'),
+        [
+          '--noEmit',
+          '--skipLibCheck',
+          'false',
+          '--lib',
+          'es2022,dom',
+          '--target',
+          'es2022',
+          'consumer.ts',
+        ],
+        { cwd: outDir, stdio: 'pipe' },
+      );
+      // ...and it is NOT a runtime value: the JS exports no `EventType`, so a value use must not compile.
+      writeFileSync(
+        join(outDir, 'value.ts'),
+        "import { EventType } from './index';\nexport const v = EventType.FullSnapshot;\n",
+      );
+      expect(() =>
+        execFileSync(
+          resolve(pkgDir, '../../node_modules/.bin/tsc'),
+          [
+            '--noEmit',
+            '--skipLibCheck',
+            'false',
+            '--lib',
+            'es2022,dom',
+            '--target',
+            'es2022',
+            'value.ts',
+          ],
+          { cwd: outDir, stdio: 'pipe' },
+        ),
+      ).toThrow();
     });
 
     it('declares no runtime dependencies (rrweb is build-only)', () => {

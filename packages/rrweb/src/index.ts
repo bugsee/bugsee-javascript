@@ -19,10 +19,23 @@ export { record } from '@bugsee/rrweb-record';
 import type { EventType as RrwebEventType } from '@rrweb/types';
 
 export type { eventWithTime, listenerHandler } from '@rrweb/types';
-// An alias, NOT a `export type { EventType } from`: the d.ts inliner (tsup `dts.resolve`) would drop the
-// `type` modifier on a re-export of the enum and the d.ts would promise a runtime `EventType` value the JS
-// does not have. (Enum member access such as `EventType.FullSnapshot` stays a type-position-only use.)
+// An alias + type-only namespace, NOT a `export type { EventType } from`: the d.ts inliner (tsup
+// `dts.resolve`) drops the `type` modifier on a re-export of the enum, and the d.ts would then promise a
+// runtime `EventType` value the JS does not have. The non-instantiated namespace keeps member access in
+// type position (`EventType.FullSnapshot`) working for consumers without emitting any value.
 export type EventType = RrwebEventType;
+// biome-ignore lint/style/noNamespace: type-only namespace merge (see above)
+export declare namespace EventType {
+  type DomContentLoaded = RrwebEventType.DomContentLoaded;
+  type Load = RrwebEventType.Load;
+  type FullSnapshot = RrwebEventType.FullSnapshot;
+  type IncrementalSnapshot = RrwebEventType.IncrementalSnapshot;
+  type Meta = RrwebEventType.Meta;
+  type Custom = RrwebEventType.Custom;
+  type Plugin = RrwebEventType.Plugin;
+  type Asset = RrwebEventType.Asset;
+  type Annotation = RrwebEventType.Annotation;
+}
 
 // Fail-closed attribute-value masker (fork-only): redacts attribute values (placeholder/title/aria-label/
 // value) that would otherwise leak into a recording.
