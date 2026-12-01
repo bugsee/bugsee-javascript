@@ -207,9 +207,13 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
     this.#win.addEventListener(this.event, this.#handler);
     // Events the page raised while `launch()` was still being built (nobody was listening yet), in order.
     for (const event of this.#early?.take(this.event) ?? []) {
-      if (this.shouldReplay(event)) {
-        this.#handler(event);
-      }
+      // Contained PER EVENT, selection included: `take()` already emptied the buffer, so one hostile event
+      // (a throwing `error` getter) must not cost the valid events after it.
+      neverThrow(() => {
+        if (this.shouldReplay(event)) {
+          this.#handler(event);
+        }
+      });
     }
   }
 

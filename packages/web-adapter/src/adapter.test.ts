@@ -582,7 +582,7 @@ describe('pre-launch buffering (issue #253)', () => {
     expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2', 'E3']);
   });
 
-  it('with the client present, a full backlog never drops a new call', async () => {
+  it('with the client present, a full backlog neither drops nor overtakes: the new call queues last', async () => {
     const { client, logException } = fakeClient();
     const finish = launching();
     for (let i = 0; i < 50; i++) reportError(i);
@@ -593,7 +593,10 @@ describe('pre-launch buffering (issue #253)', () => {
     reportError('after-cap');
     await new Promise((r) => setTimeout(r, 10));
     expect(logException).toHaveBeenCalledTimes(51);
-    expect(logException.mock.calls.map((c) => c[0])).toContain('after-cap');
+    expect(logException.mock.calls.map((c) => c[0])).toEqual([
+      ...Array.from({ length: 50 }, (_, i) => i),
+      'after-cap',
+    ]); // FIFO even at the cap
   });
 
   it('a call made while the settled launch is still registered queues behind the held ones', async () => {

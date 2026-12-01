@@ -938,6 +938,31 @@ describe('a failed dynamic import', () => {
   });
 });
 
+describe('early replay containment (#253)', () => {
+  it('an early event whose fields throw does not lose the valid events after it', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const hostile = {
+      get error(): unknown {
+        throw new Error('getter bomb');
+      },
+    };
+    w.emit('error', hostile);
+    w.emit('error', { error: new Error('after the bomb') });
+    const requests = started(
+      createWindowErrorProvider(
+        w.win,
+        undefined,
+        undefined,
+        { start: () => undefined, stop: () => undefined, owns: () => false, size: () => 0 },
+        early,
+      ),
+    );
+    expect(requests.map((r) => r.report.summary)).toEqual(['after the bomb']);
+    early.release();
+  });
+});
+
 describe('early replay for the rejection provider (#253)', () => {
   it('replays a rejection raised before the provider started, once, in order', () => {
     const w = fakeWindow();

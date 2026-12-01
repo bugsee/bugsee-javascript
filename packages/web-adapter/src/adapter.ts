@@ -78,15 +78,19 @@ export function runWithClient(
   };
   const client = resolveClient(options.getClient);
   // With the client present and nothing held, run now. With work still held (the launch just settled, its
-  // delivery waits one macrotask) a new call queues BEHIND it, so reports are not reordered (below the cap: at the cap a call runs at once rather than being dropped).
+  // delivery waits one macrotask) a new call queues BEHIND it, so reports are never reordered. The backlog cap is an admission limit for calls made WITHOUT a client; once the client exists a call is always queued (never dropped, never overtaking).
   const queueBehindHeld =
     client !== undefined && options.getClient === undefined && preLaunchBacklog > 0;
-  if (client !== undefined && (!queueBehindHeld || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG)) {
+  if (client !== undefined && !queueBehindHeld) {
     claim();
     task(client);
     return;
   }
-  if (options.getClient !== undefined || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG) return;
+  if (
+    options.getClient !== undefined ||
+    (!queueBehindHeld && preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG)
+  )
+    return;
   const pending = getCarrierPendingLaunch() ?? (queueBehindHeld ? Promise.resolve() : undefined);
   if (pending === undefined) return;
   claim();
