@@ -11,7 +11,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import nodePath, { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findAppIdentity } from './app-identity';
-import { readDebugId } from './debug-ids';
+import { normalizeDebugId, readDebugId } from './debug-ids';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
 import { isFacadeCode } from './facade';
 import type { EnvRecord } from './run-cli';
@@ -485,7 +485,11 @@ function parseMap(text: string): ParsedMap | { ok: false; why: string } {
   }
   const json = parsed as Record<string, unknown>;
   const id = [json.debugId, json.debug_id].find((v) => typeof v === 'string' && v !== '');
-  return { ok: true, json, debugId: typeof id === 'string' ? id.toLowerCase() : undefined };
+  return {
+    ok: true,
+    json,
+    debugId: typeof id === 'string' ? (normalizeDebugId(id) ?? id.toLowerCase()) : undefined,
+  };
 }
 
 /** Paths probed to ask "would these patterns hide everything the doctor could find in this directory". */
@@ -1644,7 +1648,9 @@ async function diagnose(dirInput: string, options: DoctorOptions): Promise<Docto
       if (!passesIntegrity(p.integrity, read.bytes)) {
         mismatches.push(p);
       }
-      if (readDebugId(read.bytes.toString('utf8')) === undefined) {
+      // Stamped = id AND registration (as orchestrate.ts): a bare comment (Bun's own) is not Bugsee's stamp.
+      const text = read.bytes.toString('utf8');
+      if (readDebugId(text) === undefined || !text.includes(REGISTRATION)) {
         unstampedPinned.push(p);
       }
     }

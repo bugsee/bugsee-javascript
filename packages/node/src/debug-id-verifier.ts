@@ -16,7 +16,7 @@ const TAIL_BYTES = 16 * 1024;
 /** A registration's file does not change during a process, so answers are cached (bounded; emptied when full). */
 const CACHE_MAX = 4096;
 
-/** The LAST `//# debugId=` stamp in `content` when it is a UUID (the bundler plugin's `readDebugId` rule). */
+/** The LAST `//# debugId=` stamp in `content` when it is a UUID (inject's hyphenated form, a fixed 36-char window; the bundler plugin's `readDebugId` also accepts Bun's 32-hex form). */
 export function readStampedDebugId(content: string): string | undefined {
   const at = content.lastIndexOf(MARKER);
   if (at === -1) {

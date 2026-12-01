@@ -141,6 +141,29 @@ describe('diagnoseBuildOutput', () => {
     expect(ids(report)).not.toContain('output.no-js');
   });
 
+  it('a Bun-built pair (undashed uppercase debugId on both sides) is stamped, not "missing" (#264)', async () => {
+    const bun = 'EAFE931F48FE85FA64756E2164756E21';
+    put('app.js', `console.log(1);\n\n//# debugId=${bun}\n`);
+    put('app.js.map', mapJson({ debugId: bun }));
+    const report = await run();
+    expect(ids(report)).not.toContain('stamp.missing-debug-id');
+    expect(ids(report)).not.toContain('stamp.map-id-mismatch');
+    expect(ids(report)).not.toContain('stamp.map-no-debug-id');
+    expect(ids(report)).toContain('stamp.missing-registration');
+  });
+
+  it('a Bun pair after inject (raw map id, dashed registration) has no stamp errors; a non-UUID map id keeps its lowercase', async () => {
+    const bun = 'EAFE931F48FE85FA64756E2164756E21';
+    put('app.js', `console.log(1);${stamp(ID_A)}`.replace(`debugId=${ID_A}`, `debugId=${bun}`));
+    put('app.js.map', mapJson({ debugId: bun }));
+    expect((await run()).findings.filter((f) => f.id.startsWith('stamp.'))).toEqual([]);
+    put('app.js.map', mapJson({ debugId: 'NOT-A-UUID' }));
+    const bad = await run();
+    expect(bad.findings.find((f) => f.id === 'stamp.map-id-mismatch')?.details).toMatchObject({
+      mapDebugId: 'not-a-uuid',
+    });
+  });
+
   it('stamp.missing-debug-id: an unstamped bundle WITH a map is an error', async () => {
     put('app.js', 'console.log(1);\n//# sourceMappingURL=app.js.map');
     put('app.js.map', mapJson());
@@ -423,6 +446,21 @@ describe('diagnoseBuildOutput', () => {
         details: { scripts: ['app.js'] },
       });
       expect(ids(report)).not.toContain('sri.mismatch');
+    });
+
+    it("sri.unstamped-hazard: Bun's own debugId comment is not a Bugsee stamp (#264)", async () => {
+      const js = 'console.log(1);\n//# debugId=EAFE931F48FE85FA64756E2164756E21\n';
+      put('app.js', js);
+      put('index.html', `<script src="app.js" integrity="${sri(js)}"></script>`);
+      const report = await run();
+      expect(ids(report)).toContain('sri.unstamped-hazard');
+    });
+
+    it('sri.unstamped-hazard: a registration without a valid debugId comment is not stamped', async () => {
+      const js = 'console.log(1);\nglobalThis._bugseeDebugIds={};\n//# debugId=nope\n';
+      put('app.js', js);
+      put('index.html', `<script src="app.js" integrity="${sri(js)}"></script>`);
+      expect(ids(await run())).toContain('sri.unstamped-hazard');
     });
 
     it('a pin to a script that is not on disk is ignored', async () => {
