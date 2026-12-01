@@ -206,6 +206,23 @@ describe('createCompiledHandler', () => {
     expect(onError).toHaveBeenCalledWith(boom);
   });
 
+  it('contains a throwing onError too (failOnError is the only way to stop the build)', async () => {
+    await expect(
+      createCompiledHandler(
+        resolved({
+          onError: () => {
+            throw new Error('logger down');
+          },
+        }),
+        {
+          upload: async () => {
+            throw new Error('boom');
+          },
+        },
+      )(prod),
+    ).resolves.toBeUndefined();
+  });
+
   it('falls back to a console warning when there is no onError', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await createCompiledHandler(resolved(), {

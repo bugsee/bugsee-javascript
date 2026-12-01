@@ -87,10 +87,14 @@ export function createCompiledHandler(
       if (resolved.failOnError) {
         throw error;
       }
-      (
-        resolved.onError ??
-        ((e: unknown) => console.warn(`[bugsee] server source-map upload skipped: ${String(e)}`))
-      )(error);
+      try {
+        (
+          resolved.onError ??
+          ((e: unknown) => console.warn(`[bugsee] server source-map upload skipped: ${String(e)}`))
+        )(error);
+      } catch {
+        // A throwing host logger must not cost the build.
+      }
     }
   };
 }
