@@ -180,6 +180,10 @@ function windowAttributionEnv(win: WindowEvents): AttributionEnv {
   }
 }
 
+/** How long a replayed worker-echo-shaped error waits for the worker sessions to answer the page's `who` (a
+ *  BroadcastChannel round-trip is a few ms; this is generous). */
+const EARLY_REPLAY_DEFER_MS = 500;
+
 abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
   protected abstract readonly event: 'error' | 'unhandledrejection';
   readonly #win: WindowEvents;
@@ -195,6 +199,7 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
   };
 
   readonly #early: EarlyErrorBuffer | undefined;
+  readonly #deferred = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(win: WindowEvents, origins?: AsyncOriginReporting, early?: EarlyErrorBuffer) {
     super();
@@ -207,12 +212,26 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
     this.#win.addEventListener(this.event, this.#handler);
     // Events the page raised while `launch()` was still being built (nobody was listening yet), in order.
     for (const event of this.#early?.take(this.event) ?? []) {
-      this.#handler(event);
+      if (this.deferReplay(event)) {
+        this.#deferred.add(setTimeout(() => this.#handler(event), EARLY_REPLAY_DEFER_MS));
+      } else {
+        this.#handler(event);
+      }
     }
   }
 
   protected override onStop(): void {
     this.#win.removeEventListener(this.event, this.#handler);
+    for (const timer of this.#deferred) {
+      clearTimeout(timer);
+    }
+    this.#deferred.clear();
+  }
+
+  /** True for a replayed event whose classification needs information that is still arriving (see the window
+   *  error provider): it is handled after a short delay instead of immediately. */
+  protected deferReplay(_event: Event): boolean {
+    return false;
   }
 
   protected abstract onDetected(event: Event): void;
@@ -247,10 +266,19 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   }
 
   protected override onStart(): void {
-    super.onStart();
+    // The observer and the network feed come up BEFORE the early replay: the replay classifies against both.
     this.#workerSessions?.start();
     // Feeds the attribution of an opaque cross-origin error: hosts with a failed request just before it.
     this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
+    super.onStart();
+  }
+
+  /** The page's echo of a worker error (no thrown value, the worker script as the file) can only be told from
+   *  the page's own error once the observer has learned which workers run Bugsee, and it learns that from
+   *  asynchronous replies to the `who` it posts at start. An early event of that shape therefore waits. */
+  protected override deferReplay(event: Event): boolean {
+    const e = event as ErrorEvent;
+    return this.#workerSessions !== undefined && e.error == null && Boolean(e.filename);
   }
 
   protected override onStop(): void {
