@@ -28,8 +28,8 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@bugsee/browser": "workspace:*",
     "@bugsee/bugsee": "workspace:*",
+    "@bugsee/browser": "workspace:*",
     "@bugsee/web-adapter": "workspace:*"
   },
   "peerDependencies": {
@@ -64,9 +64,7 @@
   },
   "devDependencies": {
     "@bugsee/core": "workspace:*",
-    "@types/node": "^22.20.5",
     "solid-js": "^1.9.20",
-    "solid-js-v2": "npm:solid-js@2.0.0",
-    "solid-router-v2": "npm:@solidjs/router@2.0.0"
+    "solid-js-v2": "npm:solid-js@2.0.0"
   }
 }

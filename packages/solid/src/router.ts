@@ -59,7 +59,7 @@ export function viewNameFromSolidMatches(
 }
 
 /** Refine the active transaction to the matched route PATTERN. Call (in a reactive effect) with
- *  `useCurrentMatches()`'s value on each navigation. A no-op when there is no usable pattern. */
+ *  `useCurrentMatches()`'s (Solid Router 2: `useRouteMatches()`'s) value on each navigation. A no-op when there is no usable pattern. */
 export function setRouteNameFromSolidMatches(
   matches: readonly SolidRouteMatchLike[] | null | undefined,
   options: RouteNamingOptions = {},

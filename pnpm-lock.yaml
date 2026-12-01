@@ -1315,18 +1315,12 @@ importers:
       '@bugsee/core':
         specifier: workspace:*
         version: link:../core
-      '@types/node':
-        specifier: ^22.20.5
-        version: 22.20.5
       solid-js:
         specifier: ^1.9.20
         version: 1.9.20
       solid-js-v2:
         specifier: npm:solid-js@2.0.0
         version: solid-js@2.0.0
-      solid-router-v2:
-        specifier: npm:@solidjs/router@2.0.0
-        version: '@solidjs/router@2.0.0(@solidjs/web@2.0.0(solid-js@1.9.20))(solid-js@1.9.20)'
 
   packages/svelte:
     dependencies:
@@ -4270,25 +4264,9 @@ packages:
     peerDependencies:
       solid-js: ^1.8.6
 
-  '@solidjs/router@2.0.0':
-    resolution: {integrity: sha512-Zpa9djVKDigR1PYd6K32OFN3N90wymPk2yIWhV+Sdrz/aRPpMIIohI5dsAqwx5WIjQ3lBlECZHGBEzaPdcmpCA==}
-    peerDependencies:
-      '@solidjs/web': ^2.0.0
-      filesystem-routing: '>=0.4.0'
-      solid-js: ^2.0.0
-    peerDependenciesMeta:
-      filesystem-routing:
-        optional: true
-
   '@solidjs/signals@2.0.4':
     resolution: {integrity: sha512-U/Z0DOsoJO18Wsw/5piSrJhtj85nMOOD/ldn8ZP+CCA5RVcu4GDheNTOECOZwxCS+l7BVIzIakToJC91Q6lMXQ==}
     engines: {node: '>=22.12.0'}
-
-  '@solidjs/web@2.0.0':
-    resolution: {integrity: sha512-R0+JMCD6ukEXaID/sH5PVQe9bCIN9pRzJry+F6Sb6YvtlkAp9DEyVI7AeZYiV0cd6TSL98kpbCyLDiZnaAKGrA==}
-    engines: {node: '>=22.12.0'}
-    peerDependencies:
-      solid-js: ^2.0.0
 
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
@@ -12102,19 +12080,7 @@ snapshots:
     dependencies:
       solid-js: 1.9.20
 
-  '@solidjs/router@2.0.0(@solidjs/web@2.0.0(solid-js@1.9.20))(solid-js@1.9.20)':
-    dependencies:
-      '@solidjs/web': 2.0.0(solid-js@1.9.20)
-      solid-js: 1.9.20
-
   '@solidjs/signals@2.0.4': {}
-
-  '@solidjs/web@2.0.0(solid-js@1.9.20)':
-    dependencies:
-      csstype: 3.2.4
-      seroval: 1.8.2
-      seroval-plugins: 1.8.0(seroval@1.8.2)
-      solid-js: 1.9.20
 
   '@speed-highlight/core@1.2.24': {}
 

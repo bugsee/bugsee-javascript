@@ -31,7 +31,7 @@ export function reportSolidError(error: unknown, options: SolidErrorOptions = {}
 }
 
 /** Build an error handler `(error) => void` to wire into Solid's `onError` / `catchError` / an
- *  `<ErrorBoundary>` fallback. */
+ *  `<ErrorBoundary>` fallback (Solid 2: an `<Errored>` fallback, called as `handler(err())`). */
 export function solidErrorHandler(options: SolidErrorOptions = {}): (error: unknown) => void {
   // Contained: this is wired into `<ErrorBoundary>` / `catchError`, so a throw here escapes the
   // boundary that was supposed to contain the customer's error and takes the fallback UI down with it.

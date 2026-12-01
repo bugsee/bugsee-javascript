@@ -60,7 +60,7 @@ const report = solidErrorHandler();
 </Errored>;
 ```
 
-Passing the accessor itself (`report(err)`) would report a function, not the error. Render the app after `launch()` resolves so first-render errors are not lost.
+Passing the accessor itself (`report(err)`) would report a function, not the error. Render the app after `launch()` resolves so first-render errors are not lost (this applies to Solid 1's `ErrorBoundary` too).
 
 ### Route naming (@solidjs/router)
 
@@ -73,7 +73,7 @@ const matches = useCurrentMatches();
 createEffect(() => setRouteNameFromSolidMatches(matches()));
 ```
 
-With `@solidjs/router@2` the hook is `useRouteMatches` and `createEffect` takes a compute function and an effect function:
+With `@solidjs/router@2` the hook is `useRouteMatches`, and with `solid-js@2` `createEffect` takes a compute function and an effect function:
 
 ```ts
 import { useRouteMatches } from "@solidjs/router";
