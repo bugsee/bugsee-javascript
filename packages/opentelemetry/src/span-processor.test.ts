@@ -321,7 +321,7 @@ describe('createBugseeSpanProcessor — option forwarding + defaults', () => {
     vi.stubGlobal('performance', undefined);
     try {
       let now = 0;
-      const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
       const emitted: TransactionWire[] = [];
       const processor = createBugseeSpanProcessor({
         onTransaction: (t) => emitted.push(t),
@@ -331,8 +331,8 @@ describe('createBugseeSpanProcessor — option forwarding + defaults', () => {
       now = 10_000;
       processor.onEnd(root(TRACE_A));
       expect(emitted[0]?.spans).toHaveLength(0); // the fallback clock advanced and the age bound bit
-      dateNow.mockRestore();
     } finally {
+      vi.restoreAllMocks();
       vi.unstubAllGlobals();
     }
   });

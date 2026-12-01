@@ -346,10 +346,13 @@ describe('createIdGenerator (prerender-safe ids, #259)', () => {
 
   it('never yields an all-zero (invalid) id, even from an all-zero seed', () => {
     const gen = createIdGenerator([0, 0, 0, 0]);
+    const ids = new Set<string>();
     for (let i = 0; i < 50; i++) {
       expect(gen.generateTraceId()).not.toBe('0'.repeat(32));
-      expect(gen.generateSpanId()).not.toBe('0'.repeat(16));
+      ids.add(gen.generateSpanId());
+      expect(ids).not.toContain('0'.repeat(16));
     }
+    expect(ids.size).toBe(50); // the state guard keeps the PRNG advancing (not a stuck all-zero stream)
   });
 
   it('repairs an all-zero draw (invalid per W3C) by forcing the last digit to 1', () => {
@@ -384,7 +387,15 @@ describe('createIdGenerator (prerender-safe ids, #259)', () => {
   });
 
   it('seeds from crypto.getRandomValues by default (two generators differ)', () => {
-    expect(createIdGenerator().generateTraceId()).not.toBe(createIdGenerator().generateTraceId());
+    const rv = vi.spyOn(globalThis.crypto, 'getRandomValues');
+    const rnd = vi.spyOn(Math, 'random');
+    try {
+      expect(createIdGenerator().generateTraceId()).not.toBe(createIdGenerator().generateTraceId());
+      expect(rv).toHaveBeenCalledTimes(2);
+      expect(rnd).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('falls back to Math.random for the seed when Web Crypto is absent', () => {
@@ -510,6 +521,7 @@ describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)'
     });
     expect(result).toBe('ret');
     expect((seen!.span as any).startedInSnapshot).toBe(true);
+    expect((seen!.span as any).opts).toBeUndefined(); // (name, fn): the callback is NOT mistaken for options
     expect(seen!.inSnap).toBe(false);
     expect(seen!.active).toBe(seen!.span);
     expect(log).toEqual(['snapshot:enter', 'snapshot:exit']);
