@@ -1004,7 +1004,7 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       });
     }
 
-    it(`re-observed shadow root (${mode}): attributes, blockSelector and unblockSelector keep applying after the host is removed and re-added`, async () => {
+    it(`re-observed shadow root (${mode}): maskAllText, attributes, blockSelector and unblockSelector keep applying after the host is removed and re-added`, async () => {
       await open();
       await start(mode, { blockSelector: '.cb' });
       await settle();
@@ -1036,6 +1036,9 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
           p.setAttribute('title', 'SHADOW_SECRET_TITLE_R');
           p.setAttribute('data-secret', 'SHADOW_SECRET_DATA_R');
           root.appendChild(p);
+          const plain = document.createElement('p');
+          plain.textContent = 'SHADOW_SECRET_TEXT_R';
+          root.appendChild(plain);
           const blocked = document.createElement('div');
           blocked.className = 'cb';
           blocked.textContent = 'SHADOW_SECRET_BLOCKED_R';
@@ -1059,6 +1062,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       expect(events).not.toContain(GIF_A); // ...the plain one stays blocked (blockAllMedia)
       expect(events).toContain('"class":"cb","rr_width"'); // blockSelector: a placeholder, not merely masked
       expect(events).not.toContain('SHADOW_SECRET_BLOCKED_R');
+      expect(events).not.toContain('SHADOW_SECRET_TEXT_R'); // maskAllText: plain text in the re-observed root...
+      expect(events).toContain(`"textContent":"${'*'.repeat('SHADOW_SECRET_TEXT_R'.length)}"`); // ...is present, masked
       expect(events).not.toContain('SHADOW_SECRET_TITLE_R'); // maskAttributeFn
       expect(events).not.toContain('SHADOW_SECRET_DATA_R');
       expect(countOf(events, 'SHADOW_ONCE_MARK')).toBe(1); // observed once
