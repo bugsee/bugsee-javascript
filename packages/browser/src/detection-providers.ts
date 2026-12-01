@@ -180,10 +180,6 @@ function windowAttributionEnv(win: WindowEvents): AttributionEnv {
   }
 }
 
-/** How long a replayed worker-echo-shaped error waits for the worker sessions to answer the page's `who` (a
- *  BroadcastChannel round-trip is a few ms; this is generous). */
-const EARLY_REPLAY_DEFER_MS = 500;
-
 abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
   protected abstract readonly event: 'error' | 'unhandledrejection';
   readonly #win: WindowEvents;
@@ -199,7 +195,6 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
   };
 
   readonly #early: EarlyErrorBuffer | undefined;
-  readonly #deferred = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(win: WindowEvents, origins?: AsyncOriginReporting, early?: EarlyErrorBuffer) {
     super();
@@ -212,9 +207,7 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
     this.#win.addEventListener(this.event, this.#handler);
     // Events the page raised while `launch()` was still being built (nobody was listening yet), in order.
     for (const event of this.#early?.take(this.event) ?? []) {
-      if (this.deferReplay(event)) {
-        this.#deferred.add(setTimeout(() => this.#handler(event), EARLY_REPLAY_DEFER_MS));
-      } else {
+      if (this.shouldReplay(event)) {
         this.#handler(event);
       }
     }
@@ -222,16 +215,12 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
 
   protected override onStop(): void {
     this.#win.removeEventListener(this.event, this.#handler);
-    for (const timer of this.#deferred) {
-      clearTimeout(timer);
-    }
-    this.#deferred.clear();
   }
 
-  /** True for a replayed event whose classification needs information that is still arriving (see the window
-   *  error provider): it is handled after a short delay instead of immediately. */
-  protected deferReplay(_event: Event): boolean {
-    return false;
+  /** Whether a buffered early event is replayed. Default yes; the window error provider declines the one shape
+   *  it cannot classify yet (see there). */
+  protected shouldReplay(_event: Event): boolean {
+    return true;
   }
 
   protected abstract onDetected(event: Event): void;
@@ -273,12 +262,16 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
     super.onStart();
   }
 
-  /** The page's echo of a worker error (no thrown value, the worker script as the file) can only be told from
-   *  the page's own error once the observer has learned which workers run Bugsee, and it learns that from
-   *  asynchronous replies to the `who` it posts at start. An early event of that shape therefore waits. */
-  protected override deferReplay(event: Event): boolean {
+  /** The page's echo of a worker error (no thrown value, the worker script as the file) can only be told from the
+   *  page's own error once the observer has learned, from asynchronous replies to the `who` it posts at start,
+   *  which workers run Bugsee (those file the crash themselves, #265). That has not happened at replay time, and
+   *  reporting would double-report such a worker's crash, while waiting for the replies would lose the crash of a
+   *  worker that threw BEFORE its own launch. Such an early echo is therefore NOT replayed: exactly what happened
+   *  to it before the early buffer existed, so nothing regresses. A page error that carries a thrown value, and an
+   *  opaque cross-origin error with no file, are unaffected. */
+  protected override shouldReplay(event: Event): boolean {
     const e = event as ErrorEvent;
-    return this.#workerSessions !== undefined && e.error == null && Boolean(e.filename);
+    return !(this.#workerSessions !== undefined && e.error == null && Boolean(e.filename));
   }
 
   protected override onStop(): void {

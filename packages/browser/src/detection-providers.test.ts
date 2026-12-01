@@ -291,93 +291,38 @@ describe('createWindowErrorProvider', () => {
       expect(requests).toHaveLength(3);
     });
 
-    it('an early worker echo waits for the observer to learn the workers, then is deduped; a page error is replayed at once (#253 + #265)', () => {
-      vi.useFakeTimers();
-      try {
-        const w = fakeWindow();
-        const early = bufferEarlyWindowErrors(w.win);
-        // A STATEFUL observer, like the real one: it knows the worker only after it has started AND the reply arrived.
-        let started = false;
-        let announced = false;
-        const sessions = {
-          start: () => {
-            started = true;
-          },
-          stop: () => undefined,
-          owns: (filename: string) => started && announced && filename === workerUrl,
-          size: () => 0,
-        };
-        w.emit('error', fromWorker());
-        w.emit('error', fromWorker({ error: new Error('Uncaught Error: page') })); // carries a thrown value: the page's own
-        const provider = createWindowErrorProvider(w.win, undefined, undefined, sessions, early);
-        const requests: ReportingRequest[] = [];
-        provider.start(dummyClient, (r) => requests.push(r));
-        // Only the page error so far: the echo is held, not reported before the observer could answer.
-        expect(requests.map((r) => r.report.summary)).toEqual(['Uncaught Error: page']);
-        announced = true; // the worker's reply to `who` arrives
-        vi.advanceTimersByTime(1000);
-        expect(requests).toHaveLength(1); // the echo was deduped, not reported
-        // Handed over once: a later error is the live listener's, and nothing replays twice.
-        w.emit('error', fromWorker({ filename: 'https://app.test/app.js', message: 'live' }));
-        expect(requests).toHaveLength(2);
-        early.release();
-      } finally {
-        vi.useRealTimers();
-      }
+    it('an early worker-shaped echo is not replayed (the observer cannot know yet), whereas a page error and an opaque error are (#253 + #265)', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      // Nobody has announced yet (that is the point): were the echo replayed, it would be REPORTED.
+      const sessions = { ...fakeSessions().sessions, owns: () => false };
+      w.emit('error', fromWorker()); // echo-shaped: no thrown value, a file
+      w.emit('error', fromWorker({ error: new Error('Uncaught Error: page') })); // a thrown value: the page's own
+      w.emit('error', fromWorker({ filename: '', message: 'Script error.' })); // opaque cross-origin: no file
+      const requests: ReportingRequest[] = [];
+      createWindowErrorProvider(w.win, undefined, undefined, sessions, early).start(
+        dummyClient,
+        (r) => requests.push(r),
+      );
+      expect(requests.map((r) => r.report.summary)).toEqual([
+        'Uncaught Error: page',
+        'Script error.',
+      ]);
+      // Handed over once: a later error is the live listener's, and nothing replays twice.
+      w.emit('error', fromWorker({ filename: 'https://app.test/app.js', message: 'live' }));
+      expect(requests).toHaveLength(3);
+      early.release();
     });
 
-    it('a held early worker echo that no Bugsee worker claims is still reported, and stop() cancels a held one', () => {
-      vi.useFakeTimers();
-      try {
-        const w = fakeWindow();
-        const early = bufferEarlyWindowErrors(w.win);
-        const s = fakeSessions();
-        const nobody = { ...s.sessions, owns: () => false };
-        w.emit('error', fromWorker());
-        const requests: ReportingRequest[] = [];
-        const provider = createWindowErrorProvider(w.win, undefined, undefined, nobody, early);
-        provider.start(dummyClient, (r) => requests.push(r));
-        expect(requests).toHaveLength(0);
-        vi.advanceTimersByTime(10); // far shorter than a `who` round-trip needs to be waited for
-        expect(requests).toHaveLength(0);
-        vi.advanceTimersByTime(1000);
-        expect(requests).toHaveLength(1);
-
-        const w2 = fakeWindow();
-        const early2 = bufferEarlyWindowErrors(w2.win);
-        w2.emit('error', fromWorker());
-        const requests2: ReportingRequest[] = [];
-        const asked: string[] = [];
-        const counting = {
-          ...nobody,
-          owns: (f: string) => {
-            asked.push(f);
-            return false;
-          },
-        };
-        const p2 = createWindowErrorProvider(w2.win, undefined, undefined, counting, early2);
-        p2.start(dummyClient, (r) => requests2.push(r));
-        p2.stop();
-        vi.advanceTimersByTime(1000);
-        expect(asked).toEqual([]); // the held event was cancelled, never even classified
-        expect(requests2).toHaveLength(0);
-
-        // Without a worker observer nothing is held: the same event is reported at once.
-        const w3 = fakeWindow();
-        const early3 = bufferEarlyWindowErrors(w3.win);
-        w3.emit('error', fromWorker());
-        const requests3: ReportingRequest[] = [];
-        createWindowErrorProvider(w3.win, undefined, undefined, undefined, early3).start(
-          dummyClient,
-          (r) => requests3.push(r),
-        );
-        expect(requests3).toHaveLength(1);
-        early3.release();
-        early.release();
-        early2.release();
-      } finally {
-        vi.useRealTimers();
-      }
+    it('without a worker observer the same echo-shaped early event IS replayed', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      w.emit('error', fromWorker());
+      const requests = started(
+        createWindowErrorProvider(w.win, undefined, undefined, undefined, early),
+      );
+      expect(requests).toHaveLength(1);
+      early.release();
     });
 
     it('starts the observer with the provider and stops it with the provider', () => {
