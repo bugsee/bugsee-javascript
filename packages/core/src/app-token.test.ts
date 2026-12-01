@@ -7,6 +7,8 @@ describe('isValidAppToken', () => {
     expect(isValidAppToken('abc')).toBe(true);
     expect(isValidAppToken(' a ')).toBe(true);
     expect(isValidAppToken('your_app_token_2')).toBe(true);
+    expect(isValidAppToken('YOUR_APP_TOKEN_2')).toBe(true);
+    expect(isValidAppToken('xYOUR_APP_TOKEN')).toBe(true);
   });
 
   it.each([
