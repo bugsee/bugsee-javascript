@@ -448,6 +448,14 @@ describe('diagnoseBuildOutput', () => {
       expect(ids(report)).not.toContain('sri.mismatch');
     });
 
+    it("sri.unstamped-hazard: Bun's own debugId comment is not a Bugsee stamp (#264)", async () => {
+      const js = 'console.log(1);\n//# debugId=EAFE931F48FE85FA64756E2164756E21\n';
+      put('app.js', js);
+      put('index.html', `<script src="app.js" integrity="${sri(js)}"></script>`);
+      const report = await run();
+      expect(ids(report)).toContain('sri.unstamped-hazard');
+    });
+
     it('a pin to a script that is not on disk is ignored', async () => {
       put('app.js', `c${stamp(ID_A)}`);
       put('index.html', `<script src="gone.js" integrity="${sri('x')}"></script>`);

@@ -50,9 +50,11 @@ const MAX_DEPTH = 6;
 /**
  * The debug-id a bundle carries, or undefined when it was never stamped.
  *
- * Mirrors the CLI's own reader (`existing_debug_id`): the LAST stamp wins, the id is the run of hex/hyphen
- * characters after it (36 for inject's hyphenated form, 32 for Bun's simple form), and anything that does not parse as a UUID is no id at all — a hand-edited or truncated
- * comment must not become an input to the build's identity.
+ * Reads like the CLI's own (`existing_debug_id`): the LAST stamp wins and anything that does not parse as
+ * a UUID is no id at all. Unlike the CLI's fixed 36-character window the id is the whole run of hex/hyphen
+ * characters after the prefix (36 for inject's hyphenated form, 32 for Bun's simple form), so a run of any
+ * other length is refused rather than truncated; a hand-edited or truncated comment must not become an
+ * input to the build's identity.
  */
 export function readDebugId(content: string): string | undefined {
   const at = content.lastIndexOf(PREFIX);

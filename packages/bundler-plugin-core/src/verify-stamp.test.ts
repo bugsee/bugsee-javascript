@@ -354,7 +354,22 @@ describe('Bun-spelled map debugId (#264)', () => {
       ['a.js.map', bunMap],
     ]);
     expect(verifyStamp(before, after)).toEqual([]);
-    expect(verifyStamp(after, after)).toEqual([]);
+    // Unchanged bundle, changed map: the comparison at the unchanged-bundle path.
+    const unchangedBundle = new Map([
+      ['a.js', stampedBun],
+      ['a.js.map', buf(mapJson())],
+    ]);
+    expect(verifyStamp(unchangedBundle, after)).toEqual([]);
+  });
+
+  it('reports a non-UUID map id as a mismatch, not as a missing id', () => {
+    const bad = new Map([
+      ['/o/a.js', stampedBun],
+      ['/o/a.js.map', buf(mapJson({ debugId: 'NOT-A-UUID' }))],
+    ]);
+    expect(verifyStampedPairs(bad)).toEqual([
+      { name: '/o/a.js.map', reason: expect.stringMatching(/does not match/) },
+    ]);
   });
 
   it('still flags a genuinely different id', () => {

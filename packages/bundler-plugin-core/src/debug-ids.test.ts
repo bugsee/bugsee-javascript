@@ -72,6 +72,10 @@ describe('readDebugId, Bun spelling', () => {
     );
   });
 
+  it('skips whitespace after the prefix', () => {
+    expect(readDebugId(`x;\n//# debugId=  ${BUN}\n`)).toBe(DASHED);
+  });
+
   it('refuses a 37-char hyphenated run rather than truncating it', () => {
     expect(readDebugId(`x;\n//# debugId=${ID_A}0\n`)).toBeUndefined();
   });

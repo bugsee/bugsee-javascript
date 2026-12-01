@@ -1648,7 +1648,9 @@ async function diagnose(dirInput: string, options: DoctorOptions): Promise<Docto
       if (!passesIntegrity(p.integrity, read.bytes)) {
         mismatches.push(p);
       }
-      if (readDebugId(read.bytes.toString('utf8')) === undefined) {
+      // Stamped = id AND registration (as orchestrate.ts): a bare comment (Bun's own) is not Bugsee's stamp.
+      const text = read.bytes.toString('utf8');
+      if (readDebugId(text) === undefined || !text.includes(REGISTRATION)) {
         unstampedPinned.push(p);
       }
     }
