@@ -63,6 +63,17 @@ export const middleware = withBugseeMiddleware((request, event) => {
 });
 ```
 
+Next.js 16 renames the `middleware` file convention to `proxy` (and runs it on the Node.js runtime). The same wrapper works there: put it in `proxy.ts` and export it as `proxy`.
+
+```ts
+// proxy.ts (Next.js 16)
+import { withBugseeMiddleware } from "@bugsee/nextjs/middleware";
+
+export const proxy = withBugseeMiddleware((request, event) => {
+  // ...
+});
+```
+
 ## Source maps (build integration)
 
 `withBugsee` makes `next build` upload source maps to Bugsee, so a minified browser, server or edge stack trace is shown against your original source. It handles both bundlers: webpack (`next build --webpack`, the default up to Next 15) and Turbopack (the default in Next 16).
