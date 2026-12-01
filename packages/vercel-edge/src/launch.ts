@@ -410,7 +410,7 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
     captureStore,
     contextProvider: contextStore,
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
-    ...(scheduler !== undefined ? { scheduler } : {}),
+    scheduler,
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
 
