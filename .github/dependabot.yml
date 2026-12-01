@@ -58,8 +58,8 @@ updates:
         update-types: ['version-update:semver-major']
       - dependency-name: '@sveltejs/kit'
         update-types: ['version-update:semver-major']
-      # solid-js ^1.9 is the dev dependency the adapter's Solid 1 tests run on; Solid 2 is pinned separately under
-      # the `solid-js-v2` alias (packages/solid contract test), so a major bump must be deliberate.
+      # @bugsee/solid declares `solid-js >= 1.6` and keeps solid-js 1.x as its dev dependency; Solid 2 is pinned
+      # separately under the `solid-js-v2` alias (contract test), so a major is a compatibility decision.
       - dependency-name: 'solid-js'
         update-types: ['version-update:semver-major']
       - dependency-name: 'preact'
