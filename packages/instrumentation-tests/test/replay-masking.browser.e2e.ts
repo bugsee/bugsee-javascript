@@ -48,6 +48,12 @@ const frame = (n: number, extra = '') =>
 <input id="fi" type="text" placeholder="FRAME${n}_SECRET_PH" title="FRAME${n}_SECRET_TITLE">${extra}
 </body></html>`;
 
+// Markup of the SECOND frame document (the one an iframe is re-observed with): a blocked element and two images
+// (plain: blocked by blockAllMedia; `.bugsee-show`: unblocked), so the block rules are checked on its SNAPSHOT too.
+const GIF_C = 'R0lGODlhAQABAAAAAC0=';
+const GIF_D = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAB=';
+const F2_EXTRA = `<div class="cb">FRAME2_SECRET_BLOCKED</div><img src="data:image/gif;base64,${GIF_C}"><img class="bugsee-show" src="data:image/gif;base64,${GIF_D}">`;
+
 const INDEX = `<!doctype html><html><head><title>replay masking e2e</title></head><body>
 <p class="bugsee-unmask" id="topc">TOP_CONTROL</p>
 <p id="tops">TOP_SECRET_TEXT</p>
@@ -96,7 +102,7 @@ async function startPageServer(
     }
     const m = /^\/f(\d)\.html/.exec(url);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(m ? frame(Number(m[1])) : INDEX);
+    res.end(m ? frame(Number(m[1]), m[1] === '2' ? F2_EXTRA : '') : INDEX);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
@@ -843,6 +849,224 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       // ...but nothing at all from the blocked one
       expect(events).not.toContain('REWRITTEN_BLOCKED');
       expect(events).not.toContain('AFTEROPEN_BLOCKED');
+      await page.close();
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------
+  // Issue #119: the options must keep applying to documents and shadow roots the recorder OBSERVES AGAIN. An
+  // iframe document that unloads (navigation, removal) is re-observed when the next one loads, and a shadow
+  // host that is removed and re-added gets a fresh root observer. `document.open` keeps the SAME Document (no
+  // unload), so that variant checks the original observer survives and the second load is not observed twice.
+  // The iframe scenarios assert the MASKED form (stars of the right length) and a visible CONTROL.
+  // ---------------------------------------------------------------------------------------------------------
+  const GIF_A = 'R0lGODlhAQABAAAAACw='; // plain image: blocked by blockAllMedia
+  const GIF_B = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; // `.bugsee-show`: unblocked
+  const countOf = (events: string, needle: string): number => events.split(needle).length - 1;
+
+  /** Replace the document of frame `a`: two ways that unload it (navigate, remove+re-add) and `document.open` (same Document). */
+  const reobserve = {
+    navigate: () => navigate('a', 2),
+    readd: () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            document.getElementById('a')?.remove();
+            (document.getElementById('mount') as HTMLElement).insertAdjacentHTML(
+              'beforeend',
+              '<iframe id="a" src="/f2.html" class="bugsee-show"></iframe>',
+            );
+            (document.getElementById('a') as HTMLIFrameElement).addEventListener(
+              'load',
+              () => resolve(),
+              { once: true },
+            );
+          }),
+      ),
+    open: () =>
+      rewriteFrame(
+        'a',
+        `<!doctype html><html><body><p id="ft">FRAME2_SECRET_TEXT</p><p class="bugsee-unmask" id="fc">CONTROL_FRAME2</p><input id="fi" type="text"></body></html>`,
+      ),
+  } as const;
+
+  /** Every option-driven path inside the (re-observed) frame `a`: text, attributes, blocked, ignored, counted. */
+  const exerciseFrame = () =>
+    page.evaluate(
+      ([gifA, gifB]) => {
+        const f = document.getElementById('a') as HTMLIFrameElement;
+        const d = f.contentDocument as Document;
+        (d.getElementById('ft') as HTMLElement).textContent = 'IFB_SECRET_EDIT_R';
+        const ft = d.getElementById('ft') as HTMLElement;
+        ft.setAttribute('title', 'IFB_SECRET_TITLE_R');
+        ft.setAttribute('aria-label', 'IFB_SECRET_ARIA_R');
+        ft.setAttribute('data-secret', 'IFB_SECRET_DATA_R');
+        const once = d.createElement('p');
+        once.className = 'bugsee-unmask';
+        once.textContent = 'ONCE_MARK';
+        d.body.appendChild(once);
+        const blocked = d.createElement('div');
+        blocked.className = 'cb';
+        blocked.textContent = 'IFB_BLOCKED_TEXT_R';
+        blocked.setAttribute('title', 'IFB_BLOCKED_TITLE_R');
+        d.body.appendChild(blocked);
+        for (const [src, cls] of [
+          [gifA, ''],
+          [gifB, 'bugsee-show'],
+        ] as const) {
+          const img = d.createElement('img');
+          img.className = cls;
+          img.src = `data:image/gif;base64,${src}`;
+          d.body.appendChild(img);
+        }
+        for (const id of ['ign', 'ctl']) {
+          const i = d.createElement('input');
+          i.id = id;
+          i.type = 'text';
+          d.body.appendChild(i);
+        }
+      },
+      [GIF_A, GIF_B] as const,
+    );
+
+  /** Type into the two inputs of `exerciseFrame` once they are recorded (their added value would be serialized). */
+  const typeIntoFrame = () =>
+    page.evaluate(() => {
+      const d = (document.getElementById('a') as HTMLIFrameElement).contentDocument as Document;
+      for (const [id, value] of [
+        ['ign', 'IGN_TYPED_R'],
+        ['ctl', 'CTL_TYPED_R'],
+      ] as const) {
+        const i = d.getElementById(id) as HTMLInputElement;
+        i.value = value;
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+
+  for (const mode of ['raw', 'provider'] as const) {
+    for (const kind of ['navigate', 'readd', 'open'] as const) {
+      it(`${kind === 'open' ? 'iframe rewritten in place' : 're-observed iframe'} (${mode}, ${kind}): maskAllText, maskAttributeFn, blockSelector, ignoreSelector still apply and it is observed once`, async () => {
+        await open();
+        await mountFrames({ id: 'a', n: 1, attrs: 'class="bugsee-show"' });
+        await start(mode, {
+          maskAllInputs: false, // so the ignored input is the ONLY thing keeping its value out
+          ignoreSelector: '#ign',
+          blockSelector: '.cb',
+        });
+        await settle(400);
+        await reobserve[kind]();
+        await settle(500);
+        await exerciseFrame();
+        await settle(500);
+        await typeIntoFrame();
+        await settle(500);
+        const events = await dump();
+        // controls: the new document IS recorded, and a non-ignored input's value IS visible (maskAllInputs off)
+        expect(events).toContain('CONTROL_FRAME2');
+        expect(events).toContain('CTL_TYPED_R');
+        // maskAllText: the new document's text and the later edit are present, but only masked
+        // (frame 1's snapshot already has one such node: the new document must add a second)
+        expect(
+          countOf(events, `"textContent":"${'*'.repeat('FRAME2_SECRET_TEXT'.length)}"`),
+        ).toBeGreaterThanOrEqual(2);
+        expect(events).toContain(`"textContent":"${'*'.repeat('IFB_SECRET_EDIT_R'.length)}"`);
+        expect(events).not.toContain('FRAME2_SECRET'); // text, title, placeholder, blocked text of the new document
+        expect(events).not.toContain('IFB_SECRET_EDIT_R');
+        // maskAttributeFn: the attributes set after the re-observe never appear in the clear
+        for (const [name, secret] of [
+          ['title', 'IFB_SECRET_TITLE_R'],
+          ['aria-label', 'IFB_SECRET_ARIA_R'],
+          ['data-secret', 'IFB_SECRET_DATA_R'],
+        ] as const) {
+          expect(events, secret).not.toContain(secret);
+          // ...and the masked form IS there (the attribute reached the events, so this cannot pass on silence)
+          expect(events, secret).toContain(`"${name}":"${'*'.repeat(secret.length)}"`);
+        }
+        // blockSelector: the added element is a placeholder, nothing of it leaks
+        expect(events).toContain('"class":"cb","rr_width"'); // the placeholder: it IS blocked, not merely masked
+        expect(events).not.toContain('IFB_BLOCKED_TEXT_R');
+        expect(events).not.toContain('IFB_BLOCKED_TITLE_R');
+        // unblockSelector: the `.bugsee-show` image is serialized, the plain one is blocked (blockAllMedia)
+        expect(events).toContain(GIF_B);
+        expect(events).not.toContain(GIF_A);
+        if (kind !== 'open') {
+          // ...the same for the new document's own snapshot (the rewritten document has none of this markup)
+          expect(events).toContain(GIF_D);
+          expect(events).not.toContain(GIF_C);
+          expect(countOf(events, '"class":"cb","rr_width"')).toBeGreaterThanOrEqual(2); // snapshot + added
+        }
+        // ignoreSelector: the typed value of the ignored input is not an event
+        expect(events).not.toContain('IGN_TYPED_R');
+        // observed once: a second observer of the same document would double every mutation
+        expect(countOf(events, 'ONCE_MARK')).toBe(1);
+        expect(countOf(events, 'CTL_TYPED_R')).toBe(1);
+        await page.close();
+      });
+    }
+
+    it(`re-observed shadow root (${mode}): maskAllText, attributes, blockSelector and unblockSelector keep applying after the host is removed and re-added`, async () => {
+      await open();
+      await start(mode, { blockSelector: '.cb' });
+      await settle();
+      // each step in its own turn, so the changes at the end are seen by the SHADOW ROOT observer rather than
+      // folded into the main document's serialization of the re-added host
+      await page.evaluate(() => {
+        const host = document.createElement('div');
+        host.id = 'sh';
+        (window as unknown as { __sh: HTMLElement }).__sh = host; // kept: it is detached below
+        (document.getElementById('mount') as HTMLElement).appendChild(host);
+        host.attachShadow({ mode: 'open' }).innerHTML =
+          '<p class="bugsee-unmask">CONTROL_SHADOW1</p>';
+      });
+      await settle(400);
+      await page.evaluate(() => (window as unknown as { __sh: HTMLElement }).__sh.remove());
+      await settle(400);
+      await page.evaluate(() =>
+        (document.getElementById('mount') as HTMLElement).appendChild(
+          (window as unknown as { __sh: HTMLElement }).__sh,
+        ),
+      );
+      await settle(400);
+      await page.evaluate(
+        ([a, b]) => {
+          const root = (document.getElementById('sh') as HTMLElement).shadowRoot as ShadowRoot;
+          const p = document.createElement('p');
+          p.className = 'bugsee-unmask';
+          p.textContent = 'SHADOW_ONCE_MARK';
+          p.setAttribute('title', 'SHADOW_SECRET_TITLE_R');
+          p.setAttribute('data-secret', 'SHADOW_SECRET_DATA_R');
+          root.appendChild(p);
+          const plain = document.createElement('p');
+          plain.textContent = 'SHADOW_SECRET_TEXT_R';
+          root.appendChild(plain);
+          const blocked = document.createElement('div');
+          blocked.className = 'cb';
+          blocked.textContent = 'SHADOW_SECRET_BLOCKED_R';
+          root.appendChild(blocked);
+          for (const [src, cls] of [
+            [a, ''],
+            [b, 'bugsee-show'],
+          ] as const) {
+            const img = document.createElement('img');
+            img.className = cls;
+            img.src = `data:image/gif;base64,${src}`;
+            root.appendChild(img);
+          }
+        },
+        [GIF_A, GIF_B] as const,
+      );
+      await settle(500);
+      const events = await dump();
+      expect(countOf(events, 'CONTROL_SHADOW1')).toBe(2); // control: recorded when attached AND again when re-added
+      expect(events).toContain(GIF_B); // unblockSelector: the `.bugsee-show` image is serialized...
+      expect(events).not.toContain(GIF_A); // ...the plain one stays blocked (blockAllMedia)
+      expect(events).toContain('"class":"cb","rr_width"'); // blockSelector: a placeholder, not merely masked
+      expect(events).not.toContain('SHADOW_SECRET_BLOCKED_R');
+      expect(events).not.toContain('SHADOW_SECRET_TEXT_R'); // maskAllText: plain text in the re-observed root...
+      expect(events).toContain(`"textContent":"${'*'.repeat('SHADOW_SECRET_TEXT_R'.length)}"`); // ...is present, masked
+      expect(events).not.toContain('SHADOW_SECRET_TITLE_R'); // maskAttributeFn
+      expect(events).not.toContain('SHADOW_SECRET_DATA_R');
+      expect(countOf(events, 'SHADOW_ONCE_MARK')).toBe(1); // observed once
       await page.close();
     });
   }
