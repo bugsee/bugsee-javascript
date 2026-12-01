@@ -1,8 +1,9 @@
 import type { Bugsee } from '@bugsee/browser';
-import { BUGSEE_SDK_VERSION } from '@bugsee/core';
+import { BUGSEE_SDK_VERSION, setCarrierClient, setCarrierPendingLaunch } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getPerformanceApi,
+  hasClientOrPendingLaunch,
   isObtainableViewName,
   reportError,
   resolveClient,
@@ -388,5 +389,249 @@ describe('isObtainableViewName: wrapper names are not view names', () => {
     const setView = vi.fn();
     setViewName('wrap', 'solid', { getClient: () => ({ setView }) as unknown as Bugsee });
     expect(setView).not.toHaveBeenCalled();
+  });
+});
+
+describe('pre-launch buffering (issue #253)', () => {
+  const carrierOf = () => globalThis as unknown as object;
+  const launching = () => {
+    let finish!: (client?: Bugsee) => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = (client) => {
+        if (client !== undefined) setCarrierClient(client, carrierOf());
+        resolve();
+      };
+    });
+    setCarrierPendingLaunch(pending, carrierOf());
+    return finish;
+  };
+  afterEach(() => {
+    setCarrierPendingLaunch(undefined, carrierOf());
+  });
+
+  it('holds an error reported while the launch is pending and delivers it once the client exists', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    const err = new Error('first render');
+    reportError(err, { labels: ['App'] });
+    expect(logException).not.toHaveBeenCalled();
+    finish(client);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(err);
+    expect(logException.mock.calls[0]?.[1]).toEqual({ mechanism: 'uncaught', labels: ['App'] });
+  });
+
+  it('keeps order and drops what the launch never produced a client for', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    reportError('a');
+    reportError('b');
+    finish(client);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['a', 'b']);
+
+    const onError = vi.fn();
+    setCarrierClient(undefined, carrierOf());
+    const failed = launching();
+    reportError('c', { onError });
+    failed(); // launch settled without a client (disabled / failed)
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onError).not.toHaveBeenCalled(); // nothing was attempted, so nothing failed
+    expect(logException).toHaveBeenCalledTimes(2); // and nothing more reached the earlier client
+  });
+
+  it('bounds the backlog', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    for (let i = 0; i < 200; i++) reportError(i);
+    finish(client);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).toHaveBeenCalledTimes(50);
+    // the budget is released, so a later launch can buffer again
+    setCarrierClient(undefined, carrierOf());
+    const again = launching();
+    reportError('later');
+    again(client);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).toHaveBeenCalledTimes(51);
+  });
+
+  it('does nothing without a pending launch, and never buffers for an injected resolver', async () => {
+    const { client, logException } = fakeClient();
+    reportError('x');
+    const finish = launching();
+    reportError('y', { getClient: () => undefined });
+    finish(client);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).not.toHaveBeenCalled();
+  });
+
+  it('contains a failure inside the deferred delivery', async () => {
+    const onError = vi.fn();
+    const boom = new Error('sdk bug');
+    const finish = launching();
+    reportError('z', { onError });
+    finish({
+      logException: () => {
+        throw boom;
+      },
+    } as unknown as Bugsee);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onError).toHaveBeenCalledWith(boom);
+  });
+
+  it('delivers a route and a view named before the client existed', async () => {
+    const setRoute = vi.fn();
+    const setView = vi.fn();
+    const finish = launching();
+    setRouteName('/users/:id');
+    setViewName('UsersPage', 'react');
+    finish({
+      setRoute,
+      setView,
+      ext: () => {
+        throw new Error('none');
+      },
+    } as unknown as Bugsee);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setRoute).toHaveBeenCalledWith('/users/:id');
+    expect(setView).toHaveBeenCalledWith({ name: 'UsersPage', type: 'react' });
+  });
+
+  it('a held route or view never overwrites a newer one set directly meanwhile', async () => {
+    const setRoute = vi.fn();
+    const setView = vi.fn();
+    const finish = launching();
+    setRouteName('/old');
+    setViewName('OldPage', 'react');
+    const client = { setRoute, setView } as unknown as Bugsee;
+    finish(client);
+    setRouteName('/new', { getClient: () => client });
+    setViewName('NewPage', 'react', { getClient: () => client });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setRoute.mock.calls).toEqual([['/new']]);
+    expect(setView.mock.calls).toEqual([[{ name: 'NewPage', type: 'react' }]]);
+  });
+
+  it('delivers after the umbrella had its turn to register the performance extension', async () => {
+    const perfSetRoute = vi.fn();
+    const registered: { perf?: unknown } = {};
+    const finish = launching();
+    setRouteName('/late');
+    finish({
+      ext: () => {
+        if (registered.perf === undefined) throw new Error('not registered');
+        return registered.perf;
+      },
+    } as unknown as Bugsee);
+    for (let i = 0; i < 5; i++) await Promise.resolve(); // the umbrella wires it in the microtasks after launch() resolves
+    registered.perf = { setRouteName: perfSetRoute };
+    await new Promise((r) => setTimeout(r, 10));
+    expect(perfSetRoute).toHaveBeenCalledWith('/late');
+  });
+
+  it('also delivers when the pending launch promise rejects, and releases its budget', async () => {
+    const { client, logException } = fakeClient();
+    let fail!: () => void;
+    setCarrierPendingLaunch(
+      new Promise<void>((_, reject) => {
+        fail = () => {
+          setCarrierClient(client, carrierOf());
+          reject(new Error('launch failed late'));
+        };
+      }),
+      carrierOf(),
+    );
+    reportError('r');
+    fail();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).toHaveBeenCalledTimes(1);
+    setCarrierClient(undefined, carrierOf());
+    for (let i = 0; i < 50; i++) reportError(i);
+    expect(logException).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 10)); // let the held ones drain so no budget leaks into the next test
+  });
+
+  it('a route call that is dropped (backlog full) does not cancel an earlier held route', async () => {
+    const setRoute = vi.fn();
+    const finish = launching();
+    setRouteName('/home');
+    for (let i = 0; i < 60; i++) reportError(i); // fills the shared backlog
+    setRouteName('/landing'); // dropped by the cap
+    setRouteName('/injected', { getClient: () => undefined }); // dropped: injected resolver, no client
+    finish({ setRoute, logException: () => undefined } as unknown as Bugsee);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setRoute.mock.calls).toEqual([['/home']]);
+  });
+
+  it('a call made after the launch settled still runs AFTER the calls held before it (order is kept)', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    reportError('E1'); // held
+    finish(client);
+    await Promise.resolve();
+    await Promise.resolve(); // settled: the client exists, E1 is still waiting for its macrotask
+    setCarrierPendingLaunch(undefined, carrierOf());
+    reportError('E2');
+    expect(logException).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2']);
+    // once drained, calls run synchronously again
+    reportError('E3');
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2', 'E3']);
+  });
+
+  it('with the client present, a full backlog neither drops nor overtakes: the new call queues last', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    for (let i = 0; i < 50; i++) reportError(i);
+    finish(client);
+    await Promise.resolve();
+    await Promise.resolve();
+    setCarrierPendingLaunch(undefined, carrierOf());
+    reportError('after-cap');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException).toHaveBeenCalledTimes(51);
+    expect(logException.mock.calls.map((c) => c[0])).toEqual([
+      ...Array.from({ length: 50 }, (_, i) => i),
+      'after-cap',
+    ]); // FIFO even at the cap
+  });
+
+  it('a call made while the settled launch is still registered queues behind the held ones', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    reportError('E1');
+    // The real order inside the launch: the carrier client is set FIRST, the pending launch settles a few microtasks later.
+    setCarrierClient(client, carrierOf());
+    reportError('E2');
+    finish();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2']);
+  });
+
+  it('latest wins also across the settle boundary: a route queued behind a held one supersedes it', async () => {
+    const setRoute = vi.fn();
+    const finish = launching();
+    setRouteName('/old');
+    const client = { setRoute } as unknown as Bugsee;
+    finish(client);
+    setRouteName('/new');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setRoute.mock.calls).toEqual([['/new']]);
+  });
+
+  it('hasClientOrPendingLaunch: client, or a launch in flight on the default resolver only', () => {
+    expect(hasClientOrPendingLaunch()).toBe(false);
+    const { client } = fakeClient();
+    expect(hasClientOrPendingLaunch({ getClient: () => client })).toBe(true);
+    expect(hasClientOrPendingLaunch({ getClient: () => undefined })).toBe(false);
+    launching();
+    expect(hasClientOrPendingLaunch()).toBe(true);
+    expect(hasClientOrPendingLaunch({ getClient: () => undefined })).toBe(false); // injected: never held
+    setCarrierClient(client, carrierOf());
+    setCarrierPendingLaunch(undefined, carrierOf());
+    expect(hasClientOrPendingLaunch()).toBe(true);
   });
 });

@@ -1,9 +1,10 @@
 import {
   type AdapterMechanism,
+  hasClientOrPendingLaunch,
   neverThrow,
   type ReportErrorOptions,
   reportError,
-  resolveClient,
+  runWithClient,
 } from '@bugsee/web-adapter';
 
 // The @bugsee/react REPORTING core — runtime-portable, no React import, so it is
@@ -87,9 +88,15 @@ export function reportReactError(error: unknown, options: ReportReactErrorOption
   // an error survivable, so a throw here replaces the app's error with the SDK's and stops its own handler
   // from running. Same shape as the hono `options.user` finding: the inner guard was never the whole seam.
   neverThrow(() => {
-    const client = resolveClient(options.getClient);
-    if (client === undefined) return; // no launched SDK → nothing to report to (and don't touch the error)
-    linkComponentStack(error, options.componentStack); // mutates error.cause (non-destructive); see above
-    reportError(error, { ...options, getClient: () => client });
+    // No launched SDK → nothing to report to (and the error is not touched). A launch still in flight holds
+    // the report until its client exists (a first-render error precedes an un-awaited `launch()`).
+    // The stack is linked NOW (not when a held report is delivered): the same instance can reach the core through
+    // the window `error` event replayed at launch start, and the instance dedup keeps whichever is filed first.
+    if (hasClientOrPendingLaunch(options)) {
+      linkComponentStack(error, options.componentStack); // mutates error.cause (non-destructive); see above
+    }
+    runWithClient(options, (client) => {
+      reportError(error, { ...options, getClient: () => client });
+    });
   }, options.onError);
 }

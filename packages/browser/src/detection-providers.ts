@@ -16,6 +16,7 @@ import {
   createFailureTracker,
   describeOpaqueScriptError,
 } from './cross-origin-attribution';
+import type { EarlyErrorBuffer } from './early-errors';
 import { parseStack } from './stack';
 import {
   createBrowserFrameEnricher,
@@ -193,18 +194,37 @@ abstract class BrowserWindowDetectionProvider extends DetectionProviderBase {
     neverThrow(() => this.onDetected(event));
   };
 
-  constructor(win: WindowEvents, origins?: AsyncOriginReporting) {
+  readonly #early: EarlyErrorBuffer | undefined;
+
+  constructor(win: WindowEvents, origins?: AsyncOriginReporting, early?: EarlyErrorBuffer) {
     super();
     this.#win = win;
     this.origins = origins;
+    this.#early = early;
   }
 
   protected onStart(): void {
     this.#win.addEventListener(this.event, this.#handler);
+    // Events the page raised while `launch()` was still being built (nobody was listening yet), in order.
+    for (const event of this.#early?.take(this.event) ?? []) {
+      // Contained PER EVENT, selection included: `take()` already emptied the buffer, so one hostile event
+      // (a throwing `error` getter) must not cost the valid events after it.
+      neverThrow(() => {
+        if (this.shouldReplay(event)) {
+          this.#handler(event);
+        }
+      });
+    }
   }
 
   protected override onStop(): void {
     this.#win.removeEventListener(this.event, this.#handler);
+  }
+
+  /** Whether a buffered early event is replayed. Default yes; the window error provider declines the one shape
+   *  it cannot classify yet (see there). */
+  protected shouldReplay(_event: Event): boolean {
+    return true;
   }
 
   protected abstract onDetected(event: Event): void;
@@ -225,8 +245,9 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
     origins?: AsyncOriginReporting,
     network?: NetworkSource,
     workerSessions?: WorkerSessionObserver,
+    early?: EarlyErrorBuffer,
   ) {
-    super(win, origins);
+    super(win, origins, early);
     this.#window = win;
     this.#workerSessions = workerSessions;
     this.#failures = createFailureTracker(undefined, () => {
@@ -238,10 +259,23 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   }
 
   protected override onStart(): void {
-    super.onStart();
+    // The observer and the network feed come up before the early replay, so the replay starts from a fully wired provider.
     this.#workerSessions?.start();
     // Feeds the attribution of an opaque cross-origin error: hosts with a failed request just before it.
     this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
+    super.onStart();
+  }
+
+  /** The page's echo of a worker error (no thrown value, the worker script as the file) can only be told from the
+   *  page's own error once the observer has learned, from asynchronous replies to the `who` it posts at start,
+   *  which workers run Bugsee (those file the crash themselves, #265). That has not happened at replay time, and
+   *  reporting would double-report such a worker's crash, while waiting for the replies would lose the crash of a
+   *  worker that threw BEFORE its own launch. Such an early echo is therefore NOT replayed: exactly what happened
+   *  to it before the early buffer existed, so nothing regresses. A page error that carries a thrown value, and an
+   *  opaque cross-origin error with no file, are unaffected. */
+  protected override shouldReplay(event: Event): boolean {
+    const e = event as ErrorEvent;
+    return !(this.#workerSessions !== undefined && e.error == null && Boolean(e.filename));
   }
 
   protected override onStop(): void {
@@ -304,14 +338,16 @@ export function createWindowErrorProvider(
   network?: NetworkSource,
   /** Workers that run Bugsee themselves: their echoed uncaught errors are not reported a second time. */
   workerSessions?: WorkerSessionObserver,
+  early?: EarlyErrorBuffer,
 ): DetectionProvider {
-  return new WindowErrorProvider(win, origins, network, workerSessions);
+  return new WindowErrorProvider(win, origins, network, workerSessions, early);
 }
 
 /** Detect a window `unhandledrejection` event and report it as an error. */
 export function createUnhandledRejectionProvider(
   win: WindowEvents = window,
   origins?: AsyncOriginReporting,
+  early?: EarlyErrorBuffer,
 ): DetectionProvider {
-  return new WindowUnhandledRejectionProvider(win, origins);
+  return new WindowUnhandledRejectionProvider(win, origins, early);
 }

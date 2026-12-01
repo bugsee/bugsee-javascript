@@ -6,6 +6,7 @@ import {
   createWindowErrorProvider,
   type WindowEvents,
 } from './detection-providers';
+import { bufferEarlyWindowErrors } from './early-errors';
 import { parseStack } from './stack';
 
 // A fake window event target: records listeners by type and can dispatch synthetic events.
@@ -288,6 +289,40 @@ describe('createWindowErrorProvider', () => {
       // The page's own code at the worker's URL cannot happen; a thrown value means it did not cross a realm.
       w.emit('error', fromWorker({ error: new Error('real') }));
       expect(requests).toHaveLength(3);
+    });
+
+    it('an early worker-shaped echo is not replayed (the observer cannot know yet), whereas a page error and an opaque error are (#253 + #265)', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      // Nobody has announced yet (that is the point): were the echo replayed, it would be REPORTED.
+      const sessions = { ...fakeSessions().sessions, owns: () => false };
+      w.emit('error', fromWorker()); // echo-shaped: no thrown value, a file
+      w.emit('error', fromWorker({ error: new Error('Uncaught Error: page') })); // a thrown value: the page's own
+      w.emit('error', fromWorker({ filename: '', message: 'Script error.' })); // opaque cross-origin: no file
+      const requests: ReportingRequest[] = [];
+      createWindowErrorProvider(w.win, undefined, undefined, sessions, early).start(
+        dummyClient,
+        (r) => requests.push(r),
+      );
+      expect(requests.map((r) => r.report.summary)).toEqual([
+        'Uncaught Error: page',
+        'Script error.',
+      ]);
+      // Handed over once: a later error is the live listener's, and nothing replays twice.
+      w.emit('error', fromWorker({ filename: 'https://app.test/app.js', message: 'live' }));
+      expect(requests).toHaveLength(3);
+      early.release();
+    });
+
+    it('without a worker observer the same echo-shaped early event IS replayed', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      w.emit('error', fromWorker());
+      const requests = started(
+        createWindowErrorProvider(w.win, undefined, undefined, undefined, early),
+      );
+      expect(requests).toHaveLength(1);
+      early.release();
     });
 
     it('starts the observer with the provider and stops it with the provider', () => {
@@ -900,5 +935,46 @@ describe('a failed dynamic import', () => {
     expect(report.crash?.exception.frames).toHaveLength(1);
     expect(report.crash?.exception.frames[0]?.trace).toContain('<unknown module>');
     expect(report.description).toContain('Failed module: unknown');
+  });
+});
+
+describe('early replay containment (#253)', () => {
+  it('an early event whose fields throw does not lose the valid events after it', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const hostile = {
+      get error(): unknown {
+        throw new Error('getter bomb');
+      },
+    };
+    w.emit('error', hostile);
+    w.emit('error', { error: new Error('after the bomb') });
+    const requests = started(
+      createWindowErrorProvider(
+        w.win,
+        undefined,
+        undefined,
+        { start: () => undefined, stop: () => undefined, owns: () => false, size: () => 0 },
+        early,
+      ),
+    );
+    expect(requests.map((r) => r.report.summary)).toEqual(['after the bomb']);
+    early.release();
+  });
+});
+
+describe('early replay for the rejection provider (#253)', () => {
+  it('replays a rejection raised before the provider started, once, in order', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    w.emit('unhandledrejection', { reason: new Error('first') });
+    w.emit('error', { error: new Error('not mine') });
+    w.emit('unhandledrejection', { reason: new Error('second') });
+    const requests: ReportingRequest[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, early).start(dummyClient, (r) =>
+      requests.push(r),
+    );
+    expect(requests.map((r) => r.report.summary)).toEqual(['first', 'second']);
+    early.release();
   });
 });
