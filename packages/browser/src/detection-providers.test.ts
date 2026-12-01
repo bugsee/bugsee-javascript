@@ -6,6 +6,7 @@ import {
   createWindowErrorProvider,
   type WindowEvents,
 } from './detection-providers';
+import { bufferEarlyWindowErrors } from './early-errors';
 import { parseStack } from './stack';
 
 // A fake window event target: records listeners by type and can dispatch synthetic events.
@@ -288,6 +289,27 @@ describe('createWindowErrorProvider', () => {
       // The page's own code at the worker's URL cannot happen; a thrown value means it did not cross a realm.
       w.emit('error', fromWorker({ error: new Error('real') }));
       expect(requests).toHaveLength(3);
+    });
+
+    it('an early window error replayed at start passes through the SAME worker-echo dedupe (#253 + #265)', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      const s = fakeSessions();
+      // Raised before the provider existed: a worker echo, then the page's own error.
+      w.emit('error', fromWorker());
+      w.emit(
+        'error',
+        fromWorker({ filename: 'https://app.test/app.js', message: 'Uncaught Error: page' }),
+      );
+      const requests = started(
+        createWindowErrorProvider(w.win, undefined, undefined, s.sessions, early),
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.report.summary).toBe('Uncaught Error: page');
+      // Handed over once: a later error is the live listener's, and nothing replays twice.
+      w.emit('error', fromWorker({ filename: 'https://app.test/app.js', message: 'live' }));
+      expect(requests).toHaveLength(2);
+      early.release();
     });
 
     it('starts the observer with the provider and stops it with the provider', () => {
@@ -900,5 +922,21 @@ describe('a failed dynamic import', () => {
     expect(report.crash?.exception.frames).toHaveLength(1);
     expect(report.crash?.exception.frames[0]?.trace).toContain('<unknown module>');
     expect(report.description).toContain('Failed module: unknown');
+  });
+});
+
+describe('early replay for the rejection provider (#253)', () => {
+  it('replays a rejection raised before the provider started, once, in order', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    w.emit('unhandledrejection', { reason: new Error('first') });
+    w.emit('error', { error: new Error('not mine') });
+    w.emit('unhandledrejection', { reason: new Error('second') });
+    const requests: ReportingRequest[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, early).start(dummyClient, (r) =>
+      requests.push(r),
+    );
+    expect(requests.map((r) => r.report.summary)).toEqual(['first', 'second']);
+    early.release();
   });
 });
