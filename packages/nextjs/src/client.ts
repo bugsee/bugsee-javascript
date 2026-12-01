@@ -10,7 +10,7 @@
 // failure" artifact.
 
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch } from '@bugsee/bugsee';
-import { getCarrierClient } from '@bugsee/core';
+import { getCarrierClient, getCarrierPendingLaunch } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { type ReportReactErrorOptions, reportReactError } from '@bugsee/react';
 
@@ -40,13 +40,8 @@ export async function registerClient(
   appToken: string,
   options: NextjsClientOptions = {},
 ): Promise<Bugsee> {
-  const launching = launch(appToken, options);
-  pendingLaunch = launching;
-  return await launching;
+  return await launch(appToken, options);
 }
-
-/** The most recent `registerClient` launch, so a boundary that mounts before it settles can wait for it. */
-let pendingLaunch: Promise<unknown> | undefined;
 
 /** Options for {@link reportNextError}. */
 export interface ReportNextErrorOptions extends ReportReactErrorOptions {}
@@ -81,7 +76,7 @@ export async function reportNextError(
   if (typeof error === 'object' && !(error instanceof Error)) return; // {} / null / plain objects
   if (error === undefined) return;
   try {
-    await pendingLaunch;
+    await getCarrierPendingLaunch(); // the launch still being built, set by the platform launch itself
   } catch {
     // a failed launch leaves no client; reporting below is then a no-op
   }

@@ -1,10 +1,10 @@
-import { setCarrierClient } from '@bugsee/core';
+import { setCarrierClient, setCarrierPendingLaunch } from '@bugsee/core';
 import {
   BugseeErrorBoundary as RealBugseeErrorBoundary,
   BugseeProfiler as RealBugseeProfiler,
   withBugseeErrorBoundary as realWithBugseeErrorBoundary,
 } from '@bugsee/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // Mock the browser umbrella launch so the client-init composition is tested without a real browser
 // environment (the real launch is covered in @bugsee/browser). vi.mock intercepts `import { launch }`.
@@ -12,7 +12,12 @@ const { launch } = vi.hoisted(() => ({ launch: vi.fn() }));
 vi.mock('@bugsee/bugsee', () => ({ launch }));
 
 import * as clientEntry from './client';
-import { createOnRouterTransitionStart, onRouterTransitionStart, registerClient } from './client';
+import {
+  createOnRouterTransitionStart,
+  onRouterTransitionStart,
+  registerClient,
+  reportNextError,
+} from './client';
 
 function fakeClient() {
   return { addBreadcrumb: vi.fn<(b: unknown) => void>() };
@@ -123,14 +128,10 @@ describe('createOnRouterTransitionStart', () => {
 });
 
 describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundaries, issue #254)', () => {
-  // `pendingLaunch` is module state: start every test from a fresh module so tests cannot depend on order.
-  let reportNextError: typeof import('./client').reportNextError;
-  let registerClient: typeof import('./client').registerClient;
-  beforeEach(async () => {
-    vi.resetModules();
-    ({ reportNextError, registerClient } = await import('./client'));
+  afterEach(() => {
+    launch.mockReset();
+    setCarrierPendingLaunch(undefined);
   });
-  afterEach(() => launch.mockReset());
 
   const fake = () => {
     const logException = vi.fn(
@@ -149,10 +150,9 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
   });
 
-  it('WAITS for the in-flight registerClient launch before reporting (boundary runs before the client is ready)', async () => {
-    let resolveLaunch: (c: unknown) => void = () => undefined;
-    launch.mockReturnValue(new Promise((r) => (resolveLaunch = r)));
-    void registerClient('tok');
+  it('WAITS for the launch the platform recorded on the carrier (also a direct launch(), not only registerClient)', async () => {
+    let resolveLaunch: () => void = () => undefined;
+    setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));
     const { client, logException } = fake();
     let launched = false;
     const done = reportNextError(new Error('early'), {
@@ -161,14 +161,13 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(logException).not.toHaveBeenCalled();
     launched = true;
-    resolveLaunch({});
+    resolveLaunch();
     await done;
     expect(logException).toHaveBeenCalledTimes(1);
   });
 
   it('with the launch still pending, nothing is reported however many ticks pass', async () => {
-    launch.mockReturnValue(new Promise(() => undefined));
-    void registerClient('tok');
+    setCarrierPendingLaunch(new Promise(() => undefined));
     const { client, logException } = fake();
     void reportNextError(new Error('x'), { getClient: () => client });
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -176,9 +175,9 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
   });
 
   it('still reports (no throw, no rejection) when the launch rejected', async () => {
-    launch.mockReturnValue(Promise.reject(new Error('launch failed')));
-    const first = registerClient('tok');
-    await first.catch(() => undefined);
+    const failed = Promise.reject(new Error('launch failed'));
+    failed.catch(() => undefined);
+    setCarrierPendingLaunch(failed);
     const { client, logException } = fake();
     await expect(
       reportNextError(new Error('x'), { getClient: () => client }),
@@ -212,11 +211,9 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
 
   it('resolves the carrier client by default (the README examples pass no getClient)', async () => {
     const { client, logException } = fake();
-    launch.mockResolvedValue(client);
     setCarrierClient(client);
     try {
       const err = new Error('via carrier');
-      await registerClient('tok');
       await reportNextError(err);
       expect(logException).toHaveBeenCalledTimes(1);
       expect(logException.mock.calls[0]?.[0]).toBe(err);
@@ -225,7 +222,7 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     }
   });
 
-  it('reports straight away on a fresh module where registerClient was never called', async () => {
+  it('reports straight away when no launch is pending', async () => {
     const { client, logException } = fake();
     await reportNextError(new Error('x'), { getClient: () => client });
     expect(logException).toHaveBeenCalledTimes(1);
