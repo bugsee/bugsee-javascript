@@ -84,6 +84,7 @@ describe('dist source-map-comment guard', () => {
         join(outDir, 'consumer.ts'),
         "import type { EventType, eventWithTime } from './index';\n" +
           'export type Full = { type: EventType.FullSnapshot };\n' +
+          'export type Names = keyof typeof EventType;\n' +
           'export const t: EventType = 2 as EventType.FullSnapshot;\n' +
           'export const ok: Full extends Pick<eventWithTime, "type"> ? true : false = true;\n',
       );
@@ -122,6 +123,12 @@ describe('dist source-map-comment guard', () => {
           { cwd: outDir, stdio: 'pipe' },
         ),
       ).toThrow();
+    });
+
+    it('d.ts value exports match the JS exports (EventType is type-only)', () => {
+      const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
+      expect(dts).toMatch(/^export \{ record \};$/m);
+      expect(dts).toMatch(/^export type \{[^}]*\bEventType\b[^}]*\};$/m);
     });
 
     it('declares no runtime dependencies (rrweb is build-only)', () => {

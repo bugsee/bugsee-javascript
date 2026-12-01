@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defineConfig } from 'tsup';
 import { baseConfig } from '../../tsup.config.base';
@@ -6,6 +6,7 @@ import {
   dedupeTrailingSourceMap,
   stripInlineSourceMapPlugin,
 } from './build/strip-inline-sourcemap';
+import { typeOnlyEnumExport } from './build/type-only-enum-export';
 
 // The guard test builds into a temp dir (BUGSEE_RRWEB_OUT_DIR + `--out-dir`) so it never cleans the real
 // dist/ while a concurrent turbo `build` is writing it.
@@ -37,6 +38,16 @@ export default defineConfig({
     for (const name of ['index.js', 'index.cjs']) {
       const f = join(outDir, name);
       writeFileSync(f, dedupeTrailingSourceMap(readFileSync(f, 'utf8')));
+    }
+    // The d.ts bundle is produced by a separate, concurrent worker, so wait for it before rewriting.
+    for (const name of ['index.d.ts', 'index.d.cts']) {
+      const f = join(outDir, name);
+      let dts = '';
+      for (let i = 0; i < 600 && !/^export \{ [^}]*\bEventType\b[^}]* \};$/m.test(dts); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        dts = existsSync(f) ? readFileSync(f, 'utf8') : '';
+      }
+      writeFileSync(f, typeOnlyEnumExport(dts, 'EventType'));
     }
   },
 });
