@@ -78,7 +78,7 @@ export function runWithClient(
   };
   const client = resolveClient(options.getClient);
   // With the client present and nothing held, run now. With work still held (the launch just settled, its
-  // delivery waits one macrotask) a new call queues BEHIND it, so reports are never reordered.
+  // delivery waits one macrotask) a new call queues BEHIND it, so reports are not reordered (below the cap: at the cap a call runs at once rather than being dropped).
   const queueBehindHeld =
     client !== undefined && options.getClient === undefined && preLaunchBacklog > 0;
   if (client !== undefined && (!queueBehindHeld || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG)) {

@@ -594,4 +594,27 @@ describe('pre-launch buffering (issue #253)', () => {
     expect(logException).toHaveBeenCalledTimes(51);
     expect(logException.mock.calls.map((c) => c[0])).toContain('after-cap');
   });
+
+  it('a call made while the settled launch is still registered queues behind the held ones', async () => {
+    const { client, logException } = fakeClient();
+    const finish = launching();
+    reportError('E1');
+    // The real order inside the launch: the carrier client is set FIRST, the pending launch settles a few microtasks later.
+    setCarrierClient(client, carrierOf());
+    reportError('E2');
+    finish();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2']);
+  });
+
+  it('latest wins also across the settle boundary: a route queued behind a held one supersedes it', async () => {
+    const setRoute = vi.fn();
+    const finish = launching();
+    setRouteName('/old');
+    const client = { setRoute } as unknown as Bugsee;
+    finish(client);
+    setRouteName('/new');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setRoute.mock.calls).toEqual([['/new']]);
+  });
 });
