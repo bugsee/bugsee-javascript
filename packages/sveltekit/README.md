@@ -52,7 +52,7 @@ registerClient(PUBLIC_BUGSEE_TOKEN);
 export const handleError = handleErrorWithBugsee();
 ```
 
-The example above is for SvelteKit 2. On SvelteKit 3, `$env/static/public` fails the client build with a missing export; declare the variable in `src/env.ts` and import it from `$app/env/public` instead (`$env/static/public` is only a deprecated alias there, and has no type declarations):
+The example above is for SvelteKit 2. On SvelteKit 3, `$env/static/public` fails the client build with a missing export unless the variable is declared in `src/env.ts`; declare the variable in `src/env.ts` and import it from `$app/env/public` instead (`$env/static/public` is only a deprecated alias there, and has no type declarations, so prefer the new import):
 
 ```ts
 // src/env.ts
@@ -62,7 +62,7 @@ export const variables = defineEnvVars({
   PUBLIC_BUGSEE_TOKEN: {
     public: true,
     static: true,
-    // A declared variable without a schema is required at build and startup.
+    // A declared variable without a schema must be set when building.
     // This keeps a missing token non-fatal.
     schema: (v) => v ?? "",
   },
