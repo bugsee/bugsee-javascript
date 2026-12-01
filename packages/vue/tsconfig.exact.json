@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "exactOptionalPropertyTypes": true, "noEmit": true },
+  "include": ["src/consumer-types.test-d.ts"]
+}

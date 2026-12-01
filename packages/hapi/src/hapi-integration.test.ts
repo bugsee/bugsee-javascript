@@ -2,7 +2,7 @@ import { type Bugsee, launch, type NodeRuntime } from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import Hapi from '@hapi/hapi';
 import { afterEach, describe, expect, it } from 'vitest';
-import { type HapiServerLike, setupHapi } from './index';
+import { setupHapi } from './index';
 
 // End-to-end over a REAL Hapi server driven via server.inject (the full request lifecycle, in-process) +
 // the REAL @bugsee/node SDK. Proves: a 5xx is reported with the context, a 404 (client Boom) is skipped,
@@ -76,7 +76,7 @@ function boot(): { server: Hapi.Server; client: Bugsee; bundles: Uint8Array[] } 
   });
   clients.push(client);
   const server = Hapi.server({ port: 0 });
-  setupHapi(server as unknown as HapiServerLike, {
+  setupHapi(server, {
     user: (req) => {
       const u = (req.headers as Record<string, string | undefined>)['x-user'];
       return typeof u === 'string' ? u : undefined;

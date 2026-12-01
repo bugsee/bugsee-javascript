@@ -53,12 +53,14 @@ type DurableObjectClass = new (...args: any[]) => object;
  *  request.cf attrs) and `alarm` run in a Bugsee context + capture + flush via the DO's `ctx.waitUntil`. Pass
  *  `{ instrumentRpcMethods: true | [names] }` to also instrument arbitrary RPC methods. The client launches
  *  lazily from the constructor `env` (a Worker secret), cached per-isolate. */
-export function instrumentDurableObject<C extends DurableObjectClass>(
-  config: BugseeWorkerConfig,
+// biome-ignore lint/suspicious/noExplicitAny: `Env` defaults to `any` so `(env) => env.TOKEN` compiles unannotated (see BugseeWorkerConfig).
+export function instrumentDurableObject<C extends DurableObjectClass, Env = any>(
+  config: BugseeWorkerConfig<Env>,
   durableObjectClass: C,
   options: DurableObjectInstrumentOptions = {},
 ): C {
-  const ensureClient = createLazyLauncher(config);
+  // The runtime hands the constructor `env`, whatever the app declared it as.
+  const ensureClient = createLazyLauncher(config as BugseeWorkerConfig<unknown>);
   return instrumentEdgeClass(
     ensureClient,
     durableObjectClass,
