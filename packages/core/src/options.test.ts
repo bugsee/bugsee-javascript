@@ -1,11 +1,12 @@
 import { BugseeOption } from '@bugsee/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BOOLEAN_OR_BAG_OPTION,
   COMMON_OPTION_DEFINITIONS,
   createOptionsContainer,
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
+  IGNORE_ERRORS_OPTION_KEY,
   type OptionDefinition,
   resolveFailClosedBoolean,
   resolveFailOnBoolean,
@@ -514,5 +515,29 @@ describe('option normalisers', () => {
         expect(resolveFailOnBoolean(v, false), String(v)).toBe(true);
       }
     });
+  });
+
+  it('ignoreErrors: a valid list is recorded as serialisable rules; an invalid one is reported and ignored', () => {
+    const onError = vi.fn();
+    const ok = resolveLaunchOptions(
+      { ignoreErrors: ['a', /b/i] },
+      COMMON_OPTION_DEFINITIONS,
+      onError,
+    );
+    expect(ok.canonical[IGNORE_ERRORS_OPTION_KEY]).toEqual(['a', { source: 'b', flags: 'i' }]);
+    expect(onError).not.toHaveBeenCalled();
+    const bad = resolveLaunchOptions({ ignoreErrors: 'a' }, COMMON_OPTION_DEFINITIONS, onError);
+    expect(bad.canonical[IGNORE_ERRORS_OPTION_KEY]).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(IGNORE_ERRORS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-errors');
+    // A value that cannot even be stringified is still reported (not swallowed with the stringify failure).
+    resolveLaunchOptions(
+      { ignoreErrors: [Object.create(null)] },
+      COMMON_OPTION_DEFINITIONS,
+      onError,
+    );
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(ok.canonical)).toContain('ignore-errors');
+    expect(JSON.stringify(bad.canonical)).not.toContain('ignore-errors');
   });
 });

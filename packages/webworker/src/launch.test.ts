@@ -1,6 +1,6 @@
 import { version as packageVersion } from '../package.json' with { type: 'json' };
 import 'fake-indexeddb/auto'; // polyfills indexedDB/IDBKeyRange for the persist (Service Worker) path
-import type { WindowEvents } from '@bugsee/browser';
+import { createWindowErrorProvider, type WindowEvents } from '@bugsee/browser';
 import {
   type AsyncBlobStore,
   captureDatabaseName,
@@ -40,6 +40,12 @@ import { strFromU8, unzipSync } from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type BugseeWorkerLaunchOptions, launch } from './launch';
+
+// A passthrough spy, so the wiring of the opaque-error attribution's network source is observable.
+vi.mock('@bugsee/browser', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@bugsee/browser')>();
+  return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
+});
 
 // A fresh IndexedDB per test so the persist path is isolated.
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
@@ -1487,6 +1493,22 @@ describe('launch — network capture wiring', () => {
     });
     return settled;
   };
+
+  it('hands the window error provider the network source only when captureNetwork is on', () => {
+    const spy = vi.mocked(createWindowErrorProvider);
+    vi.stubGlobal('fetch', async () => new Response('x'));
+    track('tok', baseOptions({ captureNetwork: true, carrier: {} }));
+    expect(spy.mock.calls.at(-1)?.[2]).toBeDefined();
+    track('tok', baseOptions({ captureNetwork: false, carrier: {} }));
+    expect(spy.mock.calls.at(-1)?.[2]).toBeUndefined();
+  });
+
+  it('leaves fetch untouched when captureNetwork is off (opaque-error attribution must not patch it)', () => {
+    const original = async () => new Response('x');
+    vi.stubGlobal('fetch', original);
+    track('tok', baseOptions({ captureNetwork: false, carrier: {} }));
+    expect((globalThis as unknown as { fetch?: unknown }).fetch).toBe(original);
+  });
 
   it('captures a fetch — url, method and the RESPONSE BODY (bodies default ON)', async () => {
     const store = memStore();

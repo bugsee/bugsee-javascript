@@ -32,7 +32,12 @@ import { BugseeError } from './errors';
 import { type FilterableSpan, FiltersToken } from './filters';
 import { BugseeStatus } from './launch-status';
 import { createMemoryCaptureStore } from './memory-capture-store';
-import { createOptionsContainer } from './options';
+import {
+  COMMON_OPTION_DEFINITIONS,
+  createOptionsContainer,
+  IGNORE_ERRORS_OPTION_KEY,
+  resolveLaunchOptions,
+} from './options';
 import { createPartitionedCaptureStore } from './partitioned-capture-store';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
 import {
@@ -4314,5 +4319,344 @@ describe('createClient — wire-level options are not reachable from the public 
     const options = { trigger: 'code_dialog', summary: 's' };
     await client.upload(forge(options));
     expect(options).toEqual({ trigger: 'code_dialog', summary: 's' });
+  });
+});
+
+describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore)', () => {
+  const ignoring = (rules: unknown, onError: (error: unknown) => void = vi.fn()) => {
+    const resolved = resolveLaunchOptions(
+      { ignoreErrors: rules },
+      COMMON_OPTION_DEFINITIONS,
+      onError,
+    );
+    const upload = fakeUpload();
+    const markers = fakeMarkers();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: resolved.options,
+      reportMarkers: { store: markers.store, generation: 1 },
+      onError,
+    });
+    return { client, onError, ...upload, ...markers };
+  };
+
+  it('drops a handled error matching a string rule: no upload, no marker, no after()', async () => {
+    const { client, enqueue, put } = ignoring(['Script error']);
+    const after = vi.fn();
+    client.setReportHandler({ after });
+    expect(await client.logException(new Error('Script error.'))).toEqual({ ok: false });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  it('sends a handled error that matches no rule', async () => {
+    const { client, enqueue } = ignoring(['Script error']);
+    await client.logException(new Error('real problem'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('an anchored RegExp rule is an exact match', async () => {
+    const { client, enqueue } = ignoring([/^Script error\.$/]);
+    await client.logException(new Error('My Script error. here'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    await client.logException(new Error('Script error.'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a DETECTED crash (the window.onerror path) before the marker and upload', async () => {
+    const { client, enqueue, put } = ignoring(['Script error']);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    fire(createReportingRequest({ source: { type: 'crash' }, summary: 'Script error.' }));
+    fire(createReportingRequest({ source: { type: 'crash' }, summary: 'kept' }));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.summary).toBe('kept');
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('never drops an explicit upload (a bug report) even when its summary matches', async () => {
+    const { client, enqueue } = ignoring(['boom']);
+    await client.upload({ summary: 'boom' });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('an invalid option ignores nothing and is reported', async () => {
+    const { client, enqueue, onError } = ignoring('Script error.');
+    await client.logException(new Error('Script error.'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('ignoreErrors') }),
+    );
+  });
+
+  it('with no option at all nothing is ignored', async () => {
+    const upload = fakeUpload();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+    });
+    await client.logException(new Error('Script error.'));
+    expect(upload.enqueue).toHaveBeenCalledTimes(1);
+    expect(IGNORE_ERRORS_OPTION_KEY).toBe('com.bugsee.option.js.ignore-errors');
+  });
+
+  it('ReportHandler.ignore returning true drops; false/other keeps', async () => {
+    const { client, enqueue, put } = ignoring([]);
+    client.setReportHandler({ ignore: (r) => r.report.summary === 'noisy' });
+    expect(await client.logException(new Error('noisy'))).toEqual({ ok: false });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    await client.logException(new Error('signal'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    client.setReportHandler({ ignore: (() => 'yes') as never }); // only `true` drops
+    await client.logException(new Error('again'));
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('FAILS OPEN: a throwing ignore is reported and the report is sent', async () => {
+    const { client, enqueue, onError } = ignoring([]);
+    const boom = new Error('filter bug');
+    client.setReportHandler({
+      ignore: () => {
+        throw boom;
+      },
+    });
+    await client.logException(new Error('x'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(boom);
+  });
+
+  it('runs the filters before `before`: an ignored report never reaches the scrubber', async () => {
+    const { client } = ignoring(['noisy']);
+    const before = vi.fn((r: ReportingRequest) => r);
+    client.setReportHandler({ before, ignore: () => false });
+    await client.logException(new Error('noisy'));
+    expect(before).not.toHaveBeenCalled();
+    await client.logException(new Error('ok'));
+    expect(before).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps `before` fail-closed: a throwing scrubber drops the report', async () => {
+    const { client, enqueue, onError } = ignoring([]);
+    client.setReportHandler({
+      before: () => {
+        throw new Error('scrubber bug');
+      },
+    });
+    expect(await client.logException(new Error('x'))).toEqual({ ok: false });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a hostile report (throwing summary getter) is reported by the ignore step and still sent', async () => {
+    const { client, enqueue, onError } = ignoring(['x']);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    const request = createReportingRequest({ source: { type: 'crash' } });
+    let reads = 0;
+    Object.defineProperty(request.report, 'summary', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile getter'); // only the ignore step's read
+        }
+        return 'fine';
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'hostile getter' }));
+  });
+
+  it('a custom options container that returns a non-list for the key ignores nothing', async () => {
+    const upload = fakeUpload();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: createOptionsContainer({ [IGNORE_ERRORS_OPTION_KEY]: 'junk' }),
+    });
+    await client.logException(new Error('junk'));
+    expect(upload.enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('ReportHandler.ignore never sees or drops a user-initiated report', async () => {
+    const { client, enqueue } = ignoring([]);
+    const ignore = vi.fn(() => true);
+    client.setReportHandler({ ignore });
+    await client.upload({ summary: 'user bug' });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(ignore).not.toHaveBeenCalled();
+  });
+
+  it('a rule that does not match leaves the decision to ignore(); a match skips ignore()', async () => {
+    const { client, enqueue } = ignoring(['rule']);
+    const ignore = vi.fn(() => true);
+    client.setReportHandler({ ignore });
+    await client.logException(new Error('rule hit'));
+    expect(ignore).not.toHaveBeenCalled();
+    await client.logException(new Error('other'));
+    expect(ignore).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('a throwing option step still lets ignore() decide', async () => {
+    const { client, enqueue } = ignoring(['x']);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    client.setReportHandler({ ignore: () => true });
+    const request = createReportingRequest({ source: { type: 'crash' } });
+    let reads = 0;
+    Object.defineProperty(request.report, 'summary', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile getter');
+        }
+        return 'fine';
+      },
+    });
+    fire(request);
+    await flushMicrotasks();
+    expect(enqueue).not.toHaveBeenCalled(); // ignore() said true
+  });
+
+  it('FAILS OPEN even when the host onError itself throws', async () => {
+    const { client, enqueue } = ignoring([], () => {
+      throw new Error('sink broke');
+    });
+    client.setReportHandler({
+      ignore: () => {
+        throw new Error('filter bug');
+      },
+    });
+    await expect(client.logException(new Error('x'))).resolves.toBeDefined();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('an async ignore sends the report, swallows its rejection and says it must be synchronous', async () => {
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
+    client.setReportHandler({ ignore: (async () => Promise.reject(new Error('late'))) as never });
+    await client.logException(new Error('x'));
+    await flushMicrotasks();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('must be synchronous') }),
+    );
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'late' }));
+  });
+
+  it('a request whose type cannot be read is not filtered and still sent (even with a throwing host sink)', async () => {
+    const { client, enqueue } = ignoring(['x'], () => {
+      throw new Error('sink broke');
+    });
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    const request = createReportingRequest({ source: { type: 'crash' }, summary: 'x' });
+    let reads = 0;
+    Object.defineProperty(request.report, 'type', {
+      get() {
+        reads += 1;
+        if (reads === 2) {
+          // read 1 is the default-severity step; read 2 is the filter's classification
+          throw new Error('hostile type');
+        }
+        return 'crash';
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('a null ignore is tolerated silently, and a throwing ignore getter fails open', async () => {
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
+    client.setReportHandler({ ignore: null as never });
+    await client.logException(new Error('a'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    const handler = {
+      get ignore(): never {
+        throw new Error('getter');
+      },
+    };
+    client.setReportHandler(handler as never);
+    await client.logException(new Error('b'));
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'getter' }));
+  });
+
+  it('a request that cannot be classified is not handed to ignore() either', async () => {
+    const { client, enqueue } = ignoring([]);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    client.setReportHandler({ ignore: () => true });
+    const request = createReportingRequest({ source: { type: 'crash' }, summary: 'x' });
+    let reads = 0;
+    Object.defineProperty(request.report, 'type', {
+      get() {
+        reads += 1;
+        if (reads === 2) {
+          // read 1 is the default-severity step; read 2 is the filter's classification
+          throw new Error('hostile type');
+        }
+        return reads === 1 ? 'crash' : 'bug'; // after the classification fails it reads as a bug report
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('a hostile summary with a throwing host sink still sends the report (option step fails open)', async () => {
+    const { client, enqueue } = ignoring(['x'], () => {
+      throw new Error('sink broke');
+    });
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    const request = createReportingRequest({ source: { type: 'crash' } });
+    let reads = 0;
+    Object.defineProperty(request.report, 'summary', {
+      get() {
+        reads += 1;
+        if (reads === 1) {
+          throw new Error('hostile getter');
+        }
+        return 'fine';
+      },
+    });
+    fire(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+  });
+
+  it('ignore() sees the configured default severity, like before()', async () => {
+    const upload = fakeUpload();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: createOptionsContainer({
+        [BugseeOption.ReportingDefaultErrorPriority]: 'low',
+      }),
+    });
+    const seen: string[] = [];
+    client.setReportHandler({
+      ignore: (r) => {
+        seen.push(r.report.severity);
+        return false;
+      },
+    });
+    await client.logException(new Error('x'));
+    expect(seen).toEqual(['low']);
   });
 });

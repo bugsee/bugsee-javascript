@@ -287,6 +287,7 @@ export {
   FAIL_CLOSED_BOOLEAN_OPTION,
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
+  IGNORE_ERRORS_OPTION_KEY,
   type OptionDefinition,
   type ResolvedLaunchOptions,
   resolveFailClosedBoolean,
@@ -305,6 +306,7 @@ export {
   type RateLimiterOptions,
 } from './rate-limiter';
 export { RELAUNCH_KEPT_OPTIONS, relaunchWith } from './relaunch';
+export type { IgnoreErrorRule } from './report-ignore';
 export {
   type ReportMarker,
   type ReportMarkerStore,
