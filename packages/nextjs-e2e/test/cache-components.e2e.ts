@@ -12,7 +12,7 @@ const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = join(pkgDir, 'fixtures', 'cache-components');
 const nodeModules = join(appDir, 'node_modules');
 const nextBin = join(nodeModules, 'next', 'dist', 'bin', 'next');
-const PORT = 3917;
+const PORT = 20_000 + Math.floor(Math.random() * 20_000);
 
 describe('@bugsee/nextjs — Next 16 cacheComponents server log', () => {
   let server: ChildProcess | undefined;
@@ -27,7 +27,10 @@ describe('@bugsee/nextjs — Next 16 cacheComponents server log', () => {
     for (const dep of ['react', 'react-dom']) {
       symlinkSync(join(pkgDir, 'node_modules', dep), join(nodeModules, dep));
     }
-    symlinkSync(join(pkgDir, 'node_modules', '@bugsee', 'nextjs'), join(nodeModules, '@bugsee', 'nextjs'));
+    symlinkSync(
+      join(pkgDir, 'node_modules', '@bugsee', 'nextjs'),
+      join(nodeModules, '@bugsee', 'nextjs'),
+    );
     // The OTel SDK peers the zero-config provider needs (optional peers of @bugsee/nextjs, installed as its devDeps).
     symlinkSync(
       join(pkgDir, '..', 'nextjs', 'node_modules', '@opentelemetry'),
@@ -43,7 +46,8 @@ describe('@bugsee/nextjs — Next 16 cacheComponents server log', () => {
     server = spawn(process.execPath, [nextBin, 'start', '-p', String(PORT)], { cwd: appDir, env });
     server.stdout?.on('data', (c) => (log += String(c)));
     server.stderr?.on('data', (c) => (log += String(c)));
-    for (let i = 0; i < 100 && !log.includes('Ready'); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 100 && !log.includes('Ready'); i++)
+      await new Promise((r) => setTimeout(r, 100));
   });
 
   afterAll(() => {

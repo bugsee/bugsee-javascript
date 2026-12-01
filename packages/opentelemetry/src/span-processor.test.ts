@@ -290,7 +290,9 @@ describe('createBugseeSpanProcessor — option forwarding + defaults', () => {
 
   it('uses a real wall clock when none is injected — the Performance API, never Date.now (#259)', () => {
     let perfNow = 0;
-    const perf = vi.spyOn((globalThis as unknown as { performance: { now(): number } }).performance, 'now').mockImplementation(() => perfNow);
+    const perf = vi
+      .spyOn((globalThis as unknown as { performance: { now(): number } }).performance, 'now')
+      .mockImplementation(() => perfNow);
     const dateNow = vi.spyOn(Date, 'now');
     try {
       const emitted: TransactionWire[] = [];

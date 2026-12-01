@@ -1,1 +1,3 @@
-export default function P() { return <main>hi</main>; }
+export default function P() {
+  return <main>hi</main>;
+}

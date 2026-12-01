@@ -50,8 +50,9 @@ export interface OtelIdGenerator {
 /** Read four 32-bit seed words once, at construction. Web Crypto when present, `Math.random` otherwise. */
 function drawSeed(): [number, number, number, number] {
   const words = new Uint32Array(4);
-  const webCrypto = (globalThis as unknown as { crypto?: { getRandomValues?(a: Uint32Array): unknown } })
-    .crypto;
+  const webCrypto = (
+    globalThis as unknown as { crypto?: { getRandomValues?(a: Uint32Array): unknown } }
+  ).crypto;
   if (webCrypto?.getRandomValues) webCrypto.getRandomValues(words);
   else for (let i = 0; i < 4; i++) words[i] = Math.floor(Math.random() * 0x1_0000_0000);
   return [words[0]!, words[1]!, words[2]!, words[3]!];
@@ -85,7 +86,8 @@ export function createIdGenerator(seed: readonly number[] = drawSeed()): OtelIdG
   const hex = (words: number): string => {
     let out = '';
     for (let i = 0; i < words; i++) out += next().toString(16).padStart(8, '0');
-    return out;
+    // W3C trace-context: an all-zero id is invalid (the SDK default forces the last digit to 1 the same way)
+    return /^0+$/.test(out) ? `${out.slice(0, -1)}1` : out;
   };
   return { generateTraceId: () => hex(4), generateSpanId: () => hex(2) };
 }
@@ -103,8 +105,14 @@ type ProviderCtor = new (options: {
 /** The module loaders {@link loadOtelModules} uses — injectable so every install shape is testable. */
 export interface OtelImporters {
   api(): Promise<{
-    trace: { setGlobalTracerProvider(provider: never): boolean; setSpan?(ctx: never, span: never): unknown };
-    context?: { active(): unknown; with(ctx: never, fn: never, thisArg?: never, ...args: never[]): unknown };
+    trace: {
+      setGlobalTracerProvider(provider: never): boolean;
+      setSpan?(ctx: never, span: never): unknown;
+    };
+    context?: {
+      active(): unknown;
+      with(ctx: never, fn: never, thisArg?: never, ...args: never[]): unknown;
+    };
   }>;
   /**
    * `AsyncLocalStorage.snapshot()` — captured when the provider is built (from `register()`, outside any request) so
@@ -120,7 +128,10 @@ export interface OtelImporters {
 type Fn = (...args: never[]) => unknown;
 interface MinimalApi {
   trace: { setSpan(ctx: never, span: never): unknown };
-  context: { active(): unknown; with(ctx: never, fn: never, thisArg?: never, ...args: never[]): unknown };
+  context: {
+    active(): unknown;
+    with(ctx: never, fn: never, thisArg?: never, ...args: never[]): unknown;
+  };
 }
 interface MinimalTracer {
   startSpan(name: string, options?: unknown, ctx?: unknown): unknown;
@@ -147,7 +158,9 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
         if (prop === 'startSpan') return startSpan;
         if (prop === 'startActiveSpan') {
           return (name: string, ...rest: unknown[]): unknown => {
-            const fn = rest[rest.length - 1] as Fn;
+            // Mirror the SDK's own overloads: (name, fn) | (name, opts, fn) | (name, opts, ctx, fn); name alone is a no-op.
+            if (rest.length < 1) return undefined;
+            const fn = (rest.length >= 3 ? rest[2] : rest[rest.length - 1]) as Fn;
             const options = rest.length > 1 ? rest[0] : undefined;
             const ctx = rest.length > 2 ? rest[1] : undefined;
             const parent = ctx ?? api.context.active();
@@ -168,7 +181,9 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
     get(target, prop, receiver) {
       if (prop === 'getTracer') {
         return (...args: unknown[]): unknown =>
-          wrapTracer((target as { getTracer: Fn }).getTracer(...(args as never[])) as MinimalTracer);
+          wrapTracer(
+            (target as { getTracer: Fn }).getTracer(...(args as never[])) as MinimalTracer,
+          );
       }
       const value = Reflect.get(target, prop, receiver) as unknown;
       return typeof value === 'function' ? (value as Fn).bind(target) : value;
@@ -205,8 +220,13 @@ export async function loadOtelModules(
     return {
       setGlobalTracerProvider: (provider) => api.trace.setGlobalTracerProvider(provider as never),
       createProvider: (spanProcessors) => {
-        const provider = new ProviderClass({ spanProcessors, idGenerator: createIdGenerator() }) as object;
-        return snapshot === undefined || api.context === undefined || api.trace.setSpan === undefined
+        const provider = new ProviderClass({
+          spanProcessors,
+          idGenerator: createIdGenerator(),
+        }) as object;
+        return snapshot === undefined ||
+          api.context === undefined ||
+          api.trace.setSpan === undefined
           ? provider
           : wrapProvider(provider, api as MinimalApi, snapshot);
       },

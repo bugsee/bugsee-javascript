@@ -1,1 +1,5 @@
-export default { cacheComponents: true, partialPrefetching: true, typescript:{ignoreBuildErrors:true} };
+export default {
+  cacheComponents: true,
+  partialPrefetching: true,
+  typescript: { ignoreBuildErrors: true },
+};

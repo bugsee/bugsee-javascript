@@ -352,6 +352,12 @@ describe('createIdGenerator (prerender-safe ids, #259)', () => {
     }
   });
 
+  it('repairs an all-zero draw (invalid per W3C) by forcing the last digit to 1', () => {
+    // xoshiro128** emits 0 whenever s1 is 0; seed [a,0,a,b] keeps s1 at 0 across two steps -> a zero span id.
+    const gen = createIdGenerator([7, 0, 7, 9]);
+    expect(gen.generateSpanId()).toBe('0000000000000001');
+  });
+
   it('produces no collisions over many ids', () => {
     const gen = createIdGenerator();
     const ids = new Set<string>();
@@ -399,12 +405,20 @@ describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)'
   // A recording tracer + a provider with an extra method, to observe what the wrapper does around them.
   const log: string[] = [];
   let inSnapshot = false;
+  let current = ROOT_CONTEXT;
+  const setCurrent = (next: typeof ROOT_CONTEXT) => {
+    const prev = current;
+    current = next;
+    return prev;
+  };
   const snapshot = <R>(fn: () => R): R => {
     log.push('snapshot:enter');
     inSnapshot = true;
+    const outside = setCurrent(ROOT_CONTEXT); // a real snapshot restores the EMPTY registration-time stores
     try {
       return fn();
     } finally {
+      setCurrent(outside);
       inSnapshot = false;
       log.push('snapshot:exit');
     }
@@ -442,7 +456,7 @@ describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)'
 
   // A minimal synchronous context manager (the API default is a no-op that never propagates).
   beforeEach(() => {
-    let current = ROOT_CONTEXT;
+    current = ROOT_CONTEXT;
     context.setGlobalContextManager({
       active: () => current,
       with: (ctx: never, fn: (...a: never[]) => unknown, thisArg: unknown, ...args: never[]) => {
@@ -509,7 +523,22 @@ describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)'
     const three = tracer.startActiveSpan('b', { kind: 3 }, parent, (s: any) => s);
     expect(three.opts).toEqual({ kind: 3 });
     expect(three.ctx).toBe(parent);
+    const sym = Symbol.for('p');
+    let seenValue: unknown;
+    tracer.startActiveSpan('c', {}, parent, () => {
+      seenValue = context.active().getValue(sym); // the EXPLICIT parent (plus span) is what the callback runs under
+    });
+    expect(seenValue).toBe(1);
     expect(trace.getSpan(context.active())).toBeUndefined(); // nothing leaks after fn returns
+  });
+
+  it('mirrors the SDK overloads: name alone is a no-op, a 4th argument is the callback', async () => {
+    const tracer = (await wrapped()).getTracer('t') as any;
+    expect(tracer.startActiveSpan('only')).toBeUndefined();
+    expect(log).toEqual([]); // no span was started
+    const fn = vi.fn((s: unknown) => s);
+    tracer.startActiveSpan('a', {}, context.active(), fn, 'extra');
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it('passes every other tracer/provider member through untouched', async () => {
