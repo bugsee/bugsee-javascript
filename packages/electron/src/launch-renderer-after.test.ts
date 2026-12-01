@@ -54,7 +54,7 @@ describe('launchRenderer — ReportHandler.after on the injected renderer pipeli
     } as never);
     const handshake = (): void =>
       control?.(encodeControl({ command: 'session', sessionId: 'main-session', blackout: false }));
-    return { client, posted, handshake };
+    return { client, posted, handshake, control: (raw: string) => control?.(raw) };
   };
 
   it('runs once, BEFORE the incident is forwarded to main, and the forwarded incident carries its edits', async () => {
@@ -75,12 +75,33 @@ describe('launchRenderer — ReportHandler.after on the injected renderer pipeli
     await client.stop();
   });
 
-  it('is also called when the pipeline cannot deliver yet (before the handshake): the report exists either way', async () => {
-    const { client } = await launchReal();
+  it('is also called when the pipeline cannot deliver yet (before the handshake): the report is held, then delivered', async () => {
+    const { client, posted, handshake } = await launchReal();
     const after = vi.fn();
     client.setReportHandler({ after });
-    await client.logException(new Error('early boom'));
+    const pending = client.logException(new Error('early boom'));
+    await Promise.resolve();
+    expect(posted.filter((raw) => raw.includes('early boom'))).toEqual([]); // held, not lost
+    handshake();
+    await pending;
     expect(after).toHaveBeenCalledTimes(1);
+    expect(posted.some((raw) => raw.includes('early boom'))).toBe(true);
     await client.stop();
+  });
+  it('stop() before the handshake fails the held incident at once (real core drains pending reports first)', async () => {
+    const { client, posted } = await launchReal();
+    const pending = client.logException(new Error('stop boom'));
+    const started = Date.now();
+    await client.stop();
+    expect(Date.now() - started).toBeLessThan(2000); // not the 10 s handshake timeout
+    expect(await pending).toEqual({ ok: false });
+    expect(posted.some((raw) => raw.includes('stop boom'))).toBe(false);
+  });
+
+  it('a main control stop before the handshake also fails the held incident at once', async () => {
+    const { client, control } = await launchReal();
+    const pending = client.logException(new Error('ctl boom'));
+    control(encodeControl({ command: 'stop' }));
+    expect(await pending).toEqual({ ok: false });
   });
 });

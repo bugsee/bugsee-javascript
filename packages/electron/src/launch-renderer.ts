@@ -148,8 +148,8 @@ async function launchRendererOnce(
   // Incidents are FORWARDED to main, never uploaded here: this renderer's capture lives in the main store,
   // so a locally-assembled bundle would be empty and land under a foreign session id.
   // `handshaken` gates delivery — before the session handshake there is
-  // no main session to attribute an incident to, so the pipeline reports failure rather than posting into
-  // the void. A caller cannot override this: ours is spread AFTER the caller's options, so an override —
+  // no main session to attribute an incident to, so the pipeline HOLDS the incident until the handshake
+  // (flushed in `onSession`), and only fails it if the handshake never comes (timeout + onError). A caller cannot override this: ours is spread AFTER the caller's options, so an override —
   // which would silently restore the broken local-upload path — is simply ignored. (An earlier version also
   // destructured the caller's value away; that was redundant, and a mutation proved it: removing the strip
   // changed nothing, because the ordering already decides.)
@@ -212,6 +212,13 @@ async function launchRendererOnce(
     ) || carriedBlackout;
   // What the application has been TOLD (BlackoutStarted/Ended): main's or the app's blackout, never the hold.
   let announced = appDark; // the browser launch announced a startInBlackout itself
+  // A stop (the app's, or main's control `stop`) must not wait out the handshake timeout on held incidents:
+  // the core drains pending reports before it stops.
+  const coreStop = client.stop.bind(client);
+  client.stop = (...args: Parameters<Bugsee['stop']>): ReturnType<Bugsee['stop']> => {
+    triggerPipeline.abandon();
+    return coreStop(...args);
+  };
   const blackoutState = client.getService(BlackoutToken);
   const apply = (): void => {
     // Every transition here is silent: this function alone decides which ones the application hears about.
@@ -302,6 +309,8 @@ async function launchRendererOnce(
         // applied just before this, so a dark owner keeps the renderer dark with no gap).
         hold = false;
         apply();
+        // Incidents reported before this reply were held; main has a session to attribute them to now.
+        triggerPipeline.flush();
         onSessionId?.(id);
       },
       // The owner's blackout (broadcast, and carried by the session reply): applied through the same state

@@ -18,8 +18,9 @@ import { ELECTRON_PER_WINDOW_TRACES, ELECTRON_RENDERER_HOST_OWNED_TRACES } from 
 function fakeLaunch() {
   const blackout = createBlackoutState();
   const lifecycle: string[] = [];
+  const stopSpy = vi.fn(() => Promise.resolve(true));
   const client = {
-    stop: vi.fn(() => Promise.resolve(true)),
+    stop: stopSpy,
     flush: vi.fn(() => Promise.resolve(true)),
     getService: vi.fn((token: unknown) => (token === BlackoutToken ? blackout : undefined)),
     // What the real client does: refused while not launched; the core state change; events from the
@@ -53,6 +54,7 @@ function fakeLaunch() {
   return {
     launch: launch as never,
     client,
+    stopSpy,
     blackout,
     lifecycle,
     get received() {
@@ -327,7 +329,7 @@ describe('launchRenderer', () => {
     const b = fakeBridge();
     await launchRenderer('tok', { launch: f.launch, bridge: b.bridge });
     b.drive(encodeControl({ command: 'stop' }));
-    expect(f.client.stop).toHaveBeenCalledTimes(1);
+    expect(f.stopSpy).toHaveBeenCalledTimes(1);
   });
 
   it('a main→renderer flush flushes the renderer client', async () => {
@@ -446,7 +448,7 @@ describe('launchRenderer — incidents forward instead of uploading', () => {
     expect(typeof (injected?.triggerPipeline as { report?: unknown })?.report).toBe('function');
   });
 
-  it('cannot deliver before the session handshake, and can after', async () => {
+  it('holds an incident reported before the session handshake and delivers it when the handshake lands', async () => {
     // Before the handshake there is no converged session to attribute an incident to.
     const posted: string[] = [];
     let injected:
@@ -464,13 +466,45 @@ describe('launchRenderer — incidents forward instead of uploading', () => {
     });
     const req = { source: { type: 'crash', mechanism: 'uncaught' }, report: { summary: 'boom' } };
 
-    expect(await injected?.triggerPipeline.report(req)).toEqual({ ok: false });
+    // Reported BEFORE the handshake: held, not failed and not posted.
+    const early = injected?.triggerPipeline.report(req);
     expect(posted).toEqual([]);
 
     harness.drive(JSON.stringify({ k: 'control', c: 'session', sid: 'main-session' }));
-    expect(await injected?.triggerPipeline.report(req)).toEqual({ ok: true });
+    // The handshake delivers the held incident.
+    expect(await early).toEqual({ ok: true });
     expect(posted).toHaveLength(1);
     expect(JSON.parse(posted[0] as string).k).toBe('report');
+    expect(await injected?.triggerPipeline.report(req)).toEqual({ ok: true });
+    expect(posted).toHaveLength(2);
+  });
+});
+
+describe('launchRenderer — incidents held across stop', () => {
+  it('client.stop() fails held incidents at once instead of waiting out the handshake timeout', async () => {
+    const posted: string[] = [];
+    const errors: unknown[] = [];
+    let injected:
+      | { triggerPipeline: { report: (r: unknown) => Promise<{ ok: boolean }> } }
+      | undefined;
+    const coreStop = vi.fn(() => Promise.resolve(true));
+    const fakeLaunch = (async (_t: string, o: never) => {
+      injected = o as never;
+      return { client: { ...minimalClient(), stop: coreStop }, internals: undefined };
+    }) as never;
+    const harness = fakeBridge();
+    const client = await launchRenderer('tok', {
+      bridge: harness.bridge,
+      launch: fakeLaunch,
+      post: (r) => posted.push(r),
+      onError: (e) => errors.push(e),
+    });
+    const held = injected?.triggerPipeline.report({ source: {}, report: { summary: 'x' } });
+    await client.stop();
+    expect(await held).toEqual({ ok: false });
+    expect(coreStop).toHaveBeenCalledTimes(1);
+    expect(posted).toEqual([]);
+    expect(errors).toEqual([]);
   });
 });
 
@@ -911,7 +945,7 @@ describe("launchRenderer - a stopped client's handler is inert after a re-run", 
     expect(sessions).toEqual([]);
     expect(f.blackout.isActive()).toBe(false);
     expect(f.client.flush).not.toHaveBeenCalled();
-    expect(f.client.stop).not.toHaveBeenCalled();
+    expect(f.stopSpy).not.toHaveBeenCalled();
     expect(f.lifecycle).toEqual([]);
   });
 });

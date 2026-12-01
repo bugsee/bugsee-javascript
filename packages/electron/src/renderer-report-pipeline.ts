@@ -24,46 +24,125 @@ export interface ElectronRendererReportPipelineOptions {
   post: (raw: string) => void;
   /**
    * Whether the bridge is usable — i.e. the preload exposed it and the handshake completed. When it is not,
-   * the incident cannot be delivered and `report` resolves `{ ok: false }` rather than claiming success for
-   * something nothing received (honest failure semantics).
+   * the incident is HELD until `flush()`; if that never happens it resolves `{ ok: false }` (and `onError`
+   * fires) rather than claiming success for something nothing received (honest failure semantics).
    */
   canDeliver: () => boolean;
   /** Wall-clock ms source. Default `Date.now`. */
   wallNow?: () => number;
   /** Internal-error sink; a post failure must never propagate into the host app's error handling. */
   onError?: (error: unknown) => void;
+  /**
+   * How long an incident reported BEFORE the handshake waits for it. Default 10 000 ms. On expiry the queued
+   * incidents resolve `{ ok: false }` and `onError` is told the handshake never came (typically the preload
+   * bridge is missing: `@bugsee/electron/preload` was not loaded, or failed to load in a sandboxed window).
+   */
+  handshakeTimeoutMs?: number;
+  /** Most incidents held before the handshake; later ones resolve `{ ok: false }` at once. Default 10 (main's per-window incident rate limit). */
+  maxQueued?: number;
+  /** Timer seams (tests). Default `globalThis.setTimeout` / `clearTimeout`. */
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
 }
 
 export interface ElectronRendererReportPipeline {
   /** Forward an incident to main. Resolves once handed to the bridge — main owns delivery. */
   report(request: ReportingRequest): Promise<UploadResult>;
+  /** Deliver every incident held while the handshake was pending. Call once `canDeliver()` turns true. */
+  flush(): void;
+  /** Fail every held incident at once (`{ ok: false }`, no error): the owning client stopped, nothing will deliver. */
+  abandon(): void;
 }
+
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_QUEUED = 10; // main's per-window incident rate limit: holding more would be reported delivered, then dropped
 
 /** Build the renderer trigger pipeline: forward incidents UP, never upload locally. */
 export function createElectronRendererReportPipeline(
   options: ElectronRendererReportPipelineOptions,
 ): ElectronRendererReportPipeline {
   const wallNow = options.wallNow ?? ((): number => Date.now());
+  const timeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  const maxQueued = options.maxQueued ?? DEFAULT_MAX_QUEUED;
+  const setTimer = options.setTimer ?? ((fn, ms): unknown => setTimeout(fn, ms));
+  const clearTimer = options.clearTimer ?? ((h): void => clearTimeout(h as never));
+  // Incidents reported before the handshake: held (not dropped) so an early `logException` still reaches main.
+  let queue: Array<{ request: ReportingRequest; resolve: (r: UploadResult) => void }> = [];
+  let timer: unknown;
+
+  // A throwing host `onError` must never strand held incidents or abort a flush.
+  const notify = (error: unknown): void => {
+    try {
+      options.onError?.(error);
+    } catch {
+      // swallowed: the sink is the host's, and a failure there is not ours to propagate
+    }
+  };
+
+  const send = (request: ReportingRequest): UploadResult => {
+    try {
+      // `source` carries the mechanism (uncaught / unhandledrejection / programmatic), which main preserves
+      // — that attribution is the whole point, and re-filing through `logException` on the main side would
+      // destroy it.
+      // Binary user attachments do not survive JSON as typed arrays, so they cross as base64 (main decodes).
+      options.post(encodeReport(request.source, encodeRequestForMarker(request).report, wallNow()));
+    } catch (error) {
+      notify(error);
+      return { ok: false };
+    }
+    return { ok: true };
+  };
+
   return {
     report(request: ReportingRequest): Promise<UploadResult> {
-      if (!options.canDeliver()) {
-        // No bridge: say so. Reporting `{ok:true}` here would tell an app awaiting `logException` that its
-        // incident was delivered when nothing received it.
+      if (options.canDeliver()) {
+        return Promise.resolve(send(request));
+      }
+      if (queue.length >= maxQueued) {
         return Promise.resolve({ ok: false });
       }
-      try {
-        // `source` carries the mechanism (uncaught / unhandledrejection / programmatic), which main preserves
-        // — that attribution is the whole point, and re-filing through `logException` on the main side would
-        // destroy it.
-        // Binary user attachments do not survive JSON as typed arrays, so they cross as base64 (main decodes).
-        options.post(
-          encodeReport(request.source, encodeRequestForMarker(request).report, wallNow()),
-        );
-      } catch (error) {
-        options.onError?.(error);
-        return Promise.resolve({ ok: false });
+      return new Promise<UploadResult>((resolve) => {
+        queue.push({ request, resolve });
+        timer ??= setTimer(() => {
+          timer = undefined;
+          const expired = queue;
+          queue = [];
+          for (const item of expired) {
+            item.resolve({ ok: false });
+          }
+          {
+            notify(
+              new Error(
+                `Bugsee Electron renderer: no session handshake from the main process within ${timeoutMs} ms; ` +
+                  `${expired.length} incident(s) not delivered. Is @bugsee/electron/preload loaded in this window ` +
+                  '(a sandboxed preload must be bundled), and is launchMain running?',
+              ),
+            );
+          }
+        }, timeoutMs);
+      });
+    },
+    abandon(): void {
+      if (timer !== undefined) {
+        clearTimer(timer);
+        timer = undefined;
       }
-      return Promise.resolve({ ok: true });
+      const held = queue;
+      queue = [];
+      for (const item of held) {
+        item.resolve({ ok: false });
+      }
+    },
+    flush(): void {
+      if (timer !== undefined) {
+        clearTimer(timer);
+        timer = undefined;
+      }
+      const held = queue;
+      queue = [];
+      for (const item of held) {
+        item.resolve(send(item.request));
+      }
     },
   };
 }
