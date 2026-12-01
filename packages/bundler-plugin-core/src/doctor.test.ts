@@ -152,6 +152,18 @@ describe('diagnoseBuildOutput', () => {
     expect(ids(report)).toContain('stamp.missing-registration');
   });
 
+  it('a Bun pair after inject (raw map id, dashed registration) has no stamp errors; a non-UUID map id keeps its lowercase', async () => {
+    const bun = 'EAFE931F48FE85FA64756E2164756E21';
+    put('app.js', `console.log(1);${stamp(ID_A)}`.replace(`debugId=${ID_A}`, `debugId=${bun}`));
+    put('app.js.map', mapJson({ debugId: bun }));
+    expect((await run()).findings.filter((f) => f.id.startsWith('stamp.'))).toEqual([]);
+    put('app.js.map', mapJson({ debugId: 'NOT-A-UUID' }));
+    const bad = await run();
+    expect(bad.findings.find((f) => f.id === 'stamp.map-id-mismatch')?.details).toMatchObject({
+      mapDebugId: 'not-a-uuid',
+    });
+  });
+
   it('stamp.missing-debug-id: an unstamped bundle WITH a map is an error', async () => {
     put('app.js', 'console.log(1);\n//# sourceMappingURL=app.js.map');
     put('app.js.map', mapJson());

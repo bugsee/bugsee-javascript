@@ -10,7 +10,7 @@
 // (leave the asset alone in-build, restore the file after emit) is the caller's.
 import path, { posix } from 'node:path';
 import { parse } from 'acorn';
-import { readDebugId } from './debug-ids';
+import { normalizeDebugId, readDebugId } from './debug-ids';
 
 /** One thing that is wrong with a stamped asset. */
 export interface StampIssue {
@@ -162,7 +162,7 @@ function mapDebugId(bytes: Buffer): string | null | undefined {
     return null;
   }
   const id = (parsed as { debugId?: unknown }).debugId;
-  return typeof id === 'string' && id !== '' ? id : undefined;
+  return typeof id === 'string' && id !== '' ? (normalizeDebugId(id) ?? id) : undefined;
 }
 
 /**

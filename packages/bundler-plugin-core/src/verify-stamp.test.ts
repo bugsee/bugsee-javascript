@@ -331,6 +331,45 @@ describe('verifyStampedPairs — a build as it is on disk, after the bundler wro
   });
 });
 
+describe('Bun-spelled map debugId (#264)', () => {
+  const BUN = 'B039C7FBD9585FE6B76F136179E9A728'; // ID, undashed uppercase
+  const stampedBun = buf(`x();\n//# sourceMappingURL=a.js.map\n${STUB}`);
+  const bunMap = buf(mapJson({ debugId: BUN }));
+
+  it('verifyStampedPairs treats it as the same id as the bundle comment', () => {
+    expect(
+      verifyStampedPairs(
+        new Map([
+          ['/o/a.js', stampedBun],
+          ['/o/a.js.map', bunMap],
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it('verifyStamp treats it as the same id, changed and unchanged bundles alike', () => {
+    const before = new Map([['a.js', buf('x();\n//# sourceMappingURL=a.js.map\n')]]);
+    const after = new Map([
+      ['a.js', stampedBun],
+      ['a.js.map', bunMap],
+    ]);
+    expect(verifyStamp(before, after)).toEqual([]);
+    expect(verifyStamp(after, after)).toEqual([]);
+  });
+
+  it('still flags a genuinely different id', () => {
+    const other = buf(mapJson({ debugId: OTHER_ID.replaceAll('-', '').toUpperCase() }));
+    expect(
+      verifyStampedPairs(
+        new Map([
+          ['/o/a.js', stampedBun],
+          ['/o/a.js.map', other],
+        ]),
+      ),
+    ).toEqual([{ name: '/o/a.js.map', reason: expect.stringMatching(/does not match/) }]);
+  });
+});
+
 describe('formatIssues', () => {
   it('lists the first three and counts the rest', () => {
     const issues = ['a', 'b', 'c', 'd', 'e'].map((name) => ({ name, reason: `bad ${name}` }));

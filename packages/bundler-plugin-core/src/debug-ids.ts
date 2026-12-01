@@ -50,8 +50,8 @@ const MAX_DEPTH = 6;
 /**
  * The debug-id a bundle carries, or undefined when it was never stamped.
  *
- * Mirrors the CLI's own reader (`existing_debug_id`): the LAST stamp wins, the next 36 characters are
- * the id, and anything that does not parse as a UUID is no id at all — a hand-edited or truncated
+ * Mirrors the CLI's own reader (`existing_debug_id`): the LAST stamp wins, the id is the run of hex/hyphen
+ * characters after it (36 for inject's hyphenated form, 32 for Bun's simple form), and anything that does not parse as a UUID is no id at all — a hand-edited or truncated
  * comment must not become an input to the build's identity.
  */
 export function readDebugId(content: string): string | undefined {
@@ -61,7 +61,9 @@ export function readDebugId(content: string): string | undefined {
   }
   // Hyphenated (inject) or 32-hex simple (Bun's bundler): take the whole hex/hyphen run so a 33-hex
   // or 37-char run is refused rather than truncated into a plausible id.
-  const token = /^[0-9a-fA-F-]*/.exec(content.slice(at + PREFIX.length).trimStart())?.[0] ?? '';
+  const token = (
+    /^[0-9a-fA-F-]*/.exec(content.slice(at + PREFIX.length).trimStart()) as RegExpExecArray
+  )[0];
   return normalizeDebugId(token);
 }
 

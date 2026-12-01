@@ -72,6 +72,10 @@ describe('readDebugId, Bun spelling', () => {
     );
   });
 
+  it('refuses a 37-char hyphenated run rather than truncating it', () => {
+    expect(readDebugId(`x;\n//# debugId=${ID_A}0\n`)).toBeUndefined();
+  });
+
   it('refuses a 33-hex or 31-hex run', () => {
     expect(readDebugId(`x;\n//# debugId=${BUN}0\n`)).toBeUndefined();
     expect(readDebugId(`x;\n//# debugId=${BUN.slice(1)}\n`)).toBeUndefined();
