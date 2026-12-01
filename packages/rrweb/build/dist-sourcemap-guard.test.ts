@@ -132,6 +132,13 @@ describe('dist source-map-comment guard', () => {
       expect(out).toContain('TS1362');
     });
 
+    it('inlines exactly one copy of the rrweb types', () => {
+      const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
+      expect(dts.match(/declare enum EventType\b/g)).toHaveLength(1);
+      // the inlined rrweb `recordOptions` plus the Bugsee-augmented alias of it
+      expect(dts.match(/\btype recordOptions(?:\$\d+)?<T/g)).toHaveLength(2);
+    });
+
     it('d.ts value exports match the JS exports (EventType is type-only)', () => {
       const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
       expect(dts).toMatch(/^export \{ record \};$/m);

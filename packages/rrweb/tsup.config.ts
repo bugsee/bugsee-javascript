@@ -34,7 +34,13 @@ export default defineConfig({
     resolve: true,
     // One physical copy of @rrweb/types: reached through different conditions (src, the vendored
     // record typings, rrweb's own d.ts) it was inlined three times as incompatible types.
-    compilerOptions: { paths: { '@rrweb/types': ['./node_modules/@rrweb/types/dist/index.d.ts'] } },
+    compilerOptions: {
+      paths: {
+        '@rrweb/types': ['./node_modules/@rrweb/types/dist/index.d.ts'],
+        // Same for rrweb itself (reached from src and from the vendored record typings).
+        rrweb: ['./node_modules/rrweb/dist/rrweb.d.ts'],
+      },
+    },
   },
   // The vendored bundle inlines a worker as a template literal ending in a sourceMappingURL comment; see
   // strip-inline-sourcemap.ts (Angular's esbuild builder would otherwise cut the closing backtick).
@@ -51,7 +57,13 @@ export default defineConfig({
     for (const name of ['index.d.ts', 'index.d.cts']) {
       const f = join(outDir, name);
       let dts = '';
-      for (let i = 0; i < 3000 && !/^export \{ [^}]*\bEventType\b[^}]* \};$/m.test(dts); i++) {
+      // Done once both export lists are there (a stale file never has them: it is removed at config load);
+      // typeOnlyEnumExport then throws a precise error if the inliner stopped promoting EventType.
+      for (
+        let i = 0;
+        i < 600 && !(/^export \{ /m.test(dts) && /^export type \{ /m.test(dts));
+        i++
+      ) {
         await new Promise((r) => setTimeout(r, 100));
         dts = existsSync(f) ? readFileSync(f, 'utf8') : '';
       }
