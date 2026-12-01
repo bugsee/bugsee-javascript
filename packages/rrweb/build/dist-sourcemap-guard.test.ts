@@ -158,6 +158,10 @@ describe('dist source-map-comment guard', () => {
       expect(tsc.lines.filter((l) => l.startsWith('index.d.ts'))).toEqual([]);
       // the run really executed (value.ts's expected TS1362 proves tsc ran and reported)
       expect(tsc.out).toContain('TS1362');
+      // catch-all (as strict as the former one-file-per-run form): the ONLY diagnostic anywhere, including
+      // unprefixed option errors and errors located in lib/@types files, is value.ts's expected TS1362
+      expect(tsc.lines.length).toBeGreaterThan(0);
+      expect(tsc.lines.every((l) => l.startsWith('value.ts') && l.includes('TS1362'))).toBe(true);
     });
 
     for (const [file, format] of [
