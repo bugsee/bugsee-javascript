@@ -141,6 +141,17 @@ describe('diagnoseBuildOutput', () => {
     expect(ids(report)).not.toContain('output.no-js');
   });
 
+  it('a Bun-built pair (undashed uppercase debugId on both sides) is stamped, not "missing" (#264)', async () => {
+    const bun = 'EAFE931F48FE85FA64756E2164756E21';
+    put('app.js', `console.log(1);\n\n//# debugId=${bun}\n`);
+    put('app.js.map', mapJson({ debugId: bun }));
+    const report = await run();
+    expect(ids(report)).not.toContain('stamp.missing-debug-id');
+    expect(ids(report)).not.toContain('stamp.map-id-mismatch');
+    expect(ids(report)).not.toContain('stamp.map-no-debug-id');
+    expect(ids(report)).toContain('stamp.missing-registration');
+  });
+
   it('stamp.missing-debug-id: an unstamped bundle WITH a map is an error', async () => {
     put('app.js', 'console.log(1);\n//# sourceMappingURL=app.js.map');
     put('app.js.map', mapJson());

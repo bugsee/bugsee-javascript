@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { collectDebugIds, collectDebugIdsOf, readDebugId } from './debug-ids';
+import { collectDebugIds, collectDebugIdsOf, normalizeDebugId, readDebugId } from './debug-ids';
 
 // The exact tail `bugsee-cli sourcemaps inject` appends (src/inject/mod.rs, `runtime_stub`).
 const stub = (id: string): string =>
@@ -37,6 +37,44 @@ describe('readDebugId', () => {
     // not become an input to the build id.
     expect(readDebugId('x;\n//# debugId=not-a-uuid-at-all\n')).toBeUndefined();
     expect(readDebugId('x;\n//# debugId=0f3c2a1e-7b1d\n')).toBeUndefined();
+  });
+});
+
+describe('normalizeDebugId', () => {
+  it('lowercases a hyphenated UUID and hyphenates a 32-hex simple one', () => {
+    expect(normalizeDebugId(ID_A.toUpperCase())).toBe(ID_A);
+    expect(normalizeDebugId(ID_A.replaceAll('-', '').toUpperCase())).toBe(ID_A);
+  });
+
+  it('returns undefined for anything else', () => {
+    for (const bad of [
+      '',
+      'nope',
+      ID_A.slice(0, 35),
+      `${ID_A}0`,
+      ID_A.replaceAll('-', '').slice(1),
+    ]) {
+      expect(normalizeDebugId(bad)).toBeUndefined();
+    }
+  });
+});
+
+describe('readDebugId, Bun spelling', () => {
+  // `bun build --sourcemap=external` stamps a 32-hex undashed, UPPERCASE id (issue #264).
+  const BUN = 'EAFE931F48FE85FA64756E2164756E21';
+  const DASHED = 'eafe931f-48fe-85fa-6475-6e2164756e21';
+
+  it('reads it in the dashed lowercase spelling inject registers', () => {
+    expect(readDebugId(`x;\n//# debugId=${BUN}\n`)).toBe(DASHED);
+    expect(readDebugId(`x;\n//# debugId=${BUN}`)).toBe(DASHED);
+    expect(readDebugId(`x;\n//# debugId=${BUN.toLowerCase()}\n//# sourceMappingURL=a.map`)).toBe(
+      DASHED,
+    );
+  });
+
+  it('refuses a 33-hex or 31-hex run', () => {
+    expect(readDebugId(`x;\n//# debugId=${BUN}0\n`)).toBeUndefined();
+    expect(readDebugId(`x;\n//# debugId=${BUN.slice(1)}\n`)).toBeUndefined();
   });
 });
 

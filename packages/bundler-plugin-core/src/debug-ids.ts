@@ -15,6 +15,24 @@ const PREFIX = '//# debugId=';
 /** A canonical hyphenated UUID — what the CLI's `Uuid::parse_str` accepts and prints. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** The simple (undashed) 32-hex spelling `bun build` stamps (`uuid::Uuid::parse_str` accepts it too). */
+const SIMPLE_RE = /^[0-9a-f]{32}$/;
+
+/**
+ * The canonical (hyphenated, lowercase) spelling of a debug-id, or undefined when it is not a UUID.
+ * Bun's bundler writes its own undashed uppercase `//# debugId=` (issue #264); every comparison and
+ * registration here uses the dashed lowercase form so the two spellings are one id.
+ */
+export function normalizeDebugId(raw: string): string | undefined {
+  const id = raw.toLowerCase();
+  if (UUID_RE.test(id)) {
+    return id;
+  }
+  return SIMPLE_RE.test(id)
+    ? `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`
+    : undefined;
+}
+
 /** The extensions inject stamps (`inject_paths`: `.js`/`.cjs`/`.mjs`). */
 const STAMPED = /\.[cm]?js$/i;
 
@@ -41,12 +59,10 @@ export function readDebugId(content: string): string | undefined {
   if (at === -1) {
     return undefined;
   }
-  const token = content
-    .slice(at + PREFIX.length)
-    .trimStart()
-    .slice(0, 36)
-    .toLowerCase();
-  return UUID_RE.test(token) ? token : undefined;
+  // Hyphenated (inject) or 32-hex simple (Bun's bundler): take the whole hex/hyphen run so a 33-hex
+  // or 37-char run is refused rather than truncated into a plausible id.
+  const token = /^[0-9a-fA-F-]*/.exec(content.slice(at + PREFIX.length).trimStart())?.[0] ?? '';
+  return normalizeDebugId(token);
 }
 
 async function readTail(path: string): Promise<string> {
