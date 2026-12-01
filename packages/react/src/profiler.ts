@@ -3,16 +3,37 @@ import {
   recordRenderSpan,
   resolveTimeOrigin,
 } from '@bugsee/web-adapter';
+import * as ReactModule from 'react';
 import {
   type ComponentType,
   createElement,
   Fragment,
-  Profiler,
   type ReactElement,
   type ReactNode,
   useLayoutEffect,
   useRef,
 } from 'react';
+
+// `Profiler` is looked up on the module namespace instead of being a named import: `preact/compat` (the
+// alias a Preact app puts behind `react`) does not export it, and a bundler REJECTS a named import the
+// target lacks (`[MISSING_EXPORT]`, issue #255). Where it is absent the component falls back to its own
+// post-commit measurement, exactly as it already does for React's inert production Profiler.
+// Read through a plain record so the lookup is dynamic: no bundler can flag it as a missing export.
+const reactExports: Record<string, unknown> = ReactModule;
+const ReactProfiler = reactExports.Profiler as ComponentType<ProfilerRenderProps> | undefined;
+
+interface ProfilerRenderProps {
+  id: string;
+  onRender: (
+    id: string,
+    phase: string,
+    actualDuration: number,
+    baseDuration: number,
+    startTime: number,
+    commitTime: number,
+  ) => void;
+  children?: ReactNode;
+}
 
 // React render-span profiling. `<BugseeProfiler id>` wraps a subtree in
 // React's built-in `<Profiler>` and records a `ui.render` child span on the active transaction for each
@@ -168,9 +189,9 @@ export function BugseeProfiler(props: BugseeProfilerProps): ReactElement {
   // `__profilerInert` renders WITHOUT React's Profiler, reproducing a production build exactly (children
   // render, onRender never fires). Test-only, and the only way to exercise the production path in a suite
   // that necessarily runs a development React.
-  return __profilerInert === true
+  return __profilerInert === true || ReactProfiler === undefined
     ? createElement(Fragment, null, children)
-    : createElement(Profiler, { id, onRender }, children);
+    : createElement(ReactProfiler, { id, onRender }, children);
 }
 
 /** HOC form: profile a component's renders. The Profiler id defaults to the component's name.

@@ -3,6 +3,7 @@ import { createElement } from 'react'; // aliased to preact/compat by vitest.pre
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { BugseeErrorBoundary, withBugseeErrorBoundary } from './error-boundary';
+import { BugseeProfiler } from './profiler';
 
 // Preact 11 smoke: the error boundary must catch a render throw under `preact/compat`, report it, and render
 // the fallback. Guards the README's claim that @bugsee/react works through the compat alias.
@@ -61,5 +62,30 @@ describe('@bugsee/react under preact/compat 11', () => {
     await flush();
     expect(host.querySelector('#hoc')?.textContent).toBe('hoc-fallback');
     expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('BugseeProfiler renders its children and records the post-commit fallback span (no Profiler in compat)', () => {
+    const recordChildSpan = vi.fn();
+    const client = {
+      ext: (name: string) =>
+        name === 'performance' ? { getActiveSpan: () => ({ recordChildSpan }) } : undefined,
+    } as unknown as Bugsee;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    createRoot(host).render(
+      createElement(
+        BugseeProfiler,
+        { id: 'P', getClient: () => client },
+        createElement('b', { id: 'kid' }, 'k'),
+      ),
+    );
+    return flush().then(() => {
+      expect(host.querySelector('#kid')?.textContent).toBe('k');
+      expect(recordChildSpan).toHaveBeenCalledTimes(1);
+      const [op, opts] = recordChildSpan.mock.calls[0] as [string, Record<string, unknown>];
+      expect(op).toBe('ui.render');
+      expect(opts.description).toBe('P');
+      expect((opts.attributes as Record<string, unknown>)['ui.render_source']).toBe('fallback');
+    });
   });
 });
