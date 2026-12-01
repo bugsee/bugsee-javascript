@@ -48,6 +48,12 @@ const frame = (n: number, extra = '') =>
 <input id="fi" type="text" placeholder="FRAME${n}_SECRET_PH" title="FRAME${n}_SECRET_TITLE">${extra}
 </body></html>`;
 
+// Markup of the SECOND frame document (the one an iframe is re-observed with): a blocked element and two images
+// (plain: blocked by blockAllMedia; `.bugsee-show`: unblocked), so the block rules are checked on its SNAPSHOT too.
+const GIF_C = 'R0lGODlhAQABAAAAAC0=';
+const GIF_D = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAB=';
+const F2_EXTRA = `<div class="cb">FRAME2_SECRET_BLOCKED</div><img src="data:image/gif;base64,${GIF_C}"><img class="bugsee-show" src="data:image/gif;base64,${GIF_D}">`;
+
 const INDEX = `<!doctype html><html><head><title>replay masking e2e</title></head><body>
 <p class="bugsee-unmask" id="topc">TOP_CONTROL</p>
 <p id="tops">TOP_SECRET_TEXT</p>
@@ -96,7 +102,7 @@ async function startPageServer(
     }
     const m = /^\/f(\d)\.html/.exec(url);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(m ? frame(Number(m[1])) : INDEX);
+    res.end(m ? frame(Number(m[1]), m[1] === '2' ? F2_EXTRA : '') : INDEX);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
@@ -880,7 +886,7 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
     open: () =>
       rewriteFrame(
         'a',
-        '<!doctype html><html><body><p id="ft">FRAME2_SECRET_TEXT</p><p class="bugsee-unmask" id="fc">CONTROL_FRAME2</p><input id="fi" type="text"></body></html>',
+        `<!doctype html><html><body><p id="ft">FRAME2_SECRET_TEXT</p><p class="bugsee-unmask" id="fc">CONTROL_FRAME2</p><input id="fi" type="text"></body></html>`,
       ),
   } as const;
 
@@ -964,7 +970,7 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
           countOf(events, `"textContent":"${'*'.repeat('FRAME2_SECRET_TEXT'.length)}"`),
         ).toBeGreaterThanOrEqual(2);
         expect(events).toContain(`"textContent":"${'*'.repeat('IFB_SECRET_EDIT_R'.length)}"`);
-        expect(events).not.toContain('FRAME2_SECRET_TEXT');
+        expect(events).not.toContain('FRAME2_SECRET'); // text, title, placeholder, blocked text of the new document
         expect(events).not.toContain('IFB_SECRET_EDIT_R');
         // maskAttributeFn: the attributes set after the re-observe never appear in the clear
         for (const [name, secret] of [
@@ -983,6 +989,12 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         // unblockSelector: the `.bugsee-show` image is serialized, the plain one is blocked (blockAllMedia)
         expect(events).toContain(GIF_B);
         expect(events).not.toContain(GIF_A);
+        if (kind !== 'open') {
+          // ...the same for the new document's own snapshot (the rewritten document has none of this markup)
+          expect(events).toContain(GIF_D);
+          expect(events).not.toContain(GIF_C);
+          expect(countOf(events, '"class":"cb","rr_width"')).toBeGreaterThanOrEqual(2); // snapshot + added
+        }
         // ignoreSelector: the typed value of the ignored input is not an event
         expect(events).not.toContain('IGN_TYPED_R');
         // observed once: a second observer of the same document would double every mutation
@@ -1042,7 +1054,7 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       );
       await settle(500);
       const events = await dump();
-      expect(events).toContain('CONTROL_SHADOW1'); // control: the re-added root is recorded
+      expect(countOf(events, 'CONTROL_SHADOW1')).toBe(2); // control: recorded when attached AND again when re-added
       expect(events).toContain(GIF_B); // unblockSelector: the `.bugsee-show` image is serialized...
       expect(events).not.toContain(GIF_A); // ...the plain one stays blocked (blockAllMedia)
       expect(events).toContain('"class":"cb","rr_width"'); // blockSelector: a placeholder, not merely masked
