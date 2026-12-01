@@ -244,6 +244,64 @@ describe('createWindowErrorProvider', () => {
     expect(frames[2]).toEqual(frames[0]);
   });
 
+  describe('errors that belong to a Bugsee worker (#265)', () => {
+    const workerUrl = 'https://app.test/worker.js';
+    const fakeSessions = () => {
+      const calls: string[] = [];
+      return {
+        calls,
+        sessions: {
+          start: () => calls.push('start'),
+          stop: () => calls.push('stop'),
+          owns: (filename: string) => filename === workerUrl,
+          size: () => 0,
+        },
+      };
+    };
+    // What the page sees when a dedicated worker throws: no thrown value, the worker script as the file.
+    const fromWorker = (over: Record<string, unknown> = {}) => ({
+      error: null,
+      message: 'Uncaught Error: boom',
+      filename: workerUrl,
+      lineno: 3,
+      colno: 9,
+      ...over,
+    });
+
+    it('drops the page-side echo of an uncaught error from a worker that runs Bugsee', () => {
+      const w = fakeWindow();
+      const s = fakeSessions();
+      const requests = started(createWindowErrorProvider(w.win, undefined, undefined, s.sessions));
+      w.emit('error', fromWorker());
+      expect(requests).toHaveLength(0);
+    });
+
+    it('still reports a page error, a worker NOT running Bugsee, and an event that carries a thrown value', () => {
+      const w = fakeWindow();
+      const s = fakeSessions();
+      const requests = started(createWindowErrorProvider(w.win, undefined, undefined, s.sessions));
+      w.emit('error', fromWorker({ filename: 'https://app.test/other-worker.js' }));
+      w.emit(
+        'error',
+        fromWorker({ filename: 'https://app.test/app.js', message: 'Uncaught Error: page' }),
+      );
+      // The page's own code at the worker's URL cannot happen; a thrown value means it did not cross a realm.
+      w.emit('error', fromWorker({ error: new Error('real') }));
+      expect(requests).toHaveLength(3);
+    });
+
+    it('starts the observer with the provider and stops it with the provider', () => {
+      const w = fakeWindow();
+      const s = fakeSessions();
+      const provider = createWindowErrorProvider(w.win, undefined, undefined, s.sessions);
+      expect(s.calls).toEqual([]);
+      provider.start(dummyClient, () => undefined);
+      expect(s.calls).toEqual(['start']);
+      provider.stop();
+      expect(s.calls).toEqual(['start', 'stop']);
+    });
+  });
+
   describe('opaque cross-origin attribution (BW-1)', () => {
     type Listener = (stage: string, event: unknown) => void;
     function fakeNetwork() {

@@ -1,3 +1,4 @@
+import type { WorkerSessionObserver } from '@bugsee/browser-utils';
 import type { AsyncOriginReporting, NetworkSource } from '@bugsee/capture';
 import type { CrashJson, DetectionProvider, StackFrame } from '@bugsee/core';
 import {
@@ -217,10 +218,17 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   readonly #window: WindowEvents;
   readonly #network: NetworkSource | undefined;
   #offNetwork: (() => void) | undefined;
+  readonly #workerSessions: WorkerSessionObserver | undefined;
 
-  constructor(win: WindowEvents, origins?: AsyncOriginReporting, network?: NetworkSource) {
+  constructor(
+    win: WindowEvents,
+    origins?: AsyncOriginReporting,
+    network?: NetworkSource,
+    workerSessions?: WorkerSessionObserver,
+  ) {
     super(win, origins);
     this.#window = win;
+    this.#workerSessions = workerSessions;
     this.#failures = createFailureTracker(undefined, () => {
       const env = windowAttributionEnv(win);
       // Relative request URLs resolve against the document base URL (`<base href>`), not the page URL.
@@ -231,12 +239,14 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
 
   protected override onStart(): void {
     super.onStart();
+    this.#workerSessions?.start();
     // Feeds the attribution of an opaque cross-origin error: hosts with a failed request just before it.
     this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
   }
 
   protected override onStop(): void {
     super.onStop();
+    this.#workerSessions?.stop();
     this.#offNetwork?.();
     this.#offNetwork = undefined;
     this.#failures.clear();
@@ -244,6 +254,11 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
 
   protected onDetected(event: Event): void {
     const errorEvent = event as ErrorEvent;
+    // The browser echoes a dedicated worker's uncaught error on the page (`error` null: it crossed a realm). When
+    // that worker runs Bugsee it files the crash itself, so this copy would be a duplicate (#265).
+    if (errorEvent.error == null && this.#workerSessions?.owns(errorEvent.filename) === true) {
+      return;
+    }
     const { summary, description } = describeErrorEvent(errorEvent, this.origins, () =>
       describeOpaqueScriptError(windowAttributionEnv(this.#window), this.#failures),
     );
@@ -287,8 +302,10 @@ export function createWindowErrorProvider(
   win: WindowEvents = window,
   origins?: AsyncOriginReporting,
   network?: NetworkSource,
+  /** Workers that run Bugsee themselves: their echoed uncaught errors are not reported a second time. */
+  workerSessions?: WorkerSessionObserver,
 ): DetectionProvider {
-  return new WindowErrorProvider(win, origins, network);
+  return new WindowErrorProvider(win, origins, network, workerSessions);
 }
 
 /** Detect a window `unhandledrejection` event and report it as an error. */

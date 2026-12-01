@@ -6,6 +6,7 @@ import {
   type WindowEvents,
 } from '@bugsee/browser';
 import {
+  announceWorkerSession,
   createCoexistence,
   createIdbChunkBackend,
   createIdbChunkCaptureStore,
@@ -424,6 +425,26 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
       ),
     );
     client.addDetectionProvider(createUnhandledRejectionProvider(scope));
+    // Tell the page's Bugsee that this worker reports its own uncaught errors, so it drops the browser's echo of
+    // them on `window` instead of filing a second crash (#265). Dedicated workers only; gated like the detector.
+    const workerUrl = (scope as { location?: { href?: unknown } }).location?.href;
+    if (platformType === 'web-worker' && typeof workerUrl === 'string') {
+      let stopAnnouncing: (() => void) | undefined;
+      client.addDetectionProvider({
+        name: 'worker-session-announcer',
+        controllingOption: BugseeOption.DetectCrash,
+        start: () => {
+          stopAnnouncing ??= announceWorkerSession({
+            url: workerUrl,
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          });
+        },
+        stop: () => {
+          stopAnnouncing?.();
+          stopAnnouncing = undefined;
+        },
+      });
+    }
   }
 
   client.launch();

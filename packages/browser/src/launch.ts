@@ -5,6 +5,8 @@ import {
   createPersistentReportMarkerStore,
   fetchTransport,
   type LockManagerLike,
+  observeWorkerSessions,
+  type PageEvents,
 } from '@bugsee/browser-utils';
 import {
   CaptureStateProducer,
@@ -1508,6 +1510,12 @@ async function buildLaunch(
       originReporting,
       // Only when network capture is on: subscribing would otherwise activate the fetch/XHR/WS/SSE patches.
       resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      // A Worker that runs Bugsee files its own crash; the page must not file the browser's echo of it too (#265).
+      observeWorkerSessions({
+        // Parked across back/forward navigations so an open channel never blocks the bfcache.
+        page: win as unknown as PageEvents,
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      }),
     ),
   );
   client.addDetectionProvider(createUnhandledRejectionProvider(win, originReporting));
