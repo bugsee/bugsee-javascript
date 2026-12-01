@@ -849,15 +849,16 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
 
   // ---------------------------------------------------------------------------------------------------------
   // Issue #119: the options must keep applying to documents and shadow roots the recorder OBSERVES AGAIN. An
-  // iframe document that unloads (navigation, removal, document.open) is re-observed when the next one loads,
-  // and a shadow host that is removed and re-added gets a fresh root observer. Each scenario asserts a
-  // non-vacuous MASKED form (stars of the right length) and a visible CONTROL, so it cannot pass on silence.
+  // iframe document that unloads (navigation, removal) is re-observed when the next one loads, and a shadow
+  // host that is removed and re-added gets a fresh root observer. `document.open` keeps the SAME Document (no
+  // unload), so that variant checks the original observer survives and the second load is not observed twice.
+  // The iframe scenarios assert the MASKED form (stars of the right length) and a visible CONTROL.
   // ---------------------------------------------------------------------------------------------------------
   const GIF_A = 'R0lGODlhAQABAAAAACw='; // plain image: blocked by blockAllMedia
   const GIF_B = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; // `.bugsee-show`: unblocked
   const countOf = (events: string, needle: string): number => events.split(needle).length - 1;
 
-  /** Replace the document of frame `a` the three ways the recorder has to notice the old one going away. */
+  /** Replace the document of frame `a`: two ways that unload it (navigate, remove+re-add) and `document.open` (same Document). */
   const reobserve = {
     navigate: () => navigate('a', 2),
     readd: () =>
@@ -938,7 +939,7 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
 
   for (const mode of ['raw', 'provider'] as const) {
     for (const kind of ['navigate', 'readd', 'open'] as const) {
-      it(`re-observed iframe (${mode}, ${kind}): maskAllText, maskAttributeFn, blockSelector, ignoreSelector still apply and it is observed once`, async () => {
+      it(`${kind === 'open' ? 'iframe rewritten in place' : 're-observed iframe'} (${mode}, ${kind}): maskAllText, maskAttributeFn, blockSelector, ignoreSelector still apply and it is observed once`, async () => {
         await open();
         await mountFrames({ id: 'a', n: 1, attrs: 'class="bugsee-show"' });
         await start(mode, {
@@ -966,8 +967,14 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         expect(events).not.toContain('FRAME2_SECRET_TEXT');
         expect(events).not.toContain('IFB_SECRET_EDIT_R');
         // maskAttributeFn: the attributes set after the re-observe never appear in the clear
-        for (const secret of ['IFB_SECRET_TITLE_R', 'IFB_SECRET_ARIA_R', 'IFB_SECRET_DATA_R']) {
+        for (const [name, secret] of [
+          ['title', 'IFB_SECRET_TITLE_R'],
+          ['aria-label', 'IFB_SECRET_ARIA_R'],
+          ['data-secret', 'IFB_SECRET_DATA_R'],
+        ] as const) {
           expect(events, secret).not.toContain(secret);
+          // ...and the masked form IS there (the attribute reached the events, so this cannot pass on silence)
+          expect(events, secret).toContain(`"${name}":"${'*'.repeat(secret.length)}"`);
         }
         // blockSelector: the added element is a placeholder, nothing of it leaks
         expect(events).toContain('"class":"cb","rr_width"'); // the placeholder: it IS blocked, not merely masked
@@ -989,8 +996,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       await open();
       await start(mode, { blockSelector: '.cb' });
       await settle();
-      // each step in its own turn: the root observer must exist and be torn down and rebuilt between them, so the
-      // changes at the end are seen by the SHADOW ROOT observer, not folded into the main document's serialization
+      // each step in its own turn, so the changes at the end are seen by the SHADOW ROOT observer rather than
+      // folded into the main document's serialization of the re-added host
       await page.evaluate(() => {
         const host = document.createElement('div');
         host.id = 'sh';
