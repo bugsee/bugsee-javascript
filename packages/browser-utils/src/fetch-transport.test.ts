@@ -60,6 +60,23 @@ describe('createFetchTransport', () => {
     expect(seenHeaders).toEqual({ 'X-App-Token': 'tok123' });
   });
 
+  it('never sends Content-Length (any casing): the runtime derives it from the body', async () => {
+    // A forbidden request header in the fetch spec. Browsers silently drop it, but a host that enforces
+    // the body/header agreement (Next.js edge sandbox over undici) rejects the request outright
+    // ("invalid content-length header"), which lost every edge signed-PUT bundle upload (#258).
+    let seenHeaders: HeadersInit | undefined;
+    const fake: FetchLike = (_url, init) => {
+      seenHeaders = init?.headers;
+      return Promise.resolve(new Response());
+    };
+    await createFetchTransport(fake)('https://x.test', {
+      method: 'PUT',
+      headers: { 'Content-Length': '3', 'content-length': '3', fileName: 'a.zip', 'X-Keep': '1' },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(seenHeaders).toEqual({ fileName: 'a.zip', 'X-Keep': '1' });
+  });
+
   it('lowercases response header keys', async () => {
     const fake: FetchLike = () =>
       Promise.resolve(new Response('', { headers: { 'Content-Type': 'application/json' } }));

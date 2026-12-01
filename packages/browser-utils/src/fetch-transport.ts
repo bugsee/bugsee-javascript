@@ -18,6 +18,18 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 /**
+ * `Content-Length` is a forbidden request header in the fetch spec: the runtime computes it from the body.
+ * Core's signed-PUT uploader sets it explicitly (node's streaming transport needs it). Browsers silently
+ * drop it, but a host that enforces body/header agreement (the Next.js edge sandbox over undici) rejects the
+ * whole request with "invalid content-length header", so every edge bundle upload failed (#258).
+ */
+function withoutContentLength(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'content-length'),
+  );
+}
+
+/**
  * Build an {@link HttpTransport} over `fetchImpl` (default: a late-bound call to `globalThis.fetch`,
  * so it resolves the current global at call time and keeps fetch's required `this` binding).
  */
@@ -32,7 +44,11 @@ export function createFetchTransport(fetchImpl?: FetchLike): HttpTransport {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const init: RequestInit = { method, headers, signal: controller.signal };
+      const init: RequestInit = {
+        method,
+        headers: withoutContentLength(headers),
+        signal: controller.signal,
+      };
       if (body !== undefined) {
         // A BundleBody: a Blob-backed one goes as its Blob (the engine reads it from wherever it keeps it); anything else
         // is turned into bytes (free for an in-memory one).
