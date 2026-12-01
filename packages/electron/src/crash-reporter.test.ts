@@ -66,4 +66,34 @@ describe('getCrashDumpsDirectory', () => {
     const c = fakeCrashReporter();
     expect(getCrashDumpsDirectory(c.crashReporter)).toBeUndefined();
   });
+
+  it('falls back to app.getPath("crashDumps") when the crashReporter has no getCrashesDirectory (Electron 45)', () => {
+    const c = fakeCrashReporter();
+    const getPath = vi.fn((_name: 'crashDumps') => '/user/Crashpad');
+    expect(getCrashDumpsDirectory(c.crashReporter, { getPath })).toBe('/user/Crashpad');
+    expect(getPath).toHaveBeenCalledWith('crashDumps');
+  });
+
+  it('prefers the crashReporter directory over app.getPath', () => {
+    const c = fakeCrashReporter({ getCrashesDirectory: () => '/legacy' });
+    expect(getCrashDumpsDirectory(c.crashReporter, { getPath: () => '/app' })).toBe('/legacy');
+  });
+
+  it('falls through a throwing or empty lookup to the next source, and to undefined at the end', () => {
+    const throwing = fakeCrashReporter({
+      getCrashesDirectory: () => {
+        throw new Error('gone');
+      },
+    });
+    expect(getCrashDumpsDirectory(throwing.crashReporter, { getPath: () => '/app' })).toBe('/app');
+    const empty = fakeCrashReporter({ getCrashesDirectory: () => '' });
+    expect(getCrashDumpsDirectory(empty.crashReporter, { getPath: () => '/app' })).toBe('/app');
+    const notReady = {
+      getPath: () => {
+        throw new Error('app not ready');
+      },
+    };
+    expect(getCrashDumpsDirectory(empty.crashReporter, notReady)).toBeUndefined();
+    expect(getCrashDumpsDirectory(empty.crashReporter, {})).toBeUndefined();
+  });
 });

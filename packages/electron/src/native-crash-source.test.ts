@@ -129,4 +129,30 @@ describe('createElectronNativeCrashSource', () => {
     source.claim(marker(), 'a.dmp');
     expect(join).toHaveBeenCalledWith('/crashpad/db', 'completed', 'a.dmp'); // dump path via join
   });
+
+  it('harvests finalized dumps from pending/ (uploadToServer:false never moves them) and Windows reports/, never new/', () => {
+    const fs = fakeFs({
+      '/crashpad/db/pending/p.dmp': [1],
+      '/crashpad/db/completed/c.dmp': [2],
+      '/crashpad/db/reports/w.dmp': [3],
+      '/crashpad/db/new/mid.dmp': [4], // mid-write: skipped
+    });
+    const names = createElectronNativeCrashSource({ fs })
+      .harvest(marker())
+      .map((d) => d.name)
+      .sort();
+    expect(names).toEqual(['c.dmp', 'p.dmp', 'w.dmp']);
+  });
+
+  it('claim() removes the dump from whichever subdir holds it, and only that one', () => {
+    const fs = fakeFs({
+      '/crashpad/db/pending/p.dmp': [1],
+      '/crashpad/db/reports/w.dmp': [3],
+    });
+    const source = createElectronNativeCrashSource({ fs });
+    source.claim(marker(), 'p.dmp');
+    expect(fs.removed).toEqual(['/crashpad/db/pending/p.dmp']);
+    source.claim(marker(), 'w.dmp');
+    expect(fs.removed).toEqual(['/crashpad/db/pending/p.dmp', '/crashpad/db/reports/w.dmp']);
+  });
 });

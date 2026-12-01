@@ -17,9 +17,14 @@ export interface CrashReporterStartOptions {
 /** The subset of Electron's `crashReporter` we use. */
 export interface CrashReporterLike {
   start(options: CrashReporterStartOptions): void;
-  /** Electron's crash-dumps directory (Crashpad DB). Present on Electron's real crashReporter; the harvest
-   *  reads pending `.dmp`s from here. */
+  /** Legacy: Electron's crash-dumps directory. REMOVED from current Electron (45 has none); kept as the first
+   *  choice for older builds / test doubles, with `app.getPath('crashDumps')` as the fallback. */
   getCrashesDirectory?(): string;
+}
+
+/** The subset of Electron's `app` used to locate the crash-dumps directory. */
+export interface CrashDumpsPathSource {
+  getPath?(name: 'crashDumps'): string;
 }
 
 export interface InstallNativeCrashReporterOptions {
@@ -53,7 +58,27 @@ export function installNativeCrashReporter(options: InstallNativeCrashReporterOp
   });
 }
 
-/** The Crashpad crash-dumps directory the harvest reads (`.dmp`s land here); undefined when unavailable. */
-export function getCrashDumpsDirectory(crashReporter: CrashReporterLike): string | undefined {
-  return crashReporter.getCrashesDirectory?.();
+/**
+ * The Crashpad crash-dumps directory the harvest reads; undefined when unavailable. Prefers the legacy
+ * `crashReporter.getCrashesDirectory()`, then Electron's supported `app.getPath('crashDumps')` (which is where
+ * Crashpad's database lives on every supported Electron). Either lookup throwing counts as unavailable.
+ */
+export function getCrashDumpsDirectory(
+  crashReporter: CrashReporterLike,
+  app?: CrashDumpsPathSource,
+): string | undefined {
+  for (const lookup of [
+    () => crashReporter.getCrashesDirectory?.(),
+    () => app?.getPath?.('crashDumps'),
+  ]) {
+    try {
+      const dir = lookup();
+      if (typeof dir === 'string' && dir !== '') {
+        return dir;
+      }
+    } catch {
+      // not available (e.g. app not ready) — try the next source
+    }
+  }
+  return undefined;
 }
