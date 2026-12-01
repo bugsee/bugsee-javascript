@@ -33,7 +33,7 @@ export interface BugseeApiOptions {
    * allowed-headers list does not cover.
    */
   sendUserAgent?: boolean;
-  /** The per-launch session-correlation id. Default a fresh `randomId()`; injectable for deterministic tests. */
+  /** The per-launch session-correlation id. Default a fresh `randomId()`, drawn lazily on first use; injectable for deterministic tests. */
   sessionId?: string;
 }
 
@@ -212,7 +212,10 @@ function classifyNotify(response: HttpResponse, items: readonly NotifyItem[]): N
 
 export function createBugseeApi(transport: HttpTransport, options: BugseeApiOptions): BugseeApi {
   const { baseUrl, appToken, sdkVersion } = options;
-  const sessionId = options.sessionId ?? randomId();
+  // Drawn on first READ, never at construction: workerd forbids random generation in global scope, and the
+  // edge adapters (Nuxt/SvelteKit/Astro) launch at module scope. Memoized, so the id is stable per launch.
+  let sessionId: string | undefined = options.sessionId;
+  const getSessionId = (): string => (sessionId ??= randomId());
   let accessToken: AccessToken | null = null;
 
   // Standard SDK headers on every control-plane call. X-Bugsee-Internal lets the network
@@ -257,7 +260,9 @@ export function createBugseeApi(transport: HttpTransport, options: BugseeApiOpti
   };
 
   return {
-    sessionId,
+    get sessionId(): string {
+      return getSessionId();
+    },
     async ensureSession(environment: EnvironmentEnvelope): Promise<AccessToken> {
       if (accessToken !== null) {
         return accessToken;
@@ -266,7 +271,7 @@ export function createBugseeApi(transport: HttpTransport, options: BugseeApiOpti
         method: 'POST',
         headers: baseHeaders(),
         // `session_id`: the client-minted correlation id the collector joins to traces.
-        body: JSON.stringify({ app_token: appToken, environment, session_id: sessionId }),
+        body: JSON.stringify({ app_token: appToken, environment, session_id: getSessionId() }),
       });
       if (!isOk(response.status)) {
         throw httpFailure('session create', response);

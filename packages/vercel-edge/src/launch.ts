@@ -23,6 +23,7 @@ import {
   createPartitionedCaptureStore,
   createServiceContainer,
   createUploadPipeline,
+  defaultScheduler,
   defineService,
   getCarrierClient,
   getCarrierStatus,
@@ -46,6 +47,7 @@ import {
 import { BugseeOption, type RuntimeType } from '@bugsee/protocol';
 import { describeValue, reportGuarded } from '@bugsee/util';
 import { createEdgeAppIdentity, EDGE_APP_VERSION_HINT, warnToConsole } from './app-identity';
+import { createDeferredTimers, retryOnAdd } from './deferred-timers';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
 import { buildEdgeEnvironment } from './environment';
 import {
@@ -320,6 +322,12 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
 
   const maxRecordingTime = resolved.options.get(BugseeOption.Duration, 60);
   const maxDataSize = resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB);
+  // Timers are refused in workerd GLOBAL scope, where the Nuxt/SvelteKit/Astro adapters launch (issue #249):
+  // the default scheduler is wrapped so a refused tick is held until the first capture write. An injected
+  // scheduler is the caller's and used as given.
+  const deferred =
+    options.scheduler === undefined ? createDeferredTimers(defaultScheduler) : undefined;
+  const scheduler = deferred?.scheduler ?? options.scheduler;
   const memoryStoreOptions = {
     maxRecordingTimeMs: maxRecordingTime * 1000,
     maxDataSizeBytes: maxDataSize * 1024 * 1024,
@@ -353,7 +361,7 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
       ),
     );
   }
-  const captureStore =
+  const baseCaptureStore =
     options.captureStore ??
     (partitionByTenant
       ? // One ring PER TENANT, with the byte budget DIVIDED across them (+1 for the unattributed default)
@@ -371,6 +379,8 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
           ...(options.onError !== undefined ? { onError: options.onError } : {}),
         })
       : createMemoryCaptureStore(memoryStoreOptions));
+  const captureStore =
+    deferred === undefined ? baseCaptureStore : retryOnAdd(baseCaptureStore, deferred.retry);
 
   // The run()-only edge context store: registered under EdgeContextStoreToken (for the fetch wrapper) AND passed as
   // the core ContextProvider (so captures within a request get the contextId/trace stamps).
@@ -400,7 +410,7 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
     captureStore,
     contextProvider: contextStore,
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
-    ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+    ...(scheduler !== undefined ? { scheduler } : {}),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
 

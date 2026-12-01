@@ -914,7 +914,8 @@ describe('launchEdge — injected seams reach their destination', () => {
     );
     const args = clientSpy.mock.calls[0]?.[0] as Record<string, unknown>;
     expect('clock' in args).toBe(false);
-    expect('scheduler' in args).toBe(false);
+    // The scheduler is always present on edge: the global-scope-safe default (issue #249).
+    expect('scheduler' in args).toBe(true);
     expect('onError' in args).toBe(false);
   });
 
@@ -1150,5 +1151,60 @@ describe('app identity resolution', () => {
     expect(text).toContain('BUGSEE_APP_VERSION');
     expect(text).not.toContain('bugsee:app-version');
     expect(await reportedApp()).toMatchObject({ version: '0.0.0', build: '0' });
+  });
+});
+
+// Issue #249: workerd refuses timers/random in GLOBAL scope, and the Nuxt/SvelteKit/Astro adapters launch at
+// module scope. The launch must not touch either; the tick starts once the isolate runs request code.
+describe('launchEdge — global scope (issue #249)', () => {
+  it('does not throw when the global timers refuse (workerd global scope); the tick starts on the first capture write after', () => {
+    let refuse = true;
+    const started: number[] = [];
+    vi.stubGlobal('setInterval', (_cb: () => void, ms: number) => {
+      if (refuse) throw new Error('Disallowed operation called within global scope.');
+      started.push(ms);
+      return 1;
+    });
+    vi.stubGlobal('clearInterval', () => {});
+    const onError = vi.fn();
+    let client: ReturnType<typeof launchEdge> | undefined;
+    expect(() => {
+      client = launchEdge('tok', { transport: uploadTransport(), onError, carrier: {} });
+    }).not.toThrow();
+    clients.push(client as ReturnType<typeof launchEdge>);
+    expect(onError).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    console.log('module-scope log'); // a capture write while timers are still refused: stays held
+    expect(started).toEqual([]);
+    refuse = false;
+    console.log('first request-time log');
+    expect(started).toHaveLength(1);
+    console.log('second request-time log');
+    expect(started).toHaveLength(1); // started once only
+  });
+
+  it('draws no random value at launch (crypto.randomUUID is the global-scope-forbidden call)', () => {
+    const randomUUID = vi.fn(() => '11111111-2222-3333-4444-555555555555');
+    vi.stubGlobal('crypto', { randomUUID });
+    clients.push(
+      launchEdge('tok', { transport: uploadTransport(), scheduler: inertScheduler, carrier: {} }),
+    );
+    expect(randomUUID).not.toHaveBeenCalled();
+  });
+
+  it('an explicitly injected scheduler is used as given, and its store is not wrapped', () => {
+    const setInterval = vi.fn(() => 7);
+    const store = core.createMemoryCaptureStore({});
+    const clientSpy = vi.spyOn(core, 'createClient');
+    clients.push(
+      launchEdge('tok', {
+        transport: uploadTransport(),
+        scheduler: { setInterval, clearInterval: () => {} },
+        captureStore: store,
+        carrier: {},
+      }),
+    );
+    expect(setInterval).toHaveBeenCalledTimes(1);
+    expect(clientSpy.mock.calls[0]?.[0]?.captureStore).toBe(store);
   });
 });

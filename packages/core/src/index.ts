@@ -127,6 +127,7 @@ export {
   type BugseeClient,
   type CreateClientOptions,
   createClient,
+  defaultScheduler,
   type InternalBugseeClient,
   type InternalLogExceptionOptions,
   type InternalPreparedUpload,
