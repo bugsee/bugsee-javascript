@@ -2,13 +2,27 @@ import { reportGuarded } from '@bugsee/util';
 import { getCarrierClient } from './carrier';
 import { type BugseeClient, createClient } from './client';
 
-/** A usable app token is a string with at least one non-whitespace character. */
+/** The documentation / `ng add` stand-in for a token; never a real one, so launching with it must not start. */
+const PLACEHOLDER_TOKEN = 'YOUR_APP_TOKEN';
+
+/** A usable app token is a string with a non-whitespace character that is not the docs placeholder. */
 export function isValidAppToken(appToken: unknown): appToken is string {
-  return typeof appToken === 'string' && appToken.trim().length > 0;
+  return (
+    typeof appToken === 'string' &&
+    appToken.trim().length > 0 &&
+    appToken.trim() !== PLACEHOLDER_TOKEN
+  );
 }
+
+const expectation = (value: unknown): string =>
+  typeof value === 'string' && value.trim() === PLACEHOLDER_TOKEN
+    ? 'a real app token'
+    : 'a non-empty string';
 
 const describeReceived = (value: unknown): string => {
   if (value === null) return 'null';
+  if (typeof value === 'string' && value.trim() === PLACEHOLDER_TOKEN)
+    return 'the YOUR_APP_TOKEN placeholder';
   if (typeof value === 'string')
     return value.length === 0 ? 'an empty string' : 'a whitespace-only string';
   return typeof value;
@@ -38,7 +52,7 @@ export function createDisabledClientForMissingToken(
     return undefined;
   }
   const error = new Error(
-    `Bugsee: the app token is missing (expected a non-empty string, got ${describeReceived(appToken)}); the SDK is disabled.`,
+    `Bugsee: the app token is missing (expected ${expectation(appToken)}, got ${describeReceived(appToken)}); the SDK is disabled.`,
   );
   if (options.onError !== undefined) {
     reportGuarded(options.onError, error);

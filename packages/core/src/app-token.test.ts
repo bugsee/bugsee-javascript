@@ -6,6 +6,7 @@ describe('isValidAppToken', () => {
   it('accepts a non-empty string', () => {
     expect(isValidAppToken('abc')).toBe(true);
     expect(isValidAppToken(' a ')).toBe(true);
+    expect(isValidAppToken('your_app_token_2')).toBe(true);
   });
 
   it.each([
@@ -16,6 +17,8 @@ describe('isValidAppToken', () => {
     ['number', 42],
     ['object', {}],
     ['boolean', true],
+    ['the docs placeholder', 'YOUR_APP_TOKEN'],
+    ['the placeholder with padding', '  YOUR_APP_TOKEN\n'],
   ])('rejects %s', (_name, value) => {
     expect(isValidAppToken(value)).toBe(false);
   });
@@ -50,6 +53,10 @@ describe('createDisabledClientForMissingToken', () => {
     expect((onError.mock.calls[2]?.[0] as Error).message).toContain('got a whitespace-only string');
     createDisabledClientForMissingToken(null, { onError });
     expect((onError.mock.calls[3]?.[0] as Error).message).toContain('got null');
+    createDisabledClientForMissingToken(' YOUR_APP_TOKEN ', { onError });
+    expect((onError.mock.calls[4]?.[0] as Error).message).toBe(
+      'Bugsee: the app token is missing (expected a real app token, got the YOUR_APP_TOKEN placeholder); the SDK is disabled.',
+    );
   });
 
   it('falls back to console.warn when no onError is given', () => {

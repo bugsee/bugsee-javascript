@@ -189,6 +189,7 @@ describe('ng add @bugsee/angular — without a token', () => {
     expect(tree.exists('/.env.bugsee-build-plugin')).toBe(false);
     expect(logged('warn')).toMatch(/YOUR_APP_TOKEN/);
     expect(logged('warn')).toMatch(/BUGSEE_APP_TOKEN/);
+    expect(logged('warn')).toMatch(/stays disabled/);
   });
 
   it('treats a blank token as none', async () => {
