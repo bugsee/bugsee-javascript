@@ -13,6 +13,7 @@ import {
 // so the user wires it in an effect:
 //   const matches = useCurrentMatches();
 //   createEffect(() => setRouteNameFromSolidMatches(matches()));
+// @solidjs/router@2: `useRouteMatches()` (same match shape) + `createEffect(matches, (m) => …)`.
 
 // Re-export the shared route-naming seam + options (API stability — these are the generic primitives).
 export { type RouteNamingOptions, setRouteName } from '@bugsee/web-adapter';

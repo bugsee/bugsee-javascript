@@ -11,6 +11,8 @@ import {
 // React) we don't ship a boundary component; we provide the reporter the user wires into Solid's own seam:
 //   <ErrorBoundary fallback={(e) => (solidErrorHandler()(e), <Fallback/>)}>…</ErrorBoundary>
 //   import { catchError } from 'solid-js'; catchError(() => <App/>, solidErrorHandler());
+//   // Solid 2 (no ErrorBoundary/catchError): <Errored fallback={(err) => (solidErrorHandler()(err()), <Fallback/>)}>
+//   //   — the fallback receives an error ACCESSOR, so call `err()`.
 //   // (onError(solidErrorHandler()) also works but is deprecated since solid-js 1.7 in favour of catchError)
 // A STRUCTURAL approach (no `solid-js` import) → version-agnostic + unit-testable. A no-op when no SDK is
 // launched. These seams catch SYNCHRONOUS render/reactive errors in their owner scope (like React boundaries)

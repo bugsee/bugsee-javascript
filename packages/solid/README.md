@@ -43,7 +43,24 @@ const report = solidErrorHandler();
 </ErrorBoundary>;
 ```
 
-`catchError(() => <App />, solidErrorHandler())` works the same way. These seams catch synchronous render and reactive errors. Asynchronous and event-handler errors are covered by the SDK's global error capture.
+`catchError(() => <App />, solidErrorHandler())` works the same way (Solid 1.x). These seams catch synchronous render and reactive errors. Asynchronous and event-handler errors are covered by the SDK's global error capture.
+
+#### Solid 2
+
+`solid-js@2` removed `ErrorBoundary` and `catchError`; `Errored` replaces them and passes its fallback an error **accessor**, so call it:
+
+```tsx
+import { Errored } from "solid-js";
+import { solidErrorHandler } from "@bugsee/solid";
+
+const report = solidErrorHandler();
+
+<Errored fallback={(err) => { report(err()); return <Crashed />; }}>
+  <App />
+</Errored>;
+```
+
+Passing the accessor itself (`report(err)`) would report a function, not the error. Render the app after `launch()` resolves so first-render errors are not lost.
 
 ### Route naming (@solidjs/router)
 
@@ -54,6 +71,17 @@ import { setRouteNameFromSolidMatches } from "@bugsee/solid";
 
 const matches = useCurrentMatches();
 createEffect(() => setRouteNameFromSolidMatches(matches()));
+```
+
+With `@solidjs/router@2` the hook is `useRouteMatches` and `createEffect` takes a compute function and an effect function:
+
+```ts
+import { useRouteMatches } from "@solidjs/router";
+import { createEffect } from "solid-js";
+import { setRouteNameFromSolidMatches } from "@bugsee/solid";
+
+const matches = useRouteMatches();
+createEffect(matches, (m) => setRouteNameFromSolidMatches(m));
 ```
 
 ### Component names in minified builds (optional)
