@@ -349,6 +349,27 @@ describe('runInEdgeContext — the remote copy of an error already captured is n
       }
     });
 
+    it('treats the window edge as inclusive and `remote` as strictly boolean true', async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, logException } = fakeClient();
+        await runInEdgeContext(client, ctx(), () => {
+          throw new Error('edge case');
+        }).catch(() => undefined);
+        vi.advanceTimersByTime(REMOTE_DEDUPE_WINDOW_MS); // exactly at the window: still a duplicate
+        await runInEdgeContext(client, ctx(), () => {
+          throw remote('edge case');
+        }).catch(() => undefined);
+        expect(logException).toHaveBeenCalledTimes(1);
+        await runInEdgeContext(client, ctx(), () => {
+          throw Object.assign(new Error('edge case'), { remote: 'yes' });
+        }).catch(() => undefined);
+        expect(logException).toHaveBeenCalledTimes(2); // truthy-but-not-true is a local error
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('does NOT dedupe a local (non-remote) error that merely repeats an earlier message', async () => {
       const { client, logException } = fakeClient();
       for (let i = 0; i < 2; i++) {
