@@ -77,6 +77,18 @@ describe('createWindowErrorProvider', () => {
       expect(requests).toHaveLength(0);
     });
 
+    it('does not report a notice whose error is undefined (not null)', () => {
+      const w = fakeWindow();
+      const requests = started(createWindowErrorProvider(w.win));
+      w.emit(
+        'error',
+        notice('ResizeObserver loop completed with undelivered notifications.', {
+          error: undefined,
+        }),
+      );
+      expect(requests).toHaveLength(0);
+    });
+
     it('still reports an unrelated errorless event', () => {
       const w = fakeWindow();
       const requests = started(createWindowErrorProvider(w.win));
