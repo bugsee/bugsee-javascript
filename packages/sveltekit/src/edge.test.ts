@@ -186,6 +186,7 @@ describe('createEdgeHandle', () => {
       await expect(
         throwing.handle({ event: throwing.event, resolve: throwing.resolve }),
       ).resolves.toMatchObject({ body: 'response' });
+      expect(ctxOf(0)).toBeUndefined();
       const nonPromise = run((() => 42) as never);
       await expect(
         nonPromise.handle({ event: nonPromise.event, resolve: nonPromise.resolve }),

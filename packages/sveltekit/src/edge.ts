@@ -3,7 +3,8 @@
 // SvelteKit's `handle` hook WRAPS `resolve(event)`, so — unlike Nuxt/Nitro — the edge handle can open a
 // REAL per-request context around the whole request via `runInEdgeContext`: capture is correlated, and the
 // incident upload is held past the Response by the resolved `waitUntil` (Cloudflare's ExecutionContext on
-// `event.platform.context`, else Vercel Edge's global request-context symbol). This is the differentiator —
+// `event.platform.context`, else the platform-global `waitUntil` of `cloudflare:workers` when the adapter
+// gives no `event.platform` (SvelteKit 3 + adapter-cloudflare 9), else Vercel Edge's request-context symbol). This is the differentiator —
 // Sentry does not support SvelteKit on edge.
 //
 //   // hooks.server.ts (edge — adapter-vercel `runtime: 'edge'` / adapter-cloudflare)
@@ -67,7 +68,8 @@ async function loadCloudflareWaitUntil(): Promise<WaitUntilFn | undefined> {
 }
 
 /** SvelteKit's adapter-cloudflare puts the platform `ExecutionContext` (with `waitUntil`) on
- *  `event.platform.context`; Vercel Edge has none (the global symbol is read by `resolveWaitUntil`). */
+ *  `event.platform.context` (adapter <= 7); adapter 9 and Vercel Edge have none — the former falls back to
+ *  `cloudflare:workers`, the latter to the global symbol read by `resolveWaitUntil`. */
 function edgeCtxFromEvent(event: unknown): EdgeExecutionContext | undefined {
   return (event as { platform?: { context?: EdgeExecutionContext } } | null | undefined)?.platform
     ?.context;
@@ -105,7 +107,7 @@ export function createEdgeHandle(options: CreateEdgeHandleOptions = {}): SvelteK
       return undefined;
     }
   };
-  // Resolved at most once per isolate (a rejected/absent module is cached as undefined).
+  // Resolved at most once per handle (a rejected/absent module is cached as undefined).
   const loadWaitUntil = options.loadWaitUntil ?? loadCloudflareWaitUntil;
   let platformWaitUntil: Promise<WaitUntilFn | undefined> | undefined;
   const resolvePlatformCtx = async (): Promise<EdgeExecutionContext | undefined> => {
