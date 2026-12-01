@@ -88,7 +88,7 @@ module.exports = {
 
 ### Preact
 
-Preact (10+) works through this package via `preact/compat`. Alias `react` and `react-dom` to `preact/compat` in your bundler, as a Preact app already does, and use `@bugsee/react` as is. Under Preact the report carries the error but no React component stack.
+Preact (10+) works through this package via `preact/compat`. Alias `react` and `react-dom` to `preact/compat` in your bundler, as a Preact app already does, and use `@bugsee/react` as is. Under Preact the report carries the error but no React component stack. `preact/compat` has no `Profiler`, so `BugseeProfiler` renders its children and records each `ui.render` span from its own post-commit measurement (marked `ui.render_source: fallback`).
 
 ## Options
 
