@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -66,6 +66,109 @@ describe('dist source-map-comment guard', () => {
       });
     }, 120_000);
     afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+    // Issue #263: rrweb's own dependency `@types/css-font-loading-module` is an ambient global that collides
+    // with lib.dom (TS2717/TS2403) for a consumer with `skipLibCheck: false`. The rrweb TYPES are therefore
+    // inlined into the .d.ts and `rrweb`/`@rrweb/types` are build-only, so no ambient @types package is shipped (the inlined `declare global` Window.FontFace is satisfied by lib.dom).
+    for (const file of ['index.d.ts', 'index.d.cts']) {
+      it(`${file} is self-contained: no bare imports, no ambient references`, () => {
+        const dts = readFileSync(join(outDir, file), 'utf8');
+        expect(dts).not.toMatch(/from\s+['"][^./]/);
+        expect(dts).not.toMatch(/\/\/\/\s*<reference/);
+        expect(dts).not.toContain('css-font-loading-module');
+      });
+    }
+
+    it('keeps EventType member access usable in type position without a runtime value', () => {
+      writeFileSync(
+        join(outDir, 'consumer.ts'),
+        "import type { EventType, eventWithTime } from './index';\n" +
+          'export type Full = { type: EventType.FullSnapshot };\n' +
+          'export type Names = keyof typeof EventType;\n' +
+          "import { record } from './index';\n" +
+          'const events: eventWithTime[] = [];\n' +
+          'record({ emit(e) { events.push(e); } });\n' +
+          'export const t: EventType = 2 as EventType.FullSnapshot;\n' +
+          'export const ok: Full extends Pick<eventWithTime, "type"> ? true : false = true;\n',
+      );
+      execFileSync(
+        resolve(pkgDir, '../../node_modules/.bin/tsc'),
+        [
+          '--noEmit',
+          '--skipLibCheck',
+          'false',
+          '--lib',
+          'es2022,dom',
+          '--target',
+          'es2022',
+          'consumer.ts',
+        ],
+        { cwd: outDir, stdio: 'pipe' },
+      );
+      // ...and it is NOT a runtime value: the JS exports no `EventType`, so a value use must not compile.
+      writeFileSync(
+        join(outDir, 'value.ts'),
+        "import { EventType } from './index';\nexport const v = EventType.FullSnapshot;\n",
+      );
+      let out = '';
+      try {
+        execFileSync(
+          resolve(pkgDir, '../../node_modules/.bin/tsc'),
+          [
+            '--noEmit',
+            '--skipLibCheck',
+            'false',
+            '--lib',
+            'es2022,dom',
+            '--target',
+            'es2022',
+            'value.ts',
+          ],
+          { cwd: outDir, stdio: 'pipe' },
+        );
+      } catch (e) {
+        out = String((e as { stdout?: Buffer }).stdout);
+      }
+      expect(out).toContain('TS1362');
+    });
+
+    it('inlines exactly one copy of the rrweb types', () => {
+      const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
+      expect(dts.match(/declare enum EventType\b/g)).toHaveLength(1);
+      // the inlined rrweb `recordOptions` plus the Bugsee-augmented alias of it
+      expect(dts.match(/\btype recordOptions(?:\$\d+)?<T/g)).toHaveLength(2);
+    });
+
+    it('d.ts value exports match the JS exports (EventType is type-only)', () => {
+      const dts = readFileSync(join(outDir, 'index.d.ts'), 'utf8');
+      expect(dts).toMatch(/^export \{ record \};$/m);
+      expect(dts).toMatch(/^export type \{[^}]*\bEventType\b[^}]*\};$/m);
+    });
+
+    it('declares no runtime dependencies (rrweb is build-only)', () => {
+      const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, string>;
+      };
+      expect(pkg.dependencies).toBeUndefined();
+    });
+
+    it('index.d.ts type-checks under lib.dom with skipLibCheck: false', () => {
+      execFileSync(
+        resolve(pkgDir, '../../node_modules/.bin/tsc'),
+        [
+          '--noEmit',
+          '--skipLibCheck',
+          'false',
+          '--lib',
+          'es2022,dom',
+          '--target',
+          'es2022',
+          'index.d.ts',
+        ],
+        // cwd = the temp dir, so no ambient @types/* from the workspace are auto-included.
+        { cwd: outDir, stdio: 'pipe' },
+      );
+    });
 
     for (const [file, format] of [
       ['index.js', 'esm'],

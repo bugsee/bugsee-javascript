@@ -16,6 +16,8 @@ import type { recordOptions as BaseRecordOptions } from 'rrweb';
 export { record } from '@bugsee/rrweb-record';
 
 // The core event + handle types.
+// `EventType` is an enum; the d.ts inliner (tsup `dts.resolve`) promotes the re-export to a VALUE export,
+// which the JS does not have — build/type-only-enum-export.ts rewrites it back to type-only after the build.
 export type { EventType, eventWithTime, listenerHandler } from '@rrweb/types';
 
 // Fail-closed attribute-value masker (fork-only): redacts attribute values (placeholder/title/aria-label/
