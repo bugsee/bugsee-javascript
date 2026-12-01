@@ -6,8 +6,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('../packages/', import.meta.url).pathname;
+const root = fileURLToPath(new URL('../packages/', import.meta.url));
 const CONSUMER = 'src/consumer-types.test-d.ts';
 let failed = 0;
 let checked = 0;
@@ -15,12 +16,20 @@ for (const name of readdirSync(root)) {
   const dir = join(root, name);
   if (!existsSync(join(dir, 'tsconfig.exact.json'))) continue;
   checked += 1;
+  if (!existsSync(join(dir, CONSUMER))) {
+    failed += 1;
+    console.error(`@bugsee/${name}: tsconfig.exact.json exists but ${CONSUMER} does not`);
+    continue;
+  }
   const run = spawnSync('pnpm', ['exec', 'tsc', '-p', 'tsconfig.exact.json'], {
     cwd: dir,
     encoding: 'utf8',
   });
   if (run.error) throw run.error;
-  const ours = `${run.stdout}${run.stderr}`.split('\n').filter((l) => l.startsWith(CONSUMER));
+  const lines = `${run.stdout}${run.stderr}`.split('\n');
+  // A config-level failure (no inputs, bad option, tsc not found) prints no file prefix and would otherwise
+  // pass silently, since tsc exits non-zero here for unrelated workspace source.
+  const ours = lines.filter((l) => l.startsWith(CONSUMER) || /^error TS\d+|not found/.test(l));
   if (ours.length > 0) {
     failed += 1;
     console.error(

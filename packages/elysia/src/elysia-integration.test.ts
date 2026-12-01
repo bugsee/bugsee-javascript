@@ -4,7 +4,7 @@ import { wirePerformance } from '@bugsee/performance';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { Elysia } from 'elysia';
 import { afterEach, describe, expect, it } from 'vitest';
-import { type ElysiaAppLike, setupElysia } from './index';
+import { setupElysia } from './index';
 
 // End-to-end over a REAL Elysia app driven via app.handle (Elysia's .listen is unsupported on Node, so the
 // fetch-handler entry runs the full pipeline in-process) + the REAL @bugsee/node SDK. Proves: a genuine
@@ -94,9 +94,7 @@ function boot(monitoring = false): { app: Elysia; client: Bugsee; bundles: Uint8
     });
   }
   const app = new Elysia();
-  // Elysia's hook methods are deeply generic; the structural ElysiaAppLike doesn't unify with them, so a
-  // cast is needed (the app DOES have onRequest/onError/mapResponse). See the README note.
-  setupElysia(app as unknown as ElysiaAppLike, {
+  setupElysia(app, {
     user: (c) => c.request.headers.get('x-user') ?? undefined,
   });
   app

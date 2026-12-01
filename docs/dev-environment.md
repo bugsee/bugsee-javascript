@@ -184,7 +184,7 @@ pnpm check:cycles                         # madge --circular --extensions ts pac
 pnpm check:consumer-types                 # real framework objects vs the SDK's structural types, under exactOptionalPropertyTypes
 ```
 
-Each adapter's `src/consumer-types.test-d.ts` assigns the REAL framework object (hapi `Server`, elysia app, Kit `Handle`/`sequence`, vue-router `Router`, React 19 root options, Cloudflare `env`) to the SDK's structural type with no cast; the plain `tsc` typecheck covers it, and a package with a `tsconfig.exact.json` is also checked under `exactOptionalPropertyTypes` by this script.
+Each adapter's `src/consumer-types.test-d.ts` assigns the REAL framework object (hapi `Server`, elysia app, Kit `Handle`/`sequence`, vue-router `Router`, Cloudflare `env`; for React 19 a verbatim copy of its `RootOptions`, since the workspace pins `@types/react-dom@18`) to the SDK's structural type with no cast; the plain `tsc` typecheck covers it, and a package with a `tsconfig.exact.json` is also checked under `exactOptionalPropertyTypes` by this script.
 
 ### Mutation testing (Stryker, opt-in)
 
