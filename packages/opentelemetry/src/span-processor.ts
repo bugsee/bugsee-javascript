@@ -70,7 +70,7 @@ export function readableSpanToConsumed(span: ReadableSpanLike): ConsumedSpan {
 export interface BugseeSpanProcessorOptions {
   /** Called with each assembled Bugsee transaction (e.g. into the performance store / OTLP exporter). */
   onTransaction: (transaction: TransactionWire) => void;
-  /** Wall-clock source for the assembler's eviction. Default `Date.now`. */
+  /** Wall-clock source for the assembler's eviction. Default `performance.timeOrigin + performance.now()` (NOT `Date.now`, which Next.js `cacheComponents` flags when read while prerendering — #259). */
   clock?: { wallNow(): number };
   /** Drop a trace whose root never arrives after this many ms. Default 30000. */
   maxAgeMs?: number;
@@ -92,13 +92,21 @@ export interface BugseeSpanProcessor {
   shutdown(): Promise<void>;
 }
 
+/** Wall-clock ms from the Performance API — immune to Next.js's prerender `Date.now()` flag (#259). */
+function monotonicWallNow(): number {
+  const perf = (globalThis as unknown as { performance?: { timeOrigin: number; now(): number } })
+    .performance;
+  // A runtime without the Performance API falls back to Date.now (not flagged there) rather than dropping every span.
+  return perf === undefined ? Date.now() : perf.timeOrigin + perf.now();
+}
+
 /** Build a Bugsee `SpanProcessor` — register it on your OTel `TracerProvider` to consume OTel spans. */
 export function createBugseeSpanProcessor(
   options: BugseeSpanProcessorOptions,
 ): BugseeSpanProcessor {
   const assembler = createTraceAssembler({
     onTransaction: options.onTransaction,
-    clock: options.clock ?? { wallNow: () => Date.now() },
+    clock: options.clock ?? { wallNow: monotonicWallNow },
     ...(options.maxAgeMs !== undefined ? { maxAgeMs: options.maxAgeMs } : {}),
     ...(options.maxTraces !== undefined ? { maxTraces: options.maxTraces } : {}),
   });

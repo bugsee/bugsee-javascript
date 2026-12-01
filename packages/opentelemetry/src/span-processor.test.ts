@@ -288,26 +288,52 @@ describe('createBugseeSpanProcessor — option forwarding + defaults', () => {
     expect(emitted[0]?.spans[0]?.spanId).toBe('c1c1c1c1c1c1c1c1');
   });
 
-  it('uses a real wall clock when none is injected', () => {
-    vi.useFakeTimers();
+  it('uses a real wall clock when none is injected — the Performance API, never Date.now (#259)', () => {
+    let perfNow = 0;
+    const perf = vi
+      .spyOn((globalThis as unknown as { performance: { now(): number } }).performance, 'now')
+      .mockImplementation(() => perfNow);
+    const dateNow = vi.spyOn(Date, 'now');
     try {
-      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
       const emitted: TransactionWire[] = [];
-      // NO clock option — the built-in `Date.now` one has to do the work.
+      // NO clock option — the built-in default has to do the work.
       const processor = createBugseeSpanProcessor({
         onTransaction: (t) => emitted.push(t),
         maxAgeMs: 1000,
       });
 
       processor.onEnd(child(TRACE_A, 'c1c1c1c1c1c1c1c1'));
-      vi.setSystemTime(new Date('2026-01-01T00:00:10Z')); // +10s, past the 1s bound
+      perfNow = 10_000; // +10s, past the 1s bound
       processor.onEnd(root(TRACE_A));
 
-      // The default clock read real wall time and the age bound bit. A clock that returned a constant —
-      // or `undefined` — would compare NaN, evict nothing, and leave the child attached.
+      // The default clock advanced and the age bound bit. A constant/`undefined` clock would compare NaN, evict
+      // nothing, and leave the child attached.
       expect(emitted[0]?.spans, 'the default clock did not advance').toHaveLength(0);
+      // Next.js flags `Date.now()` read while prerendering; span end runs in that scope.
+      expect(dateNow).not.toHaveBeenCalled();
     } finally {
-      vi.useRealTimers();
+      perf.mockRestore();
+      dateNow.mockRestore();
+    }
+  });
+
+  it('falls back to Date.now when the runtime has no Performance API', () => {
+    vi.stubGlobal('performance', undefined);
+    try {
+      let now = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const emitted: TransactionWire[] = [];
+      const processor = createBugseeSpanProcessor({
+        onTransaction: (t) => emitted.push(t),
+        maxAgeMs: 1000,
+      });
+      processor.onEnd(child(TRACE_A, 'c1c1c1c1c1c1c1c1'));
+      now = 10_000;
+      processor.onEnd(root(TRACE_A));
+      expect(emitted[0]?.spans).toHaveLength(0); // the fallback clock advanced and the age bound bit
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
     }
   });
 });

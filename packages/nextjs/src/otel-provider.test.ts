@@ -1,7 +1,8 @@
-import { trace } from '@opentelemetry/api';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { context, ROOT_CONTEXT, trace } from '@opentelemetry/api';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   attachBugseeOtelProvider,
+  createIdGenerator,
   loadOtelModules,
   type OtelImporters,
   type OtelTracerModules,
@@ -225,7 +226,7 @@ describe('loadOtelModules (which OTel SDK package provides the provider)', () =>
   const ctor = (tag: string) =>
     class {
       readonly tag = tag;
-      constructor(readonly options: { spanProcessors: unknown[] }) {}
+      constructor(readonly options: { spanProcessors: unknown[]; idGenerator?: unknown }) {}
     };
   const api = () => Promise.resolve({ trace: { setGlobalTracerProvider: vi.fn(() => true) } });
 
@@ -244,6 +245,15 @@ describe('loadOtelModules (which OTel SDK package provides the provider)', () =>
       tag: 'base',
       options: { spanProcessors: [processor] },
     });
+  });
+
+  it('hands the provider a prerender-safe idGenerator (not the SDK default Math.random one)', async () => {
+    const mods = await loadOtelModules(
+      importers({ sdkTraceBase: () => Promise.resolve({ BasicTracerProvider: ctor('base') }) }),
+    );
+    const built = mods?.createProvider([processor]) as { options: { idGenerator: any } };
+    expect(built.options.idGenerator.generateTraceId()).toMatch(/^[0-9a-f]{32}$/);
+    expect(built.options.idGenerator.generateSpanId()).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it('falls back to a TracerProvider from sdk-trace when sdk-trace-base is not installed (OTel 3.x)', async () => {
@@ -310,6 +320,303 @@ describe('loadOtelModules (which OTel SDK package provides the provider)', () =>
   });
 });
 
+describe('createIdGenerator (prerender-safe ids, #259)', () => {
+  const HEX32 = /^[0-9a-f]{32}$/;
+  const HEX16 = /^[0-9a-f]{16}$/;
+
+  it('emits 32-hex trace ids and 16-hex span ids', () => {
+    const gen = createIdGenerator([1, 2, 3, 4]);
+    expect(gen.generateTraceId()).toMatch(HEX32);
+    expect(gen.generateSpanId()).toMatch(HEX16);
+  });
+
+  it('matches the reference xoshiro128** stream (seed 1,2,3,4 -> 11520, 0, 5927040, 70819200)', () => {
+    const gen = createIdGenerator([1, 2, 3, 4]);
+    expect(gen.generateTraceId()).toBe('00002d0000000000005a708004389d80');
+  });
+
+  it('is deterministic for a seed and advances on every call', () => {
+    const a = createIdGenerator([11, 22, 33, 44]);
+    const b = createIdGenerator([11, 22, 33, 44]);
+    const first = [a.generateTraceId(), a.generateSpanId(), a.generateSpanId()];
+    expect([b.generateTraceId(), b.generateSpanId(), b.generateSpanId()]).toEqual(first);
+    expect(new Set(first).size).toBe(3);
+    expect(createIdGenerator([11, 22, 33, 45]).generateTraceId()).not.toBe(first[0]);
+  });
+
+  it('never yields an all-zero (invalid) id, even from an all-zero seed', () => {
+    const gen = createIdGenerator([0, 0, 0, 0]);
+    const ids = new Set<string>();
+    for (let i = 0; i < 50; i++) {
+      expect(gen.generateTraceId()).not.toBe('0'.repeat(32));
+      ids.add(gen.generateSpanId());
+      expect(ids).not.toContain('0'.repeat(16));
+    }
+    expect(ids.size).toBe(50); // the state guard keeps the PRNG advancing (not a stuck all-zero stream)
+  });
+
+  it('repairs an all-zero draw (invalid per W3C) by forcing the last digit to 1', () => {
+    // xoshiro128** emits 0 whenever s1 is 0; seed [a,0,a,b] keeps s1 at 0 across two steps -> a zero span id.
+    const gen = createIdGenerator([7, 0, 7, 9]);
+    expect(gen.generateSpanId()).toBe('0000000000000001');
+  });
+
+  it('produces no collisions over many ids', () => {
+    const gen = createIdGenerator();
+    const ids = new Set<string>();
+    for (let i = 0; i < 2000; i++) ids.add(gen.generateSpanId());
+    expect(ids.size).toBe(2000);
+  });
+
+  it('draws entropy once at construction and NEVER from Math.random / crypto while generating (Next prerender flags them)', () => {
+    const gen = createIdGenerator();
+    const rnd = vi.spyOn(Math, 'random');
+    const rv = vi.spyOn(globalThis.crypto, 'getRandomValues');
+    const uuid = vi.spyOn(globalThis.crypto, 'randomUUID');
+    try {
+      for (let i = 0; i < 20; i++) {
+        gen.generateTraceId();
+        gen.generateSpanId();
+      }
+      expect(rnd).not.toHaveBeenCalled();
+      expect(rv).not.toHaveBeenCalled();
+      expect(uuid).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('seeds from crypto.getRandomValues by default (two generators differ)', () => {
+    const rv = vi.spyOn(globalThis.crypto, 'getRandomValues');
+    const rnd = vi.spyOn(Math, 'random');
+    try {
+      expect(createIdGenerator().generateTraceId()).not.toBe(createIdGenerator().generateTraceId());
+      expect(rv).toHaveBeenCalledTimes(2);
+      expect(rnd).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('falls back to Math.random for the seed when Web Crypto is absent', () => {
+    vi.stubGlobal('crypto', undefined);
+    const rnd = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      expect(createIdGenerator().generateTraceId()).toMatch(HEX32);
+      expect(rnd).toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)', () => {
+  const absent = () => Promise.reject(new Error('Cannot find module'));
+  // A recording tracer + a provider with an extra method, to observe what the wrapper does around them.
+  const log: string[] = [];
+  let inSnapshot = false;
+  let current = ROOT_CONTEXT;
+  const setCurrent = (next: typeof ROOT_CONTEXT) => {
+    const prev = current;
+    current = next;
+    return prev;
+  };
+  const snapshot = <R>(fn: () => R): R => {
+    log.push('snapshot:enter');
+    inSnapshot = true;
+    const outside = setCurrent(ROOT_CONTEXT); // a real snapshot restores the EMPTY registration-time stores
+    try {
+      return fn();
+    } finally {
+      setCurrent(outside);
+      inSnapshot = false;
+      log.push('snapshot:exit');
+    }
+  };
+  class FakeProvider {
+    readonly tag = 'p';
+    readonly #secret = 'private-slot';
+    getTracer(name: string) {
+      return {
+        name,
+        marker: 'kept',
+        startSpan: vi.fn((n: string, opts?: unknown, ctx?: unknown) => ({
+          n,
+          opts,
+          ctx,
+          startedInSnapshot: inSnapshot,
+        })),
+        startActiveSpan: vi.fn(() => 'unused'),
+      };
+    }
+    ping() {
+      return this.#secret; // a #private read throws unless the method runs on the REAL provider, not the proxy
+    }
+  }
+  const build = async (captureSnapshot?: OtelImporters['captureSnapshot']) => {
+    const mods = await loadOtelModules({
+      api: () => Promise.resolve({ trace, context } as never),
+      sdkTraceBase: () => Promise.resolve({ BasicTracerProvider: FakeProvider as never }),
+      sdkTrace: absent,
+      ...(captureSnapshot !== undefined ? { captureSnapshot } : {}),
+    });
+    return mods!.createProvider([processor]) as FakeProvider;
+  };
+  const wrapped = () => build(() => Promise.resolve(snapshot));
+
+  // A minimal synchronous context manager (the API default is a no-op that never propagates).
+  beforeEach(() => {
+    current = ROOT_CONTEXT;
+    context.setGlobalContextManager({
+      active: () => current,
+      with: (ctx: never, fn: (...a: never[]) => unknown, thisArg: unknown, ...args: never[]) => {
+        const prev = current;
+        current = ctx;
+        try {
+          return fn.apply(thisArg, args);
+        } finally {
+          current = prev;
+        }
+      },
+      bind: (_ctx: never, target: unknown) => target,
+      enable() {
+        return this;
+      },
+      disable() {
+        return this;
+      },
+    } as never);
+  });
+
+  afterEach(() => {
+    log.length = 0;
+    inSnapshot = false;
+    trace.disable();
+    context.disable();
+  });
+
+  it('starts spans INSIDE the snapshot, with the parent context read outside it and passed explicitly', async () => {
+    const tracer = (await wrapped()).getTracer('t') as any;
+    const parent = context.active().setValue(Symbol.for('k'), 1);
+    const span = context.with(parent, () => tracer.startSpan('s', { kind: 1 }));
+    expect(span.startedInSnapshot).toBe(true);
+    expect(span.n).toBe('s');
+    expect(span.opts).toEqual({ kind: 1 });
+    expect(span.ctx).toBe(parent); // the ambient (outside-snapshot) context, not a lost one
+  });
+
+  it('honours an explicit parent context', async () => {
+    const tracer = (await wrapped()).getTracer('t') as any;
+    const explicit = context.active().setValue(Symbol.for('e'), 1);
+    expect(tracer.startSpan('s', undefined, explicit).ctx).toBe(explicit);
+  });
+
+  it('startActiveSpan(name, fn): span starts in the snapshot, fn runs OUTSIDE it with the span active', async () => {
+    const tracer = (await wrapped()).getTracer('t') as any;
+    let seen: { span: unknown; inSnap: boolean; active: unknown } | undefined;
+    const result = tracer.startActiveSpan('s', (span: unknown) => {
+      seen = { span, inSnap: inSnapshot, active: trace.getSpan(context.active()) };
+      return 'ret';
+    });
+    expect(result).toBe('ret');
+    expect((seen!.span as any).startedInSnapshot).toBe(true);
+    expect((seen!.span as any).opts).toBeUndefined(); // (name, fn): the callback is NOT mistaken for options
+    expect(seen!.inSnap).toBe(false);
+    expect(seen!.active).toBe(seen!.span);
+    expect(log).toEqual(['snapshot:enter', 'snapshot:exit']);
+  });
+
+  it('startActiveSpan(name, options, fn) and (name, options, ctx, fn) forward options and parent', async () => {
+    const tracer = (await wrapped()).getTracer('t') as any;
+    const parent = context.active().setValue(Symbol.for('p'), 1);
+    const two = tracer.startActiveSpan('a', { kind: 2 }, (s: any) => s);
+    expect(two.opts).toEqual({ kind: 2 });
+    const three = tracer.startActiveSpan('b', { kind: 3 }, parent, (s: any) => s);
+    expect(three.opts).toEqual({ kind: 3 });
+    expect(three.ctx).toBe(parent);
+    const sym = Symbol.for('p');
+    let seenValue: unknown;
+    tracer.startActiveSpan('c', {}, parent, () => {
+      seenValue = context.active().getValue(sym); // the EXPLICIT parent (plus span) is what the callback runs under
+    });
+    expect(seenValue).toBe(1);
+    expect(trace.getSpan(context.active())).toBeUndefined(); // nothing leaks after fn returns
+  });
+
+  it('mirrors the SDK overloads: name alone is a no-op, a 4th argument is the callback', async () => {
+    const tracer = (await wrapped()).getTracer('t') as any;
+    expect(tracer.startActiveSpan('only')).toBeUndefined();
+    expect(log).toEqual([]); // no span was started
+    const fn = vi.fn((s: unknown) => s);
+    tracer.startActiveSpan('a', {}, context.active(), fn, 'extra');
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the SDK tracer identity: repeated lookups return the same wrapper (Next calls getTracer per span)', async () => {
+    // A real SDK provider caches per name; model that so the wrapper's memoisation is observable.
+    const cache = new Map<string, unknown>();
+    class CachingProvider extends FakeProvider {
+      override getTracer(name: string) {
+        if (!cache.has(name)) cache.set(name, super.getTracer(name));
+        return cache.get(name) as ReturnType<FakeProvider['getTracer']>;
+      }
+    }
+    const mods = await loadOtelModules({
+      api: () => Promise.resolve({ trace, context } as never),
+      sdkTraceBase: () => Promise.resolve({ BasicTracerProvider: CachingProvider as never }),
+      sdkTrace: absent,
+      captureSnapshot: () => Promise.resolve(snapshot),
+    });
+    const provider = mods!.createProvider([processor]) as CachingProvider;
+    expect(provider.getTracer('a')).toBe(provider.getTracer('a'));
+    expect(provider.getTracer('a')).not.toBe(provider.getTracer('b'));
+    expect(provider.ping).toBe(provider.ping); // bound methods are stable too
+  });
+
+  it('passes every other tracer/provider member through untouched', async () => {
+    const provider = await wrapped();
+    expect(provider.tag).toBe('p');
+    expect(provider.ping()).toBe('private-slot');
+    expect((provider.getTracer('named') as any).name).toBe('named');
+    expect((provider.getTracer('t') as any).marker).toBe('kept');
+  });
+
+  it.each([
+    ['no snapshot capture is offered', undefined],
+    ['the capture resolves nothing', () => Promise.resolve(undefined)],
+    ['the capture rejects', () => Promise.reject(new Error('no async_hooks'))],
+  ])('leaves the provider unwrapped when %s', async (_label, capture) => {
+    const provider = await build(capture as OtelImporters['captureSnapshot']);
+    const span = (provider.getTracer('t') as any).startSpan('s');
+    expect(span.startedInSnapshot).toBe(false);
+    expect(log).toEqual([]);
+  });
+
+  it.each([
+    [
+      'no context',
+      { trace: { setGlobalTracerProvider: (): boolean => true, setSpan: () => ({}) } },
+    ],
+    [
+      'no trace.setSpan',
+      {
+        trace: { setGlobalTracerProvider: (): boolean => true },
+        context: { active: () => ({}), with: () => 0 },
+      },
+    ],
+  ])('leaves the provider unwrapped when the api exposes %s', async (_label, fakeApi) => {
+    const mods = await loadOtelModules({
+      api: () => Promise.resolve(fakeApi as never),
+      sdkTraceBase: () => Promise.resolve({ BasicTracerProvider: FakeProvider as never }),
+      sdkTrace: absent,
+      captureSnapshot: () => Promise.resolve(snapshot),
+    });
+    const span = ((mods!.createProvider([]) as FakeProvider).getTracer('t') as any).startSpan('s');
+    expect(span.startedInSnapshot).toBe(false);
+  });
+});
+
 describe('attachBugseeOtelProvider default loading on an OTel 3 install (sdk-trace-base removed)', () => {
   afterEach(() => {
     vi.doUnmock('@opentelemetry/sdk-trace-base');
@@ -339,6 +646,33 @@ describe('attachBugseeOtelProvider default loading on an OTel 3 install (sdk-tra
 
     expect(await fresh.attachBugseeOtelProvider(processor)).toBe('registered');
     expect(built).toEqual([[processor]]);
+  });
+
+  it('the DEFAULT loader captures a real AsyncLocalStorage snapshot: spans start with request stores empty', async () => {
+    const { AsyncLocalStorage } = await import('node:async_hooks');
+    const als = new AsyncLocalStorage<string>();
+    const seen: Array<string | undefined> = [];
+    vi.resetModules();
+    vi.doMock('@opentelemetry/sdk-trace-base', () => ({
+      BasicTracerProvider: class {
+        getTracer() {
+          return {
+            startSpan: () => {
+              seen.push(als.getStore());
+              return {};
+            },
+          };
+        }
+      },
+    }));
+    const fresh = await import('./otel-provider');
+    expect(await fresh.attachBugseeOtelProvider(processor)).toBe('registered'); // registered OUTSIDE any als.run
+
+    als.run('request', () => {
+      expect(als.getStore()).toBe('request');
+      trace.getTracer('next.js').startSpan('GET /x');
+    });
+    expect(seen).toEqual([undefined]); // the span was created in the registration-time (empty) snapshot
   });
 
   it('reports unavailable when neither SDK package can be imported', async () => {
