@@ -127,6 +127,46 @@ Things to know:
 
 Turbopack and Subresource Integrity: Turbopack hashes its output (`experimental.sri`) before the post-build hook runs, so stamping afterwards would make the browser refuse your scripts. An SRI build under Turbopack is therefore left exactly as Next wrote it, with a notice, and no maps are uploaded; build with `--webpack` to upload maps for an SRI build (webpack stamps before the hashes are taken). On webpack with `experimental.sri`, if the in-build stamp itself fails, the fallback of stamping the written files is skipped (it would invalidate the pinned hashes) and nothing is uploaded for that compilation, with a notice. The browser maps Bugsee itself turned on are then deleted again; maps you enabled yourself (`productionBrowserSourceMaps: true`) stay in `.next/static`, publicly served, and the notice says so. "Maps you enabled yourself" means `productionBrowserSourceMaps` was set when `withBugsee` ran: if a wrapper applied after `withBugsee` turns it on, Bugsee still counts the maps as its own and removes them in this failure case. A `//# sourceMappingURL` comment may then point at a map that no longer exists (harmless: only devtools ask for it). On a dry run nothing is deleted.
 
+### Error boundaries
+
+Next's `app/error.tsx`, `app/global-error.tsx` and `pages/_error` catch a render error before the global handlers the SDK installs, so the boundary shows its fallback and nothing is reported. Call `reportNextError` from each boundary. It waits for the in-flight `registerClient` launch, never rejects, and ignores non-Error objects and nullish values (a `getServerSideProps` throw reaches `pages/_error` as `{}` and is already reported by the server).
+
+```tsx
+// app/error.tsx. app/global-error.tsx is the same, but must render its own <html><body>.
+"use client";
+import { useEffect } from "react";
+import { reportNextError } from "@bugsee/nextjs/client";
+
+export default function Error({ error }: { error: Error }) {
+  useEffect(() => {
+    void reportNextError(error);
+  }, [error]);
+  return <p>Something went wrong.</p>;
+}
+```
+
+```tsx
+// pages/_error.tsx
+import type { NextPageContext } from "next";
+import { useEffect } from "react";
+import { reportNextError } from "@bugsee/nextjs/client";
+
+export default function ErrorPage({ err }: { err?: unknown }) {
+  useEffect(() => {
+    void reportNextError(err);
+  }, [err]);
+  return <p>Something went wrong.</p>;
+}
+
+// Next passes `err` to the App component, not the page, so hand it down from getInitialProps.
+// Browser only: on the server `err` would be serialized into the page HTML.
+ErrorPage.getInitialProps = ({ err }: NextPageContext) => ({
+  err: typeof window === "undefined" ? undefined : err,
+});
+```
+
+An error that Next rebuilds from a Server Component render failure reaches the boundary with a `digest` and, in production, a redacted message. The server's `onRequestError` already reports the original, so if you export `onRequestError` you can skip those: `if (!("digest" in error)) void reportNextError(error)`.
+
 ## Options
 
 Both `register(appToken, options)` and `registerClient(appToken, options)` accept the SDK launch options. The most relevant ones:
@@ -138,7 +178,7 @@ Both `register(appToken, options)` and `registerClient(appToken, options)` accep
 ## Entry points
 
 - `@bugsee/nextjs`: `register`, `onRequestError`, `createOnRequestError`, `getBugseeTraceData`.
-- `@bugsee/nextjs/client`: `registerClient`, `onRouterTransitionStart`, plus the React adapter.
+- `@bugsee/nextjs/client`: `registerClient`, `reportNextError`, `onRouterTransitionStart`, plus the React adapter.
 - `@bugsee/nextjs/middleware`: `withBugseeMiddleware`.
 - `@bugsee/nextjs/config`: `withBugsee` (build-time; import it from `next.config`, never from app code).
 - `@bugsee/nextjs/server` and `@bugsee/nextjs/edge`: the Node.js and Edge compositions that `register()` loads for you.

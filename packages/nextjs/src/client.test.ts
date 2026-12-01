@@ -4,7 +4,7 @@ import {
   BugseeProfiler as RealBugseeProfiler,
   withBugseeErrorBoundary as realWithBugseeErrorBoundary,
 } from '@bugsee/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock the browser umbrella launch so the client-init composition is tested without a real browser
 // environment (the real launch is covered in @bugsee/browser). vi.mock intercepts `import { launch }`.
@@ -119,5 +119,100 @@ describe('createOnRouterTransitionStart', () => {
         }),
       );
     });
+  });
+});
+
+describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundaries, issue #254)', () => {
+  // `pendingLaunch` is module state: start every test from a fresh module so tests cannot depend on order.
+  let reportNextError: typeof import('./client').reportNextError;
+  let registerClient: typeof import('./client').registerClient;
+  beforeEach(async () => {
+    vi.resetModules();
+    ({ reportNextError, registerClient } = await import('./client'));
+  });
+  afterEach(() => launch.mockReset());
+
+  const fake = () => {
+    const logException = vi.fn(
+      (_e: unknown, _o?: { mechanism?: string }): Promise<{ ok: true }> =>
+        Promise.resolve({ ok: true }),
+    );
+    return { client: { logException } as never, logException };
+  };
+
+  it('reports a boundary error to the client with the uncaught mechanism', async () => {
+    const { client, logException } = fake();
+    const err = new Error('render failed');
+    await reportNextError(err, { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(err);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
+  });
+
+  it('WAITS for the in-flight registerClient launch before reporting (boundary runs before the client is ready)', async () => {
+    let resolveLaunch: (c: unknown) => void = () => undefined;
+    launch.mockReturnValue(new Promise((r) => (resolveLaunch = r)));
+    void registerClient('tok');
+    const { client, logException } = fake();
+    let launched = false;
+    const done = reportNextError(new Error('early'), {
+      getClient: () => (launched ? client : undefined),
+    });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(logException).not.toHaveBeenCalled();
+    launched = true;
+    resolveLaunch({});
+    await done;
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('with the launch still pending, nothing is reported however many ticks pass', async () => {
+    launch.mockReturnValue(new Promise(() => undefined));
+    void registerClient('tok');
+    const { client, logException } = fake();
+    void reportNextError(new Error('x'), { getClient: () => client });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(logException).not.toHaveBeenCalled();
+  });
+
+  it('still reports (no throw, no rejection) when the launch rejected', async () => {
+    launch.mockReturnValue(Promise.reject(new Error('launch failed')));
+    const first = registerClient('tok');
+    await first.catch(() => undefined);
+    const { client, logException } = fake();
+    await expect(
+      reportNextError(new Error('x'), { getClient: () => client }),
+    ).resolves.toBeUndefined();
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores non-Error objects and nullish values (a getServerSideProps throw reaches _error as {})', async () => {
+    const { client, logException } = fake();
+    for (const v of [{}, { statusCode: 500 }, null, undefined]) {
+      await reportNextError(v, { getClient: () => client });
+    }
+    expect(logException).not.toHaveBeenCalled();
+  });
+
+  it('reports a thrown primitive string', async () => {
+    const { client, logException } = fake();
+    await reportNextError('boom', { getClient: () => client });
+    expect(logException).toHaveBeenCalledWith('boom', expect.anything());
+  });
+
+  it('never rejects when getClient throws', async () => {
+    await expect(
+      reportNextError(new Error('x'), {
+        getClient: () => {
+          throw new Error('app bug');
+        },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('reports straight away on a fresh module where registerClient was never called', async () => {
+    const { client, logException } = fake();
+    await reportNextError(new Error('x'), { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
   });
 });

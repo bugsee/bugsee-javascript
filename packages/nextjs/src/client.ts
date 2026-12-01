@@ -12,6 +12,7 @@
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch } from '@bugsee/bugsee';
 import { getCarrierClient } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
+import { type ReportReactErrorOptions, reportReactError } from '@bugsee/react';
 
 export type { Bugsee } from '@bugsee/bugsee';
 // Re-export the @bugsee/react surface so a Next app gets the React error boundary + Profiler + router
@@ -39,7 +40,52 @@ export async function registerClient(
   appToken: string,
   options: NextjsClientOptions = {},
 ): Promise<Bugsee> {
-  return await launch(appToken, options);
+  const launching = launch(appToken, options);
+  pendingLaunch = launching;
+  return await launching;
+}
+
+/** The most recent `registerClient` launch, so a boundary that mounts before it settles can wait for it. */
+let pendingLaunch: Promise<unknown> | undefined;
+
+/** Options for {@link reportNextError}. */
+export interface ReportNextErrorOptions extends ReportReactErrorOptions {}
+
+/**
+ * Report an error that a Next.js error boundary caught: `app/error.tsx`, `app/global-error.tsx` or
+ * `pages/_error`.
+ *
+ * Why this exists: Next's boundaries catch a render error BEFORE the global handlers and React root hooks
+ * the SDK installs, so without this call the boundary renders its fallback and nothing is sent. It also
+ * waits for the in-flight `registerClient` launch, because a boundary can mount before the client is ready.
+ *
+ * ```tsx
+ * 'use client';
+ * import { useEffect } from 'react';
+ * import { reportNextError } from '@bugsee/nextjs/client';
+ *
+ * export default function Error({ error }: { error: Error }) {
+ *   useEffect(() => { void reportNextError(error); }, [error]);
+ *   return <p>Something went wrong.</p>;
+ * }
+ * ```
+ *
+ * Never rejects. Non-Error objects and nullish values are ignored: a `getServerSideProps` throw
+ * reaches `pages/_error` as `{}`, is already reported by the server and would only add a junk issue. The
+ * core dedupes by thrown instance, so calling it again for the same error reports nothing further.
+ */
+export async function reportNextError(
+  error: unknown,
+  options: ReportNextErrorOptions = {},
+): Promise<void> {
+  if (typeof error === 'object' && !(error instanceof Error)) return; // {} / null / plain objects
+  if (error === undefined) return;
+  try {
+    await pendingLaunch;
+  } catch {
+    // a failed launch leaves no client; reporting below is then a no-op
+  }
+  reportReactError(error, options);
 }
 
 /** The Next.js 15.3 `onRouterTransitionStart` client hook signature. */
