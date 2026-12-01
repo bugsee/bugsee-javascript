@@ -71,10 +71,20 @@ describe('createFetchTransport', () => {
     };
     await createFetchTransport(fake)('https://x.test', {
       method: 'PUT',
-      headers: { 'Content-Length': '3', 'content-length': '3', fileName: 'a.zip', 'X-Keep': '1' },
+      headers: {
+        'Content-Length': '3',
+        'content-length': '3',
+        fileName: 'a.zip',
+        'X-Keep': '1',
+        'Content-Type': 'application/zip',
+      },
       body: new Uint8Array([1, 2, 3]),
     });
-    expect(seenHeaders).toEqual({ fileName: 'a.zip', 'X-Keep': '1' });
+    expect(seenHeaders).toEqual({
+      fileName: 'a.zip',
+      'X-Keep': '1',
+      'Content-Type': 'application/zip',
+    });
   });
 
   it('lowercases response header keys', async () => {

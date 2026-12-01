@@ -47,22 +47,28 @@ const until = async (predicate: () => boolean, timeoutMs: number): Promise<void>
   while (!predicate() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
 };
 
+// `proxy` is Next 16's Node-runtime successor of `middleware` (documented in the nextjs README).
 describe.each([
-  ['next', 4611],
-  ['next16', 4612],
-] as const)('withBugseeMiddleware on a real Next server (%s)', (nextDep, port) => {
+  ['next', 'middleware'],
+  ['next16', 'middleware'],
+  ['next16', 'proxy'],
+] as const)('withBugseeMiddleware on a real Next server (%s, %s.js)', (nextDep, convention) => {
+  const port = 20_000 + Math.floor(Math.random() * 20_000);
   let server: ChildProcess | undefined;
   let log = '';
 
   beforeAll(async () => {
-    const dir = join(fixturesRoot, nextDep);
+    const dir = join(fixturesRoot, `${nextDep}-${convention}`);
     mkdirSync(join(dir, 'app'), { recursive: true });
     const modules = join(dir, 'node_modules');
     link(join(pkgDir, 'node_modules', nextDep), join(modules, 'next'));
     link(join(pkgDir, 'node_modules', 'react'), join(modules, 'react'));
     link(join(pkgDir, 'node_modules', 'react-dom'), join(modules, 'react-dom'));
     link(join(pkgDir, '..', 'nextjs'), join(modules, '@bugsee', 'nextjs'));
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: nextDep, version: '1.0.0' }));
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: `${nextDep}-${convention}`, version: '1.0.0' }),
+    );
     writeFileSync(
       join(dir, 'next.config.mjs'),
       `export default { ${nextDep === 'next' ? 'eslint: { ignoreDuringBuilds: true },' : ''} turbopack: { root: ${JSON.stringify(repoRoot)} } };\n`,
@@ -84,9 +90,9 @@ export function register() {
 `,
     );
     writeFileSync(
-      join(dir, 'middleware.js'),
+      join(dir, `${convention}.js`),
       `import { withBugseeMiddleware } from '@bugsee/nextjs/middleware';
-export const middleware = withBugseeMiddleware((request) => {
+export const ${convention} = withBugseeMiddleware((request) => {
   throw new Error('middleware-boom ' + new URL(request.url).searchParams.get('n'));
 });
 export const config = { matcher: ['/boom'] };
@@ -104,9 +110,14 @@ export const config = { matcher: ['/boom'] };
     server.stdout?.on('data', (c: Buffer) => (log += c.toString()));
     server.stderr?.on('data', (c: Buffer) => (log += c.toString()));
     await until(() => /Ready/.test(log), 60_000);
+    expect(log, 'next start never became ready').toMatch(/Ready/);
   });
-  afterAll(() => {
-    server?.kill();
+  afterAll(async () => {
+    const child = server;
+    if (child === undefined || child.exitCode !== null) return;
+    const exited = new Promise<void>((r) => child.once('exit', () => r()));
+    child.kill('SIGKILL');
+    await exited;
   });
 
   it('uploads the bundle of EVERY error thrown in the middleware, not just the issue', async () => {
