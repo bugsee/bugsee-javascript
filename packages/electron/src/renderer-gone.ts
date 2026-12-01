@@ -15,7 +15,7 @@ import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
 // session's capture and context, which the next-launch recovery path reconstructs only partially. Claiming
 // deletes the dump, so the recovery path cannot then double-report it.
 //
-// Crashpad writes asynchronously: at `render-process-gone` time the dump is usually NOT in `completed/` yet,
+// Crashpad writes asynchronously: at `render-process-gone` time the dump is usually NOT in the database (`pending/`) yet,
 // so claiming needs a bounded wait. If the dump never appears within that window, or claiming throws, we fall
 // back to reporting with WHAT IS AVAILABLE — the capture and the crash reason, without the dump — rather than
 // losing the incident. See `onFallback` for the residual duplicate this can leave.
@@ -117,7 +117,7 @@ export function createRendererGoneHandler(
   /**
    * Poll for a dump that belongs to THIS crash, bounded by `waitMs`.
    *
-   * The harvest seam deliberately returns ALL completed dumps with no per-process or per-run filtering
+   * The harvest seam deliberately returns ALL finalized dumps with no per-process or per-run filtering
    * (`native-crash-source.ts` — "v1 SCOPE: harvest ALL completed dumps"), so taking `dumps[0]` would claim
    * whatever happened to be there: a dump an earlier fallback deliberately left unclaimed, a GPU or utility
    * process's dump, or an unrecovered dump from a previous run. Claiming DELETES, so that destroys another

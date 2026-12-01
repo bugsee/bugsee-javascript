@@ -8,7 +8,7 @@ import type { CrashpadSessionMarker, HarvestedDump, NativeCrashSource } from '@b
 // session-stitches each) and claims (deletes) one once its bundle is delivered, so it is never re-uploaded.
 // The fs is an injected seam so @bugsee/electron stays runtime-portable + unit-testable with a fake DB.
 //
-// v1 SCOPE: harvest ALL completed dumps and attribute them to the marker's session (its generation ties
+// v1 SCOPE: harvest ALL finalized dumps (completed/pending/reports) and attribute them to the marker's session (its generation ties
 // them to the crashed run's capture). Per-dump session matching via minidump annotation parsing (for the
 // rare case of several concurrent dead siblings sharing one app-global Crashpad dir) is deferred;
 // claim-once (delete on delivery) keeps a dump from being processed twice.
@@ -24,13 +24,13 @@ const DUMP_SUFFIX = '.dmp';
 
 /** The minimal filesystem seam the source needs (real impl = node:fs; a fake in tests). */
 export interface CrashDumpFs {
-  /** File names directly under `dir` (Crashpad's completed dir). */
+  /** File names directly under `dir` (a Crashpad database subdir). */
   readdir(dir: string): string[];
   /** Read a dump file's bytes. */
   readFile(path: string): Uint8Array;
   /** Delete a claimed dump. */
   unlink(path: string): void;
-  /** Whether a path exists (the completed dir / a specific dump). */
+  /** Whether a path exists (a database subdir / a specific dump). */
   exists(path: string): boolean;
 }
 
