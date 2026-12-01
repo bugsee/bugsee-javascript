@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AWAITED_FLUSH_TIMEOUT_MS, resolveEdgeStore, runInEdgeContext } from './edge-context';
+import {
+  AWAITED_FLUSH_TIMEOUT_MS,
+  REMOTE_DEDUPE_MAX_ENTRIES,
+  REMOTE_DEDUPE_WINDOW_MS,
+  resolveEdgeStore,
+  runInEdgeContext,
+} from './edge-context';
 import { type Bugsee, EdgeContextStoreToken } from './launch';
 import { createEdgeRequestContextStore } from './request-context-store';
 
@@ -247,5 +253,178 @@ describe('runInEdgeContext — owner (tenant key)', () => {
     expect(seen[0]?.owner).toBe('do-tenant-A');
     expect(seen[1]?.owner).toBe('do-tenant-A');
     expect(seen[0]?.id).not.toBe(seen[1]?.id); // per-invocation, as before
+  });
+});
+
+describe('runInEdgeContext — the remote copy of an error already captured is not captured again', () => {
+  const ctx = () => ({ ctx: { waitUntil: vi.fn() } });
+
+  it('still captures and rethrows two DIFFERENT local errors', async () => {
+    const { client, logException } = fakeClient();
+    await runInEdgeContext(client, ctx(), () => {
+      throw new Error('a');
+    }).catch(() => undefined);
+    await runInEdgeContext(client, ctx(), () => {
+      throw new Error('b');
+    }).catch(() => undefined);
+    expect(logException).toHaveBeenCalledTimes(2);
+  });
+
+  it('captures a thrown primitive every time', async () => {
+    const { client, logException } = fakeClient();
+    for (let i = 0; i < 2; i++) {
+      await runInEdgeContext(client, ctx(), () => {
+        throw 'same string';
+      }).catch(() => undefined);
+    }
+    expect(logException).toHaveBeenCalledTimes(2);
+  });
+
+  describe('a REMOTE copy (Durable Object stub rethrow)', () => {
+    // workerd re-creates an exception thrown by a remote Durable Object in the caller as a NEW object
+    // tagged `remote: true`, so identity alone cannot link it to the capture the DO side already made.
+    const remote = (message: string, name = 'Error') =>
+      Object.assign(new Error(message), { name, remote: true });
+
+    it('is skipped when the same name+message was just captured in this isolate', async () => {
+      const { client, logException } = fakeClient();
+      await runInEdgeContext(client, ctx(), () => {
+        throw new Error('do failed');
+      }).catch(() => undefined);
+      const copy = remote('do failed');
+      await expect(
+        runInEdgeContext(client, ctx(), () => {
+          throw copy;
+        }),
+      ).rejects.toBe(copy); // skipped for capture, still rethrown
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('is captured when nothing like it was captured here (an uninstrumented remote)', async () => {
+      const { client, logException } = fakeClient();
+      await runInEdgeContext(client, ctx(), () => {
+        throw remote('from another worker');
+      }).catch(() => undefined);
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps reporting a remote that nothing here captured (it never claims its own repeats)', async () => {
+      const { client, logException } = fakeClient();
+      for (let i = 0; i < 3; i++) {
+        await runInEdgeContext(client, ctx(), () => {
+          throw remote('uninstrumented remote keeps failing');
+        }).catch(() => undefined);
+      }
+      expect(logException).toHaveBeenCalledTimes(3);
+    });
+
+    it('is captured when only the message OR only the name matches', async () => {
+      const { client, logException } = fakeClient();
+      await runInEdgeContext(client, ctx(), () => {
+        throw new Error('shared message');
+      }).catch(() => undefined);
+      await runInEdgeContext(client, ctx(), () => {
+        throw remote('shared message', 'TypeError');
+      }).catch(() => undefined);
+      await runInEdgeContext(client, ctx(), () => {
+        throw remote('other message');
+      }).catch(() => undefined);
+      expect(logException).toHaveBeenCalledTimes(3);
+    });
+
+    it('is captured when the matching capture is older than the window', async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, logException } = fakeClient();
+        await runInEdgeContext(client, ctx(), () => {
+          throw new Error('stale one');
+        }).catch(() => undefined);
+        vi.advanceTimersByTime(REMOTE_DEDUPE_WINDOW_MS + 1);
+        await runInEdgeContext(client, ctx(), () => {
+          throw remote('stale one');
+        }).catch(() => undefined);
+        expect(logException).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('treats the window edge as inclusive and `remote` as strictly boolean true', async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, logException } = fakeClient();
+        await runInEdgeContext(client, ctx(), () => {
+          throw new Error('edge case');
+        }).catch(() => undefined);
+        vi.advanceTimersByTime(REMOTE_DEDUPE_WINDOW_MS); // exactly at the window: still a duplicate
+        await runInEdgeContext(client, ctx(), () => {
+          throw remote('edge case');
+        }).catch(() => undefined);
+        expect(logException).toHaveBeenCalledTimes(1);
+        await runInEdgeContext(client, ctx(), () => {
+          throw Object.assign(new Error('edge case'), { remote: 'yes' });
+        }).catch(() => undefined);
+        expect(logException).toHaveBeenCalledTimes(2); // truthy-but-not-true is a local error
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does NOT dedupe a local (non-remote) error that merely repeats an earlier message', async () => {
+      const { client, logException } = fakeClient();
+      for (let i = 0; i < 2; i++) {
+        await runInEdgeContext(client, ctx(), () => {
+          throw new Error('repeats legitimately');
+        }).catch(() => undefined);
+      }
+      expect(logException).toHaveBeenCalledTimes(2);
+    });
+
+    it('is captured when it is not an Error instance, even if it looks like one', async () => {
+      const { client, logException } = fakeClient();
+      await runInEdgeContext(client, ctx(), () => {
+        throw new Error('looks alike');
+      }).catch(() => undefined);
+      await runInEdgeContext(client, ctx(), () => {
+        throw { name: 'Error', message: 'looks alike', remote: true };
+      }).catch(() => undefined);
+      expect(logException).toHaveBeenCalledTimes(2);
+    });
+
+    it('refreshes a fingerprint when the same error is captured again (eviction is by recency)', async () => {
+      const { client, logException } = fakeClient();
+      const local = (message: string) =>
+        runInEdgeContext(client, ctx(), () => {
+          throw new Error(message);
+        }).catch(() => undefined);
+      await local('refreshed'); // oldest
+      for (let i = 0; i < REMOTE_DEDUPE_MAX_ENTRIES - 1; i++) {
+        await local(`filler ${i}`);
+      }
+      await local('refreshed'); // captured again -> now the NEWEST, so it must outlive the next eviction
+      await local('one more'); // overflows the table: evicts the oldest, which is now a filler
+      const before = logException.mock.calls.length;
+      await runInEdgeContext(client, ctx(), () => {
+        throw remote('refreshed');
+      }).catch(() => undefined);
+      expect(logException.mock.calls.length).toBe(before); // still remembered -> deduped
+    });
+
+    it('keeps the fingerprint table bounded', async () => {
+      const { client, logException } = fakeClient();
+      for (let i = 0; i < REMOTE_DEDUPE_MAX_ENTRIES + 5; i++) {
+        await runInEdgeContext(client, ctx(), () => {
+          throw new Error(`distinct ${i}`);
+        }).catch(() => undefined);
+      }
+      // the oldest fell out of the table → its remote copy is captured; the newest is still deduped
+      await runInEdgeContext(client, ctx(), () => {
+        throw remote('distinct 0');
+      }).catch(() => undefined);
+      await runInEdgeContext(client, ctx(), () => {
+        throw remote(`distinct ${REMOTE_DEDUPE_MAX_ENTRIES + 4}`);
+      }).catch(() => undefined);
+      expect(logException).toHaveBeenCalledTimes(REMOTE_DEDUPE_MAX_ENTRIES + 5 + 1);
+    });
   });
 });

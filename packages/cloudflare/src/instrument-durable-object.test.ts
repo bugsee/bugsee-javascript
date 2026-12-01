@@ -21,7 +21,12 @@ function fakeClient() {
 
 const ctxStub = () => ({ waitUntil: vi.fn() });
 
-afterEach(() => vi.restoreAllMocks());
+// Some tests below launch the REAL client on the isolate (no `launch` stub). The lazy launchers now share
+// that client, so it must not outlive its test or it shadows the next test's stubbed `launch`.
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await cfLaunch.getLaunchedClient()?.stop(0);
+});
 
 describe('instrumentDurableObject — the flush deadline', () => {
   // A DO's `ctx.waitUntil` is inert, so the flush is AWAITED in-request and defaults to a short 3 s.

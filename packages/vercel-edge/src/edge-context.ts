@@ -76,6 +76,42 @@ export interface EdgeInvocationOptions {
   onError?: (error: unknown) => void;
 }
 
+// Dedupe of the REMOTE copy of an error. The SAME object re-captured by an outer layer is already a no-op in
+// core (`checkOrSetAlreadyCaught`), but workerd re-creates an exception thrown by a remote Durable Object in
+// the caller as a NEW object tagged `remote: true`: the DO's `fetch` throws and is captured there, the Worker's
+// `fetch` awaits the stub and lets the copy propagate, and one failure became two issues. A `remote` error is
+// therefore skipped only if one with the same name + message was captured in THIS isolate within the window,
+// so a remote that is not instrumented (nothing captured it here) is still reported.
+const recentCaptures = new Map<string, number>(); // `${name}\0${message}` -> capture time (insertion = age order)
+/** How long a capture can claim a `remote` copy of the same error. */
+export const REMOTE_DEDUPE_WINDOW_MS = 10_000;
+/** Upper bound on remembered fingerprints (oldest evicted first). */
+export const REMOTE_DEDUPE_MAX_ENTRIES = 64;
+
+/** True when `error` is the remote copy of an error just captured here; otherwise records it as captured. */
+function isRemoteDuplicate(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const key = `${error.name}\0${error.message}`;
+  const now = Date.now();
+  const seenAt = recentCaptures.get(key);
+  if ((error as { remote?: unknown }).remote === true) {
+    if (seenAt !== undefined && now - seenAt <= REMOTE_DEDUPE_WINDOW_MS) {
+      return true;
+    }
+    // A remote copy that is captured here is NOT recorded: only a LOCAL capture can claim a later copy, so a
+    // remote with no Bugsee of its own that keeps failing is reported every time, not once per window.
+    return false;
+  }
+  recentCaptures.delete(key); // re-insert so the Map order stays oldest-first
+  recentCaptures.set(key, now);
+  if (recentCaptures.size > REMOTE_DEDUPE_MAX_ENTRIES) {
+    recentCaptures.delete(recentCaptures.keys().next().value as string);
+  }
+  return false;
+}
+
 /** Run `fn` as a Bugsee-instrumented edge invocation: in a fresh per-invocation context (stamped with
  *  `options.attributes`), capturing + RETHROWING a thrown error, then flushing the incident upload via the
  *  resolved `waitUntil`. The capture runs INSIDE the context — `client.logException` snapshots the active
@@ -106,10 +142,12 @@ export async function runInEdgeContext<T>(
       // "SDK internal failure" instead of what actually went wrong. `neverThrow` also attaches a rejection
       // handler to the returned promise, so the fire-and-forget call cannot surface as an unhandled
       // rejection in the isolate one tick later.
-      neverThrow(
-        () => asInternalClient(client).logException(error, { mechanism: 'uncaught' }),
-        options.onError,
-      );
+      if (!isRemoteDuplicate(error)) {
+        neverThrow(
+          () => asInternalClient(client).logException(error, { mechanism: 'uncaught' }),
+          options.onError,
+        );
+      }
       throw error;
     }
   };
