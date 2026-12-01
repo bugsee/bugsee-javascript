@@ -210,6 +210,21 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     ).resolves.toBeUndefined();
   });
 
+  it('resolves the carrier client by default (the README examples pass no getClient)', async () => {
+    const { client, logException } = fake();
+    launch.mockResolvedValue(client);
+    setCarrierClient(client);
+    try {
+      const err = new Error('via carrier');
+      await registerClient('tok');
+      await reportNextError(err);
+      expect(logException).toHaveBeenCalledTimes(1);
+      expect(logException.mock.calls[0]?.[0]).toBe(err);
+    } finally {
+      setCarrierClient(undefined);
+    }
+  });
+
   it('reports straight away on a fresh module where registerClient was never called', async () => {
     const { client, logException } = fake();
     await reportNextError(new Error('x'), { getClient: () => client });
