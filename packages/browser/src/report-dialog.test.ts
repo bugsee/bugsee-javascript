@@ -75,6 +75,18 @@ const root = (): ShadowRoot => {
   if (!shadow) throw new Error('no dialog host / shadow root');
   return shadow;
 };
+/**
+ * The dialog's stylesheets as text, wherever they were installed: constructable stylesheets (jsdom 26+ implements them, so
+ * the dialog adopts them there as a real browser does) or the `<style>` fallback (older jsdom, or a throwing sheet).
+ */
+const sheetTexts = (): string[] => {
+  const shadow = root() as ShadowRoot & { adoptedStyleSheets?: CSSStyleSheet[] };
+  const adopted = (shadow.adoptedStyleSheets ?? []).map((sheet) =>
+    [...sheet.cssRules].map((rule) => rule.cssText).join('\n'),
+  );
+  const elements = [...shadow.querySelectorAll('style')].map((el) => el.textContent ?? '');
+  return [...adopted, ...elements];
+};
 const q = <T extends Element>(selector: string): T => {
   const found = root().querySelector<T>(selector);
   if (!found) throw new Error(`not in dialog: ${selector}`);
@@ -140,7 +152,7 @@ describe('opening', () => {
     const dialog = q<HTMLElement>('dialog');
     expect(dialog.getAttribute('open')).not.toBeNull();
     expect(dialog.getAttribute('data-fallback')).toBe('true');
-    const css = root().querySelector('style')?.textContent ?? '';
+    const css = sheetTexts()[0] ?? '';
     expect(css).toContain('position: fixed');
     expect(css).toContain('2147483647');
   });
@@ -149,7 +161,7 @@ describe('opening', () => {
     const { show } = harness();
     void show();
 
-    const css = root().querySelector('style')?.textContent ?? '';
+    const css = sheetTexts()[0] ?? '';
     expect(css).toMatch(
       /\.bugsee-reporting-dialog-overlay[^}]*background:\s*var\(--bugsee-reporting-dialog-shade\)/,
     );
@@ -1053,7 +1065,7 @@ describe('styling hooks for embedders', () => {
     void show();
 
     expect(host()?.getAttribute('class')).toBe('bugsee-reporting-dialog');
-    const css = root().querySelector('style')?.textContent ?? '';
+    const css = sheetTexts()[0] ?? '';
     // every custom property is namespaced, so a page can set them and nothing else collides
     const properties = [...css.matchAll(/--([a-z-]+):/g)].map((m) => m[1] as string);
     expect(properties.length).toBeGreaterThan(8);
@@ -1099,16 +1111,19 @@ describe('styling hooks for embedders', () => {
     const { show } = harness();
     void show({ css: '.bugsee-reporting-dialog-send { color: navy; }' });
 
-    const styles = [...root().querySelectorAll('style')].map((el) => el.textContent ?? '');
+    const styles = sheetTexts();
     expect(styles).toHaveLength(2);
-    expect(styles[1]).toBe('.bugsee-reporting-dialog-send { color: navy; }');
+    // a parsed sheet re-serialises the rule, so match its parts rather than the exact source text
+    expect(styles[1]).toContain('.bugsee-reporting-dialog-send');
+    expect(styles[1]).toContain('color: navy');
+    expect(styles[0]).not.toContain('color: navy');
   });
 
   it('adds nothing for an empty css option', () => {
     const { show } = harness();
     void show({ css: '' });
 
-    expect(root().querySelectorAll('style')).toHaveLength(1);
+    expect(sheetTexts()).toHaveLength(1);
   });
 
   it('uses constructable stylesheets when available, so a strict style-src CSP cannot blank it', () => {
