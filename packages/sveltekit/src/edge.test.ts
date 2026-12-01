@@ -128,6 +128,127 @@ describe('createEdgeHandle', () => {
     expect(opts.ctx).toBeUndefined();
   });
 
+  describe('platform waitUntil fallback (SvelteKit 3 + adapter-cloudflare 9: no event.platform)', () => {
+    const run = (
+      loadWaitUntil: () => Promise<((p: Promise<unknown>) => void) | undefined>,
+      event: unknown = { request: { method: 'GET' } },
+    ) => {
+      const { resolve } = fakeResolve();
+      const handle = createEdgeHandle({ getClient: () => ({ id: 'c' }) as never, loadWaitUntil });
+      return { handle, resolve, event };
+    };
+    const ctxOf = (call: number) =>
+      (runInEdgeContext.mock.calls[call]?.[1] as { ctx?: { waitUntil?: unknown } }).ctx;
+
+    it('uses the loaded platform waitUntil as ctx when event.platform is absent', async () => {
+      const waitUntil = vi.fn();
+      const { handle, resolve, event } = run(() => Promise.resolve(waitUntil));
+      await handle({ event, resolve });
+      expect(ctxOf(0)?.waitUntil).toBe(waitUntil);
+    });
+
+    it('prefers event.platform.context and never calls the loader', async () => {
+      const loader = vi.fn(() => Promise.resolve(vi.fn()));
+      const cfCtx = { waitUntil: vi.fn() };
+      const { handle, resolve } = run(loader);
+      await handle({ event: { platform: { context: cfCtx } }, resolve });
+      expect(ctxOf(0)).toBe(cfCtx);
+      expect(loader).not.toHaveBeenCalled();
+    });
+
+    it('falls back when event.platform.context lacks a waitUntil function', async () => {
+      const waitUntil = vi.fn();
+      const { handle, resolve } = run(() => Promise.resolve(waitUntil));
+      await handle({ event: { platform: { context: {} } }, resolve });
+      expect(ctxOf(0)?.waitUntil).toBe(waitUntil);
+    });
+
+    it('leaves ctx undefined when the loader yields nothing, and loads only once', async () => {
+      const loader = vi.fn(() => Promise.resolve(undefined));
+      const { handle, resolve, event } = run(loader);
+      await handle({ event, resolve });
+      await handle({ event, resolve });
+      expect(ctxOf(0)).toBeUndefined();
+      expect(ctxOf(1)).toBeUndefined();
+      expect(loader).toHaveBeenCalledTimes(1);
+    });
+
+    it('contains a rejecting loader (the request still resolves)', async () => {
+      const { handle, resolve, event } = run(() => Promise.reject(new Error('boom')));
+      await expect(handle({ event, resolve })).resolves.toMatchObject({ body: 'response' });
+      expect(ctxOf(0)).toBeUndefined();
+    });
+
+    it('contains a loader that throws synchronously or returns a non-promise', async () => {
+      const throwing = run(() => {
+        throw new Error('sync');
+      });
+      await expect(
+        throwing.handle({ event: throwing.event, resolve: throwing.resolve }),
+      ).resolves.toMatchObject({ body: 'response' });
+      expect(ctxOf(0)).toBeUndefined();
+      const nonPromise = run((() => 42) as never);
+      await expect(
+        nonPromise.handle({ event: nonPromise.event, resolve: nonPromise.resolve }),
+      ).resolves.toMatchObject({ body: 'response' });
+      expect(ctxOf(1)).toBeUndefined();
+    });
+
+    it('does not load the platform waitUntil when no client is launched', async () => {
+      const loader = vi.fn(() => Promise.resolve(vi.fn()));
+      const { resolve } = fakeResolve();
+      await createEdgeHandle({ getClient: () => undefined, loadWaitUntil: loader })({
+        event: {},
+        resolve,
+      });
+      expect(loader).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('default cloudflare:workers loader', () => {
+    afterEach(() => {
+      vi.doUnmock('cloudflare:workers');
+      vi.resetModules();
+      delete (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime;
+    });
+    const freshHandle = async () => {
+      vi.resetModules();
+      const mod = await import('./edge');
+      return mod.createEdgeHandle({ getClient: () => ({ id: 'c' }) as never });
+    };
+
+    it('is unavailable off workerd (import fails) -> ctx undefined', async () => {
+      const handle = await freshHandle();
+      await handle({ event: {}, resolve: fakeResolve().resolve });
+      expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
+    });
+
+    it('is not probed on Vercel Edge', async () => {
+      (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime = 'edge-runtime';
+      const waitUntil = vi.fn();
+      vi.doMock('cloudflare:workers', () => ({ waitUntil }));
+      const handle = await freshHandle();
+      await handle({ event: {}, resolve: fakeResolve().resolve });
+      expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
+    });
+
+    it('imports waitUntil from cloudflare:workers on workerd', async () => {
+      const waitUntil = vi.fn();
+      vi.doMock('cloudflare:workers', () => ({ waitUntil }));
+      const handle = await freshHandle();
+      await handle({ event: {}, resolve: fakeResolve().resolve });
+      const ctx = (runInEdgeContext.mock.calls[0]?.[1] as { ctx?: { waitUntil?: unknown } }).ctx;
+      expect(ctx?.waitUntil).toBe(waitUntil);
+    });
+
+    it('ignores a cloudflare:workers module without a waitUntil function', async () => {
+      vi.doMock('cloudflare:workers', () => ({ waitUntil: 'nope' }));
+      const handle = await freshHandle();
+      await handle({ event: {}, resolve: fakeResolve().resolve });
+      expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
+    });
+  });
+
   it('wraps resolve with a trace transformPageChunk (a no-op without an active trace)', async () => {
     const { resolve } = fakeResolve();
     await createEdgeHandle({ getClient: () => ({ id: 'c' }) as never })({ event: {}, resolve });

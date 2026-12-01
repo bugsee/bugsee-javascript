@@ -3,7 +3,8 @@
 // SvelteKit's `handle` hook WRAPS `resolve(event)`, so — unlike Nuxt/Nitro — the edge handle can open a
 // REAL per-request context around the whole request via `runInEdgeContext`: capture is correlated, and the
 // incident upload is held past the Response by the resolved `waitUntil` (Cloudflare's ExecutionContext on
-// `event.platform.context`, else Vercel Edge's global request-context symbol). This is the differentiator —
+// `event.platform.context`, else the platform-global `waitUntil` of `cloudflare:workers` when the adapter
+// gives no `event.platform` (SvelteKit 3 + adapter-cloudflare 9), else Vercel Edge's request-context symbol). This is the differentiator —
 // Sentry does not support SvelteKit on edge.
 //
 //   // hooks.server.ts (edge — adapter-vercel `runtime: 'edge'` / adapter-cloudflare)
@@ -38,13 +39,37 @@ export function registerServerEdge(appToken: string, options: SvelteKitEdgeOptio
   return client;
 }
 
+type WaitUntilFn = (promise: Promise<unknown>) => void;
+
 export interface CreateEdgeHandleOptions {
   /** Resolve the Bugsee client. Default: the isolate carrier singleton. */
   getClient?: () => Bugsee | undefined;
+  /**
+   * Test/advanced seam: load the platform-global `waitUntil` used when `event.platform.context` is absent
+   * (adapter-cloudflare 9 / SvelteKit 3). Default: `import('cloudflare:workers')` on workerd, nothing elsewhere.
+   */
+  loadWaitUntil?: () => Promise<WaitUntilFn | undefined>;
+}
+
+// adapter-cloudflare >= 9 (SvelteKit 3) no longer provides `event.platform`; the Workers runtime instead
+// exposes a request-scoped `waitUntil` from the built-in `cloudflare:workers` module. The specifier is held
+// in a variable so no bundler tries to resolve it (it only exists on workerd) and Vercel Edge / Node never
+// pay for, or fail on, it. A failed import is cached as "unavailable".
+const CLOUDFLARE_WORKERS = 'cloudflare:workers';
+
+async function loadCloudflareWaitUntil(): Promise<WaitUntilFn | undefined> {
+  // On Vercel Edge `resolveWaitUntil` reads the request-context symbol; do not probe workerd there.
+  if (typeof (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime === 'string') return undefined;
+  // A failed import rejects; the single containment point is `resolvePlatformCtx` below.
+  const mod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ CLOUDFLARE_WORKERS)) as {
+    waitUntil?: unknown;
+  };
+  return typeof mod.waitUntil === 'function' ? (mod.waitUntil as WaitUntilFn) : undefined;
 }
 
 /** SvelteKit's adapter-cloudflare puts the platform `ExecutionContext` (with `waitUntil`) on
- *  `event.platform.context`; Vercel Edge has none (the global symbol is read by `resolveWaitUntil`). */
+ *  `event.platform.context` (adapter <= 7); adapter 9 and Vercel Edge have none — the former falls back to
+ *  `cloudflare:workers`, the latter to the global symbol read by `resolveWaitUntil`. */
 function edgeCtxFromEvent(event: unknown): EdgeExecutionContext | undefined {
   return (event as { platform?: { context?: EdgeExecutionContext } } | null | undefined)?.platform
     ?.context;
@@ -82,17 +107,35 @@ export function createEdgeHandle(options: CreateEdgeHandleOptions = {}): SvelteK
       return undefined;
     }
   };
+  // Resolved at most once per handle (a rejected/absent module is cached as undefined).
+  const loadWaitUntil = options.loadWaitUntil ?? loadCloudflareWaitUntil;
+  let platformWaitUntil: Promise<WaitUntilFn | undefined> | undefined;
+  const resolvePlatformCtx = async (): Promise<EdgeExecutionContext | undefined> => {
+    // Contain a loader that throws synchronously or returns a non-promise too (an app-supplied seam must
+    // never fail the request).
+    platformWaitUntil ??= Promise.resolve()
+      .then(loadWaitUntil)
+      .catch(() => undefined);
+    const waitUntil = await platformWaitUntil;
+    return typeof waitUntil === 'function' ? { waitUntil } : undefined;
+  };
   return <E, R>({ event, resolve }: SvelteKitHandleInput<E, R>): R | Promise<Awaited<R>> => {
     const resolveOptions: SvelteKitResolveOptions = {
       transformPageChunk: ({ html }) => injectTraceMeta(html, { getClient: resolveClient }),
     };
     const client = resolveClient();
     if (client === undefined) return resolve(event, resolveOptions);
-    return runInEdgeContext(
-      client,
-      { ctx: edgeCtxFromEvent(event), attributes: edgeAttributes(event) },
-      () => resolve(event, resolveOptions) as Awaited<R>,
-    );
+    const attributes = edgeAttributes(event);
+    const run = (ctx: EdgeExecutionContext | undefined) =>
+      runInEdgeContext(
+        client,
+        { ctx, attributes },
+        () => resolve(event, resolveOptions) as Awaited<R>,
+      );
+    const eventCtx = edgeCtxFromEvent(event);
+    // Adapter provided a context (Kit 2 / adapter-cloudflare <= 7): go straight in, no loader round-trip.
+    if (typeof eventCtx?.waitUntil === 'function') return run(eventCtx);
+    return resolvePlatformCtx().then(run);
   };
 }
 
