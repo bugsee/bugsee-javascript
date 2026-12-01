@@ -1365,6 +1365,16 @@ enabled after load, nothing is mapped and the join is correct. Fix: `applyDebugI
 `createStampedBundleVerifier`, which requires the top-frame file's tail to carry `//# debugId=<id>`). The verifier decodes the percent-encoded ESM frames core leaves (`./dist/my%20chunk.mjs`, `?v=1`), caches verdicts (4096), and old Node (no `process.sourceMapsEnabled`) falls back to `--enable-source-maps` in `execArgv`/`NODE_OPTIONS`. Bun does not map
 `Error.stack` (measured), unaffected. Design: `docs/design/source-maps.md` §7.2.
 
+### 2026-12-01 — Replay moves onto upstream rrweb 2.3.1
+
+`rrweb` / `@rrweb/types` bumped to `^2.3.1` (the vendored `@bugsee/rrweb-record` is now labelled 2.3.1). The record-only bundle rebuilt
+from the fork merged with upstream `rrweb@2.3.1` is byte-identical to the 2.2.2 one (sha256 `14b28561...ed3c`, unchanged), so
+`record.js` did not change. pnpm 11's default `minimumReleaseAge` blocks 2.3.1 until ~2026-12-02 08:59Z; the owner approved a
+one-off `minimumReleaseAgeExclude` for exactly `rrweb`, `@rrweb/types`, `@rrweb/utils`, `rrweb-snapshot`, `rrdom` at `@2.3.1` in
+`pnpm-workspace.yaml`.
+
+- [ ] TODO (after 2026-12-02 08:59Z): remove the `minimumReleaseAgeExclude` block from `pnpm-workspace.yaml`.
+
 ### 2026-11-12 — Replay moves onto upstream rrweb 2.2.2 (closes #189, #194)
 
 Fork `bugsee-port-2.2.2` (`36632a33bc59c040d8d1abdc218a24aa3cdeedbd`: upstream tag `rrweb@2.2.2` merged into

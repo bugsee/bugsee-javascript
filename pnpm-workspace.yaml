@@ -22,6 +22,17 @@ allowBuilds:
   # tenant isolation. Its postinstall downloads the platform binary, so the build must run.
   workerd: true
 
+# USER-APPROVED ONE-OFF cooldown bypass (2026-12-01): the rrweb 2.3.1 packages (exact versions only) are adopted before
+# pnpm's default minimumReleaseAge cooldown elapses; the vendored record bundle is byte-identical to 2.2.2's, so
+# the risk is limited to the dev/test-only rrweb packages. Do NOT widen this list. REMOVE this block after 2026-12-02 08:59Z
+# (once 2.3.1 clears the cooldown). Tracked in docs/PROGRESS.md.
+minimumReleaseAgeExclude:
+  - rrweb@2.3.1
+  - '@rrweb/types@2.3.1'
+  - '@rrweb/utils@2.3.1'
+  - rrweb-snapshot@2.3.1
+  - rrdom@2.3.1
+
 # Security floors for TRANSITIVE dev/test dependencies (Dependabot alerts). None of these reach a published
 # package's own dependencies, so they only change what this monorepo installs. Each stays within the major
 # its dependents ask for; drop an entry once the upstream dependent requires the patched version itself.
