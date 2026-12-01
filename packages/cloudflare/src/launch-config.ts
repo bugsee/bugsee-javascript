@@ -1,5 +1,5 @@
 import type { Bugsee, BugseeEdgeLaunchOptions } from '@bugsee/vercel-edge';
-import { launch } from './launch';
+import { getLaunchedClient, launch } from './launch';
 
 // Shared launch config + a lazy per-isolate launcher. Because `env` (and thus
 // the app token, a Worker SECRET) is NOT available at module scope on Cloudflare, the client must be launched
@@ -29,14 +29,17 @@ export function resolveConfig(
   return { appToken, options };
 }
 
-/** A per-isolate lazy launcher: launches the Cloudflare client on the first call (from `env`) and caches it, so
- *  later invocations/constructions in the same isolate reuse the one started client. */
+/** A lazy launcher: launches the Cloudflare client on the first call (from `env`) and caches it, so later
+ *  invocations/constructions reuse the one started client. Launchers share the isolate's client (see
+ *  `getLaunchedClient`), so wrapping a Worker AND a Durable Object launches once. */
 export function createLazyLauncher(config: BugseeWorkerConfig): (env: unknown) => Bugsee {
   let client: Bugsee | undefined;
   return (env: unknown): Bugsee => {
     if (client === undefined) {
       const { appToken, options } = resolveConfig(config, env);
-      client = launch(appToken, options);
+      // `withBugsee` and `instrumentDurableObject` each own a launcher, but the isolate has ONE client: reuse the
+      // one the other wrapper (or a direct `launch()`) already started instead of reporting a repeat launch.
+      client = getLaunchedClient(options.carrier) ?? launch(appToken, options);
     }
     return client;
   };

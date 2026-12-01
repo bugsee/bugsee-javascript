@@ -5,7 +5,13 @@
 // same choice @sentry/cloudflare makes, for the same reason. A project without the flag now fails at BUILD
 // with a resolver error instead of building fine and silently losing context isolation.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { type Bugsee, type BugseeEdgeLaunchOptions, launchEdge } from '@bugsee/vercel-edge';
+import {
+  type Bugsee,
+  type BugseeEdgeLaunchOptions,
+  BugseeStatus,
+  getStatus,
+  launchEdge,
+} from '@bugsee/vercel-edge';
 
 // @bugsee/cloudflare launch() — the Cloudflare Workers (workerd) composition root. Cloudflare runs the SAME V8-isolate, Web-APIs-only edge surface as Vercel Edge, so this reuses the ENTIRE
 // @bugsee/vercel-edge composition (fetch transport, in-memory capture store, run()-only ALS, console/network
@@ -47,12 +53,27 @@ function warnOnceIfIsolationDisabled(options: BugseeEdgeLaunchOptions): void {
   }
 }
 
+/** The client each isolate (carrier) was launched with through THIS package, so the lazy launchers of
+ *  `withBugsee` and `instrumentDurableObject` can share it instead of launching again. */
+const launchedHere = new WeakMap<object, Bugsee>();
+
+/** The live client this package launched for `carrier` (default: the isolate), or `undefined`. A stopped client is
+ *  not returned, so a launcher starts afresh after `stop()`; a client launched through the plain edge `launch` is
+ *  not returned either (it may not partition by tenant, which the repeat-launch report warns about). */
+export function getLaunchedClient(carrier: object = globalThis): Bugsee | undefined {
+  const client = launchedHere.get(carrier);
+  // `?.`: the launch seam is stubbed with bare objects in tests; a disabled/stopped client is not reusable either.
+  return client?.isLaunched?.() === true ? client : undefined;
+}
+
 /** Launch the Bugsee SDK on Cloudflare Workers. A per-isolate singleton; returns the started client.
  *  AsyncLocalStorage is wired automatically (see the import note) — a caller-supplied `asyncLocalStorage`
  *  still wins, since the caller's options spread AFTER the defaults. */
 export function launch(appToken: string, options: BugseeEdgeLaunchOptions = {}): Bugsee {
   warnOnceIfIsolationDisabled(options);
-  return launchEdge(appToken, {
+  const isolate: object = options.carrier ?? globalThis;
+  const nothingRunning = getStatus(isolate) === BugseeStatus.Stopped;
+  const client = launchEdge(appToken, {
     platformType: 'workers',
     asyncLocalStorage: new AsyncLocalStorage(),
     ...options,
@@ -63,4 +84,10 @@ export function launch(appToken: string, options: BugseeEdgeLaunchOptions = {}):
     partitionCaptureByTenant:
       options.partitionCaptureByTenant === undefined ? true : options.partitionCaptureByTenant,
   });
+  // Remember only a client this call actually started: a repeat call returns the FIRST client, which may have
+  // come from the plain edge launch and must not be claimed as ours.
+  if (nothingRunning) {
+    launchedHere.set(isolate, client);
+  }
+  return client;
 }
