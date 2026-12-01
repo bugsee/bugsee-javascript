@@ -18,9 +18,11 @@ import {
 // alias a Preact app puts behind `react`) does not export it, and a bundler REJECTS a named import the
 // target lacks (`[MISSING_EXPORT]`, issue #255). Where it is absent the component falls back to its own
 // post-commit measurement, exactly as it already does for React's inert production Profiler.
-// Read through a plain record so the lookup is dynamic: no bundler can flag it as a missing export.
-const reactExports: Record<string, unknown> = ReactModule;
-const ReactProfiler = reactExports.Profiler as ComponentType<ProfilerRenderProps> | undefined;
+// `Reflect.get` keeps the lookup dynamic: a static `ns.Profiler` read is flagged by rolldown (Vite 8) as
+// `IMPORT_IS_UNDEFINED` on every Preact build, which `Reflect.get` does not trigger.
+const ReactProfiler = Reflect.get(ReactModule, 'Profiler') as
+  | ComponentType<ProfilerRenderProps>
+  | undefined;
 
 interface ProfilerRenderProps {
   id: string;
