@@ -1,0 +1,74 @@
+import { type Bugsee, type CaptureEdgeErrorOptions, captureEdgeError } from '@bugsee/vercel-edge';
+
+// Hono integration for Workers. `withBugsee` only observes errors that PROPAGATE out of the handler; Hono's
+// `compose` catches a route's throw and answers through `app.onError` (default: a plain 500), so the throw
+// never reaches the wrapper and nothing is reported. `honoOnError` is the `app.onError` handler that reports
+// first, then answers as Hono would have. Structural types only: `hono` is not a dependency.
+
+/** The slice of Hono's context the handler touches (structural: a real `Context` is assignable). */
+export interface HonoErrorContextLike {
+  text(text: string, status: 500): Response;
+  /** Rebuilds a response carrying the headers middleware already set on the context (CORS, for one). */
+  // biome-ignore lint/suspicious/noExplicitAny: Hono's `newResponse` is an overloaded generic; `any` keeps a real Context assignable.
+  newResponse(data: any, init: any): Response;
+}
+
+/** An app-owned `app.onError` handler, run AFTER the report; its response wins. */
+export type HonoErrorHandler<C extends HonoErrorContextLike = HonoErrorContextLike> = (
+  error: Error,
+  c: C,
+) => Response | Promise<Response>;
+
+export interface HonoOnErrorOptions<C extends HonoErrorContextLike = HonoErrorContextLike>
+  extends Pick<CaptureEdgeErrorOptions, 'carrier' | 'onError'> {
+  /** The launched client; default the isolate-singleton client launched by `withBugsee`. */
+  client?: Bugsee;
+  /** Your own error handler (e.g. a JSON error body), called for every error incl. HTTPException. Default: Hono's own behavior. */
+  handler?: HonoErrorHandler<C>;
+}
+
+// Duck-typed like `@bugsee/hono`: an HTTPException is deliberate control flow, not a failure.
+const isHttpException = (err: unknown): err is { getResponse(): Response } =>
+  typeof (err as { getResponse?: unknown } | null | undefined)?.getResponse === 'function';
+
+/**
+ * Build a Hono `app.onError` handler that reports the error to Bugsee, then responds.
+ *
+ * ```ts
+ * const app = new Hono();
+ * app.onError(honoOnError());
+ * export default withBugsee((env) => (env as { BUGSEE_APP_TOKEN: string }).BUGSEE_APP_TOKEN, app);
+ * ```
+ *
+ * Must run inside `withBugsee`, whose `ctx.waitUntil` flush delivers the report.
+ *
+ * A Hono `HTTPException` is not reported; it goes to your `handler` if given, otherwise its own response is
+ * returned with the headers middleware set.
+ */
+export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLike>(
+  options: HonoOnErrorOptions<C> = {},
+): (error: Error, c: C) => Response | Promise<Response> {
+  return (error, c) => {
+    // An HTTPException is deliberate control flow: not reported, but still routed to the app's handler.
+    // The report is sent BEFORE the handler runs. If the handler rethrows, `withBugsee` captures the same
+    // error object again; the client's instance dedup makes that second capture a no-op.
+    const deliberate = isHttpException(error);
+    if (!deliberate) {
+      captureEdgeError(error, {
+        ...(options.client !== undefined ? { client: options.client } : {}),
+        ...(options.carrier !== undefined ? { carrier: options.carrier } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      });
+    }
+    if (options.handler !== undefined) {
+      return options.handler(error, c);
+    }
+    if (deliberate) {
+      // Same as Hono's default: keep the headers set on the context.
+      const res = error.getResponse();
+      return c.newResponse(res.body, res);
+    }
+    console.error(error); // Hono's default logs the error; keep it visible in `wrangler tail`
+    return c.text('Internal Server Error', 500);
+  };
+}

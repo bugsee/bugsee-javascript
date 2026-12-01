@@ -1,5 +1,6 @@
 import * as edge from '@bugsee/vercel-edge';
 import { describe, expect, it } from 'vitest';
+import { honoOnError } from './hono';
 import * as cf from './index';
 import { launch as cloudflareLaunch } from './launch';
 
@@ -12,6 +13,10 @@ describe('@bugsee/cloudflare index', () => {
     expect(typeof cf.resolveWaitUntil).toBe('function');
     expect(typeof cf.createEdgeUnhandledRejectionProvider).toBe('function');
     expect(cf.EdgeContextStoreToken).toBeDefined();
+  });
+
+  it('exports the Hono error handler', () => {
+    expect(cf.honoOnError).toBe(honoOnError);
   });
 
   it('exposes the Cloudflare workers launch, SHADOWING the re-exported edge-light one', () => {

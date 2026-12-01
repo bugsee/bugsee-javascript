@@ -31,10 +31,15 @@ export interface EmailMessage {
 export type TraceItem = unknown;
 
 /** The Cloudflare module-Worker exported handler object: `export default { fetch, scheduled, queue, ... }`. */
-export interface ExportedHandler<Env = unknown> {
-  fetch?(request: Request, env: Env, ctx: ExecutionContext): Awaitable<Response>;
-  scheduled?(controller: ScheduledController, env: Env, ctx: ExecutionContext): Awaitable<void>;
-  queue?(batch: MessageBatch, env: Env, ctx: ExecutionContext): Awaitable<void>;
-  email?(message: EmailMessage, env: Env, ctx: ExecutionContext): Awaitable<void>;
-  tail?(events: ReadonlyArray<TraceItem>, env: Env, ctx: ExecutionContext): Awaitable<void>;
+export interface ExportedHandler<
+  Env = unknown,
+  // The ExecutionContext TYPE a handler declares. Defaults to the structural minimum; a handler typed against a
+  // richer context (Hono's `app.fetch`, `@cloudflare/workers-types`) is accepted via `withBugsee`'s loose bound.
+  Ctx extends ExecutionContext = ExecutionContext,
+> {
+  fetch?(request: Request, env: Env, ctx: Ctx): Awaitable<Response>;
+  scheduled?(controller: ScheduledController, env: Env, ctx: Ctx): Awaitable<void>;
+  queue?(batch: MessageBatch, env: Env, ctx: Ctx): Awaitable<void>;
+  email?(message: EmailMessage, env: Env, ctx: Ctx): Awaitable<void>;
+  tail?(events: ReadonlyArray<TraceItem>, env: Env, ctx: Ctx): Awaitable<void>;
 }

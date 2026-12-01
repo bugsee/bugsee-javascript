@@ -17,6 +17,13 @@ export type {
   ScheduledController,
   TraceItem,
 } from './cloudflare-types';
+// Hono on Workers: `app.onError(honoOnError())` reports errors Hono swallows into a 500 before `withBugsee` sees them.
+export {
+  type HonoErrorContextLike,
+  type HonoErrorHandler,
+  type HonoOnErrorOptions,
+  honoOnError,
+} from './hono';
 // Class-based handlers: Durable Objects via instrumentDurableObject; WorkerEntrypoint via withBugsee.
 export {
   type DurableObjectInstrumentOptions,

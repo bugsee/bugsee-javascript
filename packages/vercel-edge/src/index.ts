@@ -21,6 +21,7 @@ export {
   type ReportAttachmentInput,
   relaunchWith,
 } from '@bugsee/core';
+export { type CaptureEdgeErrorOptions, captureEdgeError } from './capture-error';
 export {
   createEdgeUnhandledRejectionProvider,
   type EdgeGlobalEvents,

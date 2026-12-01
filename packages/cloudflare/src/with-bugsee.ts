@@ -35,11 +35,25 @@ export interface WorkerEntrypointInstrumentOptions {
 // biome-ignore lint/suspicious/noExplicitAny: the class-mixin constraint needs `any[]` constructor args (see instrument-class.ts) so the returned subclass can `super(...args)` over the user's WorkerEntrypoint base.
 type WorkerEntrypointClass = new (...args: any[]) => object;
 
+// Overload 1 is PRECISE, so an inline `{ fetch(req, env, ctx) {...} }` is contextually typed (`ctx:
+// ExecutionContext`; `env` defaults to `any` so `(env) => env.TOKEN` compiles unannotated, see
+// BugseeWorkerConfig). Overload 2 is the LOOSE fallback for a handler typed against a richer context or env
+// (Hono's `app.fetch` declares an optional `env` and a full ExecutionContext; `@cloudflare/workers-types`
+// handlers declare theirs), which would fail the precise overload by parameter contravariance. It returns
+// ONLY the handler methods: the wrapper is a plain-object copy, so any other member of a class instance
+// (Hono's `route`, `basePath`, ...) does not exist on the returned value. The handler's methods are called
+// UNBOUND, so a class instance whose `fetch` is a prototype method using `this` is not supported (Hono
+// defines `fetch` as an own arrow property, so it is).
 // biome-ignore lint/suspicious/noExplicitAny: `Env` defaults to `any` so `(env) => env.TOKEN` compiles unannotated (see BugseeWorkerConfig).
 export function withBugsee<Env = any, H extends ExportedHandler<Env> = ExportedHandler<Env>>(
   config: BugseeWorkerConfig<Env>,
   handler: H,
 ): H;
+// biome-ignore lint/suspicious/noExplicitAny: see above — a precise Env/ctx here rejects correctly-typed handlers.
+export function withBugsee<H extends ExportedHandler<any, any>>(
+  config: BugseeWorkerConfig,
+  handler: H,
+): Pick<H, Extract<keyof H, keyof ExportedHandler>>;
 // biome-ignore lint/suspicious/noExplicitAny: as above.
 export function withBugsee<C extends WorkerEntrypointClass, Env = any>(
   config: BugseeWorkerConfig<Env>,

@@ -51,6 +51,35 @@ Each handler runs in its own Bugsee context, errors are captured and rethrown, a
 
 `withBugsee` also accepts a `WorkerEntrypoint` class. Pass `{ instrumentRpcMethods: true }` to wrap its RPC methods too.
 
+### Hono
+
+`withBugsee` only sees errors that propagate out of your handler, and Hono catches a route's thrown error and answers through `app.onError` (by default a plain `500`), so nothing would be reported. Register `honoOnError()` as the app's error handler: it reports the error, then answers as Hono would have. Pass the app itself to `withBugsee`.
+
+```ts
+import { honoOnError, withBugsee } from '@bugsee/cloudflare';
+import { Hono } from 'hono';
+
+const app = new Hono();
+app.onError(honoOnError());
+app.get('/boom', () => {
+  throw new Error('route failed');
+});
+
+export default withBugsee((env) => (env as { BUGSEE_APP_TOKEN: string }).BUGSEE_APP_TOKEN, app);
+```
+
+A Hono `HTTPException` is deliberate control flow and is not reported; its own response is returned with the headers your middleware set, and unexpected errors are also logged with `console.error`, as Hono's default does. To keep your own error response (a JSON body, say), pass it inline as `app.onError(honoOnError({ handler: (err, c) => c.json({ error: 'internal' }, 500) }))` (stored in a variable first, give the context type: `honoOnError<Context>({ ... })` with `Context` from `hono`): unexpected errors are reported first, then your handler runs for every error (an `HTTPException` included) and its response is used. If your handler rethrows, the same error is not reported twice.
+
+A sub-app with no `onError` of its own falls through to the parent's `honoOnError()`. A sub-app with its own `onError` handles its errors itself, so wrap that handler to keep its response: `sub.onError(honoOnError({ handler: yourSubHandler }))`. To skip errors your handler maps to expected responses (a validation error to a 400, say), use the global `ignoreErrors` option.
+
+If you wrote the wrapper lambda `{ fetch: (req, env, ctx) => app.fetch(req, env, ctx) }`, drop it: pass `app` itself (or `{ fetch: app.fetch }`), because an inline lambda is typed with the minimal `ExecutionContext` and `app.fetch` expects Hono's richer one.
+
+`honoOnError` must run inside `withBugsee`: the report is flushed through that invocation's `ctx.waitUntil`, so on an app that is not wrapped the report can be lost when the isolate freezes.
+
+`honoOnError()` finds the client launched by `withBugsee`. If you launch with a custom `carrier` option, pass the same `carrier` to `honoOnError({ carrier })`.
+
+`withBugsee` returns the object to use as your Worker's default export; call `app.route(...)`, `app.onError(...)` and the like on the original `app`, not on the returned value.
+
 ### Durable Objects
 
 A Durable Object is bound separately from the module handlers, so wrap its export with `instrumentDurableObject`:

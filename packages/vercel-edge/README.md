@@ -36,6 +36,10 @@ export default {
 
 `launch()` returns the client directly (not a `Promise`). `withBugseeFetch` runs each request in its own Bugsee context, captures any error your handler throws and rethrows it (the platform still produces its error response), and flushes the upload through `waitUntil`, because an edge isolate freezes as soon as the response is returned. On Vercel Edge `waitUntil` is found automatically; elsewhere it is read from the `ctx` argument.
 
+### Errors a framework swallows
+
+`withBugseeFetch` only sees errors that propagate out of your handler. A framework that turns a throw into a response (Hono's `app.onError`, for one) hides it, so call `captureEdgeError(error)` from the framework's error hook. It reports inside the active request context, is a no-op when no client is launched, and never throws. On Cloudflare, `@bugsee/cloudflare` ships `honoOnError()` built on it.
+
 ## Options
 
 `launch(appToken, options)` accepts, among others:
