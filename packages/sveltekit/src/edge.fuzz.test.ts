@@ -25,6 +25,7 @@ vi.mock('@bugsee/core', () => ({
 
 import { createEdgeHandle } from './edge';
 
+const noPlatform = () => Promise.resolve(undefined);
 const ALLOWED = ['http.method', 'http.target', 'http.route'];
 
 /** Arbitrary events, weighted towards realistic SvelteKit `RequestEvent` shapes. */
@@ -42,14 +43,14 @@ const anyEvent = fc.oneof(
 );
 
 describe('createEdgeHandle — properties over arbitrary SvelteKit events', () => {
-  it('always resolves exactly once and returns the resolve result untouched', () => {
-    fc.assert(
-      fc.property(anyEvent, fc.boolean(), (event, launched) => {
+  it('always resolves exactly once and returns the resolve result untouched', async () => {
+    await fc.assert(
+      fc.asyncProperty(anyEvent, fc.boolean(), async (event, launched) => {
         runInEdgeContext.mockClear();
         getCarrierClient.mockReturnValue(launched ? { id: 'c' } : undefined);
         const sentinel = { body: 'response' };
         const resolve = vi.fn((_event: unknown, _opts?: unknown) => sentinel);
-        const out = createEdgeHandle()({ event, resolve });
+        const out = await createEdgeHandle({ loadWaitUntil: noPlatform })({ event, resolve });
         expect(resolve).toHaveBeenCalledTimes(1);
         expect(out).toBe(sentinel);
         expect(resolve.mock.calls[0]?.[0]).toBe(event); // the event is forwarded, not rebuilt
@@ -58,12 +59,18 @@ describe('createEdgeHandle — properties over arbitrary SvelteKit events', () =
     );
   });
 
-  it('never stamps an attribute outside the http.method / http.target / http.route set', () => {
-    fc.assert(
-      fc.property(anyEvent, (event) => {
+  it('never stamps an attribute outside the http.method / http.target / http.route set', async () => {
+    await fc.assert(
+      fc.asyncProperty(anyEvent, async (event) => {
         runInEdgeContext.mockClear();
         const resolve = vi.fn(() => ({}));
-        createEdgeHandle({ getClient: () => ({ id: 'c' }) as never })({ event, resolve });
+        await createEdgeHandle({
+          getClient: () => ({ id: 'c' }) as never,
+          loadWaitUntil: noPlatform,
+        })({
+          event,
+          resolve,
+        });
         const opts = runInEdgeContext.mock.calls[0]?.[1] as {
           attributes: Record<string, unknown>;
         };
