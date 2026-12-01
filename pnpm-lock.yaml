@@ -1258,23 +1258,22 @@ importers:
         version: link:../core
 
   packages/rrweb:
-    dependencies:
-      '@rrweb/types':
-        specifier: ^2.2.2
-        version: 2.2.2
-      rrweb:
-        specifier: ^2.2.2
-        version: 2.2.2
     devDependencies:
       '@bugsee/rrweb-record':
         specifier: file:../../vendor/rrweb-record
         version: file:vendor/rrweb-record(@rrweb/types@2.2.2)(rrweb@2.2.2)
+      '@rrweb/types':
+        specifier: ^2.2.2
+        version: 2.2.2
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
       jsdom:
         specifier: ^25.0.1
         version: 25.0.1
+      rrweb:
+        specifier: ^2.2.2
+        version: 2.2.2
 
   packages/service:
     dependencies:

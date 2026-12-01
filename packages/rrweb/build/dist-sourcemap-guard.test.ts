@@ -67,6 +67,43 @@ describe('dist source-map-comment guard', () => {
     }, 120_000);
     afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
+    // Issue #263: rrweb's own dependency `@types/css-font-loading-module` is an ambient global that collides
+    // with lib.dom (TS2717/TS2403) for a consumer with `skipLibCheck: false`. The rrweb TYPES are therefore
+    // inlined into the .d.ts and `rrweb`/`@rrweb/types` are build-only, so nothing ambient is shipped.
+    for (const file of ['index.d.ts', 'index.d.cts']) {
+      it(`${file} is self-contained: no bare imports, no ambient references`, () => {
+        const dts = readFileSync(join(outDir, file), 'utf8');
+        expect(dts).not.toMatch(/from\s+['"][^./]/);
+        expect(dts).not.toMatch(/\/\/\/\s*<reference/);
+        expect(dts).not.toContain('css-font-loading-module');
+      });
+    }
+
+    it('declares no runtime dependencies (rrweb is build-only)', () => {
+      const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, string>;
+      };
+      expect(pkg.dependencies).toBeUndefined();
+    });
+
+    it('index.d.ts type-checks under lib.dom with skipLibCheck: false', () => {
+      execFileSync(
+        resolve(pkgDir, '../../node_modules/.bin/tsc'),
+        [
+          '--noEmit',
+          '--skipLibCheck',
+          'false',
+          '--lib',
+          'es2022,dom',
+          '--target',
+          'es2022',
+          'index.d.ts',
+        ],
+        // cwd = the temp dir, so no ambient @types/* from the workspace are auto-included.
+        { cwd: outDir, stdio: 'pipe' },
+      );
+    });
+
     for (const [file, format] of [
       ['index.js', 'esm'],
       ['index.cjs', 'cjs'],

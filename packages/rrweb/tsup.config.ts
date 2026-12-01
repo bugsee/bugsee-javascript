@@ -23,6 +23,10 @@ export default defineConfig({
   ...baseConfig,
   entry: ['src/index.ts'],
   noExternal: ['@bugsee/rrweb-record'],
+  // Inline the rrweb TYPES into dist/index.d.ts so `rrweb` can stay a devDependency: its own dependency
+  // `@types/css-font-loading-module` is an ambient global that collides with lib.dom under
+  // `skipLibCheck: false` (issue #263).
+  dts: { resolve: true },
   // The vendored bundle inlines a worker as a template literal ending in a sourceMappingURL comment; see
   // strip-inline-sourcemap.ts (Angular's esbuild builder would otherwise cut the closing backtick).
   // Exactly one inlined comment exists in the vendored bundle (the image-bitmap worker); any other count
