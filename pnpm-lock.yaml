@@ -1084,6 +1084,9 @@ importers:
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
+      '@bugsee/bundler-plugin-core':
+        specifier: workspace:*
+        version: link:../bundler-plugin-core
       '@bugsee/core':
         specifier: workspace:*
         version: link:../core

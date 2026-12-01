@@ -12,6 +12,12 @@ import { addPluginTemplate, addServerPlugin, createResolver, defineNuxtModule } 
 import type { NuxtModule } from 'nuxt/schema';
 import type { InstallBugseeClientOptions } from './client';
 import type { InstallBugseeNitroOptions } from './nitro';
+import {
+  type CompiledNitroLike,
+  createCompiledHandler,
+  resolveServerSourceMaps,
+  type SourceMapsOption,
+} from './source-maps';
 
 /** `@bugsee/nuxt` module options (from `nuxt.config.ts` `bugsee: {…}`). */
 export interface ModuleOptions {
@@ -21,11 +27,21 @@ export interface ModuleOptions {
   client?: Omit<Partial<InstallBugseeClientOptions>, 'appToken' | 'launch'>;
   /** Extra Nitro (server) launch options — merged into the private runtime config. */
   server?: Omit<Partial<InstallBugseeNitroOptions>, 'appToken' | 'launch'>;
+  /**
+   * Stamp debug-IDs into the Nitro SERVER bundles and upload their source maps after `nuxt build`. Default
+   * off. `true` takes the defaults; an object takes the `@bugsee/vite-plugin` options (`appToken` defaults to
+   * the one above). The Vite plugin cannot cover this output (Nitro re-bundles the server with its own
+   * Rollup), so add it for the browser maps and this for the server. If both run, pass `registerBuild: false`
+   * to one of them so the build is registered once.
+   */
+  sourceMaps?: SourceMapsOption;
 }
 
 /** The Nuxt object subset the module mutates + reads (structural — avoids a `@nuxt/schema` dep). */
 export interface NuxtLike {
   options: {
+    /** The project directory (identity, VCS and `.env.bugsee-build-plugin` are read from here). */
+    rootDir?: string;
     runtimeConfig: {
       bugsee?: unknown;
       public: { bugsee?: unknown } & Record<string, unknown>;
@@ -41,8 +57,10 @@ export interface NuxtLike {
 }
 
 /** The slice of Nitro the preset correction needs: the resolved preset and the plugin list to amend. */
-export interface NitroLike {
-  options: { preset?: string; plugins: string[] };
+export interface NitroLike extends CompiledNitroLike {
+  options: CompiledNitroLike['options'] & { preset?: string; plugins: string[] };
+  /** Nitro's hook bus; `compiled` fires once the server output is written. */
+  hooks?: { hook: (name: 'compiled', fn: (nitro: CompiledNitroLike) => Promise<void>) => void };
 }
 
 /** Is the resolved Nitro `preset` an EDGE target (Vercel Edge / Cloudflare / Netlify Edge / workerd)? Those
@@ -73,7 +91,7 @@ export default defineNuxtPlugin((nuxtApp) => {
 /** The module setup — a pure function over `@nuxt/kit` helpers + a structural Nuxt, so it is fully
  *  unit-testable. Exported and wired as the module's `setup`. */
 export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void {
-  const { appToken, client, server } = options;
+  const { appToken, client, server, sourceMaps } = options;
   const { runtimeConfig } = nuxt.options;
   // Client config is PUBLIC (exposed to the browser bundle); server config stays private. Merge our values
   // UNDER any `runtimeConfig` the user set directly in nuxt.config (+ env overrides), matching Nuxt's `defu`
@@ -98,6 +116,11 @@ export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void 
   // `nitro: { preset }` or passed an explicit override.
   addServerPlugin(isEdgePreset(nuxt.options.nitro?.preset) ? edgePlugin : nodePlugin);
 
+  // Server source maps (opt-in): resolved once here, subscribed to Nitro's `compiled` hook below.
+  const resolvedMaps = resolveServerSourceMaps(sourceMaps, appToken, nuxt.options.rootDir);
+  const uploadServerMaps =
+    resolvedMaps === undefined ? undefined : createCompiledHandler(resolvedMaps);
+
   // …and CORRECTED once the preset is actually resolved. Nitro auto-detects it inside
   // `createNitro()`, long after modules run — the zero-config path Nuxt's own deployment docs advertise —
   // so on Cloudflare Pages/Workers the check above saw `undefined`, concluded "not edge", and shipped
@@ -108,6 +131,9 @@ export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void 
   // A correction rather than a replacement, so a Nuxt without the hook — or one whose `nitro:init` never
   // fires — is left exactly as it was before, never with no server plugin at all.
   nuxt.hook?.('nitro:init', (nitro) => {
+    if (uploadServerMaps !== undefined) {
+      nitro.hooks?.hook('compiled', uploadServerMaps);
+    }
     const wantEdge = isEdgePreset(nitro.options.preset);
     const want = wantEdge ? edgePlugin : nodePlugin;
     const drop = wantEdge ? nodePlugin : edgePlugin;

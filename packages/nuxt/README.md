@@ -41,6 +41,7 @@ The token is written to Nuxt's public runtime config so the browser can launch. 
 - `appToken`: your Bugsee application token (required).
 - `client`: extra browser launch options, for example `{ replay: false }` or `{ maxRecordingTime: 30 }`.
 - `server`: extra Nitro (server) launch options, for example `{ captureLocalVariables: true }`.
+- `sourceMaps`: `true` or the `@bugsee/vite-plugin` options. Stamps debug-IDs into the Nitro server bundles and uploads their source maps after `nuxt build` (see below). Off by default.
 
 ```ts
 export default defineNuxtConfig({
@@ -52,6 +53,23 @@ export default defineNuxtConfig({
   },
 });
 ```
+
+## Source maps
+
+`@bugsee/vite-plugin` only sees the Vite builds (the browser bundle and the SSR entry). Nitro re-bundles the server with its own Rollup, so `.output/server/chunks/**` (routes, plugins, Nitro itself) never passes through it: those bundles stay without a debug-ID and their maps are neither uploaded nor deleted, with a green build.
+
+Set `sourceMaps` to cover that output. After Nitro finishes, the module runs `bugsee-cli` over `.output/server` (production builds only, never `nuxt dev`): every bundle with a map is stamped, its map uploaded, and the maps are deleted (`deleteMaps: false` keeps them). `appToken` defaults to the one above; `BUGSEE_APP_TOKEN` or `sourceMaps.appToken` overrides it.
+
+```ts
+export default defineNuxtConfig({
+  modules: ["@bugsee/nuxt"],
+  bugsee: { appToken: process.env.BUGSEE_TOKEN, sourceMaps: true },
+  sourcemap: { client: true, server: true },
+  vite: { plugins: [bugseeVitePlugin({ registerBuild: false })] }, // browser maps
+});
+```
+
+A failed upload is reported and does not fail the build unless `failOnError: true`.
 
 ## Links
 
