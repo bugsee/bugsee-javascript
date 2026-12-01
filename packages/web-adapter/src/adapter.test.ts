@@ -549,5 +549,18 @@ describe('pre-launch buffering (issue #253)', () => {
     setCarrierClient(undefined, carrierOf());
     for (let i = 0; i < 50; i++) reportError(i);
     expect(logException).toHaveBeenCalledTimes(1);
+    await new Promise((r) => setTimeout(r, 10)); // let the held ones drain so no budget leaks into the next test
+  });
+
+  it('a route call that is dropped (backlog full) does not cancel an earlier held route', async () => {
+    const setRoute = vi.fn();
+    const finish = launching();
+    setRouteName('/home');
+    for (let i = 0; i < 60; i++) reportError(i); // fills the shared backlog
+    setRouteName('/landing'); // dropped by the cap
+    setRouteName('/injected', { getClient: () => undefined }); // dropped: injected resolver, no client
+    finish({ setRoute, logException: () => undefined } as unknown as Bugsee);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(setRoute.mock.calls).toEqual([['/home']]);
   });
 });

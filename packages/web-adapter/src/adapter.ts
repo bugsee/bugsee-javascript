@@ -71,15 +71,21 @@ export function runWithClient(
   latestWinsKey?: string,
 ): void {
   const call = ++callCounter;
-  if (latestWinsKey !== undefined) latestCall.set(latestWinsKey, call);
+  // Only a call that actually RUNS or is HELD may supersede an earlier held one; a call dropped by the cap, the
+  // injected resolver or the absence of a pending launch delivers nothing and must not cancel a held value.
+  const claim = (): void => {
+    if (latestWinsKey !== undefined) latestCall.set(latestWinsKey, call);
+  };
   const client = resolveClient(options.getClient);
   if (client !== undefined) {
+    claim();
     task(client);
     return;
   }
   if (options.getClient !== undefined || preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG) return;
   const pending = getCarrierPendingLaunch();
   if (pending === undefined) return;
+  claim();
   preLaunchBacklog++;
   const deliver = (): void => {
     preLaunchBacklog--;
