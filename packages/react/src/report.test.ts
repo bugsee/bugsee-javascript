@@ -179,6 +179,10 @@ describe('reportRouteError', () => {
 });
 
 describe('reportReactError before the launch settles (issue #253)', () => {
+  afterEach(() => {
+    setCarrierPendingLaunch(undefined);
+  });
+
   it('holds a first-render error and links its component stack once the client exists', async () => {
     const { client, logException } = fakeClient();
     let finish!: () => void;

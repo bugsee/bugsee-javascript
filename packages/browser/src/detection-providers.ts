@@ -255,7 +255,7 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
   }
 
   protected override onStart(): void {
-    // The observer and the network feed come up BEFORE the early replay: the replay classifies against both.
+    // The observer and the network feed come up before the early replay, so the replay starts from a fully wired provider.
     this.#workerSessions?.start();
     // Feeds the attribution of an opaque cross-origin error: hosts with a failed request just before it.
     this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
