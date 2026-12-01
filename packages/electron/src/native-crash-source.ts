@@ -74,7 +74,11 @@ export function createElectronNativeCrashSource(
         }
         for (const name of fs.readdir(dir)) {
           if (name.endsWith(DUMP_SUFFIX)) {
-            dumps.push({ name, data: fs.readFile(join(dir, name)) });
+            try {
+              dumps.push({ name, data: fs.readFile(join(dir, name)) });
+            } catch {
+              // pruned between readdir and read, or locked by a writer: skip it, never lose the other dumps
+            }
           }
         }
       }

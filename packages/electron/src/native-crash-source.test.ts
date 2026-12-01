@@ -155,4 +155,20 @@ describe('createElectronNativeCrashSource', () => {
     source.claim(marker(), 'w.dmp');
     expect(fs.removed).toEqual(['/crashpad/db/pending/p.dmp', '/crashpad/db/reports/w.dmp']);
   });
+
+  it('skips a dump whose read throws (pruned/locked) and still harvests the others', () => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw new Error('EBUSY');
+        return base.readFile(p);
+      },
+    };
+    expect(
+      createElectronNativeCrashSource({ fs })
+        .harvest(marker())
+        .map((d) => d.name),
+    ).toEqual(['b.dmp']);
+  });
 });
