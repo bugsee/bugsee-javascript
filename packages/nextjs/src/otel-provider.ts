@@ -159,7 +159,7 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
       return snapshot(() => tracer.startSpan(name, options, parent));
     };
     const proxy = new Proxy(tracer, {
-      get(target, prop, receiver) {
+      get(target, prop) {
         if (prop === 'startSpan') return startSpan;
         if (prop === 'startActiveSpan') {
           return (name: string, ...rest: unknown[]): unknown => {
@@ -178,21 +178,22 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
             );
           };
         }
-        return Reflect.get(target, prop, receiver) as unknown;
+        return Reflect.get(target, prop, target) as unknown;
       },
     });
     wrapped.set(tracer, proxy);
     return proxy;
   };
   return new Proxy(provider, {
-    get(target, prop, receiver) {
+    get(target, prop) {
       if (prop === 'getTracer') {
         return (...args: unknown[]): unknown =>
           wrapTracer(
             (target as { getTracer: Fn }).getTracer(...(args as never[])) as MinimalTracer,
           );
       }
-      const value = Reflect.get(target, prop, receiver) as unknown;
+      // receiver = target: a getter backed by a #private field must run on the REAL provider, not the proxy
+      const value = Reflect.get(target, prop, target) as unknown;
       if (typeof value !== 'function') return value;
       let fn = bound.get(value as Fn);
       if (fn === undefined) {

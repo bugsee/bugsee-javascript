@@ -94,9 +94,10 @@ export interface BugseeSpanProcessor {
 
 /** Wall-clock ms from the Performance API — immune to Next.js's prerender `Date.now()` flag (#259). */
 function monotonicWallNow(): number {
-  const perf = (globalThis as unknown as { performance: { timeOrigin: number; now(): number } })
+  const perf = (globalThis as unknown as { performance?: { timeOrigin: number; now(): number } })
     .performance;
-  return perf.timeOrigin + perf.now();
+  // A runtime without the Performance API falls back to Date.now (not flagged there) rather than dropping every span.
+  return perf === undefined ? Date.now() : perf.timeOrigin + perf.now();
 }
 
 /** Build a Bugsee `SpanProcessor` — register it on your OTel `TracerProvider` to consume OTel spans. */

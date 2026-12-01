@@ -50,12 +50,16 @@ describe('@bugsee/nextjs — Next 16 cacheComponents server log', () => {
       await new Promise((r) => setTimeout(r, 100));
   });
 
-  afterAll(() => {
-    server?.kill();
+  afterAll(async () => {
+    if (server !== undefined && server.exitCode === null) {
+      const exited = new Promise((r) => server!.once('exit', r));
+      server.kill();
+      await exited;
+    }
     rmSync(join(appDir, '.next'), { recursive: true, force: true });
     rmSync(nodeModules, { recursive: true, force: true });
     // Files `next build` generates into the fixture on first run — keep the working tree clean.
-    for (const generated of ['next-env.d.ts', 'tsconfig.json', 'package.json']) {
+    for (const generated of ['next-env.d.ts', 'tsconfig.json', 'package.json', 'pnpm-lock.yaml']) {
       rmSync(join(appDir, generated), { force: true });
     }
   });

@@ -581,9 +581,21 @@ describe('snapshot-scoped span start (Next cacheComponents Date.now flag, #259)'
     expect(log).toEqual([]);
   });
 
-  it('leaves the provider unwrapped when the api exposes no context manager surface', async () => {
+  it.each([
+    [
+      'no context',
+      { trace: { setGlobalTracerProvider: (): boolean => true, setSpan: () => ({}) } },
+    ],
+    [
+      'no trace.setSpan',
+      {
+        trace: { setGlobalTracerProvider: (): boolean => true },
+        context: { active: () => ({}), with: () => 0 },
+      },
+    ],
+  ])('leaves the provider unwrapped when the api exposes %s', async (_label, fakeApi) => {
     const mods = await loadOtelModules({
-      api: () => Promise.resolve({ trace: { setGlobalTracerProvider: () => true } }),
+      api: () => Promise.resolve(fakeApi as never),
       sdkTraceBase: () => Promise.resolve({ BasicTracerProvider: FakeProvider as never }),
       sdkTrace: absent,
       captureSnapshot: () => Promise.resolve(snapshot),
@@ -622,6 +634,33 @@ describe('attachBugseeOtelProvider default loading on an OTel 3 install (sdk-tra
 
     expect(await fresh.attachBugseeOtelProvider(processor)).toBe('registered');
     expect(built).toEqual([[processor]]);
+  });
+
+  it('the DEFAULT loader captures a real AsyncLocalStorage snapshot: spans start with request stores empty', async () => {
+    const { AsyncLocalStorage } = await import('node:async_hooks');
+    const als = new AsyncLocalStorage<string>();
+    const seen: Array<string | undefined> = [];
+    vi.resetModules();
+    vi.doMock('@opentelemetry/sdk-trace-base', () => ({
+      BasicTracerProvider: class {
+        getTracer() {
+          return {
+            startSpan: () => {
+              seen.push(als.getStore());
+              return {};
+            },
+          };
+        }
+      },
+    }));
+    const fresh = await import('./otel-provider');
+    expect(await fresh.attachBugseeOtelProvider(processor)).toBe('registered'); // registered OUTSIDE any als.run
+
+    als.run('request', () => {
+      expect(als.getStore()).toBe('request');
+      trace.getTracer('next.js').startSpan('GET /x');
+    });
+    expect(seen).toEqual([undefined]); // the span was created in the registration-time (empty) snapshot
   });
 
   it('reports unavailable when neither SDK package can be imported', async () => {

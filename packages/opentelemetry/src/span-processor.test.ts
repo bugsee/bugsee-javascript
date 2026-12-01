@@ -316,4 +316,24 @@ describe('createBugseeSpanProcessor — option forwarding + defaults', () => {
       dateNow.mockRestore();
     }
   });
+
+  it('falls back to Date.now when the runtime has no Performance API', () => {
+    vi.stubGlobal('performance', undefined);
+    try {
+      let now = 0;
+      const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const emitted: TransactionWire[] = [];
+      const processor = createBugseeSpanProcessor({
+        onTransaction: (t) => emitted.push(t),
+        maxAgeMs: 1000,
+      });
+      processor.onEnd(child(TRACE_A, 'c1c1c1c1c1c1c1c1'));
+      now = 10_000;
+      processor.onEnd(root(TRACE_A));
+      expect(emitted[0]?.spans).toHaveLength(0); // the fallback clock advanced and the age bound bit
+      dateNow.mockRestore();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
