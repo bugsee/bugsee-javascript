@@ -853,6 +853,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
   // and a shadow host that is removed and re-added gets a fresh root observer. Each scenario asserts a
   // non-vacuous MASKED form (stars of the right length) and a visible CONTROL, so it cannot pass on silence.
   // ---------------------------------------------------------------------------------------------------------
+  const GIF_A = 'R0lGODlhAQABAAAAACw='; // plain image: blocked by blockAllMedia
+  const GIF_B = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; // `.bugsee-show`: unblocked
   const countOf = (events: string, needle: string): number => events.split(needle).length - 1;
 
   /** Replace the document of frame `a` the three ways the recorder has to notice the old one going away. */
@@ -883,30 +885,42 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
 
   /** Every option-driven path inside the (re-observed) frame `a`: text, attributes, blocked, ignored, counted. */
   const exerciseFrame = () =>
-    page.evaluate(() => {
-      const f = document.getElementById('a') as HTMLIFrameElement;
-      const d = f.contentDocument as Document;
-      (d.getElementById('ft') as HTMLElement).textContent = 'IFB_SECRET_EDIT_R';
-      const ft = d.getElementById('ft') as HTMLElement;
-      ft.setAttribute('title', 'IFB_SECRET_TITLE_R');
-      ft.setAttribute('aria-label', 'IFB_SECRET_ARIA_R');
-      ft.setAttribute('data-secret', 'IFB_SECRET_DATA_R');
-      const once = d.createElement('p');
-      once.className = 'bugsee-unmask';
-      once.textContent = 'ONCE_MARK';
-      d.body.appendChild(once);
-      const blocked = d.createElement('div');
-      blocked.className = 'cb';
-      blocked.textContent = 'IFB_BLOCKED_TEXT_R';
-      blocked.setAttribute('title', 'IFB_BLOCKED_TITLE_R');
-      d.body.appendChild(blocked);
-      for (const id of ['ign', 'ctl']) {
-        const i = d.createElement('input');
-        i.id = id;
-        i.type = 'text';
-        d.body.appendChild(i);
-      }
-    });
+    page.evaluate(
+      ([gifA, gifB]) => {
+        const f = document.getElementById('a') as HTMLIFrameElement;
+        const d = f.contentDocument as Document;
+        (d.getElementById('ft') as HTMLElement).textContent = 'IFB_SECRET_EDIT_R';
+        const ft = d.getElementById('ft') as HTMLElement;
+        ft.setAttribute('title', 'IFB_SECRET_TITLE_R');
+        ft.setAttribute('aria-label', 'IFB_SECRET_ARIA_R');
+        ft.setAttribute('data-secret', 'IFB_SECRET_DATA_R');
+        const once = d.createElement('p');
+        once.className = 'bugsee-unmask';
+        once.textContent = 'ONCE_MARK';
+        d.body.appendChild(once);
+        const blocked = d.createElement('div');
+        blocked.className = 'cb';
+        blocked.textContent = 'IFB_BLOCKED_TEXT_R';
+        blocked.setAttribute('title', 'IFB_BLOCKED_TITLE_R');
+        d.body.appendChild(blocked);
+        for (const [src, cls] of [
+          [gifA, ''],
+          [gifB, 'bugsee-show'],
+        ] as const) {
+          const img = d.createElement('img');
+          img.className = cls;
+          img.src = `data:image/gif;base64,${src}`;
+          d.body.appendChild(img);
+        }
+        for (const id of ['ign', 'ctl']) {
+          const i = d.createElement('input');
+          i.id = id;
+          i.type = 'text';
+          d.body.appendChild(i);
+        }
+      },
+      [GIF_A, GIF_B] as const,
+    );
 
   /** Type into the two inputs of `exerciseFrame` once they are recorded (their added value would be serialized). */
   const typeIntoFrame = () =>
@@ -944,7 +958,10 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         expect(events).toContain('CONTROL_FRAME2');
         expect(events).toContain('CTL_TYPED_R');
         // maskAllText: the new document's text and the later edit are present, but only masked
-        expect(events).toContain(`"textContent":"${'*'.repeat('FRAME2_SECRET_TEXT'.length)}"`);
+        // (frame 1's snapshot already has one such node: the new document must add a second)
+        expect(
+          countOf(events, `"textContent":"${'*'.repeat('FRAME2_SECRET_TEXT'.length)}"`),
+        ).toBeGreaterThanOrEqual(2);
         expect(events).toContain(`"textContent":"${'*'.repeat('IFB_SECRET_EDIT_R'.length)}"`);
         expect(events).not.toContain('FRAME2_SECRET_TEXT');
         expect(events).not.toContain('IFB_SECRET_EDIT_R');
@@ -953,8 +970,12 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
           expect(events, secret).not.toContain(secret);
         }
         // blockSelector: the added element is a placeholder, nothing of it leaks
+        expect(events).toContain('"class":"cb","rr_width"'); // the placeholder: it IS blocked, not merely masked
         expect(events).not.toContain('IFB_BLOCKED_TEXT_R');
         expect(events).not.toContain('IFB_BLOCKED_TITLE_R');
+        // unblockSelector: the `.bugsee-show` image is serialized, the plain one is blocked (blockAllMedia)
+        expect(events).toContain(GIF_B);
+        expect(events).not.toContain(GIF_A);
         // ignoreSelector: the typed value of the ignored input is not an event
         expect(events).not.toContain('IGN_TYPED_R');
         // observed once: a second observer of the same document would double every mutation
@@ -965,8 +986,6 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
     }
 
     it(`re-observed shadow root (${mode}): attributes, blockSelector and unblockSelector keep applying after the host is removed and re-added`, async () => {
-      const GIF_A = 'R0lGODlhAQABAAAAACw='; // plain image: blocked by blockAllMedia
-      const GIF_B = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; // `.bugsee-show`: unblocked
       await open();
       await start(mode, { blockSelector: '.cb' });
       await settle();
@@ -1019,7 +1038,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       expect(events).toContain('CONTROL_SHADOW1'); // control: the re-added root is recorded
       expect(events).toContain(GIF_B); // unblockSelector: the `.bugsee-show` image is serialized...
       expect(events).not.toContain(GIF_A); // ...the plain one stays blocked (blockAllMedia)
-      expect(events).not.toContain('SHADOW_SECRET_BLOCKED_R'); // blockSelector
+      expect(events).toContain('"class":"cb","rr_width"'); // blockSelector: a placeholder, not merely masked
+      expect(events).not.toContain('SHADOW_SECRET_BLOCKED_R');
       expect(events).not.toContain('SHADOW_SECRET_TITLE_R'); // maskAttributeFn
       expect(events).not.toContain('SHADOW_SECRET_DATA_R');
       expect(countOf(events, 'SHADOW_ONCE_MARK')).toBe(1); // observed once
