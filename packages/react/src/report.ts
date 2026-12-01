@@ -1,5 +1,6 @@
 import {
   type AdapterMechanism,
+  hasClientOrPendingLaunch,
   neverThrow,
   type ReportErrorOptions,
   reportError,
@@ -89,8 +90,12 @@ export function reportReactError(error: unknown, options: ReportReactErrorOption
   neverThrow(() => {
     // No launched SDK → nothing to report to (and the error is not touched). A launch still in flight holds
     // the report until its client exists (a first-render error precedes an un-awaited `launch()`).
-    runWithClient(options, (client) => {
+    // The stack is linked NOW (not when a held report is delivered): the same instance can reach the core through
+    // the window `error` event replayed at launch start, and the instance dedup keeps whichever is filed first.
+    if (hasClientOrPendingLaunch(options)) {
       linkComponentStack(error, options.componentStack); // mutates error.cause (non-destructive); see above
+    }
+    runWithClient(options, (client) => {
       reportError(error, { ...options, getClient: () => client });
     });
   }, options.onError);

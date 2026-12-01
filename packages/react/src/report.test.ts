@@ -197,11 +197,20 @@ describe('reportReactError before the launch settles (issue #253)', () => {
     const err = new Error('first render');
     reportReactError(err, { componentStack: COMPONENT_STACK });
     expect(logException).not.toHaveBeenCalled();
+    // Linked NOW, not at delivery: a window `error` event for the same instance may be replayed at launch start
+    // and win the core's instance dedup, so the stack must already be on the error it files.
+    expect((err.cause as Error).stack).toContain('Widget');
     finish();
     await new Promise((r) => setTimeout(r, 10));
     setCarrierPendingLaunch(undefined);
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
     expect((err.cause as Error).stack).toContain('Widget');
+  });
+
+  it('leaves the error untouched when there is neither a client nor a launch in flight', () => {
+    const err = new Error('no sdk');
+    reportReactError(err, { componentStack: COMPONENT_STACK });
+    expect(err.cause).toBeUndefined();
   });
 });

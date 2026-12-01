@@ -107,6 +107,16 @@ export function runWithClient(
   pending.then(settled, settled);
 }
 
+/** True when a report made now will reach a client: one exists, or (default resolver only) a launch is in flight
+ *  and will deliver the held work. For an adapter that must do pre-report work on the error (linking a component
+ *  stack) at CALL time, ahead of whatever else files the same instance, yet leave it untouched with no SDK. */
+export function hasClientOrPendingLaunch(options: AdapterClientOptions = {}): boolean {
+  return (
+    resolveClient(options.getClient) !== undefined ||
+    (options.getClient === undefined && getCarrierPendingLaunch() !== undefined)
+  );
+}
+
 const tryGetPerf = (client: Bugsee): PerformanceApi | undefined => {
   try {
     return client.ext('performance');

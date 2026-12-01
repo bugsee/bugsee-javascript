@@ -11,6 +11,7 @@ export {
   type AdapterMechanism,
   getPerformanceApi,
   guarded,
+  hasClientOrPendingLaunch,
   isObtainableViewName,
   neverThrow,
   type ReportErrorOptions,

@@ -3,6 +3,7 @@ import { BUGSEE_SDK_VERSION, setCarrierClient, setCarrierPendingLaunch } from '@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getPerformanceApi,
+  hasClientOrPendingLaunch,
   isObtainableViewName,
   reportError,
   resolveClient,
@@ -616,5 +617,18 @@ describe('pre-launch buffering (issue #253)', () => {
     setRouteName('/new');
     await new Promise((r) => setTimeout(r, 10));
     expect(setRoute.mock.calls).toEqual([['/new']]);
+  });
+
+  it('hasClientOrPendingLaunch: client, or a launch in flight on the default resolver only', () => {
+    expect(hasClientOrPendingLaunch()).toBe(false);
+    const { client } = fakeClient();
+    expect(hasClientOrPendingLaunch({ getClient: () => client })).toBe(true);
+    expect(hasClientOrPendingLaunch({ getClient: () => undefined })).toBe(false);
+    launching();
+    expect(hasClientOrPendingLaunch()).toBe(true);
+    expect(hasClientOrPendingLaunch({ getClient: () => undefined })).toBe(false); // injected: never held
+    setCarrierClient(client, carrierOf());
+    setCarrierPendingLaunch(undefined, carrierOf());
+    expect(hasClientOrPendingLaunch()).toBe(true);
   });
 });
