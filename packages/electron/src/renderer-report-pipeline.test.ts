@@ -156,17 +156,17 @@ describe('createElectronRendererReportPipeline', () => {
       expect((await Promise.all(results)).every((r) => r.ok)).toBe(true);
     });
 
-    it('counts over-cap drops into the timeout notification', async () => {
+    it('reports an over-cap drop through onError immediately, even if the handshake then succeeds', async () => {
       const t = timers();
       const { p, errors } = pipeline({ canDeliver: () => false, maxQueued: 1, ...t });
       const a = p.report(request());
-      await p.report(request());
-      await p.report(request());
-      t.pending[0]?.fn();
-      await a;
+      expect(await p.report(request())).toEqual({ ok: false });
       expect(String(errors[0])).toContain(
-        '3 incident(s) not delivered (2 over the 1-incident hold)',
+        'more than 1 incidents reported before the session handshake',
       );
+      p.flush();
+      expect(await a).toEqual({ ok: true });
+      expect(errors).toHaveLength(1);
     });
 
     it('a throwing onError never strands held incidents (timeout path)', async () => {

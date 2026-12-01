@@ -70,7 +70,6 @@ export function createElectronRendererReportPipeline(
   let queue: Array<{ request: ReportingRequest; resolve: (r: UploadResult) => void }> = [];
   let timer: unknown;
   let abandonedEpoch = 0; // bumped by abandon(): a flush already running must stop posting
-  let dropped = 0; // over-cap incidents since the last expiry, counted into its notification
 
   // A throwing host `onError` must never strand held incidents or abort a flush.
   const notify = (error: unknown): void => {
@@ -101,7 +100,11 @@ export function createElectronRendererReportPipeline(
         return Promise.resolve(send(request));
       }
       if (queue.length >= maxQueued) {
-        dropped++;
+        notify(
+          new Error(
+            `Bugsee Electron renderer: incident dropped: more than ${maxQueued} incidents reported before the session handshake.`,
+          ),
+        );
         return Promise.resolve({ ok: false });
       }
       return new Promise<UploadResult>((resolve) => {
@@ -113,13 +116,10 @@ export function createElectronRendererReportPipeline(
           for (const item of expired) {
             item.resolve({ ok: false });
           }
-          const over = dropped;
-          dropped = 0;
           notify(
             new Error(
               `Bugsee Electron renderer: no session handshake from the main process within ${timeoutMs} ms; ` +
-                `${expired.length + over} incident(s) not delivered` +
-                `${over > 0 ? ` (${over} over the ${maxQueued}-incident hold)` : ''}. ` +
+                `${expired.length} incident(s) not delivered. ` +
                 'Is @bugsee/electron/preload loaded in this window (a sandboxed preload must be bundled), ' +
                 'and is launchMain running?',
             ),
@@ -133,7 +133,6 @@ export function createElectronRendererReportPipeline(
         clearTimer(timer);
         timer = undefined;
       }
-      dropped = 0;
       const held = queue;
       queue = [];
       for (const item of held) {
@@ -145,7 +144,6 @@ export function createElectronRendererReportPipeline(
         clearTimer(timer);
         timer = undefined;
       }
-      dropped = 0;
       const held = queue;
       queue = [];
       const epoch = abandonedEpoch;
