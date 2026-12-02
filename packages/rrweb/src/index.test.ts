@@ -14,7 +14,7 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(typeof record).toBe('function');
   });
 
-  it('is wired to the 2.3.1 record-only bundle', () => {
+  it('is wired to the 2.3.1-labelled record-only bundle', () => {
     const pkg = JSON.parse(
       readFileSync(join(dirname(require.resolve('@bugsee/rrweb-record')), 'package.json'), 'utf8'),
     ) as { version: string };
