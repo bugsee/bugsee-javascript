@@ -149,6 +149,18 @@ describe('attachBugseeOtelProvider', () => {
     );
   });
 
+  it('a throwing onError never makes the explicit-setupOtelProvider notice reject (guarded)', async () => {
+    await expect(
+      attachBugseeOtelProvider(processor, {
+        setupOtelProvider: true,
+        load: async () => undefined,
+        onError: () => {
+          throw new Error('sink');
+        },
+      }),
+    ).resolves.toBe('unavailable');
+  });
+
   it('skips gracefully (and reports) when loading the SDK throws', async () => {
     const onError = vi.fn();
     const outcome = await attachBugseeOtelProvider(processor, {
