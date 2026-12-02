@@ -1371,9 +1371,7 @@ enabled after load, nothing is mapped and the join is correct. Fix: `applyDebugI
 from the fork merged with upstream `rrweb@2.3.1` is byte-identical to the 2.2.2 one (sha256 `14b28561...ed3c`, unchanged), so
 `record.js` did not change. pnpm 11's default `minimumReleaseAge` blocks 2.3.1 until ~2026-12-02 08:59Z; the owner approved a
 one-off `minimumReleaseAgeExclude` for exactly `rrweb`, `@rrweb/types`, `@rrweb/utils`, `rrweb-snapshot`, `rrdom` at `@2.3.1` in
-`pnpm-workspace.yaml`.
-
-- [ ] TODO (after 2026-12-02 08:59Z): remove the `minimumReleaseAgeExclude` block from `pnpm-workspace.yaml`.
+`pnpm-workspace.yaml`. The cooldown elapsed on 2026-12-02, so that bypass was removed again before merge (a plain install resolves 2.3.1).
 
 ### 2026-11-12 — Replay moves onto upstream rrweb 2.2.2 (closes #189, #194)
 
