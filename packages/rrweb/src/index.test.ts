@@ -21,7 +21,7 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(pkg.version).toBe('2.3.1');
   });
 
-  // Provenance pin: the vendored bundle is the ONLY copy until bugsee/rrweb has bugsee-dist-2.3.1, so a
+  // Provenance pin: the vendored bundle is the ONLY copy until bugsee/rrweb has a bugsee-dist branch, so a
   // silent swap (e.g. a plain upstream build) must fail loudly. Update together with the README when rebuilt.
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');

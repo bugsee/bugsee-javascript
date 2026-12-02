@@ -5,7 +5,7 @@
 // dependency that tsup inlines into this package's dist: as a runtime dependency it was a git ref on
 // a private repository, which no customer can install. Swapping the source touches ONLY this file —
 // @bugsee/replay stays untouched. The 2.3.1 rebuild lives in vendor/rrweb-record until bugsee/rrweb
-// has bugsee-dist-2.3.1 .
+// has a bugsee-dist branch.
 //
 // The event/option TYPES still come from the published rrweb/@rrweb/types type surface (they match the
 // fork's API); `recordOptions` is augmented locally with the fork-only `maskAttributeFn`. Type-only
