@@ -296,7 +296,8 @@ describe('with the OpenTelemetry peers installed', () => {
     ).toBe(0);
 
     const body = await probeStartedApp<{ provider?: string }>(nextBin, env, '/api/probe');
-    // `BasicTracerProvider` (sdk-trace-base) or `TracerProvider` (sdk-trace): a real provider, not the no-op.
-    expect(body.provider).toMatch(/^(Basic)?TracerProvider$/);
+    // `BasicTracerProvider` (sdk-trace-base) or `TracerProvider` (sdk-trace): a real provider, not the no-op. Bugsee wraps
+    // the provider in a Proxy that binds methods, so its `constructor` reads as `bound <name>`.
+    expect(body.provider).toMatch(/^(bound )?(Basic)?TracerProvider$/);
   });
 });
