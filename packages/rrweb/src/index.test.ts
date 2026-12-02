@@ -14,14 +14,14 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(typeof record).toBe('function');
   });
 
-  it('is wired to the 2.2.2 record-only bundle', () => {
+  it('is wired to the 2.3.1-labelled record-only bundle', () => {
     const pkg = JSON.parse(
       readFileSync(join(dirname(require.resolve('@bugsee/rrweb-record')), 'package.json'), 'utf8'),
     ) as { version: string };
-    expect(pkg.version).toBe('2.2.2');
+    expect(pkg.version).toBe('2.3.1');
   });
 
-  // Provenance pin: the vendored bundle is the ONLY copy until bugsee/rrweb has bugsee-dist-2.2.2, so a
+  // Provenance pin: the vendored bundle is the ONLY copy until bugsee/rrweb has a bugsee-dist branch, so a
   // silent swap (e.g. a plain upstream build) must fail loudly. Update together with the README when rebuilt.
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
