@@ -1,0 +1,302 @@
+// #250 — a CLEAN INSTALL of the published @bugsee/nextjs (no OpenTelemetry anywhere) must `next build` under
+// Turbopack. The OTel SDK packages are OPTIONAL peers, but Turbopack resolves a literal `import('x')` statically,
+// so an unguarded dynamic import of an absent peer fails the build with "Module not found". The monorepo's other
+// e2e fixtures cannot see this: they resolve @bugsee/nextjs from the workspace, whose devDependencies install the
+// OTel packages. Here the packages are PACKED (pnpm applies `publishConfig`, so `exports` point at `dist`) and
+// unpacked into an app that links ONLY what each packed manifest declares as a dependency.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..');
+const repo = join(pkgDir, '..', '..');
+const packages = join(repo, 'packages');
+let app: string;
+
+/** `@bugsee/*` workspace packages reachable from `name` through `dependencies`, `name` included. */
+function workspaceClosure(name: string, seen = new Map<string, string>()): Map<string, string> {
+  const dir = join(packages, name.replace('@bugsee/', ''));
+  if (seen.has(name)) return seen;
+  seen.set(name, dir);
+  const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+  };
+  for (const [dep, range] of Object.entries({
+    ...manifest.dependencies,
+    ...manifest.optionalDependencies,
+  })) {
+    if (range.startsWith('workspace:')) workspaceClosure(dep, seen);
+  }
+  return seen;
+}
+
+/** The environment for the app's own processes: pnpm's NODE_PATH (its virtual store) would mask a missing package. */
+const cleanEnv = (): NodeJS.ProcessEnv => {
+  const { NODE_PATH: _dropped, ...rest } = process.env;
+  return { ...rest, NEXT_TELEMETRY_DISABLED: '1' };
+};
+
+/** A port the OS just handed out (listen on 0), so a stray process cannot own it. */
+const freePort = (): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+
+const link = (target: string, path: string): void => {
+  mkdirSync(dirname(path), { recursive: true });
+  symlinkSync(realpathSync(target), path, 'dir');
+};
+
+beforeAll(() => {
+  const closure = workspaceClosure('@bugsee/nextjs');
+  const filters = [...closure.keys()].flatMap((n) => ['--filter', n]);
+  execFileSync('pnpm', ['--dir', repo, ...filters, 'run', '--if-present', 'build'], {
+    stdio: 'inherit',
+  });
+  // Inside the package (git-ignored) rather than the OS tmpdir: Next/Turbopack refuse files outside their root.
+  const fixtures = join(pkgDir, '.fixtures');
+  mkdirSync(fixtures, { recursive: true });
+  app = mkdtempSync(join(fixtures, 'clean-install-'));
+  const modules = join(app, 'node_modules');
+  for (const [name, dir] of closure) {
+    const target = join(modules, name);
+    mkdirSync(target, { recursive: true });
+    const out = mkdtempSync(join(tmpdir(), 'bugsee-pack-'));
+    execFileSync('pnpm', ['pack', '--pack-destination', out], { cwd: dir, stdio: 'ignore' });
+    execFileSync('tar', [
+      '-xzf',
+      join(out, readdirSync(out)[0] as string),
+      '-C',
+      target,
+      '--strip-components=1',
+    ]);
+    rmSync(out, { recursive: true, force: true });
+  }
+  // Only DECLARED third-party dependencies, linked from where the monorepo installed them.
+  for (const [name] of closure) {
+    const packed = JSON.parse(readFileSync(join(modules, name, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+    for (const dep of Object.keys({ ...packed.dependencies, ...packed.optionalDependencies })) {
+      if (closure.has(dep)) continue;
+      const installed = join(closure.get(name) as string, 'node_modules', dep);
+      const target = join(modules, dep);
+      if (!existsSync(installed) || existsSync(target)) continue;
+      link(installed, target);
+    }
+  }
+  link(join(pkgDir, 'node_modules', 'react'), join(modules, 'react'));
+  link(join(pkgDir, 'node_modules', 'react-dom'), join(modules, 'react-dom'));
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'clean-app', version: '1.0.0' }));
+  mkdirSync(join(app, 'app'), { recursive: true });
+  // Plain JavaScript on purpose: a `.ts` file makes Next install TypeScript into the project.
+  writeFileSync(
+    join(app, 'app', 'layout.jsx'),
+    'export default function Layout({ children }) { return <html><body>{children}</body></html>; }\n',
+  );
+  writeFileSync(
+    join(app, 'app', 'page.jsx'),
+    'export default function Page() { return <main>ok</main>; }\n',
+  );
+  writeFileSync(
+    join(app, 'instrumentation.js'),
+    "import { register as bugsee } from '@bugsee/nextjs';\n" +
+      // onError records into a global the /api/errors route reports, so the runtime half can be asserted too.
+      'export function register() {\n' +
+      '  globalThis.__bugseeErrors = [];\n' +
+      "  return bugsee('e2e-app-token', { endpoint: 'http://127.0.0.1:9', onError: (e) => globalThis.__bugseeErrors.push(String(e)) });\n" +
+      '}\n' +
+      "export { onRequestError } from '@bugsee/nextjs';\n",
+  );
+  mkdirSync(join(app, 'app', 'api', 'errors'), { recursive: true });
+  writeFileSync(
+    join(app, 'app', 'api', 'errors', 'route.js'),
+    'export const dynamic = "force-dynamic";\n' +
+      'export async function GET() {\n' +
+      '  await new Promise((r) => setTimeout(r, 1500)); // the provider attach is fire-and-forget at register()\n' +
+      '  return Response.json({ errors: globalThis.__bugseeErrors ?? ["register() never ran"] });\n' +
+      '}\n',
+  );
+  writeFileSync(join(app, 'next.config.mjs'), 'export default {};\n');
+}, 900_000);
+
+afterAll(() => {
+  if (app) rmSync(app, { recursive: true, force: true });
+});
+
+/** Start `next start` for the built app, GET `path` until it answers with JSON, stop the server, return the body. */
+async function probeStartedApp<T>(
+  nextBin: string,
+  env: NodeJS.ProcessEnv,
+  path: string,
+): Promise<T> {
+  const port = await freePort();
+  const server = spawn(process.execPath, [nextBin, 'start', '-p', String(port)], {
+    cwd: app,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverLog = '';
+  let exited = false;
+  server.stdout?.on('data', (d) => {
+    serverLog += String(d);
+  });
+  server.stderr?.on('data', (d) => {
+    serverLog += String(d);
+  });
+  server.on('exit', () => {
+    exited = true;
+  });
+  try {
+    let body: T | undefined;
+    for (let i = 0; i < 100 && body === undefined && !exited; i++) {
+      try {
+        body = (await (await fetch(`http://127.0.0.1:${port}${path}`)).json()) as T;
+      } catch {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    expect(exited, `next start exited early:\n${serverLog}`).toBe(false);
+    expect(body, `no answer from ${path}:\n${serverLog}`).toBeDefined();
+    return body as T;
+  } finally {
+    if (!exited) {
+      const closed = new Promise<void>((resolve) => server.once('exit', () => resolve()));
+      server.kill();
+      await closed;
+    }
+  }
+}
+
+const builds = [
+  { name: 'next 16 (Turbopack by default)', next: 'next16', args: [] },
+  { name: 'next 15 --turbopack', next: 'next', args: ['--turbopack'] },
+  { name: 'next 15 (webpack)', next: 'next', args: [] },
+] as const;
+
+describe('a clean install of @bugsee/nextjs (no OpenTelemetry installed)', () => {
+  it('has no OpenTelemetry SDK package installed for the app', () => {
+    // (@opentelemetry/api alone can still be reached through Next's own dependency tree; the SDK packages are what failed.)
+    for (const name of ['sdk-trace', 'sdk-trace-base']) {
+      expect(existsSync(join(app, 'node_modules', '@opentelemetry', name))).toBe(false);
+    }
+    expect(existsSync(join(app, 'node_modules', '@bugsee', 'nextjs', 'node_modules'))).toBe(false);
+    // Nor through an ANCESTOR directory (the app lives inside the repo): real module resolution must fail too.
+    // NODE_PATH is dropped: pnpm adds its virtual store to it, which no installed app would have.
+    for (const name of ['sdk-trace', 'sdk-trace-base']) {
+      const res = spawnSync(process.execPath, ['-e', `require.resolve('@opentelemetry/${name}')`], {
+        cwd: app,
+        env: cleanEnv(),
+        encoding: 'utf8',
+      });
+      expect(res.status, `${name} must not resolve from the app`).toBe(1); // node ran and threw (not a spawn failure)
+    }
+  });
+
+  it.each(builds)('builds and starts under $name', async ({ next, args }) => {
+    // The Next copy under test IS the app's `next` (a packed package may have linked another one as a dependency).
+    rmSync(join(app, 'node_modules', 'next'), { recursive: true, force: true });
+    link(join(pkgDir, 'node_modules', next), join(app, 'node_modules', 'next'));
+    rmSync(join(app, '.next'), { recursive: true, force: true });
+    const nextBin = join(app, 'node_modules', 'next', 'dist', 'bin', 'next');
+    const res = spawnSync(process.execPath, [nextBin, 'build', ...args], {
+      cwd: app,
+      encoding: 'utf8',
+      env: cleanEnv(),
+    });
+    const log = `${res.stdout}\n${res.stderr}`;
+    expect(res.status, `next build failed:\n${log.split('\n').slice(-60).join('\n')}`).toBe(0);
+    expect(log).not.toContain("Can't resolve '@opentelemetry");
+
+    // The runtime half: the absent peers must be a SILENT 'unavailable' (not an error report) in the started app.
+    const errors = await probeStartedApp<{ errors: string[] }>(nextBin, cleanEnv(), '/api/errors');
+    expect(errors.errors).toEqual([]);
+  });
+});
+
+// The positive path: with the peers INSTALLED the ignored imports are native runtime `import()`s resolved from the
+// emitted chunk, so anything that breaks that resolution silently turns the zero-config provider off. Build and START
+// the app per bundler and ask the running server which tracer provider is registered globally.
+describe('with the OpenTelemetry peers installed', () => {
+  const probeRoute =
+    "import { trace } from '@opentelemetry/api';\n" +
+    'export const dynamic = "force-dynamic";\n' +
+    'export async function GET() {\n' +
+    '  let name = "";\n' +
+    '  for (let i = 0; i < 100; i++) {\n' +
+    '    const provider = trace.getTracerProvider();\n' +
+    '    name = (provider.getDelegate ? provider.getDelegate() : provider).constructor.name;\n' +
+    '    if (name !== "NoopTracerProvider" && name !== "ProxyTracerProvider") break;\n' +
+    '    await new Promise((r) => setTimeout(r, 100));\n' +
+    '  }\n' +
+    '  return Response.json({ provider: name });\n' +
+    '}\n';
+
+  const bundlers = [
+    { name: 'next 16 (Turbopack)', next: 'next16', args: [] },
+    { name: 'next 15 (webpack)', next: 'next', args: [] },
+  ] as const;
+
+  // The peers are linked into the shared app: unlink them so test order / filtering cannot leak them into the
+  // clean-install assertions.
+  afterAll(() => {
+    rmSync(join(app, 'app', 'api', 'probe'), { recursive: true, force: true });
+    for (const name of ['api', 'sdk-trace-base', 'sdk-trace']) {
+      rmSync(join(app, 'node_modules', '@opentelemetry', name), { recursive: true, force: true });
+    }
+  });
+
+  it.each(bundlers)('registers the Bugsee provider in a started $name app', async ({
+    next,
+    args,
+  }) => {
+    for (const name of ['api', 'sdk-trace-base', 'sdk-trace']) {
+      const target = join(app, 'node_modules', '@opentelemetry', name);
+      rmSync(target, { recursive: true, force: true });
+      const source = join(pkgDir, '..', 'nextjs', 'node_modules', '@opentelemetry', name);
+      if (existsSync(source)) link(source, target);
+    }
+    rmSync(join(app, 'node_modules', 'next'), { recursive: true, force: true });
+    link(join(pkgDir, 'node_modules', next), join(app, 'node_modules', 'next'));
+    rmSync(join(app, '.next'), { recursive: true, force: true });
+    mkdirSync(join(app, 'app', 'api', 'probe'), { recursive: true });
+    writeFileSync(join(app, 'app', 'api', 'probe', 'route.js'), probeRoute);
+    const nextBin = join(app, 'node_modules', 'next', 'dist', 'bin', 'next');
+    const env = cleanEnv();
+    const built = spawnSync(process.execPath, [nextBin, 'build', ...args], {
+      cwd: app,
+      encoding: 'utf8',
+      env,
+    });
+    expect(
+      built.status,
+      `next build failed:\n${`${built.stdout}\n${built.stderr}`.split('\n').slice(-60).join('\n')}`,
+    ).toBe(0);
+
+    const body = await probeStartedApp<{ provider?: string }>(nextBin, env, '/api/probe');
+    // `BasicTracerProvider` (sdk-trace-base) or `TracerProvider` (sdk-trace): a real provider, not the no-op.
+    expect(body.provider).toMatch(/^(Basic)?TracerProvider$/);
+  });
+});

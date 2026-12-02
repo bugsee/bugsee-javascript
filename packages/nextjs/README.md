@@ -18,6 +18,8 @@ yarn add @bugsee/nextjs
 
 Optional peer dependencies: `react` >= 18, and `@opentelemetry/api` plus your OpenTelemetry SDK for the automatic OpenTelemetry bridge: `@opentelemetry/sdk-trace-base` (OTel JS 1.x/2.x) or `@opentelemetry/sdk-trace` (OTel JS 2.9+, required on 3.x). Server code requires Node.js 18 or newer.
 
+The OpenTelemetry packages are loaded at runtime and are invisible to the bundler, so a project without them builds cleanly (including under Turbopack) and the bridge simply stays off. Installing them turns on the zero-config OpenTelemetry provider (opt out with `setupOtelProvider: false`). Because bundlers and Next's file tracing cannot see these imports, a deployment built from Next's traced output (`output: 'standalone'`, and likely serverless platforms) does not copy the packages: to keep the bridge there, include them (and their dependencies) through `outputFileTracingIncludes`, or run the standalone output with a full `node_modules`. If you set `setupOtelProvider: true` explicitly and no OpenTelemetry package can be loaded at runtime, `onError` gets a message saying so.
+
 ## Usage
 
 ### Server

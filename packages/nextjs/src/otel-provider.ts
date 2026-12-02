@@ -206,6 +206,35 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
   });
 }
 
+/** Whether `message` contains `specifier` as a WHOLE module name: not followed by a name character, `/` or `-`. */
+function namesWhole(message: string, specifier: string): boolean {
+  for (let at = message.indexOf(specifier); at !== -1; at = message.indexOf(specifier, at + 1)) {
+    if (!/[\w/-]/.test(message.charAt(at + specifier.length))) return true;
+  }
+  return false;
+}
+
+/**
+ * The peer itself being not installed is expected (it is optional) and silent. Anything else, such as a syntax or
+ * initialisation error in an INSTALLED peer, or an installed peer missing one of ITS OWN dependencies (the error
+ * names that other module), is reported so the bridge does not vanish without a trace (#250). A peer that is installed
+ * but not shipped (a traced standalone/serverless output) is indistinguishable from an absent one, and stays silent.
+ */
+function reportUnlessAbsent(
+  error: unknown,
+  specifier: string,
+  onError: ((error: unknown) => void) | undefined,
+): void {
+  const code = (error as { code?: unknown } | null)?.code;
+  const notFound =
+    code === 'MODULE_NOT_FOUND' ||
+    code === 'ERR_MODULE_NOT_FOUND' ||
+    (error instanceof Error && /Cannot find (module|package)/.test(error.message));
+  // The message must name THIS peer, as a whole specifier (`sdk-trace` is a prefix of `sdk-trace-base`).
+  const absent = notFound && error instanceof Error && namesWhole(error.message, specifier);
+  if (!absent) reportGuarded(onError, error);
+}
+
 /**
  * Resolve the OTel modules from whichever optional SDK package is installed: `sdk-trace-base` first (OTel
  * 1.x/2.x, unchanged behaviour), then `sdk-trace` (2.9+ and 3.x). `undefined` when `@opentelemetry/api` or every
@@ -213,20 +242,23 @@ function wrapProvider(provider: object, api: MinimalApi, snapshot: <R>(fn: () =>
  */
 export async function loadOtelModules(
   imports: OtelImporters,
+  onError?: (error: unknown) => void,
 ): Promise<OtelTracerModules | undefined> {
   try {
     const api = await imports.api();
     let Provider: ProviderCtor | undefined;
     try {
       Provider = (await imports.sdkTraceBase()).BasicTracerProvider;
-    } catch {
+    } catch (error) {
       // not installed (OTel 3 removed it) — try its replacement
+      reportUnlessAbsent(error, '@opentelemetry/sdk-trace-base', onError);
     }
     if (Provider === undefined) {
       try {
         Provider = (await imports.sdkTrace()).TracerProvider;
-      } catch {
+      } catch (error) {
         // not installed either
+        reportUnlessAbsent(error, '@opentelemetry/sdk-trace', onError);
       }
     }
     if (Provider === undefined) return undefined;
@@ -246,19 +278,36 @@ export async function loadOtelModules(
           : wrapProvider(provider, api as MinimalApi, snapshot);
       },
     };
-  } catch {
+  } catch (error) {
+    reportUnlessAbsent(error, '@opentelemetry/api', onError);
     return undefined; // peers absent → the coexistence path (onSpanProcessor) still stands
   }
 }
 
-/** Dynamic-import the OPTIONAL OTel peers; returns `undefined` when they are not installed. */
-function defaultLoad(): Promise<OtelTracerModules | undefined> {
-  return loadOtelModules({
-    api: () => import('@opentelemetry/api'),
-    sdkTraceBase: () => import('@opentelemetry/sdk-trace-base') as never,
-    sdkTrace: () => import('@opentelemetry/sdk-trace') as never,
-    captureSnapshot: async () => (await import('node:async_hooks')).AsyncLocalStorage.snapshot(),
-  });
+/**
+ * Dynamic-import the OPTIONAL OTel peers; returns `undefined` when they are not installed.
+ *
+ * The `webpackIgnore` / `turbopackIgnore` magic comments are load-bearing (#250): Turbopack (the default bundler
+ * on Next 16) resolves a literal `import('x')` statically, so a peer that is not installed would fail the whole
+ * `next build` with "Module not found". Ignored, the import is left native and resolved at runtime, where the
+ * surrounding try/catch turns an absent peer into `undefined`.
+ */
+function defaultLoad(onError?: (error: unknown) => void): Promise<OtelTracerModules | undefined> {
+  return loadOtelModules(
+    {
+      api: () => import(/* webpackIgnore: true */ /* turbopackIgnore: true */ '@opentelemetry/api'),
+      sdkTraceBase: () =>
+        import(
+          /* webpackIgnore: true */ /* turbopackIgnore: true */ '@opentelemetry/sdk-trace-base'
+        ) as never,
+      sdkTrace: () =>
+        import(
+          /* webpackIgnore: true */ /* turbopackIgnore: true */ '@opentelemetry/sdk-trace'
+        ) as never,
+      captureSnapshot: async () => (await import('node:async_hooks')).AsyncLocalStorage.snapshot(),
+    },
+    onError,
+  );
 }
 
 /**
@@ -286,12 +335,26 @@ export async function attachBugseeOtelProvider(
 
   let mods: OtelTracerModules | undefined;
   try {
-    mods = await (options.load ?? defaultLoad)();
+    mods = await (options.load ? options.load() : defaultLoad(options.onError));
   } catch (error) {
     options.onError?.(error);
     return 'unavailable';
   }
-  if (mods === undefined) return 'unavailable';
+  if (mods === undefined) {
+    // Asked for explicitly but nothing could be loaded: not installed, or installed yet not shipped by a traced
+    // (standalone / serverless) output. The two look the same here, so say what is known rather than stay silent.
+    if (options.setupOtelProvider === true) {
+      reportGuarded(
+        options.onError,
+        new Error(
+          'Bugsee: setupOtelProvider is true but the OpenTelemetry packages (@opentelemetry/api and an SDK: ' +
+            'sdk-trace-base or sdk-trace) could not be loaded (or used): install them if missing, and on a standalone/serverless ' +
+            'deployment make sure they are included in the traced output (outputFileTracingIncludes)',
+        ),
+      );
+    }
+    return 'unavailable';
+  }
 
   try {
     const provider = mods.createProvider([processor]);
