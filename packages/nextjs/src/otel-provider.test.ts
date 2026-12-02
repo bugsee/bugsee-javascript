@@ -996,7 +996,9 @@ describe('attachBugseeOtelProvider default loading on an OTel 3 install (sdk-tra
 
 // #250: Turbopack (the default bundler on Next 16) resolves `import('literal')` STATICALLY, so an optional peer
 // that is not installed fails the whole build ("Module not found"). Every dynamic import of an optional OTel peer
-// must therefore opt out of static analysis for BOTH bundlers, so a clean install without OpenTelemetry builds.
+// must therefore opt out of Turbopack's static analysis. webpack is deliberately NOT told to ignore them: it already
+// tolerates a missing optional peer, and leaving them in its graph keeps an INSTALLED peer bundled/traced (standalone,
+// serverless) exactly as before this fix.
 describe('optional OTel peer imports are invisible to bundler static analysis (#250)', () => {
   const source = readFileSync(
     fileURLToPath(new URL('./otel-provider.ts', import.meta.url)),
@@ -1008,10 +1010,10 @@ describe('optional OTel peer imports are invisible to bundler static analysis (#
     '@opentelemetry/api',
     '@opentelemetry/sdk-trace-base',
     '@opentelemetry/sdk-trace',
-  ])('import(%s) carries webpackIgnore and turbopackIgnore', (specifier) => {
+  ])('import(%s) carries turbopackIgnore and NOT webpackIgnore', (specifier) => {
     const calls = imports.filter((a) => a.includes(`'${specifier}'`));
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatch(/\/\*\s*webpackIgnore:\s*true\s*\*\//);
+    expect(calls[0]).not.toMatch(/webpackIgnore/);
     expect(calls[0]).toMatch(/\/\*\s*turbopackIgnore:\s*true\s*\*\//);
   });
 

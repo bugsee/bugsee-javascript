@@ -143,7 +143,9 @@ beforeAll(() => {
 }, 900_000);
 
 afterAll(() => {
-  if (app) rmSync(app, { recursive: true, force: true });
+  // BUGSEE_E2E_KEEP=1 leaves the built app behind for inspection.
+  if (app && process.env.BUGSEE_E2E_KEEP === undefined)
+    rmSync(app, { recursive: true, force: true });
 });
 
 /** Start `next start` for the built app, GET `path` until it answers with JSON, stop the server, return the body. */
@@ -188,6 +190,15 @@ async function probeStartedApp<T>(
       await closed;
     }
   }
+}
+
+/**
+ * A real SDK provider is registered, not the API's no-op. The class name is NOT asserted: webpack bundles (and
+ * minifies) an installed peer, and Bugsee wraps the provider in a Proxy that binds methods (`bound <name>`).
+ */
+function expectRealProvider(name: string | undefined): void {
+  expect(name, 'a provider class name').toBeTruthy();
+  expect(name).not.toMatch(/^(bound )?(Noop|Proxy)TracerProvider$/);
 }
 
 const builds = [
@@ -296,8 +307,52 @@ describe('with the OpenTelemetry peers installed', () => {
     ).toBe(0);
 
     const body = await probeStartedApp<{ provider?: string }>(nextBin, env, '/api/probe');
-    // `BasicTracerProvider` (sdk-trace-base) or `TracerProvider` (sdk-trace): a real provider, not the no-op. Bugsee wraps
-    // the provider in a Proxy that binds methods, so its `constructor` reads as `bound <name>`.
-    expect(body.provider).toMatch(/^(bound )?(Basic)?TracerProvider$/);
+    expectRealProvider(body.provider);
+  });
+  // webpack is deliberately NOT told to ignore the peers: an INSTALLED peer stays in its module graph, so it is
+  // bundled into the server chunks and a standalone / serverless deployment needs nothing from node_modules for it.
+  // (Running a copied standalone folder would not prove this: Next copies traced symlinks into the store as symlinks,
+  // and a dereferencing copy would silently re-add whatever tracing missed. The bundle contents are the evidence.)
+  it('bundles an installed peer into the webpack server chunks (standalone-safe)', () => {
+    for (const name of ['api', 'sdk-trace-base', 'sdk-trace']) {
+      const target = join(app, 'node_modules', '@opentelemetry', name);
+      rmSync(target, { recursive: true, force: true });
+      const source = join(pkgDir, '..', 'nextjs', 'node_modules', '@opentelemetry', name);
+      if (existsSync(source)) link(source, target);
+    }
+    rmSync(join(app, 'node_modules', 'next'), { recursive: true, force: true });
+    link(join(pkgDir, 'node_modules', 'next'), join(app, 'node_modules', 'next'));
+    rmSync(join(app, '.next'), { recursive: true, force: true });
+    mkdirSync(join(app, 'app', 'api', 'probe'), { recursive: true });
+    writeFileSync(join(app, 'app', 'api', 'probe', 'route.js'), probeRoute);
+    writeFileSync(join(app, 'next.config.mjs'), "export default { output: 'standalone' };\n");
+    const nextBin = join(app, 'node_modules', 'next', 'dist', 'bin', 'next');
+    const env = cleanEnv();
+    const built = spawnSync(process.execPath, [nextBin, 'build'], {
+      cwd: app,
+      encoding: 'utf8',
+      env,
+    });
+    writeFileSync(join(app, 'next.config.mjs'), 'export default {};\n');
+    expect(
+      built.status,
+      `next build failed:\n${`${built.stdout}\n${built.stderr}`.split('\n').slice(-60).join('\n')}`,
+    ).toBe(0);
+
+    const chunks = join(app, '.next', 'server');
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory()
+          ? walk(join(dir, e.name))
+          : e.name.endsWith('.js')
+            ? [join(dir, e.name)]
+            : [],
+      );
+    const bundled = walk(chunks).some((file) =>
+      readFileSync(file, 'utf8').includes('ParentBasedSampler'),
+    );
+    expect(bundled, 'sdk-trace-base (its ParentBasedSampler) is bundled into .next/server').toBe(
+      true,
+    );
   });
 });

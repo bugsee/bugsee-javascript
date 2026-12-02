@@ -287,23 +287,19 @@ export async function loadOtelModules(
 /**
  * Dynamic-import the OPTIONAL OTel peers; returns `undefined` when they are not installed.
  *
- * The `webpackIgnore` / `turbopackIgnore` magic comments are load-bearing (#250): Turbopack (the default bundler
- * on Next 16) resolves a literal `import('x')` statically, so a peer that is not installed would fail the whole
- * `next build` with "Module not found". Ignored, the import is left native and resolved at runtime, where the
- * surrounding try/catch turns an absent peer into `undefined`.
+ * The `turbopackIgnore` magic comments are load-bearing (#250): Turbopack (the default bundler on Next 16) resolves
+ * a literal `import('x')` statically, so a peer that is not installed would fail the whole `next build` with "Module
+ * not found". Ignored, the import is left native and resolved at runtime, where the surrounding try/catch turns an
+ * absent peer into `undefined`. webpack gets NO `webpackIgnore` on purpose: it already tolerates a missing optional
+ * peer, and an installed one stays in its graph (bundled / traced for standalone and serverless builds).
  */
 function defaultLoad(onError?: (error: unknown) => void): Promise<OtelTracerModules | undefined> {
   return loadOtelModules(
     {
-      api: () => import(/* webpackIgnore: true */ /* turbopackIgnore: true */ '@opentelemetry/api'),
+      api: () => import(/* turbopackIgnore: true */ '@opentelemetry/api'),
       sdkTraceBase: () =>
-        import(
-          /* webpackIgnore: true */ /* turbopackIgnore: true */ '@opentelemetry/sdk-trace-base'
-        ) as never,
-      sdkTrace: () =>
-        import(
-          /* webpackIgnore: true */ /* turbopackIgnore: true */ '@opentelemetry/sdk-trace'
-        ) as never,
+        import(/* turbopackIgnore: true */ '@opentelemetry/sdk-trace-base') as never,
+      sdkTrace: () => import(/* turbopackIgnore: true */ '@opentelemetry/sdk-trace') as never,
       captureSnapshot: async () => (await import('node:async_hooks')).AsyncLocalStorage.snapshot(),
     },
     onError,
