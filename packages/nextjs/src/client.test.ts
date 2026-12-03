@@ -146,18 +146,25 @@ describe('createOnRouterTransitionStart', () => {
       expect(JSON.stringify(second)).not.toContain('secret');
     });
 
-    it('does not throw or record when the pending launch fails', async () => {
+    it('does not record when the pending launch fails', async () => {
       setCarrierPendingLaunch(Promise.reject(new Error('launch failed')));
-      const client = fakeClient();
-      const handler = createOnRouterTransitionStart({ getClient: () => undefined });
-      expect(() => handler('/x', 'push')).not.toThrow();
+      const getClient = vi.fn<() => undefined>(() => undefined);
+      expect(() => createOnRouterTransitionStart({ getClient })('/x', 'push')).not.toThrow();
       for (let i = 0; i < 10; i++) await Promise.resolve();
-      expect(client.addBreadcrumb).not.toHaveBeenCalled();
+      expect(getClient).toHaveBeenCalledTimes(1); // never re-consulted after the failure
     });
 
     it('with no client and no pending launch, nothing is held', async () => {
-      const handler = createOnRouterTransitionStart({ getClient: () => undefined });
-      expect(() => handler('/x', 'push')).not.toThrow();
+      const getClient = vi.fn<() => undefined>(() => undefined);
+      createOnRouterTransitionStart({ getClient })('/x', 'push');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(getClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the client stamp its own clock when it already exists (no timestamp passed)', () => {
+      const client = fakeClient();
+      createOnRouterTransitionStart({ getClient: () => client as never })('/x', 'push');
+      expect(client.addBreadcrumb.mock.calls[0]?.[0]).not.toHaveProperty('timestamp');
     });
 
     it('never throws out of the held path when the late resolve or record throws', async () => {

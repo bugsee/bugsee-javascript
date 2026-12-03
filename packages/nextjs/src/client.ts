@@ -107,7 +107,7 @@ export function createOnRouterTransitionStart(
     client: Bugsee,
     href: string,
     navigationType: string,
-    timestamp: number,
+    timestamp?: number,
   ): void => {
     // The destination can carry a token (`?code=…`, `#access_token=…`) and `addBreadcrumb` applies no sanitizer of its
     // own, so the shared location sanitizer runs here, once, for both fields.
@@ -116,22 +116,22 @@ export function createOnRouterTransitionStart(
       type: 'navigation',
       category: 'navigation',
       message: safeHref,
-      timestamp,
+      ...(timestamp === undefined ? {} : { timestamp }),
       data: { href: safeHref, navigationType },
     });
   };
   return (href, navigationType) => {
     try {
-      const timestamp = Date.now();
       const client = getClient();
       if (client !== undefined) {
-        record(client, href, navigationType, timestamp);
+        record(client, href, navigationType); // the client stamps its own clock
         return;
       }
       // The launch is still being built (the first soft navigation can precede it): hold the transition
       // until it settles, keeping the time it really happened. A failed launch leaves no client.
       const pending = getCarrierPendingLaunch();
       if (pending === undefined) return;
+      const timestamp = Date.now();
       void pending.then(
         () => {
           try {
