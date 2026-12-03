@@ -1,4 +1,4 @@
-import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
+import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createRendererGoneHandler } from './renderer-gone';
 
@@ -139,6 +139,15 @@ describe('createRendererGoneHandler — claiming the minidump', () => {
     });
     await h.handler.handle(1, { reason: 'crashed' });
     expect(order).toEqual(['claim', 'submit']);
+  });
+
+  it('never guesses when the BASELINE harvest was incomplete (an unreadable dump may turn up as "new")', async () => {
+    const incomplete = Object.assign([], { incomplete: true }) as HarvestedDumps;
+    const h = harness({}, [incomplete, [dump('late.dmp')]]);
+    await h.handler.handle(1, { reason: 'crashed' });
+    expect(h.claimed).toEqual([]);
+    expect(h.submitted[0]?.dump).toBeUndefined();
+    expect(h.fallbacks).toEqual(['crashed']);
   });
 
   it('does not attempt a claim for a reason Crashpad does not dump for', async () => {

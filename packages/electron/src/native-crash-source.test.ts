@@ -1,7 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
+import {
+  type CrashpadSessionMarker,
+  createMemoryChunkBackend,
+  type HarvestedDump,
+  recoverNativeCrashes,
+} from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type CrashDumpFs,
@@ -192,6 +197,7 @@ describe('createElectronNativeCrashSource', () => {
   it.each([
     ['ENOENT (pruned)', Object.assign(new Error('x'), { code: 'ENOENT' })],
     ['EACCES (permanent)', Object.assign(new Error('x'), { code: 'EACCES' })],
+    ['EPERM (ACL / TCC denial)', Object.assign(new Error('x'), { code: 'EPERM' })],
     ['EISDIR (permanent)', Object.assign(new Error('x'), { code: 'EISDIR' })],
     ['a code-less error', new Error('x')],
     ['a non-object throw', 'boom'],
@@ -213,7 +219,6 @@ describe('createElectronNativeCrashSource', () => {
   it.each([
     'EBUSY',
     'EAGAIN',
-    'EPERM',
     'EMFILE',
     'ENFILE',
     'EINTR',
@@ -226,5 +231,41 @@ describe('createElectronNativeCrashSource', () => {
       },
     };
     expect(createElectronNativeCrashSource({ fs }).harvest(marker()).incomplete).toBe(true);
+  });
+
+  it('integration: a locked dump makes recoverNativeCrashes report INCOMPLETE (marker kept) while the readable one is claimed', async () => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return base.readFile(p);
+      },
+    };
+    const enqueued: unknown[] = [];
+    const result = await recoverNativeCrashes({
+      backend: createMemoryChunkBackend(),
+      marker: marker(),
+      source: createElectronNativeCrashSource({ fs }),
+      context: () => ({
+        appToken: 'tok',
+        environment: {
+          platform: { type: 'electron-main', version: '30' },
+          runtime: { type: 'electron-main', version: '' },
+          sdk: { version: '1', type: 'javascript' },
+        },
+        clock: { wallNow: () => 1, monotonicNow: () => 0 },
+        fileName: () => 'f.zip',
+      }),
+      uploadPipeline: {
+        enqueue: (b) => {
+          enqueued.push(b);
+          return Promise.resolve({ ok: true });
+        },
+      },
+    });
+    expect(result).toEqual({ harvested: 1, settled: 1, complete: false });
+    expect(enqueued).toHaveLength(1);
+    expect(base.removed).toEqual(['/crashpad/db/pending/b.dmp']);
   });
 });

@@ -29,10 +29,10 @@ const DUMP_SUFFIX = '.dmp';
 /**
  * Read errors that are TRANSIENT (a writer holds the file, descriptor pressure): the dump will be readable on
  * a later launch, so the harvest is flagged incomplete and recovery keeps the marker. Anything else (ENOENT:
- * pruned, nothing left to resolve; EACCES / EISDIR: never going to be readable) is skipped WITHOUT the flag,
+ * pruned, nothing left to resolve; EACCES / EISDIR / EPERM: on Windows and macOS EPERM is an ACL or TCC denial, not a lock) is skipped WITHOUT the flag,
  * because a permanently unreadable file must not pin every session's marker + capture until the TTL sweep.
  */
-const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EPERM', 'EMFILE', 'ENFILE', 'EINTR']);
+const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'EINTR']);
 
 /** The minimal filesystem seam the source needs (real impl = node:fs; a fake in tests). */
 export interface CrashDumpFs {
@@ -64,7 +64,7 @@ export function createNodeCrashDumpFs(): CrashDumpFs {
 }
 
 /** The Electron source harvests synchronously (node:fs) — a narrower shape than the async-capable seam it
- *  satisfies ({@link NativeCrashSource}); a sync `HarvestedDump[]` is assignable to the seam's union return. */
+ *  satisfies ({@link NativeCrashSource}); a sync `HarvestedDumps` is assignable to the seam's union return. */
 export interface ElectronNativeCrashSource {
   harvest(marker: CrashpadSessionMarker): HarvestedDumps;
   claim(marker: CrashpadSessionMarker, name: string): void;

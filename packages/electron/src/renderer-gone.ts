@@ -1,4 +1,4 @@
-import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
+import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
 
 // Renderer killed before it could report anything
 //
@@ -58,7 +58,7 @@ export interface RendererGoneHandlerOptions {
    * reports what is available without consulting a source.
    */
   source?: {
-    harvest(marker: CrashpadSessionMarker): Promise<HarvestedDump[]> | HarvestedDump[];
+    harvest(marker: CrashpadSessionMarker): Promise<HarvestedDumps> | HarvestedDumps;
     claim(marker: CrashpadSessionMarker, name: string): void;
   };
   /** Submit the synthesised incident (with the dump attached when one was claimed). */
@@ -131,8 +131,14 @@ export function createRendererGoneHandler(
   ): Promise<HarvestedDump | undefined> => {
     const preexisting = new Set<string>();
     try {
-      for (const dump of await source.harvest(marker)) {
+      const baseline = await source.harvest(marker);
+      for (const dump of baseline) {
         preexisting.add(dump.name);
+      }
+      if (baseline.incomplete === true) {
+        // a dump could not be read (locked by a writer): it is missing from the baseline and could turn up
+        // mid-poll looking "new" — it is not ours to claim, so never guess
+        return undefined;
       }
     } catch (error) {
       onError(error);
