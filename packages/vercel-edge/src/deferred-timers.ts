@@ -87,11 +87,8 @@ export function createDeferredTimers(
       }
     }
     for (const entry of [...running]) {
-<<<<<<< HEAD
-      // An earlier catch-up tick in this scan may have cleared this one (clearInterval removes it from `running`).
-=======
-      // A re-entrant retry (onError writing a capture) may already have replaced, dropped or cleared it.
->>>>>>> 39ad74cd (fix(vercel-edge): re-entrant retry cannot re-arm a dropped interval twice (#303 review))
+      // An earlier catch-up tick in this scan (#302), or a re-entrant retry from an onError that writes a capture
+      // (#303), may already have replaced, dropped or cleared this one.
       if (running.has(entry) && now() - entry.alive >= STALE_PERIODS * entry.ms) {
         rearm(entry);
       }
