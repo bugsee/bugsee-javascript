@@ -74,6 +74,8 @@ export interface ElectronNativeCrashSourceOptions {
   join?: (...parts: string[]) => string;
   /** Wall clock in ms for the stability rule. Default `Date.now`. */
   now?: () => number;
+  /** Monotonic clock in ms for the stability window (immune to wall-clock jumps). Default `performance.now`. */
+  monotonicNow?: () => number;
 }
 
 /** The default node:fs-backed {@link CrashDumpFs}. */
@@ -103,6 +105,7 @@ export function createElectronNativeCrashSource(
   const join = options.join ?? pathJoin;
   const fs = options.fs;
   const now = options.now ?? Date.now;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
   // `reports/` dumps seen on the previous harvest (path -> signature "size:mtime" + when that signature was
   // first seen, + whether it was ever seen to change). A harvest rebuilds its own dump dir's `reports/` entries
   // (so a vanished dump is forgotten) and keeps the other dirs'.
@@ -129,9 +132,10 @@ export function createElectronNativeCrashSource(
               if (sub === REPORTS_DIR) {
                 const { size, mtimeMs } = fs.stat(path);
                 const signature = `${size}:${mtimeMs}`;
-                const at = now();
+                const at = now(); // wall clock: only to compare with the file's mtime
+                const tick = monotonicNow(); // monotonic: the observation window
                 const previous = observed.get(path);
-                const since = previous?.signature === signature ? previous.since : at;
+                const since = previous?.signature === signature ? previous.since : tick;
                 // Once this source has SEEN the dump change, its mtime cannot be trusted (NTFS may not update it
                 // during an in-place write): only the observed-stable rule may release it from then on.
                 const changed =
@@ -145,7 +149,7 @@ export function createElectronNativeCrashSource(
                 const releasable =
                   size === 0
                     ? stale(EMPTY_MAX_AGE_MS) // an empty file is never "stable" nor "quiet": the writer has not begun
-                    : (!changed && stale(QUIET_MS)) || at - since >= STABLE_MS;
+                    : (!changed && stale(QUIET_MS)) || tick - since >= STABLE_MS;
                 if (!releasable) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
                   continue;

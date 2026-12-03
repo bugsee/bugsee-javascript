@@ -287,7 +287,7 @@ describe('createElectronNativeCrashSource', () => {
     let t = 1_000_000;
     const mk = (fs: CrashDumpFs) => {
       t = 1_000_000;
-      return createElectronNativeCrashSource({ fs, now: () => t });
+      return createElectronNativeCrashSource({ fs, now: () => t, monotonicNow: () => t });
     };
 
     it('withholds a FRESH reports/ dump on first sight (reporting its name), releases it only after it stayed unchanged for 200 ms', () => {
@@ -548,6 +548,43 @@ describe('createElectronNativeCrashSource', () => {
         t += 1;
         expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
       });
+    });
+
+    it('times the stability window on the MONOTONIC clock: a wall-clock jump neither releases nor pins a dump', () => {
+      const fs = fakeFs({ [W]: [1] });
+      let wall = 10_000_000_000;
+      let mono = 5_000;
+      const source = createElectronNativeCrashSource({
+        fs,
+        now: () => wall,
+        monotonicNow: () => mono,
+      });
+      fs.mtimes.set(W, wall - 10);
+      source.harvest(marker()); // first sight
+      fs.store.set(W, new Uint8Array([1, 2])); // grows: seen changing
+      mono += 10;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      wall += 3_600_000; // the wall clock jumps FORWARD an hour...
+      mono += 50; // ...but only 50 ms really passed
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // not released
+      wall -= 7_200_000; // the wall clock jumps BACK two hours...
+      mono += 200; // ...while 200 more ms really pass with nothing changing
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']); // released, not pinned
+    });
+
+    it('defaults the monotonic clock to performance.now (it advances: a fresh dump unchanged for 200 ms is released)', () => {
+      vi.useFakeTimers({ toFake: ['performance'] });
+      try {
+        const fs = fakeFs({ [W]: [1] });
+        fs.mtimes.set(W, 1_000_000 - 10);
+        const source = createElectronNativeCrashSource({ fs, now: () => 1_000_000 });
+        source.harvest(marker());
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // back-to-back: no time has passed
+        vi.advanceTimersByTime(200);
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('a TRANSIENT stat failure keeps the observation history (a dump seen growing is still not released by its old mtime)', () => {
