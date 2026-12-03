@@ -110,6 +110,8 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
       .map((f) => strFromU8(f))
       .join('\n');
     expect(text).toContain('e2e sveltekit cf boom');
+    // The real cloudflare:workers import worked, so the SDK's "no waitUntil" warning must not have fired.
+    expect(workerLog).not.toContain('[bugsee] sveltekit/edge');
   });
 
   it('emits nothing that violates the upload contract', () => {

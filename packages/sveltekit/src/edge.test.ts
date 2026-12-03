@@ -265,6 +265,8 @@ describe('createEdgeHandle', () => {
         expect(text).toContain('[bugsee]');
         expect(text).toContain('cloudflare:workers');
         expect(text).toContain('import failed');
+        expect(text).not.toContain('compatibility_date');
+        expect(text).toContain('wrangler');
         expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
       });
 
@@ -286,10 +288,13 @@ describe('createEdgeHandle', () => {
 
     it('stays silent off workerd (the import legitimately fails on Node)', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const handle = await freshHandle();
-      await handle({ event: {}, resolve: fakeResolve().resolve });
-      expect(warn).not.toHaveBeenCalled();
-      warn.mockRestore();
+      try {
+        const handle = await freshHandle();
+        await handle({ event: {}, resolve: fakeResolve().resolve });
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('ignores a cloudflare:workers module without a waitUntil function', async () => {

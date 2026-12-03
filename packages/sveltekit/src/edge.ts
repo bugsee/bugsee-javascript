@@ -70,7 +70,7 @@ async function loadCloudflareWaitUntil(): Promise<WaitUntilFn | undefined> {
     // Off workerd (Node, tests) the import legitimately fails: only workerd is expected to have it.
     if (isWorkerd())
       console.warn(
-        `[bugsee] sveltekit/edge: no waitUntil from 'cloudflare:workers' (${why}); incident uploads may be cut off when the response returns. Use compatibility_date >= 2024-09-23 (or the nodejs_compat flag).`,
+        `[bugsee] sveltekit/edge: no waitUntil from 'cloudflare:workers' (${why}); incident uploads may be cut off when the response returns. Update wrangler/workerd, and make sure no bundler rewrites the dynamic 'cloudflare:workers' import.`,
       );
   };
   let mod: { waitUntil?: unknown };
