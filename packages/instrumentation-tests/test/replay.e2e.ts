@@ -39,7 +39,13 @@ function captureTransport() {
     }
     return { status: 200, headers: {}, body: new Uint8Array() };
   };
-  return { transport: transport as BugseeLaunchOptions['transport'], getBundle: () => bundle };
+  return {
+    transport: transport as BugseeLaunchOptions['transport'],
+    getBundle: () => bundle,
+    clearBundle: () => {
+      bundle = undefined;
+    },
+  };
 }
 
 // Typed as the REAL BrowserProbe, and passed WITHOUT a cast. It used to be `as never` at the call
@@ -66,6 +72,13 @@ async function waitFor(pred: () => boolean, timeoutMs = 5000): Promise<boolean> 
   }
   return pred();
 }
+
+type ReplayEvent = { type: number };
+const FULL_SNAPSHOT = 2;
+const replayEventsOf = (bundle: Uint8Array): ReplayEvent[] | undefined => {
+  const bin = unzipSync(bundle)['replay.bin'];
+  return bin === undefined ? undefined : (JSON.parse(strFromU8(gunzipSync(bin))) as ReplayEvent[]);
+};
 
 describe('@bugsee/replay — real rrweb integration (jsdom)', () => {
   let stop: (() => Promise<void>) | undefined;
@@ -94,10 +107,25 @@ describe('@bugsee/replay — real rrweb integration (jsdom)', () => {
       await client.stop();
     };
 
-    // Let the lazy import resolve + rrweb emit its initial full snapshot, then mutate to force an incremental.
-    await sleep(150);
+    // CONDITION wait, not a sleep (#315): the recorder starts only after the lazy `import('@bugsee/replay')`
+    // resolves, so probe-report until a bundle's replay.bin carries the recorder's opening FullSnapshot.
+    const deadline = Date.now() + 10_000;
+    let ready = false;
+    while (!ready && Date.now() < deadline) {
+      cap.clearBundle();
+      await client.upload({ summary: 'recorder-probe' }); // upload is not rate-limited (logException is: 100 per 60 s)
+      await waitFor(() => cap.getBundle() !== undefined);
+      const probe = cap.getBundle();
+      ready =
+        probe !== undefined &&
+        (replayEventsOf(probe)?.some((e) => e.type === FULL_SNAPSHOT) ?? false);
+      if (!ready) await sleep(20);
+    }
+    expect(ready).toBe(true);
+
+    // Mutate to force an incremental event on top of the snapshot, then report for real.
     document.getElementById('app')?.appendChild(document.createElement('span'));
-    await sleep(50);
+    cap.clearBundle();
 
     await client.logException(new Error('boom'));
     const got = await waitFor(() => cap.getBundle() !== undefined);
