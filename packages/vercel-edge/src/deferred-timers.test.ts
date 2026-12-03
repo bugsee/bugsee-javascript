@@ -250,6 +250,248 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
   });
 });
 
+describe('createDeferredTimers: only the workerd global-scope refusal is held (#303)', () => {
+  const boom = new Error('boom: timers unavailable');
+  const failing = (): { scheduler: Scheduler } => ({
+    scheduler: {
+      setInterval() {
+        throw boom;
+      },
+      clearInterval() {},
+    },
+  });
+
+  it('reports a non-workerd setInterval failure through onError and does not hold it', () => {
+    const onError = vi.fn();
+    const t = createDeferredTimers(failing().scheduler, () => 0, onError);
+    expect(() => t.scheduler.setInterval(() => undefined, 1000)).not.toThrow();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+    t.retry(); // dropped: not retried, not reported again
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a failing held interval does not block the held intervals queued behind it', () => {
+    const onError = vi.fn();
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0, onError);
+    t.scheduler.setInterval(() => undefined, 1);
+    t.scheduler.setInterval(() => undefined, 2);
+    g.state.inGlobalScope = false;
+    const ok = g.scheduler.setInterval;
+    let calls = 0;
+    g.scheduler.setInterval = (cb, ms) => {
+      if (calls++ === 0) throw boom;
+      return ok(cb, ms);
+    };
+    t.retry();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+    expect(g.state.started.map((x) => x.ms)).toEqual([2]);
+  });
+
+  it('a non-workerd failure with no onError never throws out of setInterval (no half-started launch)', () => {
+    const t = createDeferredTimers(failing().scheduler);
+    expect(() => t.scheduler.setInterval(() => undefined, 1000)).not.toThrow();
+  });
+
+  it('a non-Error object carrying the workerd message is not the refusal either', () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw { message: 'Disallowed operation called within global scope.' };
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a throwing or rejecting onError never breaks the capture-write retry', () => {
+    for (const sink of [
+      () => {
+        throw new Error('sink');
+      },
+      () => Promise.reject(new Error('sink')),
+    ]) {
+      const g = gatedScheduler();
+      const t = createDeferredTimers(g.scheduler, () => 0, sink);
+      t.scheduler.setInterval(() => undefined, 1000);
+      g.scheduler.setInterval = () => {
+        throw boom;
+      };
+      expect(() => t.retry()).not.toThrow();
+    }
+  });
+
+  it('a re-arm that fails for another reason is reported once and dropped, not held', () => {
+    const clock = { t: 0 };
+    const onError = vi.fn();
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t, onError);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    clock.t = 2000;
+    t.retry();
+    t.retry();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+  });
+
+  it('a re-arm failing with no onError never throws on the capture path and is dropped', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(() => undefined, 1000);
+    const failingStart = vi.fn(() => {
+      throw boom;
+    });
+    g.scheduler.setInterval = failingStart;
+    clock.t = 2000;
+    expect(() => t.retry()).not.toThrow();
+    expect(() => t.retry()).not.toThrow();
+    expect(failingStart).toHaveBeenCalledOnce(); // dropped, not re-held
+  });
+
+  it("an Error that merely mentions 'scope' is not the global-scope refusal", () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw new Error('out of scope');
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a failure reported to an onError that writes a capture (re-entering retry) is reported once', () => {
+    const g = gatedScheduler();
+    let t: ReturnType<typeof createDeferredTimers>;
+    const onError = vi.fn(() => t.retry());
+    t = createDeferredTimers(g.scheduler, () => 0, onError);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    t.retry();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('re-entrant retry during a re-arm failure reports and drops each stale interval exactly once', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    let t: ReturnType<typeof createDeferredTimers>;
+    const onError = vi.fn(() => t.retry());
+    t = createDeferredTimers(g.scheduler, () => clock.t, onError);
+    const cbA = vi.fn();
+    const cbB = vi.fn();
+    t.scheduler.setInterval(cbA, 1000);
+    t.scheduler.setInterval(cbB, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    clock.t = 2000;
+    t.retry();
+    expect(onError).toHaveBeenCalledTimes(2); // one per interval, not three
+    expect(cbA).toHaveBeenCalledOnce();
+    expect(cbB).toHaveBeenCalledOnce();
+  });
+
+  it('the catch-up tick runs even when the re-arm fails for a non-workerd reason', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t, vi.fn());
+    const cb = vi.fn();
+    t.scheduler.setInterval(cb, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    clock.t = 2000;
+    t.retry();
+    expect(cb).toHaveBeenCalledOnce();
+  });
+
+  it('refused retries keep the held intervals in their original order', () => {
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0);
+    t.scheduler.setInterval(() => undefined, 1);
+    t.scheduler.setInterval(() => undefined, 2);
+    t.retry(); // still refused
+    g.state.inGlobalScope = false;
+    t.retry();
+    expect(g.state.started.map((x) => x.ms)).toEqual([1, 2]);
+  });
+
+  it('a late tick that fails and re-enters retry is not re-armed while it is firing', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    let t: ReturnType<typeof createDeferredTimers>;
+    const cb = vi.fn(() => {
+      t.retry(); // what a host onError that writes a capture does
+    });
+    t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(cb, 1000);
+    clock.t = 5000; // the real tick arrives very late
+    (g.state.started[0] as { cb: () => void }).cb();
+    expect(cb).toHaveBeenCalledOnce();
+    expect(g.state.started).toHaveLength(1);
+  });
+
+  it('matches the workerd refusal case-insensitively', () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw new Error('DISALLOWED OPERATION CALLED WITHIN GLOBAL SCOPE');
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a non-Error throw is not mistaken for the global-scope refusal', () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw 'Disallowed operation called within global scope.';
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a held interval whose retry fails for another reason is reported (never thrown) and dropped', () => {
+    const onError = vi.fn();
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0, onError);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    expect(() => t.retry()).not.toThrow();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+    t.retry();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a held interval failing on retry with no onError is swallowed on the capture path', () => {
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    expect(() => t.retry()).not.toThrow();
+    expect(() => t.retry()).not.toThrow();
+  });
+});
+
 describe('createDeferredTimers: a refused re-arm then clearInterval (#302)', () => {
   it('clears nothing twice: the dead timer was already cleared at the re-arm', () => {
     const clock = { t: 0 };

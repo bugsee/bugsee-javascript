@@ -1207,6 +1207,21 @@ describe('launchEdge — global scope (issue #249)', () => {
     }
   });
 
+  it('reports a non-global-scope timer failure through onError instead of swallowing it (#303)', () => {
+    const failure = new Error('timers broken');
+    vi.stubGlobal('setInterval', () => {
+      throw failure;
+    });
+    vi.stubGlobal('clearInterval', () => {});
+    const onError = vi.fn();
+    let client: ReturnType<typeof launchEdge> | undefined;
+    expect(() => {
+      client = launchEdge('tok', { transport: uploadTransport(), onError, carrier: {} });
+    }).not.toThrow();
+    clients.push(client as ReturnType<typeof launchEdge>);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+  });
+
   it('draws no random value at launch (crypto.randomUUID is the global-scope-forbidden call)', () => {
     const randomUUID = vi.fn(() => '11111111-2222-3333-4444-555555555555');
     vi.stubGlobal('crypto', { randomUUID });
