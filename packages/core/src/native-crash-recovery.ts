@@ -39,11 +39,18 @@ export interface HarvestedDump {
   readonly data: Uint8Array;
 }
 
+/**
+ * A harvest result. `incomplete` is set by a source that could NOT read every dump it found (locked or
+ * pruned mid-scan): the readable dumps are still processed, but the session is NOT complete, so its marker
+ * and capture subtree are kept until a later launch can resolve the unread ones.
+ */
+export type HarvestedDumps = HarvestedDump[] & { readonly incomplete?: boolean };
+
 /** Reads pending native-crash dumps for a crashed session (the Crashpad-dir seam; @bugsee/electron supplies
  *  the real impl). Fully unit-testable with a fake. */
 export interface NativeCrashSource {
   /** Pending dumps belonging to the marker's session (matched by the seam, e.g. via `extra.session_id`). */
-  harvest(marker: CrashpadSessionMarker): Promise<HarvestedDump[]> | HarvestedDump[];
+  harvest(marker: CrashpadSessionMarker): Promise<HarvestedDumps> | HarvestedDumps;
   /** Drop a harvested dump once its bundle has SETTLED — delivered, or permanently refused (so it is
    *  never re-uploaded). */
   claim(marker: CrashpadSessionMarker, name: string): void;
@@ -94,13 +101,16 @@ export async function recoverNativeCrashes(
   const { backend, marker, source, uploadPipeline } = options;
   let harvested = 0;
   let settled = 0;
+  let incomplete = false;
 
   try {
     const dumps = await source.harvest(marker);
     harvested = dumps.length;
-    // No native crash this session (clean exit / non-native death) — nothing to recover, marker clearable.
+    incomplete = dumps.incomplete === true;
+    // No native crash this session (clean exit / non-native death) — nothing to recover, marker clearable
+    // (unless a dump could not even be read: then it is not known that there is nothing to recover).
     if (dumps.length === 0) {
-      return { harvested, settled, complete: true };
+      return { harvested, settled, complete: !incomplete };
     }
 
     const base = options.context();
@@ -156,5 +166,5 @@ export async function recoverNativeCrashes(
     return { harvested, settled, complete: false };
   }
 
-  return { harvested, settled, complete: settled === harvested };
+  return { harvested, settled, complete: settled === harvested && !incomplete };
 }

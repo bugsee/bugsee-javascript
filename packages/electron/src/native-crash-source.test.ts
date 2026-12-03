@@ -171,4 +171,21 @@ describe('createElectronNativeCrashSource', () => {
         .map((d) => d.name),
     ).toEqual(['b.dmp']);
   });
+
+  it('flags the harvest INCOMPLETE when a read throws, and not otherwise', () => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const locked: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw new Error('EBUSY');
+        return base.readFile(p);
+      },
+    };
+    const bad = createElectronNativeCrashSource({ fs: locked }).harvest(marker());
+    expect(bad.map((d) => d.name)).toEqual(['b.dmp']);
+    expect(bad.incomplete).toBe(true);
+    expect(
+      createElectronNativeCrashSource({ fs: base }).harvest(marker()).incomplete,
+    ).toBeUndefined();
+  });
 });

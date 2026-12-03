@@ -1,6 +1,11 @@
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
-import type { CrashpadSessionMarker, HarvestedDump, NativeCrashSource } from '@bugsee/core';
+import type {
+  CrashpadSessionMarker,
+  HarvestedDump,
+  HarvestedDumps,
+  NativeCrashSource,
+} from '@bugsee/core';
 
 // The Electron/Crashpad NativeCrashSource. Crashpad writes a
 // finalized minidump per crashed process under `<crashDumpsDir>/{pending,completed,reports}/*.dmp`. With uploadToServer:false
@@ -54,7 +59,7 @@ export function createNodeCrashDumpFs(): CrashDumpFs {
 /** The Electron source harvests synchronously (node:fs) — a narrower shape than the async-capable seam it
  *  satisfies ({@link NativeCrashSource}); a sync `HarvestedDump[]` is assignable to the seam's union return. */
 export interface ElectronNativeCrashSource {
-  harvest(marker: CrashpadSessionMarker): HarvestedDump[];
+  harvest(marker: CrashpadSessionMarker): HarvestedDumps;
   claim(marker: CrashpadSessionMarker, name: string): void;
 }
 
@@ -65,8 +70,9 @@ export function createElectronNativeCrashSource(
   const fs = options.fs;
 
   return {
-    harvest(marker: CrashpadSessionMarker): HarvestedDump[] {
+    harvest(marker: CrashpadSessionMarker): HarvestedDumps {
       const dumps: HarvestedDump[] = [];
+      let incomplete = false;
       for (const sub of DUMP_DIRS) {
         const dir = join(marker.dumpDir, sub);
         if (!fs.exists(dir)) {
@@ -77,12 +83,14 @@ export function createElectronNativeCrashSource(
             try {
               dumps.push({ name, data: fs.readFile(join(dir, name)) });
             } catch {
-              // pruned between readdir and read, or locked by a writer: skip it, never lose the other dumps
+              // pruned between readdir and read, or locked by a writer: still harvest the other dumps, but flag
+              // the harvest INCOMPLETE so recovery keeps the marker + capture until this one is resolved
+              incomplete = true;
             }
           }
         }
       }
-      return dumps;
+      return incomplete ? Object.assign(dumps, { incomplete: true }) : dumps;
     },
 
     claim(marker: CrashpadSessionMarker, name: string): void {

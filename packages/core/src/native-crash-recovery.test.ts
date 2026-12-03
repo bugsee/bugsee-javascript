@@ -7,6 +7,7 @@ import type { CaptureSnapshot, StoredEntry } from './contracts';
 import {
   type CrashpadSessionMarker,
   type HarvestedDump,
+  type HarvestedDumps,
   type NativeCrashSource,
   recoverNativeCrashes,
 } from './native-crash-recovery';
@@ -75,7 +76,7 @@ function fakeBackend(grouped: Map<FileType, StoredEntry[]> = new Map()) {
 }
 
 /** A fake native-crash source over a fixed dump list, recording claims. */
-function fakeSource(dumps: HarvestedDump[]): NativeCrashSource & { claims: string[] } {
+function fakeSource(dumps: HarvestedDumps): NativeCrashSource & { claims: string[] } {
   const claims: string[] = [];
   return {
     claims,
@@ -117,7 +118,61 @@ const dump = (name: string, ...bytes: number[]): HarvestedDump => ({
   data: new Uint8Array(bytes),
 });
 
+/** A harvest that could not read every dump: the readable ones plus the `incomplete` flag. */
+const incompleteHarvest = (dumps: HarvestedDump[]): HarvestedDumps =>
+  Object.assign([...dumps], { incomplete: true });
+
 describe('recoverNativeCrashes', () => {
+  it('processes the readable dumps of an INCOMPLETE harvest (claimed) but keeps the marker: complete false', async () => {
+    const { backend } = fakeBackend();
+    const source = fakeSource(incompleteHarvest([dump('a.dmp', 1)]));
+    const { pipeline, enqueued } = fakePipeline();
+
+    const result = await recoverNativeCrashes({
+      backend,
+      marker: marker(),
+      source,
+      context: baseContext,
+      uploadPipeline: pipeline,
+    });
+
+    expect(result).toEqual({ harvested: 1, settled: 1, complete: false });
+    expect(enqueued).toHaveLength(1);
+    expect(source.claims).toEqual(['a.dmp']);
+  });
+
+  it('an incomplete harvest with NO readable dump is still incomplete (never drained, marker kept)', async () => {
+    const { backend, snapshotCalls } = fakeBackend();
+    const source = fakeSource(incompleteHarvest([]));
+    const { pipeline, enqueued } = fakePipeline();
+
+    const result = await recoverNativeCrashes({
+      backend,
+      marker: marker(),
+      source,
+      context: baseContext,
+      uploadPipeline: pipeline,
+    });
+
+    expect(result).toEqual({ harvested: 0, settled: 0, complete: false });
+    expect(snapshotCalls).toHaveLength(0);
+    expect(enqueued).toHaveLength(0);
+  });
+
+  it('an explicit incomplete:false harvest is complete', async () => {
+    const { backend } = fakeBackend();
+    const source = fakeSource(Object.assign([dump('a.dmp', 1)], { incomplete: false }));
+    const { pipeline } = fakePipeline();
+    const result = await recoverNativeCrashes({
+      backend,
+      marker: marker(),
+      source,
+      context: baseContext,
+      uploadPipeline: pipeline,
+    });
+    expect(result).toEqual({ harvested: 1, settled: 1, complete: true });
+  });
+
   it('synthesizes a crash bundle per harvested dump: native crash.json + the .dmp attachment + drained capture', async () => {
     const grouped = new Map<FileType, StoredEntry[]>([
       ['log', [stored('log', { m: 'before-crash' })]],
