@@ -22,15 +22,33 @@ interface Held {
   ms: number;
   /** The real timer once started; undefined while held. */
   real?: { handle: unknown };
+  /** When the real timer was armed, or last fired (whichever is later): the liveness reference. */
+  alive: number;
 }
 
-export function createDeferredTimers(base: Scheduler): DeferredTimers {
+// workerd binds a timer to the request that created it: once that request ends the interval is cancelled
+// SILENTLY (verified on workerd: ticks stop dead after the first request, issue #302). A write that finds a
+// started interval silent for this many periods re-arms it inside the current request.
+const STALE_PERIODS = 2;
+
+export function createDeferredTimers(
+  base: Scheduler,
+  now: () => number = () => Date.now(),
+): DeferredTimers {
   const held: Held[] = [];
+  const running = new Set<Held>();
   const entries = new WeakMap<object, Held>();
 
   const start = (entry: Held): boolean => {
     try {
-      entry.real = { handle: base.setInterval(entry.callback, entry.ms) };
+      entry.real = {
+        handle: base.setInterval(() => {
+          entry.alive = now();
+          entry.callback();
+        }, entry.ms),
+      };
+      entry.alive = now();
+      running.add(entry);
       return true;
     } catch {
       return false; // still global scope (or timers otherwise refused): stay held
@@ -42,12 +60,27 @@ export function createDeferredTimers(base: Scheduler): DeferredTimers {
     while (held.length > 0 && start(held[0] as Held)) {
       held.shift();
     }
+    for (const entry of [...running]) {
+      if (now() - entry.alive >= STALE_PERIODS * entry.ms) {
+        rearm(entry);
+      }
+    }
+  };
+
+  // A started interval that went silent was most likely cancelled with its creating request: replace it.
+  const rearm = (entry: Held): void => {
+    base.clearInterval((entry.real as { handle: unknown }).handle);
+    running.delete(entry);
+    entry.real = undefined;
+    if (!start(entry)) {
+      held.push(entry);
+    }
   };
 
   return {
     scheduler: {
       setInterval(callback, ms) {
-        const entry: Held = { callback, ms };
+        const entry: Held = { callback, ms, alive: now() };
         const token = {};
         entries.set(token, entry);
         if (!start(entry)) {
@@ -62,6 +95,7 @@ export function createDeferredTimers(base: Scheduler): DeferredTimers {
         if (index >= 0) {
           held.splice(index, 1);
         }
+        running.delete(entry);
         if (entry.real !== undefined) {
           base.clearInterval(entry.real.handle);
         }
