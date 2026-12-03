@@ -130,9 +130,8 @@ export function createOnRouterTransitionStart(
       // The launch is still being built (the first soft navigation can precede it): hold the transition
       // until it settles, keeping the time it really happened. A failed launch leaves no client.
       const pending = getCarrierPendingLaunch();
-      if (pending === undefined) return;
       const timestamp = Date.now();
-      void pending.then(
+      void pending?.then(
         () => {
           try {
             const launched = getClient();

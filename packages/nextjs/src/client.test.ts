@@ -144,6 +144,7 @@ describe('createOnRouterTransitionStart', () => {
       });
       expect(second).toMatchObject({ timestamp: 2000, data: { navigationType: 'replace' } });
       expect(JSON.stringify(second)).not.toContain('secret');
+      expect((second as { message: string }).message).toMatch(/^\/b/);
     });
 
     it('does not record when the pending launch fails', async () => {
@@ -180,6 +181,20 @@ describe('createOnRouterTransitionStart', () => {
       resolveLaunch();
       for (let i = 0; i < 10; i++) await Promise.resolve();
       expect(getClient).toHaveBeenCalledTimes(2);
+    });
+
+    it('never throws out of the held path when recording itself throws', async () => {
+      setCarrierPendingLaunch(Promise.resolve());
+      const addBreadcrumb = vi.fn(() => {
+        throw new Error('record failed');
+      });
+      let launched = false;
+      createOnRouterTransitionStart({
+        getClient: () => (launched ? ({ addBreadcrumb } as never) : undefined),
+      })('/x', 'push');
+      launched = true;
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(addBreadcrumb).toHaveBeenCalledTimes(1);
     });
 
     it('drops the held transition when the client is still absent after the launch settles', async () => {
