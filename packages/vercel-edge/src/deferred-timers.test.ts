@@ -118,8 +118,9 @@ describe('createDeferredTimers: re-arming an interval workerd cancelled with its
     const g = gatedScheduler();
     g.state.inGlobalScope = false;
     const t = createDeferredTimers(g.scheduler, () => clock.t);
-    const handle = t.scheduler.setInterval(() => undefined, 1000);
-    return { g, t, handle };
+    const cb = vi.fn();
+    const handle = t.scheduler.setInterval(cb, 1000);
+    return { g, t, handle, cb };
   }
 
   it('re-arms a started interval that has been silent for two periods, clearing the dead one', () => {
@@ -171,10 +172,11 @@ describe('createDeferredTimers: re-arming an interval workerd cancelled with its
 
   it('a re-arm that is refused holds the interval for the next retry instead of throwing', () => {
     const clock = { t: 0 };
-    const { g, t } = armed(clock);
+    const { g, t, cb } = armed(clock);
     g.state.inGlobalScope = true;
     clock.t = 2000;
     expect(() => t.retry()).not.toThrow();
+    expect(cb).toHaveBeenCalledOnce(); // the catch-up tick runs even when the new timer is refused
     expect(g.state.started).toHaveLength(1);
     expect(() => t.retry()).not.toThrow(); // still refused: a held interval is never re-armed again
     g.state.inGlobalScope = false;
@@ -225,6 +227,27 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
     }, 1000);
     clock.t = 2000;
     expect(() => t.retry()).not.toThrow();
+  });
+});
+
+describe('createDeferredTimers: production clock (#302)', () => {
+  it('defaults to the wall clock: a re-arm happens once Date.now has advanced two periods', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(0);
+      const g = gatedScheduler();
+      g.state.inGlobalScope = false;
+      const t = createDeferredTimers(g.scheduler);
+      t.scheduler.setInterval(() => undefined, 1000);
+      vi.setSystemTime(1999);
+      t.retry();
+      expect(g.state.started).toHaveLength(1);
+      vi.setSystemTime(2000);
+      t.retry();
+      expect(g.state.started).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
