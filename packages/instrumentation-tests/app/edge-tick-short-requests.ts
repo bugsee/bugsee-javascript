@@ -1,4 +1,4 @@
-// Fixture Worker (#302): the capture-store tick scheduled through the vercel-edge deferred timers, on REAL workerd.
+// Fixture Worker (#302): a 1s tick scheduled through the vercel-edge deferred timers, on REAL workerd.
 // workerd cancels a timer when the request that created it ends, so a 1s tick started inside a ~100ms request
 // never fires. Each request does what a capture write does (`retry()`) and reports how many ticks have run.
 import { createDeferredTimers } from '../../vercel-edge/src/deferred-timers';
