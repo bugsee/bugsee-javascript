@@ -26,6 +26,13 @@ import type {
  */
 const DUMP_DIRS = ['completed', 'pending', 'reports'] as const;
 const DUMP_SUFFIX = '.dmp';
+/**
+ * Read errors that are TRANSIENT (a writer holds the file, descriptor pressure): the dump will be readable on
+ * a later launch, so the harvest is flagged incomplete and recovery keeps the marker. Anything else (ENOENT:
+ * pruned, nothing left to resolve; EACCES / EISDIR: never going to be readable) is skipped WITHOUT the flag,
+ * because a permanently unreadable file must not pin every session's marker + capture until the TTL sweep.
+ */
+const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EPERM', 'EMFILE', 'ENFILE', 'EINTR']);
 
 /** The minimal filesystem seam the source needs (real impl = node:fs; a fake in tests). */
 export interface CrashDumpFs {
@@ -82,10 +89,13 @@ export function createElectronNativeCrashSource(
           if (name.endsWith(DUMP_SUFFIX)) {
             try {
               dumps.push({ name, data: fs.readFile(join(dir, name)) });
-            } catch {
-              // pruned between readdir and read, or locked by a writer: still harvest the other dumps, but flag
-              // the harvest INCOMPLETE so recovery keeps the marker + capture until this one is resolved
-              incomplete = true;
+            } catch (error) {
+              // Never lose the other dumps. A TRANSIENT failure (locked by a writer) flags the harvest INCOMPLETE
+              // so recovery keeps the marker + capture until it is resolved; a pruned/permanent one does not.
+              const code = (error as { code?: string } | null)?.code;
+              if (TRANSIENT_READ_ERRORS.has(code as string)) {
+                incomplete = true;
+              }
             }
           }
         }

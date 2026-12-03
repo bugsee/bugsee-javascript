@@ -177,7 +177,7 @@ describe('createElectronNativeCrashSource', () => {
     const locked: CrashDumpFs = {
       ...base,
       readFile: (p: string) => {
-        if (p.endsWith('a.dmp')) throw new Error('EBUSY');
+        if (p.endsWith('a.dmp')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
         return base.readFile(p);
       },
     };
@@ -187,5 +187,44 @@ describe('createElectronNativeCrashSource', () => {
     expect(
       createElectronNativeCrashSource({ fs: base }).harvest(marker()).incomplete,
     ).toBeUndefined();
+  });
+
+  it.each([
+    ['ENOENT (pruned)', Object.assign(new Error('x'), { code: 'ENOENT' })],
+    ['EACCES (permanent)', Object.assign(new Error('x'), { code: 'EACCES' })],
+    ['EISDIR (permanent)', Object.assign(new Error('x'), { code: 'EISDIR' })],
+    ['a code-less error', new Error('x')],
+    ['a non-object throw', 'boom'],
+    ['a null throw', null],
+  ])('skips a %s read error WITHOUT flagging the harvest incomplete', (_n, err) => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw err;
+        return base.readFile(p);
+      },
+    };
+    const out = createElectronNativeCrashSource({ fs }).harvest(marker());
+    expect(out.map((d) => d.name)).toEqual(['b.dmp']);
+    expect(out.incomplete).toBeUndefined();
+  });
+
+  it.each([
+    'EBUSY',
+    'EAGAIN',
+    'EPERM',
+    'EMFILE',
+    'ENFILE',
+    'EINTR',
+  ])('flags the harvest incomplete for the transient %s', (code) => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: () => {
+        throw Object.assign(new Error('x'), { code });
+      },
+    };
+    expect(createElectronNativeCrashSource({ fs }).harvest(marker()).incomplete).toBe(true);
   });
 });
