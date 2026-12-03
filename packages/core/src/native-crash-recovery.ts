@@ -44,7 +44,15 @@ export interface HarvestedDump {
  * TRANSIENT failure (e.g. locked by a writer; a pruned or permanently unreadable dump is NOT flagged): the readable dumps are still processed, but the session is NOT complete, so its marker
  * and capture subtree are kept until a later launch can resolve the unread ones.
  */
-export type HarvestedDumps = HarvestedDump[] & { readonly incomplete?: boolean };
+export type HarvestedDumps = HarvestedDump[] & {
+  readonly incomplete?: boolean;
+  /**
+   * Names of dumps that EXIST but are not final yet (a writer still owns them): not returned, so never
+   * bundled or claimed. Recovery treats a non-empty list as incomplete (the marker is kept, so a later
+   * launch bundles them once settled); the live handler counts them as pre-existing (never "new").
+   */
+  readonly withheld?: readonly string[];
+};
 
 /** Reads pending native-crash dumps for a crashed session (the Crashpad-dir seam; @bugsee/electron supplies
  *  the real impl). Fully unit-testable with a fake. */
@@ -106,7 +114,7 @@ export async function recoverNativeCrashes(
   try {
     const dumps = await source.harvest(marker);
     harvested = dumps.length;
-    incomplete = dumps.incomplete === true;
+    incomplete = dumps.incomplete === true || (dumps.withheld?.length ?? 0) > 0;
     // No native crash this session (clean exit / non-native death) — nothing to recover, marker clearable
     // (unless a dump could not even be read: then it is not known that there is nothing to recover).
     if (dumps.length === 0) {

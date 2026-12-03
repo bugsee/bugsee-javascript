@@ -135,6 +135,10 @@ export function createRendererGoneHandler(
       for (const dump of baseline) {
         preexisting.add(dump.name);
       }
+      // a dump still being written is withheld from the list but EXISTS: it is not "new" when it later settles
+      for (const name of baseline.withheld ?? []) {
+        preexisting.add(name);
+      }
       if (baseline.incomplete === true) {
         // a dump could not be read (locked by a writer): it is missing from the baseline and could turn up
         // mid-poll looking "new" — it is not ours to claim, so never guess
