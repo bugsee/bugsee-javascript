@@ -379,6 +379,42 @@ describe('createDeferredTimers: only the workerd global-scope refusal is held (#
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it('re-entrant retry during a re-arm failure reports and drops each stale interval exactly once', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    let t: ReturnType<typeof createDeferredTimers>;
+    const onError = vi.fn(() => t.retry());
+    t = createDeferredTimers(g.scheduler, () => clock.t, onError);
+    const cbA = vi.fn();
+    const cbB = vi.fn();
+    t.scheduler.setInterval(cbA, 1000);
+    t.scheduler.setInterval(cbB, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    clock.t = 2000;
+    t.retry();
+    expect(onError).toHaveBeenCalledTimes(2); // one per interval, not three
+    expect(cbA).toHaveBeenCalledOnce();
+    expect(cbB).toHaveBeenCalledOnce();
+  });
+
+  it('the catch-up tick runs even when the re-arm fails for a non-workerd reason', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t, vi.fn());
+    const cb = vi.fn();
+    t.scheduler.setInterval(cb, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    clock.t = 2000;
+    t.retry();
+    expect(cb).toHaveBeenCalledOnce();
+  });
+
   it('matches the workerd refusal case-insensitively', () => {
     const onError = vi.fn();
     const base: Scheduler = {
