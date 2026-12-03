@@ -40,8 +40,8 @@ export interface HarvestedDump {
 }
 
 /**
- * A harvest result. `incomplete` is set by a source that could NOT read every dump it found (locked or
- * pruned mid-scan): the readable dumps are still processed, but the session is NOT complete, so its marker
+ * A harvest result. `incomplete` is set by a source that could NOT read a dump it found because of a
+ * TRANSIENT failure (e.g. locked by a writer; a pruned or permanently unreadable dump is NOT flagged): the readable dumps are still processed, but the session is NOT complete, so its marker
  * and capture subtree are kept until a later launch can resolve the unread ones.
  */
 export type HarvestedDumps = HarvestedDump[] & { readonly incomplete?: boolean };
