@@ -117,8 +117,8 @@ export function createElectronNativeCrashSource(
         }
         for (const name of fs.readdir(dir)) {
           if (name.endsWith(DUMP_SUFFIX)) {
+            const path = join(dir, name);
             try {
-              const path = join(dir, name);
               if (sub === REPORTS_DIR) {
                 const { size, mtimeMs } = fs.stat(path);
                 const signature = `${size}:${mtimeMs}`;
@@ -147,6 +147,12 @@ export function createElectronNativeCrashSource(
               const code = (error as { code?: string } | null)?.code;
               if (TRANSIENT_READ_ERRORS.has(code as string)) {
                 incomplete = true;
+                // keep what was learned about this dump (e.g. that it was seen growing): a failed stat must not
+                // make the next harvest treat it as a first sighting
+                const previous = observed.get(path);
+                if (previous !== undefined) {
+                  seen.set(path, previous);
+                }
               }
             }
           }

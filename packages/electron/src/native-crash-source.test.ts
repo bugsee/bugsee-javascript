@@ -484,6 +484,55 @@ describe('createElectronNativeCrashSource', () => {
       ).toEqual([]);
     });
 
+    it('a TRANSIENT stat failure keeps the observation history (a dump seen growing is still not released by its old mtime)', () => {
+      const base = fakeFs({ [W]: [1] });
+      let busy = false;
+      const fs: CrashDumpFs = {
+        ...base,
+        stat: (p: string) => {
+          if (busy) throw Object.assign(new Error('x'), { code: 'EBUSY' });
+          return base.stat(p);
+        },
+      };
+      const source = mk(fs);
+      base.mtimes.set(W, t - 5000); // old mtime that is NOT updated by the in-place write
+      source.harvest(marker()); // first sight: old => released
+      base.store.set(W, new Uint8Array([1, 2])); // grows: seen changing
+      t += 100;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      busy = true;
+      t += 100;
+      const failed = source.harvest(marker());
+      expect(failed.incomplete).toBe(true);
+      busy = false;
+      t += 50; // 250 ms after the growth was seen, but only 50 ms since the failed harvest
+      // history kept: still "seen changing" (not released by mtime age); stable since t0+100 => 150 ms: withheld
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 50;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']); // 200 ms unchanged since first seen
+    });
+
+    it('a PERMANENT stat failure (the dump vanished) forgets the observation', () => {
+      const base = fakeFs({ [W]: [1] });
+      let gone = false;
+      const fs: CrashDumpFs = {
+        ...base,
+        stat: (p: string) => {
+          if (gone) throw Object.assign(new Error('x'), { code: 'ENOENT' });
+          return base.stat(p);
+        },
+      };
+      const source = mk(fs);
+      base.mtimes.set(W, t - 100);
+      source.harvest(marker()); // observed at t
+      gone = true;
+      t += 150;
+      source.harvest(marker()); // vanished: forgotten
+      gone = false;
+      t += 50; // 200 ms after the first sight, but the history was dropped
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+    });
+
     it('a stat failure follows the read-error rule: transient flags the harvest incomplete, others skip', () => {
       const base = fakeFs({ [W]: [1] });
       const failing = (code: string): CrashDumpFs => ({
