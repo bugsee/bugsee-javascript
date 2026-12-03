@@ -98,7 +98,7 @@ describe('componentAnnotatePlugin', () => {
     // File 1 aborts after the scope is pushed (boom throws on the <div>, before our exit/pop runs).
     expect(() =>
       transformSync('function A() { return <div/>; }', {
-        plugins: ['@babel/plugin-syntax-jsx', instance, boom],
+        plugins: ['@babel/plugin-syntax-jsx', () => instance, boom],
         configFile: false,
         babelrc: false,
       }),
@@ -106,7 +106,7 @@ describe('componentAnnotatePlugin', () => {
     // File 2 on the SAME instance — its <span> must NOT inherit A's leaked scope.
     const out2 =
       transformSync('function helper() { return <span/>; }', {
-        plugins: ['@babel/plugin-syntax-jsx', instance],
+        plugins: ['@babel/plugin-syntax-jsx', () => instance],
         configFile: false,
         babelrc: false,
       })?.code ?? '';
