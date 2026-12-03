@@ -470,7 +470,7 @@ describe('createElectronNativeCrashSource', () => {
 
     it('defaults the clock to Date.now', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, Date.now() - 5000); // long finished by the real clock (a 0 clock would withhold it)
+      fs.mtimes.set(W, Date.now() - 5000); // long finished by the real clock (a 0 clock would see it as far in the future and also release it: the second half pins the default)
       expect(
         createElectronNativeCrashSource({ fs })
           .harvest(marker())
