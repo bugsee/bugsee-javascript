@@ -270,6 +270,24 @@ describe('createDeferredTimers: only the workerd global-scope refusal is held (#
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it('a failing held interval does not block the held intervals queued behind it', () => {
+    const onError = vi.fn();
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0, onError);
+    t.scheduler.setInterval(() => undefined, 1);
+    t.scheduler.setInterval(() => undefined, 2);
+    g.state.inGlobalScope = false;
+    const ok = g.scheduler.setInterval;
+    let calls = 0;
+    g.scheduler.setInterval = (cb, ms) => {
+      if (calls++ === 0) throw boom;
+      return ok(cb, ms);
+    };
+    t.retry();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+    expect(g.state.started.map((x) => x.ms)).toEqual([2]);
+  });
+
   it('a non-workerd failure with no onError never throws out of setInterval (no half-started launch)', () => {
     const t = createDeferredTimers(failing().scheduler);
     expect(() => t.scheduler.setInterval(() => undefined, 1000)).not.toThrow();

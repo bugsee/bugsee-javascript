@@ -6,14 +6,15 @@ import { reportGuarded } from '@bugsee/util';
 // capture-store tick is the one timer the launch starts, so it must be able to wait for the first handler
 // invocation instead of throwing out of `launchEdge` (issue #249).
 //
-// The wrapper makes the scheduler tolerant: a refused `setInterval` is HELD, and re-attempted on the next
+// The wrapper makes the scheduler tolerant: a `setInterval` refused with workerd's global-scope error is HELD, and re-attempted on the next
 // capture WRITE (see `retryOnAdd`). A write is the trigger because captures only happen once the isolate runs
 // request code, and every adapter funnels through the store — Nuxt/Nitro, for one, never opens a request
 // context, so a per-request hook would miss it. Outside global scope this is a pass-through, except that a write
-// which finds a started interval silent for two periods re-arms it and ticks once (#302, see `STALE_PERIODS`).
+// which finds a started interval silent for two periods re-arms it and ticks once (#302, see `STALE_PERIODS`),
+// and any OTHER setInterval failure is reported to `onError` and the interval dropped: nothing here throws.
 
 export interface DeferredTimers {
-  /** Hand to the client: a `setInterval` that never throws from global scope. */
+  /** Hand to the client: a `setInterval` that never throws. */
   scheduler: Scheduler;
   /**
    * Re-attempt every held interval, and re-arm any started interval gone silent for two periods (a cheap
