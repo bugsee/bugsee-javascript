@@ -302,6 +302,23 @@ describe('createDeferredTimers: production clock (#302)', () => {
   });
 });
 
+describe('createDeferredTimers: a catch-up tick that clears another interval (#302)', () => {
+  it('does not re-arm or tick an interval an earlier callback of the same scan cleared', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    let handleB: unknown;
+    const cbB = vi.fn();
+    t.scheduler.setInterval(() => t.scheduler.clearInterval(handleB), 1000); // A's tick stops B
+    handleB = t.scheduler.setInterval(cbB, 1000);
+    clock.t = 2000;
+    t.retry();
+    expect(cbB).not.toHaveBeenCalled();
+    expect(g.state.started).toHaveLength(3); // A re-armed once; B never re-armed
+  });
+});
+
 describe('retryOnAdd', () => {
   const record = { fileType: 'logs' } as unknown as StoredEntry;
 

@@ -67,7 +67,8 @@ export function createDeferredTimers(
       held.shift();
     }
     for (const entry of [...running]) {
-      if (now() - entry.alive >= STALE_PERIODS * entry.ms) {
+      // An earlier catch-up tick in this scan may have cleared this one (clearInterval removes it from `running`).
+      if (running.has(entry) && now() - entry.alive >= STALE_PERIODS * entry.ms) {
         rearm(entry);
       }
     }
