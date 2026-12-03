@@ -45,12 +45,14 @@ export function createDeferredTimers(
 
   const start = (entry: Held): boolean => {
     try {
-      entry.real = {
-        handle: base.setInterval(() => {
-          entry.alive = now();
-          entry.callback();
-        }, entry.ms),
-      };
+      const timer: { handle: unknown } = { handle: undefined };
+      timer.handle = base.setInterval(() => {
+        // A timer replaced by a re-arm (even one that could not be cleared) must not tick any more.
+        if (entry.real !== timer) return;
+        entry.alive = now();
+        entry.callback();
+      }, entry.ms);
+      entry.real = timer;
       entry.alive = now();
       running.add(entry);
       return true;

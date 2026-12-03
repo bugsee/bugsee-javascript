@@ -200,6 +200,25 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
     expect(g.state.started).toHaveLength(2);
   });
 
+  it('an old timer that could not be cleared never ticks again after its replacement is armed', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    g.scheduler.clearInterval = () => {
+      throw new Error('clear refused');
+    };
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    const cb = vi.fn();
+    t.scheduler.setInterval(cb, 1000);
+    clock.t = 2000;
+    t.retry();
+    expect(cb).toHaveBeenCalledOnce(); // the catch-up tick
+    (g.state.started[0] as { cb: () => void }).cb(); // the stale timer fires after all
+    expect(cb).toHaveBeenCalledOnce();
+    (g.state.started[1] as { cb: () => void }).cb();
+    expect(cb).toHaveBeenCalledTimes(2);
+  });
+
   it('runs the callback once at re-arm: a request shorter than one period would cancel the new timer before it fires', () => {
     const clock = { t: 0 };
     const g = gatedScheduler();
@@ -215,6 +234,7 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
     expect(cb).toHaveBeenCalledOnce();
     t.retry(); // start() reset the liveness reference: no second one
     expect(cb).toHaveBeenCalledOnce();
+    expect(g.state.started).toHaveLength(2); // and no third timer either
   });
 
   it('a throwing callback at re-arm never throws out of retry', () => {
