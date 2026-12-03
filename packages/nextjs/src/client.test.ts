@@ -214,10 +214,38 @@ describe('createOnRouterTransitionStart', () => {
       expect(client.addBreadcrumb.mock.calls[0]?.[0]).toMatchObject({ message: '/p0' });
     });
 
-    it('once the client exists transitions record live regardless of the cap', async () => {
-      setCarrierPendingLaunch(Promise.resolve());
+    it('the cap frees when the launch settles, so a LATER pending window (relaunch) holds again', async () => {
+      let resolveFirst: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveFirst = r)));
       const client = fakeClient();
-      const handler = createOnRouterTransitionStart({ getClient: () => client as never });
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS; i++) handler(`/a${i}`, 'push');
+      launched = true;
+      resolveFirst();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(MAX_HELD_TRANSITIONS);
+      launched = false;
+      let resolveSecond: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveSecond = r)));
+      handler('/second-window', 'push');
+      launched = true;
+      resolveSecond();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(MAX_HELD_TRANSITIONS + 1);
+    });
+
+    it('a live transition records even with the cap full', async () => {
+      setCarrierPendingLaunch(new Promise<void>(() => undefined));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS; i++) handler(`/a${i}`, 'push');
+      launched = true;
       handler('/live', 'push');
       expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
     });

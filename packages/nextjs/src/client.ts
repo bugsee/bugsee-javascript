@@ -139,6 +139,7 @@ export function createOnRouterTransitionStart(
       const timestamp = Date.now();
       void pending.then(
         () => {
+          held--;
           try {
             const launched = getClient();
             if (launched !== undefined) record(launched, href, navigationType, timestamp);
@@ -146,7 +147,9 @@ export function createOnRouterTransitionStart(
             // Never disrupt Next's client router.
           }
         },
-        () => undefined,
+        () => {
+          held--;
+        },
       );
     } catch {
       // Never disrupt Next's client router.
