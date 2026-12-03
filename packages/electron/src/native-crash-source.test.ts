@@ -500,23 +500,28 @@ describe('createElectronNativeCrashSource', () => {
         expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
       });
 
-      it('is released only once its mtime is at least 30 s old (a stale leftover must not hold the marker)', () => {
+      it.each([
+        ['29 999 ms old: withheld', -29_999, false],
+        ['30 000 ms old: released', -30_000, true],
+        ['30 000 ms ahead (clock set back): withheld', 30_000, false],
+        ['30 001 ms ahead (clock set back): released', 30_001, true],
+      ])('on FIRST sight (a finished leftover from a dead run) an mtime %s', (_n, offset, released) => {
         const fs = fakeFs({ [W]: [] });
         const source = mk(fs);
-        fs.mtimes.set(W, t - 29_999);
-        expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
-        fs.mtimes.set(W, t - 30_000);
+        fs.mtimes.set(W, t + offset);
         const out = source.harvest(marker());
-        expect(out.map((d) => d.name)).toEqual(['w.dmp']);
-        expect(out.withheld).toBeUndefined();
+        expect(out.map((d) => d.name)).toEqual(released ? ['w.dmp'] : []);
+        expect(out.withheld).toEqual(released ? undefined : ['w.dmp']);
       });
 
-      it('is also released when its mtime is more than 30 s in the future (clock set back)', () => {
+      it('once WATCHED by this source it is released only after 30 s of MONOTONIC time, whatever the wall clock says', () => {
         const fs = fakeFs({ [W]: [] });
         const source = mk(fs);
-        fs.mtimes.set(W, t + 30_000);
-        expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
-        fs.mtimes.set(W, t + 30_001);
+        fs.mtimes.set(W, t - 10);
+        source.harvest(marker()); // first sight
+        t += 29_999;
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+        t += 1;
         expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
       });
 
@@ -570,6 +575,27 @@ describe('createElectronNativeCrashSource', () => {
       wall -= 7_200_000; // the wall clock jumps BACK two hours...
       mono += 200; // ...while 200 more ms really pass with nothing changing
       expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']); // released, not pinned
+    });
+
+    it.each([
+      ['empty', [] as number[], 30],
+      ['non-empty', [1] as number[], 1],
+    ])('an OS suspend (wall clock jumps, monotonic barely moves) does not release a %s dump this source is watching', (_n, bytes, jumpSeconds) => {
+      const fs = fakeFs({ [W]: bytes });
+      let wall = 10_000_000_000;
+      let mono = 5_000;
+      const source = createElectronNativeCrashSource({
+        fs,
+        now: () => wall,
+        monotonicNow: () => mono,
+      });
+      fs.mtimes.set(W, wall - 10);
+      source.harvest(marker()); // first sight, withheld
+      wall += jumpSeconds * 1000 + 1; // the machine sleeps...
+      mono += 100; // ...monotonic time barely moves
+      const out = source.harvest(marker());
+      expect(out.map((d) => d.name)).toEqual([]);
+      expect(out.withheld).toEqual(['w.dmp']);
     });
 
     it('defaults the monotonic clock to performance.now (it advances: a fresh dump unchanged for 200 ms is released)', () => {

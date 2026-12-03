@@ -37,10 +37,11 @@ const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
 /**
  * Windows Crashpad creates `reports/<uuid>.dmp` DIRECTLY (no `new/` stage, no atomic rename), so a dump there
  * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) for at
- * least STABLE_MS across this source's harvests; or, if this source never saw it change, when its mtime is at
- * least QUIET_MS old (a finished dump from a dead run) or more than QUIET_MS ahead of the clock (the clock was
- * set back; a smaller lead is rounding of a live write). An EMPTY file follows neither rule: see EMPTY_MAX_AGE_MS. Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
- * the live handler never mistakes them for new dumps.
+ * least STABLE_MS of MONOTONIC time across this source's harvests. Only on FIRST sight (a finished dump from a dead
+ * run, met once by next-launch recovery) is the file's mtime trusted: at least QUIET_MS old, or more than QUIET_MS
+ * ahead of the clock (it was set back; a smaller lead is rounding of a live write). An EMPTY file follows neither
+ * window: see EMPTY_MAX_AGE_MS. Withheld names are reported on the result (`withheld`) so recovery keeps its marker
+ * and the live handler never mistakes them for new dumps.
  */
 const REPORTS_DIR = 'reports';
 const QUIET_MS = 1000;
@@ -109,7 +110,7 @@ export function createElectronNativeCrashSource(
   // `reports/` dumps seen on the previous harvest (path -> signature "size:mtime" + when that signature was
   // first seen, + whether it was ever seen to change). A harvest rebuilds its own dump dir's `reports/` entries
   // (so a vanished dump is forgotten) and keeps the other dirs'.
-  let observed = new Map<string, { signature: string; since: number; changed: boolean }>();
+  let observed = new Map<string, { signature: string; since: number }>();
 
   return {
     harvest(marker: CrashpadSessionMarker): HarvestedDumps {
@@ -136,20 +137,21 @@ export function createElectronNativeCrashSource(
                 const tick = monotonicNow(); // monotonic: the observation window
                 const previous = observed.get(path);
                 const since = previous?.signature === signature ? previous.since : tick;
-                // Once this source has SEEN the dump change, its mtime cannot be trusted (NTFS may not update it
-                // during an in-place write): only the observed-stable rule may release it from then on.
-                const changed =
-                  previous !== undefined && (previous.signature !== signature || previous.changed);
-                seen.set(path, { signature, since, changed });
-                // An mtime AHEAD of the clock by more than QUIET_MS (the clock was set back) says nothing about recency:
-                // a dump from before the change is finished. A smaller lead is just sub-millisecond rounding of a
-                // live write (mtimeMs is fractional, Date.now() is not), so it is withheld like any fresh dump.
+                seen.set(path, { signature, since });
+                // The file's mtime is trusted ONLY on first sight (next-launch recovery meets a finished dump from a
+                // dead run once, in a fresh process, with nothing else to go on). Once this source is watching the
+                // dump, only its own MONOTONIC observation counts: a wall-clock jump (suspend/resume, a clock set
+                // back) must not release a dump that has barely been watched, and NTFS may not update the mtime
+                // during an in-place write anyway. An mtime AHEAD of the clock by more than the limit (clock set
+                // back) is as uninformative as an old one; a smaller lead is sub-millisecond rounding of a live
+                // write (mtimeMs is fractional, Date.now() is not), so it is withheld like any fresh dump.
                 const age = at - mtimeMs;
                 const stale = (limit: number): boolean => age >= limit || age < -limit;
+                // An EMPTY file is never "stable" nor "quiet" (the writer has not begun): only the long cap.
+                const window = size === 0 ? EMPTY_MAX_AGE_MS : STABLE_MS;
                 const releasable =
-                  size === 0
-                    ? stale(EMPTY_MAX_AGE_MS) // an empty file is never "stable" nor "quiet": the writer has not begun
-                    : (!changed && stale(QUIET_MS)) || tick - since >= STABLE_MS;
+                  tick - since >= window ||
+                  (previous === undefined && stale(size === 0 ? EMPTY_MAX_AGE_MS : QUIET_MS));
                 if (!releasable) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
                   continue;
