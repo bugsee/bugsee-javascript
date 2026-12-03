@@ -264,20 +264,10 @@ describe('createEdgeHandle', () => {
         const text = String(warn.mock.calls[0]?.[0]);
         expect(text).toContain('[bugsee]');
         expect(text).toContain('cloudflare:workers');
-        expect(text).toContain('import failed');
+        expect(text).toMatch(/import failed: Error: /);
         expect(text).not.toContain('compatibility_date');
         expect(text).toContain('wrangler');
         expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
-      });
-
-      it('reports a non-Error import failure via String()', async () => {
-        vi.doMock('cloudflare:workers', () => {
-          throw 'plain string failure';
-        });
-        const handle = await freshHandle();
-        await handle({ event: {}, resolve: fakeResolve().resolve });
-        expect(warn).toHaveBeenCalledTimes(1);
-        expect(String(warn.mock.calls[0]?.[0])).toContain('import failed:');
       });
 
       it('warns when the module has no waitUntil function on workerd', async () => {

@@ -79,7 +79,7 @@ async function loadCloudflareWaitUntil(): Promise<WaitUntilFn | undefined> {
       waitUntil?: unknown;
     };
   } catch (e) {
-    warn(`import failed: ${e instanceof Error ? e.message : String(e)}`);
+    warn(`import failed: ${String(e)}`);
     return undefined;
   }
   if (typeof mod.waitUntil === 'function') return mod.waitUntil as WaitUntilFn;
