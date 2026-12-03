@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 import type {
   CrashpadSessionMarker,
@@ -34,6 +34,14 @@ const DUMP_SUFFIX = '.dmp';
  */
 const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'EINTR']);
 
+/**
+ * Windows Crashpad creates `reports/<uuid>.dmp` DIRECTLY (no `new/` stage, no atomic rename), so a dump there
+ * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) since
+ * the previous harvest of this source, or quiet for at least this long (a finished dump from a dead run).
+ */
+const REPORTS_DIR = 'reports';
+const QUIET_MS = 1000;
+
 /** The minimal filesystem seam the source needs (real impl = node:fs; a fake in tests). */
 export interface CrashDumpFs {
   /** File names directly under `dir` (a Crashpad database subdir). */
@@ -42,6 +50,8 @@ export interface CrashDumpFs {
   readFile(path: string): Uint8Array;
   /** Delete a claimed dump. */
   unlink(path: string): void;
+  /** Size and modification time (ms) of a file, to tell a dump still being written from a finished one. */
+  stat(path: string): { size: number; mtimeMs: number };
   /** Whether a path exists (a database subdir / a specific dump). */
   exists(path: string): boolean;
 }
@@ -51,6 +61,8 @@ export interface ElectronNativeCrashSourceOptions {
   fs: CrashDumpFs;
   /** Path join. Default node:path `join`. */
   join?: (...parts: string[]) => string;
+  /** Wall clock in ms for the stability rule. Default `Date.now`. */
+  now?: () => number;
 }
 
 /** The default node:fs-backed {@link CrashDumpFs}. */
@@ -59,6 +71,10 @@ export function createNodeCrashDumpFs(): CrashDumpFs {
     readdir: (dir: string) => readdirSync(dir),
     readFile: (path: string) => new Uint8Array(readFileSync(path)),
     unlink: (path: string) => unlinkSync(path),
+    stat: (path: string) => {
+      const st = statSync(path);
+      return { size: st.size, mtimeMs: st.mtimeMs };
+    },
     exists: (path: string) => existsSync(path),
   };
 }
@@ -75,11 +91,16 @@ export function createElectronNativeCrashSource(
 ): ElectronNativeCrashSource {
   const join = options.join ?? pathJoin;
   const fs = options.fs;
+  const now = options.now ?? Date.now;
+  // `reports/` dumps seen on the previous harvest (path -> "size:mtime"); rebuilt on every harvest so a
+  // vanished dump is forgotten.
+  let observed = new Map<string, string>();
 
   return {
     harvest(marker: CrashpadSessionMarker): HarvestedDumps {
       const dumps: HarvestedDump[] = [];
       let incomplete = false;
+      const seen = new Map<string, string>();
       for (const sub of DUMP_DIRS) {
         const dir = join(marker.dumpDir, sub);
         if (!fs.exists(dir)) {
@@ -88,7 +109,16 @@ export function createElectronNativeCrashSource(
         for (const name of fs.readdir(dir)) {
           if (name.endsWith(DUMP_SUFFIX)) {
             try {
-              dumps.push({ name, data: fs.readFile(join(dir, name)) });
+              const path = join(dir, name);
+              if (sub === REPORTS_DIR) {
+                const { size, mtimeMs } = fs.stat(path);
+                const signature = `${size}:${mtimeMs}`;
+                seen.set(path, signature);
+                if (observed.get(path) !== signature && now() - mtimeMs < QUIET_MS) {
+                  continue; // possibly still being written: withhold until stable
+                }
+              }
+              dumps.push({ name, data: fs.readFile(path) });
             } catch (error) {
               // Never lose the other dumps. A TRANSIENT failure (locked by a writer) flags the harvest INCOMPLETE
               // so recovery keeps the marker + capture until it is resolved; a pruned/permanent one does not.
@@ -100,6 +130,7 @@ export function createElectronNativeCrashSource(
           }
         }
       }
+      observed = seen;
       return incomplete ? Object.assign(dumps, { incomplete: true }) : dumps;
     },
 

@@ -13,6 +13,7 @@ import {
   createElectronNativeCrashSource,
   createNodeCrashDumpFs,
 } from './native-crash-source';
+import { createRendererGoneHandler } from './renderer-gone';
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -28,11 +29,23 @@ const marker = (dumpDir = '/crashpad/db'): CrashpadSessionMarker => ({
 });
 
 /** An in-memory Crashpad DB fs over a { path -> bytes } map (dirs are the union of file parents). */
-function fakeFs(files: Record<string, number[]>): CrashDumpFs & { removed: string[] } {
+function fakeFs(files: Record<string, number[]>): CrashDumpFs & {
+  removed: string[];
+  store: Map<string, Uint8Array>;
+  mtimes: Map<string, number>;
+} {
   const store = new Map(Object.entries(files).map(([p, b]) => [p, new Uint8Array(b)]));
+  const mtimes = new Map<string, number>(); // path -> mtimeMs (default 0 = long ago)
   const removed: string[] = [];
   return {
     removed,
+    store,
+    mtimes,
+    stat: (p: string) => {
+      const b = store.get(p);
+      if (b === undefined) throw new Error(`ENOENT ${p}`);
+      return { size: b.length, mtimeMs: mtimes.get(p) ?? 0 };
+    },
     exists: (p: string) => store.has(p) || [...store.keys()].some((k) => k.startsWith(`${p}/`)),
     readdir: (dir: string) => {
       const prefix = `${dir}/`;
@@ -267,5 +280,134 @@ describe('createElectronNativeCrashSource', () => {
     expect(result).toEqual({ harvested: 1, settled: 1, complete: false });
     expect(enqueued).toHaveLength(1);
     expect(base.removed).toEqual(['/crashpad/db/pending/b.dmp']);
+  });
+
+  describe('Windows reports/ stability (a dump Crashpad is still writing is not claimable)', () => {
+    const NOW = 1_000_000;
+    const W = '/crashpad/db/reports/w.dmp';
+    const mk = (fs: CrashDumpFs) => createElectronNativeCrashSource({ fs, now: () => NOW });
+
+    it('withholds a FRESH reports/ dump on first sight, releases it once size+mtime are unchanged on a later harvest', () => {
+      const fs = fakeFs({ [W]: [1, 2] });
+      fs.mtimes.set(W, NOW - 100);
+      const source = mk(fs);
+      const first = source.harvest(marker());
+      expect(first).toEqual([]);
+      expect(first.incomplete).toBeUndefined(); // a live writer's dump is not "unreadable": nothing to retain
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+    });
+
+    it('keeps withholding while the size is still growing, then releases when it settles', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, NOW - 100);
+      const source = mk(fs);
+      expect(source.harvest(marker())).toEqual([]);
+      fs.store.set(W, new Uint8Array([1, 2, 3])); // grew
+      expect(source.harvest(marker())).toEqual([]);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+    });
+
+    it('keeps withholding when only the mtime moved (same size rewrite)', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, NOW - 100);
+      const source = mk(fs);
+      expect(source.harvest(marker())).toEqual([]);
+      fs.mtimes.set(W, NOW - 50);
+      expect(source.harvest(marker())).toEqual([]);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+    });
+
+    it('releases a dump whose mtime is at least 1000 ms old at once (a finished dump from a dead run)', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, NOW - 1000);
+      expect(
+        mk(fs)
+          .harvest(marker())
+          .map((d) => d.name),
+      ).toEqual(['w.dmp']);
+    });
+
+    it('still withholds one that is 999 ms old', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, NOW - 999);
+      expect(mk(fs).harvest(marker())).toEqual([]);
+    });
+
+    it('does NOT apply to completed/ or pending/ (they arrive by atomic rename)', () => {
+      const fs = fakeFs({ '/crashpad/db/pending/p.dmp': [1], '/crashpad/db/completed/c.dmp': [2] });
+      fs.mtimes.set('/crashpad/db/pending/p.dmp', NOW);
+      fs.mtimes.set('/crashpad/db/completed/c.dmp', NOW);
+      expect(
+        mk(fs)
+          .harvest(marker())
+          .map((d) => d.name)
+          .sort(),
+      ).toEqual(['c.dmp', 'p.dmp']);
+    });
+
+    it('forgets a dump that vanished: when the name reappears it must be observed again', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, NOW - 100);
+      const source = mk(fs);
+      source.harvest(marker()); // observed
+      fs.store.delete(W);
+      source.harvest(marker()); // gone: observation dropped
+      fs.store.set(W, new Uint8Array([1]));
+      expect(source.harvest(marker())).toEqual([]); // first sight again
+    });
+
+    it('defaults the clock to Date.now (a just-written dump is withheld)', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, Date.now());
+      expect(createElectronNativeCrashSource({ fs }).harvest(marker())).toEqual([]);
+    });
+
+    it('a stat failure follows the read-error rule: transient flags the harvest incomplete, others skip', () => {
+      const base = fakeFs({ [W]: [1] });
+      const failing = (code: string): CrashDumpFs => ({
+        ...base,
+        stat: () => {
+          throw Object.assign(new Error('x'), { code });
+        },
+      });
+      expect(mk(failing('EBUSY')).harvest(marker()).incomplete).toBe(true);
+      const permanent = mk(failing('EACCES')).harvest(marker());
+      expect(permanent).toEqual([]);
+      expect(permanent.incomplete).toBeUndefined();
+    });
+
+    it('createNodeCrashDumpFs.stat reports the real size and mtime', () => {
+      const root = mkdtempSync(join(tmpdir(), 'bugsee-crashpad-'));
+      tmpDirs.push(root);
+      writeFileSync(join(root, 'x.dmp'), Buffer.from([1, 2, 3]));
+      const st = createNodeCrashDumpFs().stat(join(root, 'x.dmp'));
+      expect(st.size).toBe(3);
+      expect(Math.abs(st.mtimeMs - Date.now())).toBeLessThan(60_000);
+    });
+
+    it('integration: the live render-process-gone poll never claims a growing reports/ dump, only the settled one', async () => {
+      const fs = fakeFs({});
+      const source = createElectronNativeCrashSource({ fs, now: () => NOW });
+      let polls = 0;
+      const submitted: Array<{ dump?: HarvestedDump }> = [];
+      const handler = createRendererGoneHandler({
+        marker: () => marker(),
+        source,
+        submit: (i) => submitted.push(i),
+        sleep: () => {
+          polls += 1;
+          // Crashpad starts writing after the baseline, and the file grows for two polls
+          fs.store.set(W, new Uint8Array(polls < 3 ? polls : 3));
+          fs.mtimes.set(W, NOW - 50 + Math.min(polls, 3));
+          return Promise.resolve();
+        },
+        dumpWaitMs: 1000,
+        dumpPollMs: 100,
+      });
+      await handler.handle(1, { reason: 'crashed' });
+      expect(submitted[0]?.dump?.data.length).toBe(3); // the complete dump, never a partial one
+      expect(polls).toBeGreaterThanOrEqual(4);
+      expect(fs.removed).toEqual([W]);
+    });
   });
 });

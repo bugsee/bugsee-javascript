@@ -69,7 +69,7 @@ Notes for Electron 45 and later:
 
 ## Native crashes: where the dumps are read from
 
-The SDK starts `crashReporter` with `uploadToServer: false` and reads the minidumps on the next launch. The dump directory is `crashReporter.getCrashesDirectory()` when it exists, otherwise `app.getPath('crashDumps')`, so pass `app` to `launchMain` (Electron 45 has no `getCrashesDirectory`). Finalized dumps are read from `pending/` (where Crashpad leaves them when it does not upload; measured on Electron 45.x, macOS), `completed/` and `reports/` (Windows); `new/` (still being written) is skipped.
+The SDK starts `crashReporter` with `uploadToServer: false` and reads the minidumps on the next launch. The dump directory is `crashReporter.getCrashesDirectory()` when it exists, otherwise `app.getPath('crashDumps')`, so pass `app` to `launchMain` (Electron 45 has no `getCrashesDirectory`). Finalized dumps are read from `pending/` (where Crashpad leaves them when it does not upload; measured on Electron 45.x, macOS), `completed/` and `reports/` (Windows); `new/` (still being written) is skipped. On Windows Crashpad writes `reports/` dumps in place, so a `reports/` dump is only read once its size and modification time have stopped changing (or it is at least a second old).
 
 ## Native crashes on Windows
 
