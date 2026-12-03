@@ -113,7 +113,7 @@ describe('@bugsee/replay — real rrweb integration (jsdom)', () => {
     let ready = false;
     while (!ready && Date.now() < deadline) {
       cap.clearBundle();
-      await client.logException(new Error('recorder-probe'));
+      await client.upload({ summary: 'recorder-probe' }); // upload is not rate-limited (logException is: 100 per 60 s)
       await waitFor(() => cap.getBundle() !== undefined);
       const probe = cap.getBundle();
       ready =
