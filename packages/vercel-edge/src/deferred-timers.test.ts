@@ -415,6 +415,33 @@ describe('createDeferredTimers: only the workerd global-scope refusal is held (#
     expect(cb).toHaveBeenCalledOnce();
   });
 
+  it('refused retries keep the held intervals in their original order', () => {
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0);
+    t.scheduler.setInterval(() => undefined, 1);
+    t.scheduler.setInterval(() => undefined, 2);
+    t.retry(); // still refused
+    g.state.inGlobalScope = false;
+    t.retry();
+    expect(g.state.started.map((x) => x.ms)).toEqual([1, 2]);
+  });
+
+  it('a late tick that fails and re-enters retry is not re-armed while it is firing', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    let t: ReturnType<typeof createDeferredTimers>;
+    const cb = vi.fn(() => {
+      t.retry(); // what a host onError that writes a capture does
+    });
+    t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(cb, 1000);
+    clock.t = 5000; // the real tick arrives very late
+    (g.state.started[0] as { cb: () => void }).cb();
+    expect(cb).toHaveBeenCalledOnce();
+    expect(g.state.started).toHaveLength(1);
+  });
+
   it('matches the workerd refusal case-insensitively', () => {
     const onError = vi.fn();
     const base: Scheduler = {

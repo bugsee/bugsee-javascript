@@ -17,7 +17,7 @@ export interface DeferredTimers {
   /** Hand to the client: a `setInterval` that never throws. */
   scheduler: Scheduler;
   /**
-   * Re-attempt every held interval, and re-arm any started interval gone silent for two periods (a cheap
+   * Re-attempt the held intervals (stopping at the first workerd refusal), and re-arm any started interval gone silent for two periods (a cheap
    * scan of the few running intervals otherwise).
    */
   retry(): void;
