@@ -361,6 +361,11 @@ describe("createPerformanceExtension — raw attribute values on the SDK's own s
     };
   };
 
+  // The point of the timing checks below is to catch a RUNAWAY walk (a 3 GB byte-array walk, an exponential DAG), which
+  // takes minutes or exhausts memory, not to benchmark. A 2 s bound failed on a loaded shared runner at 2044 ms (#307), so
+  // the budget is generous; the real assertions are on the BOUNDED result (length caps, redaction) that follow.
+  const RUNAWAY_WALK_MS = 30_000;
+
   it('setAttribute with a DAG, a cycle and a throwing getter finishes fast and keeps the transaction', () => {
     const { client, ext, captured } = fakeClient(createFilterStore(() => {}));
     const extension = createPerformanceExtension();
@@ -369,7 +374,7 @@ describe("createPerformanceExtension — raw attribute values on the SDK's own s
     for (const [k, v] of Object.entries(hostile())) txn.setAttribute(k, v);
     const started = Date.now();
     txn.finish('OK');
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(Date.now() - started).toBeLessThan(RUNAWAY_WALK_MS);
     const stored = extension.store.drain();
     expect(stored).toHaveLength(1);
     const attrs = stored[0]?.attributes as Record<string, string>;
@@ -393,7 +398,7 @@ describe("createPerformanceExtension — raw attribute values on the SDK's own s
         Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => [`k${i}`, i])),
       )
       .finish('OK');
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(Date.now() - started).toBeLessThan(RUNAWAY_WALK_MS);
     const attrs = extension.store.drain()[0]?.attributes as Record<string, string>;
     expect(attrs.buf?.length).toBeLessThanOrEqual(8192);
     expect(attrs.wide?.length).toBeLessThanOrEqual(8192);

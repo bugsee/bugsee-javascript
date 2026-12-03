@@ -34,6 +34,17 @@ afterEach(() => {
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
 });
 
+/**
+ * Let the adapter's deferred delivery (`setTimeout(deliver, 0)`, armed in a microtask AFTER the caller's own await begins)
+ * run. A fixed 10 ms sleep raced that timer on a loaded machine (#307). Timers of equal duration fire in creation order, so
+ * a timer created AFTER the first one has fired is guaranteed to fire after `deliver`: two turns are enough, no clock involved.
+ */
+const turn = () => new Promise<void>((r) => setTimeout(r, 0));
+const drainDeliveries = async () => {
+  await turn();
+  await turn();
+};
+
 describe('resolveClient', () => {
   it('returns the injected client', () => {
     const { client } = fakeClient();
@@ -416,7 +427,7 @@ describe('pre-launch buffering (issue #253)', () => {
     reportError(err, { labels: ['App'] });
     expect(logException).not.toHaveBeenCalled();
     finish(client);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
     expect(logException.mock.calls[0]?.[1]).toEqual({ mechanism: 'uncaught', labels: ['App'] });
@@ -428,7 +439,7 @@ describe('pre-launch buffering (issue #253)', () => {
     reportError('a');
     reportError('b');
     finish(client);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException.mock.calls.map((c) => c[0])).toEqual(['a', 'b']);
 
     const onError = vi.fn();
@@ -436,7 +447,7 @@ describe('pre-launch buffering (issue #253)', () => {
     const failed = launching();
     reportError('c', { onError });
     failed(); // launch settled without a client (disabled / failed)
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(onError).not.toHaveBeenCalled(); // nothing was attempted, so nothing failed
     expect(logException).toHaveBeenCalledTimes(2); // and nothing more reached the earlier client
   });
@@ -446,14 +457,14 @@ describe('pre-launch buffering (issue #253)', () => {
     const finish = launching();
     for (let i = 0; i < 200; i++) reportError(i);
     finish(client);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException).toHaveBeenCalledTimes(50);
     // the budget is released, so a later launch can buffer again
     setCarrierClient(undefined, carrierOf());
     const again = launching();
     reportError('later');
     again(client);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException).toHaveBeenCalledTimes(51);
   });
 
@@ -463,7 +474,7 @@ describe('pre-launch buffering (issue #253)', () => {
     const finish = launching();
     reportError('y', { getClient: () => undefined });
     finish(client);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException).not.toHaveBeenCalled();
   });
 
@@ -477,7 +488,7 @@ describe('pre-launch buffering (issue #253)', () => {
         throw boom;
       },
     } as unknown as Bugsee);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(onError).toHaveBeenCalledWith(boom);
   });
 
@@ -494,7 +505,7 @@ describe('pre-launch buffering (issue #253)', () => {
         throw new Error('none');
       },
     } as unknown as Bugsee);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(setRoute).toHaveBeenCalledWith('/users/:id');
     expect(setView).toHaveBeenCalledWith({ name: 'UsersPage', type: 'react' });
   });
@@ -509,7 +520,7 @@ describe('pre-launch buffering (issue #253)', () => {
     finish(client);
     setRouteName('/new', { getClient: () => client });
     setViewName('NewPage', 'react', { getClient: () => client });
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(setRoute.mock.calls).toEqual([['/new']]);
     expect(setView.mock.calls).toEqual([[{ name: 'NewPage', type: 'react' }]]);
   });
@@ -527,7 +538,7 @@ describe('pre-launch buffering (issue #253)', () => {
     } as unknown as Bugsee);
     for (let i = 0; i < 5; i++) await Promise.resolve(); // the umbrella wires it in the microtasks after launch() resolves
     registered.perf = { setRouteName: perfSetRoute };
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(perfSetRoute).toHaveBeenCalledWith('/late');
   });
 
@@ -545,12 +556,12 @@ describe('pre-launch buffering (issue #253)', () => {
     );
     reportError('r');
     fail();
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException).toHaveBeenCalledTimes(1);
     setCarrierClient(undefined, carrierOf());
     for (let i = 0; i < 50; i++) reportError(i);
     expect(logException).toHaveBeenCalledTimes(1);
-    await new Promise((r) => setTimeout(r, 10)); // let the held ones drain so no budget leaks into the next test
+    await drainDeliveries(); // let the held ones drain so no budget leaks into the next test
   });
 
   it('a route call that is dropped (backlog full) does not cancel an earlier held route', async () => {
@@ -561,7 +572,7 @@ describe('pre-launch buffering (issue #253)', () => {
     setRouteName('/landing'); // dropped by the cap
     setRouteName('/injected', { getClient: () => undefined }); // dropped: injected resolver, no client
     finish({ setRoute, logException: () => undefined } as unknown as Bugsee);
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(setRoute.mock.calls).toEqual([['/home']]);
   });
 
@@ -575,7 +586,7 @@ describe('pre-launch buffering (issue #253)', () => {
     setCarrierPendingLaunch(undefined, carrierOf());
     reportError('E2');
     expect(logException).not.toHaveBeenCalled();
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2']);
     // once drained, calls run synchronously again
     reportError('E3');
@@ -591,7 +602,7 @@ describe('pre-launch buffering (issue #253)', () => {
     await Promise.resolve();
     setCarrierPendingLaunch(undefined, carrierOf());
     reportError('after-cap');
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException).toHaveBeenCalledTimes(51);
     expect(logException.mock.calls.map((c) => c[0])).toEqual([
       ...Array.from({ length: 50 }, (_, i) => i),
@@ -607,7 +618,7 @@ describe('pre-launch buffering (issue #253)', () => {
     setCarrierClient(client, carrierOf());
     reportError('E2');
     finish();
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(logException.mock.calls.map((c) => c[0])).toEqual(['E1', 'E2']);
   });
 
@@ -618,7 +629,7 @@ describe('pre-launch buffering (issue #253)', () => {
     const client = { setRoute } as unknown as Bugsee;
     finish(client);
     setRouteName('/new');
-    await new Promise((r) => setTimeout(r, 10));
+    await drainDeliveries();
     expect(setRoute.mock.calls).toEqual([['/new']]);
   });
 

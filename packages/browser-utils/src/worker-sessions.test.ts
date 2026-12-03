@@ -176,10 +176,16 @@ describe('worker sessions', () => {
     const page = observeWorkerSessions({});
     page.start();
     const stop = announceWorkerSession({ url: 'https://real.test/w.js' });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(page.owns('https://real.test/w.js')).toBe(true);
-    stop();
-    page.stop();
+    try {
+      // real channel delivery latency is the machine's: poll instead of a fixed sleep (#307)
+      await vi.waitFor(() => expect(page.owns('https://real.test/w.js')).toBe(true), {
+        timeout: 5000,
+        interval: 10,
+      });
+    } finally {
+      stop();
+      page.stop();
+    }
   });
 
   it('a channel whose postMessage throws is reported, never rethrown', () => {

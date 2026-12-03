@@ -10,7 +10,7 @@
 //
 // Plus the Subresource-Integrity cases: webpack stamps inside the build so the hashes stay right; Turbopack hashes
 // before its post-build hook, so the build is left unmodified and says so.
-import { type ChildProcess, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -29,6 +29,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type Browser, chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startServer } from './support/start-server';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgDir = join(here, '..');
@@ -270,35 +271,41 @@ const maps = (dir: string): string[] => walk(dir).filter((f) => f.endsWith('.map
 
 /** `next start` the build and fetch the paths; resolves their statuses. */
 async function runBuild(dir: string, paths: string[]): Promise<number[]> {
-  const port = 41000 + Math.floor(Math.random() * 2000);
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [join(dir, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-p', String(port)],
-    {
-      cwd: dir,
-      // `next start` loads next.config too, which imports the TypeScript source of @bugsee/nextjs/config.
-      env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: `--import ${tsxLoader}` },
-      stdio: 'ignore',
-    },
-  );
+  const server = await startNext(dir);
   try {
     const statuses: number[] = [];
     for (const path of paths) {
-      let status = 0;
-      for (let attempt = 0; attempt < 60 && status === 0; attempt++) {
-        try {
-          status = (await fetch(`http://127.0.0.1:${port}${path}`)).status;
-        } catch {
-          await new Promise((r) => setTimeout(r, 500));
-        }
-      }
-      statuses.push(status);
+      statuses.push((await fetch(`http://127.0.0.1:${server.port}${path}`)).status);
     }
     return statuses;
   } finally {
-    child.kill('SIGKILL');
+    await server.stop();
   }
 }
+
+/**
+ * `next start` on an OS-assigned port, resolved once it ANSWERS (see `startServer`: a crash or a held port now fails with
+ * the server's own output instead of an opaque "never answered" after a fixed 30 s).
+ */
+const startNext = (dir: string) =>
+  startServer({
+    command: process.execPath,
+    args: (port) => [
+      join(dir, 'node_modules', 'next', 'dist', 'bin', 'next'),
+      'start',
+      '-p',
+      String(port),
+      // Bind the SAME address the readiness probe uses. Without -H Next listens on the wildcard `::`, which on macOS
+      // succeeds even when another process holds 127.0.0.1:<port> (SO_REUSEADDR), so EADDRINUSE would never fire and the
+      // probe would reach the other server.
+      '-H',
+      '127.0.0.1',
+    ],
+    cwd: dir,
+    readyPattern: /Ready/, // Next prints "Ready in …" once IT serves; an unrelated listener on the port cannot fake that
+    // `next start` loads next.config too, which imports the TypeScript source of @bugsee/nextjs/config.
+    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: `--import ${tsxLoader}` },
+  });
 
 interface Page {
   /** What the page printed to the console as an error, plus uncaught exceptions. */
@@ -317,18 +324,10 @@ interface Page {
 
 /** `next start` the build and open `/` in headless Chromium: does the app, lazy chunk included, actually RUN? */
 async function openInBrowser(dir: string): Promise<Page> {
-  const port = 43000 + Math.floor(Math.random() * 2000);
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [join(dir, 'node_modules', 'next', 'dist', 'bin', 'next'), 'start', '-p', String(port)],
-    {
-      cwd: dir,
-      env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NODE_OPTIONS: `--import ${tsxLoader}` },
-      stdio: 'ignore',
-    },
-  );
-  const context = await browser.newContext();
+  const server = await startNext(dir);
+  let context: Awaited<ReturnType<Browser['newContext']>> | undefined;
   try {
+    context = await browser.newContext();
     const page = await context.newPage();
     const errors: string[] = [];
     const failed: string[] = [];
@@ -340,16 +339,7 @@ async function openInBrowser(dir: string): Promise<Page> {
       if (r.status() >= 400 && !r.url().includes('favicon'))
         failed.push(`${r.status()} ${r.url()}`);
     });
-    let loaded = false;
-    for (let attempt = 0; attempt < 60 && !loaded; attempt++) {
-      try {
-        await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
-        loaded = true;
-      } catch {
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    }
-    expect(loaded, 'next start never answered').toBe(true);
+    await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'load', timeout: 60_000 });
     // Hydrate, then give the lazy chunk its chance to load and run.
     await page
       .locator('button')
@@ -373,8 +363,11 @@ async function openInBrowser(dir: string): Promise<Page> {
       crashed: /Application error|This page couldn.t load|Unhandled Runtime Error/.test(body),
     };
   } finally {
-    await context.close();
-    child.kill('SIGKILL');
+    try {
+      await context?.close();
+    } finally {
+      await server.stop(); // even when closing the browser context fails
+    }
   }
 }
 
