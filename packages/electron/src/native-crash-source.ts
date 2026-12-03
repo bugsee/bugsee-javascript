@@ -36,9 +36,10 @@ const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
 
 /**
  * Windows Crashpad creates `reports/<uuid>.dmp` DIRECTLY (no `new/` stage, no atomic rename), so a dump there
- * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) since
- * for at least STABLE_MS across this source's harvests, or its mtime is at least QUIET_MS old (a finished dump
- * from a dead run). Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
+ * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) for at
+ * least STABLE_MS across this source's harvests; or, if this source never saw it change, when its mtime is at
+ * least QUIET_MS old (a finished dump from a dead run) or more than QUIET_MS ahead of the clock (the clock was
+ * set back; a smaller lead is rounding of a live write). Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
  * the live handler never mistakes them for new dumps.
  */
 const REPORTS_DIR = 'reports';
@@ -96,7 +97,8 @@ export function createElectronNativeCrashSource(
   const fs = options.fs;
   const now = options.now ?? Date.now;
   // `reports/` dumps seen on the previous harvest (path -> signature "size:mtime" + when that signature was
-  // first seen); rebuilt on every harvest so a vanished dump is forgotten.
+  // first seen, + whether it was ever seen to change). A harvest rebuilds its own dump dir's `reports/` entries
+  // (so a vanished dump is forgotten) and keeps the other dirs'.
   let observed = new Map<string, { signature: string; since: number; changed: boolean }>();
 
   return {

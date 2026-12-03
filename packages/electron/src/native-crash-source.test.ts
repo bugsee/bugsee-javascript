@@ -334,6 +334,31 @@ describe('createElectronNativeCrashSource', () => {
       expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
     });
 
+    it.each([
+      ['fresh first', ['f.dmp', 'o.dmp']],
+      ['old first', ['o.dmp', 'f.dmp']],
+    ])('a withheld dump does not hide or shadow its siblings (readdir order: %s)', (_n, order) => {
+      const O = '/crashpad/db/reports/o.dmp';
+      const F = '/crashpad/db/reports/f.dmp';
+      const G = '/crashpad/db/reports/g.dmp';
+      const store: Record<string, number[]> = {};
+      for (const name of order) store[`/crashpad/db/reports/${name}`] = [1];
+      store[G] = [3];
+      const base = fakeFs(store);
+      const fs: CrashDumpFs = {
+        ...base,
+        readdir: (dir: string) =>
+          dir.endsWith('reports') ? [...order, 'g.dmp'] : base.readdir(dir),
+      };
+      const source = mk(fs);
+      base.mtimes.set(O, t - 5000); // finished
+      base.mtimes.set(F, t - 10); // fresh
+      base.mtimes.set(G, t - 20); // fresh too
+      const out = source.harvest(marker());
+      expect(out.map((d) => d.name)).toEqual(['o.dmp']); // the old one is released, whatever the order
+      expect([...(out.withheld ?? [])].sort()).toEqual(['f.dmp', 'g.dmp']); // EVERY withheld name is reported
+    });
+
     it('a dump with an OLD mtime that this source SEES grow (mtime not updated) is withheld until stable, not released by age', () => {
       const fs = fakeFs({ [W]: [1] });
       const source = mk(fs);
