@@ -504,6 +504,18 @@ describe('launchMain', () => {
     expect(typeof opts.nativeCrash?.source.claim).toBe('function');
   });
 
+  it('resolves the dump dir from app.getPath("crashDumps") when crashReporter has no getCrashesDirectory (Electron 45)', () => {
+    const ipc = fakeIpcMain();
+    const f = fakeLaunch();
+    const crashReporter = { start: vi.fn() };
+    const app = { on: vi.fn(), getPath: vi.fn(() => '/user/Crashpad') };
+    launchMain('tok', { ipcMain: ipc.ipcMain, launch: f.launch, crashReporter, app: app as never });
+    expect((f.received?.options as BugseeLaunchOptions).nativeCrash?.dumpDir).toBe(
+      '/user/Crashpad',
+    );
+    expect(app.getPath).toHaveBeenCalledWith('crashDumps');
+  });
+
   it('omits nativeCrash when the crashReporter exposes no crash-dumps directory', () => {
     const ipc = fakeIpcMain();
     const f = fakeLaunch();

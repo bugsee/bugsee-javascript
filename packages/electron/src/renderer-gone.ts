@@ -1,4 +1,4 @@
-import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
+import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
 
 // Renderer killed before it could report anything
 //
@@ -15,7 +15,7 @@ import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
 // session's capture and context, which the next-launch recovery path reconstructs only partially. Claiming
 // deletes the dump, so the recovery path cannot then double-report it.
 //
-// Crashpad writes asynchronously: at `render-process-gone` time the dump is usually NOT in `completed/` yet,
+// Crashpad writes asynchronously: at `render-process-gone` time the dump is usually NOT in the database (`pending/`) yet,
 // so claiming needs a bounded wait. If the dump never appears within that window, or claiming throws, we fall
 // back to reporting with WHAT IS AVAILABLE — the capture and the crash reason, without the dump — rather than
 // losing the incident. See `onFallback` for the residual duplicate this can leave.
@@ -58,7 +58,7 @@ export interface RendererGoneHandlerOptions {
    * reports what is available without consulting a source.
    */
   source?: {
-    harvest(marker: CrashpadSessionMarker): Promise<HarvestedDump[]> | HarvestedDump[];
+    harvest(marker: CrashpadSessionMarker): Promise<HarvestedDumps> | HarvestedDumps;
     claim(marker: CrashpadSessionMarker, name: string): void;
   };
   /** Submit the synthesised incident (with the dump attached when one was claimed). */
@@ -117,7 +117,7 @@ export function createRendererGoneHandler(
   /**
    * Poll for a dump that belongs to THIS crash, bounded by `waitMs`.
    *
-   * The harvest seam deliberately returns ALL completed dumps with no per-process or per-run filtering
+   * The harvest seam deliberately returns ALL finalized dumps with no per-process or per-run filtering
    * (`native-crash-source.ts` — "v1 SCOPE: harvest ALL completed dumps"), so taking `dumps[0]` would claim
    * whatever happened to be there: a dump an earlier fallback deliberately left unclaimed, a GPU or utility
    * process's dump, or an unrecovered dump from a previous run. Claiming DELETES, so that destroys another
@@ -131,8 +131,14 @@ export function createRendererGoneHandler(
   ): Promise<HarvestedDump | undefined> => {
     const preexisting = new Set<string>();
     try {
-      for (const dump of await source.harvest(marker)) {
+      const baseline = await source.harvest(marker);
+      for (const dump of baseline) {
         preexisting.add(dump.name);
+      }
+      if (baseline.incomplete === true) {
+        // a dump could not be read (locked by a writer): it is missing from the baseline and could turn up
+        // mid-poll looking "new" — it is not ours to claim, so never guess
+        return undefined;
       }
     } catch (error) {
       onError(error);

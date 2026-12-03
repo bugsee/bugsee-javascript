@@ -67,6 +67,10 @@ Notes for Electron 45 and later:
 
   Not run: Windows crash capture with the `<app>_wer.dll` WER helper; a real `crashReporter` crash and minidump (only `start()` was exercised); the opt-in pixel-video path (`capturePage` / `MediaRecorder`) on real Electron 45; the ASAR `fs.open` change against a packaged `app.asar`.
 
+## Native crashes: where the dumps are read from
+
+The SDK starts `crashReporter` with `uploadToServer: false` and reads the minidumps on the next launch. The dump directory is `crashReporter.getCrashesDirectory()` when it exists, otherwise `app.getPath('crashDumps')`, so pass `app` to `launchMain` (Electron 45 has no `getCrashesDirectory`). Finalized dumps are read from `pending/` (where Crashpad leaves them when it does not upload; measured on Electron 45.x, macOS), `completed/` and `reports/` (Windows); `new/` (still being written) is skipped.
+
 ## Native crashes on Windows
 
 Pass Electron's `crashReporter` to `launchMain` as shown above. Electron 45 adds a Windows Error Reporting helper (`<app>_wer.dll`, next to the executable) so that `crashReporter` also sees crashes such as `__fastfail` that used to bypass it. This is part of Electron's packaging, not ours: make sure your packager keeps that file in the install directory (Electron ships it as `electron_wer.dll`; if you rename `electron.exe`, rename the helper to match), and expect more minidumps from Windows than before.

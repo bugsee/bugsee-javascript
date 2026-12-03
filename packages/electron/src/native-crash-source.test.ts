@@ -1,7 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CrashpadSessionMarker, HarvestedDump } from '@bugsee/core';
+import {
+  type CrashpadSessionMarker,
+  createMemoryChunkBackend,
+  type HarvestedDump,
+  recoverNativeCrashes,
+} from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type CrashDumpFs,
@@ -128,5 +133,139 @@ describe('createElectronNativeCrashSource', () => {
     expect(join).toHaveBeenCalledWith('/crashpad/db', 'completed'); // dir composed via join
     source.claim(marker(), 'a.dmp');
     expect(join).toHaveBeenCalledWith('/crashpad/db', 'completed', 'a.dmp'); // dump path via join
+  });
+
+  it('harvests finalized dumps from pending/ (uploadToServer:false never moves them) and Windows reports/, never new/', () => {
+    const fs = fakeFs({
+      '/crashpad/db/pending/p.dmp': [1],
+      '/crashpad/db/completed/c.dmp': [2],
+      '/crashpad/db/reports/w.dmp': [3],
+      '/crashpad/db/new/mid.dmp': [4], // mid-write: skipped
+    });
+    const names = createElectronNativeCrashSource({ fs })
+      .harvest(marker())
+      .map((d) => d.name)
+      .sort();
+    expect(names).toEqual(['c.dmp', 'p.dmp', 'w.dmp']);
+  });
+
+  it('claim() removes the dump from whichever subdir holds it, and only that one', () => {
+    const fs = fakeFs({
+      '/crashpad/db/pending/p.dmp': [1],
+      '/crashpad/db/reports/w.dmp': [3],
+    });
+    const source = createElectronNativeCrashSource({ fs });
+    source.claim(marker(), 'p.dmp');
+    expect(fs.removed).toEqual(['/crashpad/db/pending/p.dmp']);
+    source.claim(marker(), 'w.dmp');
+    expect(fs.removed).toEqual(['/crashpad/db/pending/p.dmp', '/crashpad/db/reports/w.dmp']);
+  });
+
+  it('skips a dump whose read throws (pruned/locked) and still harvests the others', () => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw new Error('EBUSY');
+        return base.readFile(p);
+      },
+    };
+    expect(
+      createElectronNativeCrashSource({ fs })
+        .harvest(marker())
+        .map((d) => d.name),
+    ).toEqual(['b.dmp']);
+  });
+
+  it('flags the harvest INCOMPLETE when a read throws, and not otherwise', () => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const locked: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return base.readFile(p);
+      },
+    };
+    const bad = createElectronNativeCrashSource({ fs: locked }).harvest(marker());
+    expect(bad.map((d) => d.name)).toEqual(['b.dmp']);
+    expect(bad.incomplete).toBe(true);
+    expect(
+      createElectronNativeCrashSource({ fs: base }).harvest(marker()).incomplete,
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['ENOENT (pruned)', Object.assign(new Error('x'), { code: 'ENOENT' })],
+    ['EACCES (permanent)', Object.assign(new Error('x'), { code: 'EACCES' })],
+    ['EPERM (ACL / TCC denial)', Object.assign(new Error('x'), { code: 'EPERM' })],
+    ['EISDIR (permanent)', Object.assign(new Error('x'), { code: 'EISDIR' })],
+    ['a code-less error', new Error('x')],
+    ['a non-object throw', 'boom'],
+    ['a null throw', null],
+  ])('skips a %s read error WITHOUT flagging the harvest incomplete', (_n, err) => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw err;
+        return base.readFile(p);
+      },
+    };
+    const out = createElectronNativeCrashSource({ fs }).harvest(marker());
+    expect(out.map((d) => d.name)).toEqual(['b.dmp']);
+    expect(out.incomplete).toBeUndefined();
+  });
+
+  it.each([
+    'EBUSY',
+    'EAGAIN',
+    'EMFILE',
+    'ENFILE',
+    'EINTR',
+  ])('flags the harvest incomplete for the transient %s', (code) => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: () => {
+        throw Object.assign(new Error('x'), { code });
+      },
+    };
+    expect(createElectronNativeCrashSource({ fs }).harvest(marker()).incomplete).toBe(true);
+  });
+
+  it('integration: a locked dump makes recoverNativeCrashes report INCOMPLETE (marker kept) while the readable one is claimed', async () => {
+    const base = fakeFs({ '/crashpad/db/pending/a.dmp': [1], '/crashpad/db/pending/b.dmp': [2] });
+    const fs: CrashDumpFs = {
+      ...base,
+      readFile: (p: string) => {
+        if (p.endsWith('a.dmp')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return base.readFile(p);
+      },
+    };
+    const enqueued: unknown[] = [];
+    const result = await recoverNativeCrashes({
+      backend: createMemoryChunkBackend(),
+      marker: marker(),
+      source: createElectronNativeCrashSource({ fs }),
+      context: () => ({
+        appToken: 'tok',
+        environment: {
+          platform: { type: 'electron-main', version: '30' },
+          runtime: { type: 'electron-main', version: '' },
+          sdk: { version: '1', type: 'javascript' },
+        },
+        clock: { wallNow: () => 1, monotonicNow: () => 0 },
+        fileName: () => 'f.zip',
+      }),
+      uploadPipeline: {
+        enqueue: (b) => {
+          enqueued.push(b);
+          return Promise.resolve({ ok: true });
+        },
+      },
+    });
+    expect(result).toEqual({ harvested: 1, settled: 1, complete: false });
+    expect(enqueued).toHaveLength(1);
+    expect(base.removed).toEqual(['/crashpad/db/pending/b.dmp']);
   });
 });

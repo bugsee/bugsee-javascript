@@ -265,6 +265,7 @@ export { createMemoryChunkBackend, type MemoryChunkBackendOptions } from './memo
 export {
   type CrashpadSessionMarker,
   type HarvestedDump,
+  type HarvestedDumps,
   type NativeCrashRecoveryResult,
   type NativeCrashSource,
   type RecoverNativeCrashesOptions,

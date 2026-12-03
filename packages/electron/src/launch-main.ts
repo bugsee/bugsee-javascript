@@ -43,6 +43,8 @@ import {
 } from './crash-reporter';
 /** The subset of Electron's `app` that the SDK needs. */
 export interface ElectronAppLike {
+  /** `app.getPath('crashDumps')`: where the native crash dumps are read from when `crashReporter` has no `getCrashesDirectory` (Electron 45 has none). Optional. */
+  getPath?(name: 'crashDumps'): string;
   /** The app's version (Electron's `app.getVersion()`): used as the reported app version when set. */
   getVersion?(): string;
   on(
@@ -328,7 +330,7 @@ export function launchMain(appToken: string, options: LaunchMainOptions): Bugsee
   let nativeCrashSource: ReturnType<typeof createElectronNativeCrashSource> | undefined;
   let nativeDumpDir: string | undefined;
   if (crashReporter !== undefined) {
-    const dumpDir = getCrashDumpsDirectory(crashReporter);
+    const dumpDir = getCrashDumpsDirectory(crashReporter, app);
     if (dumpDir !== undefined) {
       nativeCrashSource = createElectronNativeCrashSource({ fs: createNodeCrashDumpFs() });
       nativeDumpDir = dumpDir;
