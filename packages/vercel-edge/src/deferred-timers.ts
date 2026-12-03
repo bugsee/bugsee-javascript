@@ -50,7 +50,7 @@ export function createDeferredTimers(
   const entries = new WeakMap<object, Held>();
 
   // 'held' = workerd's global-scope refusal (try again later); 'failed' = any other error, already surfaced.
-  const start = (entry: Held, rethrow = false): 'started' | 'held' | 'failed' => {
+  const start = (entry: Held): 'started' | 'held' | 'failed' => {
     try {
       const timer: { handle: unknown } = { handle: undefined };
       timer.handle = base.setInterval(() => {
@@ -67,13 +67,9 @@ export function createDeferredTimers(
       if (isGlobalScopeRefusal(error)) {
         return 'held'; // still global scope: stay held
       }
-      // Anything else is a real failure: never swallow it. A caller-facing call with no sink rethrows (as the
-      // bare scheduler would); the capture-write path must never throw, so it only reports.
-      if (onError !== undefined) {
-        reportGuarded(onError, error); // a throwing/rejecting host sink must not break a capture write
-      } else if (rethrow) {
-        throw error;
-      }
+      // Anything else is a real failure, never silently held: hand it to the host's sink. It must not throw:
+      // a throw from launch would leave a half-started client, and one from a write would lose its record.
+      reportGuarded(onError, error);
       return 'failed';
     }
   };
@@ -121,7 +117,7 @@ export function createDeferredTimers(
         const entry: Held = { callback, ms, alive: now() };
         const token = {};
         entries.set(token, entry);
-        if (start(entry, true) === 'held') {
+        if (start(entry) === 'held') {
           held.push(entry);
         }
         return token;

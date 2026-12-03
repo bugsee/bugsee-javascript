@@ -246,6 +246,10 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
       throw new Error('tick');
     }, 1000);
     clock.t = 2000;
+    expect(() => t.retry()).not.toThrow();
+  });
+});
+
 describe('createDeferredTimers: only the workerd global-scope refusal is held (#303)', () => {
   const boom = new Error('boom: timers unavailable');
   const failing = (): { scheduler: Scheduler } => ({
@@ -266,9 +270,21 @@ describe('createDeferredTimers: only the workerd global-scope refusal is held (#
     expect(onError).toHaveBeenCalledOnce();
   });
 
-  it('rethrows a non-workerd failure from setInterval when there is no onError', () => {
+  it('a non-workerd failure with no onError never throws out of setInterval (no half-started launch)', () => {
     const t = createDeferredTimers(failing().scheduler);
-    expect(() => t.scheduler.setInterval(() => undefined, 1000)).toThrow(boom);
+    expect(() => t.scheduler.setInterval(() => undefined, 1000)).not.toThrow();
+  });
+
+  it('a non-Error object carrying the workerd message is not the refusal either', () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw { message: 'Disallowed operation called within global scope.' };
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).toHaveBeenCalledOnce();
   });
 
   it('a throwing or rejecting onError never breaks the capture-write retry', () => {
