@@ -38,3 +38,7 @@ samples/*/pnpm-lock.yaml
 # INCLUDING its biome.json — which Biome treats as a nested root and refuses to lint past,
 # taking down `pnpm lint` for the whole repo.
 .claude/
+
+# Real-workerd SvelteKit e2e build output (packages/sveltekit-e2e/cloudflare).
+packages/sveltekit-e2e/cloudflare/.svelte-kit/
+packages/sveltekit-e2e/cloudflare/.wrangler/

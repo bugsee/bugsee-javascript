@@ -54,17 +54,37 @@ export interface CreateEdgeHandleOptions {
 // adapter-cloudflare >= 9 (SvelteKit 3) no longer provides `event.platform`; the Workers runtime instead
 // exposes a request-scoped `waitUntil` from the built-in `cloudflare:workers` module. The specifier is held
 // in a variable so no bundler tries to resolve it (it only exists on workerd) and Vercel Edge / Node never
-// pay for, or fail on, it. A failed import is cached as "unavailable".
+// pay for, or fail on, it. A failed import is cached as "unavailable" (the request degrades to no
+// `waitUntil`), but on workerd — where the module MUST exist — the failure is surfaced once with a warning
+// instead of silently leaving every incident upload unprotected from the isolate being torn down.
 const CLOUDFLARE_WORKERS = 'cloudflare:workers';
+
+const isWorkerd = (): boolean =>
+  (globalThis as { navigator?: { userAgent?: unknown } }).navigator?.userAgent ===
+  'Cloudflare-Workers';
 
 async function loadCloudflareWaitUntil(): Promise<WaitUntilFn | undefined> {
   // On Vercel Edge `resolveWaitUntil` reads the request-context symbol; do not probe workerd there.
   if (typeof (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime === 'string') return undefined;
-  // A failed import rejects; the single containment point is `resolvePlatformCtx` below.
-  const mod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ CLOUDFLARE_WORKERS)) as {
-    waitUntil?: unknown;
+  const warn = (why: string): void => {
+    // Off workerd (Node, tests) the import legitimately fails: only workerd is expected to have it.
+    if (isWorkerd())
+      console.warn(
+        `[bugsee] sveltekit/edge: no waitUntil from 'cloudflare:workers' (${why}); incident uploads may be cut off when the response returns. Use compatibility_date >= 2024-09-23 (or the nodejs_compat flag).`,
+      );
   };
-  return typeof mod.waitUntil === 'function' ? (mod.waitUntil as WaitUntilFn) : undefined;
+  let mod: { waitUntil?: unknown };
+  try {
+    mod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ CLOUDFLARE_WORKERS)) as {
+      waitUntil?: unknown;
+    };
+  } catch (e) {
+    warn(`import failed: ${e instanceof Error ? e.message : String(e)}`);
+    return undefined;
+  }
+  if (typeof mod.waitUntil === 'function') return mod.waitUntil as WaitUntilFn;
+  warn('the module exports no waitUntil function');
+  return undefined;
 }
 
 /** SvelteKit's adapter-cloudflare puts the platform `ExecutionContext` (with `waitUntil`) on
