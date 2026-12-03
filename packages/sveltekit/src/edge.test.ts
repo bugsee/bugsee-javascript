@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock the edge SDK + the carrier accessor.
 const { launchEdge, runInEdgeContext } = vi.hoisted(() => ({
@@ -239,6 +239,62 @@ describe('createEdgeHandle', () => {
       await handle({ event: {}, resolve: fakeResolve().resolve });
       const ctx = (runInEdgeContext.mock.calls[0]?.[1] as { ctx?: { waitUntil?: unknown } }).ctx;
       expect(ctx?.waitUntil).toBe(waitUntil);
+    });
+
+    describe('surfaces a failure on workerd instead of caching it silently', () => {
+      let warn: ReturnType<typeof vi.spyOn>;
+      beforeEach(() => {
+        warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+      });
+      afterEach(() => {
+        warn.mockRestore();
+        vi.unstubAllGlobals();
+      });
+
+      it('warns ONCE when the cloudflare:workers import fails on workerd, and the request still resolves', async () => {
+        vi.doMock('cloudflare:workers', () => {
+          throw new Error('no such module');
+        });
+        const handle = await freshHandle();
+        const { resolve } = fakeResolve();
+        await expect(handle({ event: {}, resolve })).resolves.toMatchObject({ body: 'response' });
+        await handle({ event: {}, resolve });
+        expect(warn).toHaveBeenCalledTimes(1);
+        const text = String(warn.mock.calls[0]?.[0]);
+        expect(text).toContain('[bugsee]');
+        expect(text).toContain('cloudflare:workers');
+        expect(text).toMatch(/import failed: Error: /);
+        expect(text).not.toContain('compatibility_date');
+        expect(text).toContain('wrangler');
+        expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
+      });
+
+      it('warns when the module has no waitUntil function on workerd', async () => {
+        vi.doMock('cloudflare:workers', () => ({ waitUntil: 'nope' }));
+        const handle = await freshHandle();
+        await handle({ event: {}, resolve: fakeResolve().resolve });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain('waitUntil');
+      });
+
+      it('does not warn when waitUntil loads fine', async () => {
+        vi.doMock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
+        const handle = await freshHandle();
+        await handle({ event: {}, resolve: fakeResolve().resolve });
+        expect(warn).not.toHaveBeenCalled();
+      });
+    });
+
+    it('stays silent off workerd (the import legitimately fails on Node)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const handle = await freshHandle();
+        await handle({ event: {}, resolve: fakeResolve().resolve });
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('ignores a cloudflare:workers module without a waitUntil function', async () => {

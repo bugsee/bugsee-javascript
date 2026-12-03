@@ -2,7 +2,7 @@
   "name": "@bugsee/sveltekit-e2e",
   "version": "0.1.0",
   "private": true,
-  "description": "Real-SvelteKit boot e2e: vite-builds a fixture app using @bugsee/sveltekit (adapter-node) and asserts a thrown route uploads a bundle + the trace <meta> is injected. Not in `pnpm test`.",
+  "description": "Real-SvelteKit boot e2e: vite-builds fixture apps using @bugsee/sveltekit (adapter-node; adapter-cloudflare 9 on real workerd) and asserts a thrown route uploads a bundle (+ the trace <meta> on node). Not in `pnpm test`.",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -15,11 +15,13 @@
     "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
+    "@sveltejs/adapter-cloudflare": "9.0.1",
     "@sveltejs/adapter-node": "^6.0.5",
     "@sveltejs/kit": "^3.4.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "svelte": "^5.59.1",
     "vite": "^8.3.8",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.170.0"
   }
 }
