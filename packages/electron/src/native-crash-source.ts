@@ -21,7 +21,7 @@ import type {
 /**
  * The Crashpad database subdirs that hold FINALIZED minidumps. With `uploadToServer:false` Crashpad never
  * uploads, so a dump stays in `pending/` (macOS/Linux) and never reaches `completed/` (measured on Electron 45);
- * `completed/` holds dumps whose upload was attempted; Windows keeps every finalized dump in `reports/`.
+ * `completed/` holds dumps whose upload was attempted; Windows keeps its dumps in `reports/`, written IN PLACE, so those are only released once stable (see below).
  * `new/` holds mid-write dumps and is deliberately NOT scanned.
  */
 const DUMP_DIRS = ['completed', 'pending', 'reports'] as const;
@@ -37,10 +37,13 @@ const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
 /**
  * Windows Crashpad creates `reports/<uuid>.dmp` DIRECTLY (no `new/` stage, no atomic rename), so a dump there
  * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) since
- * the previous harvest of this source, or quiet for at least this long (a finished dump from a dead run).
+ * for at least STABLE_MS across this source's harvests, or its mtime is at least QUIET_MS old (a finished dump
+ * from a dead run). Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
+ * the live handler never mistakes them for new dumps.
  */
 const REPORTS_DIR = 'reports';
 const QUIET_MS = 1000;
+const STABLE_MS = 200;
 
 /** The minimal filesystem seam the source needs (real impl = node:fs; a fake in tests). */
 export interface CrashDumpFs {
@@ -92,15 +95,16 @@ export function createElectronNativeCrashSource(
   const join = options.join ?? pathJoin;
   const fs = options.fs;
   const now = options.now ?? Date.now;
-  // `reports/` dumps seen on the previous harvest (path -> "size:mtime"); rebuilt on every harvest so a
-  // vanished dump is forgotten.
-  let observed = new Map<string, string>();
+  // `reports/` dumps seen on the previous harvest (path -> signature "size:mtime" + when that signature was
+  // first seen); rebuilt on every harvest so a vanished dump is forgotten.
+  let observed = new Map<string, { signature: string; since: number }>();
 
   return {
     harvest(marker: CrashpadSessionMarker): HarvestedDumps {
       const dumps: HarvestedDump[] = [];
       let incomplete = false;
-      const seen = new Map<string, string>();
+      const seen = new Map<string, { signature: string; since: number }>();
+      const withheld: string[] = [];
       for (const sub of DUMP_DIRS) {
         const dir = join(marker.dumpDir, sub);
         if (!fs.exists(dir)) {
@@ -113,9 +117,13 @@ export function createElectronNativeCrashSource(
               if (sub === REPORTS_DIR) {
                 const { size, mtimeMs } = fs.stat(path);
                 const signature = `${size}:${mtimeMs}`;
-                seen.set(path, signature);
-                if (observed.get(path) !== signature && now() - mtimeMs < QUIET_MS) {
-                  continue; // possibly still being written: withhold until stable
+                const at = now();
+                const previous = observed.get(path);
+                const since = previous?.signature === signature ? previous.since : at;
+                seen.set(path, { signature, since });
+                if (at - mtimeMs < QUIET_MS && at - since < STABLE_MS) {
+                  withheld.push(name); // possibly still being written: not final until it stops changing
+                  continue;
                 }
               }
               dumps.push({ name, data: fs.readFile(path) });
@@ -131,7 +139,11 @@ export function createElectronNativeCrashSource(
         }
       }
       observed = seen;
-      return incomplete ? Object.assign(dumps, { incomplete: true }) : dumps;
+      return Object.assign(
+        dumps,
+        incomplete ? { incomplete: true } : {},
+        withheld.length > 0 ? { withheld } : {},
+      );
     },
 
     claim(marker: CrashpadSessionMarker, name: string): void {

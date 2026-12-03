@@ -283,83 +283,122 @@ describe('createElectronNativeCrashSource', () => {
   });
 
   describe('Windows reports/ stability (a dump Crashpad is still writing is not claimable)', () => {
-    const NOW = 1_000_000;
     const W = '/crashpad/db/reports/w.dmp';
-    const mk = (fs: CrashDumpFs) => createElectronNativeCrashSource({ fs, now: () => NOW });
+    let t = 1_000_000;
+    const mk = (fs: CrashDumpFs) => {
+      t = 1_000_000;
+      return createElectronNativeCrashSource({ fs, now: () => t });
+    };
 
-    it('withholds a FRESH reports/ dump on first sight, releases it once size+mtime are unchanged on a later harvest', () => {
+    it('withholds a FRESH reports/ dump on first sight (reporting its name), releases it only after it stayed unchanged for 200 ms', () => {
       const fs = fakeFs({ [W]: [1, 2] });
-      fs.mtimes.set(W, NOW - 100);
+      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
       const first = source.harvest(marker());
-      expect(first).toEqual([]);
-      expect(first.incomplete).toBeUndefined(); // a live writer's dump is not "unreadable": nothing to retain
-      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+      expect(first.map((d) => d.name)).toEqual([]);
+      expect(first.withheld).toEqual(['w.dmp']);
+      expect(first.incomplete).toBeUndefined(); // not unreadable: a writer still owns it
+      t += 199;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // unchanged, but not for long enough: back-to-back harvests never release
+      t += 1;
+      const stable = source.harvest(marker());
+      expect(stable.map((d) => d.name)).toEqual(['w.dmp']);
+      expect(stable.withheld).toBeUndefined();
     });
 
-    it('keeps withholding while the size is still growing, then releases when it settles', () => {
+    it('restarts the clock when the size changes', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, NOW - 100);
+      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
-      expect(source.harvest(marker())).toEqual([]);
+      source.harvest(marker());
+      t += 150;
       fs.store.set(W, new Uint8Array([1, 2, 3])); // grew
-      expect(source.harvest(marker())).toEqual([]);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 199;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // only 199 ms since the growth was seen
+      t += 1;
       expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
     });
 
-    it('keeps withholding when only the mtime moved (same size rewrite)', () => {
+    it('restarts the clock when only the mtime moved (same-size rewrite)', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, NOW - 100);
+      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
-      expect(source.harvest(marker())).toEqual([]);
-      fs.mtimes.set(W, NOW - 50);
-      expect(source.harvest(marker())).toEqual([]);
+      source.harvest(marker());
+      t += 150;
+      fs.mtimes.set(W, t - 10);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 199;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 1;
       expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
     });
 
     it('releases a dump whose mtime is at least 1000 ms old at once (a finished dump from a dead run)', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, NOW - 1000);
-      expect(
-        mk(fs)
-          .harvest(marker())
-          .map((d) => d.name),
-      ).toEqual(['w.dmp']);
+      const source = mk(fs);
+      fs.mtimes.set(W, t - 1000);
+      const out = source.harvest(marker());
+      expect(out.map((d) => d.name)).toEqual(['w.dmp']);
+      expect(out.withheld).toBeUndefined();
     });
 
     it('still withholds one that is 999 ms old', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, NOW - 999);
-      expect(mk(fs).harvest(marker())).toEqual([]);
+      fs.mtimes.set(W, t - 999);
+      expect(
+        mk(fs)
+          .harvest(marker())
+          .map((d) => d.name),
+      ).toEqual([]);
+    });
+
+    it('a dump whose mtime is in the FUTURE (clock skew) is withheld, then released once unchanged for 200 ms', () => {
+      const fs = fakeFs({ [W]: [1] });
+      fs.mtimes.set(W, t + 60_000);
+      const source = mk(fs);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 200;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
     });
 
     it('does NOT apply to completed/ or pending/ (they arrive by atomic rename)', () => {
       const fs = fakeFs({ '/crashpad/db/pending/p.dmp': [1], '/crashpad/db/completed/c.dmp': [2] });
-      fs.mtimes.set('/crashpad/db/pending/p.dmp', NOW);
-      fs.mtimes.set('/crashpad/db/completed/c.dmp', NOW);
-      expect(
-        mk(fs)
-          .harvest(marker())
-          .map((d) => d.name)
-          .sort(),
-      ).toEqual(['c.dmp', 'p.dmp']);
+      const source = mk(fs);
+      fs.mtimes.set('/crashpad/db/pending/p.dmp', t);
+      fs.mtimes.set('/crashpad/db/completed/c.dmp', t);
+      const out = source.harvest(marker());
+      expect(out.map((d) => d.name).sort()).toEqual(['c.dmp', 'p.dmp']);
+      expect(out.withheld).toBeUndefined();
     });
 
     it('forgets a dump that vanished: when the name reappears it must be observed again', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, NOW - 100);
+      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
       source.harvest(marker()); // observed
       fs.store.delete(W);
+      t += 100;
       source.harvest(marker()); // gone: observation dropped
       fs.store.set(W, new Uint8Array([1]));
-      expect(source.harvest(marker())).toEqual([]); // first sight again
+      t += 100; // 200 ms since the FIRST sighting, but only 0 since the reappearance
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
     });
 
-    it('defaults the clock to Date.now (a just-written dump is withheld)', () => {
+    it('defaults the clock to Date.now', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, Date.now());
-      expect(createElectronNativeCrashSource({ fs }).harvest(marker())).toEqual([]);
+      fs.mtimes.set(W, Date.now() - 5000); // long finished by the real clock (a 0 clock would withhold it)
+      expect(
+        createElectronNativeCrashSource({ fs })
+          .harvest(marker())
+          .map((d) => d.name),
+      ).toEqual(['w.dmp']);
+      fs.mtimes.set(W, Date.now()); // just written
+      expect(
+        createElectronNativeCrashSource({ fs })
+          .harvest(marker())
+          .map((d) => d.name),
+      ).toEqual([]);
     });
 
     it('a stat failure follows the read-error rule: transient flags the harvest incomplete, others skip', () => {
@@ -385,9 +424,31 @@ describe('createElectronNativeCrashSource', () => {
       expect(Math.abs(st.mtimeMs - Date.now())).toBeLessThan(60_000);
     });
 
-    it('integration: the live render-process-gone poll never claims a growing reports/ dump, only the settled one', async () => {
+    it('integration: the live poll never claims a dump that is still growing at baseline time, only the settled one', async () => {
+      const fs = fakeFs({ [W]: [1] });
+      const source = mk(fs);
+      fs.mtimes.set(W, t - 5);
+      const submitted: Array<{ dump?: HarvestedDump }> = [];
+      const handler = createRendererGoneHandler({
+        marker: () => marker(),
+        source,
+        submit: (i) => submitted.push(i),
+        sleep: () => {
+          t += 100;
+          return Promise.resolve();
+        },
+        dumpWaitMs: 1000,
+        dumpPollMs: 100,
+      });
+      await handler.handle(1, { reason: 'crashed' });
+      // present (and fresh) at the baseline => it is a baseline dump, never "new": no claim, no guess
+      expect(submitted[0]?.dump).toBeUndefined();
+      expect(fs.removed).toEqual([]);
+    });
+
+    it('integration: a dump that APPEARS after the baseline is claimed only once settled, never while growing', async () => {
       const fs = fakeFs({});
-      const source = createElectronNativeCrashSource({ fs, now: () => NOW });
+      const source = mk(fs);
       let polls = 0;
       const submitted: Array<{ dump?: HarvestedDump }> = [];
       const handler = createRendererGoneHandler({
@@ -396,17 +457,20 @@ describe('createElectronNativeCrashSource', () => {
         submit: (i) => submitted.push(i),
         sleep: () => {
           polls += 1;
-          // Crashpad starts writing after the baseline, and the file grows for two polls
-          fs.store.set(W, new Uint8Array(polls < 3 ? polls : 3));
-          fs.mtimes.set(W, NOW - 50 + Math.min(polls, 3));
+          t += 100;
+          if (polls <= 3) {
+            // grows (and is touched) for 3 polls, then holds
+            fs.store.set(W, new Uint8Array(polls));
+            fs.mtimes.set(W, t - 10);
+          }
           return Promise.resolve();
         },
-        dumpWaitMs: 1000,
+        dumpWaitMs: 2000,
         dumpPollMs: 100,
       });
       await handler.handle(1, { reason: 'crashed' });
-      expect(submitted[0]?.dump?.data.length).toBe(3); // the complete dump, never a partial one
-      expect(polls).toBeGreaterThanOrEqual(4);
+      expect(submitted[0]?.dump?.data.length).toBe(3);
+      expect(polls).toBe(5); // settled after poll 3, released once unchanged for 200 ms
       expect(fs.removed).toEqual([W]);
     });
   });

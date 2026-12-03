@@ -150,6 +150,14 @@ describe('createRendererGoneHandler — claiming the minidump', () => {
     expect(h.fallbacks).toEqual(['crashed']);
   });
 
+  it('treats a WITHHELD name (a dump still being written at baseline) as pre-existing: never claimed as new', async () => {
+    const withheld = Object.assign([], { withheld: ['busy.dmp'] }) as HarvestedDumps;
+    const h = harness({}, [withheld, [dump('busy.dmp')]]);
+    await h.handler.handle(1, { reason: 'crashed' });
+    expect(h.claimed).toEqual([]);
+    expect(h.submitted[0]?.dump).toBeUndefined();
+  });
+
   it('does not attempt a claim for a reason Crashpad does not dump for', async () => {
     const h = harness({}, [[], [dump('a.dmp')]]);
     await h.handler.handle(1, { reason: 'oom' });

@@ -159,6 +159,50 @@ describe('recoverNativeCrashes', () => {
     expect(enqueued).toHaveLength(0);
   });
 
+  it('a harvest WITHHOLDING a dump that is still being written keeps the marker (complete false), still processing the others', async () => {
+    const { backend } = fakeBackend();
+    const source = fakeSource(Object.assign([dump('a.dmp', 1)], { withheld: ['w.dmp'] }));
+    const { pipeline } = fakePipeline();
+    const result = await recoverNativeCrashes({
+      backend,
+      marker: marker(),
+      source,
+      context: baseContext,
+      uploadPipeline: pipeline,
+    });
+    expect(result).toEqual({ harvested: 1, settled: 1, complete: false });
+    expect(source.claims).toEqual(['a.dmp']);
+  });
+
+  it('withheld-only (no readable dump) is incomplete too, and never drains', async () => {
+    const { backend, snapshotCalls } = fakeBackend();
+    const source = fakeSource(Object.assign([], { withheld: ['w.dmp'] }));
+    const { pipeline } = fakePipeline();
+    const result = await recoverNativeCrashes({
+      backend,
+      marker: marker(),
+      source,
+      context: baseContext,
+      uploadPipeline: pipeline,
+    });
+    expect(result).toEqual({ harvested: 0, settled: 0, complete: false });
+    expect(snapshotCalls).toHaveLength(0);
+  });
+
+  it('an empty withheld list does not make the harvest incomplete', async () => {
+    const { backend } = fakeBackend();
+    const source = fakeSource(Object.assign([dump('a.dmp', 1)], { withheld: [] as string[] }));
+    const { pipeline } = fakePipeline();
+    const result = await recoverNativeCrashes({
+      backend,
+      marker: marker(),
+      source,
+      context: baseContext,
+      uploadPipeline: pipeline,
+    });
+    expect(result).toEqual({ harvested: 1, settled: 1, complete: true });
+  });
+
   it('an explicit incomplete:false harvest is complete', async () => {
     const { backend } = fakeBackend();
     const source = fakeSource(Object.assign([dump('a.dmp', 1)], { incomplete: false }));
