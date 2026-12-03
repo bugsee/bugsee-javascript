@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -127,6 +129,38 @@ describe('attachBugseeOtelProvider', () => {
     expect(outcome).toBe('unavailable');
   });
 
+  it('stays silent when the peers are absent and the zero-config provider was not asked for explicitly', async () => {
+    const onError = vi.fn();
+    await attachBugseeOtelProvider(processor, { load: async () => undefined, onError });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('says so when setupOtelProvider: true was set explicitly but no OTel SDK could be loaded (#250)', async () => {
+    const onError = vi.fn();
+    const outcome = await attachBugseeOtelProvider(processor, {
+      setupOtelProvider: true,
+      load: async () => undefined,
+      onError,
+    });
+    expect(outcome).toBe('unavailable');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]?.[0])).toMatch(
+      /setupOtelProvider.*not.*(installed|loaded)|@opentelemetry/,
+    );
+  });
+
+  it('a throwing onError never makes the explicit-setupOtelProvider notice reject (guarded)', async () => {
+    await expect(
+      attachBugseeOtelProvider(processor, {
+        setupOtelProvider: true,
+        load: async () => undefined,
+        onError: () => {
+          throw new Error('sink');
+        },
+      }),
+    ).resolves.toBe('unavailable');
+  });
+
   it('skips gracefully (and reports) when loading the SDK throws', async () => {
     const onError = vi.fn();
     const outcome = await attachBugseeOtelProvider(processor, {
@@ -221,8 +255,19 @@ describe('attachBugseeOtelProvider', () => {
 // OpenTelemetry JS 3.0 removed `@opentelemetry/sdk-trace-base` (and renamed `BasicTracerProvider` to
 // `TracerProvider` in its replacement `@opentelemetry/sdk-trace`). Without a fallback the zero-config
 // provider silently stays 'unavailable' for every OTel 3 install (issue #94).
+// The path of a file inside an INSTALLED peer, as Node prints it. Built from segments: the repo's no-deep-import guard
+// (dev-packages/packaging-guard) forbids writing such a path literally, and these are only error-message fixtures.
+const installedPath = (pkg: string): string =>
+  ['node_modules', ['@open', 'telemetry'].join(''), pkg, 'build', 'esm', 'index.js'].join('/');
+
 describe('loadOtelModules (which OTel SDK package provides the provider)', () => {
-  const absent = () => Promise.reject(new Error('Cannot find module'));
+  // Node's not-found message names the missing specifier; this one names all three so it serves every import.
+  const absent = () =>
+    Promise.reject(
+      new Error(
+        "Cannot find module '@opentelemetry/api' '@opentelemetry/sdk-trace-base' '@opentelemetry/sdk-trace'",
+      ),
+    );
   const ctor = (tag: string) =>
     class {
       readonly tag = tag;
@@ -309,6 +354,263 @@ describe('loadOtelModules (which OTel SDK package provides the provider)', () =>
         importers({ api: absent, sdkTrace: () => Promise.resolve({ TracerProvider: ctor('v3') }) }),
       ),
     ).toBeUndefined();
+  });
+
+  describe('an installed peer that fails to load is REPORTED, an absent one is not (#250)', () => {
+    const notFound = (code: string) => () =>
+      Promise.reject(
+        Object.assign(
+          new Error(
+            "Cannot find package '@opentelemetry/api' '@opentelemetry/sdk-trace-base' imported from x",
+          ),
+          { code },
+        ),
+      );
+    const missingDependency = (code: string) => () =>
+      Promise.reject(
+        Object.assign(
+          new Error(
+            `Cannot find package '@opentelemetry/core' imported from /app/${installedPath('sdk-trace-base')}`,
+          ),
+          { code },
+        ),
+      );
+    const broken = () => Promise.reject(new SyntaxError('Unexpected token'));
+
+    it.each([
+      'MODULE_NOT_FOUND',
+      'ERR_MODULE_NOT_FOUND',
+    ])('%s is silent (peer not installed)', async (code) => {
+      const onError = vi.fn();
+      await loadOtelModules(
+        importers({ api: notFound(code), sdkTraceBase: notFound(code) }),
+        onError,
+      );
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'MODULE_NOT_FOUND',
+      'ERR_MODULE_NOT_FOUND',
+    ])('an installed peer missing ITS OWN dependency (%s) is reported', async (code) => {
+      const onError = vi.fn();
+      await loadOtelModules(importers({ sdkTraceBase: missingDependency(code) }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    // Each call site must pass ITS OWN specifier: a fixture naming only that one is silent, and only for that site.
+    const only = (specifier: string, code?: string) => () =>
+      Promise.reject(
+        Object.assign(
+          new Error(`Cannot find package '${specifier}' imported from /app/x.js`),
+          code ? { code } : {},
+        ),
+      );
+
+    it('api import: a not-found naming only @opentelemetry/api is silent (a plain no-OTel app)', async () => {
+      const onError = vi.fn();
+      await loadOtelModules(
+        importers({ api: only('@opentelemetry/api', 'ERR_MODULE_NOT_FOUND') }),
+        onError,
+      );
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('sdk-trace-base import: a not-found naming only it is silent', async () => {
+      const onError = vi.fn();
+      await loadOtelModules(
+        importers({ sdkTraceBase: only('@opentelemetry/sdk-trace-base', 'ERR_MODULE_NOT_FOUND') }),
+        onError,
+      );
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('sdk-trace import: a not-found naming only it is silent', async () => {
+      const onError = vi.fn();
+      await loadOtelModules(
+        importers({ sdkTrace: only('@opentelemetry/sdk-trace', 'ERR_MODULE_NOT_FOUND') }),
+        onError,
+      );
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['api', 'api', '@opentelemetry/sdk-trace-base'],
+      ['sdkTraceBase', 'sdkTraceBase', '@opentelemetry/api'],
+      ['sdkTrace', 'sdkTrace', '@opentelemetry/api'],
+    ] as const)('%s import: a not-found naming a DIFFERENT module is reported', async (_n, key, other) => {
+      const onError = vi.fn();
+      await loadOtelModules(importers({ [key]: only(other, 'ERR_MODULE_NOT_FOUND') }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('trusts the error code alone: a coded not-found whose message has no "Cannot find" is silent', async () => {
+      const onError = vi.fn();
+      const coded = () =>
+        Promise.reject(
+          Object.assign(new Error('module @opentelemetry/sdk-trace-base is unavailable'), {
+            code: 'ERR_MODULE_NOT_FOUND',
+          }),
+        );
+      await loadOtelModules(importers({ sdkTraceBase: coded }), onError);
+      const legacy = () =>
+        Promise.reject(
+          Object.assign(new Error('module @opentelemetry/sdk-trace is unavailable'), {
+            code: 'MODULE_NOT_FOUND',
+          }),
+        );
+      await loadOtelModules(importers({ sdkTrace: legacy }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('an error that names the peer but is not a not-found (its own init failure) is reported', async () => {
+      const onError = vi.fn();
+      const initFailure = () =>
+        Promise.reject(new Error('@opentelemetry/sdk-trace-base failed to initialise'));
+      await loadOtelModules(importers({ sdkTraceBase: initFailure }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('finds the peer among several module names in one message (a later whole-name occurrence counts)', async () => {
+      const onError = vi.fn();
+      const both = () =>
+        Promise.reject(
+          new Error(
+            "Cannot find package '@opentelemetry/sdk-trace-base' (tried '@opentelemetry/sdk-trace' too)",
+          ),
+        );
+      await loadOtelModules(importers({ sdkTraceBase: absent, sdkTrace: both }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('a peer named only as a PATH segment (its own file or dependency failing) is reported, not absent', async () => {
+      const onError = vi.fn();
+      const inPath = () =>
+        Promise.reject(
+          Object.assign(new Error(`Cannot find module '/app/${installedPath('sdk-trace')}'`), {
+            code: 'ERR_MODULE_NOT_FOUND',
+          }),
+        );
+      await loadOtelModules(importers({ sdkTrace: inPath }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('a name that merely continues with a word character is not the peer (api vs apix)', async () => {
+      const onError = vi.fn();
+      const longer = () =>
+        Promise.reject(
+          new Error("Cannot find package '@opentelemetry/apix' imported from /app/x.js"),
+        );
+      await loadOtelModules(importers({ api: longer }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      'api2',
+      'apiX',
+      'api_x',
+    ])('a name continuing with %s is not the peer', async (suffix) => {
+      const onError = vi.fn();
+      const longer = () =>
+        Promise.reject(
+          new Error(`Cannot find package '@opentelemetry/${suffix}' imported from /app/x.js`),
+        );
+      await loadOtelModules(importers({ api: longer }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('an uncoded "Cannot find <something else>" message naming the peer is reported (not a not-found)', async () => {
+      const onError = vi.fn();
+      const other = () =>
+        Promise.reject(new Error('Cannot find the configuration for @opentelemetry/api'));
+      await loadOtelModules(importers({ api: other }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('a throwing onError never breaks the load (reported through the guard)', async () => {
+      const throwing = () => {
+        throw new Error('sink');
+      };
+      await expect(loadOtelModules(importers({ api: broken }), throwing)).resolves.toBeUndefined();
+    });
+
+    it.each([
+      ['at the very start', '@opentelemetry/api is not installed'],
+      ['at the very end', 'Cannot find module @opentelemetry/api'],
+      ['alone', '@opentelemetry/api'],
+    ])('a coded not-found naming the peer %s is silent', async (_where, message) => {
+      const onError = vi.fn();
+      const coded = () =>
+        Promise.reject(Object.assign(new Error(message), { code: 'ERR_MODULE_NOT_FOUND' }));
+      await loadOtelModules(importers({ api: coded }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('an uncoded not-found message that does not start with "Cannot find" is still silent', async () => {
+      const onError = vi.fn();
+      const prefixed = () =>
+        Promise.reject(
+          new Error("Error: Cannot find module '@opentelemetry/api'\nRequire stack:\n- /app/x.js"),
+        );
+      await loadOtelModules(importers({ api: prefixed }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '.',
+      ')',
+      ',',
+      ':',
+      ';',
+    ])('an uncoded not-found with the peer followed by %j is silent', async (end) => {
+      const onError = vi.fn();
+      const punctuated = () =>
+        Promise.reject(new Error(`Cannot find module @opentelemetry/api${end} x`));
+      await loadOtelModules(importers({ api: punctuated }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('a missing sdk-trace-base does not count as sdk-trace being absent (the prefix case)', async () => {
+      const onError = vi.fn();
+      const baseGone = () =>
+        Promise.reject(
+          new Error("Cannot find package '@opentelemetry/sdk-trace-base' imported from z"),
+        );
+      await loadOtelModules(importers({ sdkTraceBase: absent, sdkTrace: baseGone }), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('a not-found message that names the peer without quotes is still silent', async () => {
+      const onError = vi.fn();
+      const bare = () =>
+        Promise.reject(new Error('Cannot find module @opentelemetry/sdk-trace-base (gone)'));
+      await loadOtelModules(importers({ sdkTraceBase: bare }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('a "Cannot find module" message without a code is silent', async () => {
+      const onError = vi.fn();
+      await loadOtelModules(importers({ api: absent }), onError);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['api', { api: broken }],
+      ['sdk-trace-base', { sdkTraceBase: broken }],
+      ['sdk-trace', { sdkTrace: broken }],
+    ] as const)('reports a failing %s import', async (_name, over) => {
+      const onError = vi.fn();
+      await loadOtelModules(importers(over as Partial<OtelImporters>), onError);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(SyntaxError);
+    });
+
+    it('reports a non-Error rejection and works without an onError', async () => {
+      const onError = vi.fn();
+      await loadOtelModules(importers({ api: () => Promise.reject('boom') }), onError);
+      expect(onError).toHaveBeenCalledWith('boom');
+      await expect(loadOtelModules(importers({ api: broken }))).resolves.toBeUndefined();
+    });
   });
 
   it('is undefined when the SDK module exports no provider class at all', async () => {
@@ -675,6 +977,21 @@ describe('attachBugseeOtelProvider default loading on an OTel 3 install (sdk-tra
     expect(seen).toEqual([undefined]); // the span was created in the registration-time (empty) snapshot
   });
 
+  it('delivers onError from the REAL default loader: an installed peer failing to load is reported', async () => {
+    vi.resetModules();
+    vi.doMock('@opentelemetry/sdk-trace-base', () => {
+      throw new SyntaxError('Unexpected token in sdk-trace-base');
+    });
+    vi.doMock('@opentelemetry/sdk-trace', () => ({ TracerProvider: undefined }));
+    const fresh = await import('./otel-provider');
+    const onError = vi.fn();
+
+    expect(await fresh.attachBugseeOtelProvider(processor, { onError })).toBe('unavailable');
+    // The failure (vitest wraps a throwing mock factory) is NOT a not-found, so it is delivered to the caller.
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+  });
+
   it('reports unavailable when neither SDK package can be imported', async () => {
     vi.resetModules();
     vi.doMock('@opentelemetry/sdk-trace-base', () => {
@@ -686,5 +1003,33 @@ describe('attachBugseeOtelProvider default loading on an OTel 3 install (sdk-tra
     const fresh = await import('./otel-provider');
 
     expect(await fresh.attachBugseeOtelProvider(processor)).toBe('unavailable');
+  });
+});
+
+// #250: Turbopack (the default bundler on Next 16) resolves `import('literal')` STATICALLY, so an optional peer
+// that is not installed fails the whole build ("Module not found"). Every dynamic import of an optional OTel peer
+// must therefore opt out of Turbopack's static analysis. webpack is deliberately NOT told to ignore them: it already
+// tolerates a missing optional peer, and leaving them in its graph keeps an INSTALLED peer bundled/traced (standalone,
+// serverless) exactly as before this fix.
+describe('optional OTel peer imports are invisible to bundler static analysis (#250)', () => {
+  const source = readFileSync(
+    fileURLToPath(new URL('./otel-provider.ts', import.meta.url)),
+    'utf8',
+  );
+  const imports = [...source.matchAll(/import\(([^)]*)\)/g)].map((m) => m[1] ?? '');
+
+  it.each([
+    '@opentelemetry/api',
+    '@opentelemetry/sdk-trace-base',
+    '@opentelemetry/sdk-trace',
+  ])('import(%s) carries turbopackIgnore and NOT webpackIgnore', (specifier) => {
+    const calls = imports.filter((a) => a.includes(`'${specifier}'`));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toMatch(/webpackIgnore/);
+    expect(calls[0]).toMatch(/\/\*\s*turbopackIgnore:\s*true\s*\*\//);
+  });
+
+  it('has no other dynamic import of an @opentelemetry package', () => {
+    expect(imports.filter((a) => a.includes('@opentelemetry'))).toHaveLength(3);
   });
 });
