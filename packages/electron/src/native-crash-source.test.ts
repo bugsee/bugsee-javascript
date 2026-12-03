@@ -334,6 +334,25 @@ describe('createElectronNativeCrashSource', () => {
       expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
     });
 
+    it('a dump with an OLD mtime that this source SEES grow (mtime not updated) is withheld until stable, not released by age', () => {
+      const fs = fakeFs({ [W]: [1] });
+      const source = mk(fs);
+      fs.mtimes.set(W, t - 5000);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']); // first sight: old => released
+      fs.store.set(W, new Uint8Array([1, 2]));
+      t += 100;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // grew, mtime unchanged: withheld
+      t += 100;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // stable only 100 ms: the age rule must stay off
+      fs.store.set(W, new Uint8Array([1, 2, 3])); // grows again
+      t += 100;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 199;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+      t += 1;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']); // unchanged for 200 ms
+    });
+
     it('releases a dump whose mtime is at least 1000 ms old at once (a finished dump from a dead run)', () => {
       const fs = fakeFs({ [W]: [1] });
       const source = mk(fs);

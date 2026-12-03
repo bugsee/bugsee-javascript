@@ -97,7 +97,7 @@ export function createElectronNativeCrashSource(
   const now = options.now ?? Date.now;
   // `reports/` dumps seen on the previous harvest (path -> signature "size:mtime" + when that signature was
   // first seen); rebuilt on every harvest so a vanished dump is forgotten.
-  let observed = new Map<string, { signature: string; since: number }>();
+  let observed = new Map<string, { signature: string; since: number; changed: boolean }>();
 
   return {
     harvest(marker: CrashpadSessionMarker): HarvestedDumps {
@@ -123,12 +123,17 @@ export function createElectronNativeCrashSource(
                 const at = now();
                 const previous = observed.get(path);
                 const since = previous?.signature === signature ? previous.since : at;
-                seen.set(path, { signature, since });
+                // Once this source has SEEN the dump change, its mtime cannot be trusted (NTFS may not update it
+                // during an in-place write): only the observed-stable rule may release it from then on.
+                const changed =
+                  previous !== undefined && (previous.signature !== signature || previous.changed);
+                seen.set(path, { signature, since, changed });
                 // An mtime AHEAD of the clock by more than QUIET_MS (the clock was set back) says nothing about recency:
                 // a dump from before the change is finished. A smaller lead is just sub-millisecond rounding of a
                 // live write (mtimeMs is fractional, Date.now() is not), so it is withheld like any fresh dump.
                 const age = at - mtimeMs;
-                if (age >= -QUIET_MS && age < QUIET_MS && at - since < STABLE_MS) {
+                const finishedByMtime = !changed && (age >= QUIET_MS || age < -QUIET_MS);
+                if (!finishedByMtime && at - since < STABLE_MS) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
                   continue;
                 }
