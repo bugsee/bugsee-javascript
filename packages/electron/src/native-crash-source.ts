@@ -104,7 +104,8 @@ export function createElectronNativeCrashSource(
       const dumps: HarvestedDump[] = [];
       let incomplete = false;
       // keep other dump dirs' observations: only this dir's `reports/` is re-observed by this harvest
-      const reportsPrefix = join(marker.dumpDir, REPORTS_DIR);
+      // (with the trailing separator, so `reports-old/` is not mistaken for `reports/`)
+      const reportsPrefix = join(marker.dumpDir, REPORTS_DIR, 'x').slice(0, -1);
       const seen = new Map([...observed].filter(([path]) => !path.startsWith(reportsPrefix)));
       const withheld: string[] = [];
       for (const sub of DUMP_DIRS) {
@@ -123,10 +124,11 @@ export function createElectronNativeCrashSource(
                 const previous = observed.get(path);
                 const since = previous?.signature === signature ? previous.since : at;
                 seen.set(path, { signature, since });
-                // A FUTURE mtime (the clock was set back) says nothing about recency: a dump from before the change is
-                // finished, so it is not withheld on the quiet rule's account.
+                // An mtime AHEAD of the clock by more than QUIET_MS (the clock was set back) says nothing about recency:
+                // a dump from before the change is finished. A smaller lead is just sub-millisecond rounding of a
+                // live write (mtimeMs is fractional, Date.now() is not), so it is withheld like any fresh dump.
                 const age = at - mtimeMs;
-                if (age >= 0 && age < QUIET_MS && at - since < STABLE_MS) {
+                if (age >= -QUIET_MS && age < QUIET_MS && at - since < STABLE_MS) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
                   continue;
                 }

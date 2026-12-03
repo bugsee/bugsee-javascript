@@ -353,10 +353,21 @@ describe('createElectronNativeCrashSource', () => {
       ).toEqual([]);
     });
 
-    it('a dump whose mtime is in the FUTURE (clock set back) is released at once: a single recovery harvest must not pin the marker', () => {
+    it.each([
+      ['a fraction of a millisecond', 0.5],
+      ['a few milliseconds', 5],
+      ['exactly the quiet window', 1000],
+    ])('a dump whose mtime is AHEAD of the clock by %s is a live write: withheld', (_n, lead) => {
       const fs = fakeFs({ [W]: [1] });
       const source = mk(fs);
-      fs.mtimes.set(W, t + 60_000);
+      fs.mtimes.set(W, t + lead);
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+    });
+
+    it('a dump whose mtime is more than 1000 ms in the FUTURE (clock set back) is released at once: a single recovery harvest must not pin the marker', () => {
+      const fs = fakeFs({ [W]: [1] });
+      const source = mk(fs);
+      fs.mtimes.set(W, t + 1001);
       const out = source.harvest(marker());
       expect(out.map((d) => d.name)).toEqual(['w.dmp']);
       expect(out.withheld).toBeUndefined();
