@@ -1183,6 +1183,30 @@ describe('launchEdge — global scope (issue #249)', () => {
     expect(started).toHaveLength(1); // started once only
   });
 
+  it('re-arms a tick that workerd cancelled with its request, on the next capture write (#302)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(10_000);
+      const started: number[] = [];
+      const cleared: unknown[] = [];
+      vi.stubGlobal('setInterval', () => {
+        started.push(Date.now());
+        return started.length;
+      });
+      vi.stubGlobal('clearInterval', (handle: unknown) => void cleared.push(handle));
+      clients.push(launchEdge('tok', { transport: uploadTransport(), carrier: {} }));
+      expect(started).toHaveLength(1);
+      console.log('same request');
+      expect(started).toHaveLength(1);
+      vi.setSystemTime(10_000 + 2 * 1000); // the tick never fired: the first request is long over
+      console.log('next request');
+      expect(cleared).toEqual([1]);
+      expect(started).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('draws no random value at launch (crypto.randomUUID is the global-scope-forbidden call)', () => {
     const randomUUID = vi.fn(() => '11111111-2222-3333-4444-555555555555');
     vi.stubGlobal('crypto', { randomUUID });

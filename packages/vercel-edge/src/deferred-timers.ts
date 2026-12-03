@@ -8,12 +8,16 @@ import type { CaptureStore, Scheduler } from '@bugsee/core';
 // The wrapper makes the scheduler tolerant: a refused `setInterval` is HELD, and re-attempted on the next
 // capture WRITE (see `retryOnAdd`). A write is the trigger because captures only happen once the isolate runs
 // request code, and every adapter funnels through the store — Nuxt/Nitro, for one, never opens a request
-// context, so a per-request hook would miss it. Outside global scope this is a straight pass-through.
+// context, so a per-request hook would miss it. Outside global scope this is a pass-through, except that a write
+// which finds a started interval silent for two periods re-arms it and ticks once (#302, see `STALE_PERIODS`).
 
 export interface DeferredTimers {
   /** Hand to the client: a `setInterval` that never throws from global scope. */
   scheduler: Scheduler;
-  /** Re-attempt every held interval (cheap no-op when none is held). */
+  /**
+   * Re-attempt every held interval, and re-arm any started interval gone silent for two periods (a cheap
+   * scan of the few running intervals otherwise).
+   */
   retry(): void;
 }
 
@@ -22,15 +26,35 @@ interface Held {
   ms: number;
   /** The real timer once started; undefined while held. */
   real?: { handle: unknown };
+  /** When the real timer was armed, or last fired (whichever is later): the liveness reference. */
+  alive: number;
 }
 
-export function createDeferredTimers(base: Scheduler): DeferredTimers {
+// workerd binds a timer to the request that created it: once that request ends the interval is cancelled
+// SILENTLY (verified on workerd: ticks stop dead after the first request, issue #302). A write that finds a
+// started interval silent for this many periods re-arms it inside the current request.
+const STALE_PERIODS = 2;
+
+export function createDeferredTimers(
+  base: Scheduler,
+  now: () => number = () => Date.now(),
+): DeferredTimers {
   const held: Held[] = [];
+  const running = new Set<Held>();
   const entries = new WeakMap<object, Held>();
 
   const start = (entry: Held): boolean => {
     try {
-      entry.real = { handle: base.setInterval(entry.callback, entry.ms) };
+      const timer: { handle: unknown } = { handle: undefined };
+      timer.handle = base.setInterval(() => {
+        // A timer replaced by a re-arm (even one that could not be cleared) must not tick any more.
+        if (entry.real !== timer) return;
+        entry.alive = now();
+        entry.callback();
+      }, entry.ms);
+      entry.real = timer;
+      entry.alive = now();
+      running.add(entry);
       return true;
     } catch {
       return false; // still global scope (or timers otherwise refused): stay held
@@ -42,12 +66,40 @@ export function createDeferredTimers(base: Scheduler): DeferredTimers {
     while (held.length > 0 && start(held[0] as Held)) {
       held.shift();
     }
+    for (const entry of [...running]) {
+      // An earlier catch-up tick in this scan may have cleared this one (clearInterval removes it from `running`).
+      if (running.has(entry) && now() - entry.alive >= STALE_PERIODS * entry.ms) {
+        rearm(entry);
+      }
+    }
+  };
+
+  // A started interval that went silent was most likely cancelled with its creating request: replace it.
+  const rearm = (entry: Held): void => {
+    // This runs on the capture-write path: nothing here may throw and cost the write its record.
+    try {
+      base.clearInterval((entry.real as { handle: unknown }).handle);
+    } catch {
+      /* the dead timer could not be cleared: the replacement below is what matters */
+    }
+    running.delete(entry);
+    entry.real = undefined;
+    if (!start(entry)) {
+      held.push(entry);
+    }
+    // The new timer lives only as long as the current request, which may be shorter than one period (it would
+    // then never fire): so tick once now. The callback is the store's idempotent, time-based tick.
+    try {
+      entry.callback();
+    } catch {
+      /* the tick callback guards itself (Client routes failures to onError); never break a write */
+    }
   };
 
   return {
     scheduler: {
       setInterval(callback, ms) {
-        const entry: Held = { callback, ms };
+        const entry: Held = { callback, ms, alive: now() };
         const token = {};
         entries.set(token, entry);
         if (!start(entry)) {
@@ -62,6 +114,7 @@ export function createDeferredTimers(base: Scheduler): DeferredTimers {
         if (index >= 0) {
           held.splice(index, 1);
         }
+        running.delete(entry);
         if (entry.real !== undefined) {
           base.clearInterval(entry.real.handle);
         }
