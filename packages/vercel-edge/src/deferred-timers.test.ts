@@ -159,8 +159,9 @@ describe('createDeferredTimers: re-arming an interval workerd cancelled with its
     const handle = t.scheduler.setInterval(cb, 1000);
     clock.t = 5000;
     t.retry();
+    expect(cb).toHaveBeenCalledOnce(); // the re-arm's own catch-up tick
     (g.state.started[1] as { cb: () => void }).cb();
-    expect(cb).toHaveBeenCalledOnce();
+    expect(cb).toHaveBeenCalledTimes(2);
     t.scheduler.clearInterval(handle);
     expect(g.cleared).toEqual(['real-1', 'real-2']);
     clock.t = 99_000;
@@ -179,6 +180,51 @@ describe('createDeferredTimers: re-arming an interval workerd cancelled with its
     g.state.inGlobalScope = false;
     t.retry();
     expect(g.state.started).toHaveLength(2);
+  });
+});
+
+describe('createDeferredTimers: re-arm never breaks a capture write and ticks once itself (#302)', () => {
+  it('a base.clearInterval that throws during a re-arm does not throw out of retry, and the interval is still re-armed', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    g.scheduler.clearInterval = () => {
+      throw new Error('clear refused');
+    };
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(() => undefined, 1000);
+    clock.t = 2000;
+    expect(() => t.retry()).not.toThrow();
+    expect(g.state.started).toHaveLength(2);
+  });
+
+  it('runs the callback once at re-arm: a request shorter than one period would cancel the new timer before it fires', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    const cb = vi.fn();
+    t.scheduler.setInterval(cb, 1000);
+    clock.t = 1999;
+    t.retry();
+    expect(cb).not.toHaveBeenCalled();
+    clock.t = 2000;
+    t.retry();
+    expect(cb).toHaveBeenCalledOnce();
+    t.retry(); // the catch-up reset the liveness reference: no second one
+    expect(cb).toHaveBeenCalledOnce();
+  });
+
+  it('a throwing callback at re-arm never throws out of retry', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(() => {
+      throw new Error('tick');
+    }, 1000);
+    clock.t = 2000;
+    expect(() => t.retry()).not.toThrow();
   });
 });
 

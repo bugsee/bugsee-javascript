@@ -69,11 +69,23 @@ export function createDeferredTimers(
 
   // A started interval that went silent was most likely cancelled with its creating request: replace it.
   const rearm = (entry: Held): void => {
-    base.clearInterval((entry.real as { handle: unknown }).handle);
+    // This runs on the capture-write path: nothing here may throw and cost the write its record.
+    try {
+      base.clearInterval((entry.real as { handle: unknown }).handle);
+    } catch {
+      /* the dead timer could not be cleared: the replacement below is what matters */
+    }
     running.delete(entry);
     entry.real = undefined;
     if (!start(entry)) {
       held.push(entry);
+    }
+    // The new timer lives only as long as the current request, which may be shorter than one period (it would
+    // then never fire): so tick once now. The callback is the store's idempotent, time-based tick.
+    try {
+      entry.callback();
+    } catch {
+      /* the tick callback guards itself (Client routes failures to onError); never break a write */
     }
   };
 
