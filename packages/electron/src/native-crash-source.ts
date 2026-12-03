@@ -103,7 +103,9 @@ export function createElectronNativeCrashSource(
     harvest(marker: CrashpadSessionMarker): HarvestedDumps {
       const dumps: HarvestedDump[] = [];
       let incomplete = false;
-      const seen = new Map<string, { signature: string; since: number }>();
+      // keep other dump dirs' observations: only this dir's `reports/` is re-observed by this harvest
+      const reportsPrefix = join(marker.dumpDir, REPORTS_DIR);
+      const seen = new Map([...observed].filter(([path]) => !path.startsWith(reportsPrefix)));
       const withheld: string[] = [];
       for (const sub of DUMP_DIRS) {
         const dir = join(marker.dumpDir, sub);
@@ -121,7 +123,10 @@ export function createElectronNativeCrashSource(
                 const previous = observed.get(path);
                 const since = previous?.signature === signature ? previous.since : at;
                 seen.set(path, { signature, since });
-                if (at - mtimeMs < QUIET_MS && at - since < STABLE_MS) {
+                // A FUTURE mtime (the clock was set back) says nothing about recency: a dump from before the change is
+                // finished, so it is not withheld on the quiet rule's account.
+                const age = at - mtimeMs;
+                if (age >= 0 && age < QUIET_MS && at - since < STABLE_MS) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
                   continue;
                 }

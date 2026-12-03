@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -292,8 +292,8 @@ describe('createElectronNativeCrashSource', () => {
 
     it('withholds a FRESH reports/ dump on first sight (reporting its name), releases it only after it stayed unchanged for 200 ms', () => {
       const fs = fakeFs({ [W]: [1, 2] });
-      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
+      fs.mtimes.set(W, t - 100);
       const first = source.harvest(marker());
       expect(first.map((d) => d.name)).toEqual([]);
       expect(first.withheld).toEqual(['w.dmp']);
@@ -308,8 +308,8 @@ describe('createElectronNativeCrashSource', () => {
 
     it('restarts the clock when the size changes', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
+      fs.mtimes.set(W, t - 100);
       source.harvest(marker());
       t += 150;
       fs.store.set(W, new Uint8Array([1, 2, 3])); // grew
@@ -322,8 +322,8 @@ describe('createElectronNativeCrashSource', () => {
 
     it('restarts the clock when only the mtime moved (same-size rewrite)', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
+      fs.mtimes.set(W, t - 100);
       source.harvest(marker());
       t += 150;
       fs.mtimes.set(W, t - 10);
@@ -353,13 +353,26 @@ describe('createElectronNativeCrashSource', () => {
       ).toEqual([]);
     });
 
-    it('a dump whose mtime is in the FUTURE (clock skew) is withheld, then released once unchanged for 200 ms', () => {
+    it('a dump whose mtime is in the FUTURE (clock set back) is released at once: a single recovery harvest must not pin the marker', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, t + 60_000);
       const source = mk(fs);
-      expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
-      t += 200;
-      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+      fs.mtimes.set(W, t + 60_000);
+      const out = source.harvest(marker());
+      expect(out.map((d) => d.name)).toEqual(['w.dmp']);
+      expect(out.withheld).toBeUndefined();
+    });
+
+    it("a harvest of ANOTHER dump dir does not reset this dir's observations", () => {
+      const other = '/other/db/reports/o.dmp';
+      const fs = fakeFs({ [W]: [1], [other]: [2] });
+      const source = mk(fs);
+      fs.mtimes.set(W, t - 100);
+      fs.mtimes.set(other, t - 100);
+      source.harvest(marker()); // W first seen at t
+      t += 150;
+      source.harvest(marker('/other/db')); // a different dir in between
+      t += 50;
+      expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']); // 200 ms since W's first sight
     });
 
     it('does NOT apply to completed/ or pending/ (they arrive by atomic rename)', () => {
@@ -374,8 +387,8 @@ describe('createElectronNativeCrashSource', () => {
 
     it('forgets a dump that vanished: when the name reappears it must be observed again', () => {
       const fs = fakeFs({ [W]: [1] });
-      fs.mtimes.set(W, t - 100);
       const source = mk(fs);
+      fs.mtimes.set(W, t - 100);
       source.harvest(marker()); // observed
       fs.store.delete(W);
       t += 100;
@@ -419,12 +432,13 @@ describe('createElectronNativeCrashSource', () => {
       const root = mkdtempSync(join(tmpdir(), 'bugsee-crashpad-'));
       tmpDirs.push(root);
       writeFileSync(join(root, 'x.dmp'), Buffer.from([1, 2, 3]));
+      utimesSync(join(root, 'x.dmp'), new Date(1_000_000_000_000), new Date(1_500_000_000_000));
       const st = createNodeCrashDumpFs().stat(join(root, 'x.dmp'));
       expect(st.size).toBe(3);
-      expect(Math.abs(st.mtimeMs - Date.now())).toBeLessThan(60_000);
+      expect(st.mtimeMs).toBe(1_500_000_000_000); // mtime, not atime/ctime/birthtime
     });
 
-    it('integration: the live poll never claims a dump that is still growing at baseline time, only the settled one', async () => {
+    it('integration: a fresh dump already present at the baseline is never claimed as new, even after it settles', async () => {
       const fs = fakeFs({ [W]: [1] });
       const source = mk(fs);
       fs.mtimes.set(W, t - 5);
