@@ -213,7 +213,7 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
     clock.t = 2000;
     t.retry();
     expect(cb).toHaveBeenCalledOnce();
-    t.retry(); // the catch-up reset the liveness reference: no second one
+    t.retry(); // start() reset the liveness reference: no second one
     expect(cb).toHaveBeenCalledOnce();
   });
 
@@ -227,6 +227,21 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
     }, 1000);
     clock.t = 2000;
     expect(() => t.retry()).not.toThrow();
+  });
+});
+
+describe('createDeferredTimers: a refused re-arm then clearInterval (#302)', () => {
+  it('clears nothing twice: the dead timer was already cleared at the re-arm', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    const handle = t.scheduler.setInterval(() => undefined, 1000);
+    g.state.inGlobalScope = true;
+    clock.t = 2000;
+    t.retry(); // cleared real-1, new start refused: held
+    t.scheduler.clearInterval(handle);
+    expect(g.cleared).toEqual(['real-1']);
   });
 });
 

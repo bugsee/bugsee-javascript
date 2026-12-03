@@ -323,7 +323,7 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
   const maxRecordingTime = resolved.options.get(BugseeOption.Duration, 60);
   const maxDataSize = resolved.options.get(BugseeOption.MaxDataSize, DEFAULT_MAX_DATA_SIZE_MB);
   // Timers are refused in workerd GLOBAL scope, where the Nuxt/SvelteKit/Astro adapters launch (issue #249):
-  // the default scheduler is wrapped so a refused tick is held until the first capture write. A started tick that workerd cancelled with its request is re-armed by the next write (#302). An injected
+  // the default scheduler is wrapped so a refused tick is held until the first capture write. A started tick that workerd cancelled with its request is re-armed by the first write after two tick periods without a tick (#302). An injected
   // scheduler is the caller's and used as given.
   const deferred =
     options.scheduler === undefined ? createDeferredTimers(defaultScheduler) : undefined;
