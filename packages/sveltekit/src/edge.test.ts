@@ -270,6 +270,16 @@ describe('createEdgeHandle', () => {
         expect((runInEdgeContext.mock.calls[0]?.[1] as { ctx?: unknown }).ctx).toBeUndefined();
       });
 
+      it('reports a non-Error import failure via String()', async () => {
+        vi.doMock('cloudflare:workers', () => {
+          throw 'plain string failure';
+        });
+        const handle = await freshHandle();
+        await handle({ event: {}, resolve: fakeResolve().resolve });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain('import failed:');
+      });
+
       it('warns when the module has no waitUntil function on workerd', async () => {
         vi.doMock('cloudflare:workers', () => ({ waitUntil: 'nope' }));
         const handle = await freshHandle();
