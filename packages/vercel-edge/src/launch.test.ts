@@ -1219,7 +1219,7 @@ describe('launchEdge — global scope (issue #249)', () => {
       client = launchEdge('tok', { transport: uploadTransport(), onError, carrier: {} });
     }).not.toThrow();
     clients.push(client as ReturnType<typeof launchEdge>);
-    expect(onError).toHaveBeenCalledWith(failure);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
   });
 
   it('draws no random value at launch (crypto.randomUUID is the global-scope-forbidden call)', () => {

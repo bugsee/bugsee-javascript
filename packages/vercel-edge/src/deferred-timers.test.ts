@@ -354,6 +354,18 @@ describe('createDeferredTimers: only the workerd global-scope refusal is held (#
     expect(failingStart).toHaveBeenCalledOnce(); // dropped, not re-held
   });
 
+  it("an Error that merely mentions 'scope' is not the global-scope refusal", () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw new Error('out of scope');
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
   it('a non-Error throw is not mistaken for the global-scope refusal', () => {
     const onError = vi.fn();
     const base: Scheduler = {
