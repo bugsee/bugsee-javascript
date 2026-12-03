@@ -14,6 +14,7 @@ vi.mock('@bugsee/bugsee', () => ({ launch }));
 import * as clientEntry from './client';
 import {
   createOnRouterTransitionStart,
+  MAX_HELD_TRANSITIONS,
   onRouterTransitionStart,
   registerClient,
   reportNextError,
@@ -195,6 +196,30 @@ describe('createOnRouterTransitionStart', () => {
       launched = true;
       for (let i = 0; i < 10; i++) await Promise.resolve();
       expect(addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
+    it('admits at most MAX_HELD_TRANSITIONS while the launch is pending; later ones are dropped, earlier kept', async () => {
+      let resolveLaunch: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS + 5; i++) handler(`/p${i}`, 'push');
+      launched = true;
+      resolveLaunch();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(MAX_HELD_TRANSITIONS);
+      expect(client.addBreadcrumb.mock.calls[0]?.[0]).toMatchObject({ message: '/p0' });
+    });
+
+    it('once the client exists transitions record live regardless of the cap', async () => {
+      setCarrierPendingLaunch(Promise.resolve());
+      const client = fakeClient();
+      const handler = createOnRouterTransitionStart({ getClient: () => client as never });
+      handler('/live', 'push');
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
     });
 
     it('drops the held transition when the client is still absent after the launch settles', async () => {

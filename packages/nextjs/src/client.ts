@@ -83,6 +83,9 @@ export async function reportNextError(
   reportReactError(error, options);
 }
 
+/** Admission limit for transitions held while the launch is pending (later ones are dropped, never evicting earlier). */
+export const MAX_HELD_TRANSITIONS = 100;
+
 /** The Next.js 15.3 `onRouterTransitionStart` client hook signature. */
 export type NextRouterTransitionStart = (
   href: string,
@@ -120,6 +123,7 @@ export function createOnRouterTransitionStart(
       data: { href: safeHref, navigationType },
     });
   };
+  let held = 0;
   return (href, navigationType) => {
     try {
       const client = getClient();
@@ -130,8 +134,10 @@ export function createOnRouterTransitionStart(
       // The launch is still being built (the first soft navigation can precede it): hold the transition
       // until it settles, keeping the time it really happened. A failed launch leaves no client.
       const pending = getCarrierPendingLaunch();
+      if (pending === undefined || held >= MAX_HELD_TRANSITIONS) return;
+      held++;
       const timestamp = Date.now();
-      void pending?.then(
+      void pending.then(
         () => {
           try {
             const launched = getClient();
