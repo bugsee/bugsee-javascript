@@ -373,6 +373,21 @@ describe('createElectronNativeCrashSource', () => {
       expect(out.withheld).toBeUndefined();
     });
 
+    it('a dump dir whose reports path merely shares a prefix keeps its observations too', () => {
+      const lookalike = '/crashpad/db/reports-old/reports/o.dmp';
+      const fs = fakeFs({ [lookalike]: [2], '/crashpad/db/reports/x.dmp': [3] });
+      const source = mk(fs);
+      fs.mtimes.set(lookalike, t - 100);
+      fs.mtimes.set('/crashpad/db/reports/x.dmp', t - 100);
+      source.harvest(marker('/crashpad/db/reports-old')); // o.dmp first seen at t
+      t += 150;
+      source.harvest(marker('/crashpad/db')); // must not wipe the lookalike dir's observation
+      t += 50;
+      expect(source.harvest(marker('/crashpad/db/reports-old')).map((d) => d.name)).toEqual([
+        'o.dmp',
+      ]);
+    });
+
     it("a harvest of ANOTHER dump dir does not reset this dir's observations", () => {
       const other = '/other/db/reports/o.dmp';
       const fs = fakeFs({ [W]: [1], [other]: [2] });
