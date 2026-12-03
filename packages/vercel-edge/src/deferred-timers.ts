@@ -1,4 +1,5 @@
 import type { CaptureStore, Scheduler } from '@bugsee/core';
+import { reportGuarded } from '@bugsee/util';
 
 // workerd refuses timers (and random values, and I/O) in GLOBAL scope — "Disallowed operation called within
 // global scope" — and the Nuxt / SvelteKit / Astro edge adapters launch the SDK at module scope. The
@@ -35,15 +36,21 @@ interface Held {
 // started interval silent for this many periods re-arms it inside the current request.
 const STALE_PERIODS = 2;
 
+/** workerd's refusal of a timer outside a handler: "Disallowed operation called within global scope." */
+const isGlobalScopeRefusal = (error: unknown): boolean =>
+  error instanceof Error && /global scope/i.test(error.message);
+
 export function createDeferredTimers(
   base: Scheduler,
   now: () => number = () => Date.now(),
+  onError?: (error: unknown) => void,
 ): DeferredTimers {
   const held: Held[] = [];
   const running = new Set<Held>();
   const entries = new WeakMap<object, Held>();
 
-  const start = (entry: Held): boolean => {
+  // 'held' = workerd's global-scope refusal (try again later); 'failed' = any other error, already surfaced.
+  const start = (entry: Held, rethrow = false): 'started' | 'held' | 'failed' => {
     try {
       const timer: { handle: unknown } = { handle: undefined };
       timer.handle = base.setInterval(() => {
@@ -55,16 +62,28 @@ export function createDeferredTimers(
       entry.real = timer;
       entry.alive = now();
       running.add(entry);
-      return true;
-    } catch {
-      return false; // still global scope (or timers otherwise refused): stay held
+      return 'started';
+    } catch (error) {
+      if (isGlobalScopeRefusal(error)) {
+        return 'held'; // still global scope: stay held
+      }
+      // Anything else is a real failure: never swallow it. A caller-facing call with no sink rethrows (as the
+      // bare scheduler would); the capture-write path must never throw, so it only reports.
+      if (onError !== undefined) {
+        reportGuarded(onError, error); // a throwing/rejecting host sink must not break a capture write
+      } else if (rethrow) {
+        throw error;
+      }
+      return 'failed';
     }
   };
 
   const retry = (): void => {
     // Timers are refused for everyone or no one, so stop at the first refusal.
-    while (held.length > 0 && start(held[0] as Held)) {
-      held.shift();
+    while (held.length > 0) {
+      const outcome = start(held[0] as Held);
+      if (outcome === 'held') break;
+      held.shift(); // started, or failed and dropped (already reported)
     }
     for (const entry of [...running]) {
       // An earlier catch-up tick in this scan may have cleared this one (clearInterval removes it from `running`).
@@ -84,7 +103,7 @@ export function createDeferredTimers(
     }
     running.delete(entry);
     entry.real = undefined;
-    if (!start(entry)) {
+    if (start(entry) === 'held') {
       held.push(entry);
     }
     // The new timer lives only as long as the current request, which may be shorter than one period (it would
@@ -102,7 +121,7 @@ export function createDeferredTimers(
         const entry: Held = { callback, ms, alive: now() };
         const token = {};
         entries.set(token, entry);
-        if (!start(entry)) {
+        if (start(entry, true) === 'held') {
           held.push(entry);
         }
         return token;

@@ -326,7 +326,9 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
   // the default scheduler is wrapped so a refused tick is held until the first capture write. A started tick that workerd cancelled with its request is re-armed by the first write after two tick periods without a tick (#302). An injected
   // scheduler is the caller's and used as given.
   const deferred =
-    options.scheduler === undefined ? createDeferredTimers(defaultScheduler) : undefined;
+    options.scheduler === undefined
+      ? createDeferredTimers(defaultScheduler, undefined, options.onError)
+      : undefined;
   const scheduler = deferred?.scheduler ?? options.scheduler;
   const memoryStoreOptions = {
     maxRecordingTimeMs: maxRecordingTime * 1000,

@@ -246,6 +246,114 @@ describe('createDeferredTimers: re-arm never breaks a capture write and ticks on
       throw new Error('tick');
     }, 1000);
     clock.t = 2000;
+describe('createDeferredTimers: only the workerd global-scope refusal is held (#303)', () => {
+  const boom = new Error('boom: timers unavailable');
+  const failing = (): { scheduler: Scheduler } => ({
+    scheduler: {
+      setInterval() {
+        throw boom;
+      },
+      clearInterval() {},
+    },
+  });
+
+  it('reports a non-workerd setInterval failure through onError and does not hold it', () => {
+    const onError = vi.fn();
+    const t = createDeferredTimers(failing().scheduler, () => 0, onError);
+    expect(() => t.scheduler.setInterval(() => undefined, 1000)).not.toThrow();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+    t.retry(); // dropped: not retried, not reported again
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('rethrows a non-workerd failure from setInterval when there is no onError', () => {
+    const t = createDeferredTimers(failing().scheduler);
+    expect(() => t.scheduler.setInterval(() => undefined, 1000)).toThrow(boom);
+  });
+
+  it('a throwing or rejecting onError never breaks the capture-write retry', () => {
+    for (const sink of [
+      () => {
+        throw new Error('sink');
+      },
+      () => Promise.reject(new Error('sink')),
+    ]) {
+      const g = gatedScheduler();
+      const t = createDeferredTimers(g.scheduler, () => 0, sink);
+      t.scheduler.setInterval(() => undefined, 1000);
+      g.scheduler.setInterval = () => {
+        throw boom;
+      };
+      expect(() => t.retry()).not.toThrow();
+    }
+  });
+
+  it('a re-arm that fails for another reason is reported once and dropped, not held', () => {
+    const clock = { t: 0 };
+    const onError = vi.fn();
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t, onError);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    clock.t = 2000;
+    t.retry();
+    t.retry();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+  });
+
+  it('a re-arm failing with no onError never throws on the capture path and is dropped', () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(() => undefined, 1000);
+    const failingStart = vi.fn(() => {
+      throw boom;
+    });
+    g.scheduler.setInterval = failingStart;
+    clock.t = 2000;
+    expect(() => t.retry()).not.toThrow();
+    expect(() => t.retry()).not.toThrow();
+    expect(failingStart).toHaveBeenCalledOnce(); // dropped, not re-held
+  });
+
+  it('a non-Error throw is not mistaken for the global-scope refusal', () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw 'Disallowed operation called within global scope.';
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a held interval whose retry fails for another reason is reported (never thrown) and dropped', () => {
+    const onError = vi.fn();
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0, onError);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    expect(() => t.retry()).not.toThrow();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(boom);
+    t.retry();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a held interval failing on retry with no onError is swallowed on the capture path', () => {
+    const g = gatedScheduler();
+    const t = createDeferredTimers(g.scheduler, () => 0);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    expect(() => t.retry()).not.toThrow();
     expect(() => t.retry()).not.toThrow();
   });
 });
