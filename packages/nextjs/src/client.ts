@@ -134,8 +134,10 @@ export function createOnRouterTransitionStart(
       // The launch is still being built (the first soft navigation can precede it): hold the transition
       // until it settles, keeping the time it really happened. A failed launch leaves no client.
       const pending = getCarrierPendingLaunch();
-      if (pending === undefined || held >= MAX_HELD_TRANSITIONS) return;
+      if (pending === undefined) return;
+      if (held >= MAX_HELD_TRANSITIONS) return;
       held++;
+      // `Date.now()`: the client (and its injectable clock) does not exist yet, so the wall clock is the only source.
       const timestamp = Date.now();
       void pending.then(
         () => {

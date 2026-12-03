@@ -250,6 +250,42 @@ describe('createOnRouterTransitionStart', () => {
       expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
     });
 
+    it('transitions with no client and no pending launch consume no held budget', async () => {
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS + 1; i++) handler(`/none${i}`, 'push');
+      let resolve: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolve = r)));
+      handler('/held', 'push');
+      launched = true;
+      resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
+    it('a rejected pending launch also frees the held budget', async () => {
+      let rejectFirst: (e: Error) => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((_, rej) => (rejectFirst = rej)));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS; i++) handler(`/a${i}`, 'push');
+      rejectFirst(new Error('failed'));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      let resolve: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolve = r)));
+      handler('/after', 'push');
+      launched = true;
+      resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
     it('drops the held transition when the client is still absent after the launch settles', async () => {
       setCarrierPendingLaunch(Promise.resolve());
       const getClient = vi.fn<() => undefined>(() => undefined);
