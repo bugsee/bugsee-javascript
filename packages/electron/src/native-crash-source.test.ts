@@ -495,7 +495,7 @@ describe('createElectronNativeCrashSource', () => {
           expect(out.withheld).toEqual(['w.dmp']);
           t += 1000; // far beyond the 200 ms stability window and the 1000 ms quiet window
         }
-        // still 29 s after the last (mtime untouched): withheld
+        // 28 s old now (mtime untouched), still under the 30 s cap: withheld
         t += 22_000;
         expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
       });
@@ -517,6 +517,20 @@ describe('createElectronNativeCrashSource', () => {
         fs.mtimes.set(W, t + 30_000);
         expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
         fs.mtimes.set(W, t + 30_001);
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+      });
+
+      it('empty-then-content with an UNCHANGED mtime (NTFS may not move it) is still withheld until 200 ms of stability', () => {
+        const fs = fakeFs({ [W]: [] });
+        const source = mk(fs);
+        fs.mtimes.set(W, t - 5000);
+        source.harvest(marker()); // observed empty
+        t += 100;
+        fs.store.set(W, new Uint8Array([1, 2, 3])); // content lands, mtime untouched
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual([]); // seen changing: the old mtime must not release it
+        t += 199;
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+        t += 1;
         expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
       });
 

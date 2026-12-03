@@ -37,9 +37,9 @@ const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
 /**
  * Windows Crashpad creates `reports/<uuid>.dmp` DIRECTLY (no `new/` stage, no atomic rename), so a dump there
  * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) for at
- * least STABLE_MS across this source's harvests (never for an EMPTY file, see EMPTY_MAX_AGE_MS); or, if this source never saw it change, when its mtime is at
+ * least STABLE_MS across this source's harvests; or, if this source never saw it change, when its mtime is at
  * least QUIET_MS old (a finished dump from a dead run) or more than QUIET_MS ahead of the clock (the clock was
- * set back; a smaller lead is rounding of a live write). Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
+ * set back; a smaller lead is rounding of a live write). An EMPTY file follows neither rule: see EMPTY_MAX_AGE_MS. Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
  * the live handler never mistakes them for new dumps.
  */
 const REPORTS_DIR = 'reports';
@@ -144,7 +144,7 @@ export function createElectronNativeCrashSource(
                 const stale = (limit: number): boolean => age >= limit || age < -limit;
                 const releasable =
                   size === 0
-                    ? stale(EMPTY_MAX_AGE_MS) // an empty file is never "stable": the writer has not begun
+                    ? stale(EMPTY_MAX_AGE_MS) // an empty file is never "stable" nor "quiet": the writer has not begun
                     : (!changed && stale(QUIET_MS)) || at - since >= STABLE_MS;
                 if (!releasable) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
