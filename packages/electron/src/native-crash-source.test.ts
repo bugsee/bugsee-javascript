@@ -484,6 +484,58 @@ describe('createElectronNativeCrashSource', () => {
       ).toEqual([]);
     });
 
+    describe('an EMPTY reports/ dump (Crashpad creates the file before it writes the minidump)', () => {
+      it('is withheld however long it stays unchanged within the age cap', () => {
+        const fs = fakeFs({ [W]: [] });
+        const source = mk(fs);
+        fs.mtimes.set(W, t - 10);
+        for (let i = 0; i < 6; i++) {
+          const out = source.harvest(marker());
+          expect(out.map((d) => d.name)).toEqual([]);
+          expect(out.withheld).toEqual(['w.dmp']);
+          t += 1000; // far beyond the 200 ms stability window and the 1000 ms quiet window
+        }
+        // still 29 s after the last (mtime untouched): withheld
+        t += 22_000;
+        expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
+      });
+
+      it('is released only once its mtime is at least 30 s old (a stale leftover must not hold the marker)', () => {
+        const fs = fakeFs({ [W]: [] });
+        const source = mk(fs);
+        fs.mtimes.set(W, t - 29_999);
+        expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
+        fs.mtimes.set(W, t - 30_000);
+        const out = source.harvest(marker());
+        expect(out.map((d) => d.name)).toEqual(['w.dmp']);
+        expect(out.withheld).toBeUndefined();
+      });
+
+      it('is also released when its mtime is more than 30 s in the future (clock set back)', () => {
+        const fs = fakeFs({ [W]: [] });
+        const source = mk(fs);
+        fs.mtimes.set(W, t + 30_000);
+        expect(source.harvest(marker()).withheld).toEqual(['w.dmp']);
+        fs.mtimes.set(W, t + 30_001);
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+      });
+
+      it('once content appears the normal rules apply: withheld until unchanged for 200 ms', () => {
+        const fs = fakeFs({ [W]: [] });
+        const source = mk(fs);
+        fs.mtimes.set(W, t - 10);
+        source.harvest(marker());
+        t += 500;
+        fs.store.set(W, new Uint8Array([1, 2, 3])); // the minidump lands
+        fs.mtimes.set(W, t);
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+        t += 199;
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual([]);
+        t += 1;
+        expect(source.harvest(marker()).map((d) => d.name)).toEqual(['w.dmp']);
+      });
+    });
+
     it('a TRANSIENT stat failure keeps the observation history (a dump seen growing is still not released by its old mtime)', () => {
       const base = fakeFs({ [W]: [1] });
       let busy = false;

@@ -37,7 +37,7 @@ const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
 /**
  * Windows Crashpad creates `reports/<uuid>.dmp` DIRECTLY (no `new/` stage, no atomic rename), so a dump there
  * may still be being written. Such a dump is only handed out once it is STABLE: unchanged (size + mtime) for at
- * least STABLE_MS across this source's harvests; or, if this source never saw it change, when its mtime is at
+ * least STABLE_MS across this source's harvests (never for an EMPTY file, see EMPTY_MAX_AGE_MS); or, if this source never saw it change, when its mtime is at
  * least QUIET_MS old (a finished dump from a dead run) or more than QUIET_MS ahead of the clock (the clock was
  * set back; a smaller lead is rounding of a live write). Withheld names are reported on the result (`withheld`) so recovery keeps its marker and
  * the live handler never mistakes them for new dumps.
@@ -45,6 +45,13 @@ const TRANSIENT_READ_ERRORS = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
 const REPORTS_DIR = 'reports';
 const QUIET_MS = 1000;
 const STABLE_MS = 200;
+/**
+ * Crashpad CREATES the (empty) `reports/<uuid>.dmp` and only later, after converting the snapshot, writes the
+ * minidump into it, so an empty file that merely sits unchanged is NOT stable. It is released only by this much
+ * mtime age (or clock-set-back lead), so a stale empty leftover cannot hold the recovery marker until the
+ * 7-day sweep.
+ */
+const EMPTY_MAX_AGE_MS = 30_000;
 
 /** The minimal filesystem seam the source needs (real impl = node:fs; a fake in tests). */
 export interface CrashDumpFs {
@@ -134,8 +141,12 @@ export function createElectronNativeCrashSource(
                 // a dump from before the change is finished. A smaller lead is just sub-millisecond rounding of a
                 // live write (mtimeMs is fractional, Date.now() is not), so it is withheld like any fresh dump.
                 const age = at - mtimeMs;
-                const finishedByMtime = !changed && (age >= QUIET_MS || age < -QUIET_MS);
-                if (!finishedByMtime && at - since < STABLE_MS) {
+                const stale = (limit: number): boolean => age >= limit || age < -limit;
+                const releasable =
+                  size === 0
+                    ? stale(EMPTY_MAX_AGE_MS) // an empty file is never "stable": the writer has not begun
+                    : (!changed && stale(QUIET_MS)) || at - since >= STABLE_MS;
+                if (!releasable) {
                   withheld.push(name); // possibly still being written: not final until it stops changing
                   continue;
                 }
