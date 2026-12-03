@@ -8,12 +8,16 @@ import type { CaptureStore, Scheduler } from '@bugsee/core';
 // The wrapper makes the scheduler tolerant: a refused `setInterval` is HELD, and re-attempted on the next
 // capture WRITE (see `retryOnAdd`). A write is the trigger because captures only happen once the isolate runs
 // request code, and every adapter funnels through the store — Nuxt/Nitro, for one, never opens a request
-// context, so a per-request hook would miss it. Outside global scope this is a straight pass-through.
+// context, so a per-request hook would miss it. Outside global scope this is a pass-through, except that a write
+// which finds a started interval silent for two periods re-arms it and ticks once (#302, see `STALE_PERIODS`).
 
 export interface DeferredTimers {
   /** Hand to the client: a `setInterval` that never throws from global scope. */
   scheduler: Scheduler;
-  /** Re-attempt every held interval (cheap no-op when none is held). */
+  /**
+   * Re-attempt every held interval, and re-arm any started interval gone silent for two periods (a cheap
+   * scan of the few running intervals otherwise).
+   */
   retry(): void;
 }
 

@@ -245,6 +245,22 @@ describe('createDeferredTimers: a refused re-arm then clearInterval (#302)', () 
   });
 });
 
+describe('createDeferredTimers: the staleness threshold scales with the interval period (#302)', () => {
+  it("re-arms at two of THIS interval's periods, not a fixed duration", () => {
+    const clock = { t: 0 };
+    const g = gatedScheduler();
+    g.state.inGlobalScope = false;
+    const t = createDeferredTimers(g.scheduler, () => clock.t);
+    t.scheduler.setInterval(() => undefined, 250);
+    clock.t = 499;
+    t.retry();
+    expect(g.state.started).toHaveLength(1);
+    clock.t = 500;
+    t.retry();
+    expect(g.state.started).toHaveLength(2);
+  });
+});
+
 describe('createDeferredTimers: production clock (#302)', () => {
   it('defaults to the wall clock: a re-arm happens once Date.now has advanced two periods', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
