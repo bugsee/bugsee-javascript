@@ -108,7 +108,7 @@ export function createElectronNativeCrashSource(
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   // `reports/` dumps seen on the previous harvest (path -> signature "size:mtime" + when that signature was
-  // first seen, + whether it was ever seen to change). A harvest rebuilds its own dump dir's `reports/` entries
+  // first seen, on the monotonic clock). A path being present here means this source is WATCHING it. A harvest rebuilds its own dump dir's `reports/` entries
   // (so a vanished dump is forgotten) and keeps the other dirs'.
   let observed = new Map<string, { signature: string; since: number }>();
 
