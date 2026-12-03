@@ -1,13 +1,13 @@
 // Real SvelteKit 3 + @sveltejs/adapter-cloudflare 9 on REAL workerd (via `wrangler dev`, local mode).
 //
 // Adapter 9 hands a handler NO `event.platform`, so @bugsee/sveltekit/edge must reach a request-scoped
-// `waitUntil` through the built-in `cloudflare:workers` module. Unit tests mock that module; this proves the
-// REAL combination builds, boots on workerd and captures: a thrown endpoint is reported inside the edge context
-// and its bundle reaches the collector. Scope, honestly: `wrangler dev` keeps a long-lived isolate, so this is NOT
-// an I/O-freeze proof of `waitUntil` (that lives in instrumentation-tests/test/sveltekit-edge-waituntil.e2e.ts,
-// Miniflare `dispatchFetch`). What it does pin: without a context from the `cloudflare:workers` loader (verified
-// by hand with the loader disabled) the incident is not uploaded at all, and the SDK's "no waitUntil" warning
-// (which a working import must not emit) is absent from the worker log.
+// `waitUntil` through the built-in `cloudflare:workers` module. Unit tests mock that module; this is a smoke that
+// the REAL combination builds, boots on workerd and works end to end: a thrown endpoint is reported by
+// `handleErrorWithBugsee` (mechanism `http-error`) and its bundle reaches the collector. Scope, honestly: it does
+// NOT prove `waitUntil` (`wrangler dev` keeps a long-lived isolate, and the fixture sets no AsyncLocalStorage, so
+// per-request context attributes are not asserted either); the `waitUntil` freeze proof is
+// instrumentation-tests/test/sveltekit-edge-waituntil.e2e.ts (Miniflare `dispatchFetch`). The worker log is
+// only checked for the absence of the SDK's own "no waitUntil" warning, a best-effort signal.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
