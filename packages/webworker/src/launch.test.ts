@@ -938,6 +938,10 @@ describe('launch (webworker)', () => {
     const url = 'https://app.test/worker.js';
     const withLocation = (s: ReturnType<typeof fakeScope>) =>
       Object.assign(s.scope, { location: { href: url } });
+    // BroadcastChannel delivery is asynchronous and its latency is the machine's, not ours: a fixed sleep is a race (#307).
+    // A POSITIVE expectation (a message that must arrive) polls until it holds; `settle` is only for NEGATIVE ones
+    // (nothing may arrive), where a late message can make the assertion pass wrongly but never fail it spuriously.
+    const eventually = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 10 });
     const settle = () => new Promise((r) => setTimeout(r, 40));
 
     it('announces itself to a page observer while crash detection is on, and withdraws on stop', async () => {
@@ -945,12 +949,15 @@ describe('launch (webworker)', () => {
       page.start();
       const s = fakeScope();
       const client = launch('tok', baseOptions({ globalScope: withLocation(s) }));
-      await settle();
-      expect(page.owns(url)).toBe(true);
-      await client.stop();
-      await settle();
-      expect(page.owns(url)).toBe(false);
-      page.stop();
+      try {
+        await eventually(() => expect(page.owns(url)).toBe(true));
+        await client.stop();
+        await eventually(() => expect(page.owns(url)).toBe(false));
+      } finally {
+        // a failed poll must not leave an announcer running: its late message would break the next test
+        await client.stop();
+        page.stop();
+      }
     });
 
     it('forwards a failing channel to onError', () => {
