@@ -366,6 +366,31 @@ describe('createDeferredTimers: only the workerd global-scope refusal is held (#
     expect(onError).toHaveBeenCalledOnce();
   });
 
+  it('a failure reported to an onError that writes a capture (re-entering retry) is reported once', () => {
+    const g = gatedScheduler();
+    let t: ReturnType<typeof createDeferredTimers>;
+    const onError = vi.fn(() => t.retry());
+    t = createDeferredTimers(g.scheduler, () => 0, onError);
+    t.scheduler.setInterval(() => undefined, 1000);
+    g.scheduler.setInterval = () => {
+      throw boom;
+    };
+    t.retry();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('matches the workerd refusal case-insensitively', () => {
+    const onError = vi.fn();
+    const base: Scheduler = {
+      setInterval() {
+        throw new Error('DISALLOWED OPERATION CALLED WITHIN GLOBAL SCOPE');
+      },
+      clearInterval() {},
+    };
+    createDeferredTimers(base, () => 0, onError).scheduler.setInterval(() => undefined, 1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('a non-Error throw is not mistaken for the global-scope refusal', () => {
     const onError = vi.fn();
     const base: Scheduler = {

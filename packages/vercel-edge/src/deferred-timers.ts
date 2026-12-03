@@ -78,9 +78,13 @@ export function createDeferredTimers(
   const retry = (): void => {
     // Timers are refused for everyone or no one, so stop at the first refusal.
     while (held.length > 0) {
-      const outcome = start(held[0] as Held);
-      if (outcome === 'held') break;
-      held.shift(); // started, or failed and dropped (already reported)
+      // Taken off the queue BEFORE starting: a failure is reported to onError, which may itself write a capture
+      // (console.error) and re-enter retry(); the entry must not be attempted, or reported, twice.
+      const entry = held.shift() as Held;
+      if (start(entry) === 'held') {
+        held.unshift(entry);
+        break;
+      }
     }
     for (const entry of [...running]) {
       // An earlier catch-up tick in this scan may have cleared this one (clearInterval removes it from `running`).
