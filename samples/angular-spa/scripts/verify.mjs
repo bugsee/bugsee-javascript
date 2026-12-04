@@ -245,8 +245,8 @@ async function main() {
   record('app-attachment-download', 'Expense detail shows a download link for the attachment', attachmentDownload === 1);
 
   // HttpClient (XHR) network capture — wire-level. The app's real
-  // CRUD above (`core/expense.service.ts`, `provideHttpClient()` with no `withFetch()`) just issued
-  // several `/api/expenses` requests through Angular's default XHR backend. Force a report right now
+  // CRUD above (`core/expense.service.ts`, `provideHttpClient(withXhr())`) just issued
+  // several `/api/expenses` requests through Angular's XHR backend. Force a report right now
   // (via `window.__bugsee`) so its network.json necessarily includes them, then inspect the tee'd copy
   // of the UPLOADED bundle directly — closing the gap the earlier build only had `SANGULAR-7` (an
   // EXCEPTION report, not a network entry) to go on.
@@ -256,7 +256,11 @@ async function main() {
   const httpClientBundle = await waitForBundle(
     (b) => b.bundle?.request?.summary === 'S7: wire-level marker for the HttpClient network entry',
   );
-  const httpClientEntry = httpClientBundle?.bundle?.network?.find((n) => n.url?.includes('/api/expenses'));
+  // `mechanism` pins the capture path: it must be the XHR interceptor, not fetch (Angular 21+ would
+  // silently default HttpClient to fetch without `withXhr()`).
+  const httpClientEntry = httpClientBundle?.bundle?.network?.find(
+    (n) => n.url?.includes('/api/expenses') && n.mechanism === 'xhr',
+  );
   record(
     'app-httpclient-network-wire',
     'HttpClient (XHR) CRUD traffic actually appears as a network entry in the UPLOADED bundle',

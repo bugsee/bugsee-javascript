@@ -57,8 +57,8 @@ the `ngOriginalError` unwrap path, `createBugseeRenderTracker`, `routePatternFro
 `setRouteNameFromRouter`) and a set of fixtures for an error thrown in a component, in a service, inside
 an RxJS pipeline, and inside an `HttpClient` call.
 
-The app's real CRUD (`core/expense.service.ts`) goes through Angular's `HttpClient` with the **default
-XHR backend** (`provideHttpClient()` — deliberately **not** `withFetch()`, see `app.config.ts`) — a
+The app's real CRUD (`core/expense.service.ts`) goes through Angular's `HttpClient` with the **XHR
+backend** (`provideHttpClient(withXhr())` — Angular 21+ defaults to fetch, so XHR is requested explicitly, see `app.config.ts`) — a
 different network-capture code path from the raw `fetch`/XHR/SSE controls in the Scenario panel, and
 confirmed distinctly captured (a `Handled HttpErrorResponse`).
 
