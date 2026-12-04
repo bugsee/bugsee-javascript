@@ -761,40 +761,6 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     ).toEqual([10_300, 10_300]);
   });
 
-  it('a record arriving after the gap but BEFORE the late tick does not refresh the stale part', async () => {
-    const { clock, set } = mutableClock(10_000);
-    const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 5000 });
-    set(10_200);
-    store.add({ type: 'log', timestamp: 10_200, serialized: 'stale' });
-    set(100_000); // resumed: a record lands before the overdue tick runs
-    store.add({ type: 'log', timestamp: 100_000, serialized: 'fresh' });
-    expect(parts(backend).find((p) => p.number === 0)?.end).toBe(10_200); // closed at its own last activity
-    store.tick(100_100); // the tick evicts it
-    expect(await logsOf(store)).toEqual(['fresh']);
-    expect(parts(backend).find((p) => p.number === 0)).toBeUndefined();
-  });
-
-  it('does not rotate on add when the overdue part holds nothing (the record just lands in it)', () => {
-    const { clock, set } = mutableClock(10_000);
-    const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 5000 });
-    set(100_000);
-    store.add({ type: 'log', timestamp: 100_000, serialized: 'first' });
-    expect(parts(backend).map((p) => p.number)).toEqual([0]);
-  });
-
-  it('rotates on add when only an open visual part holds records', async () => {
-    const { clock, set } = mutableClock(10_000);
-    const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
-    set(10_300);
-    store.add({ type: 'replay', timestamp: 10_300, serialized: 'v', anchor: true });
-    set(100_000);
-    store.add({ type: 'log', timestamp: 100_000, serialized: 'fresh' });
-    expect(parts(backend).find((p) => p.number === 0)?.end).toBe(10_300);
-  });
-
   it('follows a deliberately slower tick cadence: 5 s ticks are on time, a gap of twice that is not', () => {
     const { clock, set } = mutableClock(10_000);
     const backend = createMemoryChunkBackend();
@@ -811,28 +777,6 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     store.add({ type: 'log', timestamp: 21_000, serialized: 'c' });
     store.tick(40_000); // 20 s since it opened: overdue even for 5 s ticks
     expect(parts(backend)[2]?.end).toBe(21_000);
-  });
-
-  it('closes every keyed visual lane at the same end when an add rotates the overdue part', () => {
-    const { clock, set } = mutableClock(10_000);
-    const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
-    set(10_300);
-    store.add({ type: 'replay', timestamp: 10_300, serialized: 'v', anchor: true, lane: 'w1' });
-    store.tick(11_000); // closes lane w1's part; a fresh data part opens
-    set(11_100);
-    store.add({ type: 'replay', timestamp: 11_100, serialized: 'v', anchor: true, lane: 'w2' });
-    store.add({ type: 'replay', timestamp: 11_100, serialized: 'e', lane: 'w3' });
-    set(100_000);
-    store.add({ type: 'log', timestamp: 100_000, serialized: 'fresh' });
-    expect(parts(backend).map((p) => [p.number, p.end])).toEqual([
-      [0, 11_000],
-      [1, 11_000],
-      [2, 11_100],
-      [3, 11_100],
-      [4, 11_100],
-      [5, undefined],
-    ]);
   });
 
   it('a burst of quick ticks does not shrink the cadence below one period', () => {
@@ -977,18 +921,6 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     }
   });
 
-  it('a modestly ahead-stamped record (3 s) leaves no inverted part', () => {
-    const { clock } = mutableClock(10_000);
-    const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
-    store.add({ type: 'log', timestamp: 10_100, serialized: 'a' });
-    store.add({ type: 'log', timestamp: 13_000, serialized: 'ahead' });
-    store.tick(11_000);
-    for (const part of parts(backend)) {
-      expect(part.end === undefined || part.end >= part.start).toBe(true);
-    }
-  });
-
   it('ignores a non-finite stamp: it neither rotates nor corrupts the part end', async () => {
     const { clock, set } = mutableClock(10_000);
     const backend = createMemoryChunkBackend();
@@ -1001,12 +933,21 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     expect(await logsOf(store)).toEqual(['a', 'nan']);
   });
 
-  it('a quiet stretch under twice the cadence does not split the part', () => {
-    const { clock } = mutableClock(10_000);
+  it('ahead-stamped and non-finite records never freeze eviction or invert a part', async () => {
+    const { clock, set } = mutableClock(10_000);
     const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
-    store.add({ type: 'log', timestamp: 10_100, serialized: 'a' });
-    store.add({ type: 'log', timestamp: 11_700, serialized: 'b' }); // 1.6 s later: not an idle gap
-    expect(parts(backend).map((p) => p.number)).toEqual([0]);
+    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 10_000 });
+    store.add({ type: 'log', timestamp: 1e13, serialized: 'far' });
+    store.add({ type: 'log', timestamp: 1e13 + 5000, serialized: 'farther' });
+    store.add({ type: 'log', timestamp: Number.POSITIVE_INFINITY, serialized: 'inf' });
+    for (let t = 11_000; t <= 130_000; t += 1000) {
+      set(t);
+      store.tick(t);
+    }
+    expect(parts(backend).length).toBeLessThan(20); // old parts are still evicted
+    for (const part of parts(backend)) {
+      expect(part.end === undefined || part.end >= part.start).toBe(true);
+    }
+    expect(await logsOf(store)).toEqual([]);
   });
 });

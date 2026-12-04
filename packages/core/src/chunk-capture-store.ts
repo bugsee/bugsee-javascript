@@ -340,24 +340,14 @@ export function createChunkCaptureStore(
   return {
     add(record: StoredEntry): void {
       // The record's own stamp is the activity time: `add` must never read the clock (a host such as Next's cacheComponents
-      // prerender rejects `Date.now()` on the capture path, and every producer already stamps its records).
+      // prerender rejects `Date.now()` on the capture path, and every producer already stamps its records). It is only
+      // ever used CLAMPED by the tick (an ahead or non-finite stamp cannot move time), and `add` never rotates or evicts.
+      // Known limit: a record that lands after an idle gap but BEFORE the late tick refreshes the stale part's activity.
       const stamp = record.timestamp;
       const stamped = Number.isFinite(stamp);
       if (VISUAL_TYPES.has(record.type)) {
         // A lane that records again is no longer retiring.
         retired.delete(record.lane ?? '');
-      }
-      // A record that lands after a quiet stretch of at least twice the cadence (an idle gap whose tick is still to come)
-      // must not refresh the stale part's activity and drag its old records along: close the stale part at its own last
-      // activity first (#313). Nothing is evicted here (the tick does that, on a real clock reading), and the new part
-      // starts at that end, never at the record's stamp (an ahead-stamped record must not move time).
-      if (
-        (dataPart.count > 0 || [...openVisual.values()].some((v) => v.count > 0)) &&
-        stamp - activityEnd() >= 2 * cadenceMs
-      ) {
-        const end = activityEnd();
-        closeOpenParts(end);
-        dataPart = openNewPart(end, 'data');
       }
       const part = partFor(record);
       const size = backend.appendEntry(part.ref, record);
