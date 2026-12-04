@@ -5,7 +5,7 @@
 // debug-id registration global are injected seams (browser passes its multi-engine parser).
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
 import { applyDebugIds } from './debug-id';
-import { isErrorLike, readField, stringField } from './error-like';
+import { aggregateMembersOf, isErrorLike, readField, stringField } from './error-like';
 import { type FrameContext, parseV8Stack, type StackFrame } from './stack';
 
 /** A crash.json stack frame: an Android-parity `trace` string + the structured `data` the worker
@@ -66,8 +66,11 @@ export interface CrashException {
   domain?: string;
   frames: CrashFrame[];
   cause?: CrashException;
-  /** The members of an `AggregateError` (Android `suppressed`): bounded, each shaped like this exception. Absent when there are none. */
-  suppressed?: CrashException[];
+  /**
+   * A synthetic link for a thrown NON-Error `cause`: shown to the developer, never part of the grouping signature (the worker skips a
+   * `display_only` cause in `common._construct_signature`), so adding it cannot regroup issues that already exist.
+   */
+  display_only?: boolean;
 }
 
 /** The crash.json bundle file — the Android managed-exception container the worker reads. */
@@ -209,6 +212,7 @@ export function isUserFrame(frame: StackFrame): boolean {
 }
 
 /**
+ * @internal shared by the platform packages; not part of the public API.
  * The error's stack as a string, else undefined. `stack` is writable and engines disagree on its type, so an object, a number or null
  * there used to throw out of `parseStack(...).split` and take the report with it; a throwing getter is contained the same way.
  */
@@ -259,27 +263,14 @@ function buildException(
     if (cause !== undefined) {
       exception.cause = cause;
     }
-    const errors = readField(error, 'errors');
-    if (Array.isArray(errors)) {
-      const members = errors
-        .slice(0, MAX_SUPPRESSED)
-        .map(link)
-        .filter((member): member is CrashException => member !== undefined);
-      if (members.length > 0) {
-        exception.suppressed = members;
-      }
-    }
   }
   return exception;
 }
 
-/** Members of an `AggregateError` that ship; the rest are dropped (Android bounds `suppressed` the same way). */
-const MAX_SUPPRESSED = 10;
-
 /**
- * One link of the chain below an exception (its `cause`, or a member of its `errors`). An error-like value is built like the outer
+ * One link of the chain below an exception (its `cause`). An error-like value is built like the outer
  * one; ANYTHING ELSE that was thrown (a string, an object) becomes a synthetic exception, because dropping it lost "why" exactly
- * where a wrapper had preserved it. Each object is visited once across `cause` AND `errors` (a shared node, a cycle).
+ * where a wrapper had preserved it. Each object is visited once (a shared node, a cycle).
  */
 function linkOf(
   value: unknown,
@@ -290,6 +281,7 @@ function linkOf(
   enrichFrames: FrameEnricher | undefined,
 ): CrashException | undefined {
   if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string' && value.trim() === '') return undefined; // a blank cause says nothing
   if (typeof value === 'object' || typeof value === 'function') {
     if (seen.has(value)) return undefined;
     seen.add(value);
@@ -355,7 +347,8 @@ function syntheticException(
   // Through the SAME conversion a real Error's frames take, so a synthetic frame is indistinguishable
   // downstream: it carries `trace`, the `user` classification and any debug-id, and symbolicates the
   // same way.
-  const reason = renderThrowable(value);
+  const isLink = depth > 0;
+  const reason = isLink ? renderLinkReason(value) : renderThrowable(value);
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
@@ -363,6 +356,9 @@ function syntheticException(
   const exception: CrashException = { name: typeTag(value), frames: located.map(toCrashFrame) };
   if (reason !== '') {
     exception.reason = reason;
+  }
+  if (isLink) {
+    exception.display_only = true;
   }
   return exception;
 }
@@ -413,16 +409,34 @@ const isOpaque = (value: object): boolean =>
 function renderThrowable(value: unknown): string {
   const text = renderThrowableUnbounded(value);
   if (text.trim() === '') return '';
-  return text.length > REASON_LIMIT ? `${text.slice(0, REASON_LIMIT - 1)}\u2026` : text;
+  return text.length > REASON_LIMIT ? `${cutAt(text, REASON_LIMIT - 1)}\u2026` : text;
 }
 
 const REASON_LIMIT = 1024;
 
+/** `text` cut to `end` UTF-16 units, backing off one when the cut would leave half of a surrogate pair (a lone surrogate is not valid UTF-8). */
+function cutAt(text: string, end: number): string {
+  const last = text.charCodeAt(end - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
+/**
+ * The reason of a synthetic LINK (a non-Error `cause`): a message when the value has one, else nothing. Never the value's JSON: an
+ * object found behind a wrapper's `cause` is request/response/config data and can hold credentials, and unlike the top-level thrown
+ * value (the application's own choice to throw it) nobody chose to report it.
+ */
+function renderLinkReason(value: unknown): string {
+  if (typeof value === 'object' && value !== null) {
+    const message = stringField(value, 'message');
+    return message.trim() === '' ? '' : renderThrowable({ message });
+  }
+  return renderThrowable(value);
+}
+
 function renderThrowableUnbounded(value: unknown): string {
   // A function is NAMED, never printed: `String(fn)` is the application's source text, which must not leave the page.
   if (typeof value === 'function') {
-    const name = (value as { name?: unknown }).name;
-    return typeof name === 'string' ? name : '';
+    return stringField(value, 'name'); // guarded: a class with a throwing static `name` getter, or a Proxy
   }
   if (typeof value === 'object' && value !== null) {
     try {
@@ -443,7 +457,7 @@ function renderThrowableUnbounded(value: unknown): string {
 const DESCRIBE_LIMIT = 256;
 
 const clip = (text: string): string =>
-  text.length > DESCRIBE_LIMIT ? `${text.slice(0, DESCRIBE_LIMIT - 1)}…` : text;
+  text.length > DESCRIBE_LIMIT ? `${cutAt(text, DESCRIBE_LIMIT - 1)}…` : text;
 
 /**
  * One line for a thrown or rejected value, for a report SUMMARY. `String(value)` printed a plain object
@@ -453,6 +467,42 @@ const clip = (text: string): string =>
  * application's). Bounded to 256 characters, and never throws: a hostile getter or a circular object
  * falls back to the engine's own tag.
  */
+/**
+ * A thrown value found BEHIND another error (a `cause`, a member of an AggregateError), for a report DESCRIPTION line: a primitive keeps
+ * its text, an object is its class and message only. Never the object's JSON; see {@link renderLinkReason}.
+ */
+export function describeCauseValue(value: unknown): string {
+  if (typeof value === 'object' && value !== null) {
+    const tag = typeTag(value);
+    const message = renderLinkReason(value);
+    return clip(message === '' ? tag : `${tag}: ${message}`);
+  }
+  return describeThrown(value);
+}
+
+/**
+ * `Suppressed:` description lines for the members of an `AggregateError` (`Promise.any`): the stack when a member has one, else its
+ * message; a non-Error member by class and message. In the DESCRIPTION, not crash.json: the worker signs `suppressed` with
+ * unsymbolicated frames, which would change grouping on every deploy. Empty for anything that is not a real aggregate.
+ */
+export function describeSuppressed(error: unknown): string[] {
+  return aggregateMembersOf(error).map(
+    (member) =>
+      `Suppressed: ${isErrorLike(member) ? (stackOf(member) ?? stringField(member, 'message')) : describeCauseValue(member)}`,
+  );
+}
+
+/** `description` with the aggregate's {@link describeSuppressed} lines appended (a report's description for an Error). */
+export function withSuppressed(
+  description: string | undefined,
+  error: unknown,
+): string | undefined {
+  const lines = describeSuppressed(error);
+  return lines.length === 0
+    ? description
+    : [description ?? '', ...lines].filter(Boolean).join('\n');
+}
+
 export function describeThrown(value: unknown): string {
   try {
     if (typeof value === 'function') {

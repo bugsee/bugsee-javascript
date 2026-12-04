@@ -16,6 +16,18 @@ const foreignError = (message: string, stack: string): Error => {
   return error;
 };
 
+const hostileError = (): Error => {
+  const error = new Error('x');
+  for (const key of ['name', 'message']) {
+    Object.defineProperty(error, key, {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+  }
+  return error;
+};
+
 function fakeTarget() {
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const target: EdgeGlobalEvents = {
@@ -67,6 +79,52 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(requests[0]?.report.summary).toBe('from a vm');
     expect(requests[0]?.report.description).toContain('job');
     expect((requests[0]?.report.crash as CrashJson).exception.name).toBe('TypeError');
+  });
+
+  it('describes an Event rejection and unwraps an ErrorEvent to its error', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', { reason: { [Symbol.toStringTag]: 'Event', type: 'abort' } });
+    const inner = new TypeError('socket');
+    inner.stack = 'TypeError: socket\n    at open (worker.js:2:2)';
+    t.emit('unhandledrejection', {
+      reason: { [Symbol.toStringTag]: 'ErrorEvent', error: inner, message: 'socket' },
+    });
+    expect(requests.map((r) => r.report.summary)).toEqual(['Event: abort', 'socket']);
+  });
+
+  it('never throws out of the global listener, even when reading the reason throws', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    const hostile = {
+      get reason(): never {
+        throw new Error('hostile');
+      },
+    };
+    expect(() => t.emit('unhandledrejection', hostile)).not.toThrow();
+    expect(requests).toHaveLength(0);
+  });
+
+  it('still reports a rejection Error whose name and message getters throw', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', { reason: hostileError() });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('');
+  });
+
+  it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {
+    const member = new Error('member one');
+    member.stack = 'Error: member one\n    at job (/app/job.js:2:2)';
+    const agg = new AggregateError([member, 'plain'], 'All promises were rejected');
+    agg.stack = 'AggregateError: All promises were rejected\n    at any (/app/any.js:1:1)';
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', { reason: agg });
+    const description = requests[0]?.report.description ?? '';
+    expect(description).toContain('at any (/app/any.js:1:1)');
+    expect(description).toContain('Suppressed: Error: member one\n    at job (/app/job.js:2:2)');
+    expect(description).toContain('Suppressed: plain');
   });
 
   it('registers on the global unhandledrejection event + removes on stop', () => {

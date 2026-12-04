@@ -82,6 +82,59 @@ describe('printFatal', () => {
     expect(written[1]).toContain('plain');
   });
 
+  // This runs INSIDE the SDK's own uncaughtException/unhandledRejection listener, where a throw is fatal (exit 7, no upload, the real
+  // reason never printed): it must never throw, whatever was thrown.
+  it.each([
+    ['an object with no prototype', () => Object.create(null)],
+    [
+      'a revoked proxy',
+      () => {
+        const revoked = Proxy.revocable({}, {});
+        revoked.revoke();
+        return revoked.proxy;
+      },
+    ],
+    [
+      'an object whose toString throws',
+      () => ({
+        toString() {
+          throw new Error('hostile');
+        },
+      }),
+    ],
+  ])('never throws on %s', (_label, make) => {
+    const written: string[] = [];
+    expect(() => printFatal('x', make(), (t) => written.push(t))).not.toThrow();
+    expect(written).toHaveLength(1);
+    expect(written[0]?.startsWith('x ')).toBe(true);
+  });
+
+  it('prints an Error whose stack getter throws by name and message', () => {
+    const written: string[] = [];
+    const error = new TypeError('boom');
+    Object.defineProperty(error, 'stack', {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+    printFatal('x', error, (t) => written.push(t));
+    expect(written[0]).toContain('TypeError: boom');
+  });
+
+  it('prints the stack of an Error from another realm', () => {
+    const vm = (
+      globalThis as unknown as {
+        process: { getBuiltinModule(id: string): { runInNewContext(source: string): unknown } };
+      }
+    ).process.getBuiltinModule('node:vm');
+    const foreign = vm.runInNewContext('new Error("xrealm")') as Error;
+    foreign.stack = 'Error: xrealm\n    at far (/app/far.js:1:1)';
+    expect(foreign instanceof Error).toBe(false);
+    const written: string[] = [];
+    printFatal('x', foreign, (t) => written.push(t));
+    expect(written[0]).toContain('at far (/app/far.js:1:1)');
+  });
+
   it('ends with a newline so it does not run into the next log line', () => {
     const write = vi.fn();
     printFatal('x', 'y', write);

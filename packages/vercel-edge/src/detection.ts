@@ -6,9 +6,12 @@ import {
   describeThrown,
   formatStack,
   isErrorLike,
+  neverThrow,
   parseV8Stack,
+  plainRejectionValue,
   stackOf,
   stringField,
+  withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 
@@ -28,7 +31,7 @@ export interface EdgeGlobalEvents {
 }
 
 // Describe a rejection reason: summary from the message (or the error name), + a path-formatted V8 stack.
-function describeError(value: unknown): { summary: string; description?: string } {
+function describeErrorBase(value: unknown): { summary: string; description?: string } {
   if (isErrorLike(value)) {
     const summary = stringField(value, 'message') || stringField(value, 'name');
     const stack = stackOf(value);
@@ -37,6 +40,15 @@ function describeError(value: unknown): { summary: string; description?: string 
       : { summary };
   }
   return { summary: describeThrown(value) };
+}
+
+/** The description of a thrown value, plus the members of an `AggregateError` (`Promise.any`) as `Suppressed:` lines. */
+function describeError(value: unknown): { summary: string; description?: string } {
+  const base = describeErrorBase(value);
+  const description = withSuppressed(base.description, value);
+  return description === undefined
+    ? { summary: base.summary }
+    : { summary: base.summary, description };
 }
 
 /** Structured crash.json (SC3) from a rejection reason — `handled: false`. Undefined for non-Errors. Edge is
@@ -49,7 +61,10 @@ class EdgeUnhandledRejectionProvider extends DetectionProviderBase {
   readonly name = 'edge-unhandled-rejection';
   readonly controllingOption = BugseeOption.DetectCrash;
   readonly #target: EdgeGlobalEvents;
-  readonly #handler = (event: unknown): void => this.#onDetected(event);
+  // Contained at the listener: the event is platform-supplied and `reason` is whatever the app rejected with (a throwing getter included).
+  readonly #handler = (event: unknown): void => {
+    neverThrow(() => this.#onDetected(event));
+  };
 
   constructor(target: EdgeGlobalEvents) {
     super();
@@ -69,7 +84,7 @@ class EdgeUnhandledRejectionProvider extends DetectionProviderBase {
   }
 
   #onDetected(event: unknown): void {
-    const reason = (event as { reason?: unknown } | null | undefined)?.reason;
+    const reason = plainRejectionValue((event as { reason?: unknown } | null | undefined)?.reason);
     const { summary, description } = describeError(reason);
     const crash = crashOf(reason);
     this.handleReportingRequest(

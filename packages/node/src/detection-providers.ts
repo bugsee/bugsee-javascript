@@ -9,8 +9,10 @@ import {
   isErrorLike,
   neverThrow,
   parseV8Stack,
+  plainRejectionValue,
   stackOf,
   stringField,
+  withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import { describeModuleLoadFailure, withModuleLoadFrames } from './module-load-failure';
@@ -31,7 +33,7 @@ export interface ProcessEvents {
   off(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
-function describeError(value: unknown): { summary: string; description?: string } {
+function describeErrorBase(value: unknown): { summary: string; description?: string } {
   if (isErrorLike(value)) {
     const summary = stringField(value, 'message') || stringField(value, 'name');
     // A failed module load: the failed module first (the runtime's own stack is loader internals, or absent in Bun), then whatever
@@ -45,6 +47,15 @@ function describeError(value: unknown): { summary: string; description?: string 
     return description === '' ? { summary } : { summary, description };
   }
   return { summary: describeThrown(value) };
+}
+
+/** The description of a thrown value, plus the members of an `AggregateError` (`Promise.any`) as `Suppressed:` lines. */
+function describeError(value: unknown): { summary: string; description?: string } {
+  const base = describeErrorBase(value);
+  const description = withSuppressed(base.description, value);
+  return description === undefined
+    ? { summary: base.summary }
+    : { summary: base.summary, description };
 }
 
 /**
@@ -96,7 +107,8 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'uncaughtException' as const;
 
-  protected onDetected(value: unknown): void {
+  protected onDetected(thrown: unknown): void {
+    const value = plainRejectionValue(thrown);
     const { summary, description } = describeError(value);
     const crash = crashOf(value, this.enrichFrames);
     this.handleReportingRequest(
@@ -115,7 +127,8 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'unhandledRejection' as const;
 
-  protected onDetected(value: unknown): void {
+  protected onDetected(thrown: unknown): void {
+    const value = plainRejectionValue(thrown);
     const { summary, description } = describeError(value);
     const crash = crashOf(value, this.enrichFrames);
     this.handleReportingRequest(

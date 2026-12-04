@@ -47,6 +47,18 @@ const foreignError = (message: string, stack: string): Error => {
   return error;
 };
 
+const hostileError = (): Error => {
+  const error = new Error('x');
+  for (const key of ['name', 'message']) {
+    Object.defineProperty(error, key, {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+  }
+  return error;
+};
+
 function started(provider: ReturnType<typeof createUncaughtExceptionProvider>) {
   const requests: ReportingRequest[] = [];
   provider.start(dummyClient, (r) => requests.push(r));
@@ -149,6 +161,56 @@ describe('createUncaughtExceptionProvider', () => {
     const crash = requests[0]?.report.crash as CrashJson;
     expect(crash.exception.name).toBe('TypeError');
     expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['job']);
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('describes an Event thrown through %s instead of reporting `{}`', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    p.emit(event, { [Symbol.toStringTag]: 'Event', type: 'abort' });
+    expect(requests[0]?.report.summary).toBe('Event: abort');
+    expect((requests[0]?.report.crash as CrashJson).exception.name).toBe('Event');
+  });
+
+  it('unwraps an ErrorEvent rejection to the error it carries (a WebSocket `onerror` passed to reject)', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    const inner = new TypeError('connect failed');
+    inner.stack = 'TypeError: connect failed\n    at open (/app/ws.js:2:2)';
+    p.emit('unhandledRejection', {
+      [Symbol.toStringTag]: 'ErrorEvent',
+      error: inner,
+      message: 'connect failed',
+    });
+    expect(requests[0]?.report.summary).toBe('connect failed');
+    expect((requests[0]?.report.crash as CrashJson).exception.frames[0]?.data?.member).toBe('open');
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('still reports a %s Error whose name and message getters throw', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    p.emit(event, hostileError());
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('');
+  });
+
+  it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {
+    const member = new Error('member one');
+    member.stack = 'Error: member one\n    at job (/app/job.js:2:2)';
+    const agg = new AggregateError([member, 'plain'], 'All promises were rejected');
+    agg.stack = 'AggregateError: All promises were rejected\n    at any (/app/any.js:1:1)';
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    p.emit('unhandledRejection', agg);
+    const description = requests[0]?.report.description ?? '';
+    expect(description).toContain('at any (/app/any.js:1:1)');
+    expect(description).toContain('Suppressed: Error: member one\n    at job (/app/job.js:2:2)');
+    expect(description).toContain('Suppressed: plain');
   });
 
   it('deregisters on stop (no report after stop)', () => {

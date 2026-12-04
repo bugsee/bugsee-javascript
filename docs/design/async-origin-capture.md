@@ -250,8 +250,8 @@ successful ones, and the breaker trips exactly when failures begin.
 ### 4.5 How the origin reaches `crash.json` (the seam)
 
 `syntheticFrames` is **not** the seam. It is read only when the thrown value is not an `Error`
-(`packages/core/src/crash.ts:333-339`), and a `DOMException` is an `Error` in both engines, so BGSVIEWER-14 takes
-`buildException` (`crash.ts:196-206`), where `parsed = []` and the only extension point is `enrichFrames`
+(`syntheticException` in `packages/core/src/crash.ts`), and a `DOMException` is an `Error` in both engines, so BGSVIEWER-14 takes
+`buildException` (`packages/core/src/crash.ts`), where `parsed = []` and the only extension point is `enrichFrames`
 (`type FrameEnricher`, `crash.ts:85`; chained by `composeFrameEnrichers`, `crash.ts:93`).
 
 - Add an `asyncOriginEnricher: FrameEnricher` that returns the origin's frames when `parsed.length === 0` (and the reason has an

@@ -5,9 +5,11 @@ import {
   buildCrashJson,
   type CrashJson,
   composeFrameEnrichers,
+  describeSuppressed,
   describeThrown,
   type NativeCrashJson,
   stampCrashProvenance,
+  withSuppressed,
 } from './crash';
 import { runInNewContext } from './foreign-realm.test-helper';
 import { parseV8Stack, type StackFrame } from './stack';
@@ -1113,16 +1115,45 @@ describe('buildCrashJson — error recognition and chains (batch 1)', () => {
     it('a string cause becomes a synthetic link rather than vanishing', () => {
       const crash = buildCrashJson(withCause('low-level failure'), { parseStack: parseV8Stack });
       expect(crash.exception.cause?.name).toBe('String');
+      expect(crash.exception.cause?.display_only).toBe(true); // shown, but never part of the grouping signature
       expect(crash.exception.cause?.reason).toBe('low-level failure');
       expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual([
         'low-level failure',
       ]);
     });
 
-    it('an object cause is rendered by its reason', () => {
-      const crash = buildCrashJson(withCause({ code: 'E_DB' }), { parseStack: parseV8Stack });
+    it('an object cause is described by class and message, NEVER by its JSON (it can hold credentials)', () => {
+      const secret = { headers: { authorization: 'Bearer abc' }, url: 'https://u:p@h/?token=1' };
+      const crash = buildCrashJson(withCause(secret), { parseStack: parseV8Stack });
       expect(crash.exception.cause?.name).toBe('Object');
-      expect(crash.exception.cause?.reason).toBe('{"code":"E_DB"}');
+      expect(crash.exception.cause?.reason).toBeUndefined();
+      expect(JSON.stringify(crash)).not.toContain('Bearer abc');
+      const withMessage = buildCrashJson(withCause({ message: 'pool exhausted', pw: 'x' }), {
+        parseStack: parseV8Stack,
+      });
+      expect(withMessage.exception.cause?.reason).toBe('pool exhausted');
+      expect(JSON.stringify(withMessage)).not.toContain('"pw"');
+    });
+
+    it('a blank string cause is no link; false and 0 are the app\u2019s own values and stay', () => {
+      expect(
+        buildCrashJson(withCause(''), { parseStack: parseV8Stack }).exception.cause,
+      ).toBeUndefined();
+      expect(
+        buildCrashJson(withCause('  '), { parseStack: parseV8Stack }).exception.cause,
+      ).toBeUndefined();
+      expect(
+        buildCrashJson(withCause(false), { parseStack: parseV8Stack }).exception.cause?.reason,
+      ).toBe('false');
+      expect(
+        buildCrashJson(withCause(0), { parseStack: parseV8Stack }).exception.cause?.reason,
+      ).toBe('0');
+    });
+
+    it('an Error cause is a real link: no display_only', () => {
+      const inner = errorWith('Error', 'inner', 'Error: inner\n    at g (/app/b.js:1:1)');
+      const crash = buildCrashJson(withCause(inner), { parseStack: parseV8Stack });
+      expect('display_only' in (crash.exception.cause ?? {})).toBe(false);
     });
 
     it.each([
@@ -1184,69 +1215,149 @@ describe('buildCrashJson — error recognition and chains (batch 1)', () => {
     });
   });
 
+  // The worker walks only the `cause` chain for symbolication, yet folds `suppressed` members into the signature with their MINIFIED top
+  // frame, so emitting it would change every AggregateError's grouping on each deploy. Members travel in the description instead.
   describe('AggregateError', () => {
-    const named = (message: string): Error =>
-      errorWith('Error', message, `Error: ${message}\n    at ${message} (/app/${message}.js:1:2)`);
-
-    it('ships its members as `suppressed` exceptions (Android wire parity)', () => {
-      const agg = new AggregateError([named('a'), 'plain string', named('b')], 'all failed');
-      agg.stack = 'AggregateError: all failed\n    at run (/app/run.js:1:2)';
+    it('never emits `suppressed` (the worker would sign it with unsymbolicated frames)', () => {
+      const agg = new AggregateError([new Error('a'), 'plain'], 'all failed');
       const crash = buildCrashJson(agg, { parseStack: parseV8Stack });
-      expect(crash.exception.name).toBe('AggregateError');
-      expect(crash.exception.suppressed?.map((x) => x.reason)).toEqual(['a', 'plain string', 'b']);
-      expect(crash.exception.suppressed?.[0]?.frames.map((f) => f.data?.member)).toEqual(['a']);
-      expect(crash.exception.suppressed?.[1]?.name).toBe('String');
+      expect('suppressed' in crash.exception).toBe(false);
     });
 
-    it('omits `suppressed` when there is nothing to carry', () => {
-      const plain = buildCrashJson(named('x'), { parseStack: parseV8Stack });
-      expect('suppressed' in plain.exception).toBe(false);
-      const empty = buildCrashJson(new AggregateError([], 'none'), { parseStack: parseV8Stack });
-      expect('suppressed' in empty.exception).toBe(false);
+    it('does not follow an `errors` array on an ordinary Error (validation errors carry user input there)', () => {
+      const validation = new Error('Validation failed');
+      (validation as { errors?: unknown }).errors = [{ field: 'password', value: 'hunter2' }];
+      const json = JSON.stringify(buildCrashJson(validation, { parseStack: parseV8Stack }));
+      expect(json).not.toContain('hunter2');
+    });
+  });
+});
+
+// A high surrogate not followed by a low one, or a low one not preceded by a high one (`String#isWellFormed` is newer than the lib target).
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+describe('buildCrashJson — review fixes (round 1)', () => {
+  describe('the clip', () => {
+    it('leaves a 1024-char reason whole and clips 1025 to exactly 1024 ending in an ellipsis', () => {
+      expect(buildCrashJson('x'.repeat(1024)).exception.reason).toBe('x'.repeat(1024));
+      const clipped = buildCrashJson('x'.repeat(1025)).exception.reason ?? '';
+      expect(clipped).toHaveLength(1024);
+      expect(clipped).toBe(`${'x'.repeat(1023)}\u2026`);
     });
 
-    it('is bounded to 10 members', () => {
-      const many = new AggregateError(
-        Array.from({ length: 50 }, (_, i) => named(`m${i}`)),
-        'many',
+    it('never leaves half of a surrogate pair at the cut', () => {
+      const reason = buildCrashJson(`${'x'.repeat(1022)}\u{1F600}\u{1F600}`).exception.reason ?? '';
+      expect(reason.endsWith('\u2026')).toBe(true);
+      expect(LONE_SURROGATE.test(reason)).toBe(false);
+    });
+
+    it('keeps a surrogate pair that ends exactly at the cut', () => {
+      const marker = buildCrashJson(`${'z'.repeat(253)}\u{1F600}tail`).exception.frames[0]?.data
+        ?.member;
+      expect(marker).toBe(`${'z'.repeat(253)}\u{1F600}\u2026`);
+      const reason = buildCrashJson(`${'z'.repeat(1021)}\u{1F600}tail`).exception.reason;
+      expect(reason).toBe(`${'z'.repeat(1021)}\u{1F600}\u2026`);
+    });
+
+    it('clips the marker frame to exactly 256, for a non-Error and for an Error message', () => {
+      const long = 'y'.repeat(5000);
+      const forThrown = buildCrashJson(long).exception.frames[0]?.data?.member ?? '';
+      const forError =
+        buildCrashJson(errorWith('Error', long, undefined)).exception.frames[0]?.data?.member ?? '';
+      for (const member of [forThrown, forError]) {
+        expect(member).toBe(`${'y'.repeat(255)}\u2026`);
+      }
+      const split =
+        buildCrashJson(`${'z'.repeat(254)}\u{1F600}a`).exception.frames[0]?.data?.member ?? '';
+      expect(LONE_SURROGATE.test(split)).toBe(false);
+      expect(split).toBe(`${'z'.repeat(254)}\u2026`);
+    });
+  });
+
+  describe('a thrown function', () => {
+    it('is named, not printed: reason and marker are its name', () => {
+      function secret() {
+        return 'application source';
+      }
+      const crash = buildCrashJson(secret);
+      expect(crash.exception.reason).toBe('secret');
+      expect(crash.exception.frames[0]?.data?.member).toBe('secret');
+    });
+
+    it('an anonymous function has no reason and the empty marker', () => {
+      const anonymous = (
+        () => () =>
+          1
+      )();
+      const crash = buildCrashJson(anonymous);
+      expect(crash.exception.reason).toBeUndefined();
+      expect(crash.exception.frames[0]?.data?.member).toBe('<no message>');
+    });
+
+    it('is named as a cause too, and a hostile `name` does not throw', () => {
+      function inner() {}
+      const outer = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      (outer as { cause?: unknown }).cause = inner;
+      expect(buildCrashJson(outer, { parseStack: parseV8Stack }).exception.cause?.reason).toBe(
+        'inner',
       );
-      const crash = buildCrashJson(many, { parseStack: parseV8Stack });
-      expect(crash.exception.suppressed).toHaveLength(10);
-    });
-
-    it('lists a member shared with the cause chain only once', () => {
-      const shared = named('shared');
-      const agg = new AggregateError([shared, shared], 'dup');
-      (agg as { cause?: unknown }).cause = shared;
-      const crash = buildCrashJson(agg, { parseStack: parseV8Stack });
-      const all = [crash.exception.cause, ...(crash.exception.suppressed ?? [])].filter(Boolean);
-      expect(all).toHaveLength(1);
-    });
-
-    it('survives an `errors` that is not an array, and a throwing getter', () => {
-      const odd = new Error('odd');
-      (odd as { errors?: unknown }).errors = 'not an array';
-      expect('suppressed' in buildCrashJson(odd).exception).toBe(false);
-      const hostile = new Error('hostile');
-      Object.defineProperty(hostile, 'errors', {
+      const hostile = new Proxy(() => 1, {
         get() {
           throw new Error('hostile');
         },
       });
-      expect(buildCrashJson(hostile).exception.reason).toBe('hostile');
+      expect(() => buildCrashJson(hostile)).not.toThrow();
+    });
+  });
+
+  describe('a foreign-realm Error', () => {
+    it('with NO stack is still an Error (tag only: no {message, stack} shape to fall back on)', () => {
+      const e = runInNewContext('new RangeError("far")') as Error;
+      e.stack = undefined;
+      const crash = buildCrashJson(e, { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('RangeError');
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['far']);
     });
 
-    it('members count toward the depth limit', () => {
-      let nested: Error = named('leaf');
-      for (let i = 0; i < 20; i++) nested = new AggregateError([nested], `l${i}`);
-      let depth = 0;
-      for (
-        let c = buildCrashJson(nested, { parseStack: parseV8Stack }).exception.suppressed?.[0];
-        c;
-        c = c.suppressed?.[0]
-      )
-        depth++;
-      expect(depth).toBeLessThan(20);
+    it('with a non-string stack and hostile fields still reports', () => {
+      const e = runInNewContext('new RangeError("far")') as Error;
+      (e as { stack?: unknown }).stack = {};
+      expect(buildCrashJson(e, { parseStack: parseV8Stack }).exception.name).toBe('RangeError');
     });
+  });
+});
+
+describe('describeSuppressed / withSuppressed', () => {
+  const aggregate = (): AggregateError => {
+    const member = errorWith('Error', 'm', 'Error: m\n    at f (/app/a.js:1:1)');
+    return new AggregateError([member, 'plain'], 'all');
+  };
+
+  it('one `Suppressed:` line per member: a stack, else the message, else class and message', () => {
+    expect(describeSuppressed(aggregate())).toEqual([
+      'Suppressed: Error: m\n    at f (/app/a.js:1:1)',
+      'Suppressed: plain',
+    ]);
+  });
+
+  it('is empty for anything that is not a real aggregate', () => {
+    const validation = new Error('v');
+    (validation as { errors?: unknown }).errors = ['x'];
+    expect(describeSuppressed(validation)).toEqual([]);
+    expect(describeSuppressed('str')).toEqual([]);
+  });
+
+  it('appends the lines to an existing description, or stands alone', () => {
+    expect(withSuppressed('head', aggregate())).toBe(
+      'head\nSuppressed: Error: m\n    at f (/app/a.js:1:1)\nSuppressed: plain',
+    );
+    expect(withSuppressed(undefined, aggregate())).toBe(
+      'Suppressed: Error: m\n    at f (/app/a.js:1:1)\nSuppressed: plain',
+    );
+  });
+
+  it('leaves the description untouched (even undefined) when there is nothing to add', () => {
+    expect(withSuppressed('head', new Error('x'))).toBe('head');
+    expect(withSuppressed(undefined, new Error('x'))).toBeUndefined();
   });
 });

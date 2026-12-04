@@ -6,6 +6,7 @@
 const tagOf = (value: object): string => Object.prototype.toString.call(value);
 
 /**
+ * @internal shared by the platform packages; not part of the public API.
  * True for a native Error from ANY realm, a DOMException from any realm, and a plain object shaped like one (a string `message`
  * AND a string `stack`: a serialised error). Never throws: a revoked proxy or a hostile getter answers `false`.
  */
@@ -24,7 +25,7 @@ export function isErrorLike(value: unknown): value is Error {
   }
 }
 
-/** A string property read off a thrown value, `''` when absent, not a string, or behind a throwing getter. */
+/** @internal A string property read off a thrown value, `''` when absent, not a string, or behind a throwing getter. */
 export function stringField(value: unknown, key: 'name' | 'message'): string {
   try {
     const field = (value as Record<string, unknown>)[key];
@@ -34,11 +35,29 @@ export function stringField(value: unknown, key: 'name' | 'message'): string {
   }
 }
 
-/** An arbitrary property of a thrown value, `undefined` behind a throwing getter or a revoked proxy. */
+/** @internal An arbitrary property of a thrown value, `undefined` behind a throwing getter or a revoked proxy. */
 export function readField(value: unknown, key: string): unknown {
   try {
     return (value as Record<string, unknown>)[key];
   } catch {
     return undefined;
+  }
+}
+
+/** Members of an `AggregateError` that are described in a report; the rest are dropped. */
+export const MAX_AGGREGATE_MEMBERS = 10;
+
+/**
+ * The first members of an `AggregateError` (`Promise.any`, `Promise.allSettled` wrappers), else `[]`. ONLY a real aggregate: `errors` on an
+ * ordinary Error is application data (a validation library's rejected fields and their values) that was never meant to leave the page.
+ * Contained: a revoked proxy or a throwing element getter yields what could be read, never a throw.
+ */
+export function aggregateMembersOf(error: unknown): unknown[] {
+  if (stringField(error, 'name') !== 'AggregateError') return [];
+  try {
+    const errors = readField(error, 'errors');
+    return Array.isArray(errors) ? errors.slice(0, MAX_AGGREGATE_MEMBERS) : [];
+  } catch {
+    return [];
   }
 }

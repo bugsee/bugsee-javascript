@@ -10,9 +10,10 @@ import {
   isErrorLike,
   neverThrow,
   parseLocation,
-  readField,
+  rejectionOf,
   stackOf,
   stringField,
+  withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import {
@@ -43,7 +44,7 @@ export interface WindowEvents {
 
 // Describe a thrown value (the unhandledrejection `reason`, or an `error` event's `.error`): summary
 // from the message (or the error name), and a path-scrubbed, dialect-dispatched stack description.
-function describeError(
+function describeErrorBase(
   value: unknown,
   origins?: AsyncOriginReporting,
 ): { summary: string; description?: string } {
@@ -71,6 +72,18 @@ function describeError(
   return located === undefined
     ? { summary: describeThrown(value) }
     : { summary: describeThrown(value), description: located };
+}
+
+/** The description of a thrown value, plus the members of an `AggregateError` (`Promise.any`) as `Suppressed:` lines. */
+function describeError(
+  value: unknown,
+  origins?: AsyncOriginReporting,
+): { summary: string; description?: string } {
+  const base = describeErrorBase(value, origins);
+  const description = withSuppressed(base.description, value);
+  return description === undefined
+    ? { summary: base.summary }
+    : { summary: base.summary, description };
 }
 
 function withStacklessContext(
@@ -192,42 +205,6 @@ function describeErrorEvent(
   // Opaque: non-authoritative attribution (candidate third-party hosts, a recent failed request, a CORS hint).
   const attribution = opaqueContext?.();
   return attribution === undefined ? { summary } : { summary, description: attribution };
-}
-
-/** `Event`, `ErrorEvent`, `ProgressEvent`, `CustomEvent`… by the engine's own tag (any realm); undefined for anything else. */
-function eventKind(value: unknown): string | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  try {
-    return /^\[object (\w*Event)\]$/.exec(Object.prototype.toString.call(value))?.[1];
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * What a rejection `reason` that is an Event stands for. An `ErrorEvent` is an error event (its `.error`, else its `filename:lineno`);
- * a `CustomEvent` whose `detail.reason` holds the real reason (browser extensions wrap a rejection this way) is unwrapped once;
- * any other Event is described by its class, type and target TAG (never the target's URL: it can carry credentials). `JSON` of an
- * Event is `{"isTrusted":true}`, so every Event rejection used to look the same.
- */
-function rejectionOf(
-  reason: unknown,
-  unwrapped = false,
-): { value: unknown; errorEvent?: ErrorEvent } {
-  const kind = eventKind(reason);
-  if (kind === undefined) return { value: reason };
-  if (kind === 'ErrorEvent') return { value: reason, errorEvent: reason as ErrorEvent };
-  const detail = kind === 'CustomEvent' && !unwrapped ? readField(reason, 'detail') : undefined;
-  const inner =
-    typeof detail === 'object' && detail !== null ? readField(detail, 'reason') : undefined;
-  if (inner !== undefined) return rejectionOf(inner, true);
-  const type = readField(reason, 'type');
-  const tagName = readField(readField(reason, 'target'), 'tagName');
-  const parts = [
-    typeof type === 'string' ? type : '',
-    typeof tagName === 'string' && tagName !== '' ? `on <${tagName.toLowerCase()}>` : '',
-  ];
-  return { value: { name: kind, message: parts.filter((part) => part !== '').join(' ') } };
 }
 
 /** The surfaces of the window the error came from (never another realm's); an absent or throwing one is omitted. */
@@ -400,7 +377,8 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     const reason = (event as PromiseRejectionEvent).reason;
     // With no pristine `then` the recorder could only key the origin by the PROMISE (the event carries it too): link it to the reason.
     this.origins?.adoptPromise(reason, (event as PromiseRejectionEvent).promise);
-    const { value, errorEvent } = rejectionOf(reason);
+    const { value, errorEvent: found } = rejectionOf(reason);
+    const errorEvent = found as ErrorEvent | undefined;
     const { summary, description } =
       errorEvent === undefined
         ? describeError(value, this.origins)

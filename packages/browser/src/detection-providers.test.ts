@@ -23,6 +23,18 @@ const foreignError = (message: string, stack: string): Error => {
   return error;
 };
 
+const hostileError = (): Error => {
+  const error = new Error('x');
+  for (const key of ['name', 'message']) {
+    Object.defineProperty(error, key, {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+  }
+  return error;
+};
+
 function fakeWindow() {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   const win: WindowEvents = {
@@ -819,6 +831,18 @@ describe('createUnhandledRejectionProvider', () => {
       expect(crash.exception.frames[0]?.data).toMatchObject({ line: 7, column: 9 });
     });
 
+    it('a bare ErrorEvent (no error, no filename) is described by its message, not labelled cross-origin', () => {
+      const w = fakeWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      w.emit('unhandledrejection', {
+        reason: eventLike('ErrorEvent', { error: null, message: 'bare ee', filename: '' }),
+      });
+      expect(requests[0]?.report.summary).toBe('ErrorEvent: bare ee');
+      const crash = requests[0]?.report.crash as CrashJson;
+      expect(crash.exception.frames.map((f) => f.trace)).not.toContain('at <cross-origin script>');
+      expect(crash.exception.frames[0]?.data?.member).toBe('bare ee');
+    });
+
     it('any other Event says what it was and what it fired on, never its URL', () => {
       const w = fakeWindow();
       const requests = started(createUnhandledRejectionProvider(w.win));
@@ -1193,6 +1217,28 @@ describe('async origin (a stackless platform rejection reported WITH its call si
     const crash = requests[0]?.report.crash as CrashJson;
     expect(crash.exception.name).toBe('TypeError');
     expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['widget']);
+  });
+
+  it('still reports a rejection Error whose name and message getters throw', () => {
+    const w = fakeWindow();
+    const requests = started(createUnhandledRejectionProvider(w.win));
+    w.emit('unhandledrejection', { reason: hostileError() });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('');
+  });
+
+  it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {
+    const member = new Error('member one');
+    member.stack = 'Error: member one\n    at job (/app/job.js:2:2)';
+    const agg = new AggregateError([member, 'plain'], 'All promises were rejected');
+    agg.stack = 'AggregateError: All promises were rejected\n    at any (/app/any.js:1:1)';
+    const w = fakeWindow();
+    const requests = started(createUnhandledRejectionProvider(w.win));
+    w.emit('unhandledrejection', { reason: agg });
+    const description = requests[0]?.report.description ?? '';
+    expect(description).toContain('at any (/app/any.js:1:1)');
+    expect(description).toContain('Suppressed: Error: member one\n    at job (/app/job.js:2:2)');
+    expect(description).toContain('Suppressed: plain');
   });
 
   it('reports exactly as before when no origin support is given, or the reason is unknown to it', () => {

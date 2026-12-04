@@ -2364,16 +2364,117 @@ describe('createClient — logException', () => {
     expect(desc).not.toContain('Caused by');
   });
 
-  it('describes an object cause by its reason, and does not follow it further', async () => {
+  it('describes an object cause by class and message only (never its JSON), and does not follow it further', async () => {
     const { client, report } = withTrigger();
     const err = new Error('outer');
     err.stack = undefined;
-    err.cause = { code: 'E_DB', cause: new Error('never followed') };
+    err.cause = { headers: { authorization: 'Bearer abc' }, cause: new Error('never followed') };
     await client.logException(err);
     const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
-    expect(desc).toContain('Caused by: Object: ');
-    expect(desc).toContain('E_DB');
-    expect(desc).not.toContain('never followed\n');
+    expect(desc).toBe('Caused by: Object');
+    const withMessage = new Error('outer');
+    withMessage.stack = undefined;
+    withMessage.cause = { message: 'pool exhausted', password: 'x' };
+    await client.logException(withMessage);
+    const desc2 = (report.mock.calls[1]?.[0] as ReportingRequest).report.description as string;
+    expect(desc2).toBe('Caused by: Object: pool exhausted');
+  });
+
+  describe('AggregateError members', () => {
+    const run = async (error: unknown) => {
+      const { client, report } = withTrigger();
+      await client.logException(error);
+      return (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    };
+
+    it('are listed as `Suppressed:` lines (stack when they have one, else message), after the causes', async () => {
+      const a = new Error('a');
+      a.stack = 'Error: a\n    at fa (/app/a.js:1:1)';
+      const b = new Error('b');
+      b.stack = undefined;
+      const agg = new AggregateError([a, b, 'plain', { message: 'm', secret: 's' }], 'all failed');
+      agg.stack = 'AggregateError: all failed\n    at run (/app/run.js:1:1)';
+      agg.cause = new Error('root cause');
+      const desc = await run(agg);
+      expect(desc).toContain('at run (/app/run.js:1:1)');
+      expect(desc.indexOf('Caused by: ')).toBeLessThan(desc.indexOf('Suppressed: '));
+      expect(desc).toContain('Suppressed: Error: a\n    at fa (/app/a.js:1:1)');
+      expect(desc).toContain('Suppressed: b');
+      expect(desc).toContain('Suppressed: plain');
+      expect(desc).toContain('Suppressed: Object: m');
+      expect(desc).not.toContain('secret');
+    });
+
+    it('are bounded to 10', async () => {
+      const agg = new AggregateError(
+        Array.from({ length: 50 }, (_, i) => `m${i}`),
+        'many',
+      );
+      agg.stack = undefined;
+      const desc = await run(agg);
+      expect(desc.match(/Suppressed: /g)).toHaveLength(10);
+      expect(desc).toContain('Suppressed: m9');
+      expect(desc).not.toContain('Suppressed: m10');
+    });
+
+    it('are the whole description of a stackless aggregate', async () => {
+      const agg = new AggregateError(['only'], 'x');
+      agg.stack = undefined;
+      expect(await run(agg)).toBe('Suppressed: only');
+    });
+
+    it('are NOT read from an ordinary Error that merely has an `errors` array (validation input lives there)', async () => {
+      const validation = new Error('Validation failed');
+      validation.stack = undefined;
+      (validation as { errors?: unknown }).errors = [{ field: 'password', value: 'hunter2' }];
+      const { client, report } = withTrigger();
+      await client.logException(validation);
+      const request = report.mock.calls[0]?.[0] as ReportingRequest;
+      expect(request.report.description).toBeUndefined();
+      expect(JSON.stringify(request)).not.toContain('hunter2');
+    });
+
+    it('are not read from an `errors` that is not an array (a string would be sliced into characters)', async () => {
+      const agg = new AggregateError([], 'x');
+      agg.stack = undefined;
+      Object.defineProperty(agg, 'errors', { value: 'abc' });
+      expect(await run(agg)).toBeUndefined();
+    });
+
+    it('survive a hostile `errors` (revoked proxy, throwing element)', async () => {
+      const revoked = Proxy.revocable([], {});
+      revoked.revoke();
+      const a = new AggregateError([], 'x');
+      a.stack = 'AggregateError: x\n    at f (/app/a.js:1:1)';
+      Object.defineProperty(a, 'errors', { value: revoked.proxy });
+      expect(await run(a)).toBe('AggregateError: x\n    at f (/app/a.js:1:1)');
+      const b = new AggregateError([], 'y');
+      b.stack = undefined;
+      Object.defineProperty(b, 'errors', {
+        value: [
+          {
+            get message(): string {
+              throw new Error('hostile');
+            },
+          },
+        ],
+      });
+      expect(await run(b)).toBe('Suppressed: Object');
+    });
+  });
+
+  it('reports an Error whose name and message getters throw (summary falls back to empty), and does not throw', async () => {
+    const { client, report } = withTrigger();
+    const hostile = new Error('x');
+    for (const key of ['name', 'message']) {
+      Object.defineProperty(hostile, key, {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+    }
+    await expect(client.logException(hostile)).resolves.toEqual({ ok: true });
+    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.summary).toBe('');
   });
 
   it('treats an Error from another realm as an Error: its stack ships and no call-site frames are invented', async () => {

@@ -171,12 +171,14 @@ export {
   type CrashJson,
   type CrashProvenance,
   composeFrameEnrichers,
+  describeSuppressed,
   describeThrown,
   type FrameEnricher,
   isUserFrame,
   type NativeCrashJson,
   stackOf,
   stampCrashProvenance,
+  withSuppressed,
 } from './crash';
 export {
   applyDebugIds,
@@ -309,6 +311,7 @@ export {
   type RateLimiter,
   type RateLimiterOptions,
 } from './rate-limiter';
+export { plainRejectionValue, rejectionOf } from './rejection';
 export { RELAUNCH_KEPT_OPTIONS, relaunchWith } from './relaunch';
 export type { IgnoreErrorRule } from './report-ignore';
 export {
