@@ -39,15 +39,14 @@ describe('createChunkCaptureStore — backend protocol', () => {
 
   it('removes a time-evicted part from the backend', async () => {
     const backend = createMemoryChunkBackend();
-    let now = 10_000;
     const store = createChunkCaptureStore(backend, {
-      clock: { wallNow: () => now, monotonicNow: () => 0 },
+      clock: clockAt(10_000),
       maxRecordingTimeMs: 2000,
     });
     store.add(recBytes(5)); // part 0
     store.tick(11_000); // part 0 closes @11000
-    now = 14_500; // part 1 stays active until an overdue tick (closes at 14_500, not at the tick)
-    store.add(recBytes(5)); // part 1
+    // part 1 stays active until an overdue tick (it closes at its last record, 14_500, not at the tick)
+    store.add({ ...recBytes(5), timestamp: 14_500 }); // part 1
     store.tick(15_000); // cutting 12000 → part 0 (end 11000) evicted → removePart
     expect((await backend.listParts(0)).map((p) => p.number)).toEqual([1, 2]); // part 0 gone
   });
@@ -965,5 +964,25 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     store.tick(503_100); // 2.1 s: overdue at a 1 s cadence
     const live = parts(backend);
     expect(live.find((p) => p.start === 501_000)?.end).toBe(501_100);
+  });
+
+  it('add() never reads the clock (Next cacheComponents rejects Date.now() while prerendering)', () => {
+    const wallNow = vi.fn(() => 10_000);
+    const store = createChunkCaptureStore(createMemoryChunkBackend(), {
+      clock: { wallNow, monotonicNow: () => 0 },
+    });
+    wallNow.mockClear();
+    store.add({ type: 'log', timestamp: 10_500, serialized: 'a' });
+    store.add({ type: 'replay', timestamp: 100_000, serialized: 'v', anchor: true }); // even an overdue one
+    expect(wallNow).not.toHaveBeenCalled();
+  });
+
+  it('a record stamped ahead of the late tick does not push the part end past the tick', () => {
+    const { clock } = mutableClock(10_000);
+    const backend = createMemoryChunkBackend();
+    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
+    store.add({ type: 'log', timestamp: 500_000, serialized: 'skewed' });
+    store.tick(100_000);
+    expect(parts(backend)[0]?.end).toBe(100_000);
   });
 });

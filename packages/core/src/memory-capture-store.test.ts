@@ -13,12 +13,6 @@ const clockAt = (now: number): Clock => ({ wallNow: () => now, monotonicNow: () 
 
 const mk = (over: MemoryCaptureStoreOptions = {}) =>
   createMemoryCaptureStore({ clock: clockAt(10_000), ...over });
-// A clock the test moves, for tests whose parts must be ACTIVE up to a late tick: a tick 2 s or more after
-// its part opened is "overdue" and closes the part at its last activity (#313), which a frozen clock cannot express.
-const movableClock = (start: number): { clock: Clock; set: (now: number) => void } => {
-  let now = start;
-  return { clock: { wallNow: () => now, monotonicNow: () => 0 }, set: (v) => (now = v) };
-};
 
 // A record whose serialized form is exactly `bytes` ASCII bytes (utf8 length == char count).
 const recBytes = (type: FileType, timestamp: number, bytes: number): StoredEntry =>
@@ -64,26 +58,23 @@ describe('createMemoryCaptureStore — add + snapshot', () => {
 describe('createMemoryCaptureStore — tick rotation + cleanup', () => {
   it('evicts parts outside the recording window on tick', async () => {
     // window 2000ms → cutting = now - 2000 - 1000(partDuration) = now - 3000.
-    const { clock, set } = movableClock(10_000);
-    const store = mk({ maxRecordingTimeMs: 2000, clock });
+    const store = mk({ maxRecordingTimeMs: 2000 });
     store.add(rec('log', 10_000)); // part0
     store.tick(11_000); // part0 closes @11000, part1 opens
-    set(14_500); // part1 stays active until an overdue tick (closes at 14_500, not at the tick)
-    store.add(rec('log', 11_000)); // part1
-    store.tick(15_000); // part1 closes @14500 (last activity), part2 opens; cutting=12000 → part0 (end 11000) evicted
+    // part1's record is the last activity before the (late) tick: a tick 2 s+ after its part opened closes it there (#313)
+    store.add(rec('log', 14_500)); // part1
+    store.tick(15_000); // part1 closes @14500, part2 opens; cutting=12000 → part0 (end 11000) evicted
     const snap = await store.snapshot().drainAll();
-    expect(snap.get('log')).toEqual([rec('log', 11_000)]); // the 10_000 record is gone
+    expect(snap.get('log')).toEqual([rec('log', 14_500)]); // the 10_000 record is gone
   });
 
   it('keeps a part whose end is exactly at the cutting edge (strict <)', async () => {
-    const { clock, set } = movableClock(10_000);
-    const store = mk({ maxRecordingTimeMs: 2000, clock });
-    set(12_000); // part0 stays active until its tick
-    store.add(rec('log', 10_000));
+    const store = mk({ maxRecordingTimeMs: 2000 });
+    store.add(rec('log', 12_000)); // the part's last activity is its tick time, so its end is 12000 either way
     store.tick(12_000); // part0 end = 12000
     // next tick at now where cutting == 12000 exactly: now - 3000 = 12000 → now = 15000
     store.tick(15_000); // cutting 12000; part0.end 12000 is NOT < 12000 → kept
-    expect((await store.snapshot().drainAll()).get('log')).toEqual([rec('log', 10_000)]);
+    expect((await store.snapshot().drainAll()).get('log')).toEqual([rec('log', 12_000)]);
   });
 
   it('cleanup is part-granular: a recently-closed part keeps its (older) records', async () => {
@@ -179,17 +170,15 @@ describe('createMemoryCaptureStore — maxDataSize byte bound', () => {
   it('keeps the byte total accurate when time-eviction also runs (no double-count drift)', async () => {
     // window 2000ms, cap 30, 10-byte records. part0 is time-evicted at tick(15_000); if its bytes
     // were NOT subtracted from the running total, a later add would over-evict part1.
-    const { clock, set } = movableClock(10_000);
-    const store = mk({ maxRecordingTimeMs: 2000, maxDataSizeBytes: 30, clock });
+    const store = mk({ maxRecordingTimeMs: 2000, maxDataSizeBytes: 30 });
     store.add(recBytes('log', 10_000, 10)); // part0
     store.tick(11_000); // part0 closes @11000
-    set(14_500); // part1 stays active until an overdue tick (closes at 14_500, not at the tick)
-    store.add(recBytes('log', 11_000, 10)); // part1
+    store.add(recBytes('log', 14_500, 10)); // part1 (its last activity: the late tick closes it there)
     store.tick(15_000); // cutting 12000 → part0 (end 11000) time-evicted; part1 kept
     store.add(recBytes('log', 15_000, 10)); // part2
     store.add(recBytes('log', 15_001, 10)); // part2 → total should be 30 (not 40) → no byte evict
     const got = (await store.snapshot().drainAll()).get('log') ?? [];
-    expect(got.map((r) => r.timestamp)).toEqual([11_000, 15_000, 15_001]); // part1 survives
+    expect(got.map((r) => r.timestamp)).toEqual([14_500, 15_000, 15_001]); // part1 survives
   });
 });
 

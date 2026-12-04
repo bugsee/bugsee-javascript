@@ -335,16 +335,10 @@ describe('createIdbChunkCaptureStore — chunk store over IndexedDB', () => {
   });
 
   it('evicts parts outside the recording window on tick', async () => {
-    let now = 10_000;
-    // Movable clock: a tick 2 s or more after its part opened closes its part at the last activity (#313), so part 1 must be active.
-    const store = mk(keyed(), {
-      maxRecordingTimeMs: 2000,
-      clock: { wallNow: () => now, monotonicNow: () => 0 },
-    });
+    const store = mk(keyed(), { maxRecordingTimeMs: 2000 });
     store.add(rec('old', 'log', 10_000)); // part 0
     store.tick(11_000); // part 0 closes @11000
-    now = 14_500;
-    store.add(rec('new', 'log', 11_000)); // part 1
+    store.add(rec('new', 'log', 14_500)); // part 1 (its last activity: the late tick closes it there, #313)
     store.tick(15_000); // cutting 12000 → part 0 evicted
     expect((await store.snapshot().drainAll()).get('log')?.map((r) => r.serialized)).toEqual([
       'new',

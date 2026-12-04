@@ -55,7 +55,7 @@ interface IndexedPart {
   readonly lane: Lane;
   /** The visual source key (`StoredEntry.lane`) of a visual part; absent for the data lane and the unkeyed source. */
   readonly key?: string;
-  /** Wall time of the last record added to the part (its start while empty): where an overdue part is closed. */
+  /** Timestamp of the latest record added to the part (its start while empty): where an overdue part is closed. */
   lastActivity: number;
 }
 
@@ -302,6 +302,7 @@ export function createChunkCaptureStore(
       for (const open of [dataPart, ...openVisual.values()]) {
         end = Math.max(end, open.lastActivity);
       }
+      end = Math.min(end, nowMs); // a record stamped ahead of the tick (clock skew) must not push the end past it
     }
     for (const open of [dataPart, ...openVisual.values()]) {
       open.end = end;
@@ -333,7 +334,9 @@ export function createChunkCaptureStore(
 
   return {
     add(record: StoredEntry): void {
-      const now = clock.wallNow();
+      // The record's own stamp is the activity time: `add` must never read the clock (a host such as Next's cacheComponents
+      // prerender rejects `Date.now()` on the capture path, and every producer already stamps its records).
+      const now = record.timestamp;
       if (VISUAL_TYPES.has(record.type)) {
         // A lane that records again is no longer retiring: say so BEFORE the rotation below sweeps retired lanes.
         retired.delete(record.lane ?? '');
