@@ -51,7 +51,7 @@ function describeError(value: unknown): { summary: string; description?: string 
     : { summary: base.summary, description };
 }
 
-/** Structured crash.json (SC3) from a rejection reason — `handled: false`. Undefined for non-Errors. Edge is
+/** Structured crash.json (SC3) from a rejection reason — `handled: false`. Always yields a crash.json (a non-Error gets a marker frame). Edge is
  *  V8, so the default parseV8Stack parses the stack. */
 function crashOf(value: unknown): CrashJson | undefined {
   return buildCrashJson(value, { parseStack: parseV8Stack, handled: false });

@@ -225,6 +225,24 @@ export function stackOf(error: unknown): string | undefined {
   }
 }
 
+/**
+ * Runs the frame enricher CONTAINED. Enrichers are platform code handed arbitrary application values (a non-Error `cause`, a hostile
+ * object); one that throws must cost the enrichment, never the report.
+ */
+function enrichSafely(
+  enrichFrames: FrameEnricher | undefined,
+  value: unknown,
+  frames: StackFrame[],
+  depth: number,
+): StackFrame[] {
+  if (enrichFrames === undefined) return frames;
+  try {
+    return enrichFrames(value, frames, { depth });
+  } catch {
+    return frames;
+  }
+}
+
 function buildException(
   error: Error,
   parseStack: (stack: string) => StackFrame[],
@@ -239,7 +257,7 @@ function buildException(
   // Runs per exception in the `cause` chain, not just the outermost: the frames that matter are often
   // the original cause's, and a chained error is exactly where "which value was it, three throws ago"
   // is hardest to answer from the stack alone.
-  const frames = enrichFrames === undefined ? parsed : enrichFrames(error, parsed, { depth });
+  const frames = enrichSafely(enrichFrames, error, parsed, depth);
   // Frames an enricher supplied (the call site of a stackless async rejection) were parsed after the stamp above. The worker
   // symbolicates by per-frame debug_id BEFORE it signs, so without one the grouping location is the minified position.
   if (frames !== parsed) {
@@ -250,7 +268,7 @@ function buildException(
   const message = stringField(error, 'message');
   // Still no frame (a stack stripped, emptied or never filled): the backend emits no grouping signature without a top frame, so
   // the message stands in as the locator, exactly as for a non-Error (see syntheticException).
-  const located = frames.length > 0 ? frames : [{ function: clip(message.trim() || name) }];
+  const located = frames.length > 0 ? frames : [{ function: clip(collapseSpace(message) || name) }];
   const exception: CrashException = { name, frames: located.map(toCrashFrame) };
   if (message) {
     exception.reason = message;
@@ -340,7 +358,7 @@ function syntheticException(
   // Stamping only the enricher's replacement (`enriched !== frames`) left the common case, frames passed through
   // untouched, unstamped.
   stampDebugIds(frames, stamp);
-  const enriched = enrichFrames !== undefined ? enrichFrames(value, frames, { depth }) : frames;
+  const enriched = enrichSafely(enrichFrames, value, frames, depth);
   if (enriched !== frames) {
     stampDebugIds(enriched, stamp); // frames an enricher SUPPLIED were never stamped above
   }
@@ -352,7 +370,7 @@ function syntheticException(
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
-  const located = enriched.length > 0 ? enriched : [{ function: clip(reason || '<no message>') }];
+  const located = enriched.length > 0 ? enriched : [{ function: clip(collapseSpace(reason) || '<no message>') }];
   const exception: CrashException = { name: typeTag(value), frames: located.map(toCrashFrame) };
   if (reason !== '') {
     exception.reason = reason;
@@ -456,17 +474,12 @@ function renderThrowableUnbounded(value: unknown): string {
 
 const DESCRIBE_LIMIT = 256;
 
+/** One line, single spaces: the marker is a LOCATION (it becomes the title), and the raw text stays in `reason`. */
+const collapseSpace = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
 const clip = (text: string): string =>
   text.length > DESCRIBE_LIMIT ? `${cutAt(text, DESCRIBE_LIMIT - 1)}…` : text;
 
-/**
- * One line for a thrown or rejected value, for a report SUMMARY. `String(value)` printed a plain object
- * as "[object Object]" and a class instance the same way, so `reject({ code: 'E1' })` produced an issue
- * titled with nothing. An object is shown as `Class: <message, else JSON>`; a primitive keeps its plain
- * text (a thrown string IS its own message); a function is named, never printed (its source is the
- * application's). Bounded to 256 characters, and never throws: a hostile getter or a circular object
- * falls back to the engine's own tag.
- */
 /**
  * A thrown value found BEHIND another error (a `cause`, a member of an AggregateError), for a report DESCRIPTION line: a primitive keeps
  * its text, an object is its class and message only. Never the object's JSON; see {@link renderLinkReason}.
@@ -503,6 +516,14 @@ export function withSuppressed(
     : [description ?? '', ...lines].filter(Boolean).join('\n');
 }
 
+/**
+ * One line for a thrown or rejected value, for a report SUMMARY. `String(value)` printed a plain object
+ * as "[object Object]" and a class instance the same way, so `reject({ code: 'E1' })` produced an issue
+ * titled with nothing. An object is shown as `Class: <message, else JSON>`; a primitive keeps its plain
+ * text (a thrown string IS its own message); a function is named, never printed (its source is the
+ * application's). Bounded to 256 characters, and never throws: a hostile getter or a circular object
+ * falls back to the engine's own tag.
+ */
 export function describeThrown(value: unknown): string {
   try {
     if (typeof value === 'function') {

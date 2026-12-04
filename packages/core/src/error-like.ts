@@ -56,7 +56,9 @@ export function aggregateMembersOf(error: unknown): unknown[] {
   if (stringField(error, 'name') !== 'AggregateError') return [];
   try {
     const errors = readField(error, 'errors');
-    return Array.isArray(errors) ? errors.slice(0, MAX_AGGREGATE_MEMBERS) : [];
+    if (!Array.isArray(errors)) return [];
+    const members: unknown = errors.slice(0, MAX_AGGREGATE_MEMBERS);
+    return Array.isArray(members) ? members : [];
   } catch {
     return [];
   }

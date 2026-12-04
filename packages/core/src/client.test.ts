@@ -2341,6 +2341,16 @@ describe('createClient — logException', () => {
     expect(desc).toBe('Caused by: inner\nCaused by: a plain string cause');
   });
 
+  it('omits a blank string cause from the description, as crash.json does', async () => {
+    const { client, report } = withTrigger();
+    const err = new Error('outer');
+    err.stack = undefined;
+    err.cause = '   ';
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description;
+    expect(desc ?? '').not.toContain('Caused by');
+  });
+
   it('links a cause by its STACK when it has one (not just its message)', async () => {
     const { client, report } = withTrigger();
     const inner = new Error('inner message');

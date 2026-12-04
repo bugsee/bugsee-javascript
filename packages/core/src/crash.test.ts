@@ -1361,3 +1361,31 @@ describe('describeSuppressed / withSuppressed', () => {
     expect(withSuppressed(undefined, new Error('x'))).toBeUndefined();
   });
 });
+
+describe('report resilience (round 2)', () => {
+  it('survives an enricher that throws, on the Error, link and non-Error paths', () => {
+    const boom = (): never => {
+      throw new Error('enricher exploded');
+    };
+    const err = errorWith('Error', 'outer', 'Error: outer\n    at f (a.js:1:1)');
+    (err as { cause?: unknown }).cause = { code: 1 };
+    const crash = buildCrashJson(err, { parseStack: parseV8Stack, enrichFrames: boom });
+    expect(crash?.exception.frames[0]?.trace).toBe('at f (a.js:1:1)'); // original frames kept
+    expect(crash?.exception.cause).toBeDefined();
+    const plain = buildCrashJson('just a string', { parseStack: parseV8Stack, enrichFrames: boom });
+    expect(plain?.exception.reason).toBe('just a string');
+    expect(plain?.exception.frames.length).toBeGreaterThan(0);
+  });
+
+  it('collapses whitespace in a marker frame but keeps the raw reason', () => {
+    const crash = buildCrashJson('line1\n  at x (y.js:1:2)\tend', { parseStack: parseV8Stack });
+    const frame = crash?.exception.frames[0];
+    expect(frame?.trace).toBe('at line1 at x (y.js:1:2) end (<unknown>)');
+    expect(frame?.trace).not.toMatch(/[\n\t]/);
+    expect(crash?.exception.reason).toBe('line1\n  at x (y.js:1:2)\tend');
+    const err = errorWith('Error', 'a\nb', undefined as never);
+    Object.defineProperty(err, 'stack', { value: undefined });
+    const fromError = buildCrashJson(err, { parseStack: parseV8Stack });
+    expect(fromError?.exception.frames[0]?.trace).toBe('at a b (<unknown>)');
+  });
+});

@@ -193,6 +193,7 @@ function describeError(error: unknown, callSite: readonly string[] = []): string
     causes.length < MAX_CAUSE_DEPTH
   ) {
     seen.add(current);
+    if (typeof current === 'string' && current.trim() === '') break; // blank: crash.json drops it too
     if (!isErrorLike(current)) {
       // Not an Error (a string, an object): nothing below it to follow, but what it SAYS is the point of the wrapper that carried it.
       causes.push(`Caused by: ${describeCauseValue(current)}`);

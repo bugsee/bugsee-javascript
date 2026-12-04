@@ -138,7 +138,7 @@ describe('createUncaughtExceptionProvider', () => {
     expect(requests[0]?.report.summary).toBe('boom');
   });
 
-  it('contains a failure of its own detection instead of throwing from the process listener', () => {
+  it('a throwing frame enricher costs the enrichment, not the report or the process listener', () => {
     const p = fakeProcess();
     const requests = started(
       createUncaughtExceptionProvider(p.proc, () => {
@@ -146,7 +146,8 @@ describe('createUncaughtExceptionProvider', () => {
       }),
     );
     expect(() => p.emit('uncaughtException', new Error('boom'))).not.toThrow();
-    expect(requests).toHaveLength(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('boom');
   });
 
   it.each([

@@ -59,7 +59,7 @@ function describeError(value: unknown): { summary: string; description?: string 
 }
 
 /**
- * Structured crash.json (SC3) from an uncaught value — `handled: false`. Undefined for non-Errors.
+ * Structured crash.json (SC3) from an uncaught value — `handled: false`. Always yields a crash.json (a non-Error gets a marker frame).
  *
  * `enrichFrames` has to be threaded in here rather than left to the client. This path builds its OWN
  * crash.json and never passes through `logException`, so a frame enricher configured on the client was

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isErrorLike } from './error-like';
+import { aggregateMembersOf, isErrorLike } from './error-like';
 import { runInNewContext } from './foreign-realm.test-helper';
 
 describe('isErrorLike', () => {
@@ -50,5 +50,14 @@ describe('isErrorLike', () => {
     const revoked = Proxy.revocable({}, {});
     revoked.revoke();
     expect(isErrorLike(revoked.proxy)).toBe(false);
+  });
+});
+
+describe('aggregateMembersOf', () => {
+  it('yields [] when a hostile array returns a non-array from slice', () => {
+    const errors = [1, 2];
+    (errors as unknown as { slice: () => unknown }).slice = () => 'not an array';
+    const error = Object.assign(new Error('x'), { name: 'AggregateError', errors });
+    expect(aggregateMembersOf(error)).toEqual([]);
   });
 });
