@@ -1002,6 +1002,20 @@ describe('launch (webworker)', () => {
       );
     });
 
+    it('a launch that throws after the hook went in does not leave the worker Promise wrapped', () => {
+      const { scope } = workerScope();
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      expect(() => launch('tok', baseOptions({ globalScope: scope, scheduler }))).toThrow(
+        'scheduler refused',
+      );
+      expect(scope.Promise).toBe(Promise);
+    });
+
     it('leaves a worker whose scope has no Promise alone', async () => {
       const scope = fakeScope().scope;
       const client = track('tok', baseOptions({ globalScope: scope }));
@@ -1009,6 +1023,39 @@ describe('launch (webworker)', () => {
       await client.stop();
       expect('Promise' in scope).toBe(false);
     });
+  });
+
+  it('a host the application vetoed with setNetworkEventFilter never appears in an opaque-error description', async () => {
+    const slot = globalThis as unknown as { fetch?: (i: unknown) => Promise<unknown> };
+    const real = slot.fetch;
+    slot.fetch = async () => ({
+      status: 503,
+      statusText: 'Unavailable',
+      redirected: false,
+      headers: { forEach: () => {} },
+      clone: () => ({ body: null }),
+    });
+    const transport = uploadTransport();
+    const s = fakeScope();
+    try {
+      const client = track(
+        'tok',
+        baseOptions({ transport, globalScope: s.scope, captureNetwork: true }),
+      );
+      client.setNetworkEventFilter((event) =>
+        String((event as { url?: unknown }).url).includes('payroll.corp.internal') ? null : event,
+      );
+      await (slot.fetch as (i: unknown) => Promise<unknown>)('https://payroll.corp.internal/x');
+      await (slot.fetch as (i: unknown) => Promise<unknown>)('https://shop.test/cart');
+      await new Promise((r) => setTimeout(r, 0));
+      s.emit('error', { message: 'Script error.', filename: '', lineno: 0, colno: 0, error: null });
+      await client.flush();
+      const text = JSON.stringify(issueJson(transport));
+      expect(text).toContain('shop.test');
+      expect(text).not.toContain('payroll.corp.internal');
+    } finally {
+      slot.fetch = real;
+    }
   });
 
   it('does not wire detection when detectCrashes is false', () => {

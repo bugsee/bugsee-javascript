@@ -3,6 +3,7 @@ import {
   createUnhandledRejectionProvider,
   createWindowErrorProvider,
   parseStack,
+  respectingNetworkFilter,
   type WindowEvents,
 } from '@bugsee/browser';
 import {
@@ -382,276 +383,286 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
     rejectionOrigins === undefined
       ? undefined
       : createAsyncOriginReporting(rejectionOrigins, parseStack);
+  // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
+  try {
+    const client = createClient({
+      // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier, so a listener set
+      // by option or by `setProcessLifecycleEventsListener` is the same one every client of the worker sees.
+      carrier: carrier ?? globalThis,
+      // stop() releases the carrier slot, the liveness lock and the IndexedDB handles, so a stopped client must
+      // not be restarted in place: a new one comes from `launch(appToken)`.
+      restartable: false,
+      // The browser's multi-engine parser: core's default is V8-only, so a Safari/Firefox worker stack would
+      // ship `frames: []` in crash.json.
+      stackParser: parseStack,
+      // A failed dynamic import has no stack frames in any browser engine: the shared enricher names the module instead of
+      // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
+      enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
+      ...(options.lifecycleEventsListener !== undefined
+        ? { lifecycleEventsListener: options.lifecycleEventsListener }
+        : {}),
+      isEnabled: resolved.isEnabled,
+      launchOptions: resolved.options,
+      launchOptionsView: { effective: resolved.canonical, host: resolved.host },
+      services,
+      uploadPipeline,
+      appToken,
+      getEnvironment,
+      captureStore,
+      ...(reportMarkers !== undefined
+        ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
+        : {}),
+      // No contextProvider — a worker is stack-based (no ALS) and has no per-request model.
+      ...(options.clock !== undefined ? { clock: options.clock } : {}),
+      ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
 
-  const client = createClient({
-    // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier, so a listener set
-    // by option or by `setProcessLifecycleEventsListener` is the same one every client of the worker sees.
-    carrier: carrier ?? globalThis,
-    // stop() releases the carrier slot, the liveness lock and the IndexedDB handles, so a stopped client must
-    // not be restarted in place: a new one comes from `launch(appToken)`.
-    restartable: false,
-    // The browser's multi-engine parser: core's default is V8-only, so a Safari/Firefox worker stack would
-    // ship `frames: []` in crash.json.
-    stackParser: parseStack,
-    // A failed dynamic import has no stack frames in any browser engine: the shared enricher names the module instead of
-    // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
-    enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
-    ...(options.lifecycleEventsListener !== undefined
-      ? { lifecycleEventsListener: options.lifecycleEventsListener }
-      : {}),
-    isEnabled: resolved.isEnabled,
-    launchOptions: resolved.options,
-    launchOptionsView: { effective: resolved.canonical, host: resolved.host },
-    services,
-    uploadPipeline,
-    appToken,
-    getEnvironment,
-    captureStore,
-    ...(reportMarkers !== undefined
-      ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
-      : {}),
-    // No contextProvider — a worker is stack-based (no ALS) and has no per-request model.
-    ...(options.clock !== undefined ? { clock: options.clock } : {}),
-    ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
+    for (const manifest of getServiceManifests(carrier)) {
+      manifest(client);
+    }
 
-  for (const manifest of getServiceManifests(carrier)) {
-    manifest(client);
-  }
-
-  // Capture providers: console→log + network (fetch/ws; xhr/sse/webtransport self-skip where absent).
-  const consoleInterceptor = getOrCreateInterceptor(
-    'console',
-    // A worker runs in the SAME engine as the page that spawned it, so it needs the browser tier's
-    // dialect-dispatching parser too — core's default is V8-only and yields zero frames for the
-    // `fn@loc` stacks Firefox and Safari produce, silently dropping `console.trace()`'s stack.
-    () => createConsoleInterceptor({ stackParser: parseStack }),
-    carrier,
-  );
-  client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
-  const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
-  const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-  const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
-  client.addCaptureProvider(network.provider);
-  // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
-  client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
-
-  // Detection: global `error` → crash, `unhandledrejection` → error, on the worker scope (gated by
-  // detectCrashes via each provider's controllingOption). Skipped if there is no worker global (non-worker).
-  if (scope !== undefined) {
-    client.addDetectionProvider(
-      createWindowErrorProvider(
-        scope,
-        originReporting,
-        resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
-      ),
+    // Capture providers: console→log + network (fetch/ws; xhr/sse/webtransport self-skip where absent).
+    const consoleInterceptor = getOrCreateInterceptor(
+      'console',
+      // A worker runs in the SAME engine as the page that spawned it, so it needs the browser tier's
+      // dialect-dispatching parser too — core's default is V8-only and yields zero frames for the
+      // `fn@loc` stacks Firefox and Safari produce, silently dropping `console.trace()`'s stack.
+      () => createConsoleInterceptor({ stackParser: parseStack }),
+      carrier,
     );
-    if (rejectionOrigins !== undefined) {
-      client.addDetectionProvider({
-        name: 'rejection-origin-recorder',
-        start: () => undefined,
-        stop: () => rejectionOrigins.stop(),
-      });
-    }
-    client.addDetectionProvider(createUnhandledRejectionProvider(scope, originReporting));
-    // Tell the page's Bugsee that this worker reports its own uncaught errors, so it drops the browser's echo of
-    // them on `window` instead of filing a second crash (#265). Dedicated workers only; gated like the detector.
-    const workerUrl = (scope as { location?: { href?: unknown } }).location?.href;
-    if (platformType === 'web-worker' && typeof workerUrl === 'string') {
-      let stopAnnouncing: (() => void) | undefined;
-      client.addDetectionProvider({
-        name: 'worker-session-announcer',
-        controllingOption: BugseeOption.DetectCrash,
-        start: () => {
-          stopAnnouncing ??= announceWorkerSession({
-            url: workerUrl,
-            ...(options.onError !== undefined ? { onError: options.onError } : {}),
-          });
-        },
-        stop: () => {
-          stopAnnouncing?.();
-          stopAnnouncing = undefined;
-        },
-      });
-    }
-  }
+    client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
+    const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
+    const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+    const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
+    client.addCaptureProvider(network.provider);
+    // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
+    client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
 
-  client.launch();
+    // Detection: global `error` → crash, `unhandledrejection` → error, on the worker scope (gated by
+    // detectCrashes via each provider's controllingOption). Skipped if there is no worker global (non-worker).
+    if (scope !== undefined) {
+      client.addDetectionProvider(
+        createWindowErrorProvider(
+          scope,
+          originReporting,
+          // Through the user's network filter: a host the application vetoed must not reappear in a report description.
+          resolved.options.get(BugseeOption.CaptureNetwork, true)
+            ? respectingNetworkFilter(network.interceptor)
+            : undefined,
+        ),
+      );
+      if (rejectionOrigins !== undefined) {
+        client.addDetectionProvider({
+          name: 'rejection-origin-recorder',
+          start: () => undefined,
+          stop: () => rejectionOrigins.stop(),
+        });
+      }
+      client.addDetectionProvider(createUnhandledRejectionProvider(scope, originReporting));
+      // Tell the page's Bugsee that this worker reports its own uncaught errors, so it drops the browser's echo of
+      // them on `window` instead of filing a second crash (#265). Dedicated workers only; gated like the detector.
+      const workerUrl = (scope as { location?: { href?: unknown } }).location?.href;
+      if (platformType === 'web-worker' && typeof workerUrl === 'string') {
+        let stopAnnouncing: (() => void) | undefined;
+        client.addDetectionProvider({
+          name: 'worker-session-announcer',
+          controllingOption: BugseeOption.DetectCrash,
+          start: () => {
+            stopAnnouncing ??= announceWorkerSession({
+              url: workerUrl,
+              ...(options.onError !== undefined ? { onError: options.onError } : {}),
+            });
+          },
+          stop: () => {
+            stopAnnouncing?.();
+            stopAnnouncing = undefined;
+          },
+        });
+      }
+    }
 
-  // Recovery on the next activation: re-upload any bundle a prior activation assembled + persisted but
-  // didn't deliver (e.g. the worker was killed mid-upload).
-  //
-  // The SEQUENCE — own queue, dead-sibling scan, release pass — is core's `runLaunchRecovery`: ONE
-  // definition, which the node and browser tiers had copied verbatim. This tier supplies only what is
-  // genuinely its own: the IndexedDB scan, and the mirror-hydration promise below.
-  //
-  // The queue is only readable once its mirror has hydrated — an IndexedDB-backed store serves list()
-  // from RAM, so reading it earlier simply sees nothing. A synchronous (injected) store has none.
-  const queueReady = (bundleStore as { whenReady?: Promise<void> } | undefined)?.whenReady;
-  // The scan: every DEAD sibling instance (a crashed/terminated activation or a crashed tab on the same
-  // origin), each under its own Web Lock so a LIVE sibling's data is never touched — re-upload its
-  // leftover bundles directly AND, when recovery is on, rebuild + deliver its detected incidents from
-  // its preserved capture chunks (core `recoverReports` over the sibling's prefixed views;
-  // `currentGeneration: -1` ⇒ every generation is eligible). A no-op without coexistence. Reads the
-  // shared stores directly (no mirror hydration). The coordinator hands this callback the sibling's
-  // hydrated marker store plus the incidents its bundle-queue leg already settled with, so an incident
-  // that left BOTH a staged bundle and a marker (the double-upload) is delivered exactly once.
-  let recoverySettled = false;
-  let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
-  const recoveryDone = runLaunchRecovery({
-    ...(durable !== undefined ? { queue: durable } : {}),
-    // An explicit `bundleStore` bypasses coexistence: it is the integrator's own and stable across
-    // activations, so the dead-sibling scan must get first refusal on it (docs on the option in core).
-    shared: options.bundleStore !== undefined,
-    pipeline: baseUploadPipeline,
-    ...(queueReady !== undefined ? { whenReady: queueReady } : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    scan: (reconcileOwnQueue) =>
-      coexistence.recoverDeadSiblings({
-        uploadPipeline: baseUploadPipeline,
-        ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
-        ...(recoverEnabled
-          ? {
-              recoverReportsForSibling: async ({ captureView, markers, skipReportIds }) => {
-                // an unsettled incident marker left by a dead sibling is this tier's honest evidence that
-                // the previous activation did not end cleanly (told at most once, to a client still running).
-                if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
-                  crashSignalled = true;
-                  asInternalClient(client).emitLifecycleEvent(LifecycleEvents.RelaunchedAfterCrash);
-                }
-                await recoverReports({
-                  backend: createIdbChunkBackend(captureView, {
-                    generation: -1,
-                    cleanOtherGenerations: false,
+    client.launch();
+
+    // Recovery on the next activation: re-upload any bundle a prior activation assembled + persisted but
+    // didn't deliver (e.g. the worker was killed mid-upload).
+    //
+    // The SEQUENCE — own queue, dead-sibling scan, release pass — is core's `runLaunchRecovery`: ONE
+    // definition, which the node and browser tiers had copied verbatim. This tier supplies only what is
+    // genuinely its own: the IndexedDB scan, and the mirror-hydration promise below.
+    //
+    // The queue is only readable once its mirror has hydrated — an IndexedDB-backed store serves list()
+    // from RAM, so reading it earlier simply sees nothing. A synchronous (injected) store has none.
+    const queueReady = (bundleStore as { whenReady?: Promise<void> } | undefined)?.whenReady;
+    // The scan: every DEAD sibling instance (a crashed/terminated activation or a crashed tab on the same
+    // origin), each under its own Web Lock so a LIVE sibling's data is never touched — re-upload its
+    // leftover bundles directly AND, when recovery is on, rebuild + deliver its detected incidents from
+    // its preserved capture chunks (core `recoverReports` over the sibling's prefixed views;
+    // `currentGeneration: -1` ⇒ every generation is eligible). A no-op without coexistence. Reads the
+    // shared stores directly (no mirror hydration). The coordinator hands this callback the sibling's
+    // hydrated marker store plus the incidents its bundle-queue leg already settled with, so an incident
+    // that left BOTH a staged bundle and a marker (the double-upload) is delivered exactly once.
+    let recoverySettled = false;
+    let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
+    const recoveryDone = runLaunchRecovery({
+      ...(durable !== undefined ? { queue: durable } : {}),
+      // An explicit `bundleStore` bypasses coexistence: it is the integrator's own and stable across
+      // activations, so the dead-sibling scan must get first refusal on it (docs on the option in core).
+      shared: options.bundleStore !== undefined,
+      pipeline: baseUploadPipeline,
+      ...(queueReady !== undefined ? { whenReady: queueReady } : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      scan: (reconcileOwnQueue) =>
+        coexistence.recoverDeadSiblings({
+          uploadPipeline: baseUploadPipeline,
+          ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
+          ...(recoverEnabled
+            ? {
+                recoverReportsForSibling: async ({ captureView, markers, skipReportIds }) => {
+                  // an unsettled incident marker left by a dead sibling is this tier's honest evidence that
+                  // the previous activation did not end cleanly (told at most once, to a client still running).
+                  if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
+                    crashSignalled = true;
+                    asInternalClient(client).emitLifecycleEvent(
+                      LifecycleEvents.RelaunchedAfterCrash,
+                    );
+                  }
+                  await recoverReports({
+                    backend: createIdbChunkBackend(captureView, {
+                      generation: -1,
+                      cleanOtherGenerations: false,
+                      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                    }),
+                    currentGeneration: -1,
+                    markers,
+                    context: () => ({ appToken, environment: getEnvironment(), clock }),
+                    uploadPipeline: baseUploadPipeline,
+                    skipReportIds,
                     ...(options.onError !== undefined ? { onError: options.onError } : {}),
-                  }),
-                  currentGeneration: -1,
-                  markers,
-                  context: () => ({ appToken, environment: getEnvironment(), clock }),
-                  uploadPipeline: baseUploadPipeline,
-                  skipReportIds,
-                  ...(options.onError !== undefined ? { onError: options.onError } : {}),
-                });
-              },
-            }
-          : {}),
-      }),
-  }).finally(() => {
-    recoverySettled = true;
-  });
+                  });
+                },
+              }
+            : {}),
+        }),
+    }).finally(() => {
+      recoverySettled = true;
+    });
 
-  // The public client. stop() releases the per-worker carrier slot (only if it is still OURS: a late stop()
-  // must not take the slot from a client that has since been relaunched) and, once it is SAFE, the
-  // coexistence lock + IndexedDB handles: the same contract as the browser tier.
-  // WHEN the lock is released: it follows the ONE shared real drain, not any single stop call. Every
-  // stop leaves a background observer on that drain (a stop(timeout) that gave up still gets its release when
-  // the upload finishes), and the caller of a stop() that sees the drain finish releases too; whoever is first
-  // releases, once. Instances are distinct (their own lock + IndexedDB prefix), so a relaunch needs no guard.
-  const stopCore = client.stop;
-  let released = false;
-  const releaseIfSafe = (): void => {
-    if (!released && recoverySettled) {
-      released = true;
-      coexistence.release();
-    }
-  };
-  // Commit the capture store's queued writes ONCE per stop, however many paths (the caller, the background
-  // observer) reach this point: closing IndexedDB under its write queue would lose the queue's tail.
-  let storeFlushed: Promise<void> | undefined;
-  /** A sink that throws must not turn a background step into an unhandled rejection. */
-  const reportSafe = (error: unknown): void => {
-    try {
-      options.onError?.(error);
-    } catch {
-      // the host's own sink threw: nothing left to tell
-    }
-  };
-  const flushStore = async (): Promise<void> => {
-    try {
-      await captureStore.flush?.();
-    } catch (error) {
-      reportSafe(error);
-    }
-  };
-  const makeDurable = (): Promise<void> => {
-    storeFlushed ??= flushStore();
-    return storeFlushed;
-  };
-  let observingDrain = false;
-  const observeDrain = (wasLaunched: boolean): void => {
-    if (observingDrain) {
-      return;
-    }
-    observingDrain = true;
-    stopCore().then(
-      async (drained) => {
-        if (!drained) {
-          return;
-        }
-        try {
-          if (wasLaunched) {
-            // A FRESH flush, not the memoized one: a stop(timeout) that gave up memoized its flush
-            // BEFORE the drain finished, and the drain's own writes (deferred chunk deletes) must be durable
-            // before the connections are released.
-            await flushStore();
+    // The public client. stop() releases the per-worker carrier slot (only if it is still OURS: a late stop()
+    // must not take the slot from a client that has since been relaunched) and, once it is SAFE, the
+    // coexistence lock + IndexedDB handles: the same contract as the browser tier.
+    // WHEN the lock is released: it follows the ONE shared real drain, not any single stop call. Every
+    // stop leaves a background observer on that drain (a stop(timeout) that gave up still gets its release when
+    // the upload finishes), and the caller of a stop() that sees the drain finish releases too; whoever is first
+    // releases, once. Instances are distinct (their own lock + IndexedDB prefix), so a relaunch needs no guard.
+    const stopCore = client.stop;
+    let released = false;
+    const releaseIfSafe = (): void => {
+      if (!released && recoverySettled) {
+        released = true;
+        coexistence.release();
+      }
+    };
+    // Commit the capture store's queued writes ONCE per stop, however many paths (the caller, the background
+    // observer) reach this point: closing IndexedDB under its write queue would lose the queue's tail.
+    let storeFlushed: Promise<void> | undefined;
+    /** A sink that throws must not turn a background step into an unhandled rejection. */
+    const reportSafe = (error: unknown): void => {
+      try {
+        options.onError?.(error);
+      } catch {
+        // the host's own sink threw: nothing left to tell
+      }
+    };
+    const flushStore = async (): Promise<void> => {
+      try {
+        await captureStore.flush?.();
+      } catch (error) {
+        reportSafe(error);
+      }
+    };
+    const makeDurable = (): Promise<void> => {
+      storeFlushed ??= flushStore();
+      return storeFlushed;
+    };
+    let observingDrain = false;
+    const observeDrain = (wasLaunched: boolean): void => {
+      if (observingDrain) {
+        return;
+      }
+      observingDrain = true;
+      stopCore().then(
+        async (drained) => {
+          if (!drained) {
+            return;
           }
-          await recoveryDone;
-          releaseIfSafe();
-        } catch (error) {
-          reportSafe(error); // a throwing release()/sink is reported, never an unhandled rejection
+          try {
+            if (wasLaunched) {
+              // A FRESH flush, not the memoized one: a stop(timeout) that gave up memoized its flush
+              // BEFORE the drain finished, and the drain's own writes (deferred chunk deletes) must be durable
+              // before the connections are released.
+              await flushStore();
+            }
+            await recoveryDone;
+            releaseIfSafe();
+          } catch (error) {
+            reportSafe(error); // a throwing release()/sink is reported, never an unhandled rejection
+          }
+        },
+        /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
+        () => undefined,
+      );
+    };
+    const publicClient: Bugsee = {
+      ...client,
+      async stop(timeout?: number): Promise<boolean> {
+        const wasLaunched = client.isLaunched();
+        const owned = getCarrierClient(carrier) === publicClient;
+        if (owned) {
+          setCarrierStatus(wasLaunched ? BugseeStatus.Stopping : BugseeStatus.Stopped, carrier);
+          clearCarrierClient(publicClient, carrier);
+        }
+        let drained = false;
+        try {
+          const stopping = stopCore(timeout);
+          observeDrain(wasLaunched);
+          drained = await stopping;
+          return drained;
+        } finally {
+          // Make the data durable first (a launched client only: a killed one has no live store to flush), as the
+          // browser tier does: closing IndexedDB under the capture store's write queue loses its tail.
+          if (wasLaunched) {
+            await makeDurable();
+          }
+          // The launch-time dead-sibling scan may still be reading IndexedDB; closing under it would only
+          // make it reopen the connection. Wait for it, bounded by the caller's own deadline.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await (timeout === undefined
+            ? recoveryDone
+            : Promise.race([
+                recoveryDone,
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, timeout);
+                }),
+              ]));
+          clearTimeout(timer);
+          // Release ONLY when the drain completed (a timed-out upload may still be running here and another
+          // context that saw this instance as dead would upload it again) and the recovery has settled.
+          if (drained) {
+            releaseIfSafe();
+          }
+          if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
+            setCarrierStatus(BugseeStatus.Stopped, carrier);
+          }
         }
       },
-      /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
-      () => undefined,
-    );
-  };
-  const publicClient: Bugsee = {
-    ...client,
-    async stop(timeout?: number): Promise<boolean> {
-      const wasLaunched = client.isLaunched();
-      const owned = getCarrierClient(carrier) === publicClient;
-      if (owned) {
-        setCarrierStatus(wasLaunched ? BugseeStatus.Stopping : BugseeStatus.Stopped, carrier);
-        clearCarrierClient(publicClient, carrier);
-      }
-      let drained = false;
-      try {
-        const stopping = stopCore(timeout);
-        observeDrain(wasLaunched);
-        drained = await stopping;
-        return drained;
-      } finally {
-        // Make the data durable first (a launched client only: a killed one has no live store to flush), as the
-        // browser tier does: closing IndexedDB under the capture store's write queue loses its tail.
-        if (wasLaunched) {
-          await makeDurable();
-        }
-        // The launch-time dead-sibling scan may still be reading IndexedDB; closing under it would only
-        // make it reopen the connection. Wait for it, bounded by the caller's own deadline.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await (timeout === undefined
-          ? recoveryDone
-          : Promise.race([
-              recoveryDone,
-              new Promise<void>((resolve) => {
-                timer = setTimeout(resolve, timeout);
-              }),
-            ]));
-        clearTimeout(timer);
-        // Release ONLY when the drain completed (a timed-out upload may still be running here and another
-        // context that saw this instance as dead would upload it again) and the recovery has settled.
-        if (drained) {
-          releaseIfSafe();
-        }
-        if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
-          setCarrierStatus(BugseeStatus.Stopped, carrier);
-        }
-      }
-    },
-  };
-  setCarrierClient(publicClient, carrier);
-  setCarrierLastLaunch(appToken, options, carrier);
-  setCarrierStatus(BugseeStatus.Launched, carrier);
-  return publicClient;
+    };
+    setCarrierClient(publicClient, carrier);
+    setCarrierLastLaunch(appToken, options, carrier);
+    setCarrierStatus(BugseeStatus.Launched, carrier);
+    return publicClient;
+  } catch (error) {
+    rejectionOrigins?.stop();
+    throw error;
+  }
 }

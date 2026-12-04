@@ -73,4 +73,17 @@ describe('respectingNetworkFilter', () => {
     const { s } = source();
     expect((respectingNetworkFilter(s) as unknown as { marker: string }).marker).toBe('inherited');
   });
+
+  it('hands the filter a COPY: an in-place mutation does not reach the capture pipeline', () => {
+    const { s, emit } = source();
+    const original = { url: 'https://a.test/' };
+    respectingNetworkFilter(s, () =>
+      store((e: { url: string }) => {
+        e.url = 'mutated';
+        return e;
+      }),
+    ).onAny(() => undefined);
+    emit(original);
+    expect(original.url).toBe('https://a.test/');
+  });
 });

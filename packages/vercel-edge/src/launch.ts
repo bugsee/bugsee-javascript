@@ -414,93 +414,98 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
     rejectionOrigins === undefined
       ? undefined
       : createAsyncOriginReporting(rejectionOrigins, parseV8Stack);
-
-  const client = createClient({
-    // Isolate-level state (the lifecycle listener, the blackout flag) lives on the carrier, so the listener is
-    // the same one every client of the isolate sees.
-    carrier: carrier ?? globalThis,
-    // stop releases the carrier slot, so a stopped client must not be restarted in place: a new one
-    // comes from `launch(appToken)`.
-    restartable: false,
-    ...(options.lifecycleEventsListener !== undefined
-      ? { lifecycleEventsListener: options.lifecycleEventsListener }
-      : {}),
-    isEnabled: resolved.isEnabled,
-    launchOptions: resolved.options,
-    launchOptionsView: { effective: resolved.canonical, host: resolved.host },
-    ...(originReporting !== undefined ? { enrichFrames: originReporting.enrichFrames } : {}),
-    services,
-    uploadPipeline,
-    appToken,
-    getEnvironment,
-    captureStore,
-    contextProvider: contextStore,
-    ...(options.clock !== undefined ? { clock: options.clock } : {}),
-    scheduler,
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
-
-  for (const manifest of getServiceManifests(carrier)) {
-    manifest(client);
-  }
-
-  // Capture providers: console→log + network. The network umbrella's leaves (fetch/xhr/ws/sse/webtransport)
-  // self-skip when their global is absent — on edge only `fetch` is present, so only it activates.
-  const consoleInterceptor = getOrCreateInterceptor(
-    'console',
-    () => createConsoleInterceptor(),
-    carrier,
-  );
-  client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
-  const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
-  const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-  const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
-  client.addCaptureProvider(network.provider);
-  // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
-  client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
-
-  // Detection: the `unhandledrejection` safety net (gated by `detectCrashes` via its controllingOption). It
-  // self-skips where the global target has no addEventListener (a non-edge runtime).
-  // The recorder lives and dies with the client, even when detection itself is off (`detectCrashes: false`).
-  if (rejectionOrigins !== undefined) {
-    client.addDetectionProvider({
-      name: 'rejection-origin-recorder',
-      start: () => undefined,
-      stop: () => rejectionOrigins.stop(),
+  // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
+  try {
+    const client = createClient({
+      // Isolate-level state (the lifecycle listener, the blackout flag) lives on the carrier, so the listener is
+      // the same one every client of the isolate sees.
+      carrier: carrier ?? globalThis,
+      // stop releases the carrier slot, so a stopped client must not be restarted in place: a new one
+      // comes from `launch(appToken)`.
+      restartable: false,
+      ...(options.lifecycleEventsListener !== undefined
+        ? { lifecycleEventsListener: options.lifecycleEventsListener }
+        : {}),
+      isEnabled: resolved.isEnabled,
+      launchOptions: resolved.options,
+      launchOptionsView: { effective: resolved.canonical, host: resolved.host },
+      ...(originReporting !== undefined ? { enrichFrames: originReporting.enrichFrames } : {}),
+      services,
+      uploadPipeline,
+      appToken,
+      getEnvironment,
+      captureStore,
+      contextProvider: contextStore,
+      ...(options.clock !== undefined ? { clock: options.clock } : {}),
+      scheduler,
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
-  }
-  client.addDetectionProvider(
-    createEdgeUnhandledRejectionProvider(
-      options.globalTarget ?? (globalThis as EdgeGlobalEvents),
-      originReporting,
-    ),
-  );
 
-  client.launch();
+    for (const manifest of getServiceManifests(carrier)) {
+      manifest(client);
+    }
 
-  // The public client. stop() releases the per-isolate carrier slot, but only if it is still OURS: a late
-  // stop() must not take the slot from a client that has since been relaunched (as browser/node already do).
-  const stopCore = client.stop;
-  const publicClient: Bugsee = {
-    ...client,
-    stop(timeout?: number): Promise<boolean> {
-      const owned = getCarrierClient(carrier) === publicClient;
-      if (owned) {
-        setCarrierStatus(
-          client.isLaunched() ? BugseeStatus.Stopping : BugseeStatus.Stopped,
-          carrier,
-        );
-        clearCarrierClient(publicClient, carrier);
-      }
-      return stopCore(timeout).finally(() => {
-        if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
-          setCarrierStatus(BugseeStatus.Stopped, carrier);
-        }
+    // Capture providers: console→log + network. The network umbrella's leaves (fetch/xhr/ws/sse/webtransport)
+    // self-skip when their global is absent — on edge only `fetch` is present, so only it activates.
+    const consoleInterceptor = getOrCreateInterceptor(
+      'console',
+      () => createConsoleInterceptor(),
+      carrier,
+    );
+    client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
+    const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
+    const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+    const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
+    client.addCaptureProvider(network.provider);
+    // HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
+    client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
+
+    // Detection: the `unhandledrejection` safety net (gated by `detectCrashes` via its controllingOption). It
+    // self-skips where the global target has no addEventListener (a non-edge runtime).
+    // The recorder lives and dies with the client, even when detection itself is off (`detectCrashes: false`).
+    if (rejectionOrigins !== undefined) {
+      client.addDetectionProvider({
+        name: 'rejection-origin-recorder',
+        start: () => undefined,
+        stop: () => rejectionOrigins.stop(),
       });
-    },
-  };
-  setCarrierClient(publicClient, carrier);
-  setCarrierLastLaunch(appToken, options, carrier);
-  setCarrierStatus(BugseeStatus.Launched, carrier);
-  return publicClient;
+    }
+    client.addDetectionProvider(
+      createEdgeUnhandledRejectionProvider(
+        options.globalTarget ?? (globalThis as EdgeGlobalEvents),
+        originReporting,
+      ),
+    );
+
+    client.launch();
+
+    // The public client. stop() releases the per-isolate carrier slot, but only if it is still OURS: a late
+    // stop() must not take the slot from a client that has since been relaunched (as browser/node already do).
+    const stopCore = client.stop;
+    const publicClient: Bugsee = {
+      ...client,
+      stop(timeout?: number): Promise<boolean> {
+        const owned = getCarrierClient(carrier) === publicClient;
+        if (owned) {
+          setCarrierStatus(
+            client.isLaunched() ? BugseeStatus.Stopping : BugseeStatus.Stopped,
+            carrier,
+          );
+          clearCarrierClient(publicClient, carrier);
+        }
+        return stopCore(timeout).finally(() => {
+          if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
+            setCarrierStatus(BugseeStatus.Stopped, carrier);
+          }
+        });
+      },
+    };
+    setCarrierClient(publicClient, carrier);
+    setCarrierLastLaunch(appToken, options, carrier);
+    setCarrierStatus(BugseeStatus.Launched, carrier);
+    return publicClient;
+  } catch (error) {
+    rejectionOrigins?.stop();
+    throw error;
+  }
 }

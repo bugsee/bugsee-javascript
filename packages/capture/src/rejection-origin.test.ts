@@ -434,15 +434,34 @@ describe('installRejectionOrigins — boundaries', () => {
     expect(recorder?.originOf('b')).toBeUndefined();
   });
 
-  it('adoptPromise never overrides an origin the reason already has', () => {
+  it('adoptPromise keeps an OBJECT reason first origin, but for a text reason the promise wins over the text ring', () => {
     const { recorder, global } = install();
-    const own = global.Promise.reject('dup');
-    swallow(own);
-    const mine = recorder?.originOf('dup');
+    const obj = { code: 1 };
+    swallow(global.Promise.reject(obj));
+    const own = recorder?.originOf(obj);
     const other = global.Promise.reject('other');
     swallow(other);
+    recorder?.adoptPromise(obj, other);
+    expect(recorder?.originOf(obj)).toBe(own);
+    // text: an older record with the same text belongs to ANOTHER rejection; the event's own promise is the truth
+    swallow(global.Promise.reject('dup'));
+    const mine = recorder?.originOf('dup');
     recorder?.adoptPromise('dup', other);
-    expect(recorder?.originOf('dup')).toBe(mine);
+    expect(recorder?.originOf('dup')).toBe(recorder?.originOfPromise(other));
+    expect(recorder?.originOf('dup')).not.toBe(mine);
+  });
+
+  it('a text reason whose promise has NO recorded origin does not inherit an unrelated rejection with the same text', () => {
+    const { recorder, global } = install();
+    function handledElsewhere(): void {
+      global.Promise.reject('Not Found').catch(() => undefined);
+    }
+    handledElsewhere();
+    expect(recorder?.originOf('Not Found')).toBeDefined();
+    const unrelated = Native.reject('Not Found'); // a native rejection nobody recorded
+    swallow(unrelated);
+    recorder?.adoptPromise('Not Found', unrelated);
+    expect(recorder?.originOf('Not Found')).toBeUndefined();
   });
 
   it('a synchronous executor reject links the returned promise to its origin', () => {
@@ -663,5 +682,65 @@ describe('installRejectionOrigins — cause chain and statics cache', () => {
   it('hands out the same forwarded static every time', () => {
     const { global } = install();
     expect(global.Promise.all).toBe(global.Promise.all);
+  });
+});
+
+describe('installRejectionOrigins — subclasses and engine-made promises', () => {
+  it('chaining on a subclass promise does not overwrite the call site with an engine-made record', async () => {
+    const { recorder, global } = install();
+    class MyP extends global.Promise<unknown> {}
+    function appSite(): Promise<unknown> {
+      return MyP.reject('chain-x')
+        .then((v) => v)
+        .then((v) => v);
+    }
+    const tail = appSite();
+    swallow(tail);
+    for (let i = 0; i < 10; i++) await Promise.resolve(); // let the chain's microtasks run
+    const stack = stackOfOrigin(recorder?.originOf('chain-x'));
+    expect(stack).toContain('appSite');
+    expect(recorder?.originOfPromise(tail)).toBeUndefined(); // an engine-made promise has no recorded origin of its own
+  });
+
+  it('a subclass withResolvers().reject records once, at the app', () => {
+    const { recorder, global } = install();
+    class MyP extends global.Promise<unknown> {}
+    const withResolvers = (
+      MyP as unknown as {
+        withResolvers: () => { promise: Promise<unknown>; reject(r: unknown): void };
+      }
+    ).withResolvers;
+    expect(withResolvers).toBeDefined();
+    const r = withResolvers.call(MyP);
+    swallow(r.promise);
+    function appSite(): void {
+      r.reject('sub-resolvers');
+    }
+    appSite();
+    const stack = stackOfOrigin(recorder?.originOf('sub-resolvers'));
+    expect(stack.split('\n')[1]).toContain('appSite');
+    expect(stack).not.toContain('rejectResolver');
+  });
+
+  it('a subclass constructor that rejects through Promise.reject does not put an engine frame first', () => {
+    const { recorder, global } = install();
+    class Nested extends global.Promise<unknown> {
+      constructor(executor: (a: (v: unknown) => void, b: (r: unknown) => void) => void) {
+        super(executor);
+        swallow(global.Promise.reject('inner-text'));
+      }
+    }
+    function appSite(): Promise<never> {
+      return Nested.reject('outer-text');
+    }
+    swallow(appSite());
+    expect(stackOfOrigin(recorder?.originOf('outer-text')).split('\n')[1]).toContain('appSite');
+  });
+
+  it('the forwarded statics keep the name and length of the native ones', () => {
+    const { global } = install();
+    expect(global.Promise.all.name).toBe('all');
+    expect(global.Promise.all.length).toBe(Native.all.length);
+    expect(global.Promise.reject.name).toBe('reject');
   });
 });

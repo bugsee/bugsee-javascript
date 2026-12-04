@@ -3007,6 +3007,20 @@ describe('launch', () => {
       expect(crash.exception.frames.some((f) => f.trace.includes('thrower'))).toBe(true);
     });
 
+    it('a launch that throws after the hook went in does not leave the window Promise wrapped', async () => {
+      const p = pageWindow();
+      const scheduler = {
+        setInterval: () => {
+          throw new Error('scheduler refused');
+        },
+        clearInterval: () => {},
+      };
+      await expect(
+        launch('tok', baseOptions({ window: p.win, captureStore: memStore(), scheduler })),
+      ).rejects.toThrow('scheduler refused');
+      expect(p.win.Promise).toBe(Promise);
+    });
+
     it('stays out when the window Promise was replaced by someone else', async () => {
       const w = fakeWindow();
       class Zone extends (Promise as unknown as new () => object) {}

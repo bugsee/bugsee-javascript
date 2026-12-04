@@ -1025,662 +1025,669 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
     rejectionOrigins === undefined
       ? undefined
       : createAsyncOriginReporting(rejectionOrigins, parseV8Stack);
+  // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
+  try {
+    // Frame enrichers, in the order their output composes: locals first, then the source those locals
+    // belong to. Both opt-in, so the common case wires nothing at all.
+    const enrichFrames = composeFrameEnrichers([
+      ...(originReporting !== undefined ? [originReporting.enrichFrames] : []),
+      ...(localVariables !== undefined ? [createFrameEnricher(localVariables)] : []),
+      ...(!resolved.isEnabled(NodePrivacyOption.CaptureSourceContext)
+        ? []
+        : [
+            createSourceContextEnricher({
+              ...(sourceContextBag ?? {}),
+              ...(options.onError !== undefined ? { onError: options.onError } : {}),
+            }),
+          ]),
+    ]);
 
-  // Frame enrichers, in the order their output composes: locals first, then the source those locals
-  // belong to. Both opt-in, so the common case wires nothing at all.
-  const enrichFrames = composeFrameEnrichers([
-    ...(originReporting !== undefined ? [originReporting.enrichFrames] : []),
-    ...(localVariables !== undefined ? [createFrameEnricher(localVariables)] : []),
-    ...(!resolved.isEnabled(NodePrivacyOption.CaptureSourceContext)
-      ? []
-      : [
-          createSourceContextEnricher({
-            ...(sourceContextBag ?? {}),
-            ...(options.onError !== undefined ? { onError: options.onError } : {}),
-          }),
-        ]),
-  ]);
-
-  const client = createClient({
-    // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
-    // relaunch, which builds a new client.
-    carrier: carrier ?? globalThis,
-    // stop() tears down what this tier armed (heartbeat, exit/signal handlers, server instrumentation, the
-    // carrier slot), so a stopped client must not be restarted in place: see `markStopped` below.
-    restartable: false,
-    ...(options.lifecycleEventsListener !== undefined
-      ? { lifecycleEventsListener: options.lifecycleEventsListener }
-      : {}),
-    isEnabled: resolved.isEnabled,
-    // The client's own path (logException) needs the failed module too; the providers below add it themselves, so it is not
-    // part of the shared `enrichFrames` they receive.
-    enrichFrames: withModuleLoadFrames(enrichFrames),
-    // Called at the boundary of logException, while the caller's catch block is still on the stack —
-    // the one instant at which the scope the report was made FROM can still be read.
-    ...(localVariables !== undefined
-      ? { onReportSite: (error: unknown) => localVariables.captureReportSite(error) }
-      : {}),
-    launchOptions: resolved.options,
-    launchOptionsView: { effective: resolved.canonical, host: resolved.host },
-    services, // the internal container launch populated (transport + later seams)
-    uploadPipeline,
-    // `client.notify()` rides the same transport and app token as the session/issue calls.
-    notifySender: (items) => api.notify(items),
-    appToken,
-    getEnvironment,
-    captureStore,
-    contextProvider: requestContextStore,
-    ...(reportMarkers !== undefined
-      ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
-      : {}),
-    ...(reportSnapshots.length > 0 ? { reportSnapshots } : {}),
-    ...(options.fileEncoders !== undefined ? { fileEncoders: options.fileEncoders } : {}),
-    ...(options.streamEncoders !== undefined ? { streamEncoders: options.streamEncoders } : {}),
-    // With an on-disk instance the report's zip is built straight into a temp file under it (and streamed from there to
-    // the durable queue and the upload), so a large report never sits in the heap; without one, memory as before.
-    ...(instanceLayout !== undefined
-      ? { bundleSink: createFileBundleSink(instanceLayout.exportDir) }
-      : {}),
-    ...(options.clock !== undefined ? { clock: options.clock } : {}),
-    ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
-
-  if (profilingEnabled) {
-    profilingController = createProfilingController({
-      profiler:
-        options.cpuProfiler ??
-        createCpuProfiler({
-          samplingIntervalMicros: resolved.options.get(ProfilingOption.SamplingInterval, 1000),
-        }),
-      scheduler: client.getService(SchedulerToken),
-      rollingIntervalMs: maxRecordingTime * 1000, // bound a single segment to the recording window
-    });
-  }
-
-  // Run every service manifest contributed to the carrier (extensions / framework adapters / user code):
-  // their contract-first services join the internal container — resolving deps from it — without launch
-  // naming them. The container is fully populated (transport + the core seams) by this point, so a
-  // contributed service can wire itself from any of them.
-  for (const manifest of getServiceManifests(carrier)) {
-    manifest(client);
-  }
-
-  // Capture providers (each gated by its controllingOption). Console→log, network umbrella with the
-  // Node-native node:http source folded in, periodic system traces, and process system events. Each
-  // interceptor that patches a global is obtained through the process Carrier (getOrCreateInterceptor,
-  // keyed by name), so duplicated module copies share ONE instance / ONE patch (#47).
-  const consoleInterceptor = getOrCreateInterceptor(
-    'console',
-    () => createConsoleInterceptor(),
-    carrier,
-  );
-  client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
-  // Body-capture policy (shared by node:http + the cross-runtime fetch/xhr leaves).
-  const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
-  const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-  const nodeHttp = getOrCreateInterceptor(
-    'node-http',
-    () => createNodeHttpInterceptor({ captureBodies, maxBodyBytes }),
-    carrier,
-  );
-  const network = installNetworkCapture({
-    additionalSources: [nodeHttp],
-    carrier,
-    captureBodies,
-    maxBodyBytes,
-  });
-  client.addCaptureProvider(network.provider);
-  // Native trace-context propagation: inject traceparent + bugsee= on outgoing requests from the active
-  // per-request context, default-on but allowlist-gated (no same-origin on a backend). Owns propagation in
-  // the base — the OTel extension no longer needs to wire it.
-  const propagationDecorator = buildTracePropagationDecorator(requestContextStore, api, {
-    propagateTrace: resolved.isEnabled(NodePrivacyOption.PropagateTrace),
-    ...(options.tracePropagationTargets !== undefined
-      ? { tracePropagationTargets: options.tracePropagationTargets }
-      : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
-  if (propagationDecorator !== undefined) {
-    network.interceptor.addRequestDecorator(propagationDecorator);
-  }
-  const baseTraceProducers =
-    options.systemTraceProducers ??
-    createNodeSystemTraceProducers({
-      // the tracker's sampling timer honors an injected scheduler, and its poll errors are reported
+    const client = createClient({
+      // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
+      // relaunch, which builds a new client.
+      carrier: carrier ?? globalThis,
+      // stop() tears down what this tier armed (heartbeat, exit/signal handlers, server instrumentation, the
+      // carrier slot), so a stopped client must not be restarted in place: see `markStopped` below.
+      restartable: false,
+      ...(options.lifecycleEventsListener !== undefined
+        ? { lifecycleEventsListener: options.lifecycleEventsListener }
+        : {}),
+      isEnabled: resolved.isEnabled,
+      // The client's own path (logException) needs the failed module too; the providers below add it themselves, so it is not
+      // part of the shared `enrichFrames` they receive.
+      enrichFrames: withModuleLoadFrames(enrichFrames),
+      // Called at the boundary of logException, while the caller's catch block is still on the stack —
+      // the one instant at which the scope the report was made FROM can still be read.
+      ...(localVariables !== undefined
+        ? { onReportSite: (error: unknown) => localVariables.captureReportSite(error) }
+        : {}),
+      launchOptions: resolved.options,
+      launchOptionsView: { effective: resolved.canonical, host: resolved.host },
+      services, // the internal container launch populated (transport + later seams)
+      uploadPipeline,
+      // `client.notify()` rides the same transport and app token as the session/issue calls.
+      notifySender: (items) => api.notify(items),
+      appToken,
+      getEnvironment,
+      captureStore,
+      contextProvider: requestContextStore,
+      ...(reportMarkers !== undefined
+        ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
+        : {}),
+      ...(reportSnapshots.length > 0 ? { reportSnapshots } : {}),
+      ...(options.fileEncoders !== undefined ? { fileEncoders: options.fileEncoders } : {}),
+      ...(options.streamEncoders !== undefined ? { streamEncoders: options.streamEncoders } : {}),
+      // With an on-disk instance the report's zip is built straight into a temp file under it (and streamed from there to
+      // the durable queue and the upload), so a large report never sits in the heap; without one, memory as before.
+      ...(instanceLayout !== undefined
+        ? { bundleSink: createFileBundleSink(instanceLayout.exportDir) }
+        : {}),
+      ...(options.clock !== undefined ? { clock: options.clock } : {}),
       ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
-  // Opt-in disk space: the volume the SDK's data dir lives on, so only when there IS one (an in-memory or
-  // degraded launch has none, and never falls back to `/` or the cwd). Appended to caller-supplied producers
-  // too: the option is an explicit request, and Bun builds its own producer list. NOT built when the legacy
-  // `systemMetricsSampler` replaces the producer list: it would never be started, and merely building it touches
-  // the shared per-volume tracker.
-  const traceProducers =
-    options.systemMetricsSampler === undefined &&
-    resolved.isEnabled(NodeTraceOption.CaptureDiskSpace) &&
-    effectiveDataDir !== undefined
-      ? [
-          ...baseTraceProducers,
-          createDiskSpaceProducer({
-            dataDir: effectiveDataDir,
-            ...(options.diskStatfs !== undefined ? { statfs: options.diskStatfs } : {}),
-            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+
+    if (profilingEnabled) {
+      profilingController = createProfilingController({
+        profiler:
+          options.cpuProfiler ??
+          createCpuProfiler({
+            samplingIntervalMicros: resolved.options.get(ProfilingOption.SamplingInterval, 1000),
           }),
-        ]
-      : baseTraceProducers;
-  client.addCaptureProvider(
-    createSystemTracesProvider({
-      ...(options.systemMetricsSampler !== undefined
-        ? { sample: options.systemMetricsSampler } // legacy injector wins (tests)
-        : { producers: traceProducers }),
-      refreshMs: deriveRefreshMs(maxRecordingTime * 1000),
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
-      ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-    }),
-  );
-  // The `gc` event rides the SAME per-process tracker as the traces (it owns the one GC observer and arms it only
-  // while a `gc` listener exists). Merely resolving it is free; the source subscribes only once events are captured.
-  // Bun's `measuresGc:false` (set when its producer set was built) lives in that shared tracker.
-  const nodeEventsSource = createNodeSystemEventsSource(proc, {
-    // No seams handed over here: the producer set (built above, or by Bun) already bound this launch's, and a
-    // second bind would clobber a producer set's own timer seam.
-    processTracker: processTrackerFor({}, options.onError),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
-  let eventsSource: SystemEventSource = nodeEventsSource;
-  if (options.wrapSystemEventsSource !== undefined) {
-    try {
-      eventsSource = options.wrapSystemEventsSource(nodeEventsSource);
-    } catch (error) {
-      reportGuarded(options.onError, error); // a broken platform extension must not cost the node events
+        scheduler: client.getService(SchedulerToken),
+        rollingIntervalMs: maxRecordingTime * 1000, // bound a single segment to the recording window
+      });
     }
-  }
-  client.addCaptureProvider(createSystemEventsProvider(eventsSource));
 
-  // Detection providers: uncaughtException → crash, unhandledRejection → error, event-loop hang → error
-  // (Android BugseeDetectionHang). Each is gated by its controllingOption (the coordinator skips it when
-  // disabled), so they are added unconditionally.
-  // The enricher is passed HERE too, not only to the client: this path builds its own crash.json
-  // and never goes through `logException`, so a client-configured enricher was skipped for every
-  // uncaught crash — the one case local variables exist for.
-  // The recorder lives and dies with the client: stopping the detection providers (stop() and the collector's KILL_SDK alike) releases it,
-  // even when the rejection provider itself is off (`unhandledRejections: 'none'`, `detectCrashes: false`).
-  if (rejectionOrigins !== undefined) {
-    client.addDetectionProvider({
-      name: 'rejection-origin-recorder',
-      start: () => undefined,
-      stop: () => rejectionOrigins.stop(),
-    });
-  }
-  client.addDetectionProvider(createUncaughtExceptionProvider(proc, enrichFrames));
-  // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
-  client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
-  if ((options.unhandledRejections ?? 'preserve') !== 'none') {
-    client.addDetectionProvider(
-      createUnhandledRejectionProvider(proc, enrichFrames, originReporting),
+    // Run every service manifest contributed to the carrier (extensions / framework adapters / user code):
+    // their contract-first services join the internal container — resolving deps from it — without launch
+    // naming them. The container is fully populated (transport + the core seams) by this point, so a
+    // contributed service can wire itself from any of them.
+    for (const manifest of getServiceManifests(carrier)) {
+      manifest(client);
+    }
+
+    // Capture providers (each gated by its controllingOption). Console→log, network umbrella with the
+    // Node-native node:http source folded in, periodic system traces, and process system events. Each
+    // interceptor that patches a global is obtained through the process Carrier (getOrCreateInterceptor,
+    // keyed by name), so duplicated module copies share ONE instance / ONE patch (#47).
+    const consoleInterceptor = getOrCreateInterceptor(
+      'console',
+      () => createConsoleInterceptor(),
+      carrier,
     );
-  }
-  client.addDetectionProvider(
-    createHangDetectionProvider({
-      thresholds: {
-        fairMs: resolved.options.get(BugseeOption.DetectHangFairMs, 3000),
-        mediumMs: resolved.options.get(BugseeOption.DetectHangMediumMs, 5000),
-        severeMs: resolved.options.get(BugseeOption.DetectHangSevereMs, 10_000),
-      },
-      scheduler: client.getService(SchedulerToken),
-      // The stall's frames come from the rolling CPU profile (opt-in): without profiling a hang keeps its
-      // fixed AppHang::* signature. Late-bound — the controller is built above, but only when profiling is on.
-      ...(profilingController !== undefined
-        ? {
-            blockingProfile: (stallMs) =>
-              profilingController?.hold(stallMs) ?? Promise.resolve(undefined),
+    client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
+    // Body-capture policy (shared by node:http + the cross-runtime fetch/xhr leaves).
+    const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
+    const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+    const nodeHttp = getOrCreateInterceptor(
+      'node-http',
+      () => createNodeHttpInterceptor({ captureBodies, maxBodyBytes }),
+      carrier,
+    );
+    const network = installNetworkCapture({
+      additionalSources: [nodeHttp],
+      carrier,
+      captureBodies,
+      maxBodyBytes,
+    });
+    client.addCaptureProvider(network.provider);
+    // Native trace-context propagation: inject traceparent + bugsee= on outgoing requests from the active
+    // per-request context, default-on but allowlist-gated (no same-origin on a backend). Owns propagation in
+    // the base — the OTel extension no longer needs to wire it.
+    const propagationDecorator = buildTracePropagationDecorator(requestContextStore, api, {
+      propagateTrace: resolved.isEnabled(NodePrivacyOption.PropagateTrace),
+      ...(options.tracePropagationTargets !== undefined
+        ? { tracePropagationTargets: options.tracePropagationTargets }
+        : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
+    if (propagationDecorator !== undefined) {
+      network.interceptor.addRequestDecorator(propagationDecorator);
+    }
+    const baseTraceProducers =
+      options.systemTraceProducers ??
+      createNodeSystemTraceProducers({
+        // the tracker's sampling timer honors an injected scheduler, and its poll errors are reported
+        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      });
+    // Opt-in disk space: the volume the SDK's data dir lives on, so only when there IS one (an in-memory or
+    // degraded launch has none, and never falls back to `/` or the cwd). Appended to caller-supplied producers
+    // too: the option is an explicit request, and Bun builds its own producer list. NOT built when the legacy
+    // `systemMetricsSampler` replaces the producer list: it would never be started, and merely building it touches
+    // the shared per-volume tracker.
+    const traceProducers =
+      options.systemMetricsSampler === undefined &&
+      resolved.isEnabled(NodeTraceOption.CaptureDiskSpace) &&
+      effectiveDataDir !== undefined
+        ? [
+            ...baseTraceProducers,
+            createDiskSpaceProducer({
+              dataDir: effectiveDataDir,
+              ...(options.diskStatfs !== undefined ? { statfs: options.diskStatfs } : {}),
+              ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+              ...(options.onError !== undefined ? { onError: options.onError } : {}),
+            }),
+          ]
+        : baseTraceProducers;
+    client.addCaptureProvider(
+      createSystemTracesProvider({
+        ...(options.systemMetricsSampler !== undefined
+          ? { sample: options.systemMetricsSampler } // legacy injector wins (tests)
+          : { producers: traceProducers }),
+        refreshMs: deriveRefreshMs(maxRecordingTime * 1000),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+      }),
+    );
+    // The `gc` event rides the SAME per-process tracker as the traces (it owns the one GC observer and arms it only
+    // while a `gc` listener exists). Merely resolving it is free; the source subscribes only once events are captured.
+    // Bun's `measuresGc:false` (set when its producer set was built) lives in that shared tracker.
+    const nodeEventsSource = createNodeSystemEventsSource(proc, {
+      // No seams handed over here: the producer set (built above, or by Bun) already bound this launch's, and a
+      // second bind would clobber a producer set's own timer seam.
+      processTracker: processTrackerFor({}, options.onError),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
+    let eventsSource: SystemEventSource = nodeEventsSource;
+    if (options.wrapSystemEventsSource !== undefined) {
+      try {
+        eventsSource = options.wrapSystemEventsSource(nodeEventsSource);
+      } catch (error) {
+        reportGuarded(options.onError, error); // a broken platform extension must not cost the node events
+      }
+    }
+    client.addCaptureProvider(createSystemEventsProvider(eventsSource));
+
+    // Detection providers: uncaughtException → crash, unhandledRejection → error, event-loop hang → error
+    // (Android BugseeDetectionHang). Each is gated by its controllingOption (the coordinator skips it when
+    // disabled), so they are added unconditionally.
+    // The enricher is passed HERE too, not only to the client: this path builds its own crash.json
+    // and never goes through `logException`, so a client-configured enricher was skipped for every
+    // uncaught crash — the one case local variables exist for.
+    // The recorder lives and dies with the client: stopping the detection providers (stop() and the collector's KILL_SDK alike) releases it,
+    // even when the rejection provider itself is off (`unhandledRejections: 'none'`, `detectCrashes: false`).
+    if (rejectionOrigins !== undefined) {
+      client.addDetectionProvider({
+        name: 'rejection-origin-recorder',
+        start: () => undefined,
+        stop: () => rejectionOrigins.stop(),
+      });
+    }
+    client.addDetectionProvider(createUncaughtExceptionProvider(proc, enrichFrames));
+    // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
+    client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
+    if ((options.unhandledRejections ?? 'preserve') !== 'none') {
+      client.addDetectionProvider(
+        createUnhandledRejectionProvider(proc, enrichFrames, originReporting),
+      );
+    }
+    client.addDetectionProvider(
+      createHangDetectionProvider({
+        thresholds: {
+          fairMs: resolved.options.get(BugseeOption.DetectHangFairMs, 3000),
+          mediumMs: resolved.options.get(BugseeOption.DetectHangMediumMs, 5000),
+          severeMs: resolved.options.get(BugseeOption.DetectHangSevereMs, 10_000),
+        },
+        scheduler: client.getService(SchedulerToken),
+        // The stall's frames come from the rolling CPU profile (opt-in): without profiling a hang keeps its
+        // fixed AppHang::* signature. Late-bound — the controller is built above, but only when profiling is on.
+        ...(profilingController !== undefined
+          ? {
+              blockingProfile: (stallMs) =>
+                profilingController?.hold(stallMs) ?? Promise.resolve(undefined),
+            }
+          : {}),
+        ...(options.hangWatchdogFactory !== undefined
+          ? { createWatchdog: options.hangWatchdogFactory }
+          : {}),
+      }),
+    );
+
+    client.launch();
+
+    // Start the rolling CPU profiler (after launch, so the scheduler service is live).
+    profilingController?.start();
+
+    // Liveness heartbeat: while this instance lives it re-writes its `.live` (mtime) so a peer's recovery does
+    // not reclaim its subtree (multi-instance coexistence). Started after launch (scheduler service is live).
+    const heartbeat =
+      instanceLayout !== undefined
+        ? startLivenessHeartbeat({
+            liveFile: instanceLayout.liveFile,
+            scheduler: client.getService(SchedulerToken),
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          })
+        : undefined;
+
+    // Periodic flush of the batched capture writer's buffers to the OS page cache — bounds the data an
+    // un-catchable kill (SIGKILL/OOM) can lose to ~CAPTURE_FLUSH_MS (a chunk seal flushes sooner under load).
+    const captureFlushTimer = chunkStorage?.flushSync
+      ? client.getService(SchedulerToken).setInterval(() => {
+          try {
+            chunkStorage.flushSync?.();
+          } catch (error) {
+            options.onError?.(error);
           }
-        : {}),
-      ...(options.hangWatchdogFactory !== undefined
-        ? { createWatchdog: options.hangWatchdogFactory }
-        : {}),
-    }),
-  );
-
-  client.launch();
-
-  // Start the rolling CPU profiler (after launch, so the scheduler service is live).
-  profilingController?.start();
-
-  // Liveness heartbeat: while this instance lives it re-writes its `.live` (mtime) so a peer's recovery does
-  // not reclaim its subtree (multi-instance coexistence). Started after launch (scheduler service is live).
-  const heartbeat =
-    instanceLayout !== undefined
-      ? startLivenessHeartbeat({
-          liveFile: instanceLayout.liveFile,
-          scheduler: client.getService(SchedulerToken),
-          ...(options.onError !== undefined ? { onError: options.onError } : {}),
-        })
+        }, CAPTURE_FLUSH_MS)
       : undefined;
 
-  // Periodic flush of the batched capture writer's buffers to the OS page cache — bounds the data an
-  // un-catchable kill (SIGKILL/OOM) can lose to ~CAPTURE_FLUSH_MS (a chunk seal flushes sooner under load).
-  const captureFlushTimer = chunkStorage?.flushSync
-    ? client.getService(SchedulerToken).setInterval(() => {
-        try {
-          chunkStorage.flushSync?.();
-        } catch (error) {
-          options.onError?.(error);
-        }
-      }, CAPTURE_FLUSH_MS)
-    : undefined;
-
-  // Disk hygiene: with disk capture default-on, reclaim ABANDONED sibling subtrees (a dead process,
-  // aged past the TTL) so os.tmpdir()/bugsee doesn't accumulate. Runs synchronously BEFORE recovery (so the
-  // two never race on the same subtree) and regardless of `recoverEnabled` — it's pure hygiene. The TTL is
-  // generous, so the FRESH dead siblings recovery wants are untouched here.
-  if (instanceLayout !== undefined && effectiveDataDir !== undefined) {
-    sweepAgedInstances({
-      dataDir: effectiveDataDir,
-      ownInstanceId: instanceLayout.instanceId,
-      now: () => clock.wallNow(), // the launch clock (testable; matches the owner.startedAt timebase)
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    });
-  }
-
-  // Native-crash harvesting (Electron/Crashpad): persist THIS launch's crashpad-session marker at START so
-  // the next launch can tie a harvested `.dmp` to this session's capture generation. A native crash kills
-  // the process instantly (no incident handler runs), so the link MUST exist before the crash. Attributes /
-  // user are the launch-time snapshot (a native crash carries no crash-time global state).
-  if (options.nativeCrash !== undefined && recoverEnabled && instanceLayout !== undefined) {
-    try {
-      createNodeCrashpadSessionMarkerStore(instanceLayout.incidentsDir, options.onError).put({
-        generation: captureGeneration,
-        sessionId: api.sessionId,
-        dumpDir: options.nativeCrash.dumpDir,
-        attributes: client.getAllAttributes(),
-        userIdentifier: client.getUserIdentifier(),
+    // Disk hygiene: with disk capture default-on, reclaim ABANDONED sibling subtrees (a dead process,
+    // aged past the TTL) so os.tmpdir()/bugsee doesn't accumulate. Runs synchronously BEFORE recovery (so the
+    // two never race on the same subtree) and regardless of `recoverEnabled` — it's pure hygiene. The TTL is
+    // generous, so the FRESH dead siblings recovery wants are untouched here.
+    if (instanceLayout !== undefined && effectiveDataDir !== undefined) {
+      sweepAgedInstances({
+        dataDir: effectiveDataDir,
+        ownInstanceId: instanceLayout.instanceId,
+        now: () => clock.wallNow(), // the launch clock (testable; matches the owner.startedAt timebase)
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
       });
-    } catch (error) {
-      options.onError?.(error);
     }
-  }
 
-  // The launch's recovery SEQUENCE — own queue, dead-sibling scan, release pass — is core's
-  // `runLaunchRecovery`: ONE definition, which the browser and worker tiers had copied verbatim. It
-  // never rejects, and it runs the release pass even when the scan throws — which an unreadable
-  // `owner.json` makes a persistent, every-launch condition rather than a one-off.
-  //
-  // The scan itself is this tier's own: walk the SIBLING instance subtrees under the shared dataDir and
-  // recover each DEAD one's pending bundles + detected-incident markers (rebuilt from its capture
-  // chunks) through THIS instance's upload pipeline, then remove the fully-delivered subtree. It
-  // subsumes the old "recover my own prior generations" — a prior crashed run is just a dead sibling. A
-  // LIVE sibling is skipped by the liveness gate, and two SIMULTANEOUS launches are serialized by the
-  // recovery claim (`recovery-claim.ts`).
-  const scan =
-    recoverEnabled && instanceLayout !== undefined && effectiveDataDir !== undefined
-      ? (reconcileOwnQueue?: ReconcileOwnQueue): Promise<void> =>
-          recoverInstances({
-            dataDir: effectiveDataDir,
-            ownInstanceId: instanceLayout.instanceId,
-            uploadPipeline,
-            // a recovered incident belongs to a PRIOR process: this launch's uptime would be wrong for it, so it is omitted
-            context: () => ({
-              appToken,
-              environment: withoutUptime(getEnvironment()),
-              clock,
-              // The same encoders as the live export: without them a recovered multi-window replay merges into one member.
-              ...(options.streamEncoders !== undefined
-                ? { streamEncoders: options.streamEncoders }
+    // Native-crash harvesting (Electron/Crashpad): persist THIS launch's crashpad-session marker at START so
+    // the next launch can tie a harvested `.dmp` to this session's capture generation. A native crash kills
+    // the process instantly (no incident handler runs), so the link MUST exist before the crash. Attributes /
+    // user are the launch-time snapshot (a native crash carries no crash-time global state).
+    if (options.nativeCrash !== undefined && recoverEnabled && instanceLayout !== undefined) {
+      try {
+        createNodeCrashpadSessionMarkerStore(instanceLayout.incidentsDir, options.onError).put({
+          generation: captureGeneration,
+          sessionId: api.sessionId,
+          dumpDir: options.nativeCrash.dumpDir,
+          attributes: client.getAllAttributes(),
+          userIdentifier: client.getUserIdentifier(),
+        });
+      } catch (error) {
+        options.onError?.(error);
+      }
+    }
+
+    // The launch's recovery SEQUENCE — own queue, dead-sibling scan, release pass — is core's
+    // `runLaunchRecovery`: ONE definition, which the browser and worker tiers had copied verbatim. It
+    // never rejects, and it runs the release pass even when the scan throws — which an unreadable
+    // `owner.json` makes a persistent, every-launch condition rather than a one-off.
+    //
+    // The scan itself is this tier's own: walk the SIBLING instance subtrees under the shared dataDir and
+    // recover each DEAD one's pending bundles + detected-incident markers (rebuilt from its capture
+    // chunks) through THIS instance's upload pipeline, then remove the fully-delivered subtree. It
+    // subsumes the old "recover my own prior generations" — a prior crashed run is just a dead sibling. A
+    // LIVE sibling is skipped by the liveness gate, and two SIMULTANEOUS launches are serialized by the
+    // recovery claim (`recovery-claim.ts`).
+    const scan =
+      recoverEnabled && instanceLayout !== undefined && effectiveDataDir !== undefined
+        ? (reconcileOwnQueue?: ReconcileOwnQueue): Promise<void> =>
+            recoverInstances({
+              dataDir: effectiveDataDir,
+              ownInstanceId: instanceLayout.instanceId,
+              uploadPipeline,
+              // a recovered incident belongs to a PRIOR process: this launch's uptime would be wrong for it, so it is omitted
+              context: () => ({
+                appToken,
+                environment: withoutUptime(getEnvironment()),
+                clock,
+                // The same encoders as the live export: without them a recovered multi-window replay merges into one member.
+                ...(options.streamEncoders !== undefined
+                  ? { streamEncoders: options.streamEncoders }
+                  : {}),
+              }),
+              ...(options.nativeCrash !== undefined
+                ? { nativeCrashSource: options.nativeCrash.source }
                 : {}),
-            }),
-            ...(options.nativeCrash !== undefined
-              ? { nativeCrashSource: options.nativeCrash.source }
-              : {}),
-            ...(options.onError !== undefined ? { onError: options.onError } : {}),
-            ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
-            // evidence that the previous run did not stop cleanly. Told only to a client that is
-            // still running: one that has been stopped since has already said Stopped.
-            onCrashEvidence: () => {
-              if (client.isLaunched()) {
-                asInternalClient(client).emitLifecycleEvent(LifecycleEvents.RelaunchedAfterCrash);
-              }
-            },
-          })
-      : (): Promise<void> => Promise.resolve();
-  // Kept (not `void`ed): stop() must not mark this instance's subtree recoverable while the recovery can
-  // still be staging bundles into it. The promise never rejects.
-  let recoverySettled = false;
-  const recoveryDone = runLaunchRecovery({
-    ...(durable !== undefined ? { queue: durable } : {}),
-    // An INJECTED `bundleStore` is the integrator's, outside the per-instance layout and stable across
-    // launches, so the dead-sibling scan must get first refusal on it (see the option's docs in core).
-    shared: options.bundleStore !== undefined,
-    pipeline: baseUploadPipeline,
-    scan,
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  }).finally(() => {
-    recoverySettled = true;
-  });
-
-  // Crash flush-then-exit: on uncaughtException the detection provider (its listener
-  // was registered during launch, so BEFORE this one) submits the crash report; flush() now awaits
-  // that in-flight report, so the bundle is delivered before we exit. With the durable queue the
-  // bundle is also persisted pre-upload, so even a hard exit before the upload lands is recovered.
-  // Installed only when crash detection is enabled.
-  const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
-  const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
-  const exitOnUncaught = options.exitOnUncaught ?? true;
-  const rejectionMode = options.unhandledRejections ?? 'preserve';
-  // Write where Node's own default handler would have written. Installing a listener SUPPRESSES that
-  // default, so without this the operator loses the stack from their stdout/stderr pipeline — the first
-  // artifact they reach for.
-  const writeStderr = (text: string): void => {
-    const stderr = (proc as { stderr?: { write?: (text: string) => void } }).stderr;
-    if (typeof stderr?.write === 'function') {
-      stderr.write(text);
-    }
-  };
-  /** True when Bugsee is the ONLY handler for `event`, i.e. Node's default disposition would have applied.
-   *  If the host installed its own handler it intends to survive (or to print/exit its own way), and acting
-   *  here would change the outcome purely because the SDK is installed. */
-  const bugseeIsSoleHandler = (event: string): boolean => foreignListenerCount(proc, event) === 0;
-
-  const onUncaughtException = markOwnHandler((error: unknown): void => {
-    // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
-    // and the rolling buffer are durable before we exit — a catchable crash loses nothing.
-    try {
-      chunkStorage?.flushSync?.();
-    } catch {
-      // a flush failure must never replace the crash's own handling
-    }
-    const sole = bugseeIsSoleHandler('uncaughtException');
-    if (sole) {
-      printFatal('[bugsee] uncaught exception:', error, writeStderr);
-    }
-    void client.flush(shutdownTimeoutMs).finally(() => {
-      // Exit only when Node would have exited anyway. A host that registered its own handler has taken
-      // responsibility for the outcome; killing its process because Bugsee happens to be installed is the
-      // same class of defect as the rejection suppression below, in the opposite direction.
-      if (exitOnUncaught && sole) {
-        proc.exit(1);
-      }
-    });
-  });
-  if (detectCrash) {
-    proc.on('uncaughtException', onUncaughtException);
-  }
-
-  // Unhandled rejections. Registering ANY listener disables Node's default disposition —
-  // since Node 15, throw-and-exit-1 — so a passive reporting listener silently converts a crashing service
-  // into one that keeps running and reports exit 0 to systemd/k8s/CI. `preserve` reproduces the
-  // outcome the host would have had; `warn` is Sentry's default (alive, but visible); `none` installs
-  // nothing at all, leaving Node entirely untouched.
-  const onUnhandledRejection = markOwnHandler((reason: unknown): void => {
-    if (!bugseeIsSoleHandler('unhandledRejection')) {
-      return; // the host already handles rejections — Node's default was never in play
-    }
-    printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
-    if (rejectionMode !== 'preserve') {
-      return;
-    }
-    try {
-      chunkStorage?.flushSync?.();
-    } catch {
-      // a flush failure must never replace the rejection's own handling
-    }
-    void client.flush(shutdownTimeoutMs).finally(() => {
-      // `exitOnUncaught` is NOT consulted here: it is named for uncaught EXCEPTIONS, and `unhandledRejections`
-      // is the authority for this path. Composing them looked reasonable — both read as "do not end my
-      // process on the SDK's account" — but it let an exception option silently downgrade `preserve`, which
-      // is the DEFAULT and the only thing keeping a crashing service crashing. Since Node 15 an unhandled
-      // rejection terminates the process, so suppressing the exit here reports 0 to systemd/k8s/CI purely
-      // because the SDK is installed. (The comment that stood here claimed "the uninstrumented equivalent
-      // stays alive" — it does not; it dies.) A host that wants neither path to exit sets
-      // `unhandledRejections:'warn'`, which is exactly what that mode is for.
-      //
-      // …but "Node's outcome" is not a constant. A host running `--unhandled-rejections=warn` (or `none`,
-      // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
-      // kept — the exact inversion of the bug this mode prevents, with the previous workaround
-      // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks.
-      if (nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] })) {
-        proc.exit(1);
-      }
-    });
-  });
-  if (detectCrash && rejectionMode !== 'none') {
-    proc.on('unhandledRejection', onUnhandledRejection);
-  }
-
-  // Flush-on-exit: node's `'exit'` event is the LAST synchronous hook before the process goes — it
-  // fires on a drained event loop, an explicit process.exit(), and after the crash handler's exit. Flush the
-  // batched writer's buffers here so a graceful/clean shutdown reaches the page cache and loses nothing
-  // (bounding the un-flushed window the 1 s timer otherwise covers to ~0). Non-intrusive: it only does sync
-  // work DURING exit and never alters exit behavior. Installed only when the batched writer is in use;
-  // removed on stop().
-  const flushBuffers = (): void => {
-    try {
-      chunkStorage?.flushSync?.();
-    } catch (error) {
-      options.onError?.(error);
-    }
-  };
-  const flushesOnExit = chunkStorage?.flushSync !== undefined;
-  if (flushesOnExit) {
-    proc.on('exit', flushBuffers);
-  }
-
-  // …and on a SIGNAL. `'exit'` covers a drained loop and an explicit process.exit(), but it does
-  // NOT fire on a signal — measured against a real process: `kill -TERM` exits 143 with the handler never
-  // called. SIGTERM is how Kubernetes, Docker and systemd stop a service, so the hook above was installed
-  // for the rarest shutdown and missing from the normal one, and every graceful shutdown lost the buffer.
-  //
-  // The reason this was avoided until now — a signal listener SUPPRESSES Node's default termination — is
-  // real, and it is what `releaseSignalToDefault` exists to undo: flush, remove self, and re-raise only if
-  // no listener remains, so the process still dies with the right code and a host handler still wins.
-  const signalFlushHandlers = new Map<string, () => void>();
-  if (flushesOnExit) {
-    for (const signal of FLUSH_SIGNALS) {
-      const handler = markOwnHandler((): void => {
-        flushBuffers();
-        releaseSignalToDefault(proc, signal, handler);
-      });
-      signalFlushHandlers.set(signal, handler);
-      proc.on(signal, handler);
-    }
-  }
-
-  // Incoming-server auto-instrumentation (ON BY DEFAULT; `instrumentIncomingRequests: false` opts out). When on, install the node:http emit patch + any injected native serve
-  // wraps (bun). getClient is lazy (the carrier client, resolved per request, so install order vs
-  // setCarrierClient does not matter). One patch per process — launch is a per-process singleton, so this
-  // install runs once; uninstalled on stop(). The framework adapters coexist via first-owner-wins
-  // re-entrancy (the owner here run-scopes the context + http.server txn; an adapter refines it).
-  const serverInstallables: ServerInstallable[] = [];
-  if (resolved.isEnabled(NodePrivacyOption.InstrumentIncomingRequests)) {
-    serverInstallables.push(
-      options.serverInterceptor ??
-        createHttpServerInterceptor({
-          getClient: () => getCarrierClient<Bugsee>(carrier),
-          ...(options.traceResponse !== undefined ? { traceResponse: options.traceResponse } : {}),
-        }),
-    );
-    serverInstallables.push(...(options.serverInstrumentations ?? []));
-    try {
-      for (const installable of serverInstallables) {
-        installable.install();
-      }
-    } catch (error) {
-      // Instrumentation must never break launch: undo any partial install (restoring the patched globals)
-      // and report. The client is still returned + registered, so a retry launch won't double-patch.
-      for (const installable of serverInstallables) {
-        installable.uninstall();
-      }
-      options.onError?.(error);
-    }
-  }
-
-  // The public client. stop() also (a) removes launch's crash handler — the core client cleans up the
-  // detection providers but knows nothing about this listener — and (b) clears the process Carrier slot
-  // so a later launch() starts a fresh client (the singleton is released on stop).
-  const stopCore = client.stop;
-  let tornDown = false;
-  // A CLEAN stop (everything drained) marks this instance's subtree recoverable. The owning pid stays
-  // alive across a launch -> stop -> launch cycle, so no sibling would ever judge the subtree dead and every
-  // cycle stranded up to `maxDataSize` of capture files; the marker lets the NEXT launch recover whatever
-  // is undelivered (retained bundles, pending incident markers) and remove the rest. A timed-out drain is
-  // NOT marked: its upload may still be running in this process, and recovering it now would duplicate it.
-  //
-  // The marker is written only when it can still be TRUE: the drain completed, the launch-time recovery has
-  // settled (it may still be staging bundles into the subtree), and no OTHER live launch uses the same subtree root
-  // (tracked process-wide by `instance-layout`; a plain relaunch has a FRESH root, so the old one is still
-  // marked, whereas a relaunch into the same PINNED `instanceIdentity` is live in this subtree; `writeInstanceOwner` clears the
-  // marker at that launch, and an old drain finishing late must not put it back). A stopped client never
-  // comes back to life (core is created `restartable: false`, so `client.launch()` after `stop()` is
-  // refused): restarting only core would bring capture back with the heartbeat, the exit/signal
-  // handlers, the server instrumentation and the carrier slot all still torn down, and the subtree
-  // marked recoverable under a live writer. A new client is built by `launch(appToken)` / `relaunch()`.
-  //
-  // WHO writes it: the marker follows the ONE shared real drain, not any single stop() call. Every
-  // stop() — including one that timed out and returned false — leaves a background observer on that drain,
-  // and the caller of a stop() that sees the drain finish marks too; whichever gets there first writes, once.
-  let marked = false;
-  const markStopped = (): void => {
-    if (marked || instanceLayout === undefined || !recoverySettled) {
-      return;
-    }
-    if (isInstanceRootLive(instanceLayout)) {
-      return; // another live launch writes into THIS subtree (a pinned identity): not recoverable
-    }
-    marked = true;
-    try {
-      writeFileSecure(instanceLayout.stoppedFile, '');
-    } catch (error) {
-      marked = false; // the write failed: a later observer may retry
-      options.onError?.(error);
-    }
-  };
-  let observingDrain = false;
-  /** Observe the shared real drain once (core hands the same unbounded promise to every `stopCore()`). */
-  const observeDrain = (): void => {
-    if (observingDrain) {
-      return;
-    }
-    observingDrain = true;
-    stopCore().then(
-      (drained) => (drained ? recoveryDone.then(markStopped) : undefined),
-      /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
-      () => undefined,
-    );
-  };
-  /** Wait for the launch-time recovery, bounded by the caller's own deadline (a long recovery upload must
-   *  not hold up a deadline-bound stop). */
-  const awaitRecovery = async (timeout: number | undefined): Promise<void> => {
-    if (recoverySettled) {
-      return;
-    }
-    if (timeout === undefined) {
-      await recoveryDone;
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      recoveryDone,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeout);
-      }),
-    ]);
-    clearTimeout(timer);
-  };
-  const finishStop = (drained: boolean, timeout: number | undefined) =>
-    (drained ? awaitRecovery(timeout) : Promise.resolve()).then(() => {
-      if (drained) {
-        markStopped();
-      }
-      return drained;
-    });
-  const publicClient: Bugsee = {
-    ...client,
-    stop(timeout?: number): Promise<boolean> {
-      // Settled: Stopped — unless a relaunch has already taken the process state over.
-      const settle = (): void => {
-        if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
-          setCarrierStatus(BugseeStatus.Stopped, carrier);
-        }
-      };
-      // A repeat stop() (or one after the collector killed the SDK) has nothing left to tear down; running
-      // the teardown again would double-dispose the writer and could evict a relaunched client's slot.
-      if (tornDown) {
-        const repeat = stopCore(timeout).then((drained) => finishStop(drained, timeout));
-        observeDrain();
-        return repeat;
-      }
-      tornDown = true;
-      if (instanceLayout !== undefined) {
-        releaseInstanceRoot(instanceLayout); // this launch no longer writes into its subtree
-      }
-      const owned = getCarrierClient(carrier) === publicClient;
-      if (owned) {
-        setCarrierStatus(
-          client.isLaunched() ? BugseeStatus.Stopping : BugseeStatus.Stopped,
-          carrier,
-        );
-      }
-      if (detectCrash) {
-        proc.off('uncaughtException', onUncaughtException);
-        // …and the rejection policy listener. Leaving it behind meant a STOPPED SDK still suppressed
-        // Node's default disposition: `warn` + stop() + a rejection kept the process alive (control exits
-        // 1), and `preserve` + stop() called flushSync on a disposed store and exit(1) from a stopped
-        // client. launch→stop→launch accumulated listeners: 3 after two cycles, two prints, two exits.
-        proc.off('unhandledRejection', onUnhandledRejection);
-      }
-      if (flushesOnExit) {
-        proc.off('exit', flushBuffers); // the dispose() below already flushes + closes
-        for (const [signal, handler] of signalFlushHandlers) {
-          proc.off(signal, handler); // …and leave the host's signal disposition exactly as we found it
-        }
-        signalFlushHandlers.clear();
-      }
-      profilingController?.stop(); // clear the rolling timer + stop the profiler
-      stopDiskFeed?.(); // release the shared StorageTracker's poll
-      heartbeat?.stop(); // stop touching .live (this instance is shutting down cleanly)
-      if (captureFlushTimer !== undefined) {
-        client.getService(SchedulerToken).clearInterval(captureFlushTimer);
-      }
-      chunkStorage?.dispose?.(); // flush + close the batched writer's handles
-      for (const installable of serverInstallables) {
-        installable.uninstall(); // restore http.Server.prototype / Bun.serve
-      }
-      clearCarrierClient(publicClient, carrier);
-      const stopping = stopCore(timeout)
-        .then((drained) => finishStop(drained, timeout))
-        .finally(settle);
-      observeDrain();
-      return stopping;
-    },
-  };
-  setCarrierClient(publicClient, carrier);
-  // Live in the subtree only now that nothing after this can throw; `stop()` releases it.
-  if (instanceLayout !== undefined) {
-    claimInstanceRoot(instanceLayout);
-  }
-
-  // The internal wiring the umbrella needs (everything not already a DI service). The clock/scheduler are
-  // intentionally omitted — they are resolvable via client.getService(ClockToken/SchedulerToken).
-  const internals: LaunchInternals = {
-    baseUrl,
-    api,
-    transport,
-    getEnvironment,
-    network,
-    appVersion: appIdentity.version,
-    appBuild: appIdentity.build,
-    deviceId: options.deviceId,
-    onError: options.onError,
-    // The request-context store is the SAME instance registered as the ContextProvider above, so the
-    // request the auto-instrumentation opens a context for is the request this store keys off. A
-    // broken (throwing) store degrades to the ambient slot and warns through onError, once.
-    activeSpanStore: createRequestScopedActiveSpanStore(requestContextStore, {
+              ...(options.onError !== undefined ? { onError: options.onError } : {}),
+              ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
+              // evidence that the previous run did not stop cleanly. Told only to a client that is
+              // still running: one that has been stopped since has already said Stopped.
+              onCrashEvidence: () => {
+                if (client.isLaunched()) {
+                  asInternalClient(client).emitLifecycleEvent(LifecycleEvents.RelaunchedAfterCrash);
+                }
+              },
+            })
+        : (): Promise<void> => Promise.resolve();
+    // Kept (not `void`ed): stop() must not mark this instance's subtree recoverable while the recovery can
+    // still be staging bundles into it. The promise never rejects.
+    let recoverySettled = false;
+    const recoveryDone = runLaunchRecovery({
+      ...(durable !== undefined ? { queue: durable } : {}),
+      // An INJECTED `bundleStore` is the integrator's, outside the per-instance layout and stable across
+      // launches, so the dead-sibling scan must get first refusal on it (see the option's docs in core).
+      shared: options.bundleStore !== undefined,
+      pipeline: baseUploadPipeline,
+      scan,
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    }),
-  };
-  return { client: publicClient, internals };
+    }).finally(() => {
+      recoverySettled = true;
+    });
+
+    // Crash flush-then-exit: on uncaughtException the detection provider (its listener
+    // was registered during launch, so BEFORE this one) submits the crash report; flush() now awaits
+    // that in-flight report, so the bundle is delivered before we exit. With the durable queue the
+    // bundle is also persisted pre-upload, so even a hard exit before the upload lands is recovered.
+    // Installed only when crash detection is enabled.
+    const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
+    const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
+    const exitOnUncaught = options.exitOnUncaught ?? true;
+    const rejectionMode = options.unhandledRejections ?? 'preserve';
+    // Write where Node's own default handler would have written. Installing a listener SUPPRESSES that
+    // default, so without this the operator loses the stack from their stdout/stderr pipeline — the first
+    // artifact they reach for.
+    const writeStderr = (text: string): void => {
+      const stderr = (proc as { stderr?: { write?: (text: string) => void } }).stderr;
+      if (typeof stderr?.write === 'function') {
+        stderr.write(text);
+      }
+    };
+    /** True when Bugsee is the ONLY handler for `event`, i.e. Node's default disposition would have applied.
+     *  If the host installed its own handler it intends to survive (or to print/exit its own way), and acting
+     *  here would change the outcome purely because the SDK is installed. */
+    const bugseeIsSoleHandler = (event: string): boolean => foreignListenerCount(proc, event) === 0;
+
+    const onUncaughtException = markOwnHandler((error: unknown): void => {
+      // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
+      // and the rolling buffer are durable before we exit — a catchable crash loses nothing.
+      try {
+        chunkStorage?.flushSync?.();
+      } catch {
+        // a flush failure must never replace the crash's own handling
+      }
+      const sole = bugseeIsSoleHandler('uncaughtException');
+      if (sole) {
+        printFatal('[bugsee] uncaught exception:', error, writeStderr);
+      }
+      void client.flush(shutdownTimeoutMs).finally(() => {
+        // Exit only when Node would have exited anyway. A host that registered its own handler has taken
+        // responsibility for the outcome; killing its process because Bugsee happens to be installed is the
+        // same class of defect as the rejection suppression below, in the opposite direction.
+        if (exitOnUncaught && sole) {
+          proc.exit(1);
+        }
+      });
+    });
+    if (detectCrash) {
+      proc.on('uncaughtException', onUncaughtException);
+    }
+
+    // Unhandled rejections. Registering ANY listener disables Node's default disposition —
+    // since Node 15, throw-and-exit-1 — so a passive reporting listener silently converts a crashing service
+    // into one that keeps running and reports exit 0 to systemd/k8s/CI. `preserve` reproduces the
+    // outcome the host would have had; `warn` is Sentry's default (alive, but visible); `none` installs
+    // nothing at all, leaving Node entirely untouched.
+    const onUnhandledRejection = markOwnHandler((reason: unknown): void => {
+      if (!bugseeIsSoleHandler('unhandledRejection')) {
+        return; // the host already handles rejections — Node's default was never in play
+      }
+      printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
+      if (rejectionMode !== 'preserve') {
+        return;
+      }
+      try {
+        chunkStorage?.flushSync?.();
+      } catch {
+        // a flush failure must never replace the rejection's own handling
+      }
+      void client.flush(shutdownTimeoutMs).finally(() => {
+        // `exitOnUncaught` is NOT consulted here: it is named for uncaught EXCEPTIONS, and `unhandledRejections`
+        // is the authority for this path. Composing them looked reasonable — both read as "do not end my
+        // process on the SDK's account" — but it let an exception option silently downgrade `preserve`, which
+        // is the DEFAULT and the only thing keeping a crashing service crashing. Since Node 15 an unhandled
+        // rejection terminates the process, so suppressing the exit here reports 0 to systemd/k8s/CI purely
+        // because the SDK is installed. (The comment that stood here claimed "the uninstrumented equivalent
+        // stays alive" — it does not; it dies.) A host that wants neither path to exit sets
+        // `unhandledRejections:'warn'`, which is exactly what that mode is for.
+        //
+        // …but "Node's outcome" is not a constant. A host running `--unhandled-rejections=warn` (or `none`,
+        // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
+        // kept — the exact inversion of the bug this mode prevents, with the previous workaround
+        // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks.
+        if (nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] })) {
+          proc.exit(1);
+        }
+      });
+    });
+    if (detectCrash && rejectionMode !== 'none') {
+      proc.on('unhandledRejection', onUnhandledRejection);
+    }
+
+    // Flush-on-exit: node's `'exit'` event is the LAST synchronous hook before the process goes — it
+    // fires on a drained event loop, an explicit process.exit(), and after the crash handler's exit. Flush the
+    // batched writer's buffers here so a graceful/clean shutdown reaches the page cache and loses nothing
+    // (bounding the un-flushed window the 1 s timer otherwise covers to ~0). Non-intrusive: it only does sync
+    // work DURING exit and never alters exit behavior. Installed only when the batched writer is in use;
+    // removed on stop().
+    const flushBuffers = (): void => {
+      try {
+        chunkStorage?.flushSync?.();
+      } catch (error) {
+        options.onError?.(error);
+      }
+    };
+    const flushesOnExit = chunkStorage?.flushSync !== undefined;
+    if (flushesOnExit) {
+      proc.on('exit', flushBuffers);
+    }
+
+    // …and on a SIGNAL. `'exit'` covers a drained loop and an explicit process.exit(), but it does
+    // NOT fire on a signal — measured against a real process: `kill -TERM` exits 143 with the handler never
+    // called. SIGTERM is how Kubernetes, Docker and systemd stop a service, so the hook above was installed
+    // for the rarest shutdown and missing from the normal one, and every graceful shutdown lost the buffer.
+    //
+    // The reason this was avoided until now — a signal listener SUPPRESSES Node's default termination — is
+    // real, and it is what `releaseSignalToDefault` exists to undo: flush, remove self, and re-raise only if
+    // no listener remains, so the process still dies with the right code and a host handler still wins.
+    const signalFlushHandlers = new Map<string, () => void>();
+    if (flushesOnExit) {
+      for (const signal of FLUSH_SIGNALS) {
+        const handler = markOwnHandler((): void => {
+          flushBuffers();
+          releaseSignalToDefault(proc, signal, handler);
+        });
+        signalFlushHandlers.set(signal, handler);
+        proc.on(signal, handler);
+      }
+    }
+
+    // Incoming-server auto-instrumentation (ON BY DEFAULT; `instrumentIncomingRequests: false` opts out). When on, install the node:http emit patch + any injected native serve
+    // wraps (bun). getClient is lazy (the carrier client, resolved per request, so install order vs
+    // setCarrierClient does not matter). One patch per process — launch is a per-process singleton, so this
+    // install runs once; uninstalled on stop(). The framework adapters coexist via first-owner-wins
+    // re-entrancy (the owner here run-scopes the context + http.server txn; an adapter refines it).
+    const serverInstallables: ServerInstallable[] = [];
+    if (resolved.isEnabled(NodePrivacyOption.InstrumentIncomingRequests)) {
+      serverInstallables.push(
+        options.serverInterceptor ??
+          createHttpServerInterceptor({
+            getClient: () => getCarrierClient<Bugsee>(carrier),
+            ...(options.traceResponse !== undefined
+              ? { traceResponse: options.traceResponse }
+              : {}),
+          }),
+      );
+      serverInstallables.push(...(options.serverInstrumentations ?? []));
+      try {
+        for (const installable of serverInstallables) {
+          installable.install();
+        }
+      } catch (error) {
+        // Instrumentation must never break launch: undo any partial install (restoring the patched globals)
+        // and report. The client is still returned + registered, so a retry launch won't double-patch.
+        for (const installable of serverInstallables) {
+          installable.uninstall();
+        }
+        options.onError?.(error);
+      }
+    }
+
+    // The public client. stop() also (a) removes launch's crash handler — the core client cleans up the
+    // detection providers but knows nothing about this listener — and (b) clears the process Carrier slot
+    // so a later launch() starts a fresh client (the singleton is released on stop).
+    const stopCore = client.stop;
+    let tornDown = false;
+    // A CLEAN stop (everything drained) marks this instance's subtree recoverable. The owning pid stays
+    // alive across a launch -> stop -> launch cycle, so no sibling would ever judge the subtree dead and every
+    // cycle stranded up to `maxDataSize` of capture files; the marker lets the NEXT launch recover whatever
+    // is undelivered (retained bundles, pending incident markers) and remove the rest. A timed-out drain is
+    // NOT marked: its upload may still be running in this process, and recovering it now would duplicate it.
+    //
+    // The marker is written only when it can still be TRUE: the drain completed, the launch-time recovery has
+    // settled (it may still be staging bundles into the subtree), and no OTHER live launch uses the same subtree root
+    // (tracked process-wide by `instance-layout`; a plain relaunch has a FRESH root, so the old one is still
+    // marked, whereas a relaunch into the same PINNED `instanceIdentity` is live in this subtree; `writeInstanceOwner` clears the
+    // marker at that launch, and an old drain finishing late must not put it back). A stopped client never
+    // comes back to life (core is created `restartable: false`, so `client.launch()` after `stop()` is
+    // refused): restarting only core would bring capture back with the heartbeat, the exit/signal
+    // handlers, the server instrumentation and the carrier slot all still torn down, and the subtree
+    // marked recoverable under a live writer. A new client is built by `launch(appToken)` / `relaunch()`.
+    //
+    // WHO writes it: the marker follows the ONE shared real drain, not any single stop() call. Every
+    // stop() — including one that timed out and returned false — leaves a background observer on that drain,
+    // and the caller of a stop() that sees the drain finish marks too; whichever gets there first writes, once.
+    let marked = false;
+    const markStopped = (): void => {
+      if (marked || instanceLayout === undefined || !recoverySettled) {
+        return;
+      }
+      if (isInstanceRootLive(instanceLayout)) {
+        return; // another live launch writes into THIS subtree (a pinned identity): not recoverable
+      }
+      marked = true;
+      try {
+        writeFileSecure(instanceLayout.stoppedFile, '');
+      } catch (error) {
+        marked = false; // the write failed: a later observer may retry
+        options.onError?.(error);
+      }
+    };
+    let observingDrain = false;
+    /** Observe the shared real drain once (core hands the same unbounded promise to every `stopCore()`). */
+    const observeDrain = (): void => {
+      if (observingDrain) {
+        return;
+      }
+      observingDrain = true;
+      stopCore().then(
+        (drained) => (drained ? recoveryDone.then(markStopped) : undefined),
+        /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
+        () => undefined,
+      );
+    };
+    /** Wait for the launch-time recovery, bounded by the caller's own deadline (a long recovery upload must
+     *  not hold up a deadline-bound stop). */
+    const awaitRecovery = async (timeout: number | undefined): Promise<void> => {
+      if (recoverySettled) {
+        return;
+      }
+      if (timeout === undefined) {
+        await recoveryDone;
+        return;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        recoveryDone,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeout);
+        }),
+      ]);
+      clearTimeout(timer);
+    };
+    const finishStop = (drained: boolean, timeout: number | undefined) =>
+      (drained ? awaitRecovery(timeout) : Promise.resolve()).then(() => {
+        if (drained) {
+          markStopped();
+        }
+        return drained;
+      });
+    const publicClient: Bugsee = {
+      ...client,
+      stop(timeout?: number): Promise<boolean> {
+        // Settled: Stopped — unless a relaunch has already taken the process state over.
+        const settle = (): void => {
+          if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
+            setCarrierStatus(BugseeStatus.Stopped, carrier);
+          }
+        };
+        // A repeat stop() (or one after the collector killed the SDK) has nothing left to tear down; running
+        // the teardown again would double-dispose the writer and could evict a relaunched client's slot.
+        if (tornDown) {
+          const repeat = stopCore(timeout).then((drained) => finishStop(drained, timeout));
+          observeDrain();
+          return repeat;
+        }
+        tornDown = true;
+        if (instanceLayout !== undefined) {
+          releaseInstanceRoot(instanceLayout); // this launch no longer writes into its subtree
+        }
+        const owned = getCarrierClient(carrier) === publicClient;
+        if (owned) {
+          setCarrierStatus(
+            client.isLaunched() ? BugseeStatus.Stopping : BugseeStatus.Stopped,
+            carrier,
+          );
+        }
+        if (detectCrash) {
+          proc.off('uncaughtException', onUncaughtException);
+          // …and the rejection policy listener. Leaving it behind meant a STOPPED SDK still suppressed
+          // Node's default disposition: `warn` + stop() + a rejection kept the process alive (control exits
+          // 1), and `preserve` + stop() called flushSync on a disposed store and exit(1) from a stopped
+          // client. launch→stop→launch accumulated listeners: 3 after two cycles, two prints, two exits.
+          proc.off('unhandledRejection', onUnhandledRejection);
+        }
+        if (flushesOnExit) {
+          proc.off('exit', flushBuffers); // the dispose() below already flushes + closes
+          for (const [signal, handler] of signalFlushHandlers) {
+            proc.off(signal, handler); // …and leave the host's signal disposition exactly as we found it
+          }
+          signalFlushHandlers.clear();
+        }
+        profilingController?.stop(); // clear the rolling timer + stop the profiler
+        stopDiskFeed?.(); // release the shared StorageTracker's poll
+        heartbeat?.stop(); // stop touching .live (this instance is shutting down cleanly)
+        if (captureFlushTimer !== undefined) {
+          client.getService(SchedulerToken).clearInterval(captureFlushTimer);
+        }
+        chunkStorage?.dispose?.(); // flush + close the batched writer's handles
+        for (const installable of serverInstallables) {
+          installable.uninstall(); // restore http.Server.prototype / Bun.serve
+        }
+        clearCarrierClient(publicClient, carrier);
+        const stopping = stopCore(timeout)
+          .then((drained) => finishStop(drained, timeout))
+          .finally(settle);
+        observeDrain();
+        return stopping;
+      },
+    };
+    setCarrierClient(publicClient, carrier);
+    // Live in the subtree only now that nothing after this can throw; `stop()` releases it.
+    if (instanceLayout !== undefined) {
+      claimInstanceRoot(instanceLayout);
+    }
+
+    // The internal wiring the umbrella needs (everything not already a DI service). The clock/scheduler are
+    // intentionally omitted — they are resolvable via client.getService(ClockToken/SchedulerToken).
+    const internals: LaunchInternals = {
+      baseUrl,
+      api,
+      transport,
+      getEnvironment,
+      network,
+      appVersion: appIdentity.version,
+      appBuild: appIdentity.build,
+      deviceId: options.deviceId,
+      onError: options.onError,
+      // The request-context store is the SAME instance registered as the ContextProvider above, so the
+      // request the auto-instrumentation opens a context for is the request this store keys off. A
+      // broken (throwing) store degrades to the ambient slot and warns through onError, once.
+      activeSpanStore: createRequestScopedActiveSpanStore(requestContextStore, {
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      }),
+    };
+    return { client: publicClient, internals };
+  } catch (error) {
+    rejectionOrigins?.stop();
+    throw error;
+  }
 }
 
 /** The process lifecycle state (Stopped / Launching / Launched / Stopping), also while no client exists.

@@ -98,6 +98,7 @@ export {
   type ReportDialogOptions,
   type ReportDialogStrings,
 } from './report-dialog';
+export { respectingNetworkFilter } from './respecting-network-filter';
 export { parseStack } from './stack';
 export { createBrowserFrameEnricher } from './stackless-error-context';
 export { type BrowserSystemEventsEnv, createBrowserSystemEventsSource } from './system-events';

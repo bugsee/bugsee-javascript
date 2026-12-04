@@ -1350,4 +1350,18 @@ describe('launchEdge — rejection origins (captureRejectionOrigins)', () => {
       true,
     );
   });
+
+  it('a launch that throws after the hook went in does not leave the isolate Promise wrapped', () => {
+    const { global } = isolate();
+    const scheduler = {
+      setInterval: () => {
+        throw new Error('scheduler refused');
+      },
+      clearInterval: () => {},
+    };
+    expect(() => launchEdge('tok', rejectionOptions({ globalTarget: global, scheduler }))).toThrow(
+      'scheduler refused',
+    );
+    expect(global.Promise).toBe(Promise);
+  });
 });

@@ -17,7 +17,8 @@ export function respectingNetworkFilter(
         listener(stage, event);
         return;
       }
-      const out = runFilter(store.network, event, store.onError);
+      // A COPY: the filter contract allows mutating the event in place, and the capture provider runs the same filter on the same object.
+      const out = runFilter(store.network, { ...event }, store.onError);
       if (out !== null) listener(stage, out);
     });
   return wrapped;

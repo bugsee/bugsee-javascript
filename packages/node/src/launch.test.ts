@@ -4384,4 +4384,21 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
       true,
     );
   });
+
+  it('a launch that throws after the hook went in does not leave the Promise wrapped', () => {
+    const g = realm();
+    // Throws on a LATER read of `clock` (the first reads precede the hook), i.e. after the hook went in and before any provider exists
+    // to release it.
+    let reads = 0;
+    const options = {
+      ...baseOptions({ captureStore: memStore(), rejectionGlobal: g }),
+      get clock(): never | undefined {
+        reads++;
+        if (reads > 2) throw new Error('clock refused');
+        return undefined;
+      },
+    };
+    expect(() => launchTracked('tok', options as BugseeLaunchOptions)).toThrow('clock refused');
+    expect(g.Promise).toBe(Promise);
+  });
 });

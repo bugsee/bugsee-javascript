@@ -40,6 +40,10 @@ const FORWARDED = new Set(['all', 'allSettled', 'any', 'race', 'resolve', 'try']
 // Marks OUR proxy. On the proxy itself (not a module-level set) so a second copy of this module in the same realm sees it too.
 const OURS = Symbol.for('bugsee.rejectionOrigins');
 
+// `Function.prototype.toString` does not throw for a function (a Proxy of one answers `[native code]`).
+const isNativeFunction = (f: unknown): boolean =>
+  /\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(f));
+
 const isObject = (v: unknown): v is object =>
   (typeof v === 'object' && v !== null) || typeof v === 'function';
 
@@ -84,7 +88,6 @@ export function installRejectionOrigins(
     let active = true;
     let windowStart = now();
     let used = 0;
-    let inNativeReject = false; // a subclass's native reject re-enters our construct trap: that inner record is the SDK's, not the app's
 
     const keyOf = (reason: unknown): string =>
       `${typeof reason}:${String(reason).slice(0, KEY_LIMIT)}`;
@@ -154,16 +157,13 @@ export function installRejectionOrigins(
 
     const reject: Fn = function rejectWithOrigin(this: unknown, reason: unknown): unknown {
       const origin = record('Promise.reject', reason, rejectWithOrigin);
-      inNativeReject = true;
-      let promise: unknown;
-      try {
-        promise = Reflect.apply(nativeReject, receiver(this), [reason]);
-      } finally {
-        inNativeReject = false;
-      }
+      const promise = Reflect.apply(nativeReject, receiver(this), [reason]);
       if (origin !== undefined && isObject(promise)) byPromise.set(promise, origin);
       return promise;
     };
+
+    Object.defineProperty(reject, 'name', { value: 'reject', configurable: true });
+    Object.defineProperty(reject, 'length', { value: 1, configurable: true });
 
     const withResolvers: Fn | undefined =
       typeof nativeWithResolvers === 'function'
@@ -191,6 +191,9 @@ export function installRejectionOrigins(
           return Reflect.apply(value, receiver(this), args);
         };
         Object.defineProperty(f, 'target', { value, enumerable: false });
+        // Look like the native static: `all.name === 'all'`, same arity.
+        Object.defineProperty(f, 'name', { value: String(key), configurable: true });
+        Object.defineProperty(f, 'length', { value: value.length, configurable: true });
         wrapped.set(key, f);
       }
       return f;
@@ -200,6 +203,11 @@ export function installRejectionOrigins(
       construct(target, args, newTarget) {
         const executor = args[0];
         if (typeof executor !== 'function') return Reflect.construct(target, args, newTarget);
+        // The ENGINE constructs subclass promises itself (`then` on a subclass, `Subclass.reject/withResolvers`) with a native executor of its
+        // own: its `reject` is the engine's, not the application's, so it is not instrumented (and would record a frameless call site).
+        if (newTarget !== proxy && isNativeFunction(executor)) {
+          return Reflect.construct(target, args, newTarget);
+        }
         let recorded: AsyncOrigin | undefined;
         let promise: object | undefined;
         const instrumented = (
@@ -207,7 +215,7 @@ export function installRejectionOrigins(
           rejectNative: (r: unknown) => void,
         ): unknown =>
           (executor as Fn).call(undefined, resolve, function rejectExecutor(reason: unknown): void {
-            const origin = inNativeReject ? undefined : record('Promise', reason, rejectExecutor);
+            const origin = record('Promise', reason, rejectExecutor);
             if (origin !== undefined) {
               recorded = origin;
               if (promise !== undefined) byPromise.set(promise, origin);
@@ -269,8 +277,17 @@ export function installRejectionOrigins(
       },
       adoptPromise(reason, promise) {
         try {
-          const origin = isObject(promise) ? byPromise.get(promise) : undefined;
-          if (origin !== undefined && lookup(reason) === undefined) remember(reason, origin);
+          if (!isObject(promise)) return;
+          const origin = byPromise.get(promise);
+          if (isObject(reason)) {
+            // an object reason keeps its first origin
+            if (origin !== undefined && lookup(reason) === undefined) remember(reason, origin);
+          } else if (origin !== undefined) {
+            remember(reason, origin); // text: the event's own promise is the truth, over whatever the same text recorded before
+          } else {
+            // A text reason whose promise nobody recorded is another rejection that happens to read the same: it inherits nothing.
+            ring.delete(keyOf(reason));
+          }
         } catch {
           // ignore
         }
