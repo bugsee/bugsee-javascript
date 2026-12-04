@@ -1,5 +1,5 @@
-import type { Client, CrashJson, ReportingRequest } from '@bugsee/core';
-import { describe, expect, it } from 'vitest';
+import type { Client, CrashJson, ReportingRequest, StackFrame } from '@bugsee/core';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
@@ -8,24 +8,24 @@ import {
 
 // A fake process event emitter: records listeners by event and can fire them.
 function fakeProcess() {
-  const listeners = new Map<string, Set<(value: unknown) => void>>();
+  const listeners = new Map<string, Set<(value: unknown, extra?: unknown) => void>>();
   const proc: ProcessEvents = {
     on(event, listener) {
       const set = listeners.get(event) ?? new Set();
-      set.add(listener as (value: unknown) => void);
+      set.add(listener as (value: unknown, extra?: unknown) => void);
       listeners.set(event, set);
       return proc;
     },
     off(event, listener) {
-      listeners.get(event)?.delete(listener as (value: unknown) => void);
+      listeners.get(event)?.delete(listener as (value: unknown, extra?: unknown) => void);
       return proc;
     },
   };
   return {
     proc,
-    emit: (event: string, value: unknown) => {
+    emit: (event: string, value: unknown, extra?: unknown) => {
       for (const l of listeners.get(event) ?? []) {
-        l(value);
+        l(value, extra);
       }
     },
     count: (event: string) => listeners.get(event)?.size ?? 0,
@@ -302,6 +302,71 @@ describe('createUnhandledRejectionProvider', () => {
     expect(process.listenerCount('unhandledRejection')).toBe(before + 1);
     provider.stop();
     expect(process.listenerCount('unhandledRejection')).toBe(before);
+  });
+});
+
+describe('rejection origins on the unhandledRejection provider', () => {
+  const reporting = () => ({
+    enrichFrames: vi.fn((_e: unknown, frames: StackFrame[]) => frames),
+    describeTarget: vi.fn(() => undefined),
+    noteRejection: vi.fn(),
+    adoptPromise: vi.fn(),
+  });
+
+  it('hands the rejected promise (the second event argument) to the recorder with the reason', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    started(createUnhandledRejectionProvider(p.proc, undefined, origins));
+    const promise = Promise.resolve();
+    p.emit('unhandledRejection', 'a reason', promise);
+    expect(origins.adoptPromise).toHaveBeenCalledWith('a reason', promise);
+  });
+
+  it('builds the crash through the recorder: a string rejection ships the call site as its frames', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    origins.enrichFrames.mockImplementation((_e, frames) =>
+      frames.length > 0
+        ? frames
+        : [{ function: 'chargeCard', file: '/app/pay.js', line: 9, column: 3, origin: 'call' }],
+    );
+    const requests = started(
+      createUnhandledRejectionProvider(p.proc, origins.enrichFrames as never, origins),
+    );
+    p.emit('unhandledRejection', 'card declined', Promise.resolve());
+    const crash = requests[0]?.report.crash as CrashJson | undefined;
+    expect(crash?.exception.frames[0]?.trace).toContain('chargeCard');
+    // …and the report says so in words, not only in crash.json
+    expect(requests[0]?.report.description).toContain('Rejected at:');
+    expect(requests[0]?.report.description).toContain('chargeCard');
+  });
+
+  it('describes no call site when the recorder located nothing', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    const requests = started(
+      createUnhandledRejectionProvider(p.proc, origins.enrichFrames as never, origins),
+    );
+    p.emit('unhandledRejection', 'nobody knows', Promise.resolve());
+    expect(requests[0]?.report.description).not.toContain('Rejected at:');
+  });
+
+  it('a recorder that throws never loses the report', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    origins.adoptPromise.mockImplementation(() => {
+      throw new Error('recorder broke');
+    });
+    const requests = started(createUnhandledRejectionProvider(p.proc, undefined, origins));
+    p.emit('unhandledRejection', 'still reported', Promise.resolve());
+    expect(requests).toHaveLength(1);
+  });
+
+  it('works without a recorder or a promise', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    p.emit('unhandledRejection', 'plain');
+    expect(requests).toHaveLength(1);
   });
 });
 

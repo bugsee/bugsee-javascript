@@ -1,4 +1,5 @@
 import process from 'node:process';
+import type { AsyncOriginReporting } from '@bugsee/capture';
 import type { CrashJson, DetectionProvider } from '@bugsee/core';
 import {
   buildCrashJson,
@@ -76,15 +77,17 @@ function crashOf(value: unknown, enrichFrames?: FrameEnricher): CrashJson | unde
   });
 }
 
+const MAX_CALL_FRAMES = 10;
+
 abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   protected abstract readonly event: 'uncaughtException' | 'unhandledRejection';
   protected readonly enrichFrames: FrameEnricher | undefined;
   readonly #proc: ProcessEvents;
   // Marked as Bugsee-owned so the process policy can tell OUR listeners from the host's — the SDK installs
   // more than one listener per event, so a raw count cannot answer "does the host handle this too?".
-  readonly #handler = markOwnHandler((value: unknown): void => {
+  readonly #handler = markOwnHandler((value: unknown, extra?: unknown): void => {
     // Never throw out of a process listener: a throw inside `uncaughtException` is itself fatal, and our detection is best-effort.
-    neverThrow(() => this.onDetected(value));
+    neverThrow(() => this.onDetected(value, extra));
   });
 
   constructor(proc: ProcessEvents, enrichFrames?: FrameEnricher) {
@@ -101,7 +104,8 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
     this.#proc.off(this.event, this.#handler);
   }
 
-  protected abstract onDetected(value: unknown): void;
+  /** `extra` is the event's second argument: the rejected promise for `unhandledRejection`, the origin for `uncaughtException`. */
+  protected abstract onDetected(value: unknown, extra?: unknown): void;
 }
 
 class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
@@ -128,15 +132,40 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
   readonly name = 'node-unhandled-rejection';
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'unhandledRejection' as const;
+  readonly #origins: Pick<AsyncOriginReporting, 'adoptPromise'> | undefined;
 
-  protected onDetected(thrown: unknown): void {
+  constructor(
+    proc: ProcessEvents,
+    enrichFrames?: FrameEnricher,
+    origins?: Pick<AsyncOriginReporting, 'adoptPromise'>,
+  ) {
+    super(proc, enrichFrames);
+    this.#origins = origins;
+  }
+
+  protected onDetected(thrown: unknown, promise?: unknown): void {
+    // Node hands the rejected promise as the second argument: when a reason was re-wrapped on the way, the promise still points at where
+    // it was rejected. `adoptPromise` never throws, and a recorder failure must not lose the report.
+    neverThrow(() => this.#origins?.adoptPromise(thrown, promise));
     const value = plainRejectionValue(thrown);
     const described = describeError(value);
     const { summary } = described;
     // Nothing located it: say what it was, and label the structure of the reason (searchable; no built-in list of noisy sources).
-    const description = described.description ?? unlocatedRejectionLine(value);
-    const label = rejectionLabel(thrown); // none for an Error: it carries its own stack
     const crash = crashOf(value, this.enrichFrames);
+    // The recorder's call-site frames (`origin: 'call'`) say WHERE a stackless reason was rejected: put it in words too, since a reader
+    // of the description (not the crash.json) would otherwise see only that the value was unlocated.
+    const calledAt = (crash?.exception.frames ?? []).filter((frame) => frame.origin === 'call');
+    const where =
+      calledAt.length === 0
+        ? undefined
+        : `Rejected at:\n${calledAt
+            .slice(0, MAX_CALL_FRAMES)
+            .map((frame) => `    ${frame.trace}`)
+            .join('\n')}`;
+    const description =
+      described.description ??
+      [unlocatedRejectionLine(value), where].filter((part) => part !== undefined).join('\n');
+    const label = rejectionLabel(thrown); // none for an Error: it carries its own stack
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',
@@ -161,6 +190,7 @@ export function createUncaughtExceptionProvider(
 export function createUnhandledRejectionProvider(
   proc: ProcessEvents = process,
   enrichFrames?: FrameEnricher,
+  origins?: Pick<AsyncOriginReporting, 'adoptPromise'>,
 ): DetectionProvider {
-  return new UnhandledRejectionProvider(proc, enrichFrames);
+  return new UnhandledRejectionProvider(proc, enrichFrames, origins);
 }

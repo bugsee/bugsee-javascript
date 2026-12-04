@@ -1,6 +1,7 @@
 // Process-lifecycle e2e. Both claims here are about what a REAL process does,
 // which is the only place they are observable: whether it exits at all, and with which code. Unit tests
 // cover the SDK's logic; a supervisor only ever sees these two facts.
+import { strFromU8, unzipSync } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
 import { type RuntimeTarget, runScenarioProcess, runtimeTargets } from './runtimes';
@@ -46,4 +47,26 @@ describe.each(targets)('process lifecycle — $name', (target) => {
     const reported = collector.uploads.length > 0 || collector.sessions.length > 0;
     expect(reported, 'the SDK reported nothing — exit code alone cannot prove capture').toBe(true);
   }, 30_000);
+
+  it('a string rejection nobody handles is reported at the application function that rejected it', async () => {
+    // `Promise.reject('x')` and an executor `reject('x')` carry no stack, so the report used to be "String at Unknown location".
+    // The rejection hook records the call site; this proves it end to end in a REAL process on each runtime.
+    const result = await runScenarioProcess(target, collector.url, 'reject-string', {}, 25_000);
+    expect(result.timedOut, `process never exited:\n${result.stderr}`).toBe(false);
+    expect(result.stdout).toContain('e2e reject-string armed');
+    const traces = collector.uploads
+      .map((upload) => {
+        try {
+          const files = unzipSync(upload.body);
+          const crash = files['crash.json'];
+          return crash === undefined ? '' : strFromU8(crash);
+        } catch {
+          return '';
+        }
+      })
+      .join('\n');
+    expect(traces).toContain('failsToChargeCard');
+    expect(traces).toContain('failsToSyncUsers');
+    expect(traces).toContain('"origin":"call"');
+  }, 40_000);
 });

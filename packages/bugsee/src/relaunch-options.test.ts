@@ -145,6 +145,7 @@ const RESET_OPTIONS: readonly string[] = [
   'gpuInfoType',
   'injectTraceMeta',
   'instanceIdentity',
+  'rejectionGlobal', // a test seam (the realm whose Promise the rejection hook wraps); never part of a deployment
   'onReplayRestart', // wired by the host (the Electron renderer) to its own client; a relaunch's host re-passes it
   'onSpanProcessor',
   'onVisualReset', // wired by the host (the Electron main) to its control channel, released with the client

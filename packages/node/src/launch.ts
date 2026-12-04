@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import process from 'node:process';
 import {
+  createAsyncOriginReporting,
   createConsoleInterceptor,
   createHttpErrorDetectionProvider,
   createLogCaptureProvider,
@@ -8,6 +9,7 @@ import {
   createSystemTracesProvider,
   deriveRefreshMs,
   installNetworkCapture,
+  installRejectionOrigins,
   type NetworkCapture,
   type SystemEventSource,
   type TraceProducer,
@@ -55,11 +57,13 @@ import {
   type LifecycleEventsListener,
   type NativeCrashSource,
   type OptionDefinition,
+  parseV8Stack,
   type ReconcileOwnQueue,
   ReportMarkerStoreToken,
   type ReportSnapshotSource,
   relaunchWith,
   resolveAppIdentity,
+  resolveFailOnBoolean,
   resolveLaunchOptions,
   runLaunchRecovery,
   type Scheduler,
@@ -259,6 +263,15 @@ export interface BugseeLaunchOptions {
    * default); `'none'` installs no listener, leaving Node's behaviour completely untouched.
    */
   unhandledRejections?: UnhandledRejectionMode;
+  /**
+   * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('x')`, `reject('x')` in a `new Promise`
+   * executor), so the report names the call site instead of just the string. Wraps the global `Promise` (constructor, `reject`,
+   * `withResolvers`; an Error that has its own stack is never recorded) and restores it on `stop()`; it stays out when another
+   * library already replaced `Promise` (core-js, Bluebird). Costs about 0.14 µs per `new Promise`. Only boolean `false` opts out. Default true.
+   */
+  captureRejectionOrigins?: boolean;
+  /** Test seam: the realm whose `Promise` the rejection hook wraps. Default `globalThis`. */
+  rejectionGlobal?: object;
   /** Capture request/response bodies (bounded read). Default true. */
   captureNetworkBodies?: boolean;
   /**
@@ -999,9 +1012,24 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       });
 
+  // Rejection origins: wrap the global Promise now, before the application's first call, so a non-Error rejection carries its call site.
+  // The recorder's enricher goes FIRST so the locals / source-context enrichers below see the call-site frames it supplies.
+  const rejectionOrigins = resolveFailOnBoolean(options.captureRejectionOrigins, true)
+    ? installRejectionOrigins({
+        ...(options.rejectionGlobal !== undefined ? { global: options.rejectionGlobal } : {}),
+        hasFrames: (stack) => parseV8Stack(stack).length > 0,
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      })
+    : undefined;
+  const originReporting =
+    rejectionOrigins === undefined
+      ? undefined
+      : createAsyncOriginReporting(rejectionOrigins, parseV8Stack);
+
   // Frame enrichers, in the order their output composes: locals first, then the source those locals
   // belong to. Both opt-in, so the common case wires nothing at all.
   const enrichFrames = composeFrameEnrichers([
+    ...(originReporting !== undefined ? [originReporting.enrichFrames] : []),
     ...(localVariables !== undefined ? [createFrameEnricher(localVariables)] : []),
     ...(!resolved.isEnabled(NodePrivacyOption.CaptureSourceContext)
       ? []
@@ -1177,11 +1205,22 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
   // The enricher is passed HERE too, not only to the client: this path builds its own crash.json
   // and never goes through `logException`, so a client-configured enricher was skipped for every
   // uncaught crash — the one case local variables exist for.
+  // The recorder lives and dies with the client: stopping the detection providers (stop() and the collector's KILL_SDK alike) releases it,
+  // even when the rejection provider itself is off (`unhandledRejections: 'none'`, `detectCrashes: false`).
+  if (rejectionOrigins !== undefined) {
+    client.addDetectionProvider({
+      name: 'rejection-origin-recorder',
+      start: () => undefined,
+      stop: () => rejectionOrigins.stop(),
+    });
+  }
   client.addDetectionProvider(createUncaughtExceptionProvider(proc, enrichFrames));
   // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
   client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
   if ((options.unhandledRejections ?? 'preserve') !== 'none') {
-    client.addDetectionProvider(createUnhandledRejectionProvider(proc, enrichFrames));
+    client.addDetectionProvider(
+      createUnhandledRejectionProvider(proc, enrichFrames, originReporting),
+    );
   }
   client.addDetectionProvider(
     createHangDetectionProvider({

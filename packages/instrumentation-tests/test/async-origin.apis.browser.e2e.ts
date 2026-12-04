@@ -81,12 +81,18 @@ describe.each(ENGINES)('async origin across platform APIs - real $name', (engine
     expect(sdkErrors).toEqual([]);
   });
 
-  it('the first unlocated stackless rejection (it arms the armed rows) is reported without frames', () => {
+  it('the first unlocated stackless rejection (it arms the armed rows) has no call site, only the marker frame named by its reason', () => {
     const trigger = bundles.find(
       (b) => (b.request as Request).source?.mechanism === 'unhandledrejection',
     );
     expect(trigger, 'no unhandledrejection report for the arming trigger').toBeDefined();
-    expect(crashOf(trigger as ParsedBundle).exception.frames).toEqual([]);
+    const { frames, reason } = crashOf(trigger as ParsedBundle).exception as {
+      frames: Array<{ origin?: string; data?: { member?: string } }>;
+      reason?: string;
+    };
+    expect(frames).toHaveLength(1); // the marker: nothing located the rejection, so no call-site frames
+    expect(frames[0]?.origin).toBeUndefined();
+    expect(frames[0]?.data?.member).toBe(reason);
   });
 
   it('most APIs reject without a usable stack in a real engine (so this test is not vacuous)', () => {
