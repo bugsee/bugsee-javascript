@@ -312,7 +312,12 @@ export {
   type RateLimiter,
   type RateLimiterOptions,
 } from './rate-limiter';
-export { plainRejectionValue, rejectionOf } from './rejection';
+export {
+  plainRejectionValue,
+  rejectionLabel,
+  rejectionOf,
+  unlocatedRejectionLine,
+} from './rejection';
 export { RELAUNCH_KEPT_OPTIONS, relaunchWith } from './relaunch';
 export type { IgnoreErrorRule } from './report-ignore';
 export {

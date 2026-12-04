@@ -273,11 +273,26 @@ describe('createUnhandledRejectionProvider', () => {
     const requests = started(createUnhandledRejectionProvider(p.proc));
     p.emit('unhandledRejection', { code: 42 });
     expect(requests[0]?.report.summary).toBe('Object: {"code":42}');
-    expect(requests[0]?.report.description).toBeUndefined();
+    expect(requests[0]?.report.description).toContain('Rejected with a value of type object');
+    expect(requests[0]?.report.labels).toEqual(['rejection.reason:object']);
     expect(requests[0]?.report.crash).toMatchObject({
       handled: false,
       exception: { name: 'Object', reason: '{"code":42}' },
     });
+  });
+
+  it('a rejection that has its own stack gets neither the line nor a label; an uncaught throw gets no rejection label', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    const err = new Error('located');
+    err.stack = 'Error: located\n    at f (/app/a.js:1:2)';
+    p.emit('unhandledRejection', err);
+    expect(requests[0]?.report.description).toBe('    at f (/app/a.js:1:2)');
+    expect(requests[0]?.report.labels).toEqual([]);
+    const u = fakeProcess();
+    const uncaught = started(createUncaughtExceptionProvider(u.proc));
+    u.emit('uncaughtException', 'thrown string');
+    expect(uncaught[0]?.report.labels).toEqual([]);
   });
 
   it('defaults to the global process', () => {

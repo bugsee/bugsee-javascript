@@ -67,7 +67,9 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     (err as { stack?: unknown }).stack = 42;
     expect(() => t.emit('unhandledrejection', { reason: err })).not.toThrow();
     expect(requests[0]?.report.summary).toBe('rejected');
-    expect(requests[0]?.report.description).toBeUndefined();
+    expect(requests[0]?.report.description).toContain(
+      'Rejected with an error that carries no stack',
+    );
   });
 
   it('treats a rejection Error from another realm as an Error (its stack ships)', () => {
@@ -162,14 +164,17 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(requests[0]?.report.summary).toBe('TypeError');
   });
 
-  it('omits the description (key absent, not just undefined) when the Error has no stack', () => {
+  it('says an Error with no stack carries none (no structural label: it is an Error)', () => {
     const t = fakeTarget();
     const requests = start(createEdgeUnhandledRejectionProvider(t.target));
     const err = new Error('nostack');
     delete (err as { stack?: string }).stack;
     t.emit('unhandledrejection', { reason: err });
     expect(requests[0]?.report.summary).toBe('nostack');
-    expect('description' in (requests[0]?.report ?? {})).toBe(false); // omitted, not present-as-undefined
+    expect(requests[0]?.report.description).toContain(
+      'Rejected with an error that carries no stack',
+    );
+    expect(requests[0]?.report.labels).toEqual([]);
   });
 
   it('describes a non-Error object rejection by its class and contents', () => {
@@ -179,12 +184,13 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(requests[0]?.report.summary).toBe('Object: {"code":42}');
   });
 
-  it('reports a non-Error rejection via String(value), description key absent', () => {
+  it('reports a non-Error rejection via String(value), with the line and a structural label', () => {
     const t = fakeTarget();
     const requests = start(createEdgeUnhandledRejectionProvider(t.target));
     t.emit('unhandledrejection', { reason: 'boom-string' });
     expect(requests[0]?.report.summary).toBe('boom-string');
-    expect('description' in (requests[0]?.report ?? {})).toBe(false);
+    expect(requests[0]?.report.description).toContain('Rejected with a value of type string');
+    expect(requests[0]?.report.labels).toEqual(['rejection.reason:string']);
     // A non-Error still gets a usable crash document (a synthetic exception), rather than none.
     expect(requests[0]?.report.crash).toMatchObject({
       handled: false,

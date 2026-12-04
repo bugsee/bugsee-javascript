@@ -9,8 +9,10 @@ import {
   neverThrow,
   parseV8Stack,
   plainRejectionValue,
+  rejectionLabel,
   stackOf,
   stringField,
+  unlocatedRejectionLine,
   withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
@@ -84,15 +86,21 @@ class EdgeUnhandledRejectionProvider extends DetectionProviderBase {
   }
 
   #onDetected(event: unknown): void {
-    const reason = plainRejectionValue((event as { reason?: unknown } | null | undefined)?.reason);
-    const { summary, description } = describeError(reason);
+    const raw = (event as { reason?: unknown } | null | undefined)?.reason;
+    const reason = plainRejectionValue(raw);
+    const described = describeError(reason);
+    const { summary } = described;
+    // Nothing located it: say what it was, and label the structure of the reason (searchable; no built-in list of noisy sources).
+    const description = described.description ?? unlocatedRejectionLine(reason);
+    const label = rejectionLabel(raw); // none for an Error: it carries its own stack
     const crash = crashOf(reason);
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',
         summary,
-        ...(description !== undefined ? { description } : {}),
+        description,
         ...(crash !== undefined ? { crash } : {}),
+        ...(label !== undefined ? { labels: [label] } : {}),
       }),
     );
   }

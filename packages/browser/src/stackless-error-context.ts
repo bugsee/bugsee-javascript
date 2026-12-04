@@ -213,7 +213,7 @@ function importFrame(failure: ModuleLoadFailure): StackFrame {
  * path or the query is redacted by the same policy as the `url` trace. A fragment that is not a route (`#access_token=...`, the
  * usual carrier of an OAuth or magic-link secret) and any query string are dropped before the sanitizer ever sees them.
  */
-function pageOf(env: StacklessEnv): string | undefined {
+export function pageOf(env: StacklessEnv): string | undefined {
   const loc = env.location;
   if (loc === undefined) return undefined;
   try {

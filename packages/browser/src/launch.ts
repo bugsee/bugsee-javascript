@@ -1532,7 +1532,15 @@ async function buildLaunch(
       early,
     ),
   );
-  client.addDetectionProvider(createUnhandledRejectionProvider(win, originReporting, early));
+  client.addDetectionProvider(
+    createUnhandledRejectionProvider(
+      win,
+      originReporting,
+      early,
+      // Same gate as the error provider: subscribing would otherwise activate the fetch/XHR/WS/SSE patches.
+      resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+    ),
+  );
   // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
   client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
 

@@ -794,6 +794,108 @@ describe('createUnhandledRejectionProvider', () => {
     expect(crash.exception.frames.map((f) => f.data?.member)).toEqual([text]);
   });
 
+  describe('session context for a rejection that nothing located (batch 4)', () => {
+    type Listener = (stage: string, event: unknown) => void;
+    const fakeNetwork = () => {
+      const listeners = new Set<Listener>();
+      return {
+        source: {
+          onAny: (l: Listener) => {
+            listeners.add(l);
+            return () => listeners.delete(l);
+          },
+        } as unknown as Parameters<typeof createUnhandledRejectionProvider>[3],
+        emit: (stage: string, event: unknown) => {
+          for (const l of listeners) l(stage, event);
+        },
+        size: () => listeners.size,
+      };
+    };
+    const pageWindow = () => {
+      const w = fakeWindow();
+      Object.assign(w.win, {
+        location: {
+          origin: 'https://app.test',
+          href: 'https://app.test/checkout?token=secret',
+          pathname: '/checkout',
+          hash: '',
+        },
+        navigator: { onLine: false },
+        performance: {
+          now: () => 1,
+          getEntriesByType: () => [
+            {
+              name: 'https://cdn.vendor.example/w.js?k=SECRET',
+              initiatorType: 'script',
+              transferSize: 5,
+              responseEnd: 1,
+            },
+          ],
+        },
+      });
+      return w;
+    };
+
+    it('a string rejection carries the page, connectivity, script hosts, recent failures and a structural label', () => {
+      const w = pageWindow();
+      const net = fakeNetwork();
+      const requests = started(
+        createUnhandledRejectionProvider(w.win, undefined, undefined, net.source),
+      );
+      net.emit('error', { url: 'https://api.app.test/pay', method: 'POST', type: 'error' });
+      w.emit('unhandledrejection', { reason: 'Object Not Found Matching Id:2' });
+      const request = requests[0] as ReportingRequest;
+      const description = request.report.description ?? '';
+      expect(description).toContain('Rejected with a value of type string');
+      expect(description).toContain('Page: https://app.test/checkout');
+      expect(description).toContain('Online: false');
+      expect(description).toContain('api.app.test');
+      expect(description).toContain('cdn.vendor.example');
+      expect(description).not.toContain('SECRET');
+      expect(description).not.toContain('token=secret');
+      expect(request.report.labels).toEqual(['rejection.reason:string']);
+    });
+
+    it('works without network capture (still says what was rejected)', () => {
+      const w = fakeWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      w.emit('unhandledrejection', { reason: { code: 7 } });
+      expect(requests[0]?.report.description).toContain('Rejected with a value of type object');
+      expect(requests[0]?.report.labels).toEqual(['rejection.reason:object']);
+    });
+
+    it('a located reason gets neither the context nor a label', () => {
+      const w = pageWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      const reason = new Error('located');
+      reason.stack = 'Error: located\n    at f (https://app.test/a.js:1:2)';
+      w.emit('unhandledrejection', { reason });
+      expect(requests[0]?.report.description).toBe('    at f (https://app.test/a.js:1:2)');
+      expect(requests[0]?.report.labels).toEqual([]);
+    });
+
+    it('subscribes to the network only while started', () => {
+      const w = fakeWindow();
+      const net = fakeNetwork();
+      const provider = createUnhandledRejectionProvider(w.win, undefined, undefined, net.source);
+      expect(net.size()).toBe(0);
+      provider.start({} as never, () => undefined);
+      expect(net.size()).toBe(1);
+      provider.stop();
+      expect(net.size()).toBe(0);
+    });
+
+    it('an Event rejection is labelled `event` and still gets the context', () => {
+      const w = pageWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      w.emit('unhandledrejection', {
+        reason: { [Symbol.toStringTag]: 'ProgressEvent', type: 'error' },
+      });
+      expect(requests[0]?.report.labels).toEqual(['rejection.reason:event']);
+      expect(requests[0]?.report.description).toContain('Page: https://app.test/checkout');
+    });
+  });
+
   describe('a rejection whose reason is an Event', () => {
     const eventLike = (tag: string, fields: Record<string, unknown>) => ({
       [Symbol.toStringTag]: tag,
@@ -947,7 +1049,7 @@ describe('createUnhandledRejectionProvider', () => {
     const requests = started(createUnhandledRejectionProvider(w.win));
     w.emit('unhandledrejection', { reason: { code: 42 } });
     expect(requests[0]?.report.summary).toBe('Object: {"code":42}');
-    expect(requests[0]?.report.description).toBeUndefined();
+    expect(requests[0]?.report.description).toContain('Rejected with a value of type object');
     // A rejected non-Error still gets a usable crash document.
     expect(requests[0]?.report.crash).toMatchObject({
       handled: false,
@@ -1245,7 +1347,8 @@ describe('async origin (a stackless platform rejection reported WITH its call si
     const w = fakeWindow();
     const plain = started(createUnhandledRejectionProvider(w.win));
     w.emit('unhandledrejection', { reason: stacklessError() });
-    expect(plain[0]?.report.description).toBeUndefined();
+    expect(plain[0]?.report.description).toContain('Rejected with an error that carries no stack');
+    expect(plain[0]?.report.labels).toEqual([]); // an Error needs no structural label
     // No call site is known, so only the message-named marker locates it (and it is not an `origin: 'call'` frame).
     expect(
       (plain[0]?.report.crash as CrashJson).exception.frames.map((f) => [f.data?.member, f.origin]),
@@ -1268,7 +1371,9 @@ describe('async origin (a stackless platform rejection reported WITH its call si
       ),
     );
     w2.emit('unhandledrejection', { reason: stacklessError() });
-    expect(unknown[0]?.report.description).toBeUndefined();
+    expect(unknown[0]?.report.description).toContain(
+      'Rejected with an error that carries no stack',
+    );
   });
 
   it('leaves a rejection that has its own stack alone', async () => {

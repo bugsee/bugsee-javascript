@@ -2,7 +2,7 @@
 // browser extension wrapping the real reason in a CustomEvent). `JSON.stringify` of an Event is `{"isTrusted":true}`, so every one of
 // them used to look the same, with no stack. Runtime-portable: the tag is the engine's own, so it works for any realm and any runtime
 // that has Events (browsers, workers, Node, Bun, edge).
-import { readField, stringField } from './error-like';
+import { isErrorLike, readField, stringField } from './error-like';
 
 /** The structural slice of a DOM `ErrorEvent` that is read here (core carries no DOM typings). */
 export interface ErrorEventLike {
@@ -68,4 +68,27 @@ export function plainRejectionValue(reason: unknown): unknown {
   return error != null
     ? error
     : { name: 'ErrorEvent', message: stringField(errorEvent, 'message') };
+}
+
+/**
+ * A STRUCTURAL label for a rejection whose reason says nothing about where it came from (a string, a number, a plain object, an
+ * Event): `rejection.reason:<kind>`. Searchable and filterable like any label, with no built-in list of known-noisy sources: whoever
+ * wants such reports out writes their own `ignoreErrors` rule. A real Error (any realm) needs none: it carries its own stack.
+ */
+export function rejectionLabel(reason: unknown): string | undefined {
+  return isErrorLike(reason) ? undefined : `rejection.reason:${kindOf(reason)}`;
+}
+
+const kindOf = (value: unknown): string =>
+  eventKind(value) !== undefined ? 'event' : value === null ? 'null' : typeof value;
+
+/**
+ * The one line a report carries for a rejection that nothing located: what kind of value it was, and that the code which rejected it
+ * cannot be named. The platform tiers add what else they know (the page, the request) below it.
+ */
+export function unlocatedRejectionLine(value: unknown): string {
+  const what = isErrorLike(value)
+    ? 'an error that carries no stack or source location'
+    : `a value of type ${kindOf(value)} (no stack, no source location)`;
+  return `Rejected with ${what}: the code that rejected it cannot be named.`;
 }

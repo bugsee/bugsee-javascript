@@ -10,8 +10,10 @@ import {
   neverThrow,
   parseV8Stack,
   plainRejectionValue,
+  rejectionLabel,
   stackOf,
   stringField,
+  unlocatedRejectionLine,
   withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
@@ -129,14 +131,19 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
 
   protected onDetected(thrown: unknown): void {
     const value = plainRejectionValue(thrown);
-    const { summary, description } = describeError(value);
+    const described = describeError(value);
+    const { summary } = described;
+    // Nothing located it: say what it was, and label the structure of the reason (searchable; no built-in list of noisy sources).
+    const description = described.description ?? unlocatedRejectionLine(value);
+    const label = rejectionLabel(thrown); // none for an Error: it carries its own stack
     const crash = crashOf(value, this.enrichFrames);
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',
         summary,
-        ...(description !== undefined ? { description } : {}),
+        description,
         ...(crash !== undefined ? { crash } : {}),
+        ...(label !== undefined ? { labels: [label] } : {}),
       }),
     );
   }

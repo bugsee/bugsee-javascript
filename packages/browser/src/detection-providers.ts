@@ -10,18 +10,16 @@ import {
   isErrorLike,
   neverThrow,
   parseLocation,
+  rejectionLabel,
   rejectionOf,
   stackOf,
   stringField,
   withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
-import {
-  type AttributionEnv,
-  createFailureTracker,
-  describeOpaqueScriptError,
-} from './cross-origin-attribution';
+import { createFailureTracker, describeOpaqueScriptError } from './cross-origin-attribution';
 import type { EarlyErrorBuffer } from './early-errors';
+import { describeUnlocatedRejection, type RejectionContextEnv } from './rejection-context';
 import { parseStack } from './stack';
 import {
   createBrowserFrameEnricher,
@@ -208,10 +206,15 @@ function describeErrorEvent(
 }
 
 /** The surfaces of the window the error came from (never another realm's); an absent or throwing one is omitted. */
-function windowAttributionEnv(win: WindowEvents): AttributionEnv {
-  const w = win as Partial<AttributionEnv>;
+function windowAttributionEnv(win: WindowEvents): RejectionContextEnv {
+  const w = win as Partial<RejectionContextEnv>;
   try {
-    return { performance: w.performance, location: w.location, document: w.document };
+    return {
+      performance: w.performance,
+      location: w.location,
+      document: w.document,
+      navigator: w.navigator,
+    };
   } catch {
     return {};
   }
@@ -372,6 +375,38 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
   readonly name = 'browser-unhandled-rejection';
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'unhandledrejection' as const;
+  readonly #window: WindowEvents;
+  readonly #network: NetworkSource | undefined;
+  readonly #failures: ReturnType<typeof createFailureTracker>;
+  #offNetwork: (() => void) | undefined;
+
+  constructor(
+    win: WindowEvents,
+    origins?: AsyncOriginReporting,
+    early?: EarlyErrorBuffer,
+    network?: NetworkSource,
+  ) {
+    super(win, origins, early);
+    this.#window = win;
+    this.#network = network;
+    this.#failures = createFailureTracker(undefined, () => {
+      const env = windowAttributionEnv(win);
+      return env.document?.baseURI ?? env.location?.href;
+    });
+  }
+
+  protected override onStart(): void {
+    // Feeds the context of a rejection nothing located: the hosts of requests that failed just before it.
+    this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
+    super.onStart();
+  }
+
+  protected override onStop(): void {
+    super.onStop();
+    this.#offNetwork?.();
+    this.#offNetwork = undefined;
+    this.#failures.clear();
+  }
 
   protected onDetected(event: Event): void {
     const reason = (event as PromiseRejectionEvent).reason;
@@ -379,10 +414,18 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     this.origins?.adoptPromise(reason, (event as PromiseRejectionEvent).promise);
     const { value, errorEvent: found } = rejectionOf(reason);
     const errorEvent = found as ErrorEvent | undefined;
-    const { summary, description } =
+    const described =
       errorEvent === undefined
         ? describeError(value, this.origins)
         : describeErrorEvent(errorEvent, this.origins);
+    const { summary } = described;
+    // Nothing located it (a thrown string, a bare object, an Event): the code that rejected it cannot be named, so say what the page knows
+    // and label the structure of the reason (searchable, no built-in list of noisy sources: an `ignoreErrors` rule is the user's).
+    const unlocated = described.description === undefined;
+    const description = unlocated
+      ? describeUnlocatedRejection(value, windowAttributionEnv(this.#window), this.#failures)
+      : described.description;
+    const label = unlocated ? rejectionLabel(reason) : undefined;
     const crash =
       errorEvent === undefined
         ? crashOf(value, this.origins)
@@ -393,6 +436,7 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
         summary,
         ...(description !== undefined ? { description } : {}),
         ...(crash !== undefined ? { crash } : {}),
+        ...(label !== undefined ? { labels: [label] } : {}),
       }),
     );
   }
@@ -415,6 +459,8 @@ export function createUnhandledRejectionProvider(
   win: WindowEvents = window,
   origins?: AsyncOriginReporting,
   early?: EarlyErrorBuffer,
+  /** The network capture, for the recently failed requests a rejection nothing located is reported with. */
+  network?: NetworkSource,
 ): DetectionProvider {
-  return new WindowUnhandledRejectionProvider(win, origins, early);
+  return new WindowUnhandledRejectionProvider(win, origins, early, network);
 }
