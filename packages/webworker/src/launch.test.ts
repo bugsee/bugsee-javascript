@@ -927,6 +927,87 @@ describe('launch (webworker)', () => {
     expect(JSON.stringify(issueJson(transport))).toContain('worker floating');
   });
 
+  describe('rejection origin capture (captureRejectionOrigins)', () => {
+    // `self === globalThis` in a worker, so the scope carries the worker's own Promise.
+    const workerScope = () => {
+      const fake = fakeScope();
+      return { fake, scope: Object.assign(fake.scope, { Promise, Error }) };
+    };
+    const crashOf = (transport: ReturnType<typeof uploadTransport>) => {
+      const files = unzipSync((findPut(transport)?.[1] as HttpRequestOptions).body as Uint8Array);
+      return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as {
+        exception: { frames: { trace: string; origin?: string }[] };
+      };
+    };
+
+    it('wraps the worker Promise by default and restores it on stop', async () => {
+      const { scope } = workerScope();
+      const client = track('tok', baseOptions({ globalScope: scope }));
+      expect(scope.Promise).not.toBe(Promise);
+      await client.stop();
+      expect(scope.Promise).toBe(Promise);
+    });
+
+    it('leaves the Promise untouched when captureRejectionOrigins is false', () => {
+      const { scope } = workerScope();
+      track('tok', baseOptions({ globalScope: scope, captureRejectionOrigins: false }));
+      expect(scope.Promise).toBe(Promise);
+    });
+
+    it('reports an unhandled string rejection at the call that rejected it', async () => {
+      const transport = uploadTransport();
+      const { fake, scope } = workerScope();
+      const client = track('tok', baseOptions({ transport, globalScope: scope }));
+      function syncJob(): Promise<never> {
+        return scope.Promise.reject('worker string failure');
+      }
+      const promise = syncJob();
+      promise.catch(() => undefined);
+      fake.emit('unhandledrejection', { reason: 'worker string failure', promise });
+      await client.flush();
+      const crash = crashOf(transport);
+      expect(crash.exception.frames[0]?.origin).toBe('call');
+      expect(crash.exception.frames.some((f) => f.trace.includes('syncJob'))).toBe(true);
+    });
+
+    it('a header-only Error is located by the same frame parser as the report', async () => {
+      const transport = uploadTransport();
+      const { fake, scope } = workerScope();
+      const client = track('tok', baseOptions({ transport, globalScope: scope }));
+      const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+      function failingJob(): Promise<never> {
+        return scope.Promise.reject(headerOnly);
+      }
+      const promise = failingJob();
+      promise.catch(() => undefined);
+      fake.emit('unhandledrejection', { reason: headerOnly, promise });
+      await client.flush();
+      expect(crashOf(transport).exception.frames.some((f) => f.trace.includes('failingJob'))).toBe(
+        true,
+      );
+    });
+
+    it('logException of a rejected header-only Error carries the call site too', async () => {
+      const transport = uploadTransport();
+      const { scope } = workerScope();
+      const client = track('tok', baseOptions({ transport, globalScope: scope }));
+      const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+      function queuedJob(): Promise<never> {
+        return scope.Promise.reject(headerOnly);
+      }
+      const reason = await queuedJob().catch((e: unknown) => e);
+      await client.logException(reason);
+      expect(crashOf(transport).exception.frames.some((f) => f.trace.includes('queuedJob'))).toBe(
+        true,
+      );
+    });
+
+    it('leaves a worker whose scope has no Promise alone', async () => {
+      const client = track('tok', baseOptions({ globalScope: fakeScope().scope }));
+      await client.stop();
+    });
+  });
+
   it('does not wire detection when detectCrashes is false', () => {
     const s = fakeScope();
     track('tok', baseOptions({ globalScope: s.scope, detectCrashes: false }));

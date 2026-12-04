@@ -15,10 +15,12 @@ import {
   type LockManagerLike,
 } from '@bugsee/browser-utils';
 import {
+  createAsyncOriginReporting,
   createConsoleInterceptor,
   createHttpErrorDetectionProvider,
   createLogCaptureProvider,
   installNetworkCapture,
+  installRejectionOrigins,
 } from '@bugsee/capture';
 import {
   asInternalClient,
@@ -54,6 +56,7 @@ import {
   ReportMarkerStoreToken,
   recoverReports,
   resolveAppIdentity,
+  resolveFailOnBoolean,
   resolveLaunchOptions,
   runLaunchRecovery,
   type Scheduler,
@@ -167,6 +170,12 @@ export interface BugseeWorkerLaunchOptions {
   captureNetworkBodyWithoutType?: boolean;
   /** Detect global `error` + `unhandledrejection` on the worker scope. Default true. */
   detectCrashes?: boolean;
+  /**
+   * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('x')`, `reject('x')` in an executor), so the
+   * report names the call site instead of just the string. Wraps the worker's global `Promise` and restores it on `stop()`; stays out
+   * when another library already replaced it. Only boolean `false` opts out. Default true.
+   */
+  captureRejectionOrigins?: boolean;
 
   /** Rolling recording window in seconds. Default 60. */
   maxRecordingTime?: number;
@@ -360,6 +369,20 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
         })
       : createMemoryCaptureStore(storeBounds));
 
+  // Rejection origin capture (same hook as the browser tier): wraps the worker's own `Promise` before application code runs.
+  const rejectionOrigins =
+    scope !== undefined && resolveFailOnBoolean(options.captureRejectionOrigins, true)
+      ? installRejectionOrigins({
+          global: scope,
+          hasFrames: (stack) => parseStack(stack).length > 0,
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        })
+      : undefined;
+  const originReporting =
+    rejectionOrigins === undefined
+      ? undefined
+      : createAsyncOriginReporting(rejectionOrigins, parseStack);
+
   const client = createClient({
     // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier, so a listener set
     // by option or by `setProcessLifecycleEventsListener` is the same one every client of the worker sees.
@@ -372,7 +395,7 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
     stackParser: parseStack,
     // A failed dynamic import has no stack frames in any browser engine: the shared enricher names the module instead of
     // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
-    enrichFrames: createBrowserFrameEnricher(),
+    enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
     ...(options.lifecycleEventsListener !== undefined
       ? { lifecycleEventsListener: options.lifecycleEventsListener }
       : {}),
@@ -420,11 +443,18 @@ export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}
     client.addDetectionProvider(
       createWindowErrorProvider(
         scope,
-        undefined,
+        originReporting,
         resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
       ),
     );
-    client.addDetectionProvider(createUnhandledRejectionProvider(scope));
+    if (rejectionOrigins !== undefined) {
+      client.addDetectionProvider({
+        name: 'rejection-origin-recorder',
+        start: () => undefined,
+        stop: () => rejectionOrigins.stop(),
+      });
+    }
+    client.addDetectionProvider(createUnhandledRejectionProvider(scope, originReporting));
     // Tell the page's Bugsee that this worker reports its own uncaught errors, so it drops the browser's echo of
     // them on `window` instead of filing a second crash (#265). Dedicated workers only; gated like the detector.
     const workerUrl = (scope as { location?: { href?: unknown } }).location?.href;

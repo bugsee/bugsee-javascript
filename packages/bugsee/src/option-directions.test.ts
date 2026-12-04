@@ -144,6 +144,11 @@ const RAW_STRICT: Record<string, RawEntry> = {
   'node:recover': { safe: 'n/a', why: 'durability of already-persisted data' },
   'node:exitOnUncaught': { safe: 'n/a', why: 'process policy' },
   'electron:exitOnUncaught': { safe: 'n/a', why: 'node option: process policy' },
+  'webworker:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['webworker', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
   'webworker:recover': { safe: 'n/a', why: 'durability behaviour' },
   'vercel-edge:partitionCaptureByTenant': {
     safe: 'on',
