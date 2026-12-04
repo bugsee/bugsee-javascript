@@ -146,6 +146,12 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
     check: ['node', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
   },
+  'vercel-edge:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['vercel-edge', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
+  'cloudflare:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the vercel-edge read' },
   'nextjs:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the node read' },
   'node:recover': { safe: 'n/a', why: 'durability of already-persisted data' },
   'node:exitOnUncaught': { safe: 'n/a', why: 'process policy' },

@@ -1,9 +1,11 @@
 import { fetchTransport } from '@bugsee/browser-utils';
 import {
+  createAsyncOriginReporting,
   createConsoleInterceptor,
   createHttpErrorDetectionProvider,
   createLogCaptureProvider,
   installNetworkCapture,
+  installRejectionOrigins,
 } from '@bugsee/capture';
 import {
   BUGSEE_SDK_VERSION,
@@ -31,6 +33,7 @@ import {
   getServiceManifests,
   type HttpTransport,
   type LifecycleEventsListener,
+  parseV8Stack,
   type RequestContext,
   resolveAppIdentity,
   resolveFailOnBoolean,
@@ -189,6 +192,12 @@ export interface BugseeEdgeLaunchOptions {
   captureNetworkBodyWithoutType?: boolean;
   /** Detect global `unhandledrejection` (floating-promise rejections). Default true. */
   detectCrashes?: boolean;
+  /**
+   * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('x')`, `reject('x')` in an executor), so the
+   * report names the call site instead of just the string. Wraps the isolate's global `Promise` and restores it on `stop()`; stays out
+   * when another library already replaced it. Only boolean `false` opts out. Default true.
+   */
+  captureRejectionOrigins?: boolean;
 
   /** Rolling recording window in seconds. Default 60. */
   maxRecordingTime?: number;
@@ -393,6 +402,19 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
   });
   services.addService(defineService(EdgeContextStoreToken, () => contextStore));
 
+  // Rejection origins (same hook as the browser and node tiers): wrap the isolate's own `Promise` before application code runs.
+  const rejectionOrigins = resolveFailOnBoolean(options.captureRejectionOrigins, true)
+    ? installRejectionOrigins({
+        global: options.globalTarget ?? globalThis,
+        hasFrames: (stack) => parseV8Stack(stack).length > 0,
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      })
+    : undefined;
+  const originReporting =
+    rejectionOrigins === undefined
+      ? undefined
+      : createAsyncOriginReporting(rejectionOrigins, parseV8Stack);
+
   const client = createClient({
     // Isolate-level state (the lifecycle listener, the blackout flag) lives on the carrier, so the listener is
     // the same one every client of the isolate sees.
@@ -406,6 +428,7 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
     isEnabled: resolved.isEnabled,
     launchOptions: resolved.options,
     launchOptionsView: { effective: resolved.canonical, host: resolved.host },
+    ...(originReporting !== undefined ? { enrichFrames: originReporting.enrichFrames } : {}),
     services,
     uploadPipeline,
     appToken,
@@ -438,8 +461,19 @@ export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = 
 
   // Detection: the `unhandledrejection` safety net (gated by `detectCrashes` via its controllingOption). It
   // self-skips where the global target has no addEventListener (a non-edge runtime).
+  // The recorder lives and dies with the client, even when detection itself is off (`detectCrashes: false`).
+  if (rejectionOrigins !== undefined) {
+    client.addDetectionProvider({
+      name: 'rejection-origin-recorder',
+      start: () => undefined,
+      stop: () => rejectionOrigins.stop(),
+    });
+  }
   client.addDetectionProvider(
-    createEdgeUnhandledRejectionProvider(options.globalTarget ?? (globalThis as EdgeGlobalEvents)),
+    createEdgeUnhandledRejectionProvider(
+      options.globalTarget ?? (globalThis as EdgeGlobalEvents),
+      originReporting,
+    ),
   );
 
   client.launch();
