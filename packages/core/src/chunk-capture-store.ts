@@ -283,10 +283,18 @@ export function createChunkCaptureStore(
   let cadenceMs = PART_DURATION_MS;
   const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * cadenceMs;
 
-  const rotate = (nowMs: number): void => {
+  const rotate = (nowMs: number, learn: boolean): void => {
     let end = nowMs;
     const overdue = isOverdue(nowMs);
-    cadenceMs = Math.max(nowMs - dataPart.start, PART_DURATION_MS);
+    if (learn) {
+      // An on-time part sets the cadence to its length; an overdue one only widens it (at most 4x per tick), so an idle
+      // gap is not learned as the new cadence (the next part would then absorb a second gap) while a deliberately
+      // slower tick is learned within two parts. An add-triggered rotation is not a tick and teaches nothing.
+      const elapsed = nowMs - dataPart.start;
+      cadenceMs = overdue
+        ? Math.max(cadenceMs, Math.min(elapsed, 4 * cadenceMs))
+        : Math.max(elapsed, PART_DURATION_MS);
+    }
     if (overdue) {
       end = dataPart.start + 1;
       for (const open of [dataPart, ...openVisual.values()]) {
@@ -330,7 +338,7 @@ export function createChunkCaptureStore(
         isOverdue(now) &&
         (dataPart.count > 0 || [...openVisual.values()].some((v) => v.count > 0))
       ) {
-        rotate(now);
+        rotate(now, false);
       }
       const part = partFor(record);
       const size = backend.appendEntry(part.ref, record);
@@ -348,7 +356,7 @@ export function createChunkCaptureStore(
     },
 
     tick(nowMs: number): void {
-      rotate(nowMs);
+      rotate(nowMs, true);
     },
 
     snapshot(): CaptureSnapshot {
