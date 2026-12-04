@@ -10,6 +10,7 @@ import {
   isErrorLike,
   neverThrow,
   parseLocation,
+  readField,
   stackOf,
   stringField,
 } from '@bugsee/core';
@@ -102,12 +103,26 @@ function describeOrigin(value: object, origins?: AsyncOriginReporting): string |
 
 /** Structured crash.json from a thrown value — `handled: false` (uncaught). A non-Error gets a
  *  synthetic exception rather than nothing. Uses the browser's multi-engine stack parser. */
-function crashOf(value: unknown, origins?: AsyncOriginReporting): CrashJson {
+function crashOf(
+  value: unknown,
+  origins?: AsyncOriginReporting,
+  /** Where the host says it happened, used ONLY when nothing else located the value (an `error` event's filename:lineno:colno). */
+  fallbackFrames?: readonly StackFrame[],
+): CrashJson {
   // The async-origin enricher first (a platform rejection's call site), then the stackless context for what is still empty.
+  const enrich = createBrowserFrameEnricher(origins?.enrichFrames);
   return buildCrashJson(value, {
     parseStack,
     handled: false,
-    enrichFrames: createBrowserFrameEnricher(origins?.enrichFrames),
+    enrichFrames:
+      fallbackFrames === undefined
+        ? enrich
+        : (error, frames, info) => {
+            const located = enrich(error, frames, info);
+            return located.length === 0 && (info?.depth ?? 0) === 0
+              ? fallbackFrames.map((frame) => ({ ...frame }))
+              : located;
+          },
   });
 }
 
@@ -127,7 +142,8 @@ function errorEventFrame(event: ErrorEvent): StackFrame {
  */
 function crashOfErrorEvent(event: ErrorEvent, origins?: AsyncOriginReporting): CrashJson {
   if (event.error != null) {
-    return crashOf(event.error, origins);
+    // The event ALSO knows where it fired: the location of last resort for a thrown string/object (no stack) or an Error with none.
+    return crashOf(event.error, origins, event.filename ? [errorEventFrame(event)] : undefined);
   }
   if (event.filename) {
     // As a caller-site frame of a non-Error, so it takes the SAME conversion a real stack's frames do: the structured
@@ -163,7 +179,11 @@ function describeErrorEvent(
   opaqueContext?: () => string | undefined,
 ): { summary: string; description?: string } {
   if (event.error != null) {
-    return describeError(event.error, origins);
+    const described = describeError(event.error, origins);
+    // Nothing located the thrown value itself (a string, an object, an Error with no frames): the event's own position is the trace.
+    return described.description === undefined && event.filename
+      ? { ...described, description: formatStack([errorEventFrame(event)]) }
+      : described;
   }
   const summary = event.message;
   if (event.filename) {
@@ -172,6 +192,42 @@ function describeErrorEvent(
   // Opaque: non-authoritative attribution (candidate third-party hosts, a recent failed request, a CORS hint).
   const attribution = opaqueContext?.();
   return attribution === undefined ? { summary } : { summary, description: attribution };
+}
+
+/** `Event`, `ErrorEvent`, `ProgressEvent`, `CustomEvent`… by the engine's own tag (any realm); undefined for anything else. */
+function eventKind(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  try {
+    return /^\[object (\w*Event)\]$/.exec(Object.prototype.toString.call(value))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a rejection `reason` that is an Event stands for. An `ErrorEvent` is an error event (its `.error`, else its `filename:lineno`);
+ * a `CustomEvent` whose `detail.reason` holds the real reason (browser extensions wrap a rejection this way) is unwrapped once;
+ * any other Event is described by its class, type and target TAG (never the target's URL: it can carry credentials). `JSON` of an
+ * Event is `{"isTrusted":true}`, so every Event rejection used to look the same.
+ */
+function rejectionOf(
+  reason: unknown,
+  unwrapped = false,
+): { value: unknown; errorEvent?: ErrorEvent } {
+  const kind = eventKind(reason);
+  if (kind === undefined) return { value: reason };
+  if (kind === 'ErrorEvent') return { value: reason, errorEvent: reason as ErrorEvent };
+  const detail = kind === 'CustomEvent' && !unwrapped ? readField(reason, 'detail') : undefined;
+  const inner =
+    typeof detail === 'object' && detail !== null ? readField(detail, 'reason') : undefined;
+  if (inner !== undefined) return rejectionOf(inner, true);
+  const type = readField(reason, 'type');
+  const tagName = readField(readField(reason, 'target'), 'tagName');
+  const parts = [
+    typeof type === 'string' ? type : '',
+    typeof tagName === 'string' && tagName !== '' ? `on <${tagName.toLowerCase()}>` : '',
+  ];
+  return { value: { name: kind, message: parts.filter((part) => part !== '').join(' ') } };
 }
 
 /** The surfaces of the window the error came from (never another realm's); an absent or throwing one is omitted. */
@@ -344,8 +400,15 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     const reason = (event as PromiseRejectionEvent).reason;
     // With no pristine `then` the recorder could only key the origin by the PROMISE (the event carries it too): link it to the reason.
     this.origins?.adoptPromise(reason, (event as PromiseRejectionEvent).promise);
-    const { summary, description } = describeError(reason, this.origins);
-    const crash = crashOf(reason, this.origins);
+    const { value, errorEvent } = rejectionOf(reason);
+    const { summary, description } =
+      errorEvent === undefined
+        ? describeError(value, this.origins)
+        : describeErrorEvent(errorEvent, this.origins);
+    const crash =
+      errorEvent === undefined
+        ? crashOf(value, this.origins)
+        : crashOfErrorEvent(errorEvent, this.origins);
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',
