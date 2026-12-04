@@ -58,11 +58,18 @@ import {
   type Client,
   type OptionsContainer,
 } from './contracts';
-import { applyExceptionOptions, buildCrashJson, describeThrown, type FrameEnricher } from './crash';
+import {
+  applyExceptionOptions,
+  buildCrashJson,
+  describeThrown,
+  type FrameEnricher,
+  stackOf,
+} from './crash';
 import { checkOrSetAlreadyCaught } from './dedup';
 import { createDetectionCoordinator } from './detection-coordinator';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createEnvironment } from './environment';
+import { isErrorLike, readField, stringField } from './error-like';
 import { BugseeError } from './errors';
 import type { BreadcrumbInput, LogEvent } from './events';
 import {
@@ -171,15 +178,25 @@ const sleep = (ms: number): Promise<void> =>
 // stack and no cause, both yield `undefined` (no description).
 const MAX_CAUSE_DEPTH = 5;
 function describeError(error: unknown, callSite: readonly string[] = []): string | undefined {
-  if (!(error instanceof Error)) return undefined;
-  const base = error.stack;
+  if (!isErrorLike(error)) return undefined;
+  const base = stackOf(error);
   const causes: string[] = [];
   const seen = new Set<unknown>([error]);
-  let current: unknown = (error as { cause?: unknown }).cause;
-  while (current instanceof Error && !seen.has(current) && causes.length < MAX_CAUSE_DEPTH) {
+  let current: unknown = readField(error, 'cause');
+  while (
+    current !== undefined &&
+    current !== null &&
+    !seen.has(current) &&
+    causes.length < MAX_CAUSE_DEPTH
+  ) {
     seen.add(current);
-    causes.push(`Caused by: ${current.stack ?? current.message}`);
-    current = (current as { cause?: unknown }).cause;
+    if (!isErrorLike(current)) {
+      // Not an Error (a string, an object): nothing below it to follow, but what it SAYS is the point of the wrapper that carried it.
+      causes.push(`Caused by: ${describeThrown(current)}`);
+      break;
+    }
+    causes.push(`Caused by: ${stackOf(current) ?? stringField(current, 'message')}`);
+    current = readField(current, 'cause');
   }
   if (base === undefined && causes.length === 0 && callSite.length === 0) return undefined;
   // The call site (frames an enricher supplied for an error with none of its own) reads as the trace: right under the header, before any
@@ -1822,22 +1839,21 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } catch (reportSiteError) {
         onError(reportSiteError);
       }
-      const message = error instanceof Error ? error.message : describeThrown(error);
+      const message = isErrorLike(error) ? stringField(error, 'message') : describeThrown(error);
       // Structured crash.json: built from the Error's stack + per-frame debug-ids. handled: true —
       // logException is a programmatically-logged (caught) exception. Undefined for non-Errors.
       // A thrown non-Error has no stack of its own, and shipping `frames: []` cost grouping, not just a
       // location (see callSiteFrames). The Error is constructed HERE, inside the public boundary, which
       // is what both capture strategies depend on; `logException` is a named function expression purely
       // so it can name itself as that boundary.
-      const syntheticFrames =
-        error instanceof Error
-          ? undefined
-          : callSiteFrames(
-              new Error(),
-              exceptionOptions?.callSite?.boundary ?? logException,
-              options.stackParser ?? parseV8Stack,
-              exceptionOptions?.callSite?.sdkFrames,
-            );
+      const syntheticFrames = isErrorLike(error)
+        ? undefined
+        : callSiteFrames(
+            new Error(),
+            exceptionOptions?.callSite?.boundary ?? logException,
+            options.stackParser ?? parseV8Stack,
+            exceptionOptions?.callSite?.sdkFrames,
+          );
       const crash = buildCrashJson(error, {
         parseStack: options.stackParser,
         handled: true,

@@ -30,6 +30,7 @@ import {
 } from './durable-upload-pipeline';
 import { BugseeError } from './errors';
 import { type FilterableSpan, FiltersToken } from './filters';
+import { runInNewContext } from './foreign-realm.test-helper';
 import { BugseeStatus } from './launch-status';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import {
@@ -2327,18 +2328,67 @@ describe('createClient — logException', () => {
     expect(request.report.description).toContain('in Widget'); // the component stack travels with the report
   });
 
-  it('falls back to the cause message when the cause has no stack, and stops at a non-Error cause', async () => {
+  it('falls back to the cause message when the cause has no stack, and renders a non-Error cause as the last link', async () => {
     const { client, report } = withTrigger();
     const noStack = new Error('inner');
     noStack.stack = undefined; // a cause without a stack → use its message
-    noStack.cause = 'a plain string cause'; // a non-Error cause ENDS the chain (not appended)
+    noStack.cause = 'a plain string cause'; // a non-Error cause is the LAST link (nothing below it to follow)
     const err = new Error('outer');
     err.stack = undefined; // the head also lacks a stack → the description is the cause chain alone
     err.cause = noStack;
     await client.logException(err);
     const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
-    expect(desc).toBe('Caused by: inner'); // head has no stack → just the linked cause (message used)
-    expect(desc).not.toContain('a plain string cause'); // the non-Error cause is not chained
+    expect(desc).toBe('Caused by: inner\nCaused by: a plain string cause');
+  });
+
+  it('links a cause by its STACK when it has one (not just its message)', async () => {
+    const { client, report } = withTrigger();
+    const inner = new Error('inner message');
+    inner.stack = 'Error: inner message\n    at deepFn (/app/deep.js:9:1)';
+    const err = new Error('outer');
+    err.cause = inner;
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).toContain('Caused by: Error: inner message\n    at deepFn (/app/deep.js:9:1)');
+  });
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+  ])('a %s cause adds no link', async (_l, cause) => {
+    const { client, report } = withTrigger();
+    const err = new Error('outer');
+    err.cause = cause;
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).not.toContain('Caused by');
+  });
+
+  it('describes an object cause by its reason, and does not follow it further', async () => {
+    const { client, report } = withTrigger();
+    const err = new Error('outer');
+    err.stack = undefined;
+    err.cause = { code: 'E_DB', cause: new Error('never followed') };
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).toContain('Caused by: Object: ');
+    expect(desc).toContain('E_DB');
+    expect(desc).not.toContain('never followed\n');
+  });
+
+  it('treats an Error from another realm as an Error: its stack ships and no call-site frames are invented', async () => {
+    const { client, report } = withTrigger();
+    const foreign = runInNewContext('new TypeError("from an iframe")') as Error;
+    foreign.stack = 'TypeError: from an iframe\n    at widget (https://cdn.test/w.js:3:9)';
+    await client.logException(foreign);
+    const request = report.mock.calls[0]?.[0] as ReportingRequest;
+    expect(request.report.summary).toBe('from an iframe');
+    expect(request.report.description).toContain('widget (https://cdn.test/w.js:3:9)');
+    const crash = request.report.crash as {
+      exception: { name: string; frames: { data?: { member?: string } }[] };
+    };
+    expect(crash.exception.name).toBe('TypeError');
+    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['widget']);
   });
 
   it('bounds the cause chain depth and survives a cyclic cause (no infinite loop)', async () => {

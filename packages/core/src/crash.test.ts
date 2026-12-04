@@ -9,6 +9,7 @@ import {
   type NativeCrashJson,
   stampCrashProvenance,
 } from './crash';
+import { runInNewContext } from './foreign-realm.test-helper';
 import { parseV8Stack, type StackFrame } from './stack';
 
 function errorWith(name: string, message: string, stack: string | undefined): Error {
@@ -1062,6 +1063,190 @@ describe('buildCrashJson — hostile and degenerate values (batch 0)', () => {
       (outer as { cause?: unknown }).cause = errorWith('Error', 'inner', undefined);
       const crash = buildCrashJson(outer, { parseStack: parseV8Stack });
       expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['inner']);
+    });
+  });
+});
+
+describe('buildCrashJson — error recognition and chains (batch 1)', () => {
+  const foreign = (message: string, stack?: string): Error => {
+    const e = runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+    if (stack !== undefined) e.stack = stack;
+    return e;
+  };
+
+  describe('an Error from another realm', () => {
+    it('is parsed like an Error: its own name, message and frames survive', () => {
+      const e = foreign('boom', 'TypeError: boom\n    at widget (https://cdn.test/w.js:3:9)');
+      expect(e instanceof Error).toBe(false); // the premise: instanceof cannot tell
+      const crash = buildCrashJson(e, { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('TypeError');
+      expect(crash.exception.reason).toBe('boom');
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['widget']);
+    });
+
+    it('with no stack still gets the message-named marker', () => {
+      const crash = buildCrashJson(foreign('boom'), { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('TypeError');
+      expect(crash.exception.frames.length).toBeGreaterThan(0);
+    });
+
+    it('is followed as a cause too', () => {
+      const outer = new Error('outer');
+      outer.stack = 'Error: outer\n    at f (/app/a.js:1:2)';
+      (outer as { cause?: unknown }).cause = foreign(
+        'inner',
+        'TypeError: inner\n    at g (/app/b.js:4:5)',
+      );
+      const crash = buildCrashJson(outer, { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('TypeError');
+      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['g']);
+    });
+  });
+
+  describe('a cause that is not an Error', () => {
+    const withCause = (cause: unknown): Error => {
+      const e = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      (e as { cause?: unknown }).cause = cause;
+      return e;
+    };
+
+    it('a string cause becomes a synthetic link rather than vanishing', () => {
+      const crash = buildCrashJson(withCause('low-level failure'), { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('String');
+      expect(crash.exception.cause?.reason).toBe('low-level failure');
+      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual([
+        'low-level failure',
+      ]);
+    });
+
+    it('an object cause is rendered by its reason', () => {
+      const crash = buildCrashJson(withCause({ code: 'E_DB' }), { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('Object');
+      expect(crash.exception.cause?.reason).toBe('{"code":"E_DB"}');
+    });
+
+    it.each([
+      ['undefined', undefined],
+      ['null', null],
+    ])('%s is no cause', (_l, cause) => {
+      const { exception } = buildCrashJson(withCause(cause), { parseStack: parseV8Stack });
+      expect(exception.cause).toBeUndefined();
+      expect('cause' in exception).toBe(false);
+    });
+
+    it('a self-referencing object cause terminates', () => {
+      const loop: Record<string, unknown> = {};
+      loop.cause = loop;
+      const crash = buildCrashJson(withCause(loop), { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('Object');
+    });
+
+    it('a throwing `cause` getter costs the link, not the report', () => {
+      const e = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      Object.defineProperty(e, 'cause', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      const crash = buildCrashJson(e, { parseStack: parseV8Stack });
+      expect(crash.exception.reason).toBe('outer');
+      expect(crash.exception.cause).toBeUndefined();
+    });
+
+    it('the depth limit still holds for a chain of Errors ending in a primitive', () => {
+      let chain: unknown = 'root';
+      for (let i = 0; i < 20; i++) {
+        const e = errorWith('Error', `e${i}`, `Error: e${i}\n    at f (/app/a.js:1:2)`);
+        (e as { cause?: unknown }).cause = chain;
+        chain = e;
+      }
+      let depth = 0;
+      for (
+        let c = buildCrashJson(chain, { parseStack: parseV8Stack }).exception.cause;
+        c;
+        c = c.cause
+      )
+        depth++;
+      expect(depth).toBeGreaterThan(0);
+      expect(depth).toBeLessThan(20);
+    });
+
+    it('hands the enricher the link\u2019s own depth', () => {
+      const depths: number[] = [];
+      buildCrashJson(withCause('low-level'), {
+        parseStack: parseV8Stack,
+        enrichFrames: (_e, frames, info) => {
+          depths.push(info?.depth ?? -1);
+          return frames;
+        },
+      });
+      expect(depths).toEqual([0, 1]);
+    });
+  });
+
+  describe('AggregateError', () => {
+    const named = (message: string): Error =>
+      errorWith('Error', message, `Error: ${message}\n    at ${message} (/app/${message}.js:1:2)`);
+
+    it('ships its members as `suppressed` exceptions (Android wire parity)', () => {
+      const agg = new AggregateError([named('a'), 'plain string', named('b')], 'all failed');
+      agg.stack = 'AggregateError: all failed\n    at run (/app/run.js:1:2)';
+      const crash = buildCrashJson(agg, { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('AggregateError');
+      expect(crash.exception.suppressed?.map((x) => x.reason)).toEqual(['a', 'plain string', 'b']);
+      expect(crash.exception.suppressed?.[0]?.frames.map((f) => f.data?.member)).toEqual(['a']);
+      expect(crash.exception.suppressed?.[1]?.name).toBe('String');
+    });
+
+    it('omits `suppressed` when there is nothing to carry', () => {
+      const plain = buildCrashJson(named('x'), { parseStack: parseV8Stack });
+      expect('suppressed' in plain.exception).toBe(false);
+      const empty = buildCrashJson(new AggregateError([], 'none'), { parseStack: parseV8Stack });
+      expect('suppressed' in empty.exception).toBe(false);
+    });
+
+    it('is bounded to 10 members', () => {
+      const many = new AggregateError(
+        Array.from({ length: 50 }, (_, i) => named(`m${i}`)),
+        'many',
+      );
+      const crash = buildCrashJson(many, { parseStack: parseV8Stack });
+      expect(crash.exception.suppressed).toHaveLength(10);
+    });
+
+    it('lists a member shared with the cause chain only once', () => {
+      const shared = named('shared');
+      const agg = new AggregateError([shared, shared], 'dup');
+      (agg as { cause?: unknown }).cause = shared;
+      const crash = buildCrashJson(agg, { parseStack: parseV8Stack });
+      const all = [crash.exception.cause, ...(crash.exception.suppressed ?? [])].filter(Boolean);
+      expect(all).toHaveLength(1);
+    });
+
+    it('survives an `errors` that is not an array, and a throwing getter', () => {
+      const odd = new Error('odd');
+      (odd as { errors?: unknown }).errors = 'not an array';
+      expect('suppressed' in buildCrashJson(odd).exception).toBe(false);
+      const hostile = new Error('hostile');
+      Object.defineProperty(hostile, 'errors', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      expect(buildCrashJson(hostile).exception.reason).toBe('hostile');
+    });
+
+    it('members count toward the depth limit', () => {
+      let nested: Error = named('leaf');
+      for (let i = 0; i < 20; i++) nested = new AggregateError([nested], `l${i}`);
+      let depth = 0;
+      for (
+        let c = buildCrashJson(nested, { parseStack: parseV8Stack }).exception.suppressed?.[0];
+        c;
+        c = c.suppressed?.[0]
+      )
+        depth++;
+      expect(depth).toBeLessThan(20);
     });
   });
 });

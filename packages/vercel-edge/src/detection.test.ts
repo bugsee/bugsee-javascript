@@ -3,6 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
 
 // A fake global event target: records listeners by type + dispatches synthetic events.
+// An Error built in ANOTHER realm (an iframe, a vm context) is not `instanceof Error` here. `process.getBuiltinModule` keeps this test
+// file free of a `node:vm` import (and of Node typings).
+const foreignError = (message: string, stack: string): Error => {
+  const vm = (
+    globalThis as unknown as {
+      process: { getBuiltinModule(id: string): { runInNewContext(source: string): unknown } };
+    }
+  ).process.getBuiltinModule('node:vm');
+  const error = vm.runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+  error.stack = stack;
+  return error;
+};
+
 function fakeTarget() {
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const target: EdgeGlobalEvents = {
@@ -43,6 +56,17 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(() => t.emit('unhandledrejection', { reason: err })).not.toThrow();
     expect(requests[0]?.report.summary).toBe('rejected');
     expect(requests[0]?.report.description).toBeUndefined();
+  });
+
+  it('treats a rejection Error from another realm as an Error (its stack ships)', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', {
+      reason: foreignError('from a vm', 'TypeError: from a vm\n    at job (worker.js:4:2)'),
+    });
+    expect(requests[0]?.report.summary).toBe('from a vm');
+    expect(requests[0]?.report.description).toContain('job');
+    expect((requests[0]?.report.crash as CrashJson).exception.name).toBe('TypeError');
   });
 
   it('registers on the global unhandledrejection event + removes on stop', () => {

@@ -34,6 +34,19 @@ function fakeProcess() {
 
 const dummyClient = {} as Client;
 
+// An Error built in ANOTHER realm (an iframe, a vm context) is not `instanceof Error` here. `process.getBuiltinModule` keeps this test
+// file free of a `node:vm` import (and of Node typings).
+const foreignError = (message: string, stack: string): Error => {
+  const vm = (
+    globalThis as unknown as {
+      process: { getBuiltinModule(id: string): { runInNewContext(source: string): unknown } };
+    }
+  ).process.getBuiltinModule('node:vm');
+  const error = vm.runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+  error.stack = stack;
+  return error;
+};
+
 function started(provider: ReturnType<typeof createUncaughtExceptionProvider>) {
   const requests: ReportingRequest[] = [];
   provider.start(dummyClient, (r) => requests.push(r));
@@ -122,6 +135,20 @@ describe('createUncaughtExceptionProvider', () => {
     );
     expect(() => p.emit('uncaughtException', new Error('boom'))).not.toThrow();
     expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('treats a %s Error from another realm as an Error (its stack ships)', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    p.emit(event, foreignError('from a vm', 'TypeError: from a vm\n    at job (/app/job.js:4:2)'));
+    expect(requests[0]?.report.summary).toBe('from a vm');
+    expect(requests[0]?.report.description).toContain('at job (/app/job.js:4:2)');
+    const crash = requests[0]?.report.crash as CrashJson;
+    expect(crash.exception.name).toBe('TypeError');
+    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['job']);
   });
 
   it('deregisters on stop (no report after stop)', () => {

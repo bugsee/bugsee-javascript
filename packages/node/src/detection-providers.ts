@@ -6,9 +6,11 @@ import {
   describeThrown,
   type FrameEnricher,
   formatStack,
+  isErrorLike,
   neverThrow,
   parseV8Stack,
   stackOf,
+  stringField,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import { describeModuleLoadFailure, withModuleLoadFrames } from './module-load-failure';
@@ -30,8 +32,8 @@ export interface ProcessEvents {
 }
 
 function describeError(value: unknown): { summary: string; description?: string } {
-  if (value instanceof Error) {
-    const summary = value.message || value.name;
+  if (isErrorLike(value)) {
+    const summary = stringField(value, 'message') || stringField(value, 'name');
     // A failed module load: the failed module first (the runtime's own stack is loader internals, or absent in Bun), then whatever
     // stack there is.
     const moduleFailure = describeModuleLoadFailure(value);

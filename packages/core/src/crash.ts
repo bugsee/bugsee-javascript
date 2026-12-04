@@ -5,6 +5,7 @@
 // debug-id registration global are injected seams (browser passes its multi-engine parser).
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
 import { applyDebugIds } from './debug-id';
+import { isErrorLike, readField, stringField } from './error-like';
 import { type FrameContext, parseV8Stack, type StackFrame } from './stack';
 
 /** A crash.json stack frame: an Android-parity `trace` string + the structured `data` the worker
@@ -65,6 +66,8 @@ export interface CrashException {
   domain?: string;
   frames: CrashFrame[];
   cause?: CrashException;
+  /** The members of an `AggregateError` (Android `suppressed`): bounded, each shaped like this exception. Absent when there are none. */
+  suppressed?: CrashException[];
 }
 
 /** The crash.json bundle file — the Android managed-exception container the worker reads. */
@@ -218,16 +221,6 @@ export function stackOf(error: unknown): string | undefined {
   }
 }
 
-/** A string property read off a thrown value, `''` when absent, not a string, or behind a throwing getter. */
-function stringField(value: unknown, key: 'name' | 'message'): string {
-  try {
-    const field = (value as Record<string, unknown>)[key];
-    return typeof field === 'string' ? field : '';
-  } catch {
-    return '';
-  }
-}
-
 function buildException(
   error: Error,
   parseStack: (stack: string) => StackFrame[],
@@ -259,19 +252,51 @@ function buildException(
     exception.reason = message;
   }
 
-  const cause = (error as { cause?: unknown }).cause;
-  if (cause instanceof Error && !seen.has(cause) && depth < MAX_CAUSE_DEPTH) {
-    seen.add(cause);
-    exception.cause = buildException(
-      cause,
-      parseStack,
-      globalObject,
-      seen,
-      depth + 1,
-      enrichFrames,
-    );
+  if (depth < MAX_CAUSE_DEPTH) {
+    const link = (value: unknown): CrashException | undefined =>
+      linkOf(value, parseStack, globalObject, seen, depth, enrichFrames);
+    const cause = link(readField(error, 'cause'));
+    if (cause !== undefined) {
+      exception.cause = cause;
+    }
+    const errors = readField(error, 'errors');
+    if (Array.isArray(errors)) {
+      const members = errors
+        .slice(0, MAX_SUPPRESSED)
+        .map(link)
+        .filter((member): member is CrashException => member !== undefined);
+      if (members.length > 0) {
+        exception.suppressed = members;
+      }
+    }
   }
   return exception;
+}
+
+/** Members of an `AggregateError` that ship; the rest are dropped (Android bounds `suppressed` the same way). */
+const MAX_SUPPRESSED = 10;
+
+/**
+ * One link of the chain below an exception (its `cause`, or a member of its `errors`). An error-like value is built like the outer
+ * one; ANYTHING ELSE that was thrown (a string, an object) becomes a synthetic exception, because dropping it lost "why" exactly
+ * where a wrapper had preserved it. Each object is visited once across `cause` AND `errors` (a shared node, a cycle).
+ */
+function linkOf(
+  value: unknown,
+  parseStack: (stack: string) => StackFrame[],
+  globalObject: unknown,
+  seen: Set<unknown>,
+  parentDepth: number,
+  enrichFrames: FrameEnricher | undefined,
+): CrashException | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'object' || typeof value === 'function') {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+  }
+  return isErrorLike(value)
+    ? buildException(value, parseStack, globalObject, seen, parentDepth + 1, enrichFrames)
+    : syntheticException(value, [], enrichFrames, { globalObject, parseStack }, parentDepth + 1);
 }
 
 /**
@@ -311,6 +336,7 @@ function syntheticException(
   frames: StackFrame[] = [],
   enrichFrames: FrameEnricher | undefined,
   stamp: { globalObject: unknown; parseStack: (stack: string) => StackFrame[] },
+  depth = 0,
 ): CrashException {
   // The enricher runs here too. It used to run only on the Error path, so `logException('payment
   // failed')` shipped frames with neither locals nor source context — on the one path where the frames
@@ -322,7 +348,7 @@ function syntheticException(
   // Stamping only the enricher's replacement (`enriched !== frames`) left the common case, frames passed through
   // untouched, unstamped.
   stampDebugIds(frames, stamp);
-  const enriched = enrichFrames !== undefined ? enrichFrames(value, frames, { depth: 0 }) : frames;
+  const enriched = enrichFrames !== undefined ? enrichFrames(value, frames, { depth }) : frames;
   if (enriched !== frames) {
     stampDebugIds(enriched, stamp); // frames an enricher SUPPLIED were never stamped above
   }
@@ -480,7 +506,7 @@ export function applyExceptionOptions(
  * exception rather than nothing at all — see {@link syntheticException}.
  */
 export function buildCrashJson(error: unknown, options: BuildCrashOptions = {}): CrashJson {
-  if (!(error instanceof Error)) {
+  if (!isErrorLike(error)) {
     return {
       exception_type: 'error',
       ndkCrash: false,

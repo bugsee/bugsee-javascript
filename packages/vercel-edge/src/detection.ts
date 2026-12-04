@@ -5,8 +5,10 @@ import {
   DetectionProviderBase,
   describeThrown,
   formatStack,
+  isErrorLike,
   parseV8Stack,
   stackOf,
+  stringField,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 
@@ -27,8 +29,8 @@ export interface EdgeGlobalEvents {
 
 // Describe a rejection reason: summary from the message (or the error name), + a path-formatted V8 stack.
 function describeError(value: unknown): { summary: string; description?: string } {
-  if (value instanceof Error) {
-    const summary = value.message || value.name;
+  if (isErrorLike(value)) {
+    const summary = stringField(value, 'message') || stringField(value, 'name');
     const stack = stackOf(value);
     return stack !== undefined
       ? { summary, description: formatStack(parseV8Stack(stack)) }

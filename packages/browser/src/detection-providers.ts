@@ -7,9 +7,11 @@ import {
   DetectionProviderBase,
   describeThrown,
   formatStack,
+  isErrorLike,
   neverThrow,
   parseLocation,
   stackOf,
+  stringField,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import {
@@ -44,8 +46,8 @@ function describeError(
   value: unknown,
   origins?: AsyncOriginReporting,
 ): { summary: string; description?: string } {
-  if (value instanceof Error) {
-    const summary = value.message || value.name;
+  if (isErrorLike(value)) {
+    const summary = stringField(value, 'message') || stringField(value, 'name');
     const stack = stackOf(value);
     const frames = stack ? parseStack(stack) : [];
     if (frames.length > 0) {

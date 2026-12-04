@@ -10,6 +10,19 @@ import { bufferEarlyWindowErrors } from './early-errors';
 import { parseStack } from './stack';
 
 // A fake window event target: records listeners by type and can dispatch synthetic events.
+// An Error built in ANOTHER realm (an iframe, a vm context) is not `instanceof Error` here. `process.getBuiltinModule` keeps this test
+// file free of a `node:vm` import (and of Node typings).
+const foreignError = (message: string, stack: string): Error => {
+  const vm = (
+    globalThis as unknown as {
+      process: { getBuiltinModule(id: string): { runInNewContext(source: string): unknown } };
+    }
+  ).process.getBuiltinModule('node:vm');
+  const error = vm.runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+  error.stack = stack;
+  return error;
+};
+
 function fakeWindow() {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   const win: WindowEvents = {
@@ -949,6 +962,22 @@ describe('async origin (a stackless platform rejection reported WITH its call si
     w.emit('unhandledrejection', { reason: err });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.report.summary).toBe('boom');
+  });
+
+  it('treats a rejection Error from another realm (an iframe) as an Error: its stack ships', () => {
+    const w = fakeWindow();
+    const requests = started(createUnhandledRejectionProvider(w.win));
+    w.emit('unhandledrejection', {
+      reason: foreignError(
+        'from an iframe',
+        'TypeError: from an iframe\n    at widget (https://app.test/w.js:3:9)',
+      ),
+    });
+    expect(requests[0]?.report.summary).toBe('from an iframe');
+    expect(requests[0]?.report.description).toContain('widget');
+    const crash = requests[0]?.report.crash as CrashJson;
+    expect(crash.exception.name).toBe('TypeError');
+    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['widget']);
   });
 
   it('reports exactly as before when no origin support is given, or the reason is unknown to it', () => {
