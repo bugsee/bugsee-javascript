@@ -1035,7 +1035,7 @@ describe('captureCallSiteStack — the call site, captured NOW, for a report del
   it('without captureStackTrace is undefined when the engine gives the Error no stack string', () => {
     const OriginalError = globalThis.Error;
     class StacklessError extends OriginalError {
-      static override captureStackTrace = undefined as never;
+      static captureStackTrace = undefined as never;
       constructor() {
         super();
         Object.defineProperty(this, 'stack', { value: undefined });
