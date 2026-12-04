@@ -272,16 +272,15 @@ export function createChunkCaptureStore(
     }
   };
 
-  // A tick is OVERDUE when the open part has been open for at least twice the cadence seen so far (the host was suspended
-  // or the tick starved); the cadence starts at one period (1 s) and follows the interval between ticks, so a host that
-  // ticks slower on purpose (`tickIntervalMs`) is not mistaken for an idle one after its first part. An overdue part
-  // must not take the idle gap into its lifetime: it is closed at its last ACTIVITY, not at `nowMs`, or records far
-  // older than the window would stay for one more window (#313). Every open part of the tick closes at the SAME end
-  // (the latest activity among them, floored just after the data part's start), because the disk-pressure backend
-  // counts one tick per distinct end. On-time ticks close at the tick time (Android parity).
-  let cadenceMs = PART_DURATION_MS;
-  let lastTickAt = firstStart;
-  const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * cadenceMs;
+  // A tick is OVERDUE when the open part has been open for at least two periods (the host was suspended or the tick
+  // starved). An overdue part must not take the idle gap into its lifetime: it is closed at its last ACTIVITY, not at
+  // `nowMs`, or records far older than the window would stay for one more window (#313). Closing at the last activity is
+  // never lossy (the end is never before a record the part holds), so a host that ticks slower on purpose merely gets
+  // earlier ends; there is deliberately NO learned cadence (it ratcheted up under catch-up-only ticks). Every open part
+  // of the tick closes at the SAME end (the latest activity among them, floored just after the data part's start,
+  // clamped to the tick time), because the disk-pressure backend counts one tick per distinct end. On-time ticks close at
+  // the tick time (Android parity).
+  const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * PART_DURATION_MS;
 
   // The latest activity among the open parts, floored just after the data part's start (an empty part still ends AFTER the
   // previous part did, so the disk-pressure tick counter sees a distinct end).
@@ -303,15 +302,6 @@ export function createChunkCaptureStore(
 
   const rotate = (nowMs: number): void => {
     const overdue = isOverdue(nowMs);
-    // The cadence is the interval BETWEEN TICKS: an on-time interval sets it; an overdue one only widens it (at most 4x
-    // per tick), so an idle gap is not learned (the next part would absorb a second gap) while a deliberately slower
-    // tick is learned within two ticks.
-    const interval = nowMs - lastTickAt;
-    cadenceMs =
-      interval >= 2 * cadenceMs
-        ? Math.max(cadenceMs, Math.min(interval, 4 * cadenceMs))
-        : Math.max(interval, PART_DURATION_MS);
-    lastTickAt = nowMs;
     // A record stamped ahead of the tick (clock skew) must not push the end past it.
     closeOpenParts(overdue ? Math.min(activityEnd(), nowMs) : nowMs);
     dataPart = openNewPart(nowMs, 'data');
@@ -394,7 +384,6 @@ export function createChunkCaptureStore(
       totalBytes = 0;
       openVisual.clear();
       epoch = clock.wallNow();
-      lastTickAt = epoch;
       dataPart = openNewPart(epoch, 'data');
     },
 

@@ -50,7 +50,7 @@ const KB = 1024;
 // `ReportHandler.ignore` hook (`report-ignore`, in the shared core) took the bundle to 73,994 bytes gzip (72.3 KiB) against 72.
 // Both the option and the hook are part of the public launch surface on every runtime, so they are kept in the WebView too.
 // Raised again, on purpose (2026-12-04), to 215 KiB raw (gzip budget unchanged): the capture store's overdue-tick rule (#313,
-// shared core, every runtime) added 138 bytes raw (219,274 against 219,136), which the WebView store needs as much as any other.
+// shared core, every runtime) added about 160 bytes raw (219,292 against 219,136), which the WebView store needs as much as any other.
 // The artifact size stays logged by the test below.
 const GZIP_BUDGET = 73 * KB;
 const RAW_BUDGET = 215 * KB;
