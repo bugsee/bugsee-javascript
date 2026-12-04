@@ -273,7 +273,7 @@ export function createChunkCaptureStore(
   };
 
   // A tick is OVERDUE when the open part has been open for at least twice the cadence seen so far (the host was suspended
-  // or the tick starved); the cadence starts at one period (1 s) and follows the last part's length, so a host that
+  // or the tick starved); the cadence starts at one period (1 s) and follows the interval between ticks, so a host that
   // ticks slower on purpose (`tickIntervalMs`) is not mistaken for an idle one after its first part. An overdue part
   // must not take the idle gap into its lifetime: it is closed at its last ACTIVITY, not at `nowMs`, or records far
   // older than the window would stay for one more window (#313). Every open part of the tick closes at the SAME end
