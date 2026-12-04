@@ -808,7 +808,7 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     expect(await logsOf(store)).toEqual([]);
   });
 
-  it('learns a slow tick cadence even while records keep arriving (no add-rotation churn)', () => {
+  it('learns a slow tick cadence while records keep arriving', () => {
     const { clock, set } = mutableClock(10_000);
     const backend = createMemoryChunkBackend();
     const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
@@ -823,7 +823,7 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     expect(parts(backend).length).toBeLessThan(25);
   });
 
-  it('a lane that records again after retiring keeps its base through the add-triggered rotation', async () => {
+  it('a lane that records again after retiring keeps its base through a later overdue tick', async () => {
     const { clock, set } = mutableClock(10_000);
     const store = createChunkCaptureStore(createMemoryChunkBackend(), {
       clock,
