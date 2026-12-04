@@ -4,6 +4,8 @@ A working Angular expense-report app built to exercise `@bugsee/angular`.
 
 ## Run it
 
+Requires Node `^22.22.3 || ^24.15.0 || >=26` (the Angular 22 CLI floor).
+
 ```bash
 cd samples/angular-spa
 cp .env.example .env      # then paste the SANGULAR app token (see "Staging app" below) — .env is gitignored, never commit it
