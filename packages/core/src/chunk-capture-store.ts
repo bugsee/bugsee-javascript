@@ -153,7 +153,6 @@ export function createChunkCaptureStore(
       return dataPart;
     }
     const name = record.lane ?? '';
-    retired.delete(name);
     let part = openVisual.get(name);
     if (part === undefined) {
       part = openNewPart(dataPart.start, 'visual', record.lane);
@@ -281,19 +280,22 @@ export function createChunkCaptureStore(
   // (the latest activity among them, floored just after the data part's start), because the disk-pressure backend
   // counts one tick per distinct end. On-time ticks close at the tick time (Android parity).
   let cadenceMs = PART_DURATION_MS;
+  let lastTickAt = firstStart;
   const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * cadenceMs;
 
   const rotate = (nowMs: number, learn: boolean): void => {
     let end = nowMs;
     const overdue = isOverdue(nowMs);
     if (learn) {
-      // An on-time part sets the cadence to its length; an overdue one only widens it (at most 4x per tick), so an idle
-      // gap is not learned as the new cadence (the next part would then absorb a second gap) while a deliberately
-      // slower tick is learned within two parts. An add-triggered rotation is not a tick and teaches nothing.
-      const elapsed = nowMs - dataPart.start;
-      cadenceMs = overdue
-        ? Math.max(cadenceMs, Math.min(elapsed, 4 * cadenceMs))
-        : Math.max(elapsed, PART_DURATION_MS);
+      // The cadence is the interval BETWEEN TICKS (add-triggered rotations cut parts short and must not teach it): an
+      // on-time interval sets it; an overdue one only widens it (at most 4x per tick), so an idle gap is not learned
+      // (the next part would absorb a second gap) while a deliberately slower tick is learned within two ticks.
+      const interval = nowMs - lastTickAt;
+      cadenceMs =
+        interval >= 2 * cadenceMs
+          ? Math.max(cadenceMs, Math.min(interval, 4 * cadenceMs))
+          : Math.max(interval, PART_DURATION_MS);
+      lastTickAt = nowMs;
     }
     if (overdue) {
       end = dataPart.start + 1;
@@ -332,6 +334,10 @@ export function createChunkCaptureStore(
   return {
     add(record: StoredEntry): void {
       const now = clock.wallNow();
+      if (VISUAL_TYPES.has(record.type)) {
+        // A lane that records again is no longer retiring: say so BEFORE the rotation below sweeps retired lanes.
+        retired.delete(record.lane ?? '');
+      }
       // A record arriving after an idle gap but BEFORE the late tick would otherwise refresh the stale part's activity
       // and drag its old records along: rotate first so the stale part closes at its own last activity (#313).
       if (
@@ -383,6 +389,7 @@ export function createChunkCaptureStore(
       totalBytes = 0;
       openVisual.clear();
       epoch = clock.wallNow();
+      lastTickAt = epoch;
       dataPart = openNewPart(epoch, 'data');
     },
 

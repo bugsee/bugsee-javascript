@@ -892,4 +892,78 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
     store.tick(24_000); // 3 s into the new part: overdue at a 1 s cadence (it would not be at a learned 4 s)
     expect(parts(backend).find((p) => p.start === 21_000)?.end).toBe(21_001);
   });
+
+  it('learns a slow tick cadence even while records keep arriving (no add-rotation churn)', () => {
+    const { clock, set } = mutableClock(10_000);
+    const backend = createMemoryChunkBackend();
+    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
+    for (let t = 10_100; t <= 70_000; t += 100) {
+      set(t);
+      store.add({ type: 'log', timestamp: t, serialized: 'r' });
+      if (t % 5000 === 0) {
+        store.tick(t);
+      }
+    }
+    // 12 ticks at 5 s: after learning (2 ticks) no add rotates; at most a handful of extra parts early on.
+    expect(parts(backend).length).toBeLessThan(25);
+  });
+
+  it('a lane that records again after retiring keeps its base through the add-triggered rotation', async () => {
+    const { clock, set } = mutableClock(10_000);
+    const store = createChunkCaptureStore(createMemoryChunkBackend(), {
+      clock,
+      maxRecordingTimeMs: 5000,
+    });
+    set(10_100);
+    store.add({ type: 'replay', timestamp: 10_100, serialized: 'base', anchor: true, lane: 'w1' });
+    store.retireLane?.('w1');
+    set(100_000);
+    store.add({ type: 'replay', timestamp: 100_000, serialized: 'incr', lane: 'w1' });
+    store.tick(100_000);
+    const snap = await store.snapshot().drainAll();
+    expect((snap.get('replay') ?? []).map((r) => r.serialized)).toEqual(['base', 'incr']);
+  });
+
+  it('a one-off starved tick does not leave the cadence wide: on-time ticks shrink it back', () => {
+    const { clock, set } = mutableClock(10_000);
+    const backend = createMemoryChunkBackend();
+    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
+    store.tick(12_500); // starved: widens to 2.5 s
+    store.tick(13_500);
+    store.tick(14_500); // on time again: back to 1 s
+    set(14_600);
+    store.add({ type: 'log', timestamp: 14_600, serialized: 'a' });
+    store.tick(17_100); // 2.6 s: overdue at the shrunk cadence
+    expect(parts(backend).find((p) => p.start === 14_500)?.end).toBe(14_600);
+  });
+
+  it('widens the cadence at most 4x per overdue tick', () => {
+    const endAfter = (gap: number): number | undefined => {
+      const { clock, set } = mutableClock(10_000);
+      const backend = createMemoryChunkBackend();
+      const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
+      store.tick(20_000); // 10 s starved: cadence 4 s (not 10 s)
+      set(20_100);
+      store.add({ type: 'log', timestamp: 20_100, serialized: 'a' });
+      store.tick(20_000 + gap);
+      return parts(backend).find((p) => p.start === 20_000)?.end;
+    };
+    expect(endAfter(7000)).toBe(27_000); // under 2 x 4 s: on time
+    expect(endAfter(9000)).toBe(20_100); // over it: overdue
+  });
+
+  it('clear() restarts the tick cadence measurement', () => {
+    const { clock, set } = mutableClock(10_000);
+    const backend = createMemoryChunkBackend();
+    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
+    store.tick(11_000);
+    set(500_000);
+    store.clear();
+    store.tick(501_000); // 1 s after the clear: on time, the old tick is irrelevant
+    set(501_100);
+    store.add({ type: 'log', timestamp: 501_100, serialized: 'a' });
+    store.tick(503_100); // 2.1 s: overdue at a 1 s cadence
+    const live = parts(backend);
+    expect(live.find((p) => p.start === 501_000)?.end).toBe(501_100);
+  });
 });
