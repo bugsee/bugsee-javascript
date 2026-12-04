@@ -819,11 +819,11 @@ describe('createChunkCaptureStore — overdue tick after an idle gap (#313)', ()
   it('a NaN stamp keeps the part active up to the tick (never ends it early)', async () => {
     const { clock, set } = mutableClock(10_000);
     const backend = createMemoryChunkBackend();
-    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 200_000 });
+    const store = createChunkCaptureStore(backend, { clock, maxRecordingTimeMs: 5000 });
     set(10_200);
     store.add({ type: 'log', timestamp: 10_200, serialized: 'a' });
     store.add({ type: 'log', timestamp: Number.NaN, serialized: 'nan' });
-    store.tick(20_000); // overdue
+    store.tick(20_000); // overdue: cutting is 14_000, so the part only survives if it ended at the tick
     expect(parts(backend)[0]?.end).toBe(20_000);
     expect(await logsOf(store)).toEqual(['a', 'nan']);
   });
