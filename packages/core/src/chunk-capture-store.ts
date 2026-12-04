@@ -283,32 +283,37 @@ export function createChunkCaptureStore(
   let lastTickAt = firstStart;
   const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * cadenceMs;
 
-  const rotate = (nowMs: number, learn: boolean): void => {
-    let end = nowMs;
-    const overdue = isOverdue(nowMs);
-    if (learn) {
-      // The cadence is the interval BETWEEN TICKS (add-triggered rotations cut parts short and must not teach it): an
-      // on-time interval sets it; an overdue one only widens it (at most 4x per tick), so an idle gap is not learned
-      // (the next part would absorb a second gap) while a deliberately slower tick is learned within two ticks.
-      const interval = nowMs - lastTickAt;
-      cadenceMs =
-        interval >= 2 * cadenceMs
-          ? Math.max(cadenceMs, Math.min(interval, 4 * cadenceMs))
-          : Math.max(interval, PART_DURATION_MS);
-      lastTickAt = nowMs;
+  // The latest activity among the open parts, floored just after the data part's start (an empty part still ends AFTER the
+  // previous part did, so the disk-pressure tick counter sees a distinct end).
+  const activityEnd = (): number => {
+    let end = dataPart.start + 1;
+    for (const open of openVisual.values()) {
+      end = Math.max(end, open.lastActivity);
     }
-    if (overdue) {
-      end = dataPart.start + 1;
-      for (const open of [dataPart, ...openVisual.values()]) {
-        end = Math.max(end, open.lastActivity);
-      }
-      end = Math.min(end, nowMs); // a record stamped ahead of the tick (clock skew) must not push the end past it
-    }
+    return Math.max(end, dataPart.lastActivity);
+  };
+
+  const closeOpenParts = (end: number): void => {
     for (const open of [dataPart, ...openVisual.values()]) {
       open.end = end;
       backend.closePart(open.ref, end, open.byteSize);
     }
     openVisual.clear();
+  };
+
+  const rotate = (nowMs: number): void => {
+    const overdue = isOverdue(nowMs);
+    // The cadence is the interval BETWEEN TICKS: an on-time interval sets it; an overdue one only widens it (at most 4x
+    // per tick), so an idle gap is not learned (the next part would absorb a second gap) while a deliberately slower
+    // tick is learned within two ticks.
+    const interval = nowMs - lastTickAt;
+    cadenceMs =
+      interval >= 2 * cadenceMs
+        ? Math.max(cadenceMs, Math.min(interval, 4 * cadenceMs))
+        : Math.max(interval, PART_DURATION_MS);
+    lastTickAt = nowMs;
+    // A record stamped ahead of the tick (clock skew) must not push the end past it.
+    closeOpenParts(overdue ? Math.min(activityEnd(), nowMs) : nowMs);
     dataPart = openNewPart(nowMs, 'data');
     // Evict closed parts whose end is outside the window (keep one extra part, Android parity).
     evictByTime('data', nowMs);
@@ -336,24 +341,31 @@ export function createChunkCaptureStore(
     add(record: StoredEntry): void {
       // The record's own stamp is the activity time: `add` must never read the clock (a host such as Next's cacheComponents
       // prerender rejects `Date.now()` on the capture path, and every producer already stamps its records).
-      const now = record.timestamp;
+      const stamp = record.timestamp;
+      const stamped = Number.isFinite(stamp);
       if (VISUAL_TYPES.has(record.type)) {
-        // A lane that records again is no longer retiring: say so BEFORE the rotation below sweeps retired lanes.
+        // A lane that records again is no longer retiring.
         retired.delete(record.lane ?? '');
       }
-      // A record arriving after an idle gap but BEFORE the late tick would otherwise refresh the stale part's activity
-      // and drag its old records along: rotate first so the stale part closes at its own last activity (#313).
+      // A record that lands after a quiet stretch of at least twice the cadence (an idle gap whose tick is still to come)
+      // must not refresh the stale part's activity and drag its old records along: close the stale part at its own last
+      // activity first (#313). Nothing is evicted here (the tick does that, on a real clock reading), and the new part
+      // starts at that end, never at the record's stamp (an ahead-stamped record must not move time).
       if (
-        isOverdue(now) &&
-        (dataPart.count > 0 || [...openVisual.values()].some((v) => v.count > 0))
+        (dataPart.count > 0 || [...openVisual.values()].some((v) => v.count > 0)) &&
+        stamp - activityEnd() >= 2 * cadenceMs
       ) {
-        rotate(now, false);
+        const end = activityEnd();
+        closeOpenParts(end);
+        dataPart = openNewPart(end, 'data');
       }
       const part = partFor(record);
       const size = backend.appendEntry(part.ref, record);
       part.byteSize += size;
       part.count += 1;
-      part.lastActivity = Math.max(part.lastActivity, now);
+      if (stamped) {
+        part.lastActivity = Math.max(part.lastActivity, stamp);
+      }
       if (record.timestamp < epoch) {
         epoch = record.timestamp;
       }
@@ -365,7 +377,7 @@ export function createChunkCaptureStore(
     },
 
     tick(nowMs: number): void {
-      rotate(nowMs, true);
+      rotate(nowMs);
     },
 
     snapshot(): CaptureSnapshot {
