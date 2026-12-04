@@ -29,20 +29,23 @@ export function eventKind(value: unknown): string | undefined {
  *   (the thrown value, else `filename:lineno:colno`). A BARE one has neither: it is described by its message, and is not "cross-origin".
  * - A `CustomEvent` whose `detail.reason` holds the real reason (browser extensions wrap a rejection this way) is unwrapped ONCE.
  * - Any other Event is described by class, type and target TAG, never the target's URL (it can carry credentials).
+ *
+ * `reason` is the value the rejection actually carried once any wrapper is removed (the CustomEvent's inner reason), for a caller that
+ * classifies the STRUCTURE of the reason (`rejectionLabel`): `value` for an Event is a description, not the thing itself.
  */
 export function rejectionOf(
   reason: unknown,
   unwrapped = false,
-): { value: unknown; errorEvent?: ErrorEventLike } {
+): { value: unknown; errorEvent?: ErrorEventLike; reason: unknown } {
   const kind = eventKind(reason);
-  if (kind === undefined) return { value: reason };
+  if (kind === undefined) return { value: reason, reason };
   if (kind === 'ErrorEvent') {
     const filename = readField(reason, 'filename');
     const located =
       readField(reason, 'error') != null || (typeof filename === 'string' && filename !== '');
     return located
-      ? { value: reason, errorEvent: reason as ErrorEventLike }
-      : { value: { name: kind, message: stringField(reason, 'message') } };
+      ? { value: reason, errorEvent: reason as ErrorEventLike, reason }
+      : { value: { name: kind, message: stringField(reason, 'message') }, reason };
   }
   const detail = kind === 'CustomEvent' && !unwrapped ? readField(reason, 'detail') : undefined;
   const inner =
@@ -54,7 +57,7 @@ export function rejectionOf(
     typeof type === 'string' ? type : '',
     typeof tagName === 'string' && tagName !== '' ? `on <${tagName.toLowerCase()}>` : '',
   ];
-  return { value: { name: kind, message: parts.filter((part) => part !== '').join(' ') } };
+  return { value: { name: kind, message: parts.filter((part) => part !== '').join(' ') }, reason };
 }
 
 /**

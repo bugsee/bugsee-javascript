@@ -267,7 +267,7 @@ export interface BugseeLaunchOptions {
    * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('x')`, `reject('x')` in a `new Promise`
    * executor), so the report names the call site instead of just the string. Wraps the global `Promise` (constructor, `reject`,
    * `withResolvers`; an Error that has its own stack is never recorded) and restores it on `stop()`; it stays out when another
-   * library already replaced `Promise` (core-js, Bluebird). Costs about 0.14 µs per `new Promise`. Only boolean `false` opts out. Default true.
+   * library already replaced `Promise` (core-js, Bluebird). Costs about 0.14 µs per `new Promise`. Side effect: `new Promise(f).constructor === Promise` is false while the hook is on (the global is a constructor proxy; async functions and `await` are untouched). Only boolean `false` opts out. Default true.
    */
   captureRejectionOrigins?: boolean;
   /** Test seam: the realm whose `Promise` the rejection hook wraps. Default `globalThis`. */

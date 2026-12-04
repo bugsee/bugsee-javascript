@@ -195,7 +195,7 @@ export interface BugseeEdgeLaunchOptions {
   /**
    * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('x')`, `reject('x')` in an executor), so the
    * report names the call site instead of just the string. Wraps the isolate's global `Promise` and restores it on `stop()`; stays out
-   * when another library already replaced it. Only boolean `false` opts out. Default true.
+   * when another library already replaced it. Side effect: `new Promise(f).constructor === Promise` is false while the hook is on (the global is a constructor proxy; async functions and `await` are untouched). Only boolean `false` opts out. Default true.
    */
   captureRejectionOrigins?: boolean;
 

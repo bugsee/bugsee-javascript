@@ -234,7 +234,7 @@ describe('installRejectionOrigins — recording', () => {
       }
     ).withResolvers;
     expect(withResolvers).toBeDefined();
-    const r = withResolvers.call(global.Promise);
+    const r = (withResolvers as NonNullable<typeof withResolvers>).call(global.Promise);
     swallow(r.promise);
     function resolverCaller(): void {
       r.reject('from resolvers');

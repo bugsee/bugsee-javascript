@@ -42,7 +42,7 @@ describe('eventKind', () => {
 describe('rejectionOf', () => {
   it('passes a non-Event through untouched', () => {
     const reason = { code: 1 };
-    expect(rejectionOf(reason)).toEqual({ value: reason });
+    expect(rejectionOf(reason)).toEqual({ value: reason, reason });
   });
 
   it('keeps an ErrorEvent that has an error or a filename for the caller to locate', () => {
@@ -54,7 +54,10 @@ describe('rejectionOf', () => {
 
   it('describes a BARE ErrorEvent by its message (there is nothing to locate, and it is not cross-origin)', () => {
     const bare = eventLike('ErrorEvent', { error: null, message: 'bare', filename: '' });
-    expect(rejectionOf(bare)).toEqual({ value: { name: 'ErrorEvent', message: 'bare' } });
+    expect(rejectionOf(bare)).toEqual({
+      value: { name: 'ErrorEvent', message: 'bare' },
+      reason: bare,
+    });
   });
 
   it('describes other Events by class, type and target tag', () => {
@@ -67,7 +70,7 @@ describe('rejectionOf', () => {
 
   it('unwraps a CustomEvent detail.reason once', () => {
     const wrapped = eventLike('CustomEvent', { detail: { reason: 'inner' } });
-    expect(rejectionOf(wrapped)).toEqual({ value: 'inner' });
+    expect(rejectionOf(wrapped)).toEqual({ value: 'inner', reason: 'inner' }); // `reason` is what was carried, for classification
   });
 });
 

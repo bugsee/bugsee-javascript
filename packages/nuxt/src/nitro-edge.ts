@@ -9,7 +9,12 @@
 // (on `event.context.cloudflare.context`) or Vercel Edge's global request-context symbol. This delivers the
 // moat's edge value (server errors reported from Nuxt-on-edge — a differentiator Sentry lacks). Full
 // per-request context/trace correlation on edge needs Nitro fetch-entry wrapping — a documented v2.
-import { asInternalClient, getCarrierClient } from '@bugsee/core';
+import {
+  asInternalClient,
+  captureCallSiteStack,
+  getCarrierClient,
+  isErrorLike,
+} from '@bugsee/core';
 import {
   type Bugsee,
   type BugseeEdgeLaunchOptions,
@@ -81,8 +86,11 @@ export function installBugseeNitroEdge(
   // error (the carrier slot), keeping the launched one as the fallback while the slot is empty.
   const current = (): Bugsee => getCarrierClient<Bugsee>(launchOptions.carrier) ?? client;
 
-  nitroApp.hooks.hook('error', (error, context) => {
+  nitroApp.hooks.hook('error', function onNitroError(error, context) {
     if (isExpectedClientError(error)) return;
+    // The application's call site, taken NOW (synchronously, before the work is handed to waitUntil): a thrown string has no stack, and the
+    // frames the backend would group on must not be the SDK's. Nitro's own frames stay as context behind the marker.
+    const callSiteStack = isErrorLike(error) ? undefined : captureCallSiteStack(onNitroError);
     // Cloudflare passes the ExecutionContext on the event; Vercel Edge has none (resolveWaitUntil reads its
     // global request-context symbol instead).
     const ctx = context?.event?.context?.cloudflare?.context;
@@ -93,7 +101,10 @@ export function installBugseeNitroEdge(
       (async () => {
         try {
           const target = current();
-          await asInternalClient(target).logException(error, { mechanism: 'http-error' });
+          await asInternalClient(target).logException(error, {
+            mechanism: 'http-error',
+            ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+          });
           // A non-finite deadline means NO deadline: `flush` races `sleep(timeout)`, and
           // `setTimeout(fn, Infinity)` coerces to 0 and fires at once, which would abandon immediately.
           const delivered = await target.flush(

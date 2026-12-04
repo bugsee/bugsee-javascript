@@ -54,19 +54,29 @@ describe.each(targets)('process lifecycle — $name', (target) => {
     const result = await runScenarioProcess(target, collector.url, 'reject-string', {}, 25_000);
     expect(result.timedOut, `process never exited:\n${result.stderr}`).toBe(false);
     expect(result.stdout).toContain('e2e reject-string armed');
-    const traces = collector.uploads
-      .map((upload) => {
-        try {
-          const files = unzipSync(upload.body);
-          const crash = files['crash.json'];
-          return crash === undefined ? '' : strFromU8(crash);
-        } catch {
-          return '';
-        }
-      })
-      .join('\n');
-    expect(traces).toContain('failsToChargeCard');
-    expect(traces).toContain('failsToSyncUsers');
-    expect(traces).toContain('"origin":"call"');
+    const crashes = collector.uploads.flatMap((upload) => {
+      try {
+        const crash = unzipSync(upload.body)['crash.json'];
+        return crash === undefined
+          ? []
+          : [
+              JSON.parse(strFromU8(crash)) as {
+                exception: { reason?: string; frames: { trace: string; origin?: string }[] };
+              },
+            ];
+      } catch {
+        return [];
+      }
+    });
+    // Each report on its own: the call site is the FIRST frame, it is marked as one, and it names the function that rejected.
+    for (const [reason, fn] of [
+      ['e2e string rejection', 'failsToChargeCard'],
+      ['e2e executor rejection', 'failsToSyncUsers'],
+    ] as const) {
+      const crash = crashes.find((c) => c.exception.reason === reason);
+      expect(crash, `no crash.json for "${reason}"`).toBeDefined();
+      expect(crash?.exception.frames[0]?.origin).toBe('call');
+      expect(crash?.exception.frames.some((f) => f.trace.includes(fn))).toBe(true);
+    }
   }, 40_000);
 });

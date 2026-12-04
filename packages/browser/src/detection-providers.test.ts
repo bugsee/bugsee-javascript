@@ -1003,6 +1003,31 @@ describe('createUnhandledRejectionProvider', () => {
       expect(requests[0]?.report.summary).toBe('wrapped error');
     });
 
+    it('a forged ErrorEvent whose fields throw still files a report (the field reads cannot lose it)', () => {
+      const w = fakeWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      w.emit('unhandledrejection', {
+        reason: {
+          [Symbol.toStringTag]: 'ErrorEvent',
+          filename: 'a.js',
+          get message(): string {
+            throw new Error('hostile');
+          },
+        },
+      });
+      expect(requests).toHaveLength(1);
+    });
+
+    it('labels what was REPORTED: a CustomEvent wrapping a string is a string reason, not an event', () => {
+      const w = fakeWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      w.emit('unhandledrejection', {
+        reason: eventLike('CustomEvent', { type: 'x', detail: { reason: 'wrapped text' } }),
+      });
+      expect(requests[0]?.report.summary).toBe('wrapped text');
+      expect(requests[0]?.report.labels).toEqual(['rejection.reason:string']);
+    });
+
     it('names a missing type or an empty target tag by what is actually there', () => {
       const w = fakeWindow();
       const requests = started(createUnhandledRejectionProvider(w.win));

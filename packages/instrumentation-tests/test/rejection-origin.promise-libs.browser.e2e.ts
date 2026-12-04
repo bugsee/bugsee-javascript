@@ -105,14 +105,14 @@ describe.each(ENGINES)('rejection origin with a replacement Promise - real $name
 
     it('an unhandled `Promise.reject("x")` is still reported, named by its value', () => {
       const crash = crashMentioning('E2E lib string');
-      expect(crash.exception.frames.length).toBeGreaterThan(0);
-      expect(crash.exception.frames.every((f) => f.origin !== 'call')).toBe(true);
+      expect(crash.exception.frames.map((f) => f.trace)).toEqual(['at E2E lib string (<unknown>)']);
     });
 
     it('an unhandled executor `reject("x")` is still reported, named by its value', () => {
       const crash = crashMentioning('E2E lib executor');
-      expect(crash.exception.frames.length).toBeGreaterThan(0);
-      expect(crash.exception.frames.every((f) => f.origin !== 'call')).toBe(true);
+      expect(crash.exception.frames.map((f) => f.trace)).toEqual([
+        'at E2E lib executor (<unknown>)',
+      ]);
     });
   });
 });

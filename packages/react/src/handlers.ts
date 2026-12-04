@@ -4,8 +4,8 @@ import { type ReportReactErrorOptions, reportReactError } from './report';
 // accept `{ onUncaughtError, onCaughtError }` — the global seam for errors that an `<ErrorBoundary>` does NOT
 // catch (event handlers and effects still reach `onUncaughtError`; a boundary-caught error reaches
 // `onCaughtError`). Routing both to `reportReactError` captures EVERY React error with its component stack,
-// closing the gap the boundary alone leaves. Deduped by the core (instance-dedup), so it coexists with
-// `BugseeErrorBoundary` without double-reporting. React-free (the user passes these to createRoot):
+// closing the gap the boundary alone leaves. Deduped by the core by INSTANCE, so it coexists with
+// `BugseeErrorBoundary` without double-reporting an Error; a thrown PRIMITIVE (a string) has no instance, so it can be reported by both. React-free (the user passes these to createRoot):
 //   createRoot(el, createBugseeErrorHandlers()).render(<App/>);
 
 /** React's error-info side-channel (`{ componentStack }`) passed to the root error handlers. */

@@ -527,7 +527,8 @@ async function runRejectScenario(launch: LaunchFn, collectorUrl: string): Promis
 
 /**
  * A string rejection nothing handles (`Promise.reject('...')`, then an executor `reject('...')`): no Error, so no stack. The rejection
- * hook must give each report the application function that rejected it, and the process still dies with exit 1 (the default policy).
+ * hook must give each report the application function that rejected it. Runs with `unhandledRejections: 'warn'` so both reports can flush
+ * before the process ends (the exit-1 policy itself is the `reject` scenario's).
  */
 function failsToChargeCard(): void {
   void Promise.reject('e2e string rejection');

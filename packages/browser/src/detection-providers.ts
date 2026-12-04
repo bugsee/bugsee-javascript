@@ -412,24 +412,33 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     const reason = (event as PromiseRejectionEvent).reason;
     // With no pristine `then` the recorder could only key the origin by the PROMISE (the event carries it too): link it to the reason.
     this.origins?.adoptPromise(reason, (event as PromiseRejectionEvent).promise);
-    const { value, errorEvent: found } = rejectionOf(reason);
-    const errorEvent = found as ErrorEvent | undefined;
-    const described =
-      errorEvent === undefined
-        ? describeError(value, this.origins)
-        : describeErrorEvent(errorEvent, this.origins);
-    const { summary } = described;
+    const { value, errorEvent: found, reason: carried } = rejectionOf(reason);
+    let errorEvent = found as ErrorEvent | undefined;
+    let described: ReturnType<typeof describeError> | undefined;
+    let crash: CrashJson | undefined;
+    if (errorEvent !== undefined) {
+      // An object that only CLAIMS to be an ErrorEvent (a forged tag, a Proxy) can throw from any field the window-error helpers read: it is
+      // then reported as the plain value it is, never lost.
+      try {
+        described = describeErrorEvent(errorEvent, this.origins);
+        crash = crashOfErrorEvent(errorEvent, this.origins);
+      } catch {
+        errorEvent = undefined;
+      }
+    }
+    if (errorEvent === undefined) {
+      described = describeError(value, this.origins);
+      crash = crashOf(value, this.origins);
+    }
+    const { summary } = described as NonNullable<typeof described>;
     // Nothing located it (a thrown string, a bare object, an Event): the code that rejected it cannot be named, so say what the page knows
     // and label the structure of the reason (searchable, no built-in list of noisy sources: an `ignoreErrors` rule is the user's).
-    const unlocated = described.description === undefined;
+    const unlocated = (described as NonNullable<typeof described>).description === undefined;
     const description = unlocated
       ? describeUnlocatedRejection(value, windowAttributionEnv(this.#window), this.#failures)
-      : described.description;
-    const label = unlocated ? rejectionLabel(reason) : undefined;
-    const crash =
-      errorEvent === undefined
-        ? crashOf(value, this.origins)
-        : crashOfErrorEvent(errorEvent, this.origins);
+      : (described as NonNullable<typeof described>).description;
+    // The label classifies what the rejection CARRIED (a CustomEvent's inner reason), not the wrapper it arrived in.
+    const label = unlocated ? rejectionLabel(carried) : undefined;
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',

@@ -120,6 +120,7 @@ import {
   type ReportDialogOptions,
   type SeverityName,
 } from './report-dialog';
+import { respectingNetworkFilter } from './respecting-network-filter';
 import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
@@ -536,7 +537,7 @@ export interface BugseeLaunchOptions {
    * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('Object Not Found')`, `reject('x')` in a
    * `new Promise` executor), so the report names the call site instead of just the string. Wraps the page's global `Promise` (its
    * constructor, `reject` and `withResolvers`; an Error that has its own stack is never recorded) and restores it on `stop()`. It stays
-   * out when another library already replaced `Promise` (zone.js, core-js, Bluebird). Only boolean `false` opts out. Default true.
+   * out when another library already replaced `Promise` (zone.js, core-js, Bluebird). Side effect: `new Promise(f).constructor === Promise` is false while the hook is on (the global is a constructor proxy; async functions and `await` are untouched). Only boolean `false` opts out. Default true.
    */
   captureRejectionOrigins?: boolean;
   /** Report HTTP SERVER errors (500-599) as `error` reports, once per session per (method, templated URL, status); 4xx, transport failures and aborts are not reported (mobile parity). Default false. */
@@ -1540,7 +1541,9 @@ async function buildLaunch(
       win,
       originReporting,
       // Only when network capture is on: subscribing would otherwise activate the fetch/XHR/WS/SSE patches.
-      resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      resolved.options.get(BugseeOption.CaptureNetwork, true)
+        ? respectingNetworkFilter(network.interceptor)
+        : undefined,
       // A Worker that runs Bugsee files its own crash; the page must not file the browser's echo of it too (#265).
       observeWorkerSessions({
         // Parked across back/forward navigations so an open channel never blocks the bfcache.
@@ -1555,8 +1558,11 @@ async function buildLaunch(
       win,
       originReporting,
       early,
-      // Same gate as the error provider: subscribing would otherwise activate the fetch/XHR/WS/SSE patches.
-      resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
+      // Same gate as the error provider: subscribing would otherwise activate the fetch/XHR/WS/SSE patches. Through the user's network
+      // filter: a host the application vetoed must not reappear in a report description.
+      resolved.options.get(BugseeOption.CaptureNetwork, true)
+        ? respectingNetworkFilter(network.interceptor)
+        : undefined,
     ),
   );
   // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.

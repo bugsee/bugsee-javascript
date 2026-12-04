@@ -1003,8 +1003,11 @@ describe('launch (webworker)', () => {
     });
 
     it('leaves a worker whose scope has no Promise alone', async () => {
-      const client = track('tok', baseOptions({ globalScope: fakeScope().scope }));
+      const scope = fakeScope().scope;
+      const client = track('tok', baseOptions({ globalScope: scope }));
+      expect('Promise' in scope).toBe(false); // nothing was installed on a scope that has none
       await client.stop();
+      expect('Promise' in scope).toBe(false);
     });
   });
 

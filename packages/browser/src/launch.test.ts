@@ -2738,6 +2738,55 @@ describe('launch', () => {
     }
   });
 
+  it('a host the application vetoed with setNetworkEventFilter never appears in a rejection description', async () => {
+    const slot = globalThis as unknown as {
+      fetch?: (i: unknown, init?: unknown) => Promise<unknown>;
+    };
+    const real = slot.fetch;
+    slot.fetch = async () => ({
+      status: 503,
+      statusText: 'Unavailable',
+      redirected: false,
+      headers: { forEach: () => {} },
+      clone: () => ({ body: null }),
+    });
+    const w = fakeWindow();
+    const transport = uploadTransport();
+    try {
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ window: w.win, transport, captureNetwork: true, captureStore: memStore() }),
+      );
+      client.setNetworkEventFilter((event) =>
+        String((event as { url?: unknown }).url).includes('payroll.corp.internal') ? null : event,
+      );
+      const call = slot.fetch as (i: unknown) => Promise<unknown>;
+      await call('https://payroll.corp.internal/salaries');
+      await call('https://shop.test/cart');
+      await new Promise((r) => setTimeout(r, 0));
+      w.emit('unhandledrejection', { reason: 'denied' });
+      await vi.waitFor(() => {
+        expect(transport.mock.calls.some(([url]) => String(url).endsWith('/v2/issues'))).toBe(true);
+      });
+      const issue = transport.mock.calls.find(([url]) => String(url).endsWith('/v2/issues'));
+      const text = String((issue?.[1] as HttpRequestOptions).body);
+      expect(text).toContain('shop.test'); // the allowed host is still named
+      expect(text).not.toContain('payroll.corp.internal');
+      // …and the same through the window `error` provider (an opaque cross-origin "Script error." names the failed request hosts too)
+      transport.mockClear();
+      w.emit('error', { message: 'Script error.', filename: '', lineno: 0, colno: 0, error: null });
+      await vi.waitFor(() => {
+        expect(transport.mock.calls.some(([url]) => String(url).endsWith('/v2/issues'))).toBe(true);
+      });
+      const second = transport.mock.calls.find(([url]) => String(url).endsWith('/v2/issues'));
+      const secondText = String((second?.[1] as HttpRequestOptions).body);
+      expect(secondText).toContain('shop.test');
+      expect(secondText).not.toContain('payroll.corp.internal');
+    } finally {
+      slot.fetch = real;
+    }
+  });
+
   it('passes onError to the client (a throwing log filter routes its error to onError)', async () => {
     const store = memStore();
     const onError = vi.fn();

@@ -258,3 +258,24 @@ describe('installBugseeNitroEdge — the flush deadline', () => {
     expect(client.flush).toHaveBeenCalledWith(2222);
   });
 });
+
+describe('installBugseeNitroEdge — a thrown string', () => {
+  it('is reported with the application call site, not the hook or the SDK frames', async () => {
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    const wu = captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, { appToken: 'tok', launch: () => client as never });
+    function nitroRequestHandler(): void {
+      fireError('thrown string');
+    }
+    nitroRequestHandler();
+    await wu.drain();
+    const options = (client.logException.mock.calls[0] as unknown as [unknown, unknown])[1] as {
+      callSiteStack?: string;
+      mechanism?: string;
+    };
+    expect(options.mechanism).toBe('http-error');
+    expect(options.callSiteStack).toContain('nitroRequestHandler');
+    expect(options.callSiteStack).not.toContain('onNitroError');
+  });
+});

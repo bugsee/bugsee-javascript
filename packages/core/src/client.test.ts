@@ -1143,7 +1143,9 @@ describe('createClient — crash.json', () => {
     const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, stackParser });
     await asInternalClient(client).logException('x', { callSiteStack: 'whatever' });
     const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
-    expect(crash.exception.frames.length).toBeGreaterThan(0); // the marker
+    expect(crash.exception.frames.map((f: { trace: string }) => f.trace)).toEqual([
+      'at x (<unknown>)',
+    ]); // only the marker
   });
 
   it('an adapter-supplied extraDescription is appended to the description', async () => {
@@ -1152,11 +1154,24 @@ describe('createClient — crash.json', () => {
     await asInternalClient(client).logException('plain', {
       extraDescription: 'React component stack:\n  at App',
     });
-    expect(JSON.stringify(enqueue.mock.calls[0]?.[0])).toContain('React component stack:');
+    const descriptionOf = (call: number): string | undefined =>
+      (
+        JSON.parse(
+          strFromU8(
+            unzipSync(enqueue.mock.calls[call]?.[0]?.body as Uint8Array)[
+              'request.json'
+            ] as Uint8Array,
+          ),
+        ) as { description?: string }
+      ).description;
+    // exactly the extra text: no `undefined\n` prefix from a missing base description
+    expect(descriptionOf(0)).toBe('React component stack:\n  at App');
     const withCause = Object.assign(new Error('outer'), { cause: 'inner' });
     await asInternalClient(client).logException(withCause, { extraDescription: 'EXTRA-LINE' });
     const body = JSON.stringify(enqueue.mock.calls[1]?.[0]);
     expect(body).toContain('Caused by: inner\\nEXTRA-LINE');
+    await asInternalClient(client).logException('another', { extraDescription: '' });
+    expect(descriptionOf(2)).toBeUndefined(); // an empty extra adds nothing
   });
 
   it('the wrapper callSite wins over a caller-supplied one', async () => {
