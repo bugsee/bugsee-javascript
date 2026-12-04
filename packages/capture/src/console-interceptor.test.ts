@@ -38,6 +38,21 @@ afterEach(() => {
   }
 });
 
+describe('formatConsoleArgs — errors from another realm', () => {
+  it('prints an error-like (any realm) by its stack, else name and message', () => {
+    expect(
+      formatConsoleArgs(['boom', { message: 'm', stack: 'Error: m\n    at f (a.js:1:1)' }]),
+    ).toBe('boom Error: m\n    at f (a.js:1:1)');
+    const stackless = Object.assign(new Error('only'), { stack: undefined });
+    expect(formatConsoleArgs([stackless])).toBe('Error: only');
+    expect(
+      formatConsoleArgs([
+        { [Symbol.toStringTag]: 'DOMException', message: 'dom', name: 'AbortError' },
+      ]),
+    ).toBe('AbortError: dom');
+  });
+});
+
 describe('formatConsoleArgs (portable default formatter)', () => {
   it('passes strings through and joins multiple args with a space', () => {
     expect(formatConsoleArgs(['hello', 'world'])).toBe('hello world');

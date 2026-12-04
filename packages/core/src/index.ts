@@ -177,6 +177,7 @@ export {
   isUserFrame,
   type NativeCrashJson,
   stackOf,
+  stackWithHeader,
   stampCrashProvenance,
   withSuppressed,
 } from './crash';

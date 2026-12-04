@@ -68,6 +68,16 @@ describe('createFetchInterceptor — capture', () => {
     expect(events[1]?.event.custom?.timings?.duration).toBe(0); // fixed clock
   });
 
+  it('reads the message of an error-like rejection from another realm', async () => {
+    const { target, call } = harness(async () => {
+      throw { message: 'foreign down', stack: 'Error: foreign down\n    at f (a.js:1:1)' };
+    });
+    const ic = createFetchInterceptor({ now: () => 1, newId: () => 'r1', target });
+    const events = collect(ic);
+    await expect(call('https://api/x')).rejects.toBeDefined();
+    expect(events[1]?.event.custom?.error).toBe('foreign down');
+  });
+
   it('emits before then error on a rejected fetch (and rethrows the error)', async () => {
     const { target, call } = harness(async () => {
       throw new Error('network down');

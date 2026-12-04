@@ -153,6 +153,17 @@ describe('createUncaughtExceptionProvider', () => {
   it.each([
     ['uncaughtException', createUncaughtExceptionProvider],
     ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('contains a throwing report sink of its own on %s', (event, create) => {
+    const p = fakeProcess();
+    create(p.proc).start(dummyClient, () => {
+      throw new Error('sink failed');
+    });
+    expect(() => p.emit(event, new Error('boom'))).not.toThrow();
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
   ] as const)('treats a %s Error from another realm as an Error (its stack ships)', (event, create) => {
     const p = fakeProcess();
     const requests = started(create(p.proc));

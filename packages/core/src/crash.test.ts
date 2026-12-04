@@ -5,9 +5,12 @@ import {
   buildCrashJson,
   type CrashJson,
   composeFrameEnrichers,
+  describeCauseValue,
   describeSuppressed,
   describeThrown,
   type NativeCrashJson,
+  stackOf,
+  stackWithHeader,
   stampCrashProvenance,
   withSuppressed,
 } from './crash';
@@ -1387,5 +1390,86 @@ describe('report resilience (round 2)', () => {
     Object.defineProperty(err, 'stack', { value: undefined });
     const fromError = buildCrashJson(err, { parseStack: parseV8Stack });
     expect(fromError?.exception.frames[0]?.trace).toBe('at a b (<unknown>)');
+  });
+});
+
+describe('stack headers and bounded cause text (round 2)', () => {
+  it('stackWithHeader keeps a V8 stack as is and prepends Name: message to a frames-only one', () => {
+    const v8 = errorWith('TypeError', 'm1', 'TypeError: m1\n    at a (/a.js:1:1)');
+    expect(stackWithHeader(v8)).toBe('TypeError: m1\n    at a (/a.js:1:1)');
+    const gecko = errorWith('TypeError', 'm2', 'fa@/a.js:1:1');
+    expect(stackWithHeader(gecko)).toBe('TypeError: m2\nfa@/a.js:1:1');
+    const noMessage = errorWith('Error', '', 'fa@/a.js:1:1');
+    expect(stackWithHeader(noMessage)).toBe('fa@/a.js:1:1');
+    const noStack = errorWith('Error', 'only message', undefined as never);
+    Object.defineProperty(noStack, 'stack', { value: undefined });
+    expect(stackWithHeader(noStack)).toBeUndefined();
+  });
+
+  it('a Suppressed line keeps the member message when the engine stack has no header', () => {
+    const member = errorWith('Error', 'E2E member one', 'fa@/a.js:1:1');
+    const agg = Object.assign(new Error('All promises were rejected'), {
+      name: 'AggregateError',
+      errors: [member],
+    });
+    expect(describeSuppressed(agg)).toEqual(['Suppressed: Error: E2E member one\nfa@/a.js:1:1']);
+  });
+
+  it('stackOf is undefined for a throwing getter and for a non-string stack', () => {
+    const hostile = {
+      get stack(): string {
+        throw new Error('x');
+      },
+    };
+    expect(stackOf(hostile)).toBeUndefined();
+    expect(stackOf({ stack: 5 })).toBeUndefined();
+  });
+
+  it('describeCauseValue names a function (never its source), clips text and handles symbols', () => {
+    function secret() {
+      return 'SECRETSRC';
+    }
+    expect(describeCauseValue(secret)).toBe('Function: secret');
+    expect(describeCauseValue('x'.repeat(400))).toHaveLength(256);
+    expect(describeCauseValue(Symbol('s'))).toContain('Symbol(s)');
+    expect(describeCauseValue({ message: 'm'.repeat(400) }).length).toBeLessThanOrEqual(256);
+  });
+
+  it('visits each object in a cause chain once, even when the cycle is not at the root', () => {
+    const a = errorWith('Error', 'a', 'Error: a\n    at f (a.js:1:1)');
+    const b = errorWith('Error', 'b', 'Error: b\n    at f (a.js:1:1)');
+    const c = errorWith('Error', 'c', 'Error: c\n    at f (a.js:1:1)');
+    (a as { cause?: unknown }).cause = b;
+    (b as { cause?: unknown }).cause = c;
+    (c as { cause?: unknown }).cause = b;
+    const crash = buildCrashJson(a, { parseStack: parseV8Stack });
+    const names: string[] = [];
+    let cur = crash?.exception as { reason?: string; cause?: unknown } | undefined;
+    while (cur) {
+      names.push(cur.reason ?? '');
+      cur = cur.cause as typeof cur;
+    }
+    expect(names).toEqual(['a', 'b', 'c']);
+  });
+
+  it('describes a rejected Response by status, never by URL', () => {
+    const ResponseCtor = (globalThis as unknown as { Response: new (b: null, i: object) => object })
+      .Response;
+    const response = new ResponseCtor(null, { status: 503, statusText: 'Service Unavailable' });
+    expect(describeThrown(response)).toBe('Response: HTTP 503 Service Unavailable');
+    const crash = buildCrashJson(response, { parseStack: parseV8Stack });
+    expect(crash?.exception.name).toBe('Response');
+    expect(crash?.exception.reason).toBe('HTTP 503 Service Unavailable');
+    expect(crash?.exception.frames[0]?.trace).toBe('at HTTP 503 Service Unavailable (<unknown>)');
+    const fake = { [Symbol.toStringTag]: 'Response', status: '5' };
+    expect(describeThrown(fake)).not.toContain('HTTP');
+    expect(describeThrown(new ResponseCtor(null, { status: 404 }))).toBe('Response: HTTP 404');
+  });
+
+  it('bounds the reason of a synthetic link at 1024 characters', () => {
+    const err = errorWith('Error', 'outer', 'Error: outer\n    at f (a.js:1:1)');
+    (err as { cause?: unknown }).cause = { message: 'm'.repeat(5000) };
+    const link = buildCrashJson(err, { parseStack: parseV8Stack })?.exception.cause;
+    expect(link?.reason?.length).toBe(1024);
   });
 });

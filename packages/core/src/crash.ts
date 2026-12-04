@@ -226,6 +226,19 @@ export function stackOf(error: unknown): string | undefined {
 }
 
 /**
+ * `stackOf` that always leads with `Name: message`. V8 stacks carry that header; Firefox and WebKit stacks are frames only, so a
+ * description line built from the bare stack lost the error's own message there. Undefined when there is no stack.
+ * @internal shared by the platform packages; not part of the public API.
+ */
+export function stackWithHeader(error: unknown): string | undefined {
+  const stack = stackOf(error);
+  if (stack === undefined) return undefined;
+  const message = stringField(error, 'message');
+  if (message === '' || stack.includes(message)) return stack;
+  return `${stringField(error, 'name') || 'Error'}: ${message}\n${stack}`;
+}
+
+/**
  * Runs the frame enricher CONTAINED. Enrichers are platform code handed arbitrary application values (a non-Error `cause`, a hostile
  * object); one that throws must cost the enrichment, never the report.
  */
@@ -370,7 +383,8 @@ function syntheticException(
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
-  const located = enriched.length > 0 ? enriched : [{ function: clip(collapseSpace(reason) || '<no message>') }];
+  const located =
+    enriched.length > 0 ? enriched : [{ function: clip(collapseSpace(reason) || '<no message>') }];
   const exception: CrashException = { name: typeTag(value), frames: located.map(toCrashFrame) };
   if (reason !== '') {
     exception.reason = reason;
@@ -463,6 +477,13 @@ function renderThrowableUnbounded(value: unknown): string {
       if (typeof message === 'string' && message !== '') return message;
       if (value instanceof RegExp || value instanceof Date) return String(value);
       if (isOpaque(value)) return '';
+      // A rejected fetch Response is `{}` in JSON; its status is the actionable part. Never its URL (it can carry tokens).
+      if (engineTag(value) === '[object Response]') {
+        const { status, statusText } = value as { status?: unknown; statusText?: unknown };
+        if (typeof status === 'number') {
+          return `HTTP ${status}${typeof statusText === 'string' && statusText !== '' ? ` ${statusText}` : ''}`;
+        }
+      }
       // A circular or getter-throwing object must not take the report down with it.
       return JSON.stringify(value) ?? String(value);
     } catch {
@@ -501,7 +522,7 @@ export function describeCauseValue(value: unknown): string {
 export function describeSuppressed(error: unknown): string[] {
   return aggregateMembersOf(error).map(
     (member) =>
-      `Suppressed: ${isErrorLike(member) ? (stackOf(member) ?? stringField(member, 'message')) : describeCauseValue(member)}`,
+      `Suppressed: ${isErrorLike(member) ? (stackWithHeader(member) ?? stringField(member, 'message')) : describeCauseValue(member)}`,
   );
 }
 

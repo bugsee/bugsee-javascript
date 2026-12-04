@@ -53,6 +53,12 @@ describe('isErrorLike', () => {
   });
 });
 
+describe('isErrorLike tags', () => {
+  it('accepts a DOMException by its toStringTag', () => {
+    expect(isErrorLike({ [Symbol.toStringTag]: 'DOMException', message: 'm' })).toBe(true);
+  });
+});
+
 describe('aggregateMembersOf', () => {
   it('yields [] when a hostile array returns a non-array from slice', () => {
     const errors = [1, 2];

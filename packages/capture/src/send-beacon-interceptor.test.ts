@@ -221,6 +221,14 @@ describe('createSendBeaconInterceptor — never alters the application', () => {
     expect(events[1]?.[1].status).toBeUndefined();
   });
 
+  it('reads the message of an error-like from another realm', () => {
+    const { events, send } = setup({}, () => {
+      throw { message: 'foreign boom', stack: 'Error: foreign boom\n    at f (a.js:1:1)' };
+    });
+    expect(() => send('https://api/collect', 'x')).toThrow();
+    expect(events[1]?.[1].customError).toBe('foreign boom');
+  });
+
   it('stringifies a non-Error thrown by the underlying sendBeacon', () => {
     const { events, send } = setup({}, () => {
       throw 'nope';

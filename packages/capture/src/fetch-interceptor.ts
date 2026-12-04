@@ -1,4 +1,4 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, isErrorLike, stringField } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage, NoBodyReason } from '@bugsee/protocol';
 import {
   decodeUtf8,
@@ -415,7 +415,7 @@ class FetchInterceptor
           return response;
         },
         (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error);
+          const message = isErrorLike(error) ? stringField(error, 'message') : String(error);
           // A request the caller cancelled is an ABORT, not a failure (Android's RequestAborted stage):
           // `AbortError`, or any rejection once the caller's own signal has fired.
           const stage = isAbortError(error) || callerSignalAborted(input, init) ? 'abort' : 'error';

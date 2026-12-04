@@ -66,6 +66,7 @@ import {
   describeThrown,
   type FrameEnricher,
   stackOf,
+  stackWithHeader,
 } from './crash';
 import { checkOrSetAlreadyCaught } from './dedup';
 import { createDetectionCoordinator } from './detection-coordinator';
@@ -199,7 +200,7 @@ function describeError(error: unknown, callSite: readonly string[] = []): string
       causes.push(`Caused by: ${describeCauseValue(current)}`);
       break;
     }
-    causes.push(`Caused by: ${stackOf(current) ?? stringField(current, 'message')}`);
+    causes.push(`Caused by: ${stackWithHeader(current) ?? stringField(current, 'message')}`);
     current = readField(current, 'cause');
   }
   // The members of an AggregateError (`Promise.any`): the worker signs `suppressed` with UNSYMBOLICATED frames, so they are described here,

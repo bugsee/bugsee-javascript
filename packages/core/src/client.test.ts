@@ -2341,6 +2341,29 @@ describe('createClient — logException', () => {
     expect(desc).toBe('Caused by: inner\nCaused by: a plain string cause');
   });
 
+  it('keeps the cause message in Caused by when the engine stack has no header (Firefox/WebKit)', async () => {
+    const { client, report } = withTrigger();
+    const inner = new Error('inner message');
+    inner.stack = 'fa@/a.js:1:1';
+    const err = new Error('outer');
+    err.stack = undefined;
+    err.cause = inner;
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).toBe('Caused by: Error: inner message\nfa@/a.js:1:1');
+  });
+
+  it('survives an Error whose cause getter throws', async () => {
+    const { client } = withTrigger();
+    const err = new Error('outer');
+    Object.defineProperty(err, 'cause', {
+      get() {
+        throw new Error('hostile cause');
+      },
+    });
+    await expect(client.logException(err)).resolves.toEqual({ ok: true });
+  });
+
   it('omits a blank string cause from the description, as crash.json does', async () => {
     const { client, report } = withTrigger();
     const err = new Error('outer');

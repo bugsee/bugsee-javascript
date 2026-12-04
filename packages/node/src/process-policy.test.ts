@@ -82,6 +82,28 @@ describe('printFatal', () => {
     expect(written[1]).toContain('plain');
   });
 
+  it('prints a described value when String() and the stack both throw', () => {
+    const written: string[] = [];
+    const hostile = {
+      message: 'm',
+      get stack(): string {
+        throw new Error('x');
+      },
+      toString() {
+        throw new Error('y');
+      },
+    };
+    printFatal('x', hostile, (t) => written.push(t));
+    expect(written[0]).toContain('Object');
+    const bare = {
+      toString() {
+        throw new Error('z');
+      },
+    };
+    printFatal('x', bare, (t) => written.push(t));
+    expect(written[1]).toContain('Object');
+  });
+
   // This runs INSIDE the SDK's own uncaughtException/unhandledRejection listener, where a throw is fatal (exit 7, no upload, the real
   // reason never printed): it must never throw, whatever was thrown.
   it.each([

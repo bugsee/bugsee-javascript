@@ -112,7 +112,7 @@ describe.each(ENGINES)('stackless reports - real $name', (engine) => {
   });
 
   it('an AggregateError lists its members in the description and does not ship `suppressed`', () => {
-    const { request, crash } = find('All promises were rejected');
+    const { request, crash } = find('E2E member one');
     expect(crash.exception.suppressed).toBeUndefined();
     expect(request.description ?? '').toContain('Suppressed: ');
     expect(request.description ?? '').toContain('E2E member one');
