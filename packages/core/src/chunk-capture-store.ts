@@ -55,6 +55,8 @@ interface IndexedPart {
   readonly lane: Lane;
   /** The visual source key (`StoredEntry.lane`) of a visual part; absent for the data lane and the unkeyed source. */
   readonly key?: string;
+  /** Wall time of the last record added to the part (its start while empty): where an overdue part is closed. */
+  lastActivity: number;
 }
 
 type Lane = 'data' | 'visual';
@@ -132,6 +134,7 @@ export function createChunkCaptureStore(
       count: 0,
       anchor: false,
       lane,
+      lastActivity: start,
       ...(key !== undefined ? { key } : {}),
     };
     parts.push(part);
@@ -270,15 +273,70 @@ export function createChunkCaptureStore(
     }
   };
 
+  // A tick is OVERDUE when the open part has been open for at least twice the cadence seen so far (the host was suspended
+  // or the tick starved); the cadence starts at one period (1 s) and follows the last part's length, so a host that
+  // ticks slower on purpose (`tickIntervalMs`) is not mistaken for an idle one after its first part. An overdue part
+  // must not take the idle gap into its lifetime: it is closed at its last ACTIVITY, not at `nowMs`, or records far
+  // older than the window would stay for one more window (#313). Every open part of the tick closes at the SAME end
+  // (the latest activity among them, floored just after the data part's start), because the disk-pressure backend
+  // counts one tick per distinct end. On-time ticks close at the tick time (Android parity).
+  let cadenceMs = PART_DURATION_MS;
+  const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * cadenceMs;
+
+  const rotate = (nowMs: number): void => {
+    let end = nowMs;
+    const overdue = isOverdue(nowMs);
+    cadenceMs = Math.max(nowMs - dataPart.start, PART_DURATION_MS);
+    if (overdue) {
+      end = dataPart.start + 1;
+      for (const open of [dataPart, ...openVisual.values()]) {
+        end = Math.max(end, open.lastActivity);
+      }
+    }
+    for (const open of [dataPart, ...openVisual.values()]) {
+      open.end = end;
+      backend.closePart(open.ref, end, open.byteSize);
+    }
+    openVisual.clear();
+    dataPart = openNewPart(nowMs, 'data');
+    // Evict closed parts whose end is outside the window (keep one extra part, Android parity).
+    evictByTime('data', nowMs);
+    // Each visual source keeps the base ITS first in-window records depend on.
+    const keys = new Set(parts.filter((part) => part.lane === 'visual').map((part) => part.key));
+    for (const key of keys) {
+      evictByTime('visual', nowMs, key);
+      if (key !== undefined && retired.has(key)) {
+        const rest = parts.filter((part) => part.lane === 'visual' && part.key === key);
+        // A retired lane has no open part (the tick above closed it), so the newest end says when it last held data.
+        if (rest.every((part) => (part.end ?? nowMs) < nowMs - maxRecordingTimeMs)) {
+          for (const part of rest) {
+            evictPart(part);
+          }
+          retired.delete(key);
+        }
+      }
+    }
+  };
+
   // Captured once, pre-bound, so the "does this backend support flush?" narrowing holds inside the closure.
   const backendFlush = backend.flush?.bind(backend);
 
   return {
     add(record: StoredEntry): void {
+      const now = clock.wallNow();
+      // A record arriving after an idle gap but BEFORE the late tick would otherwise refresh the stale part's activity
+      // and drag its old records along: rotate first so the stale part closes at its own last activity (#313).
+      if (
+        isOverdue(now) &&
+        (dataPart.count > 0 || [...openVisual.values()].some((v) => v.count > 0))
+      ) {
+        rotate(now);
+      }
       const part = partFor(record);
       const size = backend.appendEntry(part.ref, record);
       part.byteSize += size;
       part.count += 1;
+      part.lastActivity = Math.max(part.lastActivity, now);
       if (record.timestamp < epoch) {
         epoch = record.timestamp;
       }
@@ -290,31 +348,7 @@ export function createChunkCaptureStore(
     },
 
     tick(nowMs: number): void {
-      dataPart.end = nowMs;
-      backend.closePart(dataPart.ref, nowMs, dataPart.byteSize);
-      for (const open of openVisual.values()) {
-        open.end = nowMs;
-        backend.closePart(open.ref, nowMs, open.byteSize);
-      }
-      openVisual.clear();
-      dataPart = openNewPart(nowMs, 'data');
-      // Evict closed parts whose end is outside the window (keep one extra part, Android parity).
-      evictByTime('data', nowMs);
-      // Each visual source keeps the base ITS first in-window records depend on.
-      const keys = new Set(parts.filter((part) => part.lane === 'visual').map((part) => part.key));
-      for (const key of keys) {
-        evictByTime('visual', nowMs, key);
-        if (key !== undefined && retired.has(key)) {
-          const rest = parts.filter((part) => part.lane === 'visual' && part.key === key);
-          // A retired lane has no open part (the tick above closed it), so the newest end says when it last held data.
-          if (rest.every((part) => (part.end ?? nowMs) < nowMs - maxRecordingTimeMs)) {
-            for (const part of rest) {
-              evictPart(part);
-            }
-            retired.delete(key);
-          }
-        }
-      }
+      rotate(nowMs);
     },
 
     snapshot(): CaptureSnapshot {

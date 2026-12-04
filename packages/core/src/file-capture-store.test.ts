@@ -16,6 +16,12 @@ const clockAt = (now: number): Clock => ({ wallNow: () => now, monotonicNow: () 
 const G = 10_000;
 const mk = (storage: ChunkStorage, over: FileCaptureStoreOptions = {}) =>
   createFileCaptureStore(storage, { clock: clockAt(10_000), ...over });
+// A clock the test moves, for tests whose parts must be ACTIVE up to a late tick: a tick 2 s or more after
+// its part opened is "overdue" and closes the part at its last activity (#313), which a frozen clock cannot express.
+const movableClock = (start: number): { clock: Clock; set: (now: number) => void } => {
+  let now = start;
+  return { clock: { wallNow: () => now, monotonicNow: () => 0 }, set: (v) => (now = v) };
+};
 
 // A 20-char ASCII payload; every such record (5-digit timestamp) encodes to the same on-disk bytes (`enc`),
 // so the byte-cap math in the tests is exact. `enc` mirrors the backend's frame: `<timestamp>\t<serialized>\n`.
@@ -96,9 +102,11 @@ describe('createFileCaptureStore — add + snapshot', () => {
 describe('createFileCaptureStore — tick rotation + cleanup', () => {
   it('deletes the chunk dirs of parts outside the recording window on tick', async () => {
     const storage = createInMemoryChunkStorage();
-    const store = mk(storage, { maxRecordingTimeMs: 2000 }); // cutting = now - 3000
+    const { clock, set } = movableClock(10_000);
+    const store = mk(storage, { maxRecordingTimeMs: 2000, clock }); // cutting = now - 3000
     store.add(rec('log', 10_000)); // part 0
     store.tick(11_000); // part 0 closes @11000, part 1 opens
+    set(14_500); // part 1 stays active until an overdue tick (closes at 14_500, not at the tick)
     store.add(rec('log', 11_000)); // part 1
     store.tick(15_000); // cutting 12000 → part 0 (end 11000) evicted, its chunk removed
     expect(storage.chunks(G)).not.toContain(0); // part 0's chunk gone
@@ -106,7 +114,9 @@ describe('createFileCaptureStore — tick rotation + cleanup', () => {
   });
 
   it('keeps a part whose end is exactly at the cutting edge (strict <)', async () => {
-    const store = mk(createInMemoryChunkStorage(), { maxRecordingTimeMs: 2000 });
+    const { clock, set } = movableClock(10_000);
+    const store = mk(createInMemoryChunkStorage(), { maxRecordingTimeMs: 2000, clock });
+    set(12_000); // part 0 stays active until its tick
     store.add(rec('log', 10_000));
     store.tick(12_000); // part 0 end = 12000
     store.tick(15_000); // cutting 12000; 12000 is NOT < 12000 → kept
@@ -201,12 +211,15 @@ describe('createFileCaptureStore — maxDataSize byte bound', () => {
   });
 
   it('keeps the byte total accurate when time-eviction also runs (no double-count drift)', async () => {
+    const { clock, set } = movableClock(10_000);
     const store = mk(createInMemoryChunkStorage(), {
       maxRecordingTimeMs: 2000,
       maxDataSizeBytes: 3 * U,
+      clock,
     });
     store.add(recBytes('log', 10_000)); // part0
     store.tick(11_000); // part0 closes @11000
+    set(14_500); // part1 stays active until an overdue tick (closes at 14_500, not at the tick)
     store.add(recBytes('log', 11_000)); // part1
     store.tick(15_000); // cutting 12000 → part0 time-evicted; part1 kept
     store.add(recBytes('log', 15_000)); // part2
