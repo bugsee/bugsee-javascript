@@ -21,10 +21,17 @@ import { gunzipSync, strFromU8, unzipSync } from '@bugsee/util';
 
 // Structurally identical to @bugsee/core's HttpTransport (not re-exported from the browser umbrella,
 // so defined locally here — same approach the peer samples take).
+// The slice of core's `BundleBody` this type needs so it stays assignable to core's `HttpRequestOptions.body`
+// (`Uint8Array | string | BundleBody`). Core hands a transport raw bytes unless the transport opts in with
+// `acceptsBundleBody`, which this tee does not, so the materialization below is a defensive no-cost fallback.
+export interface BundleBodyShape {
+  peek(): Uint8Array | undefined;
+  bytes(): Promise<Uint8Array>;
+}
 export interface HttpRequestOptions {
   method?: string;
   headers?: Record<string, string>;
-  body?: Uint8Array | string;
+  body?: Uint8Array | string | BundleBodyShape;
   timeoutMs?: number;
 }
 export interface HttpResponse {
@@ -171,12 +178,16 @@ export function createTeeTransport(): HttpTransport {
       headers: options.headers,
       signal: AbortSignal.timeout(timeoutMs),
     };
-    if (options.body !== undefined) {
+    const sent =
+      options.body === undefined || typeof options.body === 'string' || ArrayBuffer.isView(options.body)
+        ? options.body
+        : (options.body.peek() ?? (await options.body.bytes()));
+    if (sent !== undefined) {
       // Pass the caller's buffer THROUGH, exactly as fetch-transport.ts:26-31 does (`init.body = body as
       // BodyInit`). An earlier revision wrapped it in `new Uint8Array(options.body)`, which COPIES every
       // byte of every bundle before the fetch — sub-millisecond, but squarely on the SDK's upload-timing
       // path that this file's header comment claims it keeps clear.
-      init.body = options.body as BodyInit;
+      init.body = sent as BodyInit;
     }
     let res: Response;
     let rawBuf: Uint8Array;
@@ -209,11 +220,10 @@ export function createTeeTransport(): HttpTransport {
       // Evict the side map in lockstep, or a long sweep leaks every replay blob it ever saw.
       if (evicted !== undefined) replayBlobs.delete(evicted.seq);
     }
-    if (kind === 'bundle-upload' && options.body !== undefined) {
+    if (kind === 'bundle-upload' && sent !== undefined) {
       // The zip is the REQUEST body being PUT to the presigned S3 url, not the response (the PUT
       // response body is empty on success).
-      const bodyBytes =
-        typeof options.body === 'string' ? new TextEncoder().encode(options.body) : options.body;
+      const bodyBytes = typeof sent === 'string' ? new TextEncoder().encode(sent) : sent;
       // DEFERRED off the SDK's timing path: `unzipSync` + `JSON.parse` on a multi-hundred-KB bundle is
       // milliseconds of synchronous main-thread work, and doing it before returning would charge that
       // cost to the upload the SDK is timing. `setTimeout(0)` lets the transport resolve first; the
