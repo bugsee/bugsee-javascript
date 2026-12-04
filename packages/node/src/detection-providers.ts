@@ -162,9 +162,8 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
             .slice(0, MAX_CALL_FRAMES)
             .map((frame) => `    ${frame.trace}`)
             .join('\n')}`;
-    const description =
-      described.description ??
-      [unlocatedRejectionLine(value), where].filter((part) => part !== undefined).join('\n');
+    // A located rejection does not also claim "the code that rejected it cannot be named".
+    const description = described.description ?? where ?? unlocatedRejectionLine(value);
     const label = rejectionLabel(thrown); // none for an Error: it carries its own stack
     this.handleReportingRequest(
       this.createErrorReport({

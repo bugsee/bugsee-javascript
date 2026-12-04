@@ -1,3 +1,4 @@
+import { captureCallSiteStack } from '@bugsee/core';
 import {
   type AdapterMechanism,
   hasClientOrPendingLaunch,
@@ -107,11 +108,17 @@ export function reportReactError(error: unknown, options: ReportReactErrorOption
         ? `React component stack:${options.componentStack}`
         : undefined;
     const extraDescription = !isErrorLike(error) ? stackText : undefined;
+    // Captured NOW: a report held for a launch in flight is delivered from a timer, long after the application's frames are gone.
+    const callSiteStack = isErrorLike(error)
+      ? undefined
+      : (options.callSiteStack ??
+        captureCallSiteStack(options.callSiteBoundary ?? reportReactError));
     runWithClient(options, (client) => {
       reportError(error, {
         ...options,
         getClient: () => client,
         callSiteBoundary: options.callSiteBoundary ?? reportReactError,
+        ...(callSiteStack !== undefined ? { callSiteStack } : {}),
         ...(extraDescription !== undefined ? { extraDescription } : {}),
       });
     });

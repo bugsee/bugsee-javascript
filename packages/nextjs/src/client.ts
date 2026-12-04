@@ -10,7 +10,12 @@
 // failure" artifact.
 
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch } from '@bugsee/bugsee';
-import { getCarrierClient, getCarrierPendingLaunch, isErrorLike } from '@bugsee/core';
+import {
+  captureCallSiteStack,
+  getCarrierClient,
+  getCarrierPendingLaunch,
+  isErrorLike,
+} from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { type ReportReactErrorOptions, reportReactError } from '@bugsee/react';
 
@@ -75,12 +80,19 @@ export async function reportNextError(
 ): Promise<void> {
   if (typeof error === 'object' && !isErrorLike(error)) return; // {} / null / plain objects
   if (error === undefined) return;
+  // Captured BEFORE the await: after it only SDK code is on the stack, and the application's `useEffect` site is the call site worth reporting.
+  const callSiteStack = isErrorLike(error)
+    ? undefined
+    : (options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportNextError));
   try {
     await getCarrierPendingLaunch(); // the launch still being built, set by the platform launch itself
   } catch {
     // a failed launch leaves no client; reporting below is then a no-op
   }
-  reportReactError(error, options);
+  reportReactError(error, {
+    ...options,
+    ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+  });
 }
 
 /** Admission limit for transitions held while the launch is pending (later ones are dropped, never evicting earlier). */

@@ -974,7 +974,7 @@ describe('launch (webworker)', () => {
       const transport = uploadTransport();
       const { fake, scope } = workerScope();
       const client = track('tok', baseOptions({ transport, globalScope: scope }));
-      const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+      const headerOnly = { name: 'Error', message: 'header only', stack: 'Error: header only' };
       function failingJob(): Promise<never> {
         return scope.Promise.reject(headerOnly);
       }
@@ -991,7 +991,7 @@ describe('launch (webworker)', () => {
       const transport = uploadTransport();
       const { scope } = workerScope();
       const client = track('tok', baseOptions({ transport, globalScope: scope }));
-      const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+      const headerOnly = { name: 'Error', message: 'header only', stack: 'Error: header only' };
       function queuedJob(): Promise<never> {
         return scope.Promise.reject(headerOnly);
       }

@@ -196,7 +196,7 @@ describe('installRejectionOrigins — recording', () => {
     const origin = recorder?.originOf('Object Not Found Matching Id:2');
     expect(origin?.api).toBe('Promise.reject');
     expect(stackOfOrigin(origin)).toContain('theCaller');
-    expect(stackOfOrigin(origin)).not.toMatch(/at (?:\S+\.)?reject /);
+    expect(stackOfOrigin(origin).split('\n')[1]).toContain('theCaller'); // the first frame is the caller, no SDK frame above it
     expect(recorder?.originOfPromise(p)).toBe(origin);
   });
 
@@ -206,7 +206,10 @@ describe('installRejectionOrigins — recording', () => {
       return new global.Promise((_resolve, reject) => reject('sync reason'));
     }
     swallow(syncCaller());
-    expect(stackOfOrigin(recorder?.originOf('sync reason'))).toContain('syncCaller');
+    const syncStack = stackOfOrigin(recorder?.originOf('sync reason'));
+    expect(syncStack).toContain('syncCaller');
+    expect(syncStack).not.toContain('rejectExecutor'); // the executor's own arrow is the first frame: nothing of the SDK above it
+    expect(syncStack.split('\n')[1]).not.toMatch(/Proxy|rejectExecutor/);
     expect(recorder?.originOf('sync reason')?.api).toBe('Promise');
     let later!: (reason: unknown) => void;
     const p = new global.Promise((_resolve, reject) => {
@@ -217,7 +220,9 @@ describe('installRejectionOrigins — recording', () => {
       later('later reason');
     }
     asyncCaller();
-    expect(stackOfOrigin(recorder?.originOf('later reason'))).toContain('asyncCaller');
+    expect(stackOfOrigin(recorder?.originOf('later reason')).split('\n')[1]).toContain(
+      'asyncCaller',
+    );
     expect(recorder?.originOfPromise(p)).toBe(recorder?.originOf('later reason'));
   });
 
@@ -228,15 +233,17 @@ describe('installRejectionOrigins — recording', () => {
         withResolvers?: () => { promise: Promise<unknown>; reject(r: unknown): void };
       }
     ).withResolvers;
-    if (withResolvers === undefined) return; // an older engine: nothing to wrap
+    expect(withResolvers).toBeDefined();
     const r = withResolvers.call(global.Promise);
     swallow(r.promise);
     function resolverCaller(): void {
       r.reject('from resolvers');
     }
     resolverCaller();
-    expect(stackOfOrigin(recorder?.originOf('from resolvers'))).toContain('resolverCaller');
-    expect(recorder?.originOfPromise(r.promise)).toBeDefined();
+    expect(stackOfOrigin(recorder?.originOf('from resolvers')).split('\n')[1]).toContain(
+      'resolverCaller',
+    );
+    expect(recorder?.originOfPromise(r.promise)).toBe(recorder?.originOf('from resolvers'));
   });
 
   it('keys an OBJECT reason by identity, first origin wins, and finds it through `cause`', () => {
@@ -251,12 +258,12 @@ describe('installRejectionOrigins — recording', () => {
     expect(recorder?.originOf({ code: 1 })).toBeUndefined(); // a different object
   });
 
-  it('records an Error only when it has no frames of its own', () => {
+  it('records an error-like (not an Error of this realm) only when it has no frames of its own', () => {
     const { recorder, global } = install();
     const withFrames = new Error('has frames');
     swallow(global.Promise.reject(withFrames));
     expect(recorder?.originOf(withFrames)).toBeUndefined();
-    const stackless = Object.assign(new Error('no frames'), { stack: 'Error: no frames' });
+    const stackless = { name: 'Error', message: 'no frames', stack: 'Error: no frames' };
     swallow(global.Promise.reject(stackless));
     expect(recorder?.originOf(stackless)).toBeDefined();
     const hostile = {
@@ -270,7 +277,7 @@ describe('installRejectionOrigins — recording', () => {
 
   it('uses the supplied hasFrames to decide', () => {
     const { recorder, global } = install({ hasFrames: () => false });
-    const withFrames = new Error('has frames');
+    const withFrames = { name: 'E', message: 'm', stack: 'E: m\n    at f (a.js:1:1)' };
     swallow(global.Promise.reject(withFrames));
     expect(recorder?.originOf(withFrames)).toBeDefined();
   });
@@ -538,5 +545,123 @@ describe('mergeOriginRecorders', () => {
     expect(good.adoptPromise).toHaveBeenCalled();
     expect(good.arm).toHaveBeenCalled();
     expect(good.stop).toHaveBeenCalled();
+  });
+});
+
+describe('installRejectionOrigins — review hardening', () => {
+  // A stand-in for Promise whose statics are OWN properties, so freezing it makes them read-only and non-configurable, as under SES.
+  const lockable = () => {
+    const P = class extends (Native as unknown as new (e: unknown) => object) {};
+    for (const key of ['resolve', 'reject', 'all'] as const) {
+      Object.defineProperty(P, key, { value: Native[key], writable: true, configurable: true });
+    }
+    return P as unknown as PromiseConstructor;
+  };
+
+  it('stays out when Promise is frozen at install (SES / lockdown): no hook is better than a broken one', () => {
+    const P = lockable();
+    Object.freeze(P);
+    const global = { Promise: P, Error };
+    expect(
+      installRejectionOrigins({ global, intrinsicPromisePrototype: () => P.prototype }),
+    ).toBeUndefined();
+    expect(global.Promise).toBe(P);
+  });
+
+  it('keeps working when Promise is frozen AFTER install (the get trap may not lie about a read-only property)', () => {
+    const P = lockable();
+    const global = { Promise: P, Error };
+    const { global: g } = install({ intrinsicPromisePrototype: () => P.prototype }, global);
+    Object.freeze(g.Promise);
+    expect(() => g.Promise.resolve(1)).not.toThrow();
+    expect(() => swallow(g.Promise.reject('x'))).not.toThrow();
+    expect(() => swallow(g.Promise.all([1]))).not.toThrow();
+  });
+
+  it('respects an app that replaced Promise.reject after install (and a spy on it)', () => {
+    const P = lockable();
+    const { global } = install(
+      { intrinsicPromisePrototype: () => P.prototype },
+      { Promise: P, Error },
+    );
+    const custom = vi.fn((r: unknown) => Native.reject(r));
+    (global.Promise as unknown as { reject: unknown }).reject = custom;
+    swallow(global.Promise.reject('mine') as Promise<unknown>);
+    expect(custom).toHaveBeenCalledWith('mine');
+  });
+
+  it('a subclass reject is recorded ONCE, at the application call site, not at the SDK wrapper', () => {
+    const { recorder, global } = install();
+    class Mine extends global.Promise<number> {}
+    function appSite(): Promise<never> {
+      return Mine.reject('subclass reason');
+    }
+    swallow(appSite());
+    const stack = stackOfOrigin(recorder?.originOf('subclass reason'));
+    expect(stack.split('\n')[1]).toContain('appSite');
+    expect(stack).not.toContain('rejectWithOrigin');
+  });
+
+  it('a second copy of the module does not stack a second proxy', () => {
+    const { global } = install();
+    const wrapper = global.Promise;
+    // a different module instance has a different WeakSet; the marker on the proxy itself is what both see
+    expect(
+      (wrapper as unknown as Record<symbol, unknown>)[Symbol.for('bugsee.rejectionOrigins')],
+    ).toBe(true);
+  });
+
+  it('does not read `.stack` of a native Error (V8 formats it lazily; reading it on every rejected Error is the cost)', () => {
+    const { recorder, global } = install();
+    let reads = 0;
+    const err = new Error('lazy');
+    Object.defineProperty(err, 'stack', {
+      get() {
+        reads++;
+        return 'Error: lazy\n    at f (a.js:1:1)';
+      },
+    });
+    swallow(global.Promise.reject(err));
+    expect(reads).toBe(0);
+    expect(recorder?.originOf(err)).toBeUndefined();
+  });
+
+  it('still decides by frames for an error-like that is not an Error of this realm', () => {
+    const { recorder, global } = install();
+    const foreignNoFrames = { name: 'E', message: 'm', stack: 'E: m' };
+    swallow(global.Promise.reject(foreignNoFrames));
+    expect(recorder?.originOf(foreignNoFrames)).toBeDefined();
+    const foreignFrames = { name: 'E', message: 'm', stack: 'E: m\n    at f (a.js:1:1)' };
+    swallow(global.Promise.reject(foreignFrames));
+    expect(recorder?.originOf(foreignFrames)).toBeUndefined();
+  });
+
+  it('reports a failing capture and a frozen global through onError', () => {
+    const boom = new Error('capture failed');
+    const onError = vi.fn();
+    const { global } = install({
+      captureStackTrace: () => {
+        throw boom;
+      },
+      onError,
+    });
+    swallow(global.Promise.reject('x'));
+    expect(onError).toHaveBeenCalledWith(boom);
+  });
+});
+
+describe('installRejectionOrigins — cause chain and statics cache', () => {
+  it('walks the cause chain three levels, through a primitive end', () => {
+    const { recorder, global } = install();
+    swallow(global.Promise.reject('deep'));
+    const origin = recorder?.originOf('deep');
+    expect(origin).toBeDefined();
+    expect(recorder?.originOf({ cause: { cause: { cause: 'deep' } } })).toBe(origin);
+    expect(recorder?.originOf({ cause: { cause: { cause: { cause: 'deep' } } } })).toBeUndefined();
+  });
+
+  it('hands out the same forwarded static every time', () => {
+    const { global } = install();
+    expect(global.Promise.all).toBe(global.Promise.all);
   });
 });

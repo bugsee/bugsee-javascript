@@ -43,6 +43,11 @@ export interface ReportErrorOptions extends AdapterClientOptions {
    * the application's, not the SDK's. Defaults to {@link reportError} itself; an adapter that wraps it passes its own entry.
    */
   callSiteBoundary?: (...args: never[]) => unknown;
+  /**
+   * A call-site stack the adapter already captured (see `captureCallSiteStack`). For an entry that HOLDS the work before calling
+   * {@link reportError} (a launch in flight, an `await`): by then the application's frames are gone, so it captures at call time and passes it.
+   */
+  callSiteStack?: string;
   /** Lines added to the report description (e.g. the component stack of a value that cannot carry a `cause`). */
   extraDescription?: string;
 }
@@ -164,7 +169,7 @@ export function reportError(error: unknown, options: ReportErrorOptions = {}): v
   // frames are gone. Only for a value that has no stack of its own (an Error already carries where it was thrown).
   const callSiteStack = isErrorLike(error)
     ? undefined
-    : captureCallSiteStack(options.callSiteBoundary ?? reportError);
+    : (options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportError));
   neverThrow(() => {
     runWithClient(options, (client) => {
       neverThrow(

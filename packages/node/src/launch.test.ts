@@ -215,6 +215,7 @@ const baseOptions = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptio
   systemProbe: probe,
   systemMetricsSampler: () => [{ name: 'process_memory_rss', value: 42 }],
   captureNetwork: false,
+  captureRejectionOrigins: false, // never patch the real global Promise in a unit test; the rejection block opts in with a fake realm
   ...over,
 });
 
@@ -4252,6 +4253,9 @@ describe('launch — debug-ID registrations under runtime source-map support (#1
 });
 
 describe('rejection origin capture (captureRejectionOrigins)', () => {
+  // The shared baseOptions turn the hook OFF (a unit test must not patch the real Promise); this block is about it, so it turns it on.
+  const rejectionOptions = (over: Parameters<typeof baseOptions>[0] = {}) =>
+    baseOptions({ captureRejectionOrigins: true, ...over });
   const realm = () => ({ Promise, Error });
   const crashOf = (transport: ReturnType<typeof uploadTransport>) => {
     const put = transport.mock.calls.find(([u]) => u === 'https://s3.test/put');
@@ -4269,7 +4273,7 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     const g = realm();
     const client = launchTracked(
       'tok',
-      baseOptions({ captureStore: memStore(), rejectionGlobal: g }),
+      rejectionOptions({ captureStore: memStore(), rejectionGlobal: g }),
     );
     expect(g.Promise).not.toBe(Promise);
     await client.stop();
@@ -4280,7 +4284,11 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     const g = realm();
     launchTracked(
       'tok',
-      baseOptions({ captureStore: memStore(), rejectionGlobal: g, captureRejectionOrigins: false }),
+      rejectionOptions({
+        captureStore: memStore(),
+        rejectionGlobal: g,
+        captureRejectionOrigins: false,
+      }),
     );
     expect(g.Promise).toBe(Promise);
   });
@@ -4289,7 +4297,7 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     const g = realm();
     const client = launchTracked(
       'tok',
-      baseOptions({
+      rejectionOptions({
         captureStore: memStore(),
         rejectionGlobal: g,
         unhandledRejections: 'none',
@@ -4305,7 +4313,7 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     const transport = uploadTransport();
     const client = launchTracked(
       'tok',
-      baseOptions({
+      rejectionOptions({
         process: fp.proc,
         transport,
         captureStore: memStore(),
@@ -4332,7 +4340,7 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     const transport = uploadTransport();
     const client = launchTracked(
       'tok',
-      baseOptions({
+      rejectionOptions({
         process: fp.proc,
         transport,
         captureStore: memStore(),
@@ -4355,7 +4363,7 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
   it('stays out when the realm Promise was already replaced', () => {
     class Replaced extends (Promise as unknown as new () => object) {}
     const g = { Promise: Replaced as unknown as PromiseConstructor, Error };
-    launchTracked('tok', baseOptions({ captureStore: memStore(), rejectionGlobal: g }));
+    launchTracked('tok', rejectionOptions({ captureStore: memStore(), rejectionGlobal: g }));
     expect(g.Promise).toBe(Replaced);
   });
 
@@ -4364,9 +4372,9 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     const transport = uploadTransport();
     const client = launchTracked(
       'tok',
-      baseOptions({ transport, captureStore: memStore(), rejectionGlobal: g }),
+      rejectionOptions({ transport, captureStore: memStore(), rejectionGlobal: g }),
     );
-    const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+    const headerOnly = { name: 'Error', message: 'header only', stack: 'Error: header only' };
     function queuedJob(): Promise<never> {
       return g.Promise.reject(headerOnly);
     }

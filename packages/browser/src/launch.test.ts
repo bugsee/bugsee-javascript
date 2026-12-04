@@ -2942,7 +2942,7 @@ describe('launch', () => {
         'tok',
         baseOptions({ window: p.win, transport, captureStore: memStore() }),
       );
-      const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+      const headerOnly = { name: 'Error', message: 'header only', stack: 'Error: header only' };
       function thrower(): Promise<never> {
         return p.win.Promise.reject(headerOnly);
       }

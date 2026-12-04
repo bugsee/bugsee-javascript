@@ -339,6 +339,7 @@ describe('rejection origins on the unhandledRejection provider', () => {
     // …and the report says so in words, not only in crash.json
     expect(requests[0]?.report.description).toContain('Rejected at:');
     expect(requests[0]?.report.description).toContain('chargeCard');
+    expect(requests[0]?.report.description).not.toContain('cannot be named');
   });
 
   it('describes no call site when the recorder located nothing', () => {
@@ -349,6 +350,7 @@ describe('rejection origins on the unhandledRejection provider', () => {
     );
     p.emit('unhandledRejection', 'nobody knows', Promise.resolve());
     expect(requests[0]?.report.description).not.toContain('Rejected at:');
+    expect(requests[0]?.report.description).toContain('cannot be named');
   });
 
   it('a recorder that throws never loses the report', () => {

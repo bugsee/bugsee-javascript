@@ -37,7 +37,8 @@ const DEFAULT_HAS_FRAMES = (stack: string): boolean => /^\s*at\s|@\S+:\d+:\d+/m.
 const KEY_LIMIT = 256;
 const CAUSE_DEPTH = 3;
 const FORWARDED = new Set(['all', 'allSettled', 'any', 'race', 'resolve', 'try']);
-const ours = new WeakSet<object>();
+// Marks OUR proxy. On the proxy itself (not a module-level set) so a second copy of this module in the same realm sees it too.
+const OURS = Symbol.for('bugsee.rejectionOrigins');
 
 const isObject = (v: unknown): v is object =>
   (typeof v === 'object' && v !== null) || typeof v === 'function';
@@ -52,7 +53,14 @@ export function installRejectionOrigins(
   const onError = options.onError ?? (() => undefined);
   try {
     const Native = global.Promise;
-    if (typeof Native !== 'function' || ours.has(Native)) return undefined;
+    if (
+      typeof Native !== 'function' ||
+      (Native as unknown as Record<symbol, unknown>)[OURS] === true
+    ) {
+      return undefined;
+    }
+    // A frozen Promise (SES / lockdown) cannot be wrapped faithfully: a proxy may not report a different value for a read-only property.
+    if (Object.isFrozen(Native)) return undefined;
     const intrinsic = (
       options.intrinsicPromisePrototype ?? (() => Object.getPrototypeOf((async () => undefined)()))
     )();
@@ -76,6 +84,7 @@ export function installRejectionOrigins(
     let active = true;
     let windowStart = now();
     let used = 0;
+    let inNativeReject = false; // a subclass's native reject re-enters our construct trap: that inner record is the SDK's, not the app's
 
     const keyOf = (reason: unknown): string =>
       `${typeof reason}:${String(reason).slice(0, KEY_LIMIT)}`;
@@ -93,9 +102,13 @@ export function installRejectionOrigins(
       }
     };
 
+    const NativeError = global.Error as (new (...args: never[]) => unknown) | undefined;
     const recordable = (reason: unknown): boolean => {
       if (!isObject(reason)) return true;
       try {
+        // An Error of this realm is taken to carry its own frames WITHOUT reading `.stack`: V8 formats the stack lazily, so reading it on
+        // every rejected Error is a real cost (control-flow Errors: timeouts, aborts). One whose stack was stripped is not located by us.
+        if (typeof NativeError === 'function' && reason instanceof NativeError) return false;
         const stack = (reason as { stack?: unknown }).stack;
         return !(typeof stack === 'string' && hasFrames(stack));
       } catch {
@@ -141,7 +154,13 @@ export function installRejectionOrigins(
 
     const reject: Fn = function rejectWithOrigin(this: unknown, reason: unknown): unknown {
       const origin = record('Promise.reject', reason, rejectWithOrigin);
-      const promise = Reflect.apply(nativeReject, receiver(this), [reason]);
+      inNativeReject = true;
+      let promise: unknown;
+      try {
+        promise = Reflect.apply(nativeReject, receiver(this), [reason]);
+      } finally {
+        inNativeReject = false;
+      }
       if (origin !== undefined && isObject(promise)) byPromise.set(promise, origin);
       return promise;
     };
@@ -188,7 +207,7 @@ export function installRejectionOrigins(
           rejectNative: (r: unknown) => void,
         ): unknown =>
           (executor as Fn).call(undefined, resolve, function rejectExecutor(reason: unknown): void {
-            const origin = record('Promise', reason, rejectExecutor);
+            const origin = inNativeReject ? undefined : record('Promise', reason, rejectExecutor);
             if (origin !== undefined) {
               recorded = origin;
               if (promise !== undefined) byPromise.set(promise, origin);
@@ -200,9 +219,16 @@ export function installRejectionOrigins(
         return promise;
       },
       get(target, key, recv) {
-        if (key === 'reject') return reject;
-        if (key === 'withResolvers' && withResolvers !== undefined) return withResolvers;
+        if (key === OURS) return true;
         const value = Reflect.get(target, key, recv);
+        // A proxy may not report a different value for a read-only, non-configurable own property (SES freezes the built-ins): answer truthfully.
+        const own = Reflect.getOwnPropertyDescriptor(target, key);
+        if (own !== undefined && own.configurable === false && own.writable === false) return value;
+        // …and one the app has replaced (or spied on) since install is theirs, not ours.
+        if (key === 'reject') return value === nativeReject ? reject : value;
+        if (key === 'withResolvers' && withResolvers !== undefined) {
+          return value === nativeWithResolvers ? withResolvers : value;
+        }
         if (typeof key === 'string' && FORWARDED.has(key) && typeof value === 'function') {
           return forward(key, value as Fn);
         }
@@ -212,7 +238,6 @@ export function installRejectionOrigins(
 
     global.Promise = proxy;
     if (global.Promise !== proxy) return undefined;
-    ours.add(proxy);
 
     const lookup = (reason: unknown): AsyncOrigin | undefined => {
       if (isObject(reason)) return byReason.get(reason);
@@ -260,7 +285,6 @@ export function installRejectionOrigins(
       stop() {
         active = false;
         if (global.Promise === proxy) global.Promise = Native;
-        ours.delete(proxy);
       },
     };
   } catch (error) {
