@@ -6,7 +6,9 @@ import {
   describeThrown,
   type FrameEnricher,
   formatStack,
+  neverThrow,
   parseV8Stack,
+  stackOf,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import { describeModuleLoadFailure, withModuleLoadFrames } from './module-load-failure';
@@ -33,7 +35,8 @@ function describeError(value: unknown): { summary: string; description?: string 
     // A failed module load: the failed module first (the runtime's own stack is loader internals, or absent in Bun), then whatever
     // stack there is.
     const moduleFailure = describeModuleLoadFailure(value);
-    const frames = value.stack ? formatStack(parseV8Stack(value.stack)) : undefined;
+    const stack = stackOf(value);
+    const frames = stack ? formatStack(parseV8Stack(stack)) : undefined;
     const description = [moduleFailure, frames]
       .filter((part) => part !== undefined && part !== '')
       .join('\n');
@@ -64,7 +67,10 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   readonly #proc: ProcessEvents;
   // Marked as Bugsee-owned so the process policy can tell OUR listeners from the host's — the SDK installs
   // more than one listener per event, so a raw count cannot answer "does the host handle this too?".
-  readonly #handler = markOwnHandler((value: unknown): void => this.onDetected(value));
+  readonly #handler = markOwnHandler((value: unknown): void => {
+    // Never throw out of a process listener: a throw inside `uncaughtException` is itself fatal, and our detection is best-effort.
+    neverThrow(() => this.onDetected(value));
+  });
 
   constructor(proc: ProcessEvents, enrichFrames?: FrameEnricher) {
     super();

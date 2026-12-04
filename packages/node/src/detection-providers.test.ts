@@ -89,9 +89,39 @@ describe('createUncaughtExceptionProvider', () => {
     p.emit('uncaughtException', err);
     expect(requests[0]?.report.summary).toBe('TypeError');
     expect(requests[0]?.report.description).toBeUndefined();
-    // crash.json is still built for the Error (empty frames — nothing to symbolicate, but a valid crash).
+    // crash.json is still built for the Error: nothing to symbolicate, so a marker frame named by the error is the only locator.
     expect((requests[0]?.report.crash as CrashJson | undefined)?.exception.name).toBe('TypeError');
-    expect((requests[0]?.report.crash as CrashJson | undefined)?.exception.frames).toEqual([]);
+    expect(
+      (requests[0]?.report.crash as CrashJson | undefined)?.exception.frames.map(
+        (f) => f.data?.member,
+      ),
+    ).toEqual(['TypeError']);
+  });
+
+  // A listener that throws inside `process.on('uncaughtException')` is itself fatal, so a hostile `stack` must cost the report's detail,
+  // never the process.
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('reports (and does not throw on) a %s whose stack is not a string', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    const err = new Error('boom');
+    (err as { stack?: unknown }).stack = { not: 'a string' };
+    expect(() => p.emit(event, err)).not.toThrow();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('boom');
+  });
+
+  it('contains a failure of its own detection instead of throwing from the process listener', () => {
+    const p = fakeProcess();
+    const requests = started(
+      createUncaughtExceptionProvider(p.proc, () => {
+        throw new Error('enricher failed');
+      }),
+    );
+    expect(() => p.emit('uncaughtException', new Error('boom'))).not.toThrow();
+    expect(requests).toHaveLength(0);
   });
 
   it('deregisters on stop (no report after stop)', () => {

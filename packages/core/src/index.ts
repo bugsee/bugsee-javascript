@@ -175,6 +175,7 @@ export {
   type FrameEnricher,
   isUserFrame,
   type NativeCrashJson,
+  stackOf,
   stampCrashProvenance,
 } from './crash';
 export {

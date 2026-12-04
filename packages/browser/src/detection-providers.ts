@@ -9,6 +9,7 @@ import {
   formatStack,
   neverThrow,
   parseLocation,
+  stackOf,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import {
@@ -45,7 +46,8 @@ function describeError(
 ): { summary: string; description?: string } {
   if (value instanceof Error) {
     const summary = value.message || value.name;
-    const frames = value.stack ? parseStack(value.stack) : [];
+    const stack = stackOf(value);
+    const frames = stack ? parseStack(stack) : [];
     if (frames.length > 0) {
       // Stamp source-map debug-IDs (when a build injected them) so the report can symbolicate.
       applyDebugIds(frames, { parseStack });

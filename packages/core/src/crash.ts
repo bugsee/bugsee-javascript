@@ -205,6 +205,29 @@ export function isUserFrame(frame: StackFrame): boolean {
   return !(file.includes('/@bugsee/') || file.includes('\\@bugsee\\'));
 }
 
+/**
+ * The error's stack as a string, else undefined. `stack` is writable and engines disagree on its type, so an object, a number or null
+ * there used to throw out of `parseStack(...).split` and take the report with it; a throwing getter is contained the same way.
+ */
+export function stackOf(error: unknown): string | undefined {
+  try {
+    const stack = (error as { stack?: unknown }).stack;
+    return typeof stack === 'string' ? stack : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A string property read off a thrown value, `''` when absent, not a string, or behind a throwing getter. */
+function stringField(value: unknown, key: 'name' | 'message'): string {
+  try {
+    const field = (value as Record<string, unknown>)[key];
+    return typeof field === 'string' ? field : '';
+  } catch {
+    return '';
+  }
+}
+
 function buildException(
   error: Error,
   parseStack: (stack: string) => StackFrame[],
@@ -213,7 +236,8 @@ function buildException(
   depth: number,
   enrichFrames?: FrameEnricher,
 ): CrashException {
-  const parsed = error.stack !== undefined ? parseStack(error.stack) : [];
+  const stack = stackOf(error);
+  const parsed = stack !== undefined ? parseStack(stack) : [];
   applyDebugIds(parsed, { globalObject, parseStack });
   // Runs per exception in the `cause` chain, not just the outermost: the frames that matter are often
   // the original cause's, and a chained error is exactly where "which value was it, three throws ago"
@@ -225,12 +249,14 @@ function buildException(
     applyDebugIds(frames, { globalObject, parseStack });
   }
 
-  const exception: CrashException = {
-    name: error.name || 'Error',
-    frames: frames.map(toCrashFrame),
-  };
-  if (error.message) {
-    exception.reason = error.message;
+  const name = stringField(error, 'name') || 'Error';
+  const message = stringField(error, 'message');
+  // Still no frame (a stack stripped, emptied or never filled): the backend emits no grouping signature without a top frame, so
+  // the message stands in as the locator, exactly as for a non-Error (see syntheticException).
+  const located = frames.length > 0 ? frames : [{ function: clip(message.trim() || name) }];
+  const exception: CrashException = { name, frames: located.map(toCrashFrame) };
+  if (message) {
+    exception.reason = message;
   }
 
   const cause = (error as { cause?: unknown }).cause;
@@ -303,8 +329,12 @@ function syntheticException(
   // Through the SAME conversion a real Error's frames take, so a synthetic frame is indistinguishable
   // downstream: it carries `trace`, the `user` classification and any debug-id, and symbolicates the
   // same way.
-  const exception: CrashException = { name: typeTag(value), frames: enriched.map(toCrashFrame) };
   const reason = renderThrowable(value);
+  // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
+  // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
+  // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
+  const located = enriched.length > 0 ? enriched : [{ function: clip(reason || '<no message>') }];
+  const exception: CrashException = { name: typeTag(value), frames: located.map(toCrashFrame) };
   if (reason !== '') {
     exception.reason = reason;
   }
@@ -355,6 +385,19 @@ const isOpaque = (value: object): boolean =>
 
 /** A bounded, never-throwing rendering of a thrown value for `exception.reason`. */
 function renderThrowable(value: unknown): string {
+  const text = renderThrowableUnbounded(value);
+  if (text.trim() === '') return '';
+  return text.length > REASON_LIMIT ? `${text.slice(0, REASON_LIMIT - 1)}\u2026` : text;
+}
+
+const REASON_LIMIT = 1024;
+
+function renderThrowableUnbounded(value: unknown): string {
+  // A function is NAMED, never printed: `String(fn)` is the application's source text, which must not leave the page.
+  if (typeof value === 'function') {
+    const name = (value as { name?: unknown }).name;
+    return typeof name === 'string' ? name : '';
+  }
   if (typeof value === 'object' && value !== null) {
     try {
       // The `message` read is inside the try too: a getter can throw, and so can a proxy.

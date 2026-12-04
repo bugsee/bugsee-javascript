@@ -35,6 +35,16 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(createEdgeUnhandledRejectionProvider().name).toBe('edge-unhandled-rejection');
   });
 
+  it('reports a rejection whose stack is not a string, and does not throw', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    const err = new Error('rejected');
+    (err as { stack?: unknown }).stack = 42;
+    expect(() => t.emit('unhandledrejection', { reason: err })).not.toThrow();
+    expect(requests[0]?.report.summary).toBe('rejected');
+    expect(requests[0]?.report.description).toBeUndefined();
+  });
+
   it('registers on the global unhandledrejection event + removes on stop', () => {
     const t = fakeTarget();
     const provider = createEdgeUnhandledRejectionProvider(t.target);

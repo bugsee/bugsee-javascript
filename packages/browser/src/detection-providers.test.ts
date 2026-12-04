@@ -938,12 +938,28 @@ describe('async origin (a stackless platform rejection reported WITH its call si
     expect(arm).toHaveBeenCalled();
   });
 
+  it.each([
+    ['an object', {}],
+    ['a number', 42],
+  ])('reports a rejection whose stack is %s', (_l, stack) => {
+    const w = fakeWindow();
+    const requests = started(createUnhandledRejectionProvider(w.win));
+    const err = new Error('boom');
+    Object.defineProperty(err, 'stack', { value: stack });
+    w.emit('unhandledrejection', { reason: err });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('boom');
+  });
+
   it('reports exactly as before when no origin support is given, or the reason is unknown to it', () => {
     const w = fakeWindow();
     const plain = started(createUnhandledRejectionProvider(w.win));
     w.emit('unhandledrejection', { reason: stacklessError() });
     expect(plain[0]?.report.description).toBeUndefined();
-    expect((plain[0]?.report.crash as CrashJson).exception.frames).toEqual([]);
+    // No call site is known, so only the message-named marker locates it (and it is not an `origin: 'call'` frame).
+    expect(
+      (plain[0]?.report.crash as CrashJson).exception.frames.map((f) => [f.data?.member, f.origin]),
+    ).toEqual([['The element has no supported sources', undefined]]);
     const w2 = fakeWindow();
     const unknown = started(
       createUnhandledRejectionProvider(

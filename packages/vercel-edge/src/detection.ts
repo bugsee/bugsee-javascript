@@ -6,6 +6,7 @@ import {
   describeThrown,
   formatStack,
   parseV8Stack,
+  stackOf,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 
@@ -28,8 +29,9 @@ export interface EdgeGlobalEvents {
 function describeError(value: unknown): { summary: string; description?: string } {
   if (value instanceof Error) {
     const summary = value.message || value.name;
-    return value.stack !== undefined
-      ? { summary, description: formatStack(parseV8Stack(value.stack)) }
+    const stack = stackOf(value);
+    return stack !== undefined
+      ? { summary, description: formatStack(parseV8Stack(stack)) }
       : { summary };
   }
   return { summary: describeThrown(value) };
