@@ -14,6 +14,7 @@ vi.mock('@bugsee/bugsee', () => ({ launch }));
 import * as clientEntry from './client';
 import {
   createOnRouterTransitionStart,
+  MAX_HELD_TRANSITIONS,
   onRouterTransitionStart,
   registerClient,
   reportNextError,
@@ -105,6 +106,193 @@ describe('createOnRouterTransitionStart', () => {
 
   it('defaults to the carrier client when no getClient is provided (no launch → safe no-op)', () => {
     expect(() => onRouterTransitionStart('/x', 'push')).not.toThrow();
+  });
+
+  describe('before the client exists (issue #304)', () => {
+    afterEach(() => {
+      setCarrierClient(undefined);
+      setCarrierPendingLaunch(undefined);
+      vi.useRealTimers();
+    });
+
+    it('holds transitions while the launch is pending and records them in order, with their ORIGINAL timestamps', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1000);
+      let resolveLaunch: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      handler('/a', 'push');
+      vi.setSystemTime(2000);
+      handler('/b?code=secret', 'replace');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).not.toHaveBeenCalled();
+      launched = true;
+      vi.setSystemTime(5000);
+      resolveLaunch();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(2);
+      const [first, second] = client.addBreadcrumb.mock.calls.map(
+        (c) => c[0] as Record<string, unknown>,
+      );
+      expect(first).toMatchObject({
+        message: '/a',
+        timestamp: 1000,
+        data: { navigationType: 'push' },
+      });
+      expect(second).toMatchObject({ timestamp: 2000, data: { navigationType: 'replace' } });
+      expect(JSON.stringify(second)).not.toContain('secret');
+      expect((second as { message: string }).message).toMatch(/^\/b/);
+    });
+
+    it('does not record when the pending launch fails', async () => {
+      setCarrierPendingLaunch(Promise.reject(new Error('launch failed')));
+      const getClient = vi.fn<() => undefined>(() => undefined);
+      expect(() => createOnRouterTransitionStart({ getClient })('/x', 'push')).not.toThrow();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(getClient).toHaveBeenCalledTimes(1); // never re-consulted after the failure
+    });
+
+    it('with no client and no pending launch, nothing is held', async () => {
+      const getClient = vi.fn<() => undefined>(() => undefined);
+      createOnRouterTransitionStart({ getClient })('/x', 'push');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(getClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the client stamp its own clock when it already exists (no timestamp passed)', () => {
+      const client = fakeClient();
+      createOnRouterTransitionStart({ getClient: () => client as never })('/x', 'push');
+      expect(client.addBreadcrumb.mock.calls[0]?.[0]).not.toHaveProperty('timestamp');
+    });
+
+    it('never throws out of the held path when the late resolve or record throws', async () => {
+      let resolveLaunch: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));
+      const getClient = vi
+        .fn<() => never>()
+        .mockReturnValueOnce(undefined as never)
+        .mockImplementation(() => {
+          throw new Error('late');
+        });
+      createOnRouterTransitionStart({ getClient })('/x', 'push');
+      resolveLaunch();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(getClient).toHaveBeenCalledTimes(2);
+    });
+
+    it('never throws out of the held path when recording itself throws', async () => {
+      setCarrierPendingLaunch(Promise.resolve());
+      const addBreadcrumb = vi.fn(() => {
+        throw new Error('record failed');
+      });
+      let launched = false;
+      createOnRouterTransitionStart({
+        getClient: () => (launched ? ({ addBreadcrumb } as never) : undefined),
+      })('/x', 'push');
+      launched = true;
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
+    it('admits at most MAX_HELD_TRANSITIONS while the launch is pending; later ones are dropped, earlier kept', async () => {
+      let resolveLaunch: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS + 5; i++) handler(`/p${i}`, 'push');
+      launched = true;
+      resolveLaunch();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(MAX_HELD_TRANSITIONS);
+      expect(client.addBreadcrumb.mock.calls[0]?.[0]).toMatchObject({ message: '/p0' });
+    });
+
+    it('the cap frees when the launch settles, so a LATER pending window (relaunch) holds again', async () => {
+      let resolveFirst: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveFirst = r)));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS; i++) handler(`/a${i}`, 'push');
+      launched = true;
+      resolveFirst();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(MAX_HELD_TRANSITIONS);
+      launched = false;
+      let resolveSecond: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolveSecond = r)));
+      handler('/second-window', 'push');
+      launched = true;
+      resolveSecond();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(MAX_HELD_TRANSITIONS + 1);
+    });
+
+    it('a live transition records even with the cap full', async () => {
+      setCarrierPendingLaunch(new Promise<void>(() => undefined));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS; i++) handler(`/a${i}`, 'push');
+      launched = true;
+      handler('/live', 'push');
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
+    it('transitions with no client and no pending launch consume no held budget', async () => {
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS + 1; i++) handler(`/none${i}`, 'push');
+      let resolve: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolve = r)));
+      handler('/held', 'push');
+      launched = true;
+      resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
+    it('a rejected pending launch also frees the held budget', async () => {
+      let rejectFirst: (e: Error) => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((_, rej) => (rejectFirst = rej)));
+      const client = fakeClient();
+      let launched = false;
+      const handler = createOnRouterTransitionStart({
+        getClient: () => (launched ? (client as never) : undefined),
+      });
+      for (let i = 0; i < MAX_HELD_TRANSITIONS; i++) handler(`/a${i}`, 'push');
+      rejectFirst(new Error('failed'));
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      let resolve: () => void = () => undefined;
+      setCarrierPendingLaunch(new Promise<void>((r) => (resolve = r)));
+      handler('/after', 'push');
+      launched = true;
+      resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(client.addBreadcrumb).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the held transition when the client is still absent after the launch settles', async () => {
+      setCarrierPendingLaunch(Promise.resolve());
+      const getClient = vi.fn<() => undefined>(() => undefined);
+      createOnRouterTransitionStart({ getClient })('/x', 'push');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(getClient).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('default carrier binding', () => {

@@ -83,6 +83,9 @@ export async function reportNextError(
   reportReactError(error, options);
 }
 
+/** Admission limit for transitions held while the launch is pending (later ones are dropped, never evicting earlier). */
+export const MAX_HELD_TRANSITIONS = 100;
+
 /** The Next.js 15.3 `onRouterTransitionStart` client hook signature. */
 export type NextRouterTransitionStart = (
   href: string,
@@ -97,25 +100,59 @@ export interface OnRouterTransitionStartOptions {
 /**
  * Build the Next.js `onRouterTransitionStart` handler — a breadcrumb per App-Router SOFT navigation
  * (client-side route change), so the recording shows the in-app navigation trail that led to a failure.
- * Fully defensive: never throws out of Next's router, no-ops when Bugsee is not launched.
+ * Fully defensive: never throws out of Next's router, no-ops when Bugsee is not launched, and holds transitions that arrive while the launch is still being built.
  */
 export function createOnRouterTransitionStart(
   options: OnRouterTransitionStartOptions = {},
 ): NextRouterTransitionStart {
   const getClient = options.getClient ?? (() => getCarrierClient<Bugsee>());
+  const record = (
+    client: Bugsee,
+    href: string,
+    navigationType: string,
+    timestamp?: number,
+  ): void => {
+    // The destination can carry a token (`?code=…`, `#access_token=…`) and `addBreadcrumb` applies no sanitizer of its
+    // own, so the shared location sanitizer runs here, once, for both fields.
+    const safeHref = sanitizeLocationUrl(href);
+    client.addBreadcrumb({
+      type: 'navigation',
+      category: 'navigation',
+      message: safeHref,
+      ...(timestamp === undefined ? {} : { timestamp }),
+      data: { href: safeHref, navigationType },
+    });
+  };
+  let held = 0;
   return (href, navigationType) => {
     try {
       const client = getClient();
-      if (client === undefined) return;
-      // The destination can carry a token (`?code=…`, `#access_token=…`) and `addBreadcrumb` applies no sanitizer of its
-      // own, so the shared location sanitizer runs here, once, for both fields.
-      const safeHref = sanitizeLocationUrl(href);
-      client.addBreadcrumb({
-        type: 'navigation',
-        category: 'navigation',
-        message: safeHref,
-        data: { href: safeHref, navigationType },
-      });
+      if (client !== undefined) {
+        record(client, href, navigationType); // the client stamps its own clock
+        return;
+      }
+      // The launch is still being built (the first soft navigation can precede it): hold the transition
+      // until it settles, keeping the time it really happened. A failed launch leaves no client.
+      const pending = getCarrierPendingLaunch();
+      if (pending === undefined) return;
+      if (held >= MAX_HELD_TRANSITIONS) return;
+      held++;
+      // `Date.now()`: the client (and its injectable clock) does not exist yet, so the wall clock is the only source.
+      const timestamp = Date.now();
+      void pending.then(
+        () => {
+          held--;
+          try {
+            const launched = getClient();
+            if (launched !== undefined) record(launched, href, navigationType, timestamp);
+          } catch {
+            // Never disrupt Next's client router.
+          }
+        },
+        () => {
+          held--;
+        },
+      );
     } catch {
       // Never disrupt Next's client router.
     }
