@@ -21,16 +21,17 @@ import { gunzipSync, strFromU8, unzipSync } from '@bugsee/util';
 
 // Structurally identical to @bugsee/core's HttpTransport (not re-exported from the browser umbrella,
 // so defined locally here — same approach the peer samples take).
-// The slice of core's `BundleBody` this tee needs: the SDK may hand a bundle upload over as a body object
-// rather than raw bytes, so it is materialized (`peek()` is free for an in-memory body) before the fetch.
-export interface BundleBodyLike {
+// The slice of core's `BundleBody` this type needs so it stays assignable to core's `HttpRequestOptions.body`
+// (`Uint8Array | string | BundleBody`). Core hands a transport raw bytes unless the transport opts in with
+// `acceptsBundleBody`, which this tee does not, so the materialization below is a defensive no-cost fallback.
+export interface BundleBodyShape {
   peek(): Uint8Array | undefined;
   bytes(): Promise<Uint8Array>;
 }
 export interface HttpRequestOptions {
   method?: string;
   headers?: Record<string, string>;
-  body?: Uint8Array | string | BundleBodyLike;
+  body?: Uint8Array | string | BundleBodyShape;
   timeoutMs?: number;
 }
 export interface HttpResponse {
