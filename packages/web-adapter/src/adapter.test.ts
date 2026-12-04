@@ -15,7 +15,12 @@ function fakeClient() {
   const logException = vi.fn(
     (
       _error: unknown,
-      _options?: { mechanism?: string; labels?: string[] },
+      _options?: {
+        mechanism?: string;
+        labels?: string[];
+        callSiteStack?: string;
+        extraDescription?: string;
+      },
     ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
   const setRouteNameSpy = vi.fn();
@@ -400,6 +405,73 @@ describe('isObtainableViewName: wrapper names are not view names', () => {
     const setView = vi.fn();
     setViewName('wrap', 'solid', { getClient: () => ({ setView }) as unknown as Bugsee });
     expect(setView).not.toHaveBeenCalled();
+  });
+});
+
+describe('reportError: the call site of a value that has no stack of its own', () => {
+  it('captures the application call site for a non-Error, without the adapter frames', () => {
+    const { client, logException } = fakeClient();
+    function applicationCode(): void {
+      reportError('payment declined', { getClient: () => client });
+    }
+    applicationCode();
+    const stack = logException.mock.calls[0]?.[1]?.callSiteStack ?? '';
+    expect(stack).toContain('applicationCode');
+    expect(stack).not.toMatch(/at reportError /);
+  });
+
+  it('does not capture one for an Error (it has its own stack)', () => {
+    const { client, logException } = fakeClient();
+    reportError(new Error('x'), { getClient: () => client });
+    expect('callSiteStack' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+  });
+
+  it('drops the frames of an adapter entry that names itself as the boundary', () => {
+    const { client, logException } = fakeClient();
+    function adapterEntry(): void {
+      reportError({ code: 1 }, { getClient: () => client, callSiteBoundary: adapterEntry });
+    }
+    function applicationCode(): void {
+      adapterEntry();
+    }
+    applicationCode();
+    const stack = logException.mock.calls[0]?.[1]?.callSiteStack ?? '';
+    expect(stack).toContain('applicationCode');
+    expect(stack).not.toMatch(/at adapterEntry /);
+  });
+
+  it('keeps the call site of a report HELD across a launch in flight', async () => {
+    const { client, logException } = fakeClient();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = () => {
+        setCarrierClient(client, globalThis as unknown as object);
+        resolve();
+      };
+    });
+    setCarrierPendingLaunch(pending, globalThis as unknown as object);
+    function appStartup(): void {
+      reportError('first render failed');
+    }
+    appStartup();
+    finish();
+    await drainDeliveries();
+    setCarrierPendingLaunch(undefined, globalThis as unknown as object);
+    setCarrierClient(undefined, globalThis as unknown as object);
+    expect(logException.mock.calls[0]?.[1]?.callSiteStack).toContain('appStartup');
+  });
+
+  it('threads an extra description through', () => {
+    const { client, logException } = fakeClient();
+    reportError('x', {
+      getClient: () => client,
+      extraDescription: 'React component stack:\n  at App',
+    });
+    expect(logException.mock.calls[0]?.[1]?.extraDescription).toBe(
+      'React component stack:\n  at App',
+    );
+    reportError('y', { getClient: () => client });
+    expect('extraDescription' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false);
   });
 });
 

@@ -181,6 +181,15 @@ const sleep = (ms: number): Promise<void> =>
 // and nothing below it is followed. The members of a real AggregateError follow as `Suppressed:` lines.
 // A non-Error VALUE, and an Error with no stack, no cause and no members, yield `undefined` (no description).
 const MAX_CAUSE_DEPTH = 5;
+/** Frames of an adapter-supplied stack string; the injected parser can throw, and that must cost the location, not the report. */
+function parseSupplied(stack: string, parse: (stack: string) => StackFrame[]): StackFrame[] {
+  try {
+    return parse(stack);
+  } catch {
+    return [];
+  }
+}
+
 function describeError(error: unknown, callSite: readonly string[] = []): string | undefined {
   if (!isErrorLike(error)) return undefined;
   const base = stackOf(error);
@@ -252,6 +261,13 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
    * `sdkFrames` is the frames above the application when `Error.captureStackTrace` is unavailable.
    */
   callSite?: { boundary: (...args: never[]) => unknown; sdkFrames: number };
+  /**
+   * The application's call-site stack, captured by an adapter at CALL time (`captureCallSiteStack`) for a report that is built later
+   * (held across a launch in flight) or from inside several SDK layers. Used for a non-Error value in place of a live capture.
+   */
+  callSiteStack?: string;
+  /** Lines appended to the report description (a framework's component stack for a value that cannot carry a `cause`). */
+  extraDescription?: string;
 }
 
 /**
@@ -1857,17 +1873,20 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // so it can name itself as that boundary.
       const syntheticFrames = isErrorLike(error)
         ? undefined
-        : callSiteFrames(
-            new Error(),
-            exceptionOptions?.callSite?.boundary ?? logException,
-            options.stackParser ?? parseV8Stack,
-            exceptionOptions?.callSite?.sdkFrames,
-          );
+        : exceptionOptions?.callSiteStack !== undefined
+          ? parseSupplied(exceptionOptions.callSiteStack, options.stackParser ?? parseV8Stack)
+          : callSiteFrames(
+              new Error(),
+              exceptionOptions?.callSite?.boundary ?? logException,
+              options.stackParser ?? parseV8Stack,
+              exceptionOptions?.callSite?.sdkFrames,
+            );
       const crash = buildCrashJson(error, {
         parseStack: options.stackParser,
         handled: true,
         ...(options.enrichFrames !== undefined ? { enrichFrames: options.enrichFrames } : {}),
         ...(syntheticFrames !== undefined ? { syntheticFrames } : {}),
+        ...(exceptionOptions?.callSiteStack !== undefined ? { markerLeads: true } : {}),
       });
       // An Error with no frames of its own (an async platform rejection) may have been given a call site by an enricher (async-origin
       // capture): those frames ARE its trace, and the description reads like one. Stack + that + the `cause` chain (LinkedErrors).
@@ -1876,6 +1895,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           .filter((frame) => frame.origin === 'call')
           .map((frame) => `    ${frame.trace}`) ?? [];
       let description = describeError(error, callSite);
+      const extra = exceptionOptions?.extraDescription;
+      if (typeof extra === 'string' && extra !== '') {
+        description = description === undefined ? extra : `${description}\n${extra}`;
+      }
       // What the call was made ON (the media element, its source and error code): the root cause, which the call site is not.
       if (options.describeTarget !== undefined) {
         try {

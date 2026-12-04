@@ -13,6 +13,7 @@ import {
   getActiveServerSpan,
   openServerContext,
   openServerRequest,
+  reportServerThrown,
   runServerRequest,
   type ServerInstrumentOptions,
   startServerSpan,
@@ -123,6 +124,31 @@ describe('defaultShouldReport (robust multi-shape duck-typer)', () => {
         },
       }),
     ).toBe(true);
+  });
+});
+
+describe('reportServerThrown', () => {
+  it('reports an Error with the plain http-error options (no call site: it has its own stack)', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ logException });
+    const err = new Error('boom');
+    reportServerThrown(client, err, reportServerThrown);
+    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+  });
+
+  it('gives a non-Error the stack above the adapter boundary, dropping the boundary and its callees', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ logException });
+    function adapterHook(): void {
+      reportServerThrown(client, { code: 'E1' }, adapterHook);
+    }
+    function frameworkInternals(): void {
+      adapterHook();
+    }
+    frameworkInternals();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('frameworkInternals');
+    expect(options.callSiteStack).not.toMatch(/at adapterHook /);
   });
 });
 
@@ -379,6 +405,25 @@ describe('openServerRequest', () => {
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
   });
 
+  it('captureError gives a thrown NON-Error a call site (marker-led context), and an Error none', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({ store: fakeStore(), logException });
+    const span = openServerRequest(info(), { getClient: () => client });
+    function frameworkCatch(): void {
+      span.captureError('thrown string');
+    }
+    frameworkCatch();
+    const options = logException.mock.calls[0]?.[1] as {
+      mechanism: string;
+      callSiteStack?: string;
+    };
+    expect(options.mechanism).toBe('http-error');
+    expect(options.callSiteStack).toContain('frameworkCatch');
+    expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?captureError /);
+    span.captureError(new Error('real'));
+    expect(logException.mock.calls[1]?.[1]).toEqual({ mechanism: 'http-error' });
+  });
+
   it('captureError skips (returns false) when shouldReport is false', () => {
     const logException = vi.fn(() => Promise.resolve());
     const client = fakeClient({ logException });
@@ -397,7 +442,10 @@ describe('openServerRequest', () => {
       shouldReport: () => true,
     });
     expect(reported).toBe(true);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('captureError honors an adapter-level options.shouldReport default', () => {
@@ -663,6 +711,33 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
       expect(SERVER_SPAN in { ...(ctx as Record<string | symbol, unknown>) }).toBe(false);
       return null;
     });
+  });
+
+  it('REFINER: a non-Error call site starts above the refiner, not at the owner or refiner frames', () => {
+    const store = createNodeRequestContextStore();
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({
+      store,
+      perf: { startTransaction: vi.fn(() => fakeTxn()) },
+      logException,
+    });
+    runServerRequest(
+      info({ method: 'GET', url: '/o/7' }),
+      { getClient: () => client, newContextId: () => 'owner' },
+      () => {
+        const refiner = openServerRequest(info({ method: 'GET', url: '/o/7' }), {
+          getClient: () => client,
+        });
+        function frameworkCatch(): void {
+          refiner.captureError('thrown string');
+        }
+        frameworkCatch();
+        return null;
+      },
+    );
+    const stack = (logException.mock.calls[0]?.[1] as { callSiteStack?: string }).callSiteStack;
+    expect(stack).toContain('frameworkCatch');
+    expect(stack).not.toMatch(/at (?:\S+\.)?captureError /);
   });
 
   it('REFINER: a later opener in the SAME request refines the owner (no 2nd context/txn)', () => {

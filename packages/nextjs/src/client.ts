@@ -10,7 +10,7 @@
 // failure" artifact.
 
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch } from '@bugsee/bugsee';
-import { getCarrierClient, getCarrierPendingLaunch } from '@bugsee/core';
+import { getCarrierClient, getCarrierPendingLaunch, isErrorLike } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { type ReportReactErrorOptions, reportReactError } from '@bugsee/react';
 
@@ -73,7 +73,7 @@ export async function reportNextError(
   error: unknown,
   options: ReportNextErrorOptions = {},
 ): Promise<void> {
-  if (typeof error === 'object' && !(error instanceof Error)) return; // {} / null / plain objects
+  if (typeof error === 'object' && !isErrorLike(error)) return; // {} / null / plain objects
   if (error === undefined) return;
   try {
     await getCarrierPendingLaunch(); // the launch still being built, set by the platform launch itself

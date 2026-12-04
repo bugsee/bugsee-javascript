@@ -237,6 +237,18 @@ describe('onError hook', () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 
+  it('gives a thrown non-Error a call site without the adapter frames', () => {
+    const { client, logException } = fakeClient();
+    const app = fakeApp({ getClient: () => client, shouldReport: () => true });
+    function fastifyInternals(): void {
+      app.onError(fakeReq(), fakeReply(500), 'thrown string', vi.fn());
+    }
+    fastifyInternals();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('fastifyInternals');
+    expect(options.callSiteStack).not.toContain('src/hooks.ts'); // no adapter frame (the test's own wrapper is hooks.test.ts)
+  });
+
   it('sets the matched route on the active context', () => {
     const { client, store } = fakeClient();
     const app = fakeApp({ getClient: () => client });

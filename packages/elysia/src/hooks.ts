@@ -1,10 +1,11 @@
-import { asInternalClient, getCarrierClient } from '@bugsee/core';
+import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
   neverThrow,
   openServerRequest,
   type RequestContextStore,
   RequestContextStoreToken,
+  reportServerThrown,
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
@@ -177,7 +178,7 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
     }
   });
 
-  hooks.onError((c) => {
+  hooks.onError(function bugseeElysiaOnError(c) {
     try {
       const client = getClient();
       if (client === undefined) {
@@ -192,7 +193,7 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
       const report = options.shouldReport ? options.shouldReport(c.error) : serverError;
       if (report) {
         resolveStore(client)?.setAttribute('http.route', c.route ?? requestPath(c));
-        void asInternalClient(client).logException(c.error, { mechanism: 'http-error' });
+        reportServerThrown(client, c.error, bugseeElysiaOnError);
       }
       // WAVE 6.8 — a NOT_FOUND is the ONE code Elysia short-circuits, so mapResponse never runs and the
       // transaction was left open forever. Probed on Elysia 1.4 (`app.handle`), per-request hook order:

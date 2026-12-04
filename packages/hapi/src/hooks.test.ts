@@ -204,6 +204,25 @@ describe('setupHapi extensions', () => {
     expect(txn.finish).toHaveBeenCalledWith('OK');
   });
 
+  it('onPreResponse gives a non-Error response a call site without the adapter frames', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({
+      store: fakeStore(),
+      perf: { startTransaction: vi.fn(() => fakeTxn()) },
+      logException,
+    });
+    const cap = wire({ getClient: () => client });
+    const r = req({ route: { path: '/x' }, response: boom(500, true) });
+    cap.onRequest?.(r, h);
+    function hapiInternals(): void {
+      cap.onPreResponse?.(r, h);
+    }
+    hapiInternals();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('hapiInternals');
+    expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?bugseeHapiOnPreResponse /);
+  });
+
   it('onPreResponse reports a Boom server error, sets the route, finishes ERROR', () => {
     const store = fakeStore();
     const txn = fakeTxn();
@@ -218,7 +237,10 @@ describe('setupHapi extensions', () => {
     const r = req({ route: { path: '/x/{id}' }, response: err });
     cap.onRequest?.(r, h);
     cap.onPreResponse?.(r, h);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/{id}');
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
@@ -251,7 +273,10 @@ describe('setupHapi extensions', () => {
     const cap = wire({ getClient: () => client, shouldReport: () => true });
     const err = boom(404, false);
     cap.onPreResponse?.(req({ response: err }), h);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('does not report a non-Boom response', () => {
@@ -405,9 +430,10 @@ describe('re-entrancy with the http-layer owner', () => {
       },
     );
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
-    expect(logException).toHaveBeenCalledWith(expect.objectContaining({ isBoom: true }), {
-      mechanism: 'http-error',
-    });
+    expect(logException).toHaveBeenCalledWith(
+      expect.objectContaining({ isBoom: true }),
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });
 });

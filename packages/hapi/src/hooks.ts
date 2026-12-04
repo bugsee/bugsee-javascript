@@ -1,10 +1,11 @@
-import { asInternalClient, getCarrierClient } from '@bugsee/core';
+import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
   neverThrow,
   openServerRequest,
   type RequestContextStore,
   RequestContextStoreToken,
+  reportServerThrown,
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
@@ -173,7 +174,7 @@ function setupHapiUnsafe(server: HapiServerLike, options: HapiAdapterOptions = {
     return h.continue;
   });
 
-  ext('onPreResponse', (request, h) => {
+  ext('onPreResponse', function bugseeHapiOnPreResponse(request, h) {
     try {
       const client = getClient();
       const response = request.response;
@@ -184,7 +185,7 @@ function setupHapiUnsafe(server: HapiServerLike, options: HapiAdapterOptions = {
       ) {
         // Report the Boom directly against the active context (the owner's under re-entrancy).
         resolveStore(client)?.setAttribute('http.route', request.route?.path ?? request.path);
-        void asInternalClient(client).logException(response, { mechanism: 'http-error' });
+        reportServerThrown(client, response, bugseeHapiOnPreResponse);
       }
       const span = spans.get(request);
       if (span !== undefined) {

@@ -45,7 +45,7 @@ function safePath(url: string | undefined): string | undefined {
  * and no-ops when Bugsee is not launched.
  */
 export function createHandleError(options: CreateHandleErrorOptions = {}): RemixHandleError {
-  return (error, args) => {
+  return function bugseeHandleError(error, args) {
     try {
       // Cancelled request → RR aborts loaders/actions and surfaces the AbortError here; that's noise.
       if (args?.request?.signal?.aborted === true) return;
@@ -53,7 +53,8 @@ export function createHandleError(options: CreateHandleErrorOptions = {}): Remix
       const params = args?.params;
       reportServerError(error, {
         ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
-        event: {
+        callSiteBoundary: bugseeHandleError,
+        attribution: {
           name: 'remix.request-error',
           params: {
             method: args?.request?.method,

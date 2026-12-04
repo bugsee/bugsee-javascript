@@ -2,7 +2,9 @@ import { parseTraceparent } from '@bugsee/capture';
 import {
   asInternalClient,
   type BugseeClient,
+  captureCallSiteStack,
   getCarrierClient,
+  isErrorLike,
   type RequestContext,
 } from '@bugsee/core';
 import type { PerformanceApi, Transaction } from '@bugsee/performance';
@@ -77,7 +79,14 @@ export interface ServerRequestSpan {
   /** Refine the matched route once routing has run (updates `http.route` + the finished span name). */
   setRoute(route: string): void;
   /** Report `err` iff it should be reported. Returns whether it reported (lets callers dedup across seams). */
-  captureError(err: unknown, opts?: { shouldReport?: (err: unknown) => boolean }): boolean;
+  captureError(
+    err: unknown,
+    opts?: {
+      shouldReport?: (err: unknown) => boolean;
+      /** Internal: the outermost function of a wrapping seam, so its frames are dropped from a non-Error's call site. */
+      boundary?: (...args: never[]) => unknown;
+    },
+  ): boolean;
   /** Finish the http.server transaction. Outcome defaults to `OK` if `status < 500`, else `ERROR`; pass an
    * explicit `outcome` when the framework decides it independently of the recorded status (Nest/Elysia). */
   finish(status: number, outcome?: 'OK' | 'ERROR' | 'CANCELLED'): void;
@@ -213,6 +222,25 @@ function buildTraceResponseHeaders(
     }
   }
   return headers;
+}
+
+/**
+ * Report a value a server framework caught, as an `http-error`. The ONE place the server adapters call `logException`, so a thrown
+ * non-Error (`throw 'x'`, `Promise.reject({ code })`) is handled the same everywhere: its call site is the framework's frames (the
+ * throw frame is gone by the time a hook runs), so it ships marker-led (grouped by what was thrown) with those frames as context,
+ * instead of grouping every such report under the same framework function. `boundary` is the adapter's outermost function: every
+ * frame up to and including it is dropped. Not for an Error, which carries its own stack.
+ */
+export function reportServerThrown(
+  client: BugseeClient,
+  err: unknown,
+  boundary: (...args: never[]) => unknown,
+): void {
+  const callSiteStack = isErrorLike(err) ? undefined : captureCallSiteStack(boundary);
+  void asInternalClient(client).logException(err, {
+    mechanism: 'http-error',
+    ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+  });
 }
 
 /**
@@ -445,8 +473,11 @@ function refiningHandle(
     setRoute(route) {
       owner.setRoute(route);
     },
-    captureError(err, opts) {
-      return owner.captureError(err, { shouldReport: opts?.shouldReport ?? refinerShouldReport });
+    captureError: function captureError(err, opts) {
+      return owner.captureError(err, {
+        shouldReport: opts?.shouldReport ?? refinerShouldReport,
+        boundary: opts?.boundary ?? captureError,
+      });
     },
     finish() {},
     cancel() {},
@@ -537,7 +568,7 @@ function makeSpan(
     setRoute(r) {
       route = r;
     },
-    captureError(err, opts) {
+    captureError: function captureError(err, opts) {
       try {
         const shouldReport = opts?.shouldReport ?? shouldReportDefault;
         if (!shouldReport(err)) {
@@ -549,7 +580,7 @@ function makeSpan(
           // The context merge is enrichment, not the report: a custom store whose mutator throws
           // must not convert a reportable error into a silent "not reported".
         }
-        void asInternalClient(client).logException(err, { mechanism: 'http-error' });
+        reportServerThrown(client, err, opts?.boundary ?? captureError);
         return true;
       } catch {
         return false; // reporting must never replace the app's own error handling

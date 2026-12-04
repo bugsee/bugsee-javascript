@@ -27,7 +27,7 @@ export type SolidErrorOptions = Omit<ReportErrorOptions, 'labels'>;
 
 /** Report a Solid error to the launched Bugsee client. A no-op when no SDK is launched. */
 export function reportSolidError(error: unknown, options: SolidErrorOptions = {}): void {
-  reportError(error, options); // Solid's seams give just the error (no component context)
+  reportError(error, { callSiteBoundary: reportSolidError, ...options }); // Solid's seams give just the error (no component context)
 }
 
 /** Build an error handler `(error) => void` to wire into Solid's `onError` / `catchError` / an
@@ -40,7 +40,10 @@ export function solidErrorHandler(options: SolidErrorOptions = {}): (error: unkn
   // error unwrapping), so a mutation removing it is not observable. It stays because the rule is
   // "every host-facing entry point is wrapped", enforced by construction rather than re-derived per adapter:
   // the day this function gains any pre-work, the guard is already in place.
-  return (error) => {
-    neverThrow(() => reportSolidError(error, options), options.onError);
+  return function bugseeSolidErrorHandler(error) {
+    neverThrow(
+      () => reportSolidError(error, { callSiteBoundary: bugseeSolidErrorHandler, ...options }),
+      options.onError,
+    );
   };
 }

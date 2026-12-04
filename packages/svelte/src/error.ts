@@ -48,7 +48,11 @@ export type HandleErrorHook = (input: HandleErrorInput) => unknown;
  *  is launched. */
 export function reportSvelteError(error: unknown, options: ReportSvelteErrorOptions = {}): void {
   const labels = options.routeId !== undefined ? [`svelte.route:${options.routeId}`] : undefined;
-  reportError(error, { ...options, ...(labels !== undefined ? { labels } : {}) });
+  reportError(error, {
+    callSiteBoundary: reportSvelteError,
+    ...options,
+    ...(labels !== undefined ? { labels } : {}),
+  });
 }
 
 /** Build a SvelteKit `handleError` hook that reports the error (with the route id) and then DELEGATES to the
@@ -58,7 +62,7 @@ export function handleErrorWithBugsee(
   appHandler?: HandleErrorHook,
   options: SvelteErrorOptions = {},
 ): HandleErrorHook {
-  return (input) => {
+  return function bugseeHandleError(input) {
     // Contained: route extraction reads a framework-supplied object and the report follows, and
     // a throw from either used to skip the app's own handleError — which is what SvelteKit renders from.
     //
@@ -72,6 +76,7 @@ export function handleErrorWithBugsee(
     neverThrow(() => {
       if (isExpectedStatus(input)) return;
       reportSvelteError(input.error, {
+        callSiteBoundary: bugseeHandleError, // the outermost SDK frame
         ...options,
         ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
       });

@@ -1466,6 +1466,25 @@ describe('stack headers and bounded cause text (round 2)', () => {
     expect(describeThrown(new ResponseCtor(null, { status: 404 }))).toBe('Response: HTTP 404');
   });
 
+  it('markerLeads puts the marker before the supplied frames; without it the frames alone locate', () => {
+    const frames = [
+      { function: 'layer', file: '/app/node_modules/express/layer.js', line: 1, column: 1 },
+    ];
+    const led = buildCrashJson('declined', {
+      parseStack: parseV8Stack,
+      syntheticFrames: frames,
+      markerLeads: true,
+    });
+    expect(led?.exception.frames.map((f) => f.trace)).toEqual([
+      'at declined (<unknown>)',
+      'at layer (/app/node_modules/express/layer.js:1:1)',
+    ]);
+    const plain = buildCrashJson('declined', { parseStack: parseV8Stack, syntheticFrames: frames });
+    expect(plain?.exception.frames).toHaveLength(1);
+    const none = buildCrashJson('declined', { parseStack: parseV8Stack, markerLeads: true });
+    expect(none?.exception.frames.map((f) => f.trace)).toEqual(['at declined (<unknown>)']);
+  });
+
   it('bounds the reason of a synthetic link at 1024 characters', () => {
     const err = errorWith('Error', 'outer', 'Error: outer\n    at f (a.js:1:1)');
     (err as { cause?: unknown }).cause = { message: 'm'.repeat(5000) };

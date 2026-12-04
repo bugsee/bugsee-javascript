@@ -1104,6 +1104,61 @@ describe('createClient — crash.json', () => {
     }
   });
 
+  it('an adapter-supplied callSiteStack (captured at call time) locates a non-Error report', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    const callSiteStack =
+      'Error\n    at checkout (/app/checkout.js:12:3)\n    at main (/app/main.js:1:1)';
+    await asInternalClient(client).logException('card declined', { callSiteStack });
+    const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
+    expect(crash.exception.frames[0].trace).toBe('at card declined (<unknown>)');
+    expect(crash.exception.frames[1].data.member).toBe('checkout');
+    expect(crash.exception.frames).toHaveLength(3);
+  });
+
+  it('an adapter-supplied callSiteStack ships as CONTEXT behind a reason-keyed marker (its frames are the framework, not the fault)', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    const callSiteStack = 'Error\n    at layer (/app/node_modules/express/lib/layer.js:95:5)';
+    await asInternalClient(client).logException('card declined', { callSiteStack });
+    const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+    expect(frames).toHaveLength(2);
+    expect(frames[0].trace).toBe('at card declined (<unknown>)'); // the locator the backend groups on
+    expect(frames[1].data.member).toBe('layer'); // the framework frame is still shipped
+  });
+
+  it('an EMPTY callSiteStack means "no usable call site": the marker alone locates the report', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    await asInternalClient(client).logException('boom', { callSiteStack: '' });
+    const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+    expect(frames.map((f: { trace: string }) => f.trace)).toEqual(['at boom (<unknown>)']);
+  });
+
+  it('a callSiteStack that fails to parse costs the location, not the report', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const stackParser = vi.fn(() => {
+      throw new Error('parser blew up');
+    });
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, stackParser });
+    await asInternalClient(client).logException('x', { callSiteStack: 'whatever' });
+    const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
+    expect(crash.exception.frames.length).toBeGreaterThan(0); // the marker
+  });
+
+  it('an adapter-supplied extraDescription is appended to the description', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    await asInternalClient(client).logException('plain', {
+      extraDescription: 'React component stack:\n  at App',
+    });
+    expect(JSON.stringify(enqueue.mock.calls[0]?.[0])).toContain('React component stack:');
+    const withCause = Object.assign(new Error('outer'), { cause: 'inner' });
+    await asInternalClient(client).logException(withCause, { extraDescription: 'EXTRA-LINE' });
+    const body = JSON.stringify(enqueue.mock.calls[1]?.[0]);
+    expect(body).toContain('Caused by: inner\\nEXTRA-LINE');
+  });
+
   it('the wrapper callSite wins over a caller-supplied one', async () => {
     const { uploadPipeline, enqueue } = fakeUpload();
     const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });

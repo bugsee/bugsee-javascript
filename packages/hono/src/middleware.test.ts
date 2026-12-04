@@ -227,7 +227,10 @@ describe('bugseeHono', () => {
       c,
       nextThatSets(c, 404, httpErr),
     );
-    expect(logException).toHaveBeenCalledWith(httpErr, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      httpErr,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('reports without the performance extension (no transaction) and without a store', async () => {

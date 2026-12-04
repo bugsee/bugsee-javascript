@@ -1,4 +1,4 @@
-import { asInternalClient, getCarrierClient } from '@bugsee/core';
+import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
   defaultShouldReport,
@@ -6,6 +6,7 @@ import {
   openServerRequest,
   type RequestContextStore,
   RequestContextStoreToken,
+  reportServerThrown,
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
@@ -154,7 +155,7 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
         if (store !== undefined && route !== undefined) {
           store.setAttribute('http.route', route);
         }
-        void asInternalClient(client).logException(error, { mechanism: 'http-error' });
+        reportServerThrown(client, error, onError);
       }
     } catch {
       // never break Fastify's error handling

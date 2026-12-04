@@ -346,6 +346,7 @@ export {
 } from './sensitive-input';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {
+  captureCallSiteStack,
   type FrameContext,
   formatStack,
   parseLocation,

@@ -221,6 +221,16 @@ describe('reportErrorOnce', () => {
     expect(reported).toBe(true);
     expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
   });
+  it('gives a thrown non-Error a call site without the adapter frames', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    function nestInternals(): void {
+      reportErrorOnce(fakeClient({ logException }), 'thrown string', { shouldReport: always });
+    }
+    nestInternals();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('nestInternals');
+    expect(options.callSiteStack).not.toMatch(/at reportErrorOnce /);
+  });
   it('sets http.route on the store before reporting when a route is given', () => {
     const store = fakeStore();
     const logException = vi.fn(() => Promise.resolve());

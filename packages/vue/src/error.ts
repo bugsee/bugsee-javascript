@@ -51,7 +51,11 @@ export function reportVueError(error: unknown, options: ReportVueErrorOptions = 
   const name = vueComponentName(options.instance);
   if (name !== undefined) labels.push(`vue.component:${name}`);
   if (options.info !== undefined && options.info !== '') labels.push(`vue.info:${options.info}`);
-  reportError(error, { ...options, ...(labels.length > 0 ? { labels } : {}) });
+  reportError(error, {
+    callSiteBoundary: reportVueError,
+    ...options,
+    ...(labels.length > 0 ? { labels } : {}),
+  });
 }
 
 /**
@@ -71,11 +75,20 @@ const vueDefaultErrorHandler = (err: unknown): void => {
  *  own) or Vue's own default when there is none. Call once after `createApp(...)`. */
 export function installBugseeErrorHandler(app: VueAppLike, options: VueErrorOptions = {}): void {
   const previous = app.config.errorHandler;
-  app.config.errorHandler = (err, instance, info) => {
+  app.config.errorHandler = function bugseeVueErrorHandler(err, instance, info) {
     // Contained: the component-name lookup and label building run here too, and a throw from any
     // of it would skip the app's own handler below — turning a recoverable error into an unrecoverable one
     // at exactly the moment the app needs its handler most.
-    neverThrow(() => reportVueError(err, { ...options, info, instance }), options.onError);
+    neverThrow(
+      () =>
+        reportVueError(err, {
+          ...options,
+          info,
+          instance,
+          callSiteBoundary: bugseeVueErrorHandler, // the outermost SDK frame
+        }),
+      options.onError,
+    );
     if (typeof previous === 'function') {
       // `instance` is `never` in the structural type (see VueAppLike); at runtime it is whatever Vue
       // handed us, and the app's own handler is the one that knows how to read it.

@@ -12,6 +12,7 @@ export {
   getPerformanceApi,
   guarded,
   hasClientOrPendingLaunch,
+  isErrorLike,
   isObtainableViewName,
   neverThrow,
   type ReportErrorOptions,

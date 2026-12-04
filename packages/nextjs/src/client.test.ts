@@ -338,6 +338,15 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
   });
 
+  it('reports an Error from another realm, and still ignores a plain object', async () => {
+    const { client, logException } = fake();
+    const foreign = { name: 'TypeError', message: 'm', stack: 'TypeError: m\n    at f (a.js:1:1)' };
+    await reportNextError(foreign, { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+    await reportNextError({}, { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
   it('WAITS for the launch the platform recorded on the carrier (also a direct launch(), not only registerClient)', async () => {
     let resolveLaunch: () => void = () => undefined;
     setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));

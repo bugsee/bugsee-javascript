@@ -1,3 +1,4 @@
+import { renderAttribution } from '@bugsee/adapter-kit';
 import { type BugseeClient, setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -25,6 +26,13 @@ function fakeClient() {
   };
 }
 
+const NAME = 'astro.request-error';
+
+/** The attribution text of the first `logException` call. */
+const descriptionOf = (client: BugseeClient & { logException: ReturnType<typeof vi.fn> }): string =>
+  (client.logException.mock.calls[0] as [unknown, { extraDescription: string }])[1]
+    .extraDescription;
+
 function ctx(over: Partial<AstroMiddlewareContext> = {}): AstroMiddlewareContext {
   return {
     request: new Request('https://x.test/users/42?token=secret', { method: 'POST' }),
@@ -47,11 +55,16 @@ describe('createBugseeMiddleware — error capture', () => {
     const mw = createBugseeMiddleware({ getClient: () => client });
 
     await expect(mw(ctx(), next)).rejects.toBe(err); // rethrown so Astro renders its error page
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'astro.request-error',
-      expect.objectContaining({ method: 'POST', path: '/users/42' }), // NO ?token=secret
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
     );
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'POST', path: '/users/42' }), // NO ?token=secret
+    );
+    expect(descriptionOf(client)).not.toContain('secret');
+    // the attribution rides the report: never written to the application-owned events.user stream
+    expect(client.event).not.toHaveBeenCalled();
   });
 
   it('does not report on a successful response', async () => {
@@ -71,8 +84,13 @@ describe('createBugseeMiddleware — error capture', () => {
         throw err;
       }),
     ).rejects.toBe(err);
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith('astro.request-error', {}); // safePath caught, no method/path
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    // safePath caught, no method/path: the bare header, no `key:` line
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME));
+    expect(descriptionOf(client)).not.toContain('\n');
   });
 
   // Astro's `APIContext` is Astro's to shape, and `order: 'pre'` puts this middleware ahead of everything —
@@ -91,8 +109,12 @@ describe('createBugseeMiddleware — error capture', () => {
         throw err;
       }),
     ).rejects.toBe(err); // the APP's error, unchanged
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith('astro.request-error', {});
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME));
+    expect(descriptionOf(client)).not.toContain('\n');
   });
 });
 

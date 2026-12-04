@@ -127,6 +127,7 @@ export {
   getActiveServerSpan,
   openServerContext,
   openServerRequest,
+  reportServerThrown,
   runServerRequest,
   type ServerInstrumentOptions,
   type ServerRequestInfo,

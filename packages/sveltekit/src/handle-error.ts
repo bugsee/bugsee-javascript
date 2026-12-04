@@ -55,6 +55,7 @@ export interface CreateHandleServerErrorOptions {
 function reportSvelteKitServerError(
   input: SvelteKitServerErrorInput,
   options: CreateHandleServerErrorOptions,
+  boundary: (...args: never[]) => unknown,
 ): void {
   try {
     // A <500 status (e.g. 404 not-found, 400 validation) is expected, not a crash.
@@ -65,7 +66,8 @@ function reportSvelteKitServerError(
     const path = input?.event?.url?.pathname;
     reportServerError(input.error, {
       ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
-      event: {
+      callSiteBoundary: boundary,
+      attribution: {
         name: 'sveltekit.server-error',
         params: {
           ...(method !== undefined ? { method } : {}),
@@ -85,8 +87,8 @@ function reportSvelteKitServerError(
 export function createHandleServerError(
   options: CreateHandleServerErrorOptions = {},
 ): SvelteKitHandleServerError {
-  return (input) => {
-    reportSvelteKitServerError(input, options);
+  return function bugseeHandleServerError(input) {
+    reportSvelteKitServerError(input, options, bugseeHandleServerError);
     return undefined;
   };
 }
@@ -98,8 +100,8 @@ export function handleErrorWithBugsee(
   appHandler?: SvelteKitHandleServerError,
   options: CreateHandleServerErrorOptions = {},
 ): SvelteKitHandleServerError {
-  return (input) => {
-    reportSvelteKitServerError(input, options);
+  return function bugseeHandleErrorWithBugsee(input) {
+    reportSvelteKitServerError(input, options, bugseeHandleErrorWithBugsee);
     return appHandler?.(input); // the app keeps its own handleError (and its App.Error return)
   };
 }

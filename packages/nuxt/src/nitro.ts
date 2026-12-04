@@ -88,12 +88,13 @@ export function installBugseeNitro(
   // invocation (the carrier slot), keeping the launched one as the fallback while the slot is empty.
   const current = (): Bugsee => getCarrierClient<Bugsee>(launchOptions.carrier) ?? client;
 
-  nitroApp.hooks.hook('error', (error, context) => {
+  nitroApp.hooks.hook('error', function bugseeNuxtErrorHook(error, context) {
     if (isExpectedClientError(error)) return;
     const tags = context?.tags;
     reportServerError(error, {
       getClient: current,
-      event: {
+      callSiteBoundary: bugseeNuxtErrorHook,
+      attribution: {
         name: 'nuxt.request-error',
         params: {
           ...(context?.event?.method !== undefined ? { method: context.event.method } : {}),

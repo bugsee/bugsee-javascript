@@ -66,6 +66,7 @@ const EXPECTED_EXPORTS = [
   'resetProcessTracker',
   'resetStorageTracker',
   'realSystemProbe',
+  'reportServerThrown',
   'runServerRequest',
   'sanitizeHardwareGpu',
   'startServerSpan',

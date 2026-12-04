@@ -131,6 +131,11 @@ export interface BuildCrashOptions {
    */
   syntheticFrames?: StackFrame[];
   /**
+   * The `syntheticFrames` are an ADAPTER's call site (a framework's frames, not the fault's): lead with the reason-keyed marker so it,
+   * not a framework function, is the grouping location. The frames still ship behind it as context.
+   */
+  markerLeads?: boolean;
+  /**
    * Last chance to add to the parsed frames before they become wire frames — the seam the node tier
    * attaches captured LOCAL VARIABLES through.
    *
@@ -360,6 +365,7 @@ function syntheticException(
   enrichFrames: FrameEnricher | undefined,
   stamp: { globalObject: unknown; parseStack: (stack: string) => StackFrame[] },
   depth = 0,
+  markerLeads = false,
 ): CrashException {
   // The enricher runs here too. It used to run only on the Error path, so `logException('payment
   // failed')` shipped frames with neither locals nor source context — on the one path where the frames
@@ -383,8 +389,11 @@ function syntheticException(
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
-  const located =
-    enriched.length > 0 ? enriched : [{ function: clip(collapseSpace(reason) || '<no message>') }];
+  const marker: StackFrame = { function: clip(collapseSpace(reason) || '<no message>') };
+  // An ADAPTER's call site (a framework hook that caught a thrown string) is the framework's frames, not the fault's: left as the location,
+  // every such report would group under the same framework function. The marker leads (the backend takes the first user frame as the
+  // location) and the framework frames still ship behind it as context.
+  const located = enriched.length === 0 ? [marker] : markerLeads ? [marker, ...enriched] : enriched;
   const exception: CrashException = { name: typeTag(value), frames: located.map(toCrashFrame) };
   if (reason !== '') {
     exception.reason = reason;
@@ -603,10 +612,17 @@ export function buildCrashJson(error: unknown, options: BuildCrashOptions = {}):
       exception_type: 'error',
       ndkCrash: false,
       handled: options.handled ?? false,
-      exception: syntheticException(error, options.syntheticFrames, options.enrichFrames, {
-        globalObject: options.globalObject ?? (globalThis as unknown),
-        parseStack: options.parseStack ?? parseV8Stack,
-      }),
+      exception: syntheticException(
+        error,
+        options.syntheticFrames,
+        options.enrichFrames,
+        {
+          globalObject: options.globalObject ?? (globalThis as unknown),
+          parseStack: options.parseStack ?? parseV8Stack,
+        },
+        0,
+        options.markerLeads === true,
+      ),
     };
   }
   const parseStack = options.parseStack ?? parseV8Stack;

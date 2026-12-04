@@ -46,6 +46,7 @@ export class BugseeErrorBoundary extends Component<
   override componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
     const componentStack = errorInfo.componentStack ?? undefined;
     reportReactError(error, {
+      callSiteBoundary: this.componentDidCatch,
       ...(componentStack !== undefined ? { componentStack } : {}),
       ...(this.props.getClient !== undefined ? { getClient: this.props.getClient } : {}),
       ...(this.props.mechanism !== undefined ? { mechanism: this.props.mechanism } : {}),

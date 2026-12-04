@@ -103,7 +103,10 @@ describe('BugseeExceptionFilter', () => {
     });
     const httpErr = { getStatus: () => 500 };
     filter.catch(httpErr, host(req()));
-    expect(logException).toHaveBeenCalledWith(httpErr, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      httpErr,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('dedups against a shared reported set', () => {

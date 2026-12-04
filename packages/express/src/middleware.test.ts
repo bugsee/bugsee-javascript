@@ -305,6 +305,20 @@ describe('requestHandler', () => {
   });
 });
 
+describe('errorHandler: a thrown non-Error', () => {
+  it('ships a marker-led call site (the framework frames, not the SDK, as context)', () => {
+    const { client, logException } = fakeClient();
+    const handler = errorHandler({ getClient: () => client, shouldReport: () => true });
+    function expressInternals(): void {
+      handler('thrown string', fakeReq(), fakeRes().res, vi.fn());
+    }
+    expressInternals();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('expressInternals');
+    expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?bugseeExpressErrorHandler /);
+  });
+});
+
 describe('errorHandler', () => {
   it('reports the error as http-error and forwards it via next(err)', () => {
     const { client, logException } = fakeClient();

@@ -108,7 +108,10 @@ describe('setupNest', () => {
     interceptor
       .intercept(ctx(), { handle: () => throwError(() => httpErr) } as CallHandlerLike)
       .subscribe({ error: () => undefined });
-    expect(logException).toHaveBeenCalledWith(httpErr, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      httpErr,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('the installed middleware is a no-op pass-through when no client is launched', () => {

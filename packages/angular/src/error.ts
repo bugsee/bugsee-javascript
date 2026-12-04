@@ -45,7 +45,7 @@ export function reportAngularError(error: unknown, options: AngularErrorOptions 
   neverThrow(() => {
     target = originalError(error);
   }, options.onError);
-  reportError(target, options);
+  reportError(target, { callSiteBoundary: reportAngularError, ...options });
 }
 
 export interface AngularErrorHandlerOptions extends AngularErrorOptions {
@@ -59,10 +59,13 @@ export function createAngularErrorHandler(options: AngularErrorHandlerOptions = 
   handleError(error: unknown): void;
 } {
   return {
-    handleError(error) {
+    handleError: function bugseeHandleError(error: unknown) {
       // Contained: unguarded, an SDK failure escaped into Angular's error pipeline AND skipped
       // the delegate below — so the app lost both its error handling and its own handler.
-      neverThrow(() => reportAngularError(error, options), options.onError);
+      neverThrow(
+        () => reportAngularError(error, { callSiteBoundary: bugseeHandleError, ...options }),
+        options.onError,
+      );
       options.delegate?.handleError(error); // keep a chained handler (e.g. the default ErrorHandler)
     },
   };
@@ -90,7 +93,11 @@ const angularDefaultErrorHandler = {
  *  documented one-liner adds Bugsee instead of silently removing the app's error surfacing. An app with its
  *  own custom `ErrorHandler` should use {@link createAngularErrorHandler} with an explicit `delegate`. */
 export class BugseeErrorHandler {
-  readonly #handler = createAngularErrorHandler({ delegate: angularDefaultErrorHandler });
+  readonly #handler = createAngularErrorHandler({
+    delegate: angularDefaultErrorHandler,
+    // the outermost SDK frame when Angular calls `handleError` on this class
+    callSiteBoundary: BugseeErrorHandler.prototype.handleError,
+  });
   handleError(error: unknown): void {
     this.#handler.handleError(error);
   }

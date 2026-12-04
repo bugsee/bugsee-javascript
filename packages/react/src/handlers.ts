@@ -26,6 +26,7 @@ export function createBugseeErrorHandlers(
   const handle = (error: unknown, errorInfo: ReactErrorInfo): void => {
     const componentStack = errorInfo?.componentStack ?? undefined;
     reportReactError(error, {
+      callSiteBoundary: handle, // the outermost SDK frame: what is above it is React, then the application
       ...options,
       ...(componentStack !== undefined ? { componentStack } : {}),
     });

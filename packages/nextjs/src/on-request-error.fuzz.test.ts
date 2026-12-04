@@ -6,6 +6,7 @@
 // guarantee. The bridge sits directly in Next's error path, so the binding project principle applies at its
 // sharpest: it must never throw, never swallow, and never alter what the app threw.
 
+import { renderAttribution } from '@bugsee/adapter-kit';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -73,7 +74,8 @@ describe('createOnRequestError — properties', () => {
         // Object.is, not toEqual: a wrapped/cloned error would break stack-trace symbolication and the
         // backend's issue grouping.
         expect(Object.is(reported, thrown)).toBe(true);
-        expect(opts).toEqual({ mechanism: 'http-error' });
+        expect(opts).toMatchObject({ mechanism: 'http-error' });
+        expect(client.event).not.toHaveBeenCalled(); // attribution never lands in events.user
       }),
     );
   });
@@ -83,21 +85,24 @@ describe('createOnRequestError — properties', () => {
       fc.property(thrownArb, requestArb, contextArb, (thrown, request, context) => {
         const client = fakeClient();
         createOnRequestError({ getClient: () => client as never })(thrown, request, context);
-        const [name, params] = client.event.mock.calls[0] as unknown as [
-          string,
-          Record<string, unknown>,
-        ];
-        expect(name).toBe('next.request-error');
-        // The exact key set — nothing invented, nothing dropped, and no `renderSource: undefined` hole when
-        // Next omitted it (an absent key and a present-but-undefined one are different on the wire).
-        const expectedKeys = ['routerKind', 'routePath', 'routeType', 'method', 'path'];
-        if (context.renderSource !== undefined) expectedKeys.push('renderSource');
-        expect(Object.keys(params).sort()).toEqual(expectedKeys.sort());
-        expect(params.routerKind).toBe(context.routerKind);
-        expect(params.routePath).toBe(context.routePath);
-        expect(params.routeType).toBe(context.routeType);
-        expect(params.method).toBe(request.method);
-        expect(params.path).toBe(request.path);
+        const opts = (
+          client.logException.mock.calls[0] as unknown as [unknown, Record<string, unknown>]
+        )[1];
+        // The exact rendered attribution — nothing invented, nothing dropped, and no `renderSource: undefined`
+        // hole when Next omitted it (an absent key and a present-but-undefined one are different on the wire).
+        expect(opts.extraDescription).toBe(
+          renderAttribution('next.request-error', {
+            routerKind: context.routerKind,
+            routePath: context.routePath,
+            routeType: context.routeType,
+            ...(context.renderSource !== undefined ? { renderSource: context.renderSource } : {}),
+            method: request.method,
+            path: request.path,
+          }),
+        );
+        if (context.renderSource === undefined) {
+          expect(opts.extraDescription).not.toContain('\n  renderSource: ');
+        }
       }),
     );
   });
