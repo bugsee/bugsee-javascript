@@ -55,7 +55,7 @@ interface IndexedPart {
   readonly lane: Lane;
   /** The visual source key (`StoredEntry.lane`) of a visual part; absent for the data lane and the unkeyed source. */
   readonly key?: string;
-  /** Timestamp of the latest record added to the part (its start while empty): where an overdue part is closed. */
+  /** Timestamp of the latest record added to the part (its start while empty; Infinity after a NaN stamp): where an overdue part is closed. */
   lastActivity: number;
 }
 
@@ -331,10 +331,9 @@ export function createChunkCaptureStore(
     add(record: StoredEntry): void {
       // The record's own stamp is the activity time: `add` must never read the clock (a host such as Next's cacheComponents
       // prerender rejects `Date.now()` on the capture path, and every producer already stamps its records). It is only
-      // ever used CLAMPED by the tick (an ahead or non-finite stamp cannot move time), and `add` never rotates or evicts.
+      // ever used CLAMPED by the tick (an ahead or NaN stamp cannot move time or end a part early), and `add` never rotates or evicts.
       // Known limit: a record that lands after an idle gap but BEFORE the late tick refreshes the stale part's activity.
       const stamp = record.timestamp;
-      const stamped = Number.isFinite(stamp);
       if (VISUAL_TYPES.has(record.type)) {
         // A lane that records again is no longer retiring.
         retired.delete(record.lane ?? '');
@@ -343,9 +342,11 @@ export function createChunkCaptureStore(
       const size = backend.appendEntry(part.ref, record);
       part.byteSize += size;
       part.count += 1;
-      if (stamped) {
-        part.lastActivity = Math.max(part.lastActivity, stamp);
-      }
+      // A NaN stamp says nothing about when the record arrived: treat the part as active up to the tick (Infinity is
+      // clamped to it), the conservative choice that never evicts a record early.
+      part.lastActivity = Number.isNaN(stamp)
+        ? Number.POSITIVE_INFINITY
+        : Math.max(part.lastActivity, stamp);
       if (record.timestamp < epoch) {
         epoch = record.timestamp;
       }
