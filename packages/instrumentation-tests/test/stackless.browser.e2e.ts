@@ -50,7 +50,7 @@ describe.each(ENGINES)('stackless reports - real $name', (engine) => {
     const pages = await startPageServer(script, { assets: {}, pages: {} });
     try {
       sdkErrors = (
-        await runPage(browser, pages.url, '/', collector.url, () => waitForUploads(collector, 6))
+        await runPage(browser, pages.url, '/', collector.url, () => waitForUploads(collector, 7))
       ).sdkErrors;
     } finally {
       await pages.close();
@@ -86,11 +86,20 @@ describe.each(ENGINES)('stackless reports - real $name', (engine) => {
     expect(request.description ?? '').toMatch(/\.js:\d+/);
   });
 
-  it('`Promise.reject("x")` ships a frame named by the value, never an empty trace', () => {
+  it('`Promise.reject("x")` is reported at the call that rejected it, not as an empty trace', () => {
     const { crash } = find('E2E rejected string');
     expect(crash.exception.name).toBe('String');
     expect(crash.exception.frames.length).toBeGreaterThan(0);
-    expect(crash.exception.frames[0]?.data?.member).toBe('E2E rejected string');
+    expect(crash.exception.frames.some((f) => f.trace.includes('rejectsWithAString'))).toBe(true);
+    expect(crash.exception.frames.every((f) => !/rejectWithOrigin/.test(f.trace))).toBe(true);
+  });
+
+  it('`reject("x")` in a `new Promise` executor is reported at the executor that called it', () => {
+    const { crash } = find('E2E executor rejected');
+    expect(crash.exception.frames.some((f) => f.trace.includes('rejectsFromAnExecutor'))).toBe(
+      true,
+    );
+    expect(crash.exception.frames.every((f) => !/rejectExecutor/.test(f.trace))).toBe(true);
   });
 
   it('an Event rejection says what it was, not `{"isTrusted":true}`', () => {

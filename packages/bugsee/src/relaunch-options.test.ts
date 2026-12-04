@@ -177,6 +177,7 @@ const RESET_OPTIONS: readonly string[] = [
   'crashReporterExtra',
   'detectCrashes',
   'captureAsyncOrigins',
+  'captureRejectionOrigins',
   'detectHangs',
   'detectHttpErrors',
   'diskStatfs',

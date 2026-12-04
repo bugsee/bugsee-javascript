@@ -22,7 +22,9 @@ import {
   deriveRefreshMs,
   installAsyncOrigins,
   installNetworkCapture,
+  installRejectionOrigins,
   isTraceSuppression,
+  mergeOriginRecorders,
   type NetworkCapture,
   type TraceSample,
   type TraceSuppression,
@@ -530,6 +532,13 @@ export interface BugseeLaunchOptions {
    * and restores them on `stop()`. Only boolean `false` opts out. Default true.
    */
   captureAsyncOrigins?: boolean;
+  /**
+   * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('Object Not Found')`, `reject('x')` in a
+   * `new Promise` executor), so the report names the call site instead of just the string. Wraps the page's global `Promise` (its
+   * constructor, `reject` and `withResolvers`; an Error that has its own stack is never recorded) and restores it on `stop()`. It stays
+   * out when another library already replaced `Promise` (zone.js, core-js, Bluebird). Only boolean `false` opts out. Default true.
+   */
+  captureRejectionOrigins?: boolean;
   /** Report HTTP SERVER errors (500-599) as `error` reports, once per session per (method, templated URL, status); 4xx, transport failures and aborts are not reported (mobile parity). Default false. */
   detectHttpErrors?: boolean;
   /** Severity a crash report starts with. Default `blocker`. */
@@ -1138,7 +1147,7 @@ async function buildLaunch(
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
   // stackless rejection (BGSVIEWER-14) can be reported with where it was called from. Stopped with the client.
-  const asyncOrigins = resolveFailOnBoolean(options.captureAsyncOrigins, true)
+  const platformOrigins = resolveFailOnBoolean(options.captureAsyncOrigins, true)
     ? installAsyncOrigins({
         global: win,
         // One definition of "this stack has frames": the parser the report itself uses.
@@ -1146,6 +1155,15 @@ async function buildLaunch(
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       })
     : undefined;
+  // The rejection hook wraps the page's own `Promise`, so it lives in the realm of `win`; the recorders answer as one.
+  const rejectionOrigins = resolveFailOnBoolean(options.captureRejectionOrigins, true)
+    ? installRejectionOrigins({
+        global: win,
+        hasFrames: (stack) => parseStack(stack).length > 0,
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      })
+    : undefined;
+  const asyncOrigins = mergeOriginRecorders([platformOrigins, rejectionOrigins]);
   const originReporting =
     asyncOrigins === undefined ? undefined : createAsyncOriginReporting(asyncOrigins, parseStack);
 

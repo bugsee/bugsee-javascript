@@ -20,9 +20,14 @@ function throwsAString(): void {
   }, 0);
 }
 
-/** `Promise.reject('x')` nobody handles: no stack and no event location. */
+/** `Promise.reject('x')` nobody handles: no stack and no event location; the rejection hook records the call site. */
 function rejectsWithAString(): void {
   void Promise.reject('E2E rejected string');
+}
+
+/** The same through the `reject` callback of a `new Promise` executor. */
+function rejectsFromAnExecutor(): void {
+  void new Promise((_resolve, reject) => reject('E2E executor rejected'));
 }
 
 /** A rejection whose reason is an Event: JSON of an Event is `{"isTrusted":true}`. */
@@ -77,6 +82,7 @@ async function main(): Promise<void> {
   await reportsAnIframeError(client);
   throwsAString();
   rejectsWithAString();
+  rejectsFromAnExecutor();
   rejectsWithAnEvent();
   rejectsWithAnAggregate();
   await sleep(800); // let every `error` / `unhandledrejection` fire and the reports be built

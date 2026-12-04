@@ -2853,6 +2853,120 @@ describe('launch', () => {
     expect(w.count('unhandledrejection')).toBe(0);
   });
 
+  describe('rejection origin capture (captureRejectionOrigins)', () => {
+    const pageWindow = () => {
+      const w = fakeWindow();
+      const win = Object.assign(w.win, { Promise, Error });
+      return { w, win };
+    };
+    const crashFrom = async (put: unknown) => {
+      const files = unzipSync(
+        ((put as [string, HttpRequestOptions])[1] as HttpRequestOptions).body as Uint8Array,
+      );
+      return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as {
+        exception: {
+          name: string;
+          frames: { trace: string; function?: string; origin?: string }[];
+        };
+      };
+    };
+
+    it('wraps the page window Promise by default and restores it on stop', async () => {
+      const p = pageWindow();
+      const client = await launch('tok', baseOptions({ window: p.win, captureStore: memStore() }));
+      expect(p.win.Promise).not.toBe(Promise);
+      await client.stop();
+      expect(p.win.Promise).toBe(Promise);
+    });
+
+    it('leaves the Promise untouched when captureRejectionOrigins is false', async () => {
+      const p = pageWindow();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: p.win, captureStore: memStore(), captureRejectionOrigins: false }),
+      );
+      expect(p.win.Promise).toBe(Promise);
+    });
+
+    it('reports an unhandled string rejection at the call that rejected it, not as an unlocated string', async () => {
+      const p = pageWindow();
+      const transport = uploadTransport();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: p.win, transport, captureStore: memStore() }),
+      );
+      function loadRecord(): Promise<never> {
+        return p.win.Promise.reject('Object Not Found Matching Id:2');
+      }
+      const promise = loadRecord();
+      promise.catch(() => undefined);
+      p.w.emit('unhandledrejection', { reason: 'Object Not Found Matching Id:2', promise });
+      await vi.waitFor(() => {
+        expect(transport.mock.calls.some(([url]) => url === 'https://s3.test/put')).toBe(true);
+      });
+      const crash = await crashFrom(
+        transport.mock.calls.find(([url]) => url === 'https://s3.test/put'),
+      );
+      expect(crash.exception.frames.length).toBeGreaterThan(0);
+      expect(crash.exception.frames[0]?.origin).toBe('call');
+      expect(crash.exception.frames.some((f) => f.trace.includes('loadRecord'))).toBe(true);
+    });
+
+    it('does the same for an executor reject, and finds it again by the promise when the event reason differs', async () => {
+      const p = pageWindow();
+      const transport = uploadTransport();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: p.win, transport, captureStore: memStore() }),
+      );
+      function savePreferences(): Promise<never> {
+        return new p.win.Promise((_resolve, reject) => reject({ code: 'quota exceeded' }));
+      }
+      const promise = savePreferences();
+      promise.catch(() => undefined);
+      // A host that re-wraps the reason: only the promise still points at the origin.
+      p.w.emit('unhandledrejection', { reason: { wrapped: true }, promise });
+      await vi.waitFor(() => {
+        expect(transport.mock.calls.some(([url]) => url === 'https://s3.test/put')).toBe(true);
+      });
+      const crash = await crashFrom(
+        transport.mock.calls.find(([url]) => url === 'https://s3.test/put'),
+      );
+      expect(crash.exception.frames.some((f) => f.trace.includes('savePreferences'))).toBe(true);
+    });
+
+    it('a header-only Error (no frames by the report parser) is recorded and reported at its call site', async () => {
+      const p = pageWindow();
+      const transport = uploadTransport();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: p.win, transport, captureStore: memStore() }),
+      );
+      const headerOnly = Object.assign(new Error('header only'), { stack: 'Error: header only' });
+      function thrower(): Promise<never> {
+        return p.win.Promise.reject(headerOnly);
+      }
+      const promise = thrower();
+      promise.catch(() => undefined);
+      p.w.emit('unhandledrejection', { reason: headerOnly, promise });
+      await vi.waitFor(() => {
+        expect(transport.mock.calls.some(([url]) => url === 'https://s3.test/put')).toBe(true);
+      });
+      const crash = await crashFrom(
+        transport.mock.calls.find(([url]) => url === 'https://s3.test/put'),
+      );
+      expect(crash.exception.frames.some((f) => f.trace.includes('thrower'))).toBe(true);
+    });
+
+    it('stays out when the window Promise was replaced by someone else', async () => {
+      const w = fakeWindow();
+      class Zone extends (Promise as unknown as new () => object) {}
+      const win = Object.assign(w.win, { Promise: Zone, Error });
+      await launchTracked('tok', baseOptions({ window: win, captureStore: memStore() }));
+      expect(win.Promise).toBe(Zone);
+    });
+  });
+
   describe('async origin capture (captureAsyncOrigins)', () => {
     // A page window with a media element whose play() rejects with a stackless NotSupportedError (BGSVIEWER-14).
     const mediaWindow = () => {

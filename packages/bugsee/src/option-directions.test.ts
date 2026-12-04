@@ -115,6 +115,17 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'renderer option, forwarded to the browser read',
   },
   'nuxt:captureAsyncOrigins': { safe: 'n/a', why: 'forwarded to the browser read' },
+  'browser:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['browser', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
+  'bugsee:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the browser read above' },
+  'electron:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'renderer option, forwarded to the browser read',
+  },
+  'nuxt:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the browser read' },
   'browser:holdBlackout': {
     safe: 'on',
     why: 'INTERNAL silent hold (invalid => dark)',
