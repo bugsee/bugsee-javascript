@@ -36,7 +36,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.16",
-    "@changesets/cli": "^2.31.0",
+    "@changesets/cli": "^3.1.0",
     "@microsoft/api-extractor": "^7.60.2",
     "@size-limit/preset-small-lib": "^12.1.0",
     "@stryker-mutator/core": "^9.6.1",
