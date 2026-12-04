@@ -901,6 +901,7 @@ describe('createUnhandledRejectionProvider', () => {
       const requests = started(createUnhandledRejectionProvider(w.win));
       w.emit('unhandledrejection', { reason: revoked.proxy });
       expect(requests).toHaveLength(1);
+      expect(requests[0]?.report.summary).not.toMatch(/^Event/); // not mistaken for an Event
     });
 
     it('survives an Event whose fields throw', () => {
