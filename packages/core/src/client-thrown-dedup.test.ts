@@ -1,4 +1,4 @@
-import { Severity } from '@bugsee/protocol';
+import { BugseeOption, Severity } from '@bugsee/protocol';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
 import { asInternalClient, createClient } from './client';
@@ -22,6 +22,7 @@ function setup(
     captureRateLimit?: { limit: number; windowMs: number };
     onReportSite?: (error: unknown) => void;
     onError?: (error: unknown) => void;
+    isEnabled?: (option: string) => boolean;
   } = {},
 ) {
   let now = 0;
@@ -73,6 +74,31 @@ describe('createClient — one thrown object is one report across logException a
     expect(last().report.type).toBe('crash');
     expect(last().report.severity).toBe('blocker');
     expect((last().report.crash as CrashJson).handled).toBe(false);
+  });
+
+  it('logException({ uncaught: true }) honours detectCrashes: false — the handled error shape, not a crash', async () => {
+    const { client, last } = setup({ isEnabled: (option) => option !== BugseeOption.DetectCrash });
+    await asInternalClient(client).logException(new Error('crash detection off'), {
+      mechanism: 'uncaught',
+      uncaught: true,
+    });
+    expect(last().source).toEqual({ type: 'error', mechanism: 'uncaught' });
+    expect(last().report.type).toBe('error');
+    expect((last().report.crash as CrashJson).handled).toBe(true);
+  });
+
+  it('logException({ uncaught: true }) with an option gate that throws: reported as the handled error', async () => {
+    const onError = vi.fn();
+    const { client, last } = setup({
+      onError,
+      isEnabled: (option) => {
+        if (option === BugseeOption.DetectCrash) throw new Error('gate broke');
+        return true;
+      },
+    });
+    await asInternalClient(client).logException(new Error('gate'), { uncaught: true });
+    expect(last().report.type).toBe('error');
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'gate broke' }));
   });
 
   it('logException({ uncaught: true }) defaults the mechanism to uncaught', async () => {

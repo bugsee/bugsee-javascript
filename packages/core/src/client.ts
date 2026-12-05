@@ -274,7 +274,8 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
   /**
    * The caller RETHROWS the error to the host, where nothing catches it (a Service Worker event handler): report
    * it as the crash it is — trigger `crash`, `handled: false`, the crash severity default, mechanism `uncaught`
-   * unless given — exactly what the global detector would file, which then skips the same object.
+   * unless given — exactly what the global detector would file, which then skips the same object. Ignored while
+   * crash detection is off (`detectCrashes: false`): the report keeps the handled error shape.
    */
   uncaught?: boolean;
 }
@@ -803,6 +804,14 @@ function arrayCapture(
 export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const clock = options.clock ?? createSystemClock();
   const isEnabled = options.isEnabled ?? (() => true);
+  const crashDetectionOn = (): boolean => {
+    try {
+      return isEnabled(BugseeOption.DetectCrash);
+    } catch (error) {
+      onErrorSafe(error);
+      return false;
+    }
+  };
   const onError = options.onError ?? (() => {});
   // `onError` is the raw user callback, and the sites below call it from PROMISE callbacks where a throw
   // would surface as an unhandled rejection in the host application. Reporting a failure must never
@@ -1999,7 +2008,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
               options.stackParser ?? parseV8Stack,
               exceptionOptions?.callSite?.sdkFrames,
             );
-      const uncaught = exceptionOptions?.uncaught === true;
+      // Only while crash detection is on: `detectCrashes: false` is an opt-out of crash reports, so a wrapper's
+      // rethrow then stays the handled error it always was. A gate that cannot answer counts as off (as it does for
+      // the crash detectors, which it would not start).
+      const uncaught = exceptionOptions?.uncaught === true && crashDetectionOn();
       const crash = buildCrashJson(error, {
         parseStack: options.stackParser,
         handled: !uncaught,

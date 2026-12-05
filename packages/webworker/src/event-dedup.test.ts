@@ -63,7 +63,7 @@ afterEach(async () => {
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
 });
 
-function setup() {
+function setup(extra: { detectCrashes?: boolean } = {}) {
   const transport = uploadTransport();
   const s = fakeScope();
   const client = launch('tok', {
@@ -71,6 +71,7 @@ function setup() {
     scheduler: inertScheduler,
     captureNetwork: false,
     globalScope: s.scope,
+    ...extra,
   });
   clients.push(client);
   const waited: Promise<unknown>[] = [];
@@ -92,6 +93,22 @@ describe('withBugseeEvent + the worker global error detector', () => {
     await client.flush();
     expect(issues(transport).map((issue) => [issue.summary, issue.source])).toEqual([
       ['sw fetch handler boom', { type: 'crash', mechanism: 'uncaught' }],
+    ]);
+  });
+
+  it('with detectCrashes: false the wrapper files the handled error it always did, never a crash', async () => {
+    const { client, transport, s, event, settle } = setup({ detectCrashes: false });
+    const boom = new Error('crash detection is off');
+    expect(() =>
+      withBugseeEvent(client, () => {
+        throw boom;
+      })(event),
+    ).toThrow(boom);
+    s.emit('error', { error: boom, message: `Uncaught Error: ${boom.message}`, filename: 'sw.js' });
+    await settle();
+    await client.flush();
+    expect(issues(transport).map((issue) => [issue.summary, issue.source])).toEqual([
+      ['crash detection is off', { type: 'error', mechanism: 'uncaught' }],
     ]);
   });
 
