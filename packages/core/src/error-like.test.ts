@@ -57,10 +57,13 @@ describe('isErrorLike with Error.isError', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   // Node 22 has no `Error.isError`; stub it so the branch is exercised (and covered) on every runtime.
-  it('trusts the engine\'s Error.isError for a value no other check recognises', () => {
+  it("trusts the engine's Error.isError for a value no other check recognises", () => {
     const impostor = { name: 'Impostor' };
     const stub = vi.fn((candidate: unknown) => candidate === impostor);
-    vi.stubGlobal('Error', Object.assign(function E() {}, { isError: stub }));
+    vi.stubGlobal(
+      'Error',
+      Object.assign(function E() {}, { isError: stub }),
+    );
     expect(isErrorLike(impostor)).toBe(true);
     expect(stub).toHaveBeenCalledWith(impostor);
     expect(isErrorLike({ name: 'other' })).toBe(false);
