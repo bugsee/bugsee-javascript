@@ -2,10 +2,11 @@ import { Severity } from '@bugsee/protocol';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
 import { asInternalClient, createClient } from './client';
-import type { DetectionProvider } from './contracts';
+import type { CaptureStore, DetectionProvider } from './contracts';
 import type { CrashJson } from './crash';
 import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS } from './dedup';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
+import { createMemoryCaptureStore } from './memory-capture-store';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
 import { createReportingRequest, type ReportingRequest } from './reporting';
 import type { UploadPipeline } from './transport';
@@ -226,7 +227,12 @@ describe('createClient — one thrown object is one report across logException a
 // crash detector then meets the SAME object while that report is still unread, the one report is UPGRADED to the
 // crash it turned out to be. When the report has already been read, the detector's crash is filed as well: a crash
 // is never lost to the dedup.
-function built(options: { before?: (request: ReportingRequest) => ReportingRequest | null } = {}) {
+function built(
+  options: {
+    before?: (request: ReportingRequest) => ReportingRequest | null;
+    captureStore?: CaptureStore;
+  } = {},
+) {
   const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
   const markerTypes: string[] = []; // read AT put time: the marker may share objects with the live report
   const put = vi.fn<(marker: ReportMarker) => void>((marker) => {
@@ -244,6 +250,7 @@ function built(options: { before?: (request: ReportingRequest) => ReportingReque
     }),
     reportMarkers: { store, generation: 1 },
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+    ...(options.captureStore !== undefined ? { captureStore: options.captureStore } : {}),
   });
   if (options.before !== undefined) {
     client.setReportHandler({ before: options.before });
@@ -265,7 +272,12 @@ function built(options: { before?: (request: ReportingRequest) => ReportingReque
   }
   const uploaded = (): Uploaded[] =>
     enqueue.mock.calls.map(([bundle]) => (bundle as IdentifiedBundle).request as Uploaded);
-  return { client, detect, enqueue, put, markerTypes, uploaded };
+  const crashJsonOf = (index: number): CrashJson => {
+    const bundle = enqueue.mock.calls[index]?.[0] as IdentifiedBundle;
+    const files = unzipSync(bundle.body as Uint8Array);
+    return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as CrashJson;
+  };
+  return { client, detect, enqueue, put, markerTypes, uploaded, crashJsonOf };
 }
 
 describe('createClient — a crash detector upgrades the unread logException report of the same object', () => {
@@ -340,7 +352,34 @@ describe('createClient — a crash detector upgrades the unread logException rep
     const result = client.logException(error);
     detect(error);
     await result;
-    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+    // the copy keeps the default severity's provenance: the crash default, not the error one
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', severity: Severity.Blocker }),
+    ]);
+  });
+
+  it('an explicit severity equal to the error default is still explicit: kept by the upgrade', async () => {
+    const { client, detect, uploaded } = built();
+    const error = new Error('explicit high');
+    const result = client.logException(error, { severity: 'high' });
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', severity: Severity.High }),
+    ]);
+  });
+
+  it('a severity the handler chose on its copy is kept by the upgrade', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => ({ ...request, report: { ...request.report, severity: 'medium' } }),
+    });
+    const error = new Error('handler severity');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', severity: Severity.Medium }),
+    ]);
   });
 
   it('a report that already is a crash (uncaught: true) needs no upgrade and no second report', async () => {
@@ -363,6 +402,37 @@ describe('createClient — a crash detector upgrades the unread logException rep
     expect(markerTypes).toEqual(['error', 'crash']); // two incidents; the shipped error's marker was not rewritten
   });
 
+  it('TOO LATE, then the same object detected again: the filed crash is the one report, no third', async () => {
+    const { client, detect, uploaded } = built();
+    const error = new Error('rethrown late, seen twice');
+    await client.logException(error);
+    detect(error);
+    detect(error);
+    await client.flush();
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+
+  it('an assembly that FAILED shipped nothing: the crash detector files its own crash', async () => {
+    const store = createMemoryCaptureStore();
+    const snapshot = store.snapshot.bind(store);
+    let failures = 1;
+    store.snapshot = (...args) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('snapshot failed');
+      }
+      return snapshot(...args);
+    };
+    const { client, detect, uploaded } = built({ captureStore: store });
+    const error = new Error('logged, assembly failed, rethrown');
+    expect(await client.logException(error)).toEqual(expect.objectContaining({ ok: false }));
+    detect(error);
+    await client.flush();
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', source: { type: 'crash', mechanism: 'uncaught' } }),
+    ]);
+  });
+
   it('a report a handler froze cannot be upgraded: the crash is filed as well', async () => {
     const { client, detect, uploaded } = built({
       before: (request) =>
@@ -374,6 +444,83 @@ describe('createClient — a crash detector upgrades the unread logException rep
     await result;
     await client.flush();
     expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+
+  it('all or nothing: a request a handler froze (its report writable) is left exactly as it was', async () => {
+    const { client, detect, uploaded, crashJsonOf } = built({
+      before: (request) => Object.freeze({ ...request, report: { ...request.report } }),
+    });
+    const error = new Error('frozen request, writable report');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        severity: Severity.High,
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+      expect.objectContaining({ type: 'crash', source: { type: 'crash', mechanism: 'uncaught' } }),
+    ]);
+    expect(crashJsonOf(0).handled).toBe(true); // the shipped error is still a handled one
+  });
+
+  it('all or nothing: a frozen crash.json undoes the type already written', async () => {
+    const { client, detect, uploaded, crashJsonOf } = built({
+      before: (request) => ({
+        ...request,
+        report: {
+          ...request.report,
+          crash: Object.freeze({ ...(request.report.crash as CrashJson) }),
+        },
+      }),
+    });
+    const error = new Error('frozen crash.json');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+    expect(crashJsonOf(0).handled).toBe(true);
+  });
+});
+
+// A detector's own report of an object is remembered too, so a crash of that object reaching another detector later
+// upgrades it (a rejection that turned out to be a crash) instead of being dropped by the dedup.
+describe('createClient — a crash after a detector already reported the object', () => {
+  it('an unread rejection report is upgraded to the crash: one report', async () => {
+    const { client, detect, uploaded } = built();
+    const error = new Error('rejected, then thrown');
+    detect(error, 'error');
+    detect(error);
+    await client.flush();
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'crash',
+        severity: Severity.Blocker,
+        source: { type: 'crash', mechanism: 'uncaught' },
+      }),
+    ]);
+  });
+
+  it('a rejection report already read: the crash is filed as well', async () => {
+    const { client, detect, uploaded } = built();
+    const error = new Error('rejected, read, then thrown');
+    detect(error, 'error');
+    await client.flush();
+    detect(error);
+    await client.flush();
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+
+  it('a crash reported by a detector stays the one report when another crash detector meets it', async () => {
+    const { client, detect, uploaded } = built();
+    const error = new Error('two crash detectors');
+    detect(error);
+    detect(error);
+    await client.flush();
+    expect(uploaded().map((request) => request.type)).toEqual(['crash']);
   });
 });
 

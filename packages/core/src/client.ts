@@ -938,6 +938,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // reading them, after which an upgrade would no longer reach the bundle.
   const takenReports = new WeakMap<object, ReportingRequest>();
   const assemblyStarted = new WeakSet<ReportingRequest>();
+  const derivedAtSubmit = new WeakSet<ReportingRequest>();
   const liveIdentity = (): ReportIdentity => ({
     attributes: environment.getAllAttributes(),
     userIdentifier: environment.getUserIdentifier(),
@@ -1195,6 +1196,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       try {
         bundle = await assembleReport(request);
       } catch (error) {
+        assemblyStarted.add(request); // nothing ships for it: a crash detector must file its own crash
         lifecycle.emit(LifecycleEvents.ReportAssemblyFailed, { reportId: request.id, error });
         throw error;
       }
@@ -1539,32 +1541,64 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // read (assembly began, or an injected pipeline serialized it at hand-off): then the caller files the
   // detector's crash as well — a crash is never lost to the dedup, even at the price of a second report.
   // Contained: a detector must never throw because an upgrade failed.
+  // All or nothing: a write the report refuses (a handler froze part of it) undoes the ones already made, so the
+  // shipped report never says `crash` in one field and `error` in another.
   const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): boolean => {
     if (detected.source.type !== 'crash') {
       return true; // only a crash detector changes what the incident was
     }
     const taken = identifiable(thrown) ? takenReports.get(thrown) : undefined;
-    if (taken === undefined || taken.report.type === 'crash') {
-      return true; // a detector took it first, or the one report already is the crash
+    if (taken === undefined) {
+      return true; // the object was taken by a report nobody filed (vetoed): stay quiet behind the veto
     }
-    if (assemblyStarted.has(taken)) {
-      return false;
-    }
+    const undo: Array<() => void> = [];
     try {
       const { report } = taken;
-      (taken as { source: ReportingSource }).source = { ...detected.source };
+      if (report.type === 'crash') {
+        return true; // the one report already is the crash
+      }
+      if (assemblyStarted.has(taken)) {
+        return false;
+      }
+      const { type, severity, crash } = report;
       report.type = 'crash';
-      if (report.crash !== undefined && 'handled' in report.crash) {
-        report.crash.handled = false;
+      undo.push(() => {
+        report.type = type;
+      });
+      if (crash !== undefined && 'handled' in crash) {
+        const wasHandled = crash.handled;
+        crash.handled = false;
+        undo.push(() => {
+          crash.handled = wasHandled;
+        });
       }
-      if (hasDefaultSeverity(report) && report.severity === errorPriority) {
+      if (derivedAtSubmit.has(taken) && severity === errorPriority) {
         report.severity = crashPriority;
+        undo.push(() => {
+          report.severity = severity;
+        });
       }
+      (taken as { source: ReportingSource }).source = { ...detected.source };
       rewriteMarker(taken);
       return true;
     } catch (error) {
-      onErrorSafe(error); // a report that refuses the upgrade (a handler froze it): file the crash as well
+      onErrorSafe(error); // a report that refuses the upgrade: leave it as it was, and file the crash as well
+      for (const revert of undo.reverse()) {
+        neverThrow(revert, onErrorSafe);
+      }
       return false;
+    }
+  };
+  // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
+  // late for that, file its crash once). `derived`: its severity was the per-type default before the handler ran,
+  // tracked per submitted request so a handler that returns a COPY keeps the default's provenance.
+  const takeReport = (thrown: unknown, handled: ReportingRequest, derived: boolean): void => {
+    if (!identifiable(thrown)) {
+      return;
+    }
+    takenReports.set(thrown, handled);
+    if (derived) {
+      derivedAtSubmit.add(handled);
     }
   };
   const submitReport = (handled: ReportingRequest): Promise<UploadResult> => {
@@ -2014,13 +2048,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           : {}),
         ...(exceptionOptions?.labels !== undefined ? { labels: exceptionOptions.labels } : {}),
       });
+      const derived = hasDefaultSeverity(request.report);
       const handled = applyReportBefore(request);
       if (handled === null) {
         return Promise.resolve({ ok: false }); // vetoed by the report handler
       }
-      if (identifiable(error)) {
-        takenReports.set(error, handled); // a crash detector meeting this object may still upgrade it
-      }
+      takeReport(error, handled, derived); // a crash detector meeting this object may still upgrade it
       return submitReport(handled);
     },
 
@@ -2213,8 +2246,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           ) {
             return;
           }
+          const derived = hasDefaultSeverity(request.report);
           const handled = applyReportBefore(request);
           if (handled !== null) {
+            // A rejection report may still be upgraded by a later crash of the same object; a crash filed because the
+            // upgrade came too late now is the one report, so a repeat detection stays quiet.
+            takeReport(thrown, handled, derived);
             void submitReport(handled);
           }
         });
