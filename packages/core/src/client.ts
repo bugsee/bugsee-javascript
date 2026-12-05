@@ -949,6 +949,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const takenReports = new WeakMap<object, ReportingRequest | null>();
   const assemblyStarted = new WeakSet<ReportingRequest>();
   const derivedAtSubmit = new WeakSet<ReportingRequest>();
+  const upgrading = new WeakSet<ReportingRequest>(); // an upgrade decision is open (its filters are running)
   const liveIdentity = (): ReportIdentity => ({
     attributes: environment.getAllAttributes(),
     userIdentifier: environment.getUserIdentifier(),
@@ -1569,6 +1570,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return true; // only a crash detector changes what the incident was
     }
     const reverts: Array<() => void> = [];
+    let deciding = false;
     try {
       const { report } = taken;
       if (report.type === 'crash') {
@@ -1577,12 +1579,23 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (assemblyStarted.has(taken)) {
         return false;
       }
+      if (upgrading.has(taken)) {
+        return true; // a detection nested in the crash filters below: the open decision is the one that counts
+      }
+      upgrading.add(taken);
+      deciding = true;
+      const fields = report as unknown as Record<string, unknown>;
+      // Every own field, a non-enumerable one included: the serializer reads them by name, so a crash-time scrub must
+      // see (and be able to drop) each of them.
+      const own = Object.fromEntries(
+        Object.getOwnPropertyNames(fields).map((key) => [key, fields[key]]),
+      ) as unknown as typeof report;
       const { crash, severity } = report;
       const candidate: ReportingRequest = {
         ...taken,
         source: { ...detected.source },
         report: {
-          ...report,
+          ...own,
           type: 'crash',
           labels: [...report.labels],
           attributes: { ...report.attributes },
@@ -1622,9 +1635,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           target[key] = previous;
         });
       };
-      const fields = report as unknown as Record<string, unknown>;
       const next = accepted.report as unknown as Record<string, unknown>;
-      for (const key of Object.keys(fields)) {
+      for (const key of Object.getOwnPropertyNames(fields)) {
         if (!Object.hasOwn(next, key)) {
           remove(fields, key);
         }
@@ -1645,6 +1657,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         neverThrow(revert, onErrorSafe);
       }
       return false;
+    } finally {
+      if (deciding) {
+        upgrading.delete(taken);
+      }
     }
   };
   // Claim a thrown object for the dedup window: true when it is already taken. Every claim this client makes ends in

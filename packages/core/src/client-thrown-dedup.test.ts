@@ -614,6 +614,101 @@ describe('createClient — a crash detector upgrades the unread logException rep
     );
   });
 
+  it('a crash detection NESTED in the crash filters cannot commit an upgrade the outer decision vetoes', async () => {
+    let detectNested: (() => void) | undefined;
+    let calls = 0;
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') return request;
+        calls += 1;
+        detectNested?.(); // the same object, detected again while this decision is open
+        return null; // ...and the outer decision vetoes the crash
+      },
+    });
+    const error = new Error('nested detection');
+    detectNested = () => {
+      detect(error);
+      detect(error); // twice: the open decision stays guarded after the first nested call returns
+    };
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(calls).toBe(1); // the nested detection did not run the filters again
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+  });
+
+  it('once a decision closes, a LATER detection of the object gets its own decision', async () => {
+    let vetoes = 1;
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') return request;
+        if (vetoes > 0) {
+          vetoes -= 1;
+          return null; // the first crash decision vetoes
+        }
+        return request; // the next one accepts
+      },
+    });
+    const error = new Error('vetoed once, then accepted');
+    const result = client.logException(error);
+    detect(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+  });
+
+  it('a field the error-time handler made NON-ENUMERABLE is still scrubbed by a crash-time drop', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') {
+          Object.defineProperty(request.report, 'description', {
+            value: 'secret details',
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          });
+          return request;
+        }
+        const { description: _dropped, ...rest } = request.report;
+        return { ...request, report: rest };
+      },
+    });
+    const error = new Error('hidden description');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+    expect(uploaded()[0]).not.toHaveProperty('description');
+  });
+
+  it('a NON-ENUMERABLE field the crash-time handler keeps still ships with the crash', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type === 'error') {
+          Object.defineProperty(request.report, 'description', {
+            value: 'kept details',
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          });
+        }
+        return request;
+      },
+    });
+    const error = new Error('hidden but kept');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', description: 'kept details' }),
+    ]);
+  });
+
   it('a crash handler that freezes the report it was given and vetoes: the error still ships as the error', async () => {
     const { client, detect, uploaded, crashJsonOf } = built({
       before: (request) => {
