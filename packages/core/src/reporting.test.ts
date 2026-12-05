@@ -5,6 +5,7 @@ import {
   hasDefaultSeverity,
   parseSeverityName,
   type ReportingTriggerType,
+  thrownValueOf,
 } from './reporting';
 
 describe('createReportingRequest', () => {
@@ -140,5 +141,26 @@ describe('parseSeverityName', () => {
 
   it.each(['urgent', '', 3, undefined, null])('rejects %j', (value) => {
     expect(parseSeverityName(value)).toBeUndefined();
+  });
+});
+
+describe('thrownValueOf', () => {
+  it('returns the value a request was created from, kept off the request itself', () => {
+    const error = new Error('thrown');
+    const request = createReportingRequest({ source: { type: 'crash' }, thrown: error });
+    expect(thrownValueOf(request)).toBe(error);
+    expect('thrown' in request).toBe(false);
+    expect(Object.values(request)).not.toContain(error);
+  });
+
+  it('is undefined for a request created without one, and for a copy of a request', () => {
+    const request = createReportingRequest({ source: { type: 'crash' }, thrown: new Error('x') });
+    expect(thrownValueOf(createReportingRequest({ source: { type: 'crash' } }))).toBeUndefined();
+    expect(thrownValueOf({ ...request })).toBeUndefined();
+  });
+
+  it('keeps a primitive thrown value too', () => {
+    const request = createReportingRequest({ source: { type: 'crash' }, thrown: 'boom' });
+    expect(thrownValueOf(request)).toBe('boom');
   });
 });

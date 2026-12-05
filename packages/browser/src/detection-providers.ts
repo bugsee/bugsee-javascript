@@ -367,6 +367,8 @@ class WindowErrorProvider extends BrowserWindowDetectionProvider {
         summary,
         ...(description !== undefined ? { description } : {}),
         ...(crash !== undefined ? { crash } : {}),
+        // The object itself: when a wrapper already reported it with logException, this is not a second report.
+        ...(errorEvent.error != null ? { thrown: errorEvent.error } : {}),
       }),
     );
   }
@@ -450,6 +452,7 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
         ...(description !== undefined ? { description } : {}),
         ...(crash !== undefined ? { crash } : {}),
         ...(label !== undefined ? { labels: [label] } : {}),
+        thrown: reason, // the object itself: one already reported with logException is not reported again
       }),
     );
   }

@@ -1,31 +1,34 @@
-// Instance dedup: tag a thrown object with a hidden symbol on first capture so a
-// re-capture of the SAME instance (e.g. an error that propagates through several handlers) is a
-// no-op. Distinct from the signature-based 100 ms window dedup, which lives in the capture pipeline.
+// Instance dedup: remember a thrown object on first capture so a re-capture of the SAME instance is a no-op —
+// an error that propagates through several handlers, or one a wrapper captured with `logException` and
+// rethrew into the global `error` / `uncaughtException` detector. Distinct from the signature-based 100 ms
+// window dedup, which lives in the capture pipeline.
+//
+// A WeakSet, not a mark written onto the object: it holds nothing alive (an error that is collected leaves
+// the set with it), it works for a frozen error and for a Proxy whose traps throw, and it leaves the
+// application's object exactly as it was thrown.
 
-const ALREADY_CAUGHT = Symbol('bugsee.alreadyCaught');
+const caught = new WeakSet<object>();
+
+function identifiable(err: unknown): err is object {
+  return (typeof err === 'object' && err !== null) || typeof err === 'function';
+}
 
 /**
- * Returns whether `err` was already marked caught, and marks it if not. Non-object values (string,
- * number, null, …) can't be tagged, so they always report `false` (never deduped). Frozen/sealed
- * objects that reject tagging also report `false` (safer to re-capture than to silently drop).
+ * Returns whether `err` was already caught, and records it if not. A primitive (string, number, null, …)
+ * has no identity to remember, so it always reports `false` (never deduped).
  */
 export function checkOrSetAlreadyCaught(err: unknown): boolean {
-  if (err === null || (typeof err !== 'object' && typeof err !== 'function')) {
+  if (!identifiable(err)) {
     return false;
   }
-  const obj = err as Record<symbol, unknown>;
-  if (obj[ALREADY_CAUGHT]) {
+  if (caught.has(err)) {
     return true;
   }
-  try {
-    Object.defineProperty(obj, ALREADY_CAUGHT, {
-      value: true,
-      enumerable: false,
-      writable: false,
-      configurable: false,
-    });
-  } catch {
-    // Non-extensible/frozen object: can't tag it, so treat as not-yet-caught.
-  }
+  caught.add(err);
   return false;
+}
+
+/** Whether `err` was already caught, WITHOUT recording it (a primitive is never caught). */
+export function isAlreadyCaught(err: unknown): boolean {
+  return caught.has(err as object); // `has` of a primitive is simply false
 }

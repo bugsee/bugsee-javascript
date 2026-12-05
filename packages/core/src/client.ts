@@ -68,7 +68,7 @@ import {
   stackOf,
   stackWithHeader,
 } from './crash';
-import { checkOrSetAlreadyCaught } from './dedup';
+import { checkOrSetAlreadyCaught, isAlreadyCaught } from './dedup';
 import { createDetectionCoordinator } from './detection-coordinator';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createEnvironment } from './environment';
@@ -113,6 +113,7 @@ import {
   parseSeverityName,
   type ReportAttachmentInput,
   type ReportingRequest,
+  thrownValueOf,
 } from './reporting';
 import { type ContextProvider, ContextProviderToken, type RequestContext } from './request-context';
 import type { ServiceRegistrar, ServiceResolver } from './services';
@@ -1849,14 +1850,17 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (stopped || killed) {
         return Promise.resolve({ ok: false });
       }
-      // Instance dedup: a re-capture of the same thrown object is a no-op.
-      if (checkOrSetAlreadyCaught(error)) {
+      // Instance dedup: a re-capture of the same thrown object — by logException or by a detector (see the
+      // detection sink in launch) — is a no-op.
+      if (isAlreadyCaught(error)) {
         return Promise.resolve({ ok: false });
       }
-      // Storm self-protection: drop beyond the rolling capture rate.
+      // Storm self-protection: drop beyond the rolling capture rate. A dropped error is NOT recorded as
+      // caught, so a detector that meets it next (a wrapper rethrew it) still reports it.
       if (!rateLimiter.tryAcquire()) {
         return Promise.resolve({ ok: false });
       }
+      checkOrSetAlreadyCaught(error);
       // The caller's catch block is still on the stack RIGHT HERE and nowhere after here. Isolated: a
       // platform failing to read the live scope must never cost the report it was decorating.
       try {
@@ -2130,6 +2134,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       try {
         detectionCoordinator.start(context, isEnabled, (request) => {
+          // One thrown object is one report: a wrapper that captured it with logException and rethrew it
+          // (withBugseeEvent) hands the SAME object to the global error detector, whose report would be a
+          // second issue (a different type). Read off the ORIGINAL request, before a handler can replace it.
+          if (checkOrSetAlreadyCaught(thrownValueOf(request))) {
+            return;
+          }
           const handled = applyReportBefore(request);
           if (handled !== null) {
             void submitReport(handled);
