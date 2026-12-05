@@ -30,6 +30,7 @@ async function main(): Promise<void> {
   await navigator.serviceWorker.register(`/sw.js?collector=${encodeURIComponent(collector)}`);
   const worker = await controlled();
   await fetch('/boom').catch(() => undefined); // one request, one thrown error in the worker
+  worker.postMessage('crash'); // the control: an unwrapped throw the detector alone reports
   bridge.sdkErrors = await new Promise<string[]>((resolve) => {
     const channel = new MessageChannel();
     channel.port1.onmessage = (event) => resolve(event.data as string[]);

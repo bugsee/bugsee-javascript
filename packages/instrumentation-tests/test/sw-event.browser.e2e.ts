@@ -14,7 +14,7 @@ import {
 } from '@bugsee/e2e-kit';
 import { type Browser, chromium, firefox, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SW_BOOM_MESSAGE } from '../app/sw-event-constants';
+import { SW_BOOM_MESSAGE, SW_UNWRAPPED_MESSAGE } from '../app/sw-event-constants';
 import { bundleEntry, runPage, startPageServer, waitForUploads } from './support/browser-harness';
 
 const pagePath = fileURLToPath(new URL('../app/sw-event-scenario.ts', import.meta.url));
@@ -47,7 +47,7 @@ describe.each(ENGINES)('withBugseeEvent in a Service Worker - real $name', (engi
     const pages = await startPageServer(page, { assets: { '/sw.js': worker } });
     try {
       const run = await runPage(browser, pages.url, '/', collector.url, async () => {
-        await waitForUploads(collector, 1);
+        await waitForUploads(collector, 2);
         await new Promise((resolve) => setTimeout(resolve, LATE_UPLOAD_GRACE_MS));
       });
       sdkErrors = run.sdkErrors;
@@ -68,12 +68,14 @@ describe.each(ENGINES)('withBugseeEvent in a Service Worker - real $name', (engi
   });
 
   it('one thrown error is exactly one upload, the one the wrapper captured', () => {
-    const booms = bundles
-      .map((bundle) => bundle.request as RequestJson)
-      .filter((request) => request.summary === SW_BOOM_MESSAGE);
-    expect(booms.map((request) => request.source)).toEqual([
-      { type: 'error', mechanism: 'uncaught' },
+    // EVERY upload, not only those with the boom summary: a duplicate built from the event message would read differently.
+    const uploaded = bundles.map((bundle) => bundle.request as RequestJson);
+    const bySummary = uploaded.sort((a, b) => String(a.summary).localeCompare(String(b.summary)));
+    expect(bySummary.map((request) => [request.summary, request.source])).toEqual([
+      [SW_BOOM_MESSAGE, { type: 'error', mechanism: 'uncaught' }],
+      // The control: the worker's global error detector IS live, so the single boom upload is the dedup at work.
+      [SW_UNWRAPPED_MESSAGE, { type: 'crash', mechanism: 'uncaught' }],
     ]);
-    expect(collector.issues.filter((issue) => issue.summary === SW_BOOM_MESSAGE)).toHaveLength(1);
+    expect(collector.issues).toHaveLength(2);
   });
 });

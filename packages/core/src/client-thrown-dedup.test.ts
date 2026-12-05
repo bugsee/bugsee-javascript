@@ -28,6 +28,7 @@ function setup(options: { captureRateLimit?: { limit: number; windowMs: number }
   });
   client.addDetectionProvider(provider);
   client.launch();
+  expect(sink).toBeTypeOf('function'); // a never-wired sink would make every "not reported" below vacuous
   const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): void =>
     sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
   const types = (): string[] =>
@@ -108,6 +109,28 @@ describe('createClient — one thrown object is one report across logException a
     detect(error);
     expect(checkOrSetAlreadyCaught(error)).toBe(true);
     expect(types()).toEqual([]);
+  });
+
+  it('the detector reads the thrown value off the ORIGINAL request, before a report handler replaces it', async () => {
+    const { client, detect, types } = setup();
+    client.setReportHandler({
+      before: (request) => ({ ...request, report: { ...request.report } }),
+    });
+    const error = new Error('replaced by the handler');
+    detect(error);
+    detect(error);
+    expect(types()).toEqual(['crash']);
+    expect(await client.logException(error)).toEqual({ ok: false });
+  });
+
+  it('a vetoed detection report still took the object: a later logException of it is a no-op', async () => {
+    const { client, detect, report } = setup();
+    client.setReportHandler({ before: () => null });
+    const error = new Error('vetoed crash');
+    detect(error);
+    client.setReportHandler(null);
+    expect(await client.logException(error)).toEqual({ ok: false });
+    expect(report).not.toHaveBeenCalled();
   });
 
   it('a duplicate logException does not spend a rate-limit token', async () => {

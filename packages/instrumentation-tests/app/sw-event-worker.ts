@@ -3,7 +3,7 @@
 // platform still sees the failure, and the rethrow then reaches the worker's global `error` detector with the same object.
 // The page asks the worker for the SDK-internal errors it collected through a `message` round trip.
 import { launch, withBugseeEvent } from '@bugsee/webworker';
-import { SW_BOOM_MESSAGE } from './sw-event-constants';
+import { SW_BOOM_MESSAGE, SW_UNWRAPPED_MESSAGE } from './sw-event-constants';
 
 interface ExtendableEvent extends Event {
   waitUntil(promise: Promise<unknown>): void;
@@ -40,11 +40,18 @@ sw.addEventListener(
     }
   }),
 );
-sw.addEventListener('message', (event: ExtendableEvent & { ports: readonly MessagePort[] }) => {
-  // Settle every upload first, so the page reads the errors of a finished run.
-  event.waitUntil(
-    bugsee.flush().then(() => {
-      event.ports[0]?.postMessage(sdkErrors);
-    }),
-  );
-});
+sw.addEventListener(
+  'message',
+  (event: ExtendableEvent & { data: unknown; ports: readonly MessagePort[] }) => {
+    if (event.data === 'crash') {
+      // NOT wrapped: proves the global `error` detector is live here, so "one upload" above is the dedup, not a dead detector.
+      throw new Error(SW_UNWRAPPED_MESSAGE);
+    }
+    // Settle every upload first, so the page reads the errors of a finished run.
+    event.waitUntil(
+      bugsee.flush().then(() => {
+        event.ports[0]?.postMessage(sdkErrors);
+      }),
+    );
+  },
+);
