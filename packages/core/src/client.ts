@@ -1860,13 +1860,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (!rateLimiter.tryAcquire()) {
         return Promise.resolve({ ok: false });
       }
+      // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
+      // skip this object, and the incident would have no report at all. Hence `onErrorSafe` throughout.
       checkOrSetAlreadyCaught(error);
       // The caller's catch block is still on the stack RIGHT HERE and nowhere after here. Isolated: a
       // platform failing to read the live scope must never cost the report it was decorating.
       try {
         options.onReportSite?.(error);
       } catch (reportSiteError) {
-        onError(reportSiteError);
+        onErrorSafe(reportSiteError);
       }
       const message = isErrorLike(error) ? stringField(error, 'message') : describeThrown(error);
       // Structured crash.json: built from the Error's stack + per-frame debug-ids. handled: true —
@@ -1918,9 +1920,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       const domain = exceptionOptions?.domain;
       if (domain !== undefined) {
         if (typeof domain === 'string' && domain !== '') {
-          crashOptions.domain = capDomain(domain, onError);
+          crashOptions.domain = capDomain(domain, onErrorSafe);
         } else {
-          onError(
+          onErrorSafe(
             new Error('logException: ignoring invalid `domain` (expected a non-empty string)'),
           );
         }
@@ -1930,14 +1932,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         if (Number.isInteger(skipFrames) && skipFrames >= 0) {
           crashOptions.skipFrames = skipFrames;
         } else {
-          onError(
+          onErrorSafe(
             new Error(
               'logException: ignoring invalid `skipFrames` (expected a non-negative integer)',
             ),
           );
         }
       }
-      applyExceptionOptions(crash, crashOptions, onError);
+      applyExceptionOptions(crash, crashOptions, onErrorSafe);
       const request = createReportingRequest({
         source: { type: 'error', mechanism: exceptionOptions?.mechanism ?? 'programmatic' },
         summary: message,

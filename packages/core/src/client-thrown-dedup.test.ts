@@ -10,7 +10,13 @@ import type { TriggerPipeline } from './trigger-pipeline';
 // global `error` detector next; before, the detector reported it again as a crash, and the different report
 // type made it a second issue.
 
-function setup(options: { captureRateLimit?: { limit: number; windowMs: number } } = {}) {
+function setup(
+  options: {
+    captureRateLimit?: { limit: number; windowMs: number };
+    onReportSite?: (error: unknown) => void;
+    onError?: (error: unknown) => void;
+  } = {},
+) {
   const report = vi.fn<TriggerPipeline['report']>(async () => ({ ok: true }));
   let sink: ((request: ReportingRequest) => void) | undefined;
   const provider: DetectionProvider = {
@@ -131,6 +137,39 @@ describe('createClient — one thrown object is one report across logException a
     client.setReportHandler(null);
     expect(await client.logException(error)).toEqual({ ok: false });
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it('a throwing onReportSite AND a throwing onError still cost nothing: logException reports, never throws', async () => {
+    const { client, detect, types } = setup({
+      onReportSite: () => {
+        throw new Error('report-site failed');
+      },
+      onError: () => {
+        throw new Error('the error sink failed too');
+      },
+    });
+    const error = new Error('marked before the report site ran');
+    expect(await client.logException(error)).toEqual({ ok: true });
+    detect(error); // the rethrow: the one report already exists
+    expect(types()).toEqual(['error']);
+  });
+
+  // Every option warning raised AFTER the mark goes through the error sink: a throwing sink there must not throw
+  // out of logException either (the object is already taken, so the rethrow's detector would skip it).
+  it.each([
+    ['an invalid domain', { domain: '' }],
+    ['an over-long domain', { domain: 'd'.repeat(10_000) }],
+    ['an invalid skipFrames', { skipFrames: -1 }],
+    ['skipFrames beyond the stack', { skipFrames: 10_000 }],
+  ])('%s with a throwing onError: still reported, never thrown', async (_label, exceptionOptions) => {
+    const onError = vi.fn(() => {
+      throw new Error('the error sink failed');
+    });
+    const { client, types } = setup({ onError });
+    const error = new Error('options warned');
+    await expect(client.logException(error, exceptionOptions)).resolves.toEqual({ ok: true });
+    expect(onError).toHaveBeenCalled();
+    expect(types()).toEqual(['error']);
   });
 
   it('a duplicate logException does not spend a rate-limit token', async () => {
