@@ -2879,6 +2879,33 @@ describe('launch', () => {
       expect(w.count('unhandledrejection')).toBe(0);
     });
 
+    it('a launch that waits for one in flight buffers from its own call: when that launch fails, it reports what was raised meanwhile', async () => {
+      const w = fakeWindow();
+      const failing = launch(
+        'tok',
+        baseOptions({
+          window: w.win,
+          transport: () => Promise.reject(new Error('x')),
+          captureStore: undefined,
+          clock: {
+            now: () => {
+              throw new Error('boom');
+            },
+          } as never,
+        }),
+      );
+      const transport = uploadTransport();
+      const waiting = launch(
+        'tok',
+        baseOptions({ window: w.win, transport, captureStore: memStore() }),
+      );
+      // Raised while the first launch is still in flight: the failed launch drops what it buffered, the waiter must not.
+      w.emit('error', { error: new Error('raised in flight'), message: 'raised in flight' });
+      await expect(failing).rejects.toBeDefined();
+      clients.push(await waiting);
+      expect((await summaryOf(transport)).exception.reason).toBe('raised in flight');
+    });
+
     it('releases the buffering listeners when the launch fails or is a repeat', async () => {
       const w = fakeWindow();
       const first = await launchTracked(

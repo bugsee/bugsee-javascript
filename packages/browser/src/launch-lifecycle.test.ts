@@ -130,6 +130,16 @@ function countingIdb(real: IDBFactory) {
   return { idb, open: () => open };
 }
 
+// The real-browser shape of a launch: no injected probe and the window's navigator IS the global one, so the build also awaits the
+// async environment (UA client hints) after the device id, i.e. it yields twice before the client exists. With an injected probe it
+// yields once, and same-depth waits resume in call order, which hid the race.
+const browserLike = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptions =>
+  opts({
+    systemProbe: undefined,
+    window: { ...fakeTarget().target, navigator: globalThis.navigator } as unknown as Window,
+    ...over,
+  });
+
 const live: Bugsee[] = [];
 afterEach(async () => {
   await Promise.all(live.splice(0).map((c) => c.stop()));
@@ -198,6 +208,134 @@ describe('status', () => {
     expect(again).toBe(first);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(getStatus()).toBe(BugseeStatus.Launched);
+  });
+
+  // The build awaits (the device id) before the client exists, so a check of the carrier's client alone let a second call
+  // that arrived meanwhile build a SECOND client: two sessions, every error reported twice, no warning.
+  it('concurrent launches build ONE client: the later calls wait for the launch in flight and get it back with the warning', async () => {
+    const onErrors = [vi.fn(), vi.fn(), vi.fn()];
+    const clients = await Promise.all(
+      onErrors.map((onError) => launch('tok', browserLike({ onError }))),
+    );
+    live.push(...clients);
+    expect(clients[1]).toBe(clients[0]);
+    expect(clients[2]).toBe(clients[0]);
+    expect(onErrors[0]).not.toHaveBeenCalled(); // the call that built it is not a repeat
+    for (const onError of onErrors.slice(1)) {
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(String(onError.mock.calls[0]?.[0])).toContain('called more than once');
+    }
+    expect(getStatus()).toBe(BugseeStatus.Launched);
+    expect(getCarrier().pendingLaunch).toBeUndefined(); // the slot is released once the launch settles
+  });
+
+  it('concurrent launches on a custom carrier wait for the launch in flight on THAT carrier', async () => {
+    const carrier = {};
+    const onError = vi.fn();
+    const [a, b] = await Promise.all([
+      launch('tok', browserLike({ carrier })),
+      launch('tok', browserLike({ carrier, onError })),
+    ]);
+    live.push(a);
+    expect(b).toBe(a);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(getStatus(carrier)).toBe(BugseeStatus.Launched);
+    expect(getCarrier(carrier).pendingLaunch).toBeUndefined();
+  });
+
+  it('a repeat call is settled at call time: a stop() before its build would have resumed cannot make it build a second client', async () => {
+    const first = await track('tok', browserLike());
+    const onError = vi.fn();
+    const repeat = launch('tok', browserLike({ onError })); // a repeat: `first` owns the slot now
+    await first.stop();
+    const next = await track('tok', browserLike());
+    const repeated = await repeat;
+    live.push(repeated);
+    expect(repeated).toBe(first); // handed the client that was live when it was called, not a client of its own
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]?.[0])).toContain('called more than once');
+    expect(await launch('tok', browserLike({ onError: () => {} }))).toBe(next); // `next` is still the singleton
+  });
+
+  it('a settled launch left on the carrier is waited for once, never spun on: the launch goes ahead and builds', async () => {
+    const carrier = {};
+    let reads = 0;
+    const stale = Promise.resolve();
+    Object.defineProperty(getCarrier(carrier), 'pendingLaunch', {
+      configurable: true,
+      get() {
+        reads += 1;
+        // A loop that re-awaits the same settled promise would spin on microtasks (no timer could end the test): fail it instead.
+        if (reads > 20) throw new Error('spinning on a settled pending launch');
+        return stale;
+      },
+      set() {}, // the stale slot stays, as if its owner never released it
+    });
+    const onError = vi.fn();
+    const client = await launch('tok', browserLike({ carrier, onError }));
+    live.push(client);
+    expect(client.getStatus()).toBe(BugseeStatus.Launched);
+    expect(onError).not.toHaveBeenCalled();
+    expect(reads).toBe(3); // the first look, the re-check after waiting, the release's own look (the claim only writes)
+  });
+
+  it('a launch that arrives while another is in flight claims nothing: the status and the pending launch stay the first one', async () => {
+    const first = launchCore('tok', browserLike());
+    const pending = getCarrier().pendingLaunch;
+    expect(pending).toBeDefined();
+    const second = launchCore('tok', browserLike({ onError: () => {} }));
+    expect(getCarrier().pendingLaunch).toBe(pending); // not overwritten by the waiting call
+    expect(getStatus()).toBe(BugseeStatus.Launching);
+    const [a, b] = await Promise.all([first, second]);
+    live.push(a.client);
+    expect(b.client).toBe(a.client);
+    expect(a.internals).toBeDefined();
+    expect(b.internals).toBeUndefined(); // the repeat call wires nothing of its own
+  });
+
+  it('a failed launch in flight releases the slot: a concurrent launch then builds its own client', async () => {
+    const bad = browserLike({ persist: true });
+    Object.defineProperty(bad, 'indexedDB', {
+      get(): IDBFactory {
+        throw new Error('no idb');
+      },
+    });
+    const onError = vi.fn();
+    const [failed, next] = await Promise.allSettled([
+      launchCore('tok', bad),
+      launch('tok', browserLike({ onError })),
+    ]);
+    expect(failed.status).toBe('rejected');
+    expect(next.status).toBe('fulfilled');
+    const client = (next as PromiseFulfilledResult<Bugsee>).value;
+    live.push(client);
+    expect(client.getStatus()).toBe(BugseeStatus.Launched);
+    expect(onError).not.toHaveBeenCalled(); // it was not a repeat: the first never produced a client
+    expect(getStatus()).toBe(BugseeStatus.Launched);
+    expect(getCarrier().pendingLaunch).toBeUndefined();
+  });
+
+  it.each([
+    ['the default carrier', undefined],
+    ['a custom carrier', {}],
+  ])('two callers waiting on a failed launch on %s do not both build: the first to resume claims the slot, the other waits for it', async (_, carrier) => {
+    const bad = browserLike({ persist: true, carrier });
+    Object.defineProperty(bad, 'indexedDB', {
+      get(): IDBFactory {
+        throw new Error('no idb');
+      },
+    });
+    const later = [vi.fn(), vi.fn()];
+    const [failed, ...rest] = await Promise.allSettled([
+      launchCore('tok', bad),
+      ...later.map((onError) => launch('tok', browserLike({ onError, carrier }))),
+    ]);
+    expect(failed?.status).toBe('rejected');
+    const [b, c] = rest.map((r) => (r as PromiseFulfilledResult<Bugsee>).value);
+    live.push(b as Bugsee);
+    expect(c).toBe(b);
+    expect(later[0]).not.toHaveBeenCalled();
+    expect(later[1]).toHaveBeenCalledTimes(1);
   });
 
   it('stopping a client that no longer owns the slot leaves the newer client and its status alone', async () => {
