@@ -5,13 +5,18 @@
     "test:unit": {
       // The spec-drift guard reads every product source file and the vendored spec tooling, so its cache key must too: a
       // hash that ignored them served a stale pass after a literal was added to another package. The mechanism-name guard
-      // also scans every package's tests/e2e apps and the samples, so those are inputs too.
+      // scans EVERY code file under packages/ and samples/ (not only src/), so those are inputs too, with the same
+      // generated/vendored dirs it skips excluded (turbo does not apply .gitignore here: a bare packages/** hashed ~37k
+      // node_modules files).
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/*/src/**",
-        "$TURBO_ROOT$/packages/*/test/**",
-        "$TURBO_ROOT$/packages/*/app/**",
-        "$TURBO_ROOT$/samples/**",
+        "$TURBO_ROOT$/packages/**/*.{ts,tsx,js,mjs,cjs,vue,svelte,astro}",
+        "$TURBO_ROOT$/samples/**/*.{ts,tsx,js,mjs,cjs,vue,svelte,astro}",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/dist/**",
+        "!$TURBO_ROOT$/**/coverage/**",
+        "!$TURBO_ROOT$/**/.{turbo,next,nuxt,output,svelte-kit,astro,angular}/**",
         "$TURBO_ROOT$/packages/protocol/spec/**",
         "$TURBO_ROOT$/scripts/spec-snapshot/**"
       ]
