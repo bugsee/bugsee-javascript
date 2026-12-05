@@ -239,6 +239,15 @@ describe('createClient — one thrown object is one report across logException a
     expect(types()).toEqual(['error']);
   });
 
+  it("an object another client claimed (a relaunch) is not a veto here: this client's crash is filed", () => {
+    const first = setup();
+    const error = new Error('logged by the previous client');
+    void first.client.logException(error);
+    const second = setup();
+    second.detect(error);
+    expect(second.types()).toEqual(['crash']);
+  });
+
   it('a duplicate logException does not spend a rate-limit token', async () => {
     const { client, types } = setup({ captureRateLimit: { limit: 2, windowMs: 60_000 } });
     const error = new Error('once');
@@ -478,12 +487,195 @@ describe('createClient — a crash detector upgrades the unread logException rep
     for (let i = 0; i < 10; i += 1) await Promise.resolve(); // the refusal settles
     open();
     await client.flush();
+    expect(uploaded()).toHaveLength(101);
     detect(refused); // the same object, now thrown as a crash
     await client.flush();
-    const crashes = uploaded().filter((request) => request.type === 'crash');
-    expect(crashes).toEqual([
-      expect.objectContaining({ source: { type: 'crash', mechanism: 'uncaught' } }),
+    expect(uploaded()).toHaveLength(102); // exactly one more report: the crash, not an upgraded error
+    expect(uploaded().at(-1)).toEqual(
+      expect.objectContaining({
+        type: 'crash',
+        source: { type: 'crash', mechanism: 'uncaught' },
+      }),
+    );
+  });
+
+  it('an in-place, type-gated severity the handler chose for the error survives the upgrade', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type === 'error') {
+          request.report.severity = 'medium';
+        }
+        return request;
+      },
+    });
+    const error = new Error('medium in place');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', severity: Severity.Medium }),
     ]);
+  });
+
+  it('a crash handler that pushes a label and then vetoes leaves the pending error untouched', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') return request;
+        request.report.labels.push('crash-only');
+        request.report.attributes.crashOnly = true;
+        return null;
+      },
+    });
+    const error = new Error('pushed then vetoed');
+    const result = client.logException(error, { labels: ['boundary'] });
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        labels: ['boundary'],
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+  });
+
+  it('a crash handler that sets an attribute and then vetoes: the pending error does not carry it', async () => {
+    const { client, detect } = built();
+    let shipped: Record<string, unknown> | undefined;
+    client.setReportHandler({
+      before: (request) => {
+        if (request.report.type !== 'crash') return request;
+        request.report.attributes.crashOnly = true;
+        return null;
+      },
+      after: (request) => {
+        shipped = { ...request.report.attributes };
+      },
+    });
+    const error = new Error('attribute then vetoed');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(shipped).toEqual({});
+  });
+
+  it('a refused upgrade removes a field the accepted copy ADDED (not left behind as undefined)', async () => {
+    const { client, detect } = built();
+    let keys: string[] | undefined;
+    client.setReportHandler({
+      before: (request) =>
+        request.report.type === 'crash'
+          ? { ...request, report: { ...request.report, email: 'crash@example.test' } }
+          : Object.freeze({ ...request }), // the request is frozen: adopting `source` is refused, after `email`
+      after: (request) => {
+        if (request.report.type === 'error') {
+          keys = Object.keys(request.report); // the restored error, not the crash filed beside it
+        }
+      },
+    });
+    const error = new Error('added then refused');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(keys).toBeDefined();
+    expect(keys).not.toContain('email');
+  });
+
+  it('a refused upgrade restores a field the accepted copy DROPPED', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') {
+          return Object.freeze({ ...request }); // the request is frozen: adopting `source` is refused, after the drop
+        }
+        const { description: _dropped, ...rest } = request.report;
+        return { ...request, report: rest };
+      },
+    });
+    const error = new Error('dropped then refused');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded()[0]).toEqual(
+      expect.objectContaining({
+        type: 'error',
+        description: expect.stringContaining('dropped then refused'),
+      }),
+    );
+  });
+
+  it('a crash handler that freezes the report it was given and vetoes: the error still ships as the error', async () => {
+    const { client, detect, uploaded, crashJsonOf } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') return request;
+        Object.freeze(request.report);
+        return null;
+      },
+    });
+    const error = new Error('frozen then vetoed');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'error' })]);
+    expect(crashJsonOf(0).handled).toBe(true);
+  });
+
+  it('a read-only, UNCHANGED field (id) neither blocks an accepted upgrade nor a veto', async () => {
+    const readOnlyId = (request: ReportingRequest): ReportingRequest => {
+      if (request.report.type === 'error') {
+        Object.defineProperty(request.report, 'id', { value: request.report.id, writable: false });
+      }
+      return request;
+    };
+    const accepted = built({ before: readOnlyId });
+    const error = new Error('read-only id, accepted');
+    const result = accepted.client.logException(error);
+    accepted.detect(error);
+    await result;
+    expect(accepted.uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+
+    const vetoed = built({
+      before: (request) => (request.report.type === 'crash' ? null : readOnlyId(request)),
+    });
+    const other = new Error('read-only id, vetoed');
+    const second = vetoed.client.logException(other);
+    vetoed.detect(other);
+    await second;
+    expect(vetoed.uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+    expect(vetoed.crashJsonOf(0).handled).toBe(true);
+  });
+
+  it("the handler whose before accepted the crash is the one whose after runs (the error's handler's does not)", async () => {
+    const { client, detect } = built();
+    const afterA = vi.fn();
+    const afterB = vi.fn();
+    client.setReportHandler({ before: (request) => request, after: afterA });
+    const error = new Error('handler replaced before the rethrow');
+    const result = client.logException(error);
+    client.setReportHandler({ before: (request) => request, after: afterB });
+    detect(error);
+    await result;
+    expect(afterA).not.toHaveBeenCalled();
+    expect(afterB).toHaveBeenCalledTimes(1);
+    expect((afterB.mock.calls[0]?.[0] as ReportingRequest).report.type).toBe('crash');
+  });
+
+  it('a replacing handler WITHOUT after: no after runs for the upgraded crash', async () => {
+    const { client, detect } = built();
+    const afterA = vi.fn();
+    client.setReportHandler({ before: (request) => request, after: afterA });
+    const error = new Error('replaced by a handler without after');
+    const result = client.logException(error);
+    client.setReportHandler({ before: (request) => request });
+    detect(error);
+    await result;
+    expect(afterA).not.toHaveBeenCalled();
   });
 
   it('a crash the before handler vetoes is not made by upgrading: the logged error stays as it was', async () => {
@@ -690,7 +882,7 @@ describe('createClient — a crash detector upgrades the unread logException rep
     expect(crashJsonOf(0).handled).toBe(true); // the shipped error is still a handled one
   });
 
-  it('all or nothing: a frozen crash.json undoes the type already written', async () => {
+  it('a frozen crash.json does not block the upgrade: the crash carries its own copy, handled false', async () => {
     const { client, detect, uploaded, crashJsonOf } = built({
       before: (request) => ({
         ...request,
@@ -705,8 +897,8 @@ describe('createClient — a crash detector upgrades the unread logException rep
     detect(error);
     await result;
     await client.flush();
-    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
-    expect(crashJsonOf(0).handled).toBe(true);
+    expect(uploaded().map((request) => request.type)).toEqual(['crash']);
+    expect(crashJsonOf(0).handled).toBe(false);
   });
 });
 
