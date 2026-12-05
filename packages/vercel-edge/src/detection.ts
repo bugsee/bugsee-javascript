@@ -11,6 +11,7 @@ import {
   neverThrow,
   parseV8Stack,
   plainRejectionValue,
+  rejectedAtDescription,
   rejectionLabel,
   stackOf,
   stringField,
@@ -66,7 +67,6 @@ function crashOf(value: unknown, enrichFrames?: FrameEnricher): CrashJson | unde
 }
 
 // How many call-site frames the description spells out (crash.json carries them all).
-const MAX_CALL_FRAMES = 10;
 
 class EdgeUnhandledRejectionProvider extends DetectionProviderBase {
   readonly name = 'edge-unhandled-rejection';
@@ -106,14 +106,7 @@ class EdgeUnhandledRejectionProvider extends DetectionProviderBase {
     // Nothing located it: say what it was, and label the structure of the reason (searchable; no built-in list of noisy sources).
     const crash = crashOf(reason, this.#origins?.enrichFrames);
     // The recorder's call-site frames say WHERE a stackless reason was rejected: in words too, for a reader of the description.
-    const calledAt = (crash?.exception.frames ?? []).filter((frame) => frame.origin === 'call');
-    const where =
-      calledAt.length === 0
-        ? undefined
-        : `Rejected at:\n${calledAt
-            .slice(0, MAX_CALL_FRAMES)
-            .map((frame) => `    ${frame.trace}`)
-            .join('\n')}`;
+    const where = rejectedAtDescription(crash);
     // A located rejection does not also claim "the code that rejected it cannot be named".
     const description = described.description ?? where ?? unlocatedRejectionLine(reason);
     const label = rejectionLabel(raw); // none for an Error: it carries its own stack

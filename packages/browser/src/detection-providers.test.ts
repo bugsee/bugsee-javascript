@@ -1,4 +1,8 @@
-import { createAsyncOriginReporting, installAsyncOrigins } from '@bugsee/capture';
+import {
+  createAsyncOriginReporting,
+  installAsyncOrigins,
+  installRejectionOrigins,
+} from '@bugsee/capture';
 import type { Client, CrashJson, ReportingRequest } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -695,7 +699,7 @@ describe('createWindowErrorProvider', () => {
       const requests = started(createWindowErrorProvider(w.win));
       w.emit('error', { error: outer, message: 'outer', ...location });
       const crash = requests[0]?.report.crash as CrashJson;
-      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['cause']);
+      expect(crash.exception.cause?.frames).toEqual([]); // no location borrowed from the event, and no marker either
     });
 
     it('without a filename the thrown value alone describes it (no invented location)', () => {
@@ -1142,6 +1146,36 @@ describe('async origin (a stackless platform rejection reported WITH its call si
       'Target: <video id="hero"> networkState=3 readyState=0',
     );
     recorder.stop();
+  });
+
+  it('a STRING rejection the hook located: the description says "Rejected at:", never "cannot be named", even when the event promise is a derived one', () => {
+    const fake = { Promise, Error };
+    const recorder = installRejectionOrigins({ global: fake });
+    const origins = createAsyncOriginReporting(
+      recorder as NonNullable<typeof recorder>,
+      parseStack,
+    );
+    function rejectsWithAString(): Promise<never> {
+      return fake.Promise.reject('Object Not Found Matching Id:2');
+    }
+    const derived = rejectsWithAString().then((value) => value);
+    derived.catch(() => undefined);
+    const w = fakeWindow();
+    const requests = started(createUnhandledRejectionProvider(w.win, origins));
+    w.emit('unhandledrejection', {
+      reason: 'Object Not Found Matching Id:2',
+      promise: derived,
+    });
+    const report = (requests[0] as ReportingRequest).report;
+    expect(report.description).toContain('Rejected at:');
+    expect(report.description).toContain('rejectsWithAString');
+    expect(report.description).not.toContain('cannot be named');
+    expect(
+      (report.crash as CrashJson).exception.frames.some(
+        (f) => f.origin === 'call' && f.trace.includes('rejectsWithAString'),
+      ),
+    ).toBe(true);
+    recorder?.stop();
   });
 
   it('treats a header-only stack (Chromium async DOMException) as stackless: the description still names the call site and the target', async () => {

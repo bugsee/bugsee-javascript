@@ -284,10 +284,9 @@ export function installRejectionOrigins(
             if (origin !== undefined && lookup(reason) === undefined) remember(reason, origin);
           } else if (origin !== undefined) {
             remember(reason, origin); // text: the event's own promise is the truth, over whatever the same text recorded before
-          } else {
-            // A text reason whose promise nobody recorded is another rejection that happens to read the same: it inherits nothing.
-            ring.delete(keyOf(reason));
           }
+          // else: the event's promise is not one we recorded (an async function's own promise, a `.then()` derivative): the text ring entry stays
+          // as the fallback. A native rejection with identical text could borrow it, which is far rarer than losing every wrapped rejection.
         } catch {
           // ignore
         }

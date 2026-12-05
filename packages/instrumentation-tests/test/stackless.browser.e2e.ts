@@ -50,7 +50,7 @@ describe.each(ENGINES)('stackless reports - real $name', (engine) => {
     const pages = await startPageServer(script, { assets: {}, pages: {} });
     try {
       sdkErrors = (
-        await runPage(browser, pages.url, '/', collector.url, () => waitForUploads(collector, 7))
+        await runPage(browser, pages.url, '/', collector.url, () => waitForUploads(collector, 8))
       ).sdkErrors;
     } finally {
       await pages.close();
@@ -100,6 +100,15 @@ describe.each(ENGINES)('stackless reports - real $name', (engine) => {
       true,
     );
     expect(crash.exception.frames.every((f) => !/rejectExecutor/.test(f.trace))).toBe(true);
+  });
+
+  it('a string rejected inside an `async` function is still reported at that function, in the frames AND the description', () => {
+    const { request, crash } = find('E2E async rejected 17');
+    expect(crash.exception.frames.some((f) => f.trace.includes('rejectsFromAnAsyncFunction'))).toBe(
+      true,
+    );
+    expect(request.description ?? '').toContain('rejectsFromAnAsyncFunction');
+    expect(request.description ?? '').not.toContain('cannot be named');
   });
 
   it('an Event rejection says what it was, not `{"isTrusted":true}`', () => {

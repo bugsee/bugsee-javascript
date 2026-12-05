@@ -30,6 +30,11 @@ function rejectsFromAnExecutor(): void {
   void new Promise((_resolve, reject) => reject('E2E executor rejected'));
 }
 
+/** An `async` function that returns a rejected promise: the event's promise is the async function's own, not the one `Promise.reject` made. */
+async function rejectsFromAnAsyncFunction(): Promise<never> {
+  return Promise.reject('E2E async rejected 17');
+}
+
 /** A rejection whose reason is an Event: JSON of an Event is `{"isTrusted":true}`. */
 function rejectsWithAnEvent(): void {
   // A REAL image-load failure: the browser fires an `error` Event at the <img>, and the app hands that very event to `reject`.
@@ -83,6 +88,7 @@ async function main(): Promise<void> {
   throwsAString();
   rejectsWithAString();
   rejectsFromAnExecutor();
+  void rejectsFromAnAsyncFunction();
   rejectsWithAnEvent();
   rejectsWithAnAggregate();
   await sleep(800); // let every `error` / `unhandledrejection` fire and the reports be built

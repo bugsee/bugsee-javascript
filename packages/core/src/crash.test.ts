@@ -1063,11 +1063,12 @@ describe('buildCrashJson — hostile and degenerate values (batch 0)', () => {
       expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['f']);
     });
 
-    it('marks a frameless cause too', () => {
+    it('does NOT mark a frameless cause: the worker signs the cause chain, and a message with an id would split issues', () => {
       const outer = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
       (outer as { cause?: unknown }).cause = errorWith('Error', 'inner', undefined);
       const crash = buildCrashJson(outer, { parseStack: parseV8Stack });
-      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['inner']);
+      expect(crash.exception.cause?.frames).toEqual([]);
+      expect(crash.exception.frames[0]?.trace).toContain('at f ');
     });
   });
 });

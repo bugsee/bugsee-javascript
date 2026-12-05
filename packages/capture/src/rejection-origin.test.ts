@@ -451,17 +451,25 @@ describe('installRejectionOrigins — boundaries', () => {
     expect(recorder?.originOf('dup')).not.toBe(mine);
   });
 
-  it('a text reason whose promise has NO recorded origin does not inherit an unrelated rejection with the same text', () => {
+  it('a text reason whose event promise is NOT one we recorded keeps the text-ring origin (async function, .then derivative)', async () => {
     const { recorder, global } = install();
-    function handledElsewhere(): void {
-      global.Promise.reject('Not Found').catch(() => undefined);
+    async function loadRecord(): Promise<never> {
+      return global.Promise.reject('Object Not Found Matching Id:2');
     }
-    handledElsewhere();
-    expect(recorder?.originOf('Not Found')).toBeDefined();
-    const unrelated = Native.reject('Not Found'); // a native rejection nobody recorded
-    swallow(unrelated);
-    recorder?.adoptPromise('Not Found', unrelated);
-    expect(recorder?.originOf('Not Found')).toBeUndefined();
+    const outer = loadRecord(); // the event's promise is this one, not the inner reject
+    swallow(outer);
+    const inner = recorder?.originOf('Object Not Found Matching Id:2');
+    expect(inner).toBeDefined();
+    expect(recorder?.originOfPromise(outer)).toBeUndefined();
+    recorder?.adoptPromise('Object Not Found Matching Id:2', outer);
+    expect(recorder?.originOf('Object Not Found Matching Id:2')).toBe(inner);
+
+    const derived = global.Promise.reject('derived text').then((v: unknown) => v);
+    swallow(derived);
+    const before = recorder?.originOf('derived text');
+    recorder?.adoptPromise('derived text', derived);
+    expect(before).toBeDefined();
+    expect(recorder?.originOf('derived text')).toBe(before);
   });
 
   it('a synchronous executor reject links the returned promise to its origin', () => {

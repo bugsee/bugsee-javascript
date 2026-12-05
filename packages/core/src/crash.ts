@@ -286,7 +286,10 @@ function buildException(
   const message = stringField(error, 'message');
   // Still no frame (a stack stripped, emptied or never filled): the backend emits no grouping signature without a top frame, so
   // the message stands in as the locator, exactly as for a non-Error (see syntheticException).
-  const located = frames.length > 0 ? frames : [{ function: clip(collapseSpace(message) || name) }];
+  // Only for the thrown value itself: a frameless CAUSE keeps no frames, because the worker signs the cause chain and a message with an id
+  // in it would split issues that used to group.
+  const located =
+    frames.length > 0 || depth > 0 ? frames : [{ function: clip(collapseSpace(message) || name) }];
   const exception: CrashException = { name, frames: located.map(toCrashFrame) };
   if (message) {
     exception.reason = message;

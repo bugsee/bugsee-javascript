@@ -314,6 +314,7 @@ export {
 } from './rate-limiter';
 export {
   plainRejectionValue,
+  rejectedAtDescription,
   rejectionLabel,
   rejectionOf,
   unlocatedRejectionLine,

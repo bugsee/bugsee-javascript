@@ -11,6 +11,7 @@ import {
   neverThrow,
   parseV8Stack,
   plainRejectionValue,
+  rejectedAtDescription,
   rejectionLabel,
   stackOf,
   stringField,
@@ -76,8 +77,6 @@ function crashOf(value: unknown, enrichFrames?: FrameEnricher): CrashJson | unde
     enrichFrames: withModuleLoadFrames(enrichFrames),
   });
 }
-
-const MAX_CALL_FRAMES = 10;
 
 abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   protected abstract readonly event: 'uncaughtException' | 'unhandledRejection';
@@ -154,14 +153,7 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
     const crash = crashOf(value, this.enrichFrames);
     // The recorder's call-site frames (`origin: 'call'`) say WHERE a stackless reason was rejected: put it in words too, since a reader
     // of the description (not the crash.json) would otherwise see only that the value was unlocated.
-    const calledAt = (crash?.exception.frames ?? []).filter((frame) => frame.origin === 'call');
-    const where =
-      calledAt.length === 0
-        ? undefined
-        : `Rejected at:\n${calledAt
-            .slice(0, MAX_CALL_FRAMES)
-            .map((frame) => `    ${frame.trace}`)
-            .join('\n')}`;
+    const where = rejectedAtDescription(crash);
     // A located rejection does not also claim "the code that rejected it cannot be named".
     const description = described.description ?? where ?? unlocatedRejectionLine(value);
     const label = rejectionLabel(thrown); // none for an Error: it carries its own stack

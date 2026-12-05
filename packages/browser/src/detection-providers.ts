@@ -10,6 +10,7 @@ import {
   isErrorLike,
   neverThrow,
   parseLocation,
+  rejectedAtDescription,
   rejectionLabel,
   rejectionOf,
   stackOf,
@@ -433,12 +434,15 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     const { summary } = described as NonNullable<typeof described>;
     // Nothing located it (a thrown string, a bare object, an Event): the code that rejected it cannot be named, so say what the page knows
     // and label the structure of the reason (searchable, no built-in list of noisy sources: an `ignoreErrors` rule is the user's).
-    const unlocated = (described as NonNullable<typeof described>).description === undefined;
+    // The hook may still have located a PRIMITIVE reason (its call-site frames are in crash.json): that is the description, not "cannot be named".
+    const own = (described as NonNullable<typeof described>).description;
+    const where = own ?? rejectedAtDescription(crash);
+    const unlocated = where === undefined;
     const description = unlocated
       ? describeUnlocatedRejection(value, windowAttributionEnv(this.#window), this.#failures)
-      : (described as NonNullable<typeof described>).description;
+      : where;
     // The label classifies what the rejection CARRIED (a CustomEvent's inner reason), not the wrapper it arrived in.
-    const label = unlocated ? rejectionLabel(carried) : undefined;
+    const label = own === undefined ? rejectionLabel(carried) : undefined;
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',

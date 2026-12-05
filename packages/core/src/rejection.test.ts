@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   eventKind,
   plainRejectionValue,
+  rejectedAtDescription,
   rejectionLabel,
   rejectionOf,
   unlocatedRejectionLine,
@@ -139,5 +140,33 @@ describe('unlocatedRejectionLine', () => {
     const revoked = Proxy.revocable({}, {});
     revoked.revoke();
     expect(unlocatedRejectionLine(revoked.proxy)).toContain('a value of type object');
+  });
+});
+
+describe('rejectedAtDescription', () => {
+  const frame = (trace: string, origin?: 'call') => ({ trace, ...(origin ? { origin } : {}) });
+  const crashWith = (frames: Array<{ trace: string; origin?: 'call' }>) =>
+    ({ exception: { frames } }) as unknown as Parameters<typeof rejectedAtDescription>[0];
+
+  it('is undefined with no crash, no frames, or no call-site frames', () => {
+    expect(rejectedAtDescription(undefined)).toBeUndefined();
+    expect(rejectedAtDescription(crashWith([]))).toBeUndefined();
+    expect(rejectedAtDescription(crashWith([frame('at marker (<unknown>)')]))).toBeUndefined();
+  });
+
+  it('lists only the call-site frames, indented, under "Rejected at:"', () => {
+    const text = rejectedAtDescription(
+      crashWith([
+        frame('at marker (<unknown>)'),
+        frame('at a (x.js:1:1)', 'call'),
+        frame('at b (y.js:2:2)', 'call'),
+      ]),
+    );
+    expect(text).toBe('Rejected at:\n    at a (x.js:1:1)\n    at b (y.js:2:2)');
+  });
+
+  it('caps at 10 frames', () => {
+    const many = Array.from({ length: 15 }, (_, i) => frame(`at f${i} (x.js:${i}:1)`, 'call'));
+    expect((rejectedAtDescription(crashWith(many)) as string).split('\n')).toHaveLength(11);
   });
 });

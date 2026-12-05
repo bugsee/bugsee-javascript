@@ -2,6 +2,7 @@
 // browser extension wrapping the real reason in a CustomEvent). `JSON.stringify` of an Event is `{"isTrusted":true}`, so every one of
 // them used to look the same, with no stack. Runtime-portable: the tag is the engine's own, so it works for any realm and any runtime
 // that has Events (browsers, workers, Node, Bun, edge).
+import type { CrashJson } from './crash';
 import { isErrorLike, readField, stringField } from './error-like';
 
 /** The structural slice of a DOM `ErrorEvent` that is read here (core carries no DOM typings). */
@@ -94,4 +95,19 @@ export function unlocatedRejectionLine(value: unknown): string {
     ? 'an error that carries no stack or source location'
     : `a value of type ${kindOf(value)} (no stack, no source location)`;
   return `Rejected with ${what}: the code that rejected it cannot be named.`;
+}
+
+const MAX_CALL_FRAMES = 10;
+
+/**
+ * `Rejected at:` lines from the call-site frames (`origin: 'call'`) the async-origin recorder attached to a stackless reason, or
+ * `undefined` when there are none. A located rejection must not also claim that the code which rejected it cannot be named.
+ */
+export function rejectedAtDescription(crash: CrashJson | undefined): string | undefined {
+  const calledAt = (crash?.exception.frames ?? []).filter((frame) => frame.origin === 'call');
+  if (calledAt.length === 0) return undefined;
+  return `Rejected at:\n${calledAt
+    .slice(0, MAX_CALL_FRAMES)
+    .map((frame) => `    ${frame.trace}`)
+    .join('\n')}`;
 }
