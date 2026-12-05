@@ -1558,15 +1558,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // differ are written, and each completed write is reverted on its own if a later one is refused (a handler froze
   // part of the report), so the shipped report never says `crash` in one field and `error` in another.
   const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): boolean => {
-    if (detected.source.type !== 'crash') {
-      return true; // only a crash detector changes what the incident was
-    }
     const taken = identifiable(thrown) ? takenReports.get(thrown) : undefined;
+    if (taken === undefined) {
+      return false; // claimed, but not by this client (another client, a relaunch): this detector files its report
+    }
     if (taken === null) {
       return true; // this client vetoed its report of the object: stay quiet behind the veto
     }
-    if (taken === undefined) {
-      return false; // claimed, but not by a report of this client (a relaunch): file the crash
+    if (detected.source.type !== 'crash') {
+      return true; // only a crash detector changes what the incident was
     }
     const reverts: Array<() => void> = [];
     try {

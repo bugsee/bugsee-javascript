@@ -248,6 +248,15 @@ describe('createClient — one thrown object is one report across logException a
     expect(second.types()).toEqual(['crash']);
   });
 
+  it("an object another client claimed is not a dedup hit for this client's REJECTION detector either", () => {
+    const first = setup();
+    const error = new Error('rejected after the previous client logged it');
+    void first.client.logException(error);
+    const second = setup();
+    second.detect(error, 'error');
+    expect(second.types()).toEqual(['error']);
+  });
+
   it('a duplicate logException does not spend a rate-limit token', async () => {
     const { client, types } = setup({ captureRateLimit: { limit: 2, windowMs: 60_000 } });
     const error = new Error('once');
