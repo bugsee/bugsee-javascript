@@ -726,22 +726,22 @@ async function main() {
   );
   // sendBeacon, mirroring the two checks above — the first empirical validation this interceptor has had
   // in a sample. Its emitted shape (read from packages/capture's send-beacon interceptor, not guessed):
-  // `mechanism: 'sendBeacon'`, a `before` -> `complete` pair sharing one id, `method: 'POST'` on BOTH
+  // `mechanism: 'beacon'`, a `before` -> `complete` pair sharing one id, `method: 'POST'` on BOTH
   // (a beacon is always a POST), the request body on the `before` entry, and NO `status` on either — a
   // beacon has no response, so a status field appearing here would itself be the bug.
   //
   // The body needle is THIS control's own payload literal, not a shape test: matching only on
-  // `mechanism === 'sendBeacon'` would be satisfied by an interceptor that recorded the right envelope
+  // `mechanism === 'beacon'` would be satisfied by an interceptor that recorded the right envelope
   // around the wrong (or empty) content. The `beacon-log` GET the panel makes to read the payload back is
   // a `fetch` and shows up separately in the ring — hence the url filter, so the two cannot be confused.
   const beaconEntries = probeNetwork.filter(
-    (n) => n.mechanism === 'sendBeacon' && n.url?.includes('/api/scenario/beacon?tag=s7-beacon'),
+    (n) => n.mechanism === 'beacon' && n.url?.includes('/api/scenario/beacon?tag=s7-beacon'),
   );
   const beaconBefore = beaconEntries.find((n) => n.type === 'before');
   const beaconComplete = beaconEntries.find((n) => n.type === 'complete');
   record(
     's7-beacon-wire',
-    'navigator.sendBeacon -> the UPLOADED bundle\'s network.json carries the call under mechanism "sendBeacon" as a before/complete PAIR sharing one id, method POST on both, this control\'s exact payload as the request body, and NO status on either (a beacon has no response)',
+    'navigator.sendBeacon -> the UPLOADED bundle\'s network.json carries the call under mechanism "beacon" as a before/complete PAIR sharing one id, method POST on both, this control\'s exact payload as the request body, and NO status on either (a beacon has no response)',
     beaconEntries.length >= 2 &&
       beaconBefore?.method === 'POST' &&
       beaconComplete?.method === 'POST' &&

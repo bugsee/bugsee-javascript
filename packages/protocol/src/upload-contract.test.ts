@@ -11,7 +11,7 @@
 // collector "validates nothing — it is a byte sink, not a contract", which is how wire defects such as the never-called logLevelToWire survived e2e.
 import { describe, expect, it } from 'vitest';
 import schema from '../upload-contract.schema.json' with { type: 'json' };
-import { DEFAULT_FILENAMES } from './constants';
+import { DEFAULT_FILENAMES, NETWORK_MECHANISMS, REPORT_MECHANISMS } from './constants';
 import { Severity } from './levels';
 
 /** Enum values declared at a JSON-pointer-ish path in the schema. */
@@ -108,8 +108,11 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
     );
   });
 
-  it('lists every report mechanism', () => {
-    expect([...enumAt(['definitions', 'mechanism'])].sort()).toEqual(
+  it('declares exactly the report mechanisms the SDK can emit (REPORT_MECHANISMS)', () => {
+    // `Mechanism` is DERIVED from REPORT_MECHANISMS, so this pins every producer the type system checks to
+    // the schema: a value the schema lacks cannot be added to the type without failing here.
+    expect([...enumAt(['definitions', 'mechanism'])].sort()).toEqual([...REPORT_MECHANISMS].sort());
+    expect([...REPORT_MECHANISMS].sort()).toEqual(
       [
         'programmatic',
         'uncaught',
@@ -121,6 +124,20 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
         'manual-dialog',
       ].sort(),
     );
+  });
+
+  it('declares exactly the NETWORK mechanisms the SDK can emit (NETWORK_MECHANISMS)', () => {
+    // `NetworkMechanism` is DERIVED from NETWORK_MECHANISMS. The sendBeacon interceptor once emitted
+    // `sendBeacon` while this schema said `beacon` — the type union and the schema were two hand-kept
+    // lists, so tsc accepted the producer and only the e2e collector saw the violation.
+    expect([...enumAt(['definitions', 'networkEntry', 'properties', 'mechanism'])].sort()).toEqual(
+      [...NETWORK_MECHANISMS].sort(),
+    );
+  });
+
+  it('names a navigator.sendBeacon entry `beacon`, never `sendBeacon`', () => {
+    expect(NETWORK_MECHANISMS).toContain('beacon');
+    expect(NETWORK_MECHANISMS).not.toContain('sendBeacon');
   });
 
   it('rejects all-zero W3C ids, which are invalid per the spec', () => {

@@ -233,7 +233,7 @@
 
   // `navigator.sendBeacon` — the one S7 mechanism `@bugsee/capture` intercepts that no sample had ever
   // exercised. Its interceptor patches `navigator.sendBeacon` and emits a `before`/`complete` pair under
-  // `mechanism: 'sendBeacon'`, `method: 'POST'` (a beacon is ALWAYS a POST, and it has no response at
+  // `mechanism: 'beacon'`, `method: 'POST'` (a beacon is ALWAYS a POST, and it has no response at
   // all — so unlike every other S7 entry there is no `status` and no response body to assert on; the
   // REQUEST body is the only content it can carry).
   //

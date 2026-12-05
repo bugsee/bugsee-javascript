@@ -2,8 +2,9 @@ import { type Interceptor, InterceptorBase, isErrorLike, stringField } from '@bu
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { readSyncRequestBody } from './network-body';
 
-// navigator.sendBeacon capture SOURCE (the mechanism the wire has declared since
-// [wire.ts NetworkMechanism] but nothing implemented). sendBeacon is the standard way an application
+// navigator.sendBeacon capture SOURCE. Its entries carry `mechanism: 'beacon'` — the upload contract's
+// name (NETWORK_MECHANISMS in @bugsee/protocol, pinned to upload-contract.schema.json); `'sendBeacon'` is a
+// type error. sendBeacon is the standard way an application
 // ships telemetry from `pagehide`/`visibilitychange`, so leaving it uninstrumented was not only a blind
 // spot in the recording: beacon traffic bypassed the user network filter AND the built-in PII sanitizer,
 // both of which live in the networkProvider that consumes THIS emitter.
@@ -180,7 +181,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
       timestamp: state.startedAt,
       id: state.id,
       sequence: state.id,
-      mechanism: 'sendBeacon',
+      mechanism: 'beacon',
       url: state.url,
       method: 'POST', // sendBeacon always POSTs
       type: 'before',
@@ -203,7 +204,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
       timestamp: at,
       id: state.id,
       sequence: state.id,
-      mechanism: 'sendBeacon',
+      mechanism: 'beacon',
       url: state.url,
       method: 'POST',
       type: 'complete',
@@ -225,7 +226,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
       timestamp: this.#now(),
       id: state.id,
       sequence: state.id,
-      mechanism: 'sendBeacon',
+      mechanism: 'beacon',
       url: state.url,
       method: 'POST',
       type: 'error',

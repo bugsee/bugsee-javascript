@@ -347,7 +347,7 @@ const publishFilters = (store: FilterStore): void => {
 };
 
 describe('installNetworkCapture — sendBeacon', () => {
-  it('captures a beacon end-to-end: before + complete carrying mechanism "sendBeacon"', async () => {
+  it('captures a beacon end-to-end: before + complete carrying mechanism "beacon" (the upload-contract name)', async () => {
     const store = mkStore();
     const { nav, target } = beaconHost();
     const { provider } = installNetworkCapture({ now: () => 1, sendBeaconTarget: target });
@@ -356,7 +356,7 @@ describe('installNetworkCapture — sendBeacon', () => {
     expect(nav.sendBeacon('https://api/collect', 'a=1')).toBe(true);
     const events = (await drainNetwork(store))?.map((e) => e.data as NetworkEvent);
     expect(events?.map((e) => e.type)).toEqual(['before', 'complete']);
-    expect(events?.map((e) => e.mechanism)).toEqual(['sendBeacon', 'sendBeacon']);
+    expect(events?.map((e) => e.mechanism)).toEqual(['beacon', 'beacon']);
     expect(events?.[0]?.method).toBe('POST');
     expect(events?.[0]?.custom?.body).toBe('a=1');
   });
@@ -394,7 +394,7 @@ describe('installNetworkCapture — sendBeacon', () => {
     provider.start(options);
     nav.sendBeacon('https://api/collect?token=super-secret', 'x');
     const before = (await drainNetwork(store))?.map((e) => e.data as NetworkEvent)[0];
-    expect(seen?.mechanism).toBe('sendBeacon'); // the user filter saw the beacon…
+    expect(seen?.mechanism).toBe('beacon'); // the user filter saw the beacon…
     // …and the default sanitizer did NOT also run: the secret the identity filter kept is still there.
     expect(before?.url).toBe('https://api/collect?token=super-secret');
   });

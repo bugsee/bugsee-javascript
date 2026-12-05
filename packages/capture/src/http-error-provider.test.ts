@@ -282,7 +282,7 @@ describe('createHttpErrorDetectionProvider (Android BugseeDetectionHttpError par
     'ws',
     'sse',
     'webtransport',
-    'sendBeacon',
+    'beacon',
   ] as const)('ignores the %s mechanism', (mechanism) => {
     const { source, report } = setup();
     source.emit('complete', netEvent({ mechanism, status: 500 }));
