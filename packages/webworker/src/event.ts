@@ -117,7 +117,8 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
     } catch (error) {
       // A synchronous throw: capture + flush (kept alive) + rethrow so the platform still sees the failure. The
       // rethrow reaches the scope's global `error` detector with this same object; the client's instance dedup
-      // makes that a no-op, so one thrown error stays one report.
+      // makes that a no-op, so one thrown error stays one report (unless the capture rate limit dropped the
+      // logException above: then the detector's report is the only one).
       capture(error);
       keepAlive(event, flushed());
       throw error;

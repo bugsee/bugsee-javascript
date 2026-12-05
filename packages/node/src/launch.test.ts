@@ -816,6 +816,25 @@ describe('launch', () => {
     expect(order).toEqual(['put', 'exit']); // bundle delivered, THEN exit — not the reverse / parallel
   });
 
+  it('an error logged with logException and rethrown to uncaughtException is ONE report, and still exits 1', async () => {
+    const fp = fakeProcess();
+    const transport = uploadTransport();
+    const client = launchTracked(
+      'tok',
+      baseOptions({ process: fp.proc, transport, captureStore: memStore() }),
+    );
+    const error = new Error('logged then rethrown');
+    void client.logException(error);
+    fp.fire('uncaughtException', error); // the SAME object reaches the detector
+    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    const issues = transport.mock.calls.filter(([url]) => url.endsWith('/v2/issues'));
+    expect(issues).toHaveLength(1);
+    expect(JSON.parse((issues[0]?.[1] as HttpRequestOptions).body as string)).toMatchObject({
+      summary: 'logged then rethrown',
+      type: 'error',
+    });
+  });
+
   it('installs the crash handler but does not exit when exitOnUncaught is false', async () => {
     const fp = fakeProcess();
     const transport = uploadTransport();

@@ -151,6 +151,8 @@ describe('thrownValueOf', () => {
     expect(thrownValueOf(request)).toBe(error);
     expect('thrown' in request).toBe(false);
     expect(Object.values(request)).not.toContain(error);
+    expect('thrown' in request.report).toBe(false);
+    expect(Object.values(request.report)).not.toContain(error);
   });
 
   it('is undefined for a request created without one, and for a copy of a request', () => {
