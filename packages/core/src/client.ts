@@ -1569,8 +1569,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (assemblyStarted.has(taken)) {
         return false;
       }
-      if (shouldIgnoreReport(detected)) {
-        return true; // the crash this would make is one the app's ignore rules drop: the error stays as it was
+      // The app's entry filters (ignore rules, then `before`) decide whether the crash may exist, exactly as they would
+      // for the detector's own report: a veto keeps the error as it was. What `before` changes on that probe is not
+      // carried over; the upgraded report keeps what `before` made of it as an error.
+      if (applyReportBefore(detected) === null) {
+        return true;
       }
       const { type, severity, crash } = report;
       report.type = 'crash';

@@ -486,6 +486,26 @@ describe('createClient — a crash detector upgrades the unread logException rep
     ]);
   });
 
+  it('a crash the before handler vetoes is not made by upgrading: the logged error stays as it was', async () => {
+    const before = vi.fn((request: ReportingRequest) =>
+      request.report.type === 'crash' ? null : request,
+    );
+    const { client, detect, uploaded, markerTypes } = built({ before });
+    const error = new Error('crashes are vetoed here');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+    expect(markerTypes).toEqual(['error']); // nothing rewritten
+    expect(before.mock.calls.map(([request]) => request.report.type)).toEqual(['error', 'crash']);
+  });
+
   it('a crash an ignore rule drops is not made by upgrading: the logged error stays as it was', async () => {
     const { client, detect, uploaded } = built();
     const ignore = vi.fn((request: ReportingRequest) => request.report.type === 'crash');
