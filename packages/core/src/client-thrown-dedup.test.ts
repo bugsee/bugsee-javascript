@@ -233,9 +233,13 @@ function built(
     captureStore?: CaptureStore;
     onError?: (error: unknown) => void;
     putThrows?: boolean;
+    gate?: Promise<void>;
   } = {},
 ) {
-  const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+  const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => {
+    await options.gate;
+    return { ok: true };
+  });
   const markerTypes: string[] = []; // read AT put time: the marker may share objects with the live report
   const put = vi.fn<(marker: ReportMarker) => void>((marker) => {
     markerTypes.push(marker.request.report.type);
@@ -434,6 +438,47 @@ describe('createClient — a crash detector upgrades the unread logException rep
     ]);
   });
 
+  it('a report the pipeline REFUSED (queue full) is never upgraded: the crash detector files its own crash', async () => {
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const { client, detect, uploaded } = built({ gate });
+    for (let i = 0; i < 101; i += 1) {
+      detect(new Error(`filling the queue ${i}`), 'error'); // one assembling (held at the gate) + 100 queued
+    }
+    const refused = new Error('refused by the full queue');
+    detect(refused, 'error');
+    for (let i = 0; i < 10; i += 1) await Promise.resolve(); // the refusal settles
+    open();
+    await client.flush();
+    detect(refused); // the same object, now thrown as a crash
+    await client.flush();
+    const crashes = uploaded().filter((request) => request.type === 'crash');
+    expect(crashes).toEqual([
+      expect.objectContaining({ source: { type: 'crash', mechanism: 'uncaught' } }),
+    ]);
+  });
+
+  it('a crash an ignore rule drops is not made by upgrading: the logged error stays as it was', async () => {
+    const { client, detect, uploaded } = built();
+    const ignore = vi.fn((request: ReportingRequest) => request.report.type === 'crash');
+    client.setReportHandler({ ignore });
+    const error = new Error('crashes are ignored here');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+    // asked once per report: the error at entry, then the crash the upgrade would make (not again by the sink)
+    expect(ignore.mock.calls.map(([request]) => request.source.type)).toEqual(['error', 'crash']);
+  });
+
   it('an assembly that FAILED shipped nothing: the crash detector files its own crash', async () => {
     const store = createMemoryCaptureStore();
     const snapshot = store.snapshot.bind(store);
@@ -562,6 +607,32 @@ describe('createClient — an injected pipeline: the report is read at hand-off'
 });
 
 describe('createClient — the instance dedup is bounded to one propagation window', () => {
+  it('a vetoed logException of a reused object does not let an OLD occurrence report file a crash behind the veto', async () => {
+    const { client, detect, types, advance } = setup();
+    const error = new Error('reused singleton');
+    await client.logException(error); // occurrence 1: filed (and read at hand-off)
+    advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'error' ? null : request),
+    });
+    await client.logException(error); // occurrence 2: vetoed, but still takes the object
+    detect(error); // its rethrow
+    expect(types()).toEqual(['error']);
+  });
+
+  it('a vetoed detection of a reused object does not let an OLD occurrence report file a crash behind the veto', () => {
+    const { client, detect, types, advance } = setup();
+    const error = new Error('reused rejection reason');
+    detect(error, 'error'); // occurrence 1: filed
+    advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'error' ? null : request),
+    });
+    detect(error, 'error'); // occurrence 2: vetoed, but still takes the object
+    detect(error); // a crash of occurrence 2
+    expect(types()).toEqual(['error']);
+  });
+
   it('the SAME object thrown again after the window is a new occurrence, reported again', async () => {
     const { detect, types, advance } = setup();
     const singleton = new Error('module-level, thrown every time');

@@ -1560,6 +1560,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (assemblyStarted.has(taken)) {
         return false;
       }
+      if (shouldIgnoreReport(detected)) {
+        return true; // the crash this would make is one the app's ignore rules drop: the error stays as it was
+      }
       const { type, severity, crash } = report;
       report.type = 'crash';
       undo.push(() => {
@@ -1592,6 +1595,18 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
   // late for that, file its crash once). `derived`: its severity was the per-type default before the handler ran,
   // tracked per submitted request so a handler that returns a COPY keeps the default's provenance.
+  // Claim a thrown object for the dedup window: true when it is already taken. A NEW claim (first sight, or the window
+  // of an earlier occurrence has passed) forgets that earlier occurrence's report, so a later veto of this occurrence
+  // is not undone by a crash detector meeting the old, long-shipped report.
+  const claim = (thrown: unknown): boolean => {
+    if (checkOrSetAlreadyCaught(thrown, clock.monotonicNow())) {
+      return true;
+    }
+    if (identifiable(thrown)) {
+      takenReports.delete(thrown);
+    }
+    return false;
+  };
   const takeReport = (thrown: unknown, handled: ReportingRequest, derived: boolean): void => {
     if (!identifiable(thrown)) {
       return;
@@ -1693,6 +1708,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     // report must never be able to break it. (The report handler's `after` is NOT here: it runs before
     // assembly, see `assembleReport`.)
     const onSettled = (settled: UploadResult | undefined): void => {
+      // Settled without being read (the queue refused it): nothing will ship it, so it must not be upgraded.
+      assemblyStarted.add(handled);
       try {
         if (settled !== undefined && assembledReports.has(handled)) {
           const data = { reportId: handled.id, result: settled };
@@ -1957,7 +1974,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
       // skip this object, and the incident would have no report at all. Hence `onErrorSafe` throughout.
-      checkOrSetAlreadyCaught(error, clock.monotonicNow());
+      claim(error);
       // The caller's catch block is still on the stack RIGHT HERE and nowhere after here. Isolated: a
       // platform failing to read the live scope must never cost the report it was decorating.
       try {
@@ -2240,10 +2257,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           // (withBugseeEvent) hands the SAME object to the global error detector, whose report would be a
           // second issue (a different type). Read off the ORIGINAL request, before a handler can replace it.
           const thrown = thrownValueOf(request);
-          if (
-            checkOrSetAlreadyCaught(thrown, clock.monotonicNow()) &&
-            upgradeToCrash(thrown, request)
-          ) {
+          if (claim(thrown) && upgradeToCrash(thrown, request)) {
             return;
           }
           const derived = hasDefaultSeverity(request.report);
