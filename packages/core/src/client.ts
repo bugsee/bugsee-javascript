@@ -1550,8 +1550,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // read (assembly began, or an injected pipeline serialized it at hand-off): then the caller files the
   // detector's crash as well — a crash is never lost to the dedup, even at the price of a second report.
   // Contained: a detector must never throw because an upgrade failed.
-  // All or nothing: a write the report refuses (a handler froze part of it) undoes the ones already made, so the
-  // shipped report never says `crash` in one field and `error` in another.
+  // The upgraded report then passes the app's entry filters AS A CRASH (ignore rules, then `before`), as the detector's
+  // own report would have: a veto restores the error exactly as it was, and a `before` that returns a copy (a crash-only
+  // scrub) is adopted onto the in-flight request, which is the one that ships.
+  // All or nothing: anything the report refuses (a handler froze part of it) restores it too, so the shipped report
+  // never says `crash` in one field and `error` in another.
   const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): boolean => {
     if (detected.source.type !== 'crash') {
       return true; // only a crash detector changes what the incident was
@@ -1560,7 +1563,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (taken === undefined) {
       return true; // the object was taken by a report nobody filed (vetoed): stay quiet behind the veto
     }
-    const undo: Array<() => void> = [];
+    let restore: (() => void) | undefined; // set once there is something to restore
     try {
       const { report } = taken;
       if (report.type === 'crash') {
@@ -1569,44 +1572,63 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (assemblyStarted.has(taken)) {
         return false;
       }
-      // The app's entry filters (ignore rules, then `before`) decide whether the crash may exist, exactly as they would
-      // for the detector's own report: a veto keeps the error as it was. What `before` changes on that probe is not
-      // carried over; the upgraded report keeps what `before` made of it as an error.
-      if (applyReportBefore(detected) === null) {
-        return true;
-      }
-      const { type, severity, crash } = report;
+      const fields = report as unknown as Record<string, unknown>;
+      const original = { ...fields };
+      const originalSource = taken.source;
+      const { crash } = report;
+      const handled = crash !== undefined && 'handled' in crash ? crash.handled : undefined;
+      restore = () => {
+        neverThrow(() => {
+          for (const key of Object.keys(fields)) {
+            if (!(key in original)) {
+              delete fields[key];
+            }
+          }
+          Object.assign(fields, original);
+        }, onErrorSafe);
+        neverThrow(() => {
+          (taken as { source: ReportingSource }).source = originalSource;
+        }, onErrorSafe);
+        if (crash !== undefined && 'handled' in crash) {
+          neverThrow(() => {
+            crash.handled = handled as boolean;
+          }, onErrorSafe);
+        }
+      };
       report.type = 'crash';
-      undo.push(() => {
-        report.type = type;
-      });
       if (crash !== undefined && 'handled' in crash) {
-        const wasHandled = crash.handled;
         crash.handled = false;
-        undo.push(() => {
-          crash.handled = wasHandled;
-        });
       }
-      if (derivedAtSubmit.has(taken) && severity === errorPriority) {
+      if (derivedAtSubmit.has(taken) && report.severity === errorPriority) {
         report.severity = crashPriority;
-        undo.push(() => {
-          report.severity = severity;
-        });
       }
       (taken as { source: ReportingSource }).source = { ...detected.source };
+      const filtered = applyReportBefore(taken);
+      if (filtered === null) {
+        restore(); // the app drops this crash: the error stays as it was
+        return true;
+      }
+      if (filtered !== taken) {
+        // `before` returned a copy: adopt it onto the in-flight request (the pipeline holds this one).
+        if (filtered.report !== report) {
+          const replacement = filtered.report as unknown as Record<string, unknown>;
+          for (const key of Object.keys(fields)) {
+            if (!(key in replacement)) {
+              delete fields[key];
+            }
+          }
+          Object.assign(fields, replacement);
+        }
+        (taken as { source: ReportingSource }).source = filtered.source;
+      }
       rewriteMarker(taken);
       return true;
     } catch (error) {
       onErrorSafe(error); // a report that refuses the upgrade: leave it as it was, and file the crash as well
-      for (const revert of undo.reverse()) {
-        neverThrow(revert, onErrorSafe);
-      }
+      restore?.();
       return false;
     }
   };
-  // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
-  // late for that, file its crash once). `derived`: its severity was the per-type default before the handler ran,
-  // tracked per submitted request so a handler that returns a COPY keeps the default's provenance.
   // Claim a thrown object for the dedup window: true when it is already taken. A NEW claim (first sight, or the window
   // of an earlier occurrence has passed) forgets that earlier occurrence's report, so a later veto of this occurrence
   // is not undone by a crash detector meeting the old, long-shipped report.
@@ -1619,6 +1641,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
     return false;
   };
+  // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
+  // late for that, file its crash once). `derived`: its severity was the per-type default before the handler ran,
+  // tracked per submitted request so a handler that returns a COPY keeps the default's provenance.
   const takeReport = (thrown: unknown, handled: ReportingRequest, derived: boolean): void => {
     if (!identifiable(thrown)) {
       return;

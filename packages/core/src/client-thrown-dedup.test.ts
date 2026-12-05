@@ -487,9 +487,11 @@ describe('createClient — a crash detector upgrades the unread logException rep
   });
 
   it('a crash the before handler vetoes is not made by upgrading: the logged error stays as it was', async () => {
-    const before = vi.fn((request: ReportingRequest) =>
-      request.report.type === 'crash' ? null : request,
-    );
+    const seen: string[] = []; // read AT call time: the upgrade restores the same object after a veto
+    const before = vi.fn((request: ReportingRequest) => {
+      seen.push(request.report.type);
+      return request.report.type === 'crash' ? null : request;
+    });
     const { client, detect, uploaded, markerTypes } = built({ before });
     const error = new Error('crashes are vetoed here');
     const result = client.logException(error);
@@ -503,12 +505,121 @@ describe('createClient — a crash detector upgrades the unread logException rep
       }),
     ]);
     expect(markerTypes).toEqual(['error']); // nothing rewritten
-    expect(before.mock.calls.map(([request]) => request.report.type)).toEqual(['error', 'crash']);
+    expect(seen).toEqual(['error', 'crash']);
+    expect(before).toHaveBeenCalledTimes(2);
+  });
+
+  it('a before handler that returns a scrubbed COPY of the crash: the copy is what ships', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) =>
+        request.report.type === 'crash'
+          ? { ...request, report: { ...request.report, labels: ['scrubbed'], summary: 'redacted' } }
+          : request,
+    });
+    const error = new Error('contains a secret');
+    const result = client.logException(error, { labels: ['boundary'] });
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'crash',
+        summary: 'redacted',
+        labels: ['scrubbed'],
+        source: { type: 'crash', mechanism: 'uncaught' },
+      }),
+    ]);
+  });
+
+  it('a field the crash-time copy leaves out is removed from the shipped report', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') {
+          return { ...request, report: { ...request.report, description: 'secret details' } };
+        }
+        const { description: _dropped, ...rest } = request.report;
+        return { ...request, report: rest };
+      },
+    });
+    const error = new Error('description dropped for crashes');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+    expect(uploaded()[0]).not.toHaveProperty('description');
+  });
+
+  it('a before handler that copies the crash request with its own source: that source ships', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) =>
+        request.report.type === 'crash'
+          ? { ...request, source: { ...request.source, mechanism: 'console-error' } }
+          : request,
+    });
+    const error = new Error('source replaced');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'crash',
+        source: { type: 'crash', mechanism: 'console-error' },
+      }),
+    ]);
+  });
+
+  it('a veto after the handler ADDED a field in place: the restored error does not keep it', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => {
+        if (request.report.type !== 'crash') return request;
+        request.report.email = 'crash-only@example.test';
+        return null;
+      },
+    });
+    const error = new Error('added then vetoed');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'error' })]);
+    expect(uploaded()[0]).not.toHaveProperty('email');
+  });
+
+  it('without the crash-time drop the description ships (control for the test above)', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) =>
+        request.report.type !== 'crash'
+          ? { ...request, report: { ...request.report, description: 'secret details' } }
+          : request,
+    });
+    const error = new Error('description kept');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', description: 'secret details' }),
+    ]);
+  });
+
+  it('an ignore rule sees what logException set (labels) on the crash it would drop', async () => {
+    const { client, detect, uploaded } = built();
+    client.setReportHandler({
+      ignore: (request) =>
+        request.report.type === 'crash' && (request.report.labels ?? []).includes('boundary'),
+    });
+    const error = new Error('labelled at the boundary');
+    const result = client.logException(error, { labels: ['boundary'] });
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'error', labels: ['boundary'] })]);
   });
 
   it('a crash an ignore rule drops is not made by upgrading: the logged error stays as it was', async () => {
     const { client, detect, uploaded } = built();
-    const ignore = vi.fn((request: ReportingRequest) => request.report.type === 'crash');
+    const seen: string[] = []; // read AT call time: the upgrade restores the same object after the drop
+    const ignore = vi.fn((request: ReportingRequest) => {
+      seen.push(request.source.type);
+      return request.report.type === 'crash';
+    });
     client.setReportHandler({ ignore });
     const error = new Error('crashes are ignored here');
     const result = client.logException(error);
@@ -522,7 +633,7 @@ describe('createClient — a crash detector upgrades the unread logException rep
       }),
     ]);
     // asked once per report: the error at entry, then the crash the upgrade would make (not again by the sink)
-    expect(ignore.mock.calls.map(([request]) => request.source.type)).toEqual(['error', 'crash']);
+    expect(seen).toEqual(['error', 'crash']);
   });
 
   it('an assembly that FAILED shipped nothing: the crash detector files its own crash', async () => {
