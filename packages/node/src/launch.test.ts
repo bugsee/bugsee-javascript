@@ -816,7 +816,7 @@ describe('launch', () => {
     expect(order).toEqual(['put', 'exit']); // bundle delivered, THEN exit — not the reverse / parallel
   });
 
-  it('an error logged with logException and rethrown to uncaughtException is ONE report, and still exits 1', async () => {
+  it('an error logged with logException and rethrown to uncaughtException is ONE report, upgraded to the crash it was, and still exits 1', async () => {
     const fp = fakeProcess();
     const transport = uploadTransport();
     const client = launchTracked(
@@ -831,7 +831,8 @@ describe('launch', () => {
     expect(issues).toHaveLength(1);
     expect(JSON.parse((issues[0]?.[1] as HttpRequestOptions).body as string)).toMatchObject({
       summary: 'logged then rethrown',
-      type: 'error',
+      type: 'crash',
+      source: { type: 'crash', mechanism: 'uncaught' },
     });
   });
 

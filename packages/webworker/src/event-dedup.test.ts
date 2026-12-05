@@ -91,7 +91,7 @@ describe('withBugseeEvent + the worker global error detector', () => {
     await settle();
     await client.flush();
     expect(issues(transport).map((issue) => [issue.summary, issue.source])).toEqual([
-      ['sw fetch handler boom', { type: 'error', mechanism: 'uncaught' }],
+      ['sw fetch handler boom', { type: 'crash', mechanism: 'uncaught' }],
     ]);
   });
 

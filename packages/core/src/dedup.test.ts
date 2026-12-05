@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkOrSetAlreadyCaught, isAlreadyCaught } from './dedup';
+import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS, isAlreadyCaught } from './dedup';
 
 describe('checkOrSetAlreadyCaught', () => {
   it('reports false on first sight of an error and true thereafter', () => {
@@ -85,5 +85,34 @@ describe('isAlreadyCaught', () => {
   ])('is false for a %s value even after a check', (_label, value) => {
     checkOrSetAlreadyCaught(value);
     expect(isAlreadyCaught(value)).toBe(false);
+  });
+});
+
+describe('the dedup window', () => {
+  it('is one propagation long: within it the same instance is caught, after it it is a new occurrence', () => {
+    const err = new Error('reused');
+    expect(checkOrSetAlreadyCaught(err, 1_000)).toBe(false);
+    expect(checkOrSetAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS)).toBe(true);
+    expect(isAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS)).toBe(true);
+    expect(isAlreadyCaught(err, 1_001 + INSTANCE_DEDUP_WINDOW_MS)).toBe(false);
+    expect(checkOrSetAlreadyCaught(err, 1_001 + INSTANCE_DEDUP_WINDOW_MS)).toBe(false); // re-marked here
+    expect(checkOrSetAlreadyCaught(err, 1_002 + INSTANCE_DEDUP_WINDOW_MS)).toBe(true);
+  });
+
+  it('a hit does not extend the window (a steady re-throw is still reported once per window)', () => {
+    const err = new Error('steady');
+    checkOrSetAlreadyCaught(err, 0);
+    expect(checkOrSetAlreadyCaught(err, INSTANCE_DEDUP_WINDOW_MS - 1)).toBe(true);
+    expect(checkOrSetAlreadyCaught(err, INSTANCE_DEDUP_WINDOW_MS + 1)).toBe(false);
+  });
+
+  it('a clock that stepped BACK still counts as the same propagation', () => {
+    const err = new Error('skew');
+    checkOrSetAlreadyCaught(err, 5_000);
+    expect(checkOrSetAlreadyCaught(err, 4_000)).toBe(true);
+  });
+
+  it('is ten seconds', () => {
+    expect(INSTANCE_DEDUP_WINDOW_MS).toBe(10_000);
   });
 });
