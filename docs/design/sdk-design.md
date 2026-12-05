@@ -856,7 +856,7 @@ JS `source.type` enum (to coordinate with backend, §18): `programmatic`, `uncau
   "timestamp": 1709990000123,
   "id": "<uuid>",
   "sequence": "<uuid same as id>",
-  "mechanism": "fetch" | "xhr" | "ws" | "sse" | "sendBeacon",
+  "mechanism": "fetch" | "xhr" | "ws" | "sse" | "beacon" | "webtransport" | "http", // NETWORK_MECHANISMS (@bugsee/protocol), pinned to upload-contract.schema.json
   "url": "https://example.com/...",
   "method": "GET",
   // CORRECTED stage values per [R:wire C1]:
@@ -954,7 +954,7 @@ Promoted to **§18 — Open questions for backend**:
 2. **`sdk.type` value.** Confirm `JS` is accepted by dashboards.
 3. **`platform.type` taxonomy.** Confirm: `web`/`node`/`bun`/`deno`/`workers`/`edge-light`/`service-worker`/`web-worker`/`electron-main`/`electron-renderer`.
 4. **Replay file type.** Add `replay` to backend `ReportFile`-equivalent schema; pipeline processor; dashboard renderer.
-5. **Network `mechanism` strings.** Confirm `fetch`/`xhr`/`ws`/`sse`/`sendBeacon` are accepted (`mechanism` is free-text but worth a smoke test).
+5. **Network `mechanism` strings.** Confirm `fetch`/`xhr`/`ws`/`sse`/`beacon` are accepted (as-built: `beacon` is the contract's name for `navigator.sendBeacon`; see `NETWORK_MECHANISMS`) (`mechanism` is free-text but worth a smoke test).
 6. **Move `app_token` out of URL query string.** Header-only auth on `/v2/issues`. Security imperative.
 7. **`source.type` enum for JS.** Confirm dashboard recognizes the new values.
 8. **`manifest.json.version: 2` from JS.** Backend accepts v1 (mobile) and v2 (JS) concurrently.

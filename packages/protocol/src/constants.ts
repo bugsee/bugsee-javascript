@@ -18,6 +18,39 @@ export const REQUEST_JSON_FILENAME = 'request.json';
 export const MANIFEST_JSON_FILENAME = 'manifest.json';
 export const APP_TOKEN_FILENAME = 'apptoken';
 
+/**
+ * Every `source.mechanism` a report can carry (request.json) — the ONE list. `Mechanism` (wire.ts) is
+ * derived from it and `upload-contract.test.ts` pins `upload-contract.schema.json#/definitions/mechanism`
+ * to it, so a producer can only emit a value the upload contract declares.
+ */
+export const REPORT_MECHANISMS = [
+  'programmatic',
+  'uncaught',
+  'unhandledrejection',
+  'console-error',
+  'http-error',
+  'hang',
+  'snapshot',
+  'manual-dialog',
+] as const;
+
+/**
+ * Every network.json `mechanism` (the capture transport) — the ONE list. `NetworkMechanism` (wire.ts) is
+ * derived from it and `upload-contract.test.ts` pins the schema's `networkEntry.mechanism` enum to it.
+ * `http` is Node's native `node:http`/`node:https` client (axios/got/node-fetch bypass global fetch).
+ * `beacon` is `navigator.sendBeacon`: the contract's name, short like `ws`/`sse`/`xhr`. (The interceptor
+ * once emitted `sendBeacon`, which the hand-kept type union accepted and the contract rejected.)
+ */
+export const NETWORK_MECHANISMS = [
+  'fetch',
+  'xhr',
+  'ws',
+  'sse',
+  'beacon',
+  'webtransport',
+  'http',
+] as const;
+
 /** Bundle archive name suffix (`<random20>.bundle.zip`). */
 export const BUNDLE_FILE_SUFFIX = '.bundle.zip';
 

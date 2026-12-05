@@ -2,7 +2,7 @@
 // The runtime structures that populate these live in @bugsee/core; this is the wire contract.
 
 import type { AttributeValue, IssueType } from '@bugsee/types';
-import type { FileType } from './constants';
+import type { FileType, NETWORK_MECHANISMS, REPORT_MECHANISMS } from './constants';
 import type { Severity } from './levels';
 
 /**
@@ -10,15 +10,7 @@ import type { Severity } from './levels';
  * NetworkEvent.mechanism and Sentry's exception mechanism. Distinct from the issue `type`
  * (bug/crash/error) and from a report's trigger.
  */
-export type Mechanism =
-  | 'programmatic'
-  | 'uncaught'
-  | 'unhandledrejection'
-  | 'console-error'
-  | 'http-error'
-  | 'hang'
-  | 'snapshot'
-  | 'manual-dialog';
+export type Mechanism = (typeof REPORT_MECHANISMS)[number];
 
 /**
  * JS runtime tag in `environment.runtime.type`.
@@ -170,16 +162,12 @@ export type NetworkStage =
   | 'open'
   | 'message'
   | 'close';
-// 'http' = Node's native node:http/node:https client (used by axios/got/node-fetch/etc., bypasses
-// global fetch); request/response semantics, same before→complete(+error) stages as fetch/xhr.
-export type NetworkMechanism =
-  | 'fetch'
-  | 'xhr'
-  | 'ws'
-  | 'sse'
-  | 'sendBeacon'
-  | 'webtransport'
-  | 'http';
+/**
+ * The capture transport of a network entry. DERIVED from {@link NETWORK_MECHANISMS} — the list the upload
+ * contract's `networkEntry.mechanism` enum is pinned to — so a producer cannot emit a value the contract
+ * lacks (`'sendBeacon'` is a type error; a beacon is `'beacon'`).
+ */
+export type NetworkMechanism = (typeof NETWORK_MECHANISMS)[number];
 /** Direction of a streamed frame / event / datagram (ws/sse/webtransport): client→server or back. */
 export type NetworkDirection = 'in' | 'out';
 /**

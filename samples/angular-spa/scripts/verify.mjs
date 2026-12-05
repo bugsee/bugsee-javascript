@@ -740,18 +740,18 @@ async function main() {
   // only proves the browser accepted the payload for queueing, which is true whether or not the SDK
   // instruments the call at all — `navigator.sendBeacon` returning true says nothing about capture.
   // The uploaded entry is what distinguishes an instrumented beacon from an invisible one: a beacon
-  // reaches network.json with `mechanism: 'sendBeacon'` and `method: 'POST'` (the API is POST-only),
+  // reaches network.json with `mechanism: 'beacon'` and `method: 'POST'` (the API is POST-only),
   // paired 'before'/'complete' stages like every other source, and the payload as `custom.body`.
   // Bound to the tag the control printed, so it cannot be satisfied by any other request in the bundle.
   const s7BeaconEntry =
     s7BeaconTag === undefined
       ? undefined
       : s7WireBundle?.bundle?.network?.find(
-          (n) => n.mechanism === 'sendBeacon' && (n.url?.includes(s7BeaconTag) ?? false) && n.custom?.body !== undefined,
+          (n) => n.mechanism === 'beacon' && (n.url?.includes(s7BeaconTag) ?? false) && n.custom?.body !== undefined,
         );
   record(
     's7-sendbeacon-wire',
-    'navigator.sendBeacon is captured — the UPLOADED bundle carries a network entry with mechanism "sendBeacon", method POST and this click\'s payload',
+    'navigator.sendBeacon is captured — the UPLOADED bundle carries a network entry with mechanism "beacon", method POST and this click\'s payload',
     s7BeaconEntry !== undefined &&
       s7BeaconEntry.method === 'POST' &&
       typeof s7BeaconEntry.custom?.body === 'string' &&

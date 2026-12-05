@@ -231,6 +231,25 @@ export const neNoMechanism: NetworkEvent = {
   method: 'GET',
   type: 'complete',
 };
+export const neSendBeacon: NetworkEvent = {
+  timestamp: 1,
+  id: 'a',
+  sequence: 'a',
+  // @ts-expect-error `sendBeacon` is not a contract mechanism (upload-contract.schema.json says `beacon`)
+  mechanism: 'sendBeacon',
+  url: 'u',
+  method: 'POST',
+  type: 'before',
+};
+export const neBeacon: NetworkEvent = {
+  timestamp: 1,
+  id: 'a',
+  sequence: 'a',
+  mechanism: 'beacon',
+  url: 'u',
+  method: 'POST',
+  type: 'before',
+};
 // @ts-expect-error `url` is required on NetworkEvent
 export const neNoUrl: NetworkEvent = {
   timestamp: 1,
@@ -312,7 +331,7 @@ export type WireAssertions = [
     >
   >,
   Expect<
-    Equal<NetworkMechanism, 'fetch' | 'xhr' | 'ws' | 'sse' | 'sendBeacon' | 'webtransport' | 'http'>
+    Equal<NetworkMechanism, 'fetch' | 'xhr' | 'ws' | 'sse' | 'beacon' | 'webtransport' | 'http'>
   >,
   Expect<Equal<NetworkDirection, 'in' | 'out'>>,
   Expect<

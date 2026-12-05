@@ -57,7 +57,7 @@ describe('createSendBeaconInterceptor — capture', () => {
       timestamp: 100,
       id: 'b1',
       sequence: 'b1',
-      mechanism: 'sendBeacon',
+      mechanism: 'beacon',
       url: 'https://api/collect',
       method: 'POST', // sendBeacon is always a POST
       type: 'before',
@@ -70,7 +70,7 @@ describe('createSendBeaconInterceptor — capture', () => {
       timestamp: 100,
       id: 'b1',
       sequence: 'b1',
-      mechanism: 'sendBeacon',
+      mechanism: 'beacon',
       url: 'https://api/collect',
       method: 'POST',
       type: 'complete',
@@ -213,7 +213,7 @@ describe('createSendBeaconInterceptor — never alters the application', () => {
     expect(events.map(([stage]) => stage)).toEqual(['before', 'error']);
     expect(events[1]?.[1]).toMatchObject({
       id: 'b1',
-      mechanism: 'sendBeacon',
+      mechanism: 'beacon',
       type: 'error',
       customError: 'bad url',
       custom: { error: 'bad url' },

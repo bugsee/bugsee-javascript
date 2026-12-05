@@ -738,7 +738,7 @@ async function main() {
   // WIRE (fallback): the requests leaving the process only prove sendBeacon still works — they
   // say nothing about whether the SDK CAPTURED them, and since CDP hides the payload this is the ONLY
   // place the body is observable at all. Read network.json out of an accepted bundle and assert:
-  //   - the beacons are captured, tagged `mechanism: "sendBeacon"` (not misfiled as fetch/xhr);
+  //   - the beacons are captured, tagged `mechanism: "beacon"` (not misfiled as fetch/xhr);
   //   - the STRING payload's marker IS in the captured body (synchronously readable);
   //   - the Blob payload's marker is NOT, and the entry says why — `no_body_reason: "cant_read_data"`.
   //     Deliberate (`send-beacon-interceptor.ts`:28-29): a Blob is readable only asynchronously, and
@@ -749,13 +749,13 @@ async function main() {
   const beaconRun = await reportAndCollectBundles();
   const beaconNetJson = beaconRun.bufs.map((b) => zipEntry(b, 'network.json')).filter(Boolean).map((b) => b.toString('utf8')).join('\n');
   const beaconBundleCarriesFetch = beaconNetJson.includes('/api/scenario/') && beaconNetJson.includes('"mechanism":"fetch"');
-  const beaconTagged = beaconNetJson.includes('"mechanism":"sendBeacon"');
+  const beaconTagged = beaconNetJson.includes('"mechanism":"beacon"');
   const beaconStringBodyCaptured = beaconNetJson.includes('S7_BEACON_MARKER');
   const beaconBlobBodyAbsent = !beaconNetJson.includes('beaconBlob');
   const beaconBlobReasonGiven = beaconNetJson.includes('"no_body_reason":"cant_read_data"');
   record(
     's7-send-beacon-bundle-wire',
-    'WIRE: the sendBeacon traffic is actually CAPTURED — network.json in the bundle the collector accepted carries entries tagged `mechanism:"sendBeacon"`, with the STRING payload`s marker in the captured body, while the Blob payload`s body is absent and the entry states `no_body_reason:"cant_read_data"` (a Blob is only asynchronously readable and the interceptor refuses to block on it). Ordinary fetch traffic in the same file is the positive control',
+    'WIRE: the sendBeacon traffic is actually CAPTURED — network.json in the bundle the collector accepted carries entries tagged `mechanism:"beacon"`, with the STRING payload`s marker in the captured body, while the Blob payload`s body is absent and the entry states `no_body_reason:"cant_read_data"` (a Blob is only asynchronously readable and the interceptor refuses to block on it). Ordinary fetch traffic in the same file is the positive control',
     beaconRun.bufs.length > 0 &&
       beaconBundleCarriesFetch &&
       beaconTagged &&

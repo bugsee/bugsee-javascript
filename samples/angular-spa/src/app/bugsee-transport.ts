@@ -61,7 +61,7 @@ export interface ParsedBundleSummary {
   // not in the type, and so not reachable from a check without an unsound cast). They are needed because
   // `url` + `custom` alone cannot tell one capture SOURCE from another: the substrate gained a
   // `sendBeacon` interceptor, and a beacon's wire entry differs from a fetch's only by
-  // `mechanism: 'sendBeacon'` (`type` is the before/complete stage pair).
+  // `mechanism: 'beacon'` (`type` is the before/complete stage pair).
   network?: Array<{
     url?: string;
     mechanism?: string;
