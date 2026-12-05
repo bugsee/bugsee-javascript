@@ -51,9 +51,13 @@ const KB = 1024;
 // Both the option and the hook are part of the public launch surface on every runtime, so they are kept in the WebView too.
 // Raised again, on purpose (2026-12-04), to 215 KiB raw (gzip budget unchanged): the capture store's overdue-tick rule (#313,
 // shared core, every runtime) added about 160 bytes raw (219,292 against 219,136), which the WebView store needs as much as any other.
+// Raised again, on purpose (2026-12-05), to 220 KiB raw (gzip budget unchanged, it still passes): stackless reports (PR #322) put the
+// shared-core pieces every runtime needs into the WebView too: any-realm `isErrorLike`, the message-named marker frame and cause
+// handling in `crash.ts`, the rejection structure label / `Rejected at:` description, and the call-site stack capture. The bundle
+// measured 224,710 bytes (219.4 KiB) against 219,292.
 // The artifact size stays logged by the test below.
 const GZIP_BUDGET = 73 * KB;
-const RAW_BUDGET = 215 * KB;
+const RAW_BUDGET = 220 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 
