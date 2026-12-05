@@ -231,12 +231,17 @@ function built(
   options: {
     before?: (request: ReportingRequest) => ReportingRequest | null;
     captureStore?: CaptureStore;
+    onError?: (error: unknown) => void;
+    putThrows?: boolean;
   } = {},
 ) {
   const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
   const markerTypes: string[] = []; // read AT put time: the marker may share objects with the live report
   const put = vi.fn<(marker: ReportMarker) => void>((marker) => {
     markerTypes.push(marker.request.report.type);
+    if (options.putThrows === true) {
+      throw new Error('marker write failed (ENOSPC)');
+    }
   });
   const store: ReportMarkerStore = { put, list: () => [], remove: vi.fn() };
   let sink: ((request: ReportingRequest) => void) | undefined;
@@ -251,6 +256,7 @@ function built(
     reportMarkers: { store, generation: 1 },
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
     ...(options.captureStore !== undefined ? { captureStore: options.captureStore } : {}),
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
   });
   if (options.before !== undefined) {
     client.setReportHandler({ before: options.before });
@@ -410,6 +416,22 @@ describe('createClient — a crash detector upgrades the unread logException rep
     detect(error);
     await client.flush();
     expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+
+  it('a marker write that throws AND a throwing onError still cost nothing: the report reaches the pipeline', async () => {
+    const onError = vi.fn(() => {
+      throw new Error('host onError throws too');
+    });
+    const { client, detect, uploaded } = built({ onError, putThrows: true });
+    const error = new Error('logged on a read-only disk, rethrown');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(onError).toHaveBeenCalled();
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', source: { type: 'crash', mechanism: 'uncaught' } }),
+    ]);
   });
 
   it('an assembly that FAILED shipped nothing: the crash detector files its own crash', async () => {

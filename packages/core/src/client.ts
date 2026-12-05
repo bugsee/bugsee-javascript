@@ -1677,7 +1677,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             )
           : true;
       } catch (error) {
-        onError(error);
+        onErrorSafe(error); // a throwing onError must not stop the report reaching its pipeline
         markerDurable = false;
       }
     }
