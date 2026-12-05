@@ -616,7 +616,7 @@ Mapping from the old Sentry shape:
 - Replay's `serialize` (flush at trigger) runs with a 500 ms timeout (configurable); if it times out, the replay file is omitted from the bundle with a `debug.warn` and an outcome event.
 
 **Dedup** (resolves **[R:arch Gap #3]**):
-- Sentry's `checkOrSetAlreadyCaught(err)` pattern: tag exception objects with a hidden symbol on capture; re-capture of the same instance is a no-op.
+- Sentry's `checkOrSetAlreadyCaught(err)` pattern: remember captured exception objects (a module `WeakMap` of capture times; nothing is written onto the error); re-capture of the same instance within one propagation window (10 s) is a no-op, a later throw of it is a new occurrence. Shared by `logException` and the detection sink (a detector's request carries its thrown value via `ReportingRequestInit.thrown`), so a captured-and-rethrown error is one report; a crash detector meeting a still-unassembled `logException` report of the object upgrades it to the crash instead.
 - Signature-based dedup: compute SHA-1 of `error.name + error.message + frame[0:5].fn + frame[0:5].file` and drop captures with a matching signature within a 100 ms rolling window. Configurable cap to avoid silencing genuinely repeating errors.
 
 **Clock model** (resolves **[R:arch Gap #1]**):

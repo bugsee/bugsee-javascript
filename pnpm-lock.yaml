@@ -791,6 +791,9 @@ importers:
       '@bugsee/webview':
         specifier: workspace:*
         version: link:../webview
+      '@bugsee/webworker':
+        specifier: workspace:*
+        version: link:../webworker
     devDependencies:
       '@bugsee/react':
         specifier: workspace:*

@@ -117,6 +117,7 @@ class EdgeUnhandledRejectionProvider extends DetectionProviderBase {
         description,
         ...(crash !== undefined ? { crash } : {}),
         ...(label !== undefined ? { labels: [label] } : {}),
+        thrown: raw, // the object itself: one already reported with logException is not reported again
       }),
     );
   }
