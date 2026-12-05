@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { aggregateMembersOf, isErrorLike } from './error-like';
 import { runInNewContext } from './foreign-realm.test-helper';
 
@@ -50,6 +50,20 @@ describe('isErrorLike', () => {
     const revoked = Proxy.revocable({}, {});
     revoked.revoke();
     expect(isErrorLike(revoked.proxy)).toBe(false);
+  });
+});
+
+describe('isErrorLike with Error.isError', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Node 22 has no `Error.isError`; stub it so the branch is exercised (and covered) on every runtime.
+  it('trusts the engine\'s Error.isError for a value no other check recognises', () => {
+    const impostor = { name: 'Impostor' };
+    const stub = vi.fn((candidate: unknown) => candidate === impostor);
+    vi.stubGlobal('Error', Object.assign(function E() {}, { isError: stub }));
+    expect(isErrorLike(impostor)).toBe(true);
+    expect(stub).toHaveBeenCalledWith(impostor);
+    expect(isErrorLike({ name: 'other' })).toBe(false);
   });
 });
 
