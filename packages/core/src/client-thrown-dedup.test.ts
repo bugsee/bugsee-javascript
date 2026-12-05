@@ -1,3 +1,5 @@
+import { Severity } from '@bugsee/protocol';
+import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
 import { asInternalClient, createClient } from './client';
 import type { DetectionProvider } from './contracts';
@@ -185,9 +187,11 @@ describe('createClient — one thrown object is one report across logException a
       },
     });
     const error = new Error('marked before the report site ran');
-    expect(await client.logException(error)).toEqual({ ok: true });
-    detect(error); // the rethrow: the one report already exists (upgraded to the crash it was)
-    expect(types()).toEqual(['crash']);
+    const result = client.logException(error);
+    expect(types()).toEqual(['error']); // the report exists: the mark did not cost it
+    detect(error); // injected pipeline: read at hand-off, so the crash is filed as well
+    expect(await result).toEqual({ ok: true });
+    expect(types()).toEqual(['error', 'crash']);
   });
 
   // Every option warning raised AFTER the mark goes through the error sink: a throwing sink there must not throw
@@ -219,124 +223,172 @@ describe('createClient — one thrown object is one report across logException a
 });
 
 // A plain logException (the app's own `catch { logException(e); throw e }`) cannot know the error will escape. When a
-// crash detector then meets the SAME object while that report is still unassembled, the one report is UPGRADED to
-// the crash it turned out to be, instead of a second report (two issues) or a crash filed as a handled error.
-describe('createClient — a crash detector upgrades the pending logException report of the same object', () => {
-  it('upgrades type, source, handled flag and the derived severity, still one report', async () => {
-    const { client, detect, report, last } = setup();
-    const error = new Error('logged, then rethrown to the top');
-    await client.logException(error);
-    expect(last().report.severity).toBe('high');
-    detect(error);
-    expect(report).toHaveBeenCalledTimes(1);
-    expect(last().source).toEqual({ type: 'crash', mechanism: 'uncaught' });
-    expect(last().report.type).toBe('crash');
-    expect(last().report.severity).toBe('blocker');
-    expect((last().report.crash as CrashJson).handled).toBe(false);
+// crash detector then meets the SAME object while that report is still unread, the one report is UPGRADED to the
+// crash it turned out to be. When the report has already been read, the detector's crash is filed as well: a crash
+// is never lost to the dedup.
+function built(options: { before?: (request: ReportingRequest) => ReportingRequest | null } = {}) {
+  const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+  const markerTypes: string[] = []; // read AT put time: the marker may share objects with the live report
+  const put = vi.fn<(marker: ReportMarker) => void>((marker) => {
+    markerTypes.push(marker.request.report.type);
   });
-
-  it('keeps an explicit severity', async () => {
-    const { client, detect, last } = setup();
-    const error = new Error('explicit');
-    await client.logException(error, { severity: 'low' });
-    detect(error);
-    expect(last().report.type).toBe('crash');
-    expect(last().report.severity).toBe('low');
+  const store: ReportMarkerStore = { put, list: () => [], remove: vi.fn() };
+  let sink: ((request: ReportingRequest) => void) | undefined;
+  const client = createClient({
+    uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+    appToken: 'tok',
+    getEnvironment: () => ({
+      platform: { type: 'web', version: '1' },
+      runtime: { type: 'web', version: '' },
+      sdk: { version: '0', type: 'javascript' },
+    }),
+    reportMarkers: { store, generation: 1 },
+    scheduler: { setInterval: () => 'h', clearInterval: () => {} },
   });
-
-  it('a non-crash detector (unhandled rejection) does not upgrade', async () => {
-    const { client, detect, last } = setup();
-    const error = new Error('rejected after logging');
-    await client.logException(error);
-    detect(error, 'error');
-    expect(last().source).toEqual({ type: 'error', mechanism: 'programmatic' });
-    expect((last().report.crash as CrashJson).handled).toBe(true);
-  });
-
-  it('upgrades the request actually submitted, also when a handler replaced it', async () => {
-    const { client, detect, last } = setup();
-    client.setReportHandler({
-      before: (request) => ({ ...request, report: { ...request.report } }),
-    });
-    const error = new Error('replaced');
-    await client.logException(error);
-    detect(error);
-    expect(last().report.type).toBe('crash'); // the submitted object IS upgraded
-    expect(last().source.type).toBe('crash');
-  });
-});
-
-describe('createClient — the upgrade through the BUILT pipeline (markers + bundle)', () => {
-  function built() {
-    const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
-    const markerTypes: string[] = []; // read AT put time: the marker may share objects with the live report
-    const put = vi.fn<(marker: ReportMarker) => void>((marker) => {
-      markerTypes.push(marker.request.report.type);
-    });
-    const store: ReportMarkerStore = { put, list: () => [], remove: vi.fn() };
-    let sink: ((request: ReportingRequest) => void) | undefined;
-    const client = createClient({
-      uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
-      appToken: 'tok',
-      getEnvironment: () => ({
-        platform: { type: 'web', version: '1' },
-        runtime: { type: 'web', version: '' },
-        sdk: { version: '0', type: 'javascript' },
-      }),
-      reportMarkers: { store, generation: 1 },
-      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
-    });
-    client.addDetectionProvider({
-      name: 'global-error',
-      start: (_c, submit) => {
-        sink = submit;
-      },
-      stop: () => {},
-    });
-    client.launch();
-    const detect = (thrown: unknown): void =>
-      sink?.(createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown }));
-    const uploaded = (): { type?: string; source?: unknown } =>
-      (enqueue.mock.calls[0]?.[0] as IdentifiedBundle).request as {
-        type?: string;
-        source?: unknown;
-      };
-    return { client, detect, enqueue, put, markerTypes, uploaded };
+  if (options.before !== undefined) {
+    client.setReportHandler({ before: options.before });
   }
+  client.addDetectionProvider({
+    name: 'global-error',
+    start: (_c, submit) => {
+      sink = submit;
+    },
+    stop: () => {},
+  });
+  client.launch();
+  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): void =>
+    sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
+  interface Uploaded {
+    type?: string;
+    severity?: number;
+    source?: unknown;
+  }
+  const uploaded = (): Uploaded[] =>
+    enqueue.mock.calls.map(([bundle]) => (bundle as IdentifiedBundle).request as Uploaded);
+  return { client, detect, enqueue, put, markerTypes, uploaded };
+}
 
-  it('a detector in the same turn upgrades the bundle AND rewrites the recovery marker', async () => {
-    const { client, detect, enqueue, put, markerTypes, uploaded } = built();
+describe('createClient — a crash detector upgrades the unread logException report of the same object', () => {
+  it('in the same turn: one report, now a crash (source, crash severity), and its marker rewritten', async () => {
+    const { client, detect, put, markerTypes, uploaded } = built();
     const error = new Error('caught, logged, rethrown');
     const result = client.logException(error);
     detect(error); // the rethrow reaches the detector before assembly has read the report
     await result;
-    expect(enqueue).toHaveBeenCalledTimes(1);
-    expect(uploaded()).toMatchObject({
-      type: 'crash',
-      source: { type: 'crash', mechanism: 'uncaught' },
-    });
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'crash',
+        severity: Severity.Blocker,
+        source: { type: 'crash', mechanism: 'uncaught' },
+      }),
+    ]);
     expect(markerTypes).toEqual(['error', 'crash']);
     expect(put.mock.calls[1]?.[0].request.id).toBe(put.mock.calls[0]?.[0].request.id); // same incident
   });
 
-  it('too late (assembly already read the report): the shipped report stays as it was, still one', async () => {
-    const { client, detect, enqueue, put, uploaded } = built();
-    const error = new Error('rethrown much later');
-    await client.logException(error);
+  it('flips crash.json handled to false', async () => {
+    const { client, detect, enqueue } = built();
+    const error = new Error('handled flag');
+    const result = client.logException(error);
     detect(error);
-    expect(enqueue).toHaveBeenCalledTimes(1);
-    expect(uploaded()).toMatchObject({ type: 'error' });
-    expect(put).toHaveBeenCalledTimes(1);
+    await result;
+    const bundle = enqueue.mock.calls[0]?.[0] as IdentifiedBundle;
+    const files = unzipSync(bundle.body as Uint8Array);
+    const crash = JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as CrashJson;
+    expect(crash.handled).toBe(false);
   });
 
-  it('a report that already is a crash (uncaught: true) needs no upgrade: the marker is not rewritten', async () => {
-    const { client, detect, enqueue, markerTypes } = built();
+  it('keeps an explicit severity', async () => {
+    const { client, detect, uploaded } = built();
+    const error = new Error('explicit');
+    const result = client.logException(error, { severity: 'low' });
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'crash', severity: Severity.VeryLow }),
+    ]);
+  });
+
+  it('without a crash detector the report keeps the error severity default', async () => {
+    const { client, uploaded } = built();
+    await client.logException(new Error('just logged'));
+    expect(uploaded()).toEqual([
+      expect.objectContaining({ type: 'error', severity: Severity.High }),
+    ]);
+  });
+
+  it('a non-crash detector (unhandled rejection) neither upgrades nor files a second report', async () => {
+    const { client, detect, uploaded, markerTypes } = built();
+    const error = new Error('rejected after logging');
+    const result = client.logException(error);
+    detect(error, 'error');
+    await result;
+    expect(uploaded()).toEqual([
+      expect.objectContaining({
+        type: 'error',
+        source: { type: 'error', mechanism: 'programmatic' },
+      }),
+    ]);
+    expect(markerTypes).toEqual(['error']);
+  });
+
+  it('upgrades the request actually submitted, also when a handler replaced it', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) => ({ ...request, report: { ...request.report } }),
+    });
+    const error = new Error('replaced');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+  });
+
+  it('a report that already is a crash (uncaught: true) needs no upgrade and no second report', async () => {
+    const { client, detect, uploaded, markerTypes } = built();
     const error = new Error('rethrown by a wrapper that said so');
     const result = asInternalClient(client).logException(error, { uncaught: true });
     detect(error);
     await result;
-    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
     expect(markerTypes).toEqual(['crash']);
+  });
+
+  it('TOO LATE (assembly already read the report): the crash is filed as well, never lost', async () => {
+    const { client, detect, uploaded, markerTypes } = built();
+    const error = new Error('rethrown much later');
+    await client.logException(error);
+    detect(error);
+    await client.flush();
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+    expect(markerTypes).toEqual(['error', 'crash']); // two incidents; the shipped error's marker was not rewritten
+  });
+
+  it('a report a handler froze cannot be upgraded: the crash is filed as well', async () => {
+    const { client, detect, uploaded } = built({
+      before: (request) =>
+        Object.freeze({ ...request, report: Object.freeze({ ...request.report }) }),
+    });
+    const error = new Error('frozen report');
+    const result = client.logException(error);
+    detect(error);
+    await result;
+    await client.flush();
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+});
+
+// Electron renderer / WebView inject a pipeline that may SERIALIZE the request the moment `report()` is called, so a
+// logException report handed to one counts as read at once: an upgrade could no longer reach what was sent.
+describe('createClient — an injected pipeline: the report is read at hand-off', () => {
+  it('the detector crash is filed as well (the sent error is not mutated after hand-off)', () => {
+    const { client, detect, types, report } = setup();
+    const error = new Error('caught, logged, rethrown in a renderer');
+    void client.logException(error);
+    const sent = report.mock.calls[0]?.[0] as ReportingRequest;
+    detect(error);
+    expect(types()).toEqual(['error', 'crash']);
+    expect(sent.report.type).toBe('error');
+    expect((sent.report.crash as CrashJson).handled).toBe(true);
   });
 });
 

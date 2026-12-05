@@ -156,6 +156,7 @@ const globalTimers = globalThis as unknown as {
   setInterval(cb: () => void, ms: number): unknown;
   clearInterval(handle: unknown): void;
 };
+
 /** The default scheduler: the global timers, unref'd where supported. */
 export const defaultScheduler: Scheduler = {
   setInterval: (callback, ms) => {
@@ -1534,17 +1535,22 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // escaped to the top (the app's `catch { logException(e); throw e }`). While that report is still unread by
   // assembly, make it the crash it turned out to be — trigger and mechanism from the detector, `handled: false`,
   // and the crash severity when the error one was only the default — so the incident keeps its crash semantics
-  // AND stays one report. Once assembly has read it, the report ships as it was (still one). Contained: a
-  // detector must never throw because an upgrade failed.
-  const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): void => {
+  // AND stays one report. Returns whether the crash is accounted for. It is NOT when that report has already been
+  // read (assembly began, or an injected pipeline serialized it at hand-off): then the caller files the
+  // detector's crash as well — a crash is never lost to the dedup, even at the price of a second report.
+  // Contained: a detector must never throw because an upgrade failed.
+  const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): boolean => {
     if (detected.source.type !== 'crash') {
-      return;
+      return true; // only a crash detector changes what the incident was
     }
     const taken = identifiable(thrown) ? takenReports.get(thrown) : undefined;
-    if (taken === undefined || taken.report.type === 'crash' || assemblyStarted.has(taken)) {
-      return;
+    if (taken === undefined || taken.report.type === 'crash') {
+      return true; // a detector took it first, or the one report already is the crash
     }
-    neverThrow(() => {
+    if (assemblyStarted.has(taken)) {
+      return false;
+    }
+    try {
       const { report } = taken;
       (taken as { source: ReportingSource }).source = { ...detected.source };
       report.type = 'crash';
@@ -1555,7 +1561,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         report.severity = crashPriority;
       }
       rewriteMarker(taken);
-    }, onErrorSafe);
+      return true;
+    } catch (error) {
+      onErrorSafe(error); // a report that refuses the upgrade (a handler froze it): file the crash as well
+      return false;
+    }
   };
   const submitReport = (handled: ReportingRequest): Promise<UploadResult> => {
     // Capture the active request context NOW (submit is synchronous in the originating async context);
@@ -1639,7 +1649,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
     if (options.triggerPipeline !== undefined) {
       // An injected pipeline (Electron renderer, WebView) never goes through `assembleReport`, which is where
-      // `after` runs for the built one. The report exists and `before` has had its say: same moment.
+      // `after` runs for the built one. The report exists and `before` has had its say: same moment. It may
+      // also SERIALIZE the request right here, so from now on an upgrade could not reach what is sent.
+      assemblyStarted.add(handled);
       neverThrow(() => filters.report?.after?.(handled), onErrorSafe);
     }
     const result = track(triggerPipeline?.report(handled) ?? Promise.resolve({ ok: false }));
@@ -2195,8 +2207,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           // (withBugseeEvent) hands the SAME object to the global error detector, whose report would be a
           // second issue (a different type). Read off the ORIGINAL request, before a handler can replace it.
           const thrown = thrownValueOf(request);
-          if (checkOrSetAlreadyCaught(thrown, clock.monotonicNow())) {
-            upgradeToCrash(thrown, request);
+          if (
+            checkOrSetAlreadyCaught(thrown, clock.monotonicNow()) &&
+            upgradeToCrash(thrown, request)
+          ) {
             return;
           }
           const handled = applyReportBefore(request);

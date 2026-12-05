@@ -55,9 +55,13 @@ const KB = 1024;
 // shared-core pieces every runtime needs into the WebView too: any-realm `isErrorLike`, the message-named marker frame and cause
 // handling in `crash.ts`, the rejection structure label / `Rejected at:` description, and the call-site stack capture. The bundle
 // measured 224,710 bytes raw (219.4 KiB) / 76,116 bytes gzip (74.3 KiB) against 219,292 raw / under 73 KiB.
+// Raised again, on purpose (2026-12-05), to 221 KiB raw (gzip budget unchanged): one thrown object is one report (PR #324)
+// puts the shared-core instance dedup across logException and the detectors, its propagation window and the crash
+// upgrade of a still-unread logException report into every runtime, the WebView included (its window error provider
+// meets the same rethrown objects). Measured 225,483 bytes raw (220.2 KiB) / 74.6 KiB gzip against 224,710 raw.
 // The artifact size stays logged by the test below.
 const GZIP_BUDGET = 75 * KB;
-const RAW_BUDGET = 220 * KB;
+const RAW_BUDGET = 221 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 
