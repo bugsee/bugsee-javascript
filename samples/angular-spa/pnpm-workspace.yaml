@@ -1,4 +1,8 @@
 allowBuilds:
+  # prebuilt binary ships as an optionalDependency; the postinstall is only a --no-optional fallback
+  '@bugsee/cli': false
+  # dev file-watching only (Angular CLI); not needed to build
+  '@parcel/watcher': false
   esbuild: true
   lmdb: true
   msgpackr-extract: true

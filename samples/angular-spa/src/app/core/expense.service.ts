@@ -3,8 +3,8 @@ import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import type { ActivityEntry, Expense, ExpenseStatus, NewExpenseInput } from './expense.model';
 
-// Every call below goes through Angular's HttpClient with the DEFAULT (XHR) backend — see
-// app.config.ts's `provideHttpClient()` (no `withFetch()`). This is deliberately a DIFFERENT capture
+// Every call below goes through Angular's HttpClient with the XHR backend — see
+// app.config.ts's `provideHttpClient(withXhr())` (Angular 21+ defaults to fetch). This is deliberately a DIFFERENT capture
 // code path from `fetch()`, exercised here by the app's real CRUD flows.
 @Injectable({ providedIn: 'root' })
 export class ExpenseService {

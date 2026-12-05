@@ -4,6 +4,8 @@ A working Angular expense-report app built to exercise `@bugsee/angular`.
 
 ## Run it
 
+Requires Node `^22.22.3 || ^24.15.0 || >=26` (the Angular 22 CLI floor).
+
 ```bash
 cd samples/angular-spa
 cp .env.example .env      # then paste the SANGULAR app token (see "Staging app" below) — .env is gitignored, never commit it
@@ -57,8 +59,8 @@ the `ngOriginalError` unwrap path, `createBugseeRenderTracker`, `routePatternFro
 `setRouteNameFromRouter`) and a set of fixtures for an error thrown in a component, in a service, inside
 an RxJS pipeline, and inside an `HttpClient` call.
 
-The app's real CRUD (`core/expense.service.ts`) goes through Angular's `HttpClient` with the **default
-XHR backend** (`provideHttpClient()` — deliberately **not** `withFetch()`, see `app.config.ts`) — a
+The app's real CRUD (`core/expense.service.ts`) goes through Angular's `HttpClient` with the **XHR
+backend** (`provideHttpClient(withXhr())` — Angular 21+ defaults to fetch, so XHR is requested explicitly, see `app.config.ts`) — a
 different network-capture code path from the raw `fetch`/XHR/SSE controls in the Scenario panel, and
 confirmed distinctly captured (a `Handled HttpErrorResponse`).
 

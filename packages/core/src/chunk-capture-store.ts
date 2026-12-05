@@ -55,6 +55,8 @@ interface IndexedPart {
   readonly lane: Lane;
   /** The visual source key (`StoredEntry.lane`) of a visual part; absent for the data lane and the unkeyed source. */
   readonly key?: string;
+  /** Timestamp of the latest record added to the part (its start while empty; Infinity after a NaN stamp): where an overdue part is closed. */
+  lastActivity: number;
 }
 
 type Lane = 'data' | 'visual';
@@ -132,6 +134,7 @@ export function createChunkCaptureStore(
       count: 0,
       anchor: false,
       lane,
+      lastActivity: start,
       ...(key !== undefined ? { key } : {}),
     };
     parts.push(part);
@@ -150,7 +153,6 @@ export function createChunkCaptureStore(
       return dataPart;
     }
     const name = record.lane ?? '';
-    retired.delete(name);
     let part = openVisual.get(name);
     if (part === undefined) {
       part = openNewPart(dataPart.start, 'visual', record.lane);
@@ -270,15 +272,81 @@ export function createChunkCaptureStore(
     }
   };
 
+  // A tick is OVERDUE when the open part has been open for at least two periods (the host was suspended or the tick
+  // starved). An overdue part must not take the idle gap into its lifetime: it is closed at its last ACTIVITY, not at
+  // `nowMs`, or records far older than the window would stay for one more window (#313). Closing at the last activity is
+  // never lossy (the end is never before a record the part holds), so a host that ticks slower on purpose merely gets
+  // earlier ends; there is deliberately NO learned cadence (it ratcheted up under catch-up-only ticks). Every open part
+  // of the tick closes at the SAME end (the latest activity among them, floored just after the data part's start,
+  // clamped to the tick time), because the disk-pressure backend counts one tick per distinct end. On-time ticks close at
+  // the tick time (Android parity).
+  const isOverdue = (nowMs: number): boolean => nowMs - dataPart.start >= 2 * PART_DURATION_MS;
+
+  // The latest activity among the open parts, floored just after the data part's start (an empty part still ends AFTER the
+  // previous part did, so the disk-pressure tick counter sees a distinct end).
+  const activityEnd = (): number => {
+    let end = dataPart.start + 1;
+    for (const open of openVisual.values()) {
+      end = Math.max(end, open.lastActivity);
+    }
+    return Math.max(end, dataPart.lastActivity);
+  };
+
+  const closeOpenParts = (end: number): void => {
+    for (const open of [dataPart, ...openVisual.values()]) {
+      open.end = end;
+      backend.closePart(open.ref, end, open.byteSize);
+    }
+    openVisual.clear();
+  };
+
+  const rotate = (nowMs: number): void => {
+    const overdue = isOverdue(nowMs);
+    // A record stamped ahead of the tick (clock skew) must not push the end past it.
+    closeOpenParts(overdue ? Math.min(activityEnd(), nowMs) : nowMs);
+    dataPart = openNewPart(nowMs, 'data');
+    // Evict closed parts whose end is outside the window (keep one extra part, Android parity).
+    evictByTime('data', nowMs);
+    // Each visual source keeps the base ITS first in-window records depend on.
+    const keys = new Set(parts.filter((part) => part.lane === 'visual').map((part) => part.key));
+    for (const key of keys) {
+      evictByTime('visual', nowMs, key);
+      if (key !== undefined && retired.has(key)) {
+        const rest = parts.filter((part) => part.lane === 'visual' && part.key === key);
+        // A retired lane has no open part (the tick above closed it), so the newest end says when it last held data.
+        if (rest.every((part) => (part.end ?? nowMs) < nowMs - maxRecordingTimeMs)) {
+          for (const part of rest) {
+            evictPart(part);
+          }
+          retired.delete(key);
+        }
+      }
+    }
+  };
+
   // Captured once, pre-bound, so the "does this backend support flush?" narrowing holds inside the closure.
   const backendFlush = backend.flush?.bind(backend);
 
   return {
     add(record: StoredEntry): void {
+      // The record's own stamp is the activity time: `add` must never read the clock (a host such as Next's cacheComponents
+      // prerender rejects `Date.now()` on the capture path, and every producer already stamps its records). It is only
+      // ever used CLAMPED by the tick (an ahead or NaN stamp cannot move time or end a part early), and `add` never rotates or evicts.
+      // Known limit: a record that lands after an idle gap but BEFORE the late tick refreshes the stale part's activity.
+      const stamp = record.timestamp;
+      if (VISUAL_TYPES.has(record.type)) {
+        // A lane that records again is no longer retiring.
+        retired.delete(record.lane ?? '');
+      }
       const part = partFor(record);
       const size = backend.appendEntry(part.ref, record);
       part.byteSize += size;
       part.count += 1;
+      // A NaN stamp says nothing about when the record arrived: treat the part as active up to the tick (Infinity is
+      // clamped to it), the conservative choice that never evicts a record early.
+      part.lastActivity = Number.isNaN(stamp)
+        ? Number.POSITIVE_INFINITY
+        : Math.max(part.lastActivity, stamp);
       if (record.timestamp < epoch) {
         epoch = record.timestamp;
       }
@@ -290,31 +358,7 @@ export function createChunkCaptureStore(
     },
 
     tick(nowMs: number): void {
-      dataPart.end = nowMs;
-      backend.closePart(dataPart.ref, nowMs, dataPart.byteSize);
-      for (const open of openVisual.values()) {
-        open.end = nowMs;
-        backend.closePart(open.ref, nowMs, open.byteSize);
-      }
-      openVisual.clear();
-      dataPart = openNewPart(nowMs, 'data');
-      // Evict closed parts whose end is outside the window (keep one extra part, Android parity).
-      evictByTime('data', nowMs);
-      // Each visual source keeps the base ITS first in-window records depend on.
-      const keys = new Set(parts.filter((part) => part.lane === 'visual').map((part) => part.key));
-      for (const key of keys) {
-        evictByTime('visual', nowMs, key);
-        if (key !== undefined && retired.has(key)) {
-          const rest = parts.filter((part) => part.lane === 'visual' && part.key === key);
-          // A retired lane has no open part (the tick above closed it), so the newest end says when it last held data.
-          if (rest.every((part) => (part.end ?? nowMs) < nowMs - maxRecordingTimeMs)) {
-            for (const part of rest) {
-              evictPart(part);
-            }
-            retired.delete(key);
-          }
-        }
-      }
+      rotate(nowMs);
     },
 
     snapshot(): CaptureSnapshot {

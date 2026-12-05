@@ -99,18 +99,18 @@ describe('createFileCaptureStore — tick rotation + cleanup', () => {
     const store = mk(storage, { maxRecordingTimeMs: 2000 }); // cutting = now - 3000
     store.add(rec('log', 10_000)); // part 0
     store.tick(11_000); // part 0 closes @11000, part 1 opens
-    store.add(rec('log', 11_000)); // part 1
+    store.add(rec('log', 14_500)); // part 1 (its last activity: the late tick closes it there, #313)
     store.tick(15_000); // cutting 12000 → part 0 (end 11000) evicted, its chunk removed
     expect(storage.chunks(G)).not.toContain(0); // part 0's chunk gone
-    expect((await store.snapshot().drainAll()).get('log')).toEqual([rec('log', 11_000)]);
+    expect((await store.snapshot().drainAll()).get('log')).toEqual([rec('log', 14_500)]);
   });
 
   it('keeps a part whose end is exactly at the cutting edge (strict <)', async () => {
     const store = mk(createInMemoryChunkStorage(), { maxRecordingTimeMs: 2000 });
-    store.add(rec('log', 10_000));
+    store.add(rec('log', 12_000)); // the part's last activity is its tick time, so its end is 12000 either way
     store.tick(12_000); // part 0 end = 12000
     store.tick(15_000); // cutting 12000; 12000 is NOT < 12000 → kept
-    expect((await store.snapshot().drainAll()).get('log')).toEqual([rec('log', 10_000)]);
+    expect((await store.snapshot().drainAll()).get('log')).toEqual([rec('log', 12_000)]);
   });
 });
 
@@ -207,12 +207,12 @@ describe('createFileCaptureStore — maxDataSize byte bound', () => {
     });
     store.add(recBytes('log', 10_000)); // part0
     store.tick(11_000); // part0 closes @11000
-    store.add(recBytes('log', 11_000)); // part1
+    store.add(recBytes('log', 14_500)); // part1 (its last activity: the late tick closes it there)
     store.tick(15_000); // cutting 12000 → part0 time-evicted; part1 kept
     store.add(recBytes('log', 15_000)); // part2
     store.add(recBytes('log', 15_001)); // part2 → total should be 3U (not 4U) → no byte evict
     const got = (await store.snapshot().drainAll()).get('log') ?? [];
-    expect(got.map((r) => r.timestamp)).toEqual([11_000, 15_000, 15_001]); // part1 survives
+    expect(got.map((r) => r.timestamp)).toEqual([14_500, 15_000, 15_001]); // part1 survives
   });
 });
 
