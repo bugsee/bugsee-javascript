@@ -9,6 +9,7 @@
 //      the app's own handler returns;
 //   2. attribution is best-effort and additive — losing a sub-object costs a field, never the report, and
 //      a blank/absent field is never stamped.
+import { renderAttribution } from '@bugsee/adapter-kit';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -25,8 +26,6 @@ function fakeClient() {
     ),
   };
 }
-
-const ATTRIBUTION = ['method', 'path', 'routeId'];
 
 /** Arbitrary SvelteKit error-hook inputs — every sub-object independently present or absent. */
 const anyInput = fc.record(
@@ -71,7 +70,8 @@ describe('createHandleServerError — properties', () => {
         ).not.toThrow();
         expect(client.logException).toHaveBeenCalledTimes(1);
         expect(client.logException.mock.calls[0]?.[0]).toBe(err);
-        expect(client.logException.mock.calls[0]?.[1]).toEqual({ mechanism: 'http-error' });
+        expect(client.logException.mock.calls[0]?.[1]).toMatchObject({ mechanism: 'http-error' });
+        expect(client.event).not.toHaveBeenCalled(); // attribution never lands in events.user
       }),
       { numRuns: 300 },
     );
@@ -86,12 +86,19 @@ describe('createHandleServerError — properties', () => {
           error: new Error('x'),
           status,
         } as SvelteKitServerErrorInput);
-        const [name, params] = client.event.mock.calls[0] as [string, Record<string, unknown>];
-        expect(name).toBe('sveltekit.server-error');
-        for (const k of Object.keys(params)) expect(ATTRIBUTION).toContain(k);
-        expect(params.routeId).not.toBe('');
-        expect(params.routeId).not.toBe(null);
-        expect('routeId' in params).toBe(typeof params.routeId === 'string');
+        const opts = client.logException.mock.calls[0]?.[1] as { extraDescription: string };
+        // Rendered values may themselves contain newlines (fc.string), so the exact-text comparison against
+        // the attribution built from ONLY method/path/routeId is the sound statement of "no other key, and no
+        // blank / null routeId": any extra or blank-stamped line would make the text differ.
+        const ev = (rest as SvelteKitServerErrorInput).event;
+        const routeId = ev?.route?.id;
+        expect(opts.extraDescription).toBe(
+          renderAttribution('sveltekit.server-error', {
+            ...(ev?.request?.method !== undefined ? { method: ev.request.method } : {}),
+            ...(ev?.url?.pathname !== undefined ? { path: ev.url.pathname } : {}),
+            ...(typeof routeId === 'string' && routeId !== '' ? { routeId } : {}),
+          }),
+        );
       }),
       { numRuns: 300 },
     );

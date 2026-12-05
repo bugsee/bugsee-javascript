@@ -338,6 +338,31 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
   });
 
+  it('reports an Error from another realm, and still ignores a plain object', async () => {
+    const { client, logException } = fake();
+    const foreign = { name: 'TypeError', message: 'm', stack: 'TypeError: m\n    at f (a.js:1:1)' };
+    await reportNextError(foreign, { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+    await reportNextError({}, { getClient: () => client });
+    expect(logException).toHaveBeenCalledTimes(1);
+  });
+
+  it('a string thrown into the boundary keeps the application call site, captured before the launch is awaited', async () => {
+    setCarrierPendingLaunch(Promise.resolve());
+    const logException = vi.fn(
+      (_e: unknown, _o?: { callSiteStack?: string }): Promise<{ ok: true }> =>
+        Promise.resolve({ ok: true }),
+    );
+    const client = { logException } as never;
+    function useEffectInErrorTsx(): Promise<void> {
+      return reportNextError('boom string', { getClient: () => client });
+    }
+    await useEffectInErrorTsx();
+    const stack = logException.mock.calls[0]?.[1]?.callSiteStack;
+    expect(stack).toContain('useEffectInErrorTsx');
+    expect(stack).not.toMatch(/at (?:\S+\.)?reportNextError /);
+  });
+
   it('WAITS for the launch the platform recorded on the carrier (also a direct launch(), not only registerClient)', async () => {
     let resolveLaunch: () => void = () => undefined;
     setCarrierPendingLaunch(new Promise<void>((r) => (resolveLaunch = r)));

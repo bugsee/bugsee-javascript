@@ -1,5 +1,12 @@
 import type { AttributeValue, RequestContext } from '@bugsee/core';
-import { asInternalClient, neverThrow } from '@bugsee/core';
+import {
+  asInternalClient,
+  captureCallSiteStack,
+  isErrorLike,
+  neverThrow,
+  readField,
+  stringField,
+} from '@bugsee/core';
 import { randomId } from '@bugsee/util';
 import { type Bugsee, EdgeContextStoreToken } from './launch';
 import type { EdgeRequestContextStore } from './request-context-store';
@@ -90,13 +97,14 @@ export const REMOTE_DEDUPE_MAX_ENTRIES = 64;
 
 /** True when `error` is the remote copy of an error just captured here; otherwise records it as captured. */
 function isRemoteDuplicate(error: unknown): boolean {
-  if (!(error instanceof Error)) {
+  // Any realm's Error: workerd hands a remote Durable Object's exception back as an object this isolate's `instanceof Error` can reject.
+  if (!isErrorLike(error)) {
     return false;
   }
-  const key = `${error.name}\0${error.message}`;
+  const key = `${stringField(error, 'name')}\0${stringField(error, 'message')}`;
   const now = Date.now();
   const seenAt = recentCaptures.get(key);
-  if ((error as { remote?: unknown }).remote === true) {
+  if (readField(error, 'remote') === true) {
     if (seenAt !== undefined && now - seenAt <= REMOTE_DEDUPE_WINDOW_MS) {
       return true;
     }
@@ -143,8 +151,15 @@ export async function runInEdgeContext<T>(
       // handler to the returned promise, so the fire-and-forget call cannot surface as an unhandled
       // rejection in the isolate one tick later.
       if (!isRemoteDuplicate(error)) {
+        // A thrown non-Error has only the platform's frames above the handler (the throw frame is gone): ship them as marker-led
+        // context, with this wrapper's own frames dropped, instead of grouping every such report under the same SDK function.
+        const callSiteStack = isErrorLike(error) ? undefined : captureCallSiteStack(capture);
         neverThrow(
-          () => asInternalClient(client).logException(error, { mechanism: 'uncaught' }),
+          () =>
+            asInternalClient(client).logException(error, {
+              mechanism: 'uncaught',
+              ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+            }),
           options.onError,
         );
       }

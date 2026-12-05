@@ -11,6 +11,7 @@
 //
 // A supervisor cannot tell "the SDK is installed" from "the app is healthy", so the SDK has to reproduce
 // what would have happened without it.
+import { describeThrown, isErrorLike, stackOf } from '@bugsee/core';
 
 /**
  * The process listeners Bugsee itself installed.
@@ -107,10 +108,19 @@ export function nodeTerminatesOnRejection(source: {
   return mode !== 'warn' && mode !== 'none' && mode !== 'warn-with-error-code';
 }
 
+function stringOf(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return describeThrown(value);
+  }
+}
+
 /** Print what Node would have printed, so the crash artifact survives the SDK suppressing the default. */
 export function printFatal(label: string, value: unknown, write: (text: string) => void): void {
-  const detail =
-    value instanceof Error ? (value.stack ?? `${value.name}: ${value.message}`) : String(value);
+  // Runs inside the SDK's own uncaughtException/unhandledRejection listener, where a throw is FATAL (exit 7, no upload, the real reason
+  // never printed): whatever was thrown (a null-prototype object, a revoked proxy, a throwing toString/stack) has to print.
+  const detail = isErrorLike(value) ? (stackOf(value) ?? describeThrown(value)) : stringOf(value);
   write(`${label} ${detail}\n`);
 }
 

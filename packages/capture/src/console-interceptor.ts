@@ -2,9 +2,12 @@ import {
   formatStack,
   type Interceptor,
   InterceptorBase,
+  isErrorLike,
   type LogEvent,
   parseV8Stack,
   type StackFrame,
+  stackOf,
+  stringField,
 } from '@bugsee/core';
 import type { LogLevelName } from '@bugsee/types';
 import { jsonSafeStringify } from '@bugsee/util';
@@ -50,8 +53,9 @@ const stringifyArg = (arg: unknown): string => {
   if (typeof arg === 'string') {
     return arg;
   }
-  if (arg instanceof Error) {
-    return arg.stack ?? `${arg.name}: ${arg.message}`;
+  if (isErrorLike(arg)) {
+    // Any realm: an iframe/vm Error is not `instanceof Error` here and used to print as `{}`.
+    return stackOf(arg) ?? `${stringField(arg, 'name') || 'Error'}: ${stringField(arg, 'message')}`;
   }
   if (typeof arg === 'object' && arg !== null) {
     return jsonSafeStringify(arg);

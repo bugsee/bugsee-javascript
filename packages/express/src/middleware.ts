@@ -1,10 +1,11 @@
-import { asInternalClient, getCarrierClient } from '@bugsee/core';
+import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
   defaultShouldReport,
   neverThrow,
   type RequestContextStore,
   RequestContextStoreToken,
+  reportServerThrown,
   runServerRequest,
   type ServerInstrumentOptions,
 } from '@bugsee/node';
@@ -152,7 +153,7 @@ export function requestHandler(options: ExpressAdapterOptions = {}): RequestMidd
 export function errorHandler(options: ExpressAdapterOptions = {}): ErrorMiddleware {
   const getClient = options.getClient ?? defaultGetClient;
   const shouldReport = options.shouldReport ?? defaultShouldReport;
-  return (err, req, _res, next) => {
+  return function bugseeExpressErrorHandler(err, req, _res, next) {
     try {
       const client = getClient();
       if (client !== undefined && shouldReport(err)) {
@@ -163,7 +164,7 @@ export function errorHandler(options: ExpressAdapterOptions = {}): ErrorMiddlewa
         if (store !== undefined && route !== undefined) {
           store.setAttribute('http.route', route);
         }
-        void asInternalClient(client).logException(err, { mechanism: 'http-error' });
+        reportServerThrown(client, err, bugseeExpressErrorHandler);
       }
     } catch {
       // the adapter must never replace the app's own error handling

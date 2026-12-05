@@ -208,6 +208,28 @@ describe('reportReactError before the launch settles (issue #253)', () => {
     expect((err.cause as Error).stack).toContain('Widget');
   });
 
+  it('a held string report keeps the application call site (captured at call time, not at delivery)', async () => {
+    const { client, logException } = fakeClient();
+    let finish!: () => void;
+    setCarrierPendingLaunch(
+      new Promise<void>((resolve) => {
+        finish = () => {
+          setCarrierClient(client);
+          resolve();
+        };
+      }),
+    );
+    function renderThatThrowsAString(): void {
+      reportReactError('held string');
+    }
+    renderThatThrowsAString();
+    finish();
+    await new Promise((r) => setTimeout(r, 10));
+    const stack = (logException.mock.calls[0]?.[1] as { callSiteStack?: string } | undefined)
+      ?.callSiteStack;
+    expect(stack).toContain('renderThatThrowsAString');
+  });
+
   it('leaves the error untouched when there is neither a client nor a launch in flight', () => {
     const err = new Error('no sdk');
     reportReactError(err, { componentStack: COMPONENT_STACK });

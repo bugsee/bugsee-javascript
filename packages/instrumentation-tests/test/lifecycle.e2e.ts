@@ -1,6 +1,7 @@
 // Process-lifecycle e2e. Both claims here are about what a REAL process does,
 // which is the only place they are observable: whether it exits at all, and with which code. Unit tests
 // cover the SDK's logic; a supervisor only ever sees these two facts.
+import { strFromU8, unzipSync } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
 import { type RuntimeTarget, runScenarioProcess, runtimeTargets } from './runtimes';
@@ -46,4 +47,36 @@ describe.each(targets)('process lifecycle — $name', (target) => {
     const reported = collector.uploads.length > 0 || collector.sessions.length > 0;
     expect(reported, 'the SDK reported nothing — exit code alone cannot prove capture').toBe(true);
   }, 30_000);
+
+  it('a string rejection nobody handles is reported at the application function that rejected it', async () => {
+    // `Promise.reject('x')` and an executor `reject('x')` carry no stack, so the report used to be "String at Unknown location".
+    // The rejection hook records the call site; this proves it end to end in a REAL process on each runtime.
+    const result = await runScenarioProcess(target, collector.url, 'reject-string', {}, 25_000);
+    expect(result.timedOut, `process never exited:\n${result.stderr}`).toBe(false);
+    expect(result.stdout).toContain('e2e reject-string armed');
+    const crashes = collector.uploads.flatMap((upload) => {
+      try {
+        const crash = unzipSync(upload.body)['crash.json'];
+        return crash === undefined
+          ? []
+          : [
+              JSON.parse(strFromU8(crash)) as {
+                exception: { reason?: string; frames: { trace: string; origin?: string }[] };
+              },
+            ];
+      } catch {
+        return [];
+      }
+    });
+    // Each report on its own: the call site is the FIRST frame, it is marked as one, and it names the function that rejected.
+    for (const [reason, fn] of [
+      ['e2e string rejection', 'failsToChargeCard'],
+      ['e2e executor rejection', 'failsToSyncUsers'],
+    ] as const) {
+      const crash = crashes.find((c) => c.exception.reason === reason);
+      expect(crash, `no crash.json for "${reason}"`).toBeDefined();
+      expect(crash?.exception.frames[0]?.origin).toBe('call');
+      expect(crash?.exception.frames.some((f) => f.trace.includes(fn))).toBe(true);
+    }
+  }, 40_000);
 });

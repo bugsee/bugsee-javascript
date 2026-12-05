@@ -256,6 +256,24 @@ describe('runInEdgeContext — owner (tenant key)', () => {
   });
 });
 
+describe('runInEdgeContext — a thrown non-Error', () => {
+  it('is reported with a marker-led call site, and an Error with none', async () => {
+    const { client, logException } = fakeClient();
+    const ctx = { ctx: { waitUntil: vi.fn() } };
+    await runInEdgeContext(client, ctx, () => {
+      throw 'thrown string';
+    }).catch(() => undefined);
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(typeof options.callSiteStack).toBe('string');
+    expect(options.callSiteStack).toContain('runInEdgeContext'); // the platform-side caller is context
+    expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?capture /);
+    await runInEdgeContext(client, ctx, () => {
+      throw new Error('real');
+    }).catch(() => undefined);
+    expect('callSiteStack' in ((logException.mock.calls[1]?.[1] as object) ?? {})).toBe(false);
+  });
+});
+
 describe('runInEdgeContext — the remote copy of an error already captured is not captured again', () => {
   const ctx = () => ({ ctx: { waitUntil: vi.fn() } });
 
@@ -297,6 +315,25 @@ describe('runInEdgeContext — the remote copy of an error already captured is n
           throw copy;
         }),
       ).rejects.toBe(copy); // skipped for capture, still rethrown
+      expect(logException).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats the remote copy as an Error even when it was built in another realm', async () => {
+      const { client, logException } = fakeClient();
+      await runInEdgeContext(client, ctx(), () => {
+        throw new Error('realm do failed');
+      }).catch(() => undefined);
+      const copy = {
+        name: 'Error',
+        message: 'realm do failed',
+        stack: 'Error: realm do failed\n    at f (a.js:1:1)',
+        remote: true,
+      };
+      await expect(
+        runInEdgeContext(client, ctx(), () => {
+          throw copy;
+        }),
+      ).rejects.toBe(copy);
       expect(logException).toHaveBeenCalledTimes(1);
     });
 

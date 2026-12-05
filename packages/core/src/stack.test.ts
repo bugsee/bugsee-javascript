@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   callSiteFrames,
+  captureCallSiteStack,
   formatStack,
   frameUrlCacheSize,
   parseLocation,
@@ -980,5 +981,83 @@ describe('parseV8Stack — message text is not a frame', () => {
     const stack = 'NotSupportedError: need\nat least one source is required\n    at f (a.js:1:2)';
     expect(parseV8Stack(stack).map((f) => f.function)).toEqual(['f']);
     expect(parseV8Stack('NotSupportedError: need\nat least one source')).toEqual([]);
+  });
+});
+
+describe('captureCallSiteStack — the call site, captured NOW, for a report delivered later', () => {
+  it('drops the boundary and everything above it', () => {
+    function boundary(): string | undefined {
+      return captureCallSiteStack(boundary);
+    }
+    function applicationCode(): string | undefined {
+      return boundary();
+    }
+    const stack = applicationCode() ?? '';
+    expect(stack).toContain('applicationCode');
+    expect(stack).not.toMatch(/at boundary/);
+  });
+
+  it('without captureStackTrace drops the helper frame and `sdkFrames` more, by position', () => {
+    const original = (Error as { captureStackTrace?: unknown }).captureStackTrace;
+    (Error as { captureStackTrace?: unknown }).captureStackTrace = undefined;
+    try {
+      function sdkEntry(): string | undefined {
+        return captureCallSiteStack(sdkEntry, 1);
+      }
+      function applicationCode(): string | undefined {
+        return sdkEntry();
+      }
+      const stack = applicationCode() ?? '';
+      expect(stack.split('\n')[0]).toContain('applicationCode'); // helper and sdkEntry dropped, header too
+      const own = captureCallSiteStack(() => undefined, 0) ?? '';
+      expect(own).not.toContain('captureCallSiteStack');
+    } finally {
+      (Error as { captureStackTrace?: unknown }).captureStackTrace = original;
+    }
+  });
+
+  it('is undefined when the engine gives no stack string', () => {
+    const OriginalError = globalThis.Error;
+    const original = (Error as { captureStackTrace?: unknown }).captureStackTrace;
+    (Error as { captureStackTrace?: unknown }).captureStackTrace = (holder: {
+      stack?: unknown;
+    }) => {
+      holder.stack = 5;
+    };
+    try {
+      expect(captureCallSiteStack(() => undefined)).toBeUndefined();
+    } finally {
+      (Error as { captureStackTrace?: unknown }).captureStackTrace = original;
+      expect(globalThis.Error).toBe(OriginalError);
+    }
+  });
+
+  it('without captureStackTrace is undefined when the engine gives the Error no stack string', () => {
+    const OriginalError = globalThis.Error;
+    class StacklessError extends OriginalError {
+      static captureStackTrace = undefined as never;
+      constructor() {
+        super();
+        Object.defineProperty(this, 'stack', { value: undefined });
+      }
+    }
+    globalThis.Error = StacklessError as unknown as ErrorConstructor;
+    try {
+      expect(captureCallSiteStack(() => undefined)).toBeUndefined();
+    } finally {
+      globalThis.Error = OriginalError;
+    }
+  });
+
+  it('never throws', () => {
+    const original = (Error as { captureStackTrace?: unknown }).captureStackTrace;
+    (Error as { captureStackTrace?: unknown }).captureStackTrace = () => {
+      throw new Error('hostile');
+    };
+    try {
+      expect(captureCallSiteStack(() => undefined)).toBeUndefined();
+    } finally {
+      (Error as { captureStackTrace?: unknown }).captureStackTrace = original;
+    }
   });
 });

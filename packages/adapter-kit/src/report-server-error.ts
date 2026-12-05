@@ -8,40 +8,83 @@
 import {
   asInternalClient,
   type BugseeClient,
+  captureCallSiteStack,
   getCarrierClient,
   type InternalLogExceptionOptions,
+  isErrorLike,
 } from '@bugsee/core';
 
 export interface ReportServerErrorOptions {
   /** Resolve the Bugsee client. Default: the process/isolate carrier singleton. */
   getClient?: () => BugseeClient | undefined;
-  /** A capture event stamping the framework's route attribution (name + params) onto the recording. */
-  event?: { name: string; params?: Record<string, unknown> };
+  /**
+   * The framework's route attribution (name + params), written into the REPORT's description. Never an `events.user` entry: that stream
+   * belongs to the application, and the SDK must not write into it.
+   */
+  attribution?: { name: string; params?: Record<string, unknown> };
   /** `logException` mechanism. Default `'http-error'`. */
   mechanism?: NonNullable<InternalLogExceptionOptions['mechanism']>;
+  /**
+   * The adapter's outermost function (its hook closure). For a value with no stack of its own (a thrown string), the report's location
+   * is the framework's call into the application, with every frame up to and including this function dropped. Defaults to
+   * {@link reportServerError}.
+   */
+  callSiteBoundary?: (...args: never[]) => unknown;
+}
+
+const MAX_ATTRIBUTION_PARAMS = 20;
+const MAX_ATTRIBUTION_KEY = 64;
+const MAX_ATTRIBUTION_VALUE = 200;
+
+const clipTo = (text: string, limit: number): string =>
+  text.length > limit ? `${text.slice(0, limit - 1)}\u2026` : text;
+
+function showValue(value: unknown): string {
+  if (typeof value === 'string') return clipTo(value, MAX_ATTRIBUTION_VALUE);
+  try {
+    return clipTo(JSON.stringify(value) ?? String(value), MAX_ATTRIBUTION_VALUE);
+  } catch {
+    return '[unserializable]'; // circular, or a throwing toJSON
+  }
+}
+
+/** The route attribution as description text: a header line, then a bounded `key: value` line per param. Never throws. */
+export function renderAttribution(name: string, params?: Record<string, unknown>): string {
+  const lines = [`Server context (${name}):`];
+  try {
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (value === undefined) continue;
+      if (lines.length > MAX_ATTRIBUTION_PARAMS) break;
+      lines.push(`  ${clipTo(key, MAX_ATTRIBUTION_KEY)}: ${showValue(value)}`);
+    }
+  } catch {
+    // hostile params (a throwing proxy): the header alone still names the framework seam
+  }
+  return lines.join('\n');
 }
 
 /**
- * Report a framework server-side error to Bugsee, correlated to the active session. Optionally captures a
- * route-attribution `event` first. Never throws — safe to call from any framework error hook.
+ * Report a framework server-side error to Bugsee, correlated to the active session, with the route attribution in its description.
+ * Never throws: safe to call from any framework error hook.
  */
 export function reportServerError(error: unknown, options: ReportServerErrorOptions = {}): void {
   try {
     const client = (options.getClient ?? (() => getCarrierClient<BugseeClient>()))();
     if (client === undefined) return;
-    if (options.event !== undefined) {
-      // Contained SEPARATELY from the report below. The attribution event is decoration; `logException` is
-      // the artifact this hook exists to produce. `client.event()` reaches the capture aggregator and its
-      // store, so a failure there is reachable in production (a failed disk write on the node tier) — and
-      // sharing the outer `catch` meant it silently vetoed the exception report for EVERY SSR adapter.
-      try {
-        client.event(options.event.name, options.event.params);
-      } catch {
-        // Attribution is best-effort; the report below must still happen.
-      }
-    }
+    const callSiteStack = isErrorLike(error)
+      ? undefined
+      : captureCallSiteStack(options.callSiteBoundary ?? reportServerError);
     void asInternalClient(client).logException(error, {
       mechanism: options.mechanism ?? 'http-error',
+      ...(options.attribution !== undefined
+        ? {
+            extraDescription: renderAttribution(
+              options.attribution.name,
+              options.attribution.params,
+            ),
+          }
+        : {}),
+      ...(callSiteStack !== undefined ? { callSiteStack } : {}),
     });
   } catch {
     // Never replace / disrupt the framework's own error handling.

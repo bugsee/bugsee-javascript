@@ -250,9 +250,9 @@ successful ones, and the breaker trips exactly when failures begin.
 ### 4.5 How the origin reaches `crash.json` (the seam)
 
 `syntheticFrames` is **not** the seam. It is read only when the thrown value is not an `Error`
-(`packages/core/src/crash.ts:333-339`), and a `DOMException` is an `Error` in both engines, so BGSVIEWER-14 takes
-`buildException` (`crash.ts:196-206`), where `parsed = []` and the only extension point is `enrichFrames`
-(`type FrameEnricher`, `crash.ts:85`; chained by `composeFrameEnrichers`, `crash.ts:93`).
+(`syntheticException` in `packages/core/src/crash.ts`), and a `DOMException` is an `Error` in both engines, so BGSVIEWER-14 takes
+`buildException` (`packages/core/src/crash.ts`), where `parsed = []` and the only extension point is `enrichFrames`
+(`type FrameEnricher`, `crash.ts:97`; chained by `composeFrameEnrichers`, `crash.ts:110`).
 
 - Add an `asyncOriginEnricher: FrameEnricher` that returns the origin's frames when `parsed.length === 0` (and the reason has an
   origin), tagged `origin: 'call'` (DECIDED, §8; carried by `StackFrame`, `CrashFrame` and `toCrashFrame`). Frames an enricher supplies get their `debug_id` in `buildCrashJson`, because the worker symbolicates before it signs (§13).
@@ -543,7 +543,7 @@ Angular itself was not run in a browser (the zone paths were measured, Angular s
   drops frames at that location (the first non-native frame after the probe's thrower, found by position, not by name).
 - **WebKit eliminates tail calls** (strict mode): `return video.play()` removes the calling function's own frame from the stack, so an
   application function written that way is not in the call site on Safari. Nothing to fix; the e2e scenarios are non-tail on purpose.
-- **Arming is verified for real:** after one unlocated stackless rejection (which is itself reported without frames), `HTMLImageElement.decode`,
+- **Arming is verified for real:** after one unlocated stackless rejection (which is itself reported with a marker frame), `HTMLImageElement.decode`,
   `FontFace.load` and `createImageBitmap` get call sites in Chromium, Firefox and WebKit.
 - **The wrapper site is found by position, not by name.** The probe throws from its own first frame, so the wrapper's call site is the next
   non-native frame of the probe stack; the thrower's name does not survive a minifier. `hasFrames` is anchored so header text like

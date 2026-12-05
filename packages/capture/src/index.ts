@@ -59,6 +59,11 @@ export {
   type NetworkSource,
 } from './network-provider';
 export {
+  installRejectionOrigins,
+  mergeOriginRecorders,
+  type RejectionOriginOptions,
+} from './rejection-origin';
+export {
   createRequestDecoratorRegistry,
   type OutgoingRequest,
   type RequestDecoratable,

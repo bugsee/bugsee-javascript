@@ -1,3 +1,4 @@
+import { renderAttribution } from '@bugsee/adapter-kit';
 import { type BugseeClient, setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -16,6 +17,13 @@ function fakeClient() {
     logException: ReturnType<typeof vi.fn>;
   };
 }
+
+const NAME = 'sveltekit.server-error';
+
+/** The attribution text of the first `logException` call. */
+const descriptionOf = (client: BugseeClient & { logException: ReturnType<typeof vi.fn> }): string =>
+  (client.logException.mock.calls[0] as [unknown, { extraDescription: string }])[1]
+    .extraDescription;
 
 function input(over: Partial<SvelteKitServerErrorInput> = {}): SvelteKitServerErrorInput {
   return {
@@ -39,11 +47,15 @@ describe('createHandleServerError', () => {
     const err = new Error('loader blew up');
     createHandleServerError({ getClient: () => client })(input({ error: err }));
 
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'sveltekit.server-error',
-      expect.objectContaining({ method: 'GET', path: '/users/42', routeId: '/users/[id]' }),
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
     );
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'GET', path: '/users/42', routeId: '/users/[id]' }),
+    );
+    // the attribution rides the report: never written to the application-owned events.user stream
+    expect(client.event).not.toHaveBeenCalled();
   });
 
   it('does NOT report an expected <500 error (e.g. a 404 not-found)', () => {
@@ -62,10 +74,10 @@ describe('createHandleServerError', () => {
   it('omits attribution fields that are absent (no event)', () => {
     const client = fakeClient();
     createHandleServerError({ getClient: () => client })({ error: new Error('x'), status: 500 });
-    // `toHaveBeenCalledWith({})` uses toEqual semantics, which treats `{ method: undefined }` as `{}` —
-    // assert on the KEYS so a present-but-undefined attribute cannot slip through.
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect(Object.keys(params)).toEqual([]);
+    // The rendered text must be the bare header: no `key:` line at all, so a present-but-undefined
+    // attribute (which would render as `method: undefined`) cannot slip through.
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME));
+    expect(descriptionOf(client)).not.toContain('\n');
     expect(client.logException).toHaveBeenCalledTimes(1);
   });
 
@@ -75,8 +87,12 @@ describe('createHandleServerError', () => {
     // A partial `event` must cost the ATTRIBUTION, never the report — the adapter may not swallow an error
     // the app would otherwise see reported.
     createHandleServerError({ getClient: () => client })({ error: err, event: {}, status: 500 });
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(Object.keys(client.event.mock.calls[0]?.[1] as object)).toEqual([]);
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME));
+    expect(descriptionOf(client)).not.toContain('\n');
   });
 
   it('omits routeId when SvelteKit reports no matched route (route.id === null)', () => {
@@ -85,10 +101,12 @@ describe('createHandleServerError', () => {
     createHandleServerError({ getClient: () => client })(
       input({ error: err, event: { route: { id: null }, request: { method: 'GET' } } }),
     );
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect('routeId' in params).toBe(false); // a null route id must not be stamped as attribution
-    expect(params.method).toBe('GET');
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(descriptionOf(client)).not.toContain('routeId'); // a null route id must not be stamped as attribution
+    expect(descriptionOf(client)).toContain('  method: GET');
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('omits an EMPTY routeId (no attribution is better than blank attribution)', () => {
@@ -96,9 +114,8 @@ describe('createHandleServerError', () => {
     createHandleServerError({ getClient: () => client })(
       input({ event: { route: { id: '' }, url: { pathname: '/x' } } }),
     );
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect('routeId' in params).toBe(false);
-    expect(params.path).toBe('/x');
+    expect(descriptionOf(client)).not.toContain('routeId');
+    expect(descriptionOf(client)).toContain('  path: /x');
   });
 
   it('reports when `status` is present but NOT a number (the <500 skip is number-only)', () => {
@@ -122,6 +139,9 @@ describe('createHandleServerError', () => {
     const hostile = {
       event: () => {
         throw new Error('boom');
+      },
+      logException: () => {
+        throw new Error('report failed');
       },
     } as unknown as BugseeClient;
     expect(createHandleServerError({ getClient: () => hostile })(input())).toBeUndefined();

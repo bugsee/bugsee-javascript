@@ -220,6 +220,25 @@ describe('setupElysia hooks', () => {
     expect(txn.finish).toHaveBeenCalledWith('OK');
   });
 
+  it('onError gives a thrown non-Error a call site without the adapter frames', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());
+    const client = fakeClient({
+      store: fakeStore(),
+      perf: { startTransaction: vi.fn(() => fakeTxn()) },
+      logException,
+    });
+    const cap = wire({ getClient: () => client });
+    const c = errCtx({ route: '/x', code: 'UNKNOWN', error: 'thrown string' as never });
+    cap.onRequest?.(c);
+    function elysiaInternals(): void {
+      cap.onError?.(c);
+    }
+    elysiaInternals();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('elysiaInternals');
+    expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?bugseeElysiaOnError /);
+  });
+
   it('onError reports a server error (UNKNOWN), sets the route, finishes ERROR', () => {
     const store = fakeStore();
     const txn = fakeTxn();

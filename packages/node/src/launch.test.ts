@@ -215,6 +215,7 @@ const baseOptions = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptio
   systemProbe: probe,
   systemMetricsSampler: () => [{ name: 'process_memory_rss', value: 42 }],
   captureNetwork: false,
+  captureRejectionOrigins: false, // never patch the real global Promise in a unit test; the rejection block opts in with a fake realm
   ...over,
 });
 
@@ -4248,5 +4249,156 @@ describe('launch — debug-ID registrations under runtime source-map support (#1
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('rejection origin capture (captureRejectionOrigins)', () => {
+  // The shared baseOptions turn the hook OFF (a unit test must not patch the real Promise); this block is about it, so it turns it on.
+  const rejectionOptions = (over: Parameters<typeof baseOptions>[0] = {}) =>
+    baseOptions({ captureRejectionOrigins: true, ...over });
+  const realm = () => ({ Promise, Error });
+  const crashOf = (transport: ReturnType<typeof uploadTransport>) => {
+    const put = transport.mock.calls.find(([u]) => u === 'https://s3.test/put');
+    const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+    return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as {
+      exception: { frames: { trace: string; origin?: string }[] };
+    };
+  };
+  const issueOf = (transport: ReturnType<typeof uploadTransport>) => {
+    const call = transport.mock.calls.find(([u]) => u.endsWith('/v2/issues'));
+    return JSON.parse(String((call?.[1] as HttpRequestOptions).body)) as { description?: string };
+  };
+
+  it('wraps the realm Promise by default and restores it on stop', async () => {
+    const g = realm();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({ captureStore: memStore(), rejectionGlobal: g }),
+    );
+    expect(g.Promise).not.toBe(Promise);
+    await client.stop();
+    expect(g.Promise).toBe(Promise);
+  });
+
+  it('leaves the Promise untouched when captureRejectionOrigins is false', () => {
+    const g = realm();
+    launchTracked(
+      'tok',
+      rejectionOptions({
+        captureStore: memStore(),
+        rejectionGlobal: g,
+        captureRejectionOrigins: false,
+      }),
+    );
+    expect(g.Promise).toBe(Promise);
+  });
+
+  it('restores the Promise on stop even when the rejection provider is off', async () => {
+    const g = realm();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({
+        captureStore: memStore(),
+        rejectionGlobal: g,
+        unhandledRejections: 'none',
+      }),
+    );
+    await client.stop();
+    expect(g.Promise).toBe(Promise);
+  });
+
+  it('reports an unhandled string rejection at the call that rejected it', async () => {
+    const g = realm();
+    const fp = fakeProcess();
+    const transport = uploadTransport();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({
+        process: fp.proc,
+        transport,
+        captureStore: memStore(),
+        rejectionGlobal: g,
+        unhandledRejections: 'warn',
+      }),
+    );
+    function chargeCard(): Promise<never> {
+      return g.Promise.reject('card declined');
+    }
+    const promise = chargeCard();
+    promise.catch(() => undefined);
+    fp.fire('unhandledRejection', 'card declined', promise);
+    await client.flush();
+    const crash = crashOf(transport);
+    expect(crash.exception.frames[0]?.origin).toBe('call');
+    expect(crash.exception.frames.some((f) => f.trace.includes('chargeCard'))).toBe(true);
+    expect(issueOf(transport).description ?? '').toContain('Rejected at:');
+  });
+
+  it('finds the origin through the promise when the reason was re-wrapped on the way', async () => {
+    const g = realm();
+    const fp = fakeProcess();
+    const transport = uploadTransport();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({
+        process: fp.proc,
+        transport,
+        captureStore: memStore(),
+        rejectionGlobal: g,
+        unhandledRejections: 'warn',
+      }),
+    );
+    function syncUsers(): Promise<never> {
+      return new g.Promise((_resolve, reject) => reject({ code: 'E_SYNC' }));
+    }
+    const promise = syncUsers();
+    promise.catch(() => undefined);
+    fp.fire('unhandledRejection', { rewrapped: true }, promise);
+    await client.flush();
+    expect(crashOf(transport).exception.frames.some((f) => f.trace.includes('syncUsers'))).toBe(
+      true,
+    );
+  });
+
+  it('stays out when the realm Promise was already replaced', () => {
+    class Replaced extends (Promise as unknown as new () => object) {}
+    const g = { Promise: Replaced as unknown as PromiseConstructor, Error };
+    launchTracked('tok', rejectionOptions({ captureStore: memStore(), rejectionGlobal: g }));
+    expect(g.Promise).toBe(Replaced);
+  });
+
+  it('logException of a header-only rejected Error carries its call site', async () => {
+    const g = realm();
+    const transport = uploadTransport();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({ transport, captureStore: memStore(), rejectionGlobal: g }),
+    );
+    const headerOnly = { name: 'Error', message: 'header only', stack: 'Error: header only' };
+    function queuedJob(): Promise<never> {
+      return g.Promise.reject(headerOnly);
+    }
+    const reason = await queuedJob().catch((e: unknown) => e);
+    await client.logException(reason);
+    expect(crashOf(transport).exception.frames.some((f) => f.trace.includes('queuedJob'))).toBe(
+      true,
+    );
+  });
+
+  it('a launch that throws after the hook went in does not leave the Promise wrapped', () => {
+    const g = realm();
+    // Throws on a LATER read of `clock` (the first reads precede the hook), i.e. after the hook went in and before any provider exists
+    // to release it.
+    let reads = 0;
+    const options = {
+      ...baseOptions({ captureStore: memStore(), rejectionGlobal: g }),
+      get clock(): never | undefined {
+        reads++;
+        if (reads > 2) throw new Error('clock refused');
+        return undefined;
+      },
+    };
+    expect(() => launchTracked('tok', options as BugseeLaunchOptions)).toThrow('clock refused');
+    expect(g.Promise).toBe(Promise);
   });
 });

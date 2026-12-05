@@ -1,3 +1,4 @@
+import { renderAttribution } from '@bugsee/adapter-kit';
 import { setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHandleError, handleError } from './handle-error';
@@ -8,6 +9,13 @@ function fakeClient() {
     logException: vi.fn(async () => ({ ok: true }) as const),
   };
 }
+
+const NAME = 'remix.request-error';
+
+/** The attribution text of the first `logException` call. */
+const descriptionOf = (client: ReturnType<typeof fakeClient>): string =>
+  (client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }])[1]
+    .extraDescription;
 
 const req = (over: Partial<{ method: string; url: string; aborted: boolean }> = {}) =>
   ({
@@ -26,18 +34,24 @@ describe('createHandleError', () => {
 
     bridge(err, { request: req(), params: { id: '42' } });
 
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'remix.request-error',
-      expect.objectContaining({ method: 'POST', path: '/api/users/42', params: { id: '42' } }),
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
     );
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'POST', path: '/api/users/42', params: { id: '42' } }),
+    );
+    // the attribution rides the report: never written to the application-owned events.user stream
+    expect(client.event).not.toHaveBeenCalled();
   });
 
   it('drops the query string from the captured path (no secret leak)', () => {
     const client = fakeClient();
     createHandleError({ getClient: () => client as never })(new Error('x'), { request: req() });
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect(params.path).toBe('/api/users/42');
+    const description = descriptionOf(client);
+    expect(description).toContain('  path: /api/users/42');
+    expect(description).not.toContain('secret');
+    expect(description).not.toContain('token');
   });
 
   it('omits the path when the request URL is unparseable (best-effort, no throw)', () => {
@@ -45,9 +59,9 @@ describe('createHandleError', () => {
     createHandleError({ getClient: () => client as never })(new Error('x'), {
       request: req({ url: 'not-a-valid-url' }),
     });
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect('path' in params).toBe(false);
-    expect(params.method).toBe('POST'); // still reports what it can
+    const description = descriptionOf(client);
+    expect(description).not.toContain('path:');
+    expect(description).toContain('  method: POST'); // still reports what it can
   });
 
   it('omits params when there are none', () => {
@@ -56,8 +70,7 @@ describe('createHandleError', () => {
       request: req(),
       params: {},
     });
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect('params' in params).toBe(false);
+    expect(descriptionOf(client)).not.toContain('params:');
   });
 
   it('does NOT report a cancelled request (aborted signal → noise)', () => {
@@ -83,9 +96,11 @@ describe('createHandleError', () => {
     expect(() => bridge(err, { request: undefined as never })).not.toThrow();
     // Losing the request must cost the ATTRIBUTION, never the report — the binding principle is that an
     // interceptor never swallows an error the app would otherwise see reported.
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect('path' in params).toBe(false);
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).not.toContain('path:');
   });
 
   it('STILL reports when the hook is called with no args at all', () => {
@@ -94,8 +109,11 @@ describe('createHandleError', () => {
     expect(() =>
       createHandleError({ getClient: () => client as never })(err, undefined as never),
     ).not.toThrow();
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith('remix.request-error', expect.anything());
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME));
   });
 
   it('STILL reports (with method + path) when the request carries no abort signal', () => {
@@ -110,10 +128,12 @@ describe('createHandleError', () => {
     expect(() =>
       createHandleError({ getClient: () => client as never })(err, { request }),
     ).not.toThrow();
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'remix.request-error',
-      expect.objectContaining({ method: 'PUT', path: '/api/users/42' }),
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'PUT', path: '/api/users/42' }),
     );
   });
 
@@ -124,11 +144,11 @@ describe('createHandleError', () => {
       request: undefined as never,
       params: { id: '7' },
     });
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'remix.request-error',
-      expect.objectContaining({ params: { id: '7' } }),
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
     );
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME, { params: { id: '7' } }));
   });
 
   it('defaults to the carrier client when no getClient is provided', () => {
@@ -137,10 +157,12 @@ describe('createHandleError', () => {
     const err = new Error('x');
     handleError(err, { request: req() });
     // The point of the ready-made export is that it finds the process singleton — assert it REACHED it.
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'remix.request-error',
-      expect.objectContaining({ method: 'POST', path: '/api/users/42' }),
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'POST', path: '/api/users/42' }),
     );
   });
 });

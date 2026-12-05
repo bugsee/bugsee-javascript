@@ -7,6 +7,17 @@ const clientWith = (logException: (e: unknown, o?: unknown) => Promise<unknown>)
   ({ logException }) as unknown as Bugsee;
 
 describe('captureEdgeError', () => {
+  it('a thrown string carries the application call site (not the SDK frames) so it can group', () => {
+    const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve({ ok: true }));
+    function honoErrorHook(): void {
+      captureEdgeError('thrown string', { client: clientWith(logException) });
+    }
+    honoErrorHook();
+    const options = logException.mock.calls[0]?.[1] as { callSiteStack?: string };
+    expect(options.callSiteStack).toContain('honoErrorHook');
+    expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?captureEdgeError /);
+  });
+
   it('reports the error through the given client as an uncaught-mechanism exception', () => {
     const logException = vi.fn(() => Promise.resolve({ ok: true }));
     const error = new Error('boom');

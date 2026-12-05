@@ -1,45 +1,56 @@
 import { setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { reportServerError } from './report-server-error';
+import { renderAttribution, reportServerError } from './report-server-error';
+
+type Options = { mechanism?: string; callSiteStack?: string; extraDescription?: string };
 
 function fakeClient() {
   return {
     event: vi.fn<(name: string, params?: Record<string, unknown>) => void>(),
-    logException: vi.fn(async () => ({ ok: true }) as const),
+    logException: vi.fn(async (_e: unknown, _o?: Options) => ({ ok: true }) as const),
   };
 }
+
+const optionsOf = (client: ReturnType<typeof fakeClient>, call = 0): Options =>
+  (client.logException.mock.calls[call]?.[1] ?? {}) as Options;
 
 describe('reportServerError', () => {
   afterEach(() => setCarrierClient(undefined));
 
-  it('reports the error (default http-error mechanism) and captures the attribution event', () => {
+  it('reports the error (default http-error mechanism) with the attribution in the DESCRIPTION', () => {
     const client = fakeClient();
     const err = new Error('boom');
     reportServerError(err, {
       getClient: () => client as never,
-      event: { name: 'svelte.request-error', params: { route: '/a/[id]', method: 'POST' } },
+      attribution: { name: 'svelte.request-error', params: { route: '/a/[id]', method: 'POST' } },
     });
-    expect(client.event).toHaveBeenCalledWith('svelte.request-error', {
-      route: '/a/[id]',
-      method: 'POST',
+    expect(client.logException).toHaveBeenCalledTimes(1);
+    expect(client.logException.mock.calls[0]?.[0]).toBe(err);
+    expect(optionsOf(client).mechanism).toBe('http-error');
+    expect(optionsOf(client).extraDescription).toBe(
+      renderAttribution('svelte.request-error', { route: '/a/[id]', method: 'POST' }),
+    );
+  });
+
+  it('NEVER writes the application-owned `events.user` stream (`client.event`)', () => {
+    const client = fakeClient();
+    reportServerError(new Error('x'), {
+      getClient: () => client as never,
+      attribution: { name: 'x', params: { a: 1 } },
     });
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(client.event).not.toHaveBeenCalled();
   });
 
   it('honours a custom mechanism', () => {
     const client = fakeClient();
-    reportServerError(new Error('x'), {
-      getClient: () => client as never,
-      mechanism: 'uncaught',
-    });
-    expect(client.logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'uncaught' });
+    reportServerError(new Error('x'), { getClient: () => client as never, mechanism: 'uncaught' });
+    expect(optionsOf(client).mechanism).toBe('uncaught');
   });
 
-  it('reports without an event when none is provided (logException only)', () => {
+  it('sends no description without an attribution', () => {
     const client = fakeClient();
     reportServerError(new Error('x'), { getClient: () => client as never });
-    expect(client.event).not.toHaveBeenCalled();
-    expect(client.logException).toHaveBeenCalledTimes(1);
+    expect('extraDescription' in optionsOf(client)).toBe(false);
   });
 
   it('is a no-op when no client is active (consults the resolver, does not throw)', () => {
@@ -50,43 +61,121 @@ describe('reportServerError', () => {
 
   it('never throws when the client throws (must not disrupt the framework hook)', () => {
     const client = {
-      event: vi.fn(() => {
-        throw new Error('capture failed');
+      logException: vi.fn(() => {
+        throw new Error('report failed');
       }),
-      logException: vi.fn(),
     };
     expect(() =>
       reportServerError(new Error('x'), {
         getClient: () => client as never,
-        event: { name: 'x' },
+        attribution: { name: 'x' },
       }),
     ).not.toThrow();
   });
 
-  it('still REPORTS the error when the attribution event fails (the event must not veto the report)', () => {
-    // The `event` is decoration — route attribution on the recording. `logException` is the artifact the
-    // whole hook exists to produce. `client.event()` reaches the capture aggregator and its store, so a
-    // failure there (a full/failed disk write on the node tier, a hostile params object) is reachable in
-    // production — and it used to take the exception report down with it, silently, inside the shared
-    // `catch`. Every SSR adapter (Next.js onRequestError, SvelteKit/Remix handleError, Nuxt error hook,
-    // Astro middleware) routes through here, so the loss is total.
-    const client = {
-      event: vi.fn(() => {
-        throw new Error('capture store write failed');
-      }),
-      logException: vi.fn(async () => ({ ok: true }) as const),
-    };
+  it('still REPORTS when the attribution cannot be rendered (hostile params)', () => {
+    const client = fakeClient();
+    const hostile = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error('hostile');
+        },
+      },
+    );
     const err = new Error('the customer error');
-    reportServerError(err, { getClient: () => client as never, event: { name: 'x' } });
-    expect(client.event).toHaveBeenCalledTimes(1);
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    reportServerError(err, {
+      getClient: () => client as never,
+      attribution: { name: 'x', params: hostile as Record<string, unknown> },
+    });
+    expect(client.logException).toHaveBeenCalledTimes(1);
+    expect(optionsOf(client).extraDescription).toBe(renderAttribution('x'));
   });
 
   it('defaults to the carrier client when no getClient is provided', () => {
     const client = fakeClient();
     setCarrierClient(client);
-    reportServerError(new Error('x'), { event: { name: 'nuxt.error' } });
-    expect(client.event).toHaveBeenCalledWith('nuxt.error', undefined);
+    reportServerError(new Error('x'), { attribution: { name: 'nuxt.error' } });
     expect(client.logException).toHaveBeenCalledTimes(1);
+    expect(optionsOf(client).extraDescription).toBe(renderAttribution('nuxt.error'));
+  });
+
+  describe('the call site of a value with no stack', () => {
+    it('is the application frame, without the adapter frames, for a thrown string', () => {
+      const client = fakeClient();
+      function frameworkHook(): void {
+        reportServerError('thrown string', { getClient: () => client as never });
+      }
+      frameworkHook();
+      const stack = optionsOf(client).callSiteStack ?? '';
+      expect(stack).toContain('frameworkHook');
+      expect(stack).not.toMatch(/at reportServerError /);
+    });
+
+    it('drops the frames of an adapter entry that names itself as the boundary', () => {
+      const client = fakeClient();
+      function adapterEntry(): void {
+        reportServerError(
+          { code: 1 },
+          { getClient: () => client as never, callSiteBoundary: adapterEntry },
+        );
+      }
+      function frameworkHook(): void {
+        adapterEntry();
+      }
+      frameworkHook();
+      const stack = optionsOf(client).callSiteStack ?? '';
+      expect(stack).toContain('frameworkHook');
+      expect(stack).not.toMatch(/at adapterEntry /);
+    });
+
+    it('is not captured for an Error (it has its own stack), error-likes from any realm included', () => {
+      const client = fakeClient();
+      reportServerError(new Error('x'), { getClient: () => client as never });
+      reportServerError(
+        { name: 'Error', message: 'm', stack: 'Error: m\n    at f (a.js:1:1)' },
+        { getClient: () => client as never },
+      );
+      expect('callSiteStack' in optionsOf(client, 0)).toBe(false);
+      expect('callSiteStack' in optionsOf(client, 1)).toBe(false);
+    });
+  });
+});
+
+describe('renderAttribution', () => {
+  it('is a header line plus one `key: value` line per param, strings as they are, others as JSON', () => {
+    expect(
+      renderAttribution('next.request-error', { method: 'GET', status: 500, params: { id: '7' } }),
+    ).toBe(
+      'Server context (next.request-error):\n  method: GET\n  status: 500\n  params: {"id":"7"}',
+    );
+    expect(renderAttribution('x')).toBe('Server context (x):');
+    expect(renderAttribution('x', {})).toBe('Server context (x):');
+  });
+
+  it('skips undefined values and bounds the number of params, key length and value length', () => {
+    const many: Record<string, unknown> = { gone: undefined };
+    for (let i = 0; i < 40; i++) many[`k${i}`] = i;
+    const lines = renderAttribution('x', many).split('\n');
+    expect(lines).toHaveLength(1 + 20);
+    expect(lines.join('\n')).not.toContain('gone');
+    const long =
+      renderAttribution('x', { ['k'.repeat(200)]: 'v'.repeat(1000) }).split('\n')[1] ?? '';
+    expect(long.length).toBeLessThanOrEqual(2 + 64 + 2 + 200);
+  });
+
+  it('never throws on a circular or throwing value', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const text = renderAttribution('x', {
+      circ: circular,
+      boom: {
+        toJSON() {
+          throw new Error('x');
+        },
+      },
+    });
+    expect(text).toContain('circ:');
+    expect(text).toContain('boom:');
   });
 });

@@ -73,6 +73,7 @@ const baseOptions = (over: Partial<BugseeEdgeLaunchOptions> = {}): BugseeEdgeLau
   transport: uploadTransport(),
   scheduler: inertScheduler,
   captureNetwork: false, // don't patch the real fetch global in unit tests
+  captureRejectionOrigins: false, // …nor the real Promise; the rejection block opts in with a fake isolate
   ...over,
 });
 
@@ -1245,5 +1246,122 @@ describe('launchEdge — global scope (issue #249)', () => {
     );
     expect(setInterval).toHaveBeenCalledTimes(1);
     expect(clientSpy.mock.calls[0]?.[0]?.captureStore).toBe(store);
+  });
+});
+
+describe('launchEdge — rejection origins (captureRejectionOrigins)', () => {
+  // The shared baseOptions turn the hook OFF (a unit test must not patch the real Promise); this block is about it, so it turns it on.
+  const rejectionOptions = (over: Parameters<typeof baseOptions>[0] = {}) =>
+    baseOptions({ captureRejectionOrigins: true, ...over });
+  const isolate = () => {
+    const t = fakeTarget();
+    return { t, global: Object.assign(t.target, { Promise, Error }) };
+  };
+  const crashOf = (transport: ReturnType<typeof uploadTransport>) => {
+    const files = unzipSync((findPut(transport)?.[1] as HttpRequestOptions).body as Uint8Array);
+    return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as {
+      exception: { frames: { trace: string; origin?: string }[] };
+    };
+  };
+
+  it('wraps the isolate Promise by default and restores it on stop', async () => {
+    const { global } = isolate();
+    const client = launchTracked('tok', rejectionOptions({ globalTarget: global }));
+    expect(global.Promise).not.toBe(Promise);
+    await client.stop();
+    expect(global.Promise).toBe(Promise);
+  });
+
+  it('leaves the Promise untouched when captureRejectionOrigins is false', () => {
+    const { global } = isolate();
+    launchTracked(
+      'tok',
+      rejectionOptions({ globalTarget: global, captureRejectionOrigins: false }),
+    );
+    expect(global.Promise).toBe(Promise);
+  });
+
+  it('restores the Promise on stop even when detection is off', async () => {
+    const { global } = isolate();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({ globalTarget: global, detectCrashes: false }),
+    );
+    await client.stop();
+    expect(global.Promise).toBe(Promise);
+  });
+
+  it('reports an unhandled string rejection at the call that rejected it', async () => {
+    const { t, global } = isolate();
+    const transport = uploadTransport();
+    const client = launchTracked('tok', rejectionOptions({ transport, globalTarget: global }));
+    function chargeCard(): Promise<never> {
+      return global.Promise.reject('card declined');
+    }
+    const promise = chargeCard();
+    promise.catch(() => undefined);
+    t.emit('unhandledrejection', { reason: 'card declined', promise });
+    await client.flush();
+    const crash = crashOf(transport);
+    expect(crash.exception.frames[0]?.origin).toBe('call');
+    expect(crash.exception.frames.some((f) => f.trace.includes('chargeCard'))).toBe(true);
+    expect(issueJson(transport).description ?? '').toContain('Rejected at:');
+    expect(issueJson(transport).description ?? '').not.toContain('cannot be named');
+  });
+
+  it('finds the origin through the promise when the reason was re-wrapped', async () => {
+    const { t, global } = isolate();
+    const transport = uploadTransport();
+    const client = launchTracked('tok', rejectionOptions({ transport, globalTarget: global }));
+    function syncUsers(): Promise<never> {
+      return new global.Promise((_resolve, reject) => reject({ code: 'E_SYNC' }));
+    }
+    const promise = syncUsers();
+    promise.catch(() => undefined);
+    t.emit('unhandledrejection', { reason: { rewrapped: true }, promise });
+    await client.flush();
+    expect(crashOf(transport).exception.frames.some((f) => f.trace.includes('syncUsers'))).toBe(
+      true,
+    );
+  });
+
+  it('says nothing about a call site when none was recorded, and tolerates an event with no reason', async () => {
+    const { t, global } = isolate();
+    const transport = uploadTransport();
+    const client = launchTracked('tok', rejectionOptions({ transport, globalTarget: global }));
+    t.emit('unhandledrejection', { reason: 'never went through the hook' });
+    t.emit('unhandledrejection', undefined);
+    await client.flush();
+    expect(issueJson(transport).description ?? '').not.toContain('Rejected at:');
+    expect(issueJson(transport).description ?? '').toContain('cannot be named');
+  });
+
+  it('logException of a header-only rejected Error carries its call site', async () => {
+    const { global } = isolate();
+    const transport = uploadTransport();
+    const client = launchTracked('tok', rejectionOptions({ transport, globalTarget: global }));
+    const headerOnly = { name: 'Error', message: 'header only', stack: 'Error: header only' };
+    function queuedJob(): Promise<never> {
+      return global.Promise.reject(headerOnly);
+    }
+    const reason = await queuedJob().catch((e: unknown) => e);
+    await client.logException(reason);
+    expect(crashOf(transport).exception.frames.some((f) => f.trace.includes('queuedJob'))).toBe(
+      true,
+    );
+  });
+
+  it('a launch that throws after the hook went in does not leave the isolate Promise wrapped', () => {
+    const { global } = isolate();
+    const scheduler = {
+      setInterval: () => {
+        throw new Error('scheduler refused');
+      },
+      clearInterval: () => {},
+    };
+    expect(() => launchEdge('tok', rejectionOptions({ globalTarget: global, scheduler }))).toThrow(
+      'scheduler refused',
+    );
+    expect(global.Promise).toBe(Promise);
   });
 });

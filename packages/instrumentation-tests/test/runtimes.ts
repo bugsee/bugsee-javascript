@@ -127,6 +127,7 @@ export function runScenarioProcess(
     | 'privacy'
     | 'exit-clean'
     | 'reject'
+    | 'reject-string'
     | 'native-server'
     | 'concurrent-server',
   extraEnv: Record<string, string> = {},

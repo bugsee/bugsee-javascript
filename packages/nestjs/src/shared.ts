@@ -1,5 +1,10 @@
-import { asInternalClient, getCarrierClient, type RequestContext } from '@bugsee/core';
-import { type Bugsee, type RequestContextStore, RequestContextStoreToken } from '@bugsee/node';
+import { getCarrierClient, type RequestContext } from '@bugsee/core';
+import {
+  type Bugsee,
+  type RequestContextStore,
+  RequestContextStoreToken,
+  reportServerThrown,
+} from '@bugsee/node';
 import type { PerformanceApi } from '@bugsee/performance';
 import { sanitizeUrl } from '@bugsee/protocol';
 
@@ -161,6 +166,6 @@ export function reportErrorOnce(
   if (options.route !== undefined) {
     resolveStore(client)?.setAttribute('http.route', options.route);
   }
-  void asInternalClient(client).logException(err, { mechanism: 'http-error' });
+  reportServerThrown(client, err, reportErrorOnce);
   return true;
 }

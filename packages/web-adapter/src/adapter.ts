@@ -1,10 +1,12 @@
 import type { Bugsee } from '@bugsee/browser';
 import {
   asInternalClient,
+  captureCallSiteStack,
   getCarrierClient,
   getCarrierPendingLaunch,
   guarded,
   type InternalLogExceptionOptions,
+  isErrorLike,
   neverThrow,
 } from '@bugsee/core';
 import type { PerformanceApi } from '@bugsee/performance';
@@ -12,7 +14,7 @@ import type { PerformanceApi } from '@bugsee/performance';
 // Re-exported so each adapter can contain its OWN pre-report work (component-name lookup, route extraction)
 // without taking a direct @bugsee/core dependency — those run inside the same host seam and carry the same
 // hazard as the report itself.
-export { guarded, neverThrow };
+export { guarded, isErrorLike, neverThrow };
 
 // Shared plumbing for the web framework adapters (@bugsee/react / vue / svelte / angular / solid). Each
 // adapter layers its framework-specific error context (component stack / name / unwrap / labels) + route-
@@ -35,6 +37,19 @@ export interface ReportErrorOptions extends AdapterClientOptions {
   mechanism?: AdapterMechanism;
   /** Searchable issue labels (e.g. a framework's component name / error-info). */
   labels?: string[];
+  /**
+   * The adapter's PUBLIC entry function. For a value with no stack of its own (a thrown string, a plain object) the report's location
+   * is the application's call site: every frame up to and including this function is dropped, so the frames the backend groups on are
+   * the application's, not the SDK's. Defaults to {@link reportError} itself; an adapter that wraps it passes its own entry.
+   */
+  callSiteBoundary?: (...args: never[]) => unknown;
+  /**
+   * A call-site stack the adapter already captured (see `captureCallSiteStack`). For an entry that HOLDS the work before calling
+   * {@link reportError} (a launch in flight, an `await`): by then the application's frames are gone, so it captures at call time and passes it.
+   */
+  callSiteStack?: string;
+  /** Lines added to the report description (e.g. the component stack of a value that cannot carry a `cause`). */
+  extraDescription?: string;
 }
 
 /** Options for the route-naming seam (just the client resolver). */
@@ -150,6 +165,11 @@ export function getPerformanceApi(
  * in the host either.
  */
 export function reportError(error: unknown, options: ReportErrorOptions = {}): void {
+  // Captured NOW, before the report is delivered: a report can be HELD until a launch in flight settles, and by then the application's
+  // frames are gone. Only for a value that has no stack of its own (an Error already carries where it was thrown).
+  const callSiteStack = isErrorLike(error)
+    ? undefined
+    : (options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportError));
   neverThrow(() => {
     runWithClient(options, (client) => {
       neverThrow(
@@ -157,6 +177,10 @@ export function reportError(error: unknown, options: ReportErrorOptions = {}): v
           asInternalClient(client).logException(error, {
             mechanism: options.mechanism ?? 'uncaught',
             ...(options.labels !== undefined ? { labels: options.labels } : {}),
+            ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+            ...(options.extraDescription !== undefined
+              ? { extraDescription: options.extraDescription }
+              : {}),
           }),
         options.onError,
       );

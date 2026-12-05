@@ -3,6 +3,31 @@ import { describe, expect, it } from 'vitest';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
 
 // A fake global event target: records listeners by type + dispatches synthetic events.
+// An Error built in ANOTHER realm (an iframe, a vm context) is not `instanceof Error` here. `process.getBuiltinModule` keeps this test
+// file free of a `node:vm` import (and of Node typings).
+const foreignError = (message: string, stack: string): Error => {
+  const vm = (
+    globalThis as unknown as {
+      process: { getBuiltinModule(id: string): { runInNewContext(source: string): unknown } };
+    }
+  ).process.getBuiltinModule('node:vm');
+  const error = vm.runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+  error.stack = stack;
+  return error;
+};
+
+const hostileError = (): Error => {
+  const error = new Error('x');
+  for (const key of ['name', 'message']) {
+    Object.defineProperty(error, key, {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+  }
+  return error;
+};
+
 function fakeTarget() {
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const target: EdgeGlobalEvents = {
@@ -33,6 +58,75 @@ const start = (provider: ReturnType<typeof createEdgeUnhandledRejectionProvider>
 describe('createEdgeUnhandledRejectionProvider', () => {
   it('has the stable provider name + default target (globalThis)', () => {
     expect(createEdgeUnhandledRejectionProvider().name).toBe('edge-unhandled-rejection');
+  });
+
+  it('reports a rejection whose stack is not a string, and does not throw', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    const err = new Error('rejected');
+    (err as { stack?: unknown }).stack = 42;
+    expect(() => t.emit('unhandledrejection', { reason: err })).not.toThrow();
+    expect(requests[0]?.report.summary).toBe('rejected');
+    expect(requests[0]?.report.description).toContain(
+      'Rejected with an error that carries no stack',
+    );
+  });
+
+  it('treats a rejection Error from another realm as an Error (its stack ships)', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', {
+      reason: foreignError('from a vm', 'TypeError: from a vm\n    at job (worker.js:4:2)'),
+    });
+    expect(requests[0]?.report.summary).toBe('from a vm');
+    expect(requests[0]?.report.description).toContain('job');
+    expect((requests[0]?.report.crash as CrashJson).exception.name).toBe('TypeError');
+  });
+
+  it('describes an Event rejection and unwraps an ErrorEvent to its error', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', { reason: { [Symbol.toStringTag]: 'Event', type: 'abort' } });
+    const inner = new TypeError('socket');
+    inner.stack = 'TypeError: socket\n    at open (worker.js:2:2)';
+    t.emit('unhandledrejection', {
+      reason: { [Symbol.toStringTag]: 'ErrorEvent', error: inner, message: 'socket' },
+    });
+    expect(requests.map((r) => r.report.summary)).toEqual(['Event: abort', 'socket']);
+  });
+
+  it('never throws out of the global listener, even when reading the reason throws', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    const hostile = {
+      get reason(): never {
+        throw new Error('hostile');
+      },
+    };
+    expect(() => t.emit('unhandledrejection', hostile)).not.toThrow();
+    expect(requests).toHaveLength(0);
+  });
+
+  it('still reports a rejection Error whose name and message getters throw', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', { reason: hostileError() });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('');
+  });
+
+  it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {
+    const member = new Error('member one');
+    member.stack = 'Error: member one\n    at job (/app/job.js:2:2)';
+    const agg = new AggregateError([member, 'plain'], 'All promises were rejected');
+    agg.stack = 'AggregateError: All promises were rejected\n    at any (/app/any.js:1:1)';
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    t.emit('unhandledrejection', { reason: agg });
+    const description = requests[0]?.report.description ?? '';
+    expect(description).toContain('at any (/app/any.js:1:1)');
+    expect(description).toContain('Suppressed: Error: member one\n    at job (/app/job.js:2:2)');
+    expect(description).toContain('Suppressed: plain');
   });
 
   it('registers on the global unhandledrejection event + removes on stop', () => {
@@ -70,14 +164,17 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(requests[0]?.report.summary).toBe('TypeError');
   });
 
-  it('omits the description (key absent, not just undefined) when the Error has no stack', () => {
+  it('says an Error with no stack carries none (no structural label: it is an Error)', () => {
     const t = fakeTarget();
     const requests = start(createEdgeUnhandledRejectionProvider(t.target));
     const err = new Error('nostack');
     delete (err as { stack?: string }).stack;
     t.emit('unhandledrejection', { reason: err });
     expect(requests[0]?.report.summary).toBe('nostack');
-    expect('description' in (requests[0]?.report ?? {})).toBe(false); // omitted, not present-as-undefined
+    expect(requests[0]?.report.description).toContain(
+      'Rejected with an error that carries no stack',
+    );
+    expect(requests[0]?.report.labels).toEqual([]);
   });
 
   it('describes a non-Error object rejection by its class and contents', () => {
@@ -87,12 +184,13 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     expect(requests[0]?.report.summary).toBe('Object: {"code":42}');
   });
 
-  it('reports a non-Error rejection via String(value), description key absent', () => {
+  it('reports a non-Error rejection via String(value), with the line and a structural label', () => {
     const t = fakeTarget();
     const requests = start(createEdgeUnhandledRejectionProvider(t.target));
     t.emit('unhandledrejection', { reason: 'boom-string' });
     expect(requests[0]?.report.summary).toBe('boom-string');
-    expect('description' in (requests[0]?.report ?? {})).toBe(false);
+    expect(requests[0]?.report.description).toContain('Rejected with a value of type string');
+    expect(requests[0]?.report.labels).toEqual(['rejection.reason:string']);
     // A non-Error still gets a usable crash document (a synthetic exception), rather than none.
     expect(requests[0]?.report.crash).toMatchObject({
       handled: false,

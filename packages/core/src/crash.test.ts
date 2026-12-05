@@ -5,10 +5,16 @@ import {
   buildCrashJson,
   type CrashJson,
   composeFrameEnrichers,
+  describeCauseValue,
+  describeSuppressed,
   describeThrown,
   type NativeCrashJson,
+  stackOf,
+  stackWithHeader,
   stampCrashProvenance,
+  withSuppressed,
 } from './crash';
+import { runInNewContext } from './foreign-realm.test-helper';
 import { parseV8Stack, type StackFrame } from './stack';
 
 function errorWith(name: string, message: string, stack: string | undefined): Error {
@@ -360,7 +366,40 @@ describe('buildCrashJson', () => {
       // The capture is best-effort; losing it must not lose the crash.
       const crash = buildCrashJson('a string throwable', { syntheticFrames: [] });
       expect(crash?.exception.name).toBe('String');
-      expect(crash?.exception.frames).toEqual([]);
+      // ...but a frameless report has no grouping signature, so it carries a marker frame named by the reason.
+      expect(crash?.exception.frames).toHaveLength(1);
+    });
+
+    // A stackless rejection (an extension's `Promise.reject('Object Not Found Matching Id:2...')`) has no call site either: BW-3..BW-50 were
+    // 48 one-event issues titled "String at Unknown location". The reason stands in as the only locator, so equal reasons group and
+    // different reasons stay apart.
+    it('gives a frameless non-Error a marker frame named by its reason', () => {
+      const crash = buildCrashJson(
+        'Object Not Found Matching Id:2, MethodName:update, ParamCount:4',
+      );
+      expect(crash?.exception.frames).toHaveLength(1);
+      expect(crash?.exception.frames?.[0]?.data).toEqual({
+        member: 'Object Not Found Matching Id:2, MethodName:update, ParamCount:4',
+      });
+      expect(crash?.exception.frames?.[0]?.trace).toBe(
+        'at Object Not Found Matching Id:2, MethodName:update, ParamCount:4 (<unknown>)',
+      );
+    });
+
+    it('clips an overlong reason in the marker frame', () => {
+      const crash = buildCrashJson('x'.repeat(5000));
+      const member = crash?.exception.frames?.[0]?.data?.member ?? '';
+      expect(member.length).toBeGreaterThan(10);
+      expect(member.length).toBeLessThan(1000);
+      expect(member.endsWith('\u2026')).toBe(true);
+    });
+
+    it('adds no marker frame when real frames exist', () => {
+      const crash = buildCrashJson('boom', {
+        syntheticFrames: [{ file: 'app.js', line: 1, column: 1, function: 'f' }],
+      });
+      expect(crash?.exception.frames).toHaveLength(1);
+      expect(crash?.exception.frames?.[0]?.data?.member).toBe('f');
     });
 
     it('does NOT put synthetic frames on a real Error \u2014 it has its own', () => {
@@ -417,10 +456,10 @@ describe('buildCrashJson', () => {
     expect(buildCrashJson(err, { parseStack: parseV8Stack })?.exception.name).toBe('Error');
   });
 
-  it('handles an error with no stack (empty frames)', () => {
+  it('handles an error with no stack (a marker frame named by the message)', () => {
     const err = errorWith('Error', 'x', undefined);
     // default parseStack (parseV8Stack) + default global — a bare env has no injected debug-ids.
-    expect(buildCrashJson(err)?.exception.frames).toEqual([]);
+    expect(buildCrashJson(err)?.exception.frames.map((f) => f.data?.member)).toEqual(['x']);
   });
 
   it('omits data for a frame with no scrubbable fields (custom parser) + renders a bare trace', () => {
@@ -647,9 +686,10 @@ describe('buildCrashJson — the frame enrichment seam', () => {
     ]);
   });
 
-  it('a non-Error the enricher has nothing for stays frameless', () => {
+  it('a non-Error the enricher has nothing for gets only the reason marker frame', () => {
     const enrich = vi.fn((_e: unknown, frames: StackFrame[]) => frames);
-    expect(buildCrashJson('bare', { enrichFrames: enrich }).exception.frames).toEqual([]);
+    const frames = buildCrashJson('bare', { enrichFrames: enrich }).exception.frames;
+    expect(frames?.map((f) => f.data?.member)).toEqual(['bare']);
     expect(enrich).toHaveBeenCalledTimes(1);
   });
 
@@ -905,5 +945,551 @@ describe('describeThrown', () => {
     expect(describeThrown('y'.repeat(1000))).toHaveLength(256);
     expect(describeThrown('z'.repeat(256))).toBe('z'.repeat(256)); // exactly the limit is not clipped
     expect(describeThrown('z'.repeat(257))).toBe(`${'z'.repeat(255)}…`);
+  });
+});
+
+describe('buildCrashJson — hostile and degenerate values (batch 0)', () => {
+  // A non-string `stack` used to throw out of buildCrashJson (`parseStack(error.stack)` calls `.split`), losing the report; the node
+  // listeners rethrew it, which is fatal in a real process.
+  describe('a non-string stack', () => {
+    it.each([
+      ['an object', {}],
+      ['a number', 42],
+      ['null', null],
+      ['a function', () => 1],
+    ])('ships the Error with no frames instead of throwing (%s)', (_label, stack) => {
+      const err = new Error('boom');
+      (err as { stack?: unknown }).stack = stack;
+      const crash = buildCrashJson(err, { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('Error');
+      expect(crash.exception.reason).toBe('boom');
+    });
+
+    it('survives a stack getter that throws', () => {
+      const err = new Error('boom');
+      Object.defineProperty(err, 'stack', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      expect(buildCrashJson(err).exception.reason).toBe('boom');
+    });
+
+    it('survives name and message getters that throw', () => {
+      const err = new Error('x');
+      for (const key of ['name', 'message']) {
+        Object.defineProperty(err, key, {
+          get() {
+            throw new Error('hostile');
+          },
+        });
+      }
+      const crash = buildCrashJson(err);
+      expect(crash.exception.name).toBe('Error');
+      expect(crash.exception.reason).toBeUndefined();
+    });
+
+    it('survives non-string name and message', () => {
+      const err = new Error('x');
+      (err as { name: unknown }).name = { not: 'a string' };
+      (err as { message: unknown }).message = { not: 'a string' };
+      const crash = buildCrashJson(err);
+      expect(crash.exception.name).toBe('Error');
+      expect(crash.exception.reason).toBeUndefined();
+    });
+  });
+
+  describe('the reason of a non-Error', () => {
+    it('is bounded', () => {
+      const crash = buildCrashJson({ blob: 'x'.repeat(50_000) });
+      expect(crash.exception.reason?.length).toBeLessThanOrEqual(1024);
+      expect(crash.exception.reason?.endsWith('…')).toBe(true);
+    });
+
+    it('never ships a thrown function’s source text', () => {
+      const secret = () => 'application source that must not leave the page';
+      const crash = buildCrashJson(secret);
+      expect(JSON.stringify(crash)).not.toContain('application source');
+      expect(crash.exception.name).toBe('Function');
+    });
+
+    it('treats a whitespace-only reason as empty', () => {
+      expect(buildCrashJson('   ').exception.reason).toBeUndefined();
+    });
+  });
+
+  describe('the marker frame when there is nothing to name it by', () => {
+    it.each([
+      ['an empty string', ''],
+      ['whitespace', '  \n '],
+      ['an opaque object', new Map()],
+    ])('exists for %s, so the report still has a grouping location', (_l, value) => {
+      const frames = buildCrashJson(value).exception.frames;
+      expect(frames).toHaveLength(1);
+      expect(frames[0]?.data?.member).toBe('<no message>');
+    });
+
+    it('keeps different numbers in different markers (404 is not 500)', () => {
+      const a = buildCrashJson('HTTP 404').exception.frames[0]?.data?.member;
+      const b = buildCrashJson('HTTP 500').exception.frames[0]?.data?.member;
+      expect(a).toBe('HTTP 404');
+      expect(b).toBe('HTTP 500');
+    });
+  });
+
+  describe('an Error that has no frames of its own', () => {
+    it.each([
+      ['no stack', undefined],
+      ['a header-only stack', 'Error: boom'],
+      ['an empty stack', ''],
+    ])('gets a marker frame named by its message (%s)', (_l, stack) => {
+      const crash = buildCrashJson(errorWith('Error', 'boom', stack), { parseStack: parseV8Stack });
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['boom']);
+    });
+
+    it('falls back to the name when there is no message', () => {
+      const crash = buildCrashJson(errorWith('TimeoutError', '', undefined));
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['TimeoutError']);
+    });
+
+    it('names the marker by the error when its message is only whitespace', () => {
+      const crash = buildCrashJson(errorWith('TimeoutError', '  ', undefined));
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['TimeoutError']);
+    });
+
+    it('does not mark an Error that has real frames', () => {
+      const err = errorWith('Error', 'boom', 'Error: boom\n    at f (/app/a.js:1:2)');
+      const crash = buildCrashJson(err, { parseStack: parseV8Stack });
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['f']);
+    });
+
+    it('does NOT mark a frameless cause: the worker signs the cause chain, and a message with an id would split issues', () => {
+      const outer = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      (outer as { cause?: unknown }).cause = errorWith('Error', 'inner', undefined);
+      const crash = buildCrashJson(outer, { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.frames).toEqual([]);
+      expect(crash.exception.frames[0]?.trace).toContain('at f ');
+    });
+  });
+});
+
+describe('buildCrashJson — error recognition and chains (batch 1)', () => {
+  const foreign = (message: string, stack?: string): Error => {
+    const e = runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+    if (stack !== undefined) e.stack = stack;
+    return e;
+  };
+
+  describe('an Error from another realm', () => {
+    it('is parsed like an Error: its own name, message and frames survive', () => {
+      const e = foreign('boom', 'TypeError: boom\n    at widget (https://cdn.test/w.js:3:9)');
+      expect(e instanceof Error).toBe(false); // the premise: instanceof cannot tell
+      const crash = buildCrashJson(e, { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('TypeError');
+      expect(crash.exception.reason).toBe('boom');
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['widget']);
+    });
+
+    it('with no stack still gets the message-named marker', () => {
+      const crash = buildCrashJson(foreign('boom'), { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('TypeError');
+      expect(crash.exception.frames.length).toBeGreaterThan(0);
+    });
+
+    it('is followed as a cause too', () => {
+      const outer = new Error('outer');
+      outer.stack = 'Error: outer\n    at f (/app/a.js:1:2)';
+      (outer as { cause?: unknown }).cause = foreign(
+        'inner',
+        'TypeError: inner\n    at g (/app/b.js:4:5)',
+      );
+      const crash = buildCrashJson(outer, { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('TypeError');
+      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['g']);
+    });
+  });
+
+  describe('a cause that is not an Error', () => {
+    const withCause = (cause: unknown): Error => {
+      const e = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      (e as { cause?: unknown }).cause = cause;
+      return e;
+    };
+
+    it('a string cause becomes a synthetic link rather than vanishing', () => {
+      const crash = buildCrashJson(withCause('low-level failure'), { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('String');
+      expect(crash.exception.cause?.display_only).toBe(true); // shown, but never part of the grouping signature
+      expect(crash.exception.cause?.reason).toBe('low-level failure');
+      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual([
+        'low-level failure',
+      ]);
+    });
+
+    it('an object cause is described by class and message, NEVER by its JSON (it can hold credentials)', () => {
+      const secret = { headers: { authorization: 'Bearer abc' }, url: 'https://u:p@h/?token=1' };
+      const crash = buildCrashJson(withCause(secret), { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('Object');
+      expect(crash.exception.cause?.reason).toBeUndefined();
+      expect(JSON.stringify(crash)).not.toContain('Bearer abc');
+      const withMessage = buildCrashJson(withCause({ message: 'pool exhausted', pw: 'x' }), {
+        parseStack: parseV8Stack,
+      });
+      expect(withMessage.exception.cause?.reason).toBe('pool exhausted');
+      expect(JSON.stringify(withMessage)).not.toContain('"pw"');
+    });
+
+    it('a blank string cause is no link; false and 0 are the app\u2019s own values and stay', () => {
+      expect(
+        buildCrashJson(withCause(''), { parseStack: parseV8Stack }).exception.cause,
+      ).toBeUndefined();
+      expect(
+        buildCrashJson(withCause('  '), { parseStack: parseV8Stack }).exception.cause,
+      ).toBeUndefined();
+      expect(
+        buildCrashJson(withCause(false), { parseStack: parseV8Stack }).exception.cause?.reason,
+      ).toBe('false');
+      expect(
+        buildCrashJson(withCause(0), { parseStack: parseV8Stack }).exception.cause?.reason,
+      ).toBe('0');
+    });
+
+    it('an Error cause is a real link: no display_only', () => {
+      const inner = errorWith('Error', 'inner', 'Error: inner\n    at g (/app/b.js:1:1)');
+      const crash = buildCrashJson(withCause(inner), { parseStack: parseV8Stack });
+      expect('display_only' in (crash.exception.cause ?? {})).toBe(false);
+    });
+
+    it.each([
+      ['undefined', undefined],
+      ['null', null],
+    ])('%s is no cause', (_l, cause) => {
+      const { exception } = buildCrashJson(withCause(cause), { parseStack: parseV8Stack });
+      expect(exception.cause).toBeUndefined();
+      expect('cause' in exception).toBe(false);
+    });
+
+    it('a self-referencing object cause terminates', () => {
+      const loop: Record<string, unknown> = {};
+      loop.cause = loop;
+      const crash = buildCrashJson(withCause(loop), { parseStack: parseV8Stack });
+      expect(crash.exception.cause?.name).toBe('Object');
+    });
+
+    it('a throwing `cause` getter costs the link, not the report', () => {
+      const e = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      Object.defineProperty(e, 'cause', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      const crash = buildCrashJson(e, { parseStack: parseV8Stack });
+      expect(crash.exception.reason).toBe('outer');
+      expect(crash.exception.cause).toBeUndefined();
+    });
+
+    it('the depth limit still holds for a chain of Errors ending in a primitive', () => {
+      let chain: unknown = 'root';
+      for (let i = 0; i < 20; i++) {
+        const e = errorWith('Error', `e${i}`, `Error: e${i}\n    at f (/app/a.js:1:2)`);
+        (e as { cause?: unknown }).cause = chain;
+        chain = e;
+      }
+      let depth = 0;
+      for (
+        let c = buildCrashJson(chain, { parseStack: parseV8Stack }).exception.cause;
+        c;
+        c = c.cause
+      )
+        depth++;
+      expect(depth).toBeGreaterThan(0);
+      expect(depth).toBeLessThan(20);
+    });
+
+    it('hands the enricher the link\u2019s own depth', () => {
+      const depths: number[] = [];
+      buildCrashJson(withCause('low-level'), {
+        parseStack: parseV8Stack,
+        enrichFrames: (_e, frames, info) => {
+          depths.push(info?.depth ?? -1);
+          return frames;
+        },
+      });
+      expect(depths).toEqual([0, 1]);
+    });
+  });
+
+  // The worker walks only the `cause` chain for symbolication, yet folds `suppressed` members into the signature with their MINIFIED top
+  // frame, so emitting it would change every AggregateError's grouping on each deploy. Members travel in the description instead.
+  describe('AggregateError', () => {
+    it('never emits `suppressed` (the worker would sign it with unsymbolicated frames)', () => {
+      const agg = new AggregateError([new Error('a'), 'plain'], 'all failed');
+      const crash = buildCrashJson(agg, { parseStack: parseV8Stack });
+      expect('suppressed' in crash.exception).toBe(false);
+    });
+
+    it('does not follow an `errors` array on an ordinary Error (validation errors carry user input there)', () => {
+      const validation = new Error('Validation failed');
+      (validation as { errors?: unknown }).errors = [{ field: 'password', value: 'hunter2' }];
+      const json = JSON.stringify(buildCrashJson(validation, { parseStack: parseV8Stack }));
+      expect(json).not.toContain('hunter2');
+    });
+  });
+});
+
+// A high surrogate not followed by a low one, or a low one not preceded by a high one (`String#isWellFormed` is newer than the lib target).
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+describe('buildCrashJson — review fixes (round 1)', () => {
+  describe('the clip', () => {
+    it('leaves a 1024-char reason whole and clips 1025 to exactly 1024 ending in an ellipsis', () => {
+      expect(buildCrashJson('x'.repeat(1024)).exception.reason).toBe('x'.repeat(1024));
+      const clipped = buildCrashJson('x'.repeat(1025)).exception.reason ?? '';
+      expect(clipped).toHaveLength(1024);
+      expect(clipped).toBe(`${'x'.repeat(1023)}\u2026`);
+    });
+
+    it('never leaves half of a surrogate pair at the cut', () => {
+      const reason = buildCrashJson(`${'x'.repeat(1022)}\u{1F600}\u{1F600}`).exception.reason ?? '';
+      expect(reason.endsWith('\u2026')).toBe(true);
+      expect(LONE_SURROGATE.test(reason)).toBe(false);
+    });
+
+    it('keeps a surrogate pair that ends exactly at the cut', () => {
+      const marker = buildCrashJson(`${'z'.repeat(253)}\u{1F600}tail`).exception.frames[0]?.data
+        ?.member;
+      expect(marker).toBe(`${'z'.repeat(253)}\u{1F600}\u2026`);
+      const reason = buildCrashJson(`${'z'.repeat(1021)}\u{1F600}tail`).exception.reason;
+      expect(reason).toBe(`${'z'.repeat(1021)}\u{1F600}\u2026`);
+    });
+
+    it('clips the marker frame to exactly 256, for a non-Error and for an Error message', () => {
+      const long = 'y'.repeat(5000);
+      const forThrown = buildCrashJson(long).exception.frames[0]?.data?.member ?? '';
+      const forError =
+        buildCrashJson(errorWith('Error', long, undefined)).exception.frames[0]?.data?.member ?? '';
+      for (const member of [forThrown, forError]) {
+        expect(member).toBe(`${'y'.repeat(255)}\u2026`);
+      }
+      const split =
+        buildCrashJson(`${'z'.repeat(254)}\u{1F600}a`).exception.frames[0]?.data?.member ?? '';
+      expect(LONE_SURROGATE.test(split)).toBe(false);
+      expect(split).toBe(`${'z'.repeat(254)}\u2026`);
+    });
+  });
+
+  describe('a thrown function', () => {
+    it('is named, not printed: reason and marker are its name', () => {
+      function secret() {
+        return 'application source';
+      }
+      const crash = buildCrashJson(secret);
+      expect(crash.exception.reason).toBe('secret');
+      expect(crash.exception.frames[0]?.data?.member).toBe('secret');
+    });
+
+    it('an anonymous function has no reason and the empty marker', () => {
+      const anonymous = (
+        () => () =>
+          1
+      )();
+      const crash = buildCrashJson(anonymous);
+      expect(crash.exception.reason).toBeUndefined();
+      expect(crash.exception.frames[0]?.data?.member).toBe('<no message>');
+    });
+
+    it('is named as a cause too, and a hostile `name` does not throw', () => {
+      function inner() {}
+      const outer = errorWith('Error', 'outer', 'Error: outer\n    at f (/app/a.js:1:2)');
+      (outer as { cause?: unknown }).cause = inner;
+      expect(buildCrashJson(outer, { parseStack: parseV8Stack }).exception.cause?.reason).toBe(
+        'inner',
+      );
+      const hostile = new Proxy(() => 1, {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      expect(() => buildCrashJson(hostile)).not.toThrow();
+    });
+  });
+
+  describe('a foreign-realm Error', () => {
+    it('with NO stack is still an Error (tag only: no {message, stack} shape to fall back on)', () => {
+      const e = runInNewContext('new RangeError("far")') as Error;
+      e.stack = undefined;
+      const crash = buildCrashJson(e, { parseStack: parseV8Stack });
+      expect(crash.exception.name).toBe('RangeError');
+      expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['far']);
+    });
+
+    it('with a non-string stack and hostile fields still reports', () => {
+      const e = runInNewContext('new RangeError("far")') as Error;
+      (e as { stack?: unknown }).stack = {};
+      expect(buildCrashJson(e, { parseStack: parseV8Stack }).exception.name).toBe('RangeError');
+    });
+  });
+});
+
+describe('describeSuppressed / withSuppressed', () => {
+  const aggregate = (): AggregateError => {
+    const member = errorWith('Error', 'm', 'Error: m\n    at f (/app/a.js:1:1)');
+    return new AggregateError([member, 'plain'], 'all');
+  };
+
+  it('one `Suppressed:` line per member: a stack, else the message, else class and message', () => {
+    expect(describeSuppressed(aggregate())).toEqual([
+      'Suppressed: Error: m\n    at f (/app/a.js:1:1)',
+      'Suppressed: plain',
+    ]);
+  });
+
+  it('is empty for anything that is not a real aggregate', () => {
+    const validation = new Error('v');
+    (validation as { errors?: unknown }).errors = ['x'];
+    expect(describeSuppressed(validation)).toEqual([]);
+    expect(describeSuppressed('str')).toEqual([]);
+  });
+
+  it('appends the lines to an existing description, or stands alone', () => {
+    expect(withSuppressed('head', aggregate())).toBe(
+      'head\nSuppressed: Error: m\n    at f (/app/a.js:1:1)\nSuppressed: plain',
+    );
+    expect(withSuppressed(undefined, aggregate())).toBe(
+      'Suppressed: Error: m\n    at f (/app/a.js:1:1)\nSuppressed: plain',
+    );
+  });
+
+  it('leaves the description untouched (even undefined) when there is nothing to add', () => {
+    expect(withSuppressed('head', new Error('x'))).toBe('head');
+    expect(withSuppressed(undefined, new Error('x'))).toBeUndefined();
+  });
+});
+
+describe('report resilience (round 2)', () => {
+  it('survives an enricher that throws, on the Error, link and non-Error paths', () => {
+    const boom = (): never => {
+      throw new Error('enricher exploded');
+    };
+    const err = errorWith('Error', 'outer', 'Error: outer\n    at f (a.js:1:1)');
+    (err as { cause?: unknown }).cause = { code: 1 };
+    const crash = buildCrashJson(err, { parseStack: parseV8Stack, enrichFrames: boom });
+    expect(crash?.exception.frames[0]?.trace).toBe('at f (a.js:1:1)'); // original frames kept
+    expect(crash?.exception.cause).toBeDefined();
+    const plain = buildCrashJson('just a string', { parseStack: parseV8Stack, enrichFrames: boom });
+    expect(plain?.exception.reason).toBe('just a string');
+    expect(plain?.exception.frames.length).toBeGreaterThan(0);
+  });
+
+  it('collapses whitespace in a marker frame but keeps the raw reason', () => {
+    const crash = buildCrashJson('line1\n  at x (y.js:1:2)\tend', { parseStack: parseV8Stack });
+    const frame = crash?.exception.frames[0];
+    expect(frame?.trace).toBe('at line1 at x (y.js:1:2) end (<unknown>)');
+    expect(frame?.trace).not.toMatch(/[\n\t]/);
+    expect(crash?.exception.reason).toBe('line1\n  at x (y.js:1:2)\tend');
+    const err = errorWith('Error', 'a\nb', undefined as never);
+    Object.defineProperty(err, 'stack', { value: undefined });
+    const fromError = buildCrashJson(err, { parseStack: parseV8Stack });
+    expect(fromError?.exception.frames[0]?.trace).toBe('at a b (<unknown>)');
+  });
+});
+
+describe('stack headers and bounded cause text (round 2)', () => {
+  it('stackWithHeader keeps a V8 stack as is and prepends Name: message to a frames-only one', () => {
+    const v8 = errorWith('TypeError', 'm1', 'TypeError: m1\n    at a (/a.js:1:1)');
+    expect(stackWithHeader(v8)).toBe('TypeError: m1\n    at a (/a.js:1:1)');
+    const gecko = errorWith('TypeError', 'm2', 'fa@/a.js:1:1');
+    expect(stackWithHeader(gecko)).toBe('TypeError: m2\nfa@/a.js:1:1');
+    const noMessage = errorWith('Error', '', 'fa@/a.js:1:1');
+    expect(stackWithHeader(noMessage)).toBe('fa@/a.js:1:1');
+    const noStack = errorWith('Error', 'only message', undefined as never);
+    Object.defineProperty(noStack, 'stack', { value: undefined });
+    expect(stackWithHeader(noStack)).toBeUndefined();
+  });
+
+  it('a Suppressed line keeps the member message when the engine stack has no header', () => {
+    const member = errorWith('Error', 'E2E member one', 'fa@/a.js:1:1');
+    const agg = Object.assign(new Error('All promises were rejected'), {
+      name: 'AggregateError',
+      errors: [member],
+    });
+    expect(describeSuppressed(agg)).toEqual(['Suppressed: Error: E2E member one\nfa@/a.js:1:1']);
+  });
+
+  it('stackOf is undefined for a throwing getter and for a non-string stack', () => {
+    const hostile = {
+      get stack(): string {
+        throw new Error('x');
+      },
+    };
+    expect(stackOf(hostile)).toBeUndefined();
+    expect(stackOf({ stack: 5 })).toBeUndefined();
+  });
+
+  it('describeCauseValue names a function (never its source), clips text and handles symbols', () => {
+    function secret() {
+      return 'SECRETSRC';
+    }
+    expect(describeCauseValue(secret)).toBe('Function: secret');
+    expect(describeCauseValue('x'.repeat(400))).toHaveLength(256);
+    expect(describeCauseValue(Symbol('s'))).toContain('Symbol(s)');
+    expect(describeCauseValue({ message: 'm'.repeat(400) }).length).toBeLessThanOrEqual(256);
+  });
+
+  it('visits each object in a cause chain once, even when the cycle is not at the root', () => {
+    const a = errorWith('Error', 'a', 'Error: a\n    at f (a.js:1:1)');
+    const b = errorWith('Error', 'b', 'Error: b\n    at f (a.js:1:1)');
+    const c = errorWith('Error', 'c', 'Error: c\n    at f (a.js:1:1)');
+    (a as { cause?: unknown }).cause = b;
+    (b as { cause?: unknown }).cause = c;
+    (c as { cause?: unknown }).cause = b;
+    const crash = buildCrashJson(a, { parseStack: parseV8Stack });
+    const names: string[] = [];
+    let cur = crash?.exception as { reason?: string; cause?: unknown } | undefined;
+    while (cur) {
+      names.push(cur.reason ?? '');
+      cur = cur.cause as typeof cur;
+    }
+    expect(names).toEqual(['a', 'b', 'c']);
+  });
+
+  it('describes a rejected Response by status, never by URL', () => {
+    const ResponseCtor = (globalThis as unknown as { Response: new (b: null, i: object) => object })
+      .Response;
+    const response = new ResponseCtor(null, { status: 503, statusText: 'Service Unavailable' });
+    expect(describeThrown(response)).toBe('Response: HTTP 503 Service Unavailable');
+    const crash = buildCrashJson(response, { parseStack: parseV8Stack });
+    expect(crash?.exception.name).toBe('Response');
+    expect(crash?.exception.reason).toBe('HTTP 503 Service Unavailable');
+    expect(crash?.exception.frames[0]?.trace).toBe('at HTTP 503 Service Unavailable (<unknown>)');
+    const fake = { [Symbol.toStringTag]: 'Response', status: '5' };
+    expect(describeThrown(fake)).not.toContain('HTTP');
+    expect(describeThrown(new ResponseCtor(null, { status: 404 }))).toBe('Response: HTTP 404');
+  });
+
+  it('markerLeads puts the marker before the supplied frames; without it the frames alone locate', () => {
+    const frames = [
+      { function: 'layer', file: '/app/node_modules/express/layer.js', line: 1, column: 1 },
+    ];
+    const led = buildCrashJson('declined', {
+      parseStack: parseV8Stack,
+      syntheticFrames: frames,
+      markerLeads: true,
+    });
+    expect(led?.exception.frames.map((f) => f.trace)).toEqual([
+      'at declined (<unknown>)',
+      'at layer (/app/node_modules/express/layer.js:1:1)',
+    ]);
+    const plain = buildCrashJson('declined', { parseStack: parseV8Stack, syntheticFrames: frames });
+    expect(plain?.exception.frames).toHaveLength(1);
+    const none = buildCrashJson('declined', { parseStack: parseV8Stack, markerLeads: true });
+    expect(none?.exception.frames.map((f) => f.trace)).toEqual(['at declined (<unknown>)']);
+  });
+
+  it('bounds the reason of a synthetic link at 1024 characters', () => {
+    const err = errorWith('Error', 'outer', 'Error: outer\n    at f (a.js:1:1)');
+    (err as { cause?: unknown }).cause = { message: 'm'.repeat(5000) };
+    const link = buildCrashJson(err, { parseStack: parseV8Stack })?.exception.cause;
+    expect(link?.reason?.length).toBe(1024);
   });
 });

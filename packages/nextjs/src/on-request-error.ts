@@ -8,13 +8,13 @@
 // RUNTIME-PORTABLE: `onRequestError` is exported ONCE from `instrumentation.ts` and Next invokes it on
 // whichever runtime the error occurred (node OR edge), so this module must not statically import any
 // node/edge-specific code. It reaches the active client via the portable core carrier and attaches route
-// attribution via portable client capture APIs (`event`) — NOT the node-only RequestContextStore.
+// attribution to the report's description — NOT the node-only RequestContextStore.
 //
 // NOTE: `onRequestError` does NOT catch middleware errors (Next bug #83404) — those get their own path
 // (`withBugseeMiddleware`).
 //
-// The report itself (event + logException + defensiveness) is the shared `@bugsee/adapter-kit`
-// `reportServerError` — Next only maps its error context to the capture event.
+// The report itself (attribution + logException + defensiveness) is the shared `@bugsee/adapter-kit`
+// `reportServerError` — Next only maps its error context to the attribution.
 import { reportServerError } from '@bugsee/adapter-kit';
 import type { BugseeClient } from '@bugsee/core';
 
@@ -53,12 +53,13 @@ export interface OnRequestErrorOptions {
  * of Next's hook and no-ops when Bugsee is not launched.
  */
 export function createOnRequestError(options: OnRequestErrorOptions = {}): NextOnRequestError {
-  return (error, request, context) => {
-    // Route attribution rides a captured event (portable, correlated to the active session via the
+  return function bugseeOnRequestError(error, request, context) {
+    // Route attribution rides the report's description (portable, correlated to the active session via the
     // context `logException` merges); the kit does the defensive report + carrier default.
     reportServerError(error, {
       ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
-      event: {
+      callSiteBoundary: bugseeOnRequestError,
+      attribution: {
         name: 'next.request-error',
         params: {
           routerKind: context.routerKind,

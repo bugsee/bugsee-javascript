@@ -1,3 +1,4 @@
+import { renderAttribution } from '@bugsee/adapter-kit';
 import { setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,6 +41,13 @@ function fakeClient() {
   };
 }
 
+const NAME = 'nuxt.request-error';
+
+/** The attribution text of the first `logException` call. */
+const descriptionOf = (client: ReturnType<typeof fakeClient>): string =>
+  (client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }])[1]
+    .extraDescription;
+
 describe('installBugseeNitro', () => {
   // `relaunch()` stops the launched client and starts another; the hooks installed ONCE at server start
   // must follow it, never keep reporting into the stopped one.
@@ -60,7 +68,8 @@ describe('installBugseeNitro', () => {
 
     fireError(new Error('after relaunch'), { event: { method: 'GET', path: '/x' } });
     expect(second.logException).toHaveBeenCalledTimes(1);
-    expect(second.event).toHaveBeenCalledTimes(1);
+    expect(descriptionOf(second)).toBe(renderAttribution(NAME, { method: 'GET', path: '/x' }));
+    expect(second.event).not.toHaveBeenCalled();
     expect(first.logException).not.toHaveBeenCalled();
 
     traceMetaTag.mockImplementation((o) =>
@@ -109,11 +118,15 @@ describe('installBugseeNitro', () => {
     const err = new Error('nitro boom');
     fireError(err, { event: { method: 'POST', path: '/api/x' }, tags: ['request'] });
 
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'nuxt.request-error',
-      expect.objectContaining({ method: 'POST', path: '/api/x', tags: ['request'] }),
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
     );
+    expect(descriptionOf(client)).toBe(
+      renderAttribution(NAME, { method: 'POST', path: '/api/x', tags: ['request'] }),
+    );
+    // the attribution rides the report: never written to the application-owned events.user stream
+    expect(client.event).not.toHaveBeenCalled();
   });
 
   it('does NOT report an expected H3 client error (statusCode < 500, e.g. 404/422)', () => {
@@ -143,10 +156,10 @@ describe('installBugseeNitro', () => {
     installBugseeNitro(nitroApp, { appToken: 'tok', launch: () => client as never });
 
     fireError(new Error('x')); // no context
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    // toStrictEqual, not toEqual: a `{ method: undefined, path: undefined, tags: undefined }` bag is NOT the
-    // same artifact — the keys reach the wire, and `toEqual` would wave it through.
-    expect(params).toStrictEqual({});
+    // The bare header, no `key:` line: a `{ method: undefined, ... }` bag must not reach the report as
+    // `method: undefined` text.
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME));
+    expect(descriptionOf(client)).not.toContain('\n');
     expect(client.logException).toHaveBeenCalledTimes(1);
   });
 
@@ -161,8 +174,11 @@ describe('installBugseeNitro', () => {
     const err = new Error('rejected');
     expect(() => fireError(err, { tags: ['unhandledRejection'] })).not.toThrow();
 
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event.mock.calls[0]?.[1]).toStrictEqual({ tags: ['unhandledRejection'] });
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME, { tags: ['unhandledRejection'] }));
   });
 
   it.each([
@@ -178,7 +194,10 @@ describe('installBugseeNitro', () => {
     // The H3-status probe must tolerate anything Nitro hands it — `null?.statusCode` is the whole point of
     // the optional chain.
     expect(() => fireError(thrown)).not.toThrow();
-    expect(client.logException).toHaveBeenCalledWith(thrown, { mechanism: 'http-error' });
+    expect(client.logException).toHaveBeenCalledWith(
+      thrown,
+      expect.objectContaining({ mechanism: 'http-error', callSiteStack: expect.any(String) }),
+    );
   });
 
   it('omits `tags` entirely when Nitro passes an EMPTY tag list', () => {
@@ -189,7 +208,8 @@ describe('installBugseeNitro', () => {
     fireError(new Error('x'), { event: { method: 'GET', path: '/' }, tags: [] });
 
     // An empty `tags: []` is noise on the report — the guard exists to keep it off the wire.
-    expect(client.event.mock.calls[0]?.[1]).toStrictEqual({ method: 'GET', path: '/' });
+    expect(descriptionOf(client)).toBe(renderAttribution(NAME, { method: 'GET', path: '/' }));
+    expect(descriptionOf(client)).not.toContain('tags');
   });
 
   it('injects the trace <meta> into the SSR <head> (render:html), reading the launched client', () => {

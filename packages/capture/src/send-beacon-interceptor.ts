@@ -1,4 +1,4 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, isErrorLike, stringField } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { readSyncRequestBody } from './network-body';
 
@@ -220,7 +220,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
     if (state === undefined) {
       return;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    const message = isErrorLike(error) ? stringField(error, 'message') : String(error);
     this.emit('error', {
       timestamp: this.#now(),
       id: state.id,

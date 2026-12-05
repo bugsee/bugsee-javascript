@@ -13,7 +13,7 @@ import {
 import { BugseeOption } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createWindowErrorProvider } from './detection-providers';
+import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
 import { resetBrowserDeviceIdCache } from './device-id';
 import type { BrowserProbe } from './environment';
 import {
@@ -33,7 +33,11 @@ vi.mock('@bugsee/replay', () => ({ registerReplay: vi.fn() }));
 // A passthrough spy, so the wiring of the opaque-error attribution's network source is observable.
 vi.mock('./detection-providers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./detection-providers')>();
-  return { ...actual, createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider) };
+  return {
+    ...actual,
+    createWindowErrorProvider: vi.fn(actual.createWindowErrorProvider),
+    createUnhandledRejectionProvider: vi.fn(actual.createUnhandledRejectionProvider),
+  };
 });
 
 const TEST_DEVICE_ID = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
@@ -233,6 +237,21 @@ describe('opaque-error attribution wiring', () => {
     const off = await launch('tok', opts({ captureNetwork: false }));
     await off.stop();
     expect(spy.mock.calls.at(-1)?.[2]).toBeUndefined();
+  });
+
+  it('hands the unhandled-rejection provider the network source on the same condition', async () => {
+    const spy = vi.mocked(createUnhandledRejectionProvider);
+    spy.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('ok')),
+    );
+    const on = await launch('tok', opts({ captureNetwork: true }));
+    await on.stop();
+    expect(spy.mock.calls.at(-1)?.[3]).toBeDefined();
+    const off = await launch('tok', opts({ captureNetwork: false }));
+    await off.stop();
+    expect(spy.mock.calls.at(-1)?.[3]).toBeUndefined();
   });
 });
 

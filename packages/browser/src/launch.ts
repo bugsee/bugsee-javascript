@@ -22,7 +22,9 @@ import {
   deriveRefreshMs,
   installAsyncOrigins,
   installNetworkCapture,
+  installRejectionOrigins,
   isTraceSuppression,
+  mergeOriginRecorders,
   type NetworkCapture,
   type TraceSample,
   type TraceSuppression,
@@ -118,6 +120,7 @@ import {
   type ReportDialogOptions,
   type SeverityName,
 } from './report-dialog';
+import { respectingNetworkFilter } from './respecting-network-filter';
 import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
@@ -530,6 +533,13 @@ export interface BugseeLaunchOptions {
    * and restores them on `stop()`. Only boolean `false` opts out. Default true.
    */
   captureAsyncOrigins?: boolean;
+  /**
+   * Record where a promise was rejected with a value that is NOT an Error (`Promise.reject('Object Not Found')`, `reject('x')` in a
+   * `new Promise` executor), so the report names the call site instead of just the string. Wraps the page's global `Promise` (its
+   * constructor, `reject` and `withResolvers`; an Error that has its own stack is never recorded) and restores it on `stop()`. It stays
+   * out when another library already replaced `Promise` (zone.js, core-js, Bluebird). Side effect: `new Promise(f).constructor === Promise` is false while the hook is on (the global is a constructor proxy; async functions and `await` are untouched). Only boolean `false` opts out. Default true.
+   */
+  captureRejectionOrigins?: boolean;
   /** Report HTTP SERVER errors (500-599) as `error` reports, once per session per (method, templated URL, status); 4xx, transport failures and aborts are not reported (mobile parity). Default false. */
   detectHttpErrors?: boolean;
   /** Severity a crash report starts with. Default `blocker`. */
@@ -1138,7 +1148,7 @@ async function buildLaunch(
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
   // stackless rejection (BGSVIEWER-14) can be reported with where it was called from. Stopped with the client.
-  const asyncOrigins = resolveFailOnBoolean(options.captureAsyncOrigins, true)
+  const platformOrigins = resolveFailOnBoolean(options.captureAsyncOrigins, true)
     ? installAsyncOrigins({
         global: win,
         // One definition of "this stack has frames": the parser the report itself uses.
@@ -1146,706 +1156,741 @@ async function buildLaunch(
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       })
     : undefined;
+  // The rejection hook wraps the page's own `Promise`, so it lives in the realm of `win`; the recorders answer as one.
+  const rejectionOrigins = resolveFailOnBoolean(options.captureRejectionOrigins, true)
+    ? installRejectionOrigins({
+        global: win,
+        hasFrames: (stack) => parseStack(stack).length > 0,
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      })
+    : undefined;
+  const asyncOrigins = mergeOriginRecorders([platformOrigins, rejectionOrigins]);
   const originReporting =
     asyncOrigins === undefined ? undefined : createAsyncOriginReporting(asyncOrigins, parseStack);
-
-  const client = createClient({
-    // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
-    // relaunch, which builds a new client.
-    carrier: carrier ?? globalThis,
-    // stop() tears down what this tier armed (the page-hide flush, the carrier slot, the liveness lock), so a
-    // stopped client must not be restarted in place: a new one comes from `launch(appToken)`/`relaunch()`.
-    restartable: false,
-    ...(options.lifecycleEventsListener !== undefined
-      ? { lifecycleEventsListener: options.lifecycleEventsListener }
-      : {}),
-    isEnabled: resolved.isEnabled,
-    launchOptions: resolved.options,
-    launchOptionsView: { effective: resolved.canonical, host: resolved.host },
-    services,
-    uploadPipeline,
-    // `client.notify()` rides the same transport and app token as the session/issue calls.
-    notifySender: (items) => api.notify(items),
-    appToken,
-    getEnvironment,
-    captureStore,
-    ...(options.triggerPipeline !== undefined ? { triggerPipeline: options.triggerPipeline } : {}),
-    // The browser's multi-engine (V8/SpiderMonkey/JavaScriptCore) stack parser → so logException's crash.json
-    // parses non-V8 stacks too (the detection providers already use it directly).
-    stackParser: parseStack,
-    // The same enricher the detection providers use: without it a handled report of a failed dynamic import (logException, so
-    // every framework adapter's error boundary) shipped an empty stack.
-    enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
-    // logException (so every framework adapter) gets the same Target line the detection providers do.
-    ...(originReporting !== undefined ? { describeTarget: originReporting.describeTarget } : {}),
-    ...(fileEncoders !== undefined ? { fileEncoders } : {}),
-    ...(streamEncoders !== undefined ? { streamEncoders } : {}),
-    ...(reportSnapshots !== undefined ? { reportSnapshots } : {}),
-    ...(reportMarkers !== undefined
-      ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
-      : {}),
-    ...(options.clock !== undefined ? { clock: options.clock } : {}),
-    ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
-
-  clientRef = client;
-
-  // startInBlackout: raise the blackout BEFORE any provider is added or started (everything below, and
-  // `client.launch()`, runs after this synchronously), so no visual/interaction source can observe a single
-  // event before the app is able to call `startBlackout()` itself. Goes through the state service, the same
-  // one `client.startBlackout()` drives; the lifecycle events fire as for any blackout.
-  const blackout = client.getService(BlackoutToken);
-  const startInBlackout = resolved.options.get(BugseeOption.CaptureStartInBlackout, false);
-  const wasBlackedOut = blackout.isActive();
-  if (startInBlackout || resolveFailOnBoolean(options.holdBlackout, false)) {
-    // SILENT: the client has not launched yet, and a BlackoutStarted that precedes Launching describes a
-    // client the application cannot observe. The event for a real `startInBlackout` is emitted after launch.
-    blackout.start({ silent: true });
-  }
-
-  // The identifier store. Persistence is OPT-IN (PII): when off the store is still created, but only ever
-  // used to REMOVE a value an earlier opted-in launch (or another tab) left behind. When on, restore the
-  // persisted identifier NOW — synchronously, before any provider starts, any service manifest runs or the
-  // client is handed back — so the first report already carries it and an identifier the app (or a
-  // manifest) sets afterwards simply overwrites it.
-  const persistIdentifier = resolved.options.get(BugseeOption.PersistUserIdentifier, false);
-  const identifierStore = createUserIdentifierStore(appToken, {
-    storage: options.deviceIdEnv?.localStorage,
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-  });
-  if (persistIdentifier) {
-    const restoredIdentifier = identifierStore.read();
-    if (restoredIdentifier !== null) {
-      client.setUserIdentifier(restoredIdentifier);
-    }
-  } else {
-    identifierStore.clear();
-  }
-
-  // Run every contributed service manifest against the now-populated container.
-  for (const manifest of getServiceManifests(carrier)) {
-    manifest(client);
-  }
-
-  // Capture providers (each gated by its controllingOption). Console→log; network umbrella over the
-  // cross-runtime fetch/xhr/ws/sse/webtransport leaves; system traces (performance.memory); system
-  // events (process_started + pagehide). Each global-patching interceptor is shared via the Carrier.
-  const consoleInterceptor = getOrCreateInterceptor(
-    'console',
-    // Same dialect-dispatching parser the client's `logException` path uses above. Without it the
-    // interceptor falls back to core's V8-only parser, and `console.trace()`'s stack — the entire point
-    // of that method — is silently dropped on Firefox and Safari: `Error.captureStackTrace` EXISTS on
-    // both, so a stack is produced, just in the `fn@loc` dialect that the V8 parser yields zero frames
-    // for. One parser per platform, chosen once, used by every stack-reading path in it.
-    () => createConsoleInterceptor({ stackParser: parseStack }),
-    carrier,
-  );
-  client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
-  const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
-  const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
-  const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
-  client.addCaptureProvider(network.provider);
-  // ONE lifecycle tracker over the injected window+document, shared by the traces' connection/app_state
-  // producers and the events source: the listeners are bound in a single place. (Orientation, screen size, fps and
-  // dark mode come from the per-window UiTracker, not from here.)
-  const lifecycle = applicationTrackerFor(
-    { window: win, ...(domDocument !== undefined ? { document: domDocument } : {}) },
-    options.onError,
-  );
-  // A public option: an array of trace names, or a LIVE `TraceSuppression` (what `@bugsee/electron`'s renderer and the WebView
-  // launch pass, so the host's handshake reply can change the names after launch). Anything else is IGNORED (every
-  // producer stays on) and reported, never a failed launch; a non-string element of an array is dropped and reported.
-  const rawHostOwned: unknown = options.hostOwnedTraces;
-  let suppression: TraceSuppression | undefined;
-  if (isTraceSuppression(rawHostOwned)) {
-    suppression = rawHostOwned;
-  } else if (Array.isArray(rawHostOwned)) {
-    const names = rawHostOwned.filter((n): n is string => typeof n === 'string');
-    suppression = createTraceSuppression({ host: names });
-    if (names.length !== rawHostOwned.length) reportInvalidHostOwned(options.onError);
-  } else if (rawHostOwned !== undefined) {
-    reportInvalidHostOwned(options.onError);
-  }
-  // The `capture` trace (C7): only where visual capture is configured (rrweb replay on). Whether this launch may WRITE the
-  // name is the provider suppression's call, live (a WebView / Electron renderer leaves it to its native host / main, and a
-  // host can hand it back in its handshake). It writes `active`/`blackout` once the recorder
-  // really started (below) and the disk states under `captureDiskSpace`; blackout and pressure are bound now, the
-  // recorder's own signal later.
-  let stopReplayCheckout: (() => void) | undefined;
-  const feedNavigator =
-    diskPressure !== undefined
-      ? browserTraceEnvFrom(win, domDocument, options.onError).navigator
-      : undefined;
-  const captureState = replayEnabled ? new CaptureStateProducer() : undefined;
-  captureState?.bindBlackout(blackout);
-  if (diskPressure !== undefined && resolved.isEnabled(BugseeOption.CaptureDiskSpace)) {
-    captureState?.bindPressure(diskPressure); // the disk STATES are telemetry: behind the opt-in, the protection is not
-  }
-  const captureUrl = resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
-  client.addCaptureProvider(
-    createSystemTracesProvider({
-      // A `systemMetricsSampler` REPLACES the sensor traces (heap, connection, orientation, app_state, fps), as on Node; battery still
-      // runs alongside it and OWNS its names (battery, charging, the two battery times, route, view, url when captured, capture when replay is on): a sampler row
-      // under those names is dropped (one writer per trace name, #154).
-      ...(options.systemMetricsSampler !== undefined
-        ? {
-            sample: withoutTraceNames(
-              options.systemMetricsSampler,
-              producerOwnedNames(captureUrl, captureState !== undefined),
-            ),
-          }
+  // A launch that throws after the hook went in must not leave the global wrapped (a later launch would then see our marker and stay out).
+  try {
+    const client = createClient({
+      // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier so it survives a
+      // relaunch, which builds a new client.
+      carrier: carrier ?? globalThis,
+      // stop() tears down what this tier armed (the page-hide flush, the carrier slot, the liveness lock), so a
+      // stopped client must not be restarted in place: a new one comes from `launch(appToken)`/`relaunch()`.
+      restartable: false,
+      ...(options.lifecycleEventsListener !== undefined
+        ? { lifecycleEventsListener: options.lifecycleEventsListener }
         : {}),
-      ...(suppression !== undefined ? { suppression } : {}),
-      producers: [
-        ...createBrowserSystemTraceProducers(
-          {
-            // Every surface comes from the INJECTED window/document, never the host globals.
-            ...browserTraceEnvFrom(win, domDocument, options.onError),
-            ...(options.systemMetricsSampler !== undefined ? { sensors: false } : {}),
-            captureUserIdle: resolved.options.get<boolean>(CAPTURE_USER_IDLE_OPTION_KEY, false),
-            // The page's own sanitized address: written from the navigation source, not from the performance extension.
-            ...(captureUrl
-              ? withUrl(
-                  urlProducerDepsFor(win, {
-                    ...(carrier !== undefined ? { carrier } : {}),
-                    urlSanitizer: options.urlSanitizer,
-                    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-                  }),
-                )
-              : {}),
-            // `route` / `view`: what `client.setRoute` / `setView` (the framework adapters) report, shared through the carrier.
-            routeViewState: screenTrackerFor(carrier, options.onError),
-            lifecycle,
-            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-          },
-          options.onError,
-        ),
-        ...(captureState !== undefined ? [captureState] : []),
-      ],
-      refreshMs: deriveRefreshMs(resolved.options.get(BugseeOption.Duration, 60) * 1000),
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      isEnabled: resolved.isEnabled,
+      launchOptions: resolved.options,
+      launchOptionsView: { effective: resolved.canonical, host: resolved.host },
+      services,
+      uploadPipeline,
+      // `client.notify()` rides the same transport and app token as the session/issue calls.
+      notifySender: (items) => api.notify(items),
+      appToken,
+      getEnvironment,
+      captureStore,
+      ...(options.triggerPipeline !== undefined
+        ? { triggerPipeline: options.triggerPipeline }
+        : {}),
+      // The browser's multi-engine (V8/SpiderMonkey/JavaScriptCore) stack parser → so logException's crash.json
+      // parses non-V8 stacks too (the detection providers already use it directly).
+      stackParser: parseStack,
+      // The same enricher the detection providers use: without it a handled report of a failed dynamic import (logException, so
+      // every framework adapter's error boundary) shipped an empty stack.
+      enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
+      // logException (so every framework adapter) gets the same Target line the detection providers do.
+      ...(originReporting !== undefined ? { describeTarget: originReporting.describeTarget } : {}),
+      ...(fileEncoders !== undefined ? { fileEncoders } : {}),
+      ...(streamEncoders !== undefined ? { streamEncoders } : {}),
+      ...(reportSnapshots !== undefined ? { reportSnapshots } : {}),
+      ...(reportMarkers !== undefined
+        ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
+        : {}),
+      ...(options.clock !== undefined ? { clock: options.clock } : {}),
       ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-    }),
-  );
-  const matchMedia = boundMatchMedia(win, options.onError);
-  client.addCaptureProvider(
-    createSystemEventsProvider(
-      createBrowserSystemEventsSource({
-        window: win,
-        lifecycle,
-        // The window's environment singleton (EnvironmentTracker): language/timezone events, and the private-mode
-        // heuristic (on by default, `captureEnvironmentHints: false` opts out).
-        ...(domDocument !== undefined ? { document: domDocument } : {}),
-        detectPrivateMode: resolved.options.get(BugseeOption.CaptureEnvironmentHints, true),
-        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-        // from the INJECTED window (bound to it); never the host global
-        ...(matchMedia !== undefined ? { matchMedia } : {}),
-        ...(options.onError !== undefined ? { onError: options.onError } : {}),
-      }),
-    ),
-  );
-  // Input capture: one carrier-shared DOM source (capture-phase, passive, observe-only) → the dedicated
-  // `input` stream (`input.json`). NOT `events.user` — that stream belongs to the application's own
-  // `client.event()` data and SDK capture must never be written into a `user.*` stream.
-  const inputSource = getOrCreateInterceptor(
-    'browser-input',
-    () => createBrowserInputSource({ target: domDocument, blackout }),
-    carrier,
-  );
-  // The source is carrier-shared and may belong to an earlier (relaunched-away) client: bind it to THIS
-  // client's blackout gate, or it keeps reading the dead client's state.
-  bindInputBlackout(inputSource, blackout);
-  client.addCaptureProvider(createInputProvider(inputSource, { blackout }));
-  // The FRAME those coordinates belong to, over time → the `video.aux` stream. Without it a consumer has
-  // to guess the frame from `environment.hardware.screen` — the whole monitor, captured once at launch,
-  // in CSS px, so it shrinks under page zoom while `clientX` does not, and the click renders off the
-  // frame. Carrier-shared and gated by the same option as `input`, because it exists to place `input`.
-  // No `onError` here, deliberately: the source is carrier-shared (the FIRST launch's config wins), so a reporter
-  // captured now would be handed to the shared per-window UiTracker at every activation and pin the first launch's
-  // sink over a later launch's. The tracker's reporter is rebound by every launch's own consumers (latest wins).
-  const viewportSource = getOrCreateInterceptor(
-    'browser-viewport',
-    () => createBrowserViewportSource({ window: win }),
-    carrier,
-  );
-  client.addCaptureProvider(createVideoAuxProvider(viewportSource));
-  // STATE-CHANGE signals (change / submit / focusin) are NOT input — they are breadcrumbs. Android draws
-  // the same line inside its input-interception coordinator: the INPUT dispatcher feeds `input.json`,
-  // while the GESTURE dispatcher feeds `BreadcrumbInputGesture`, whose `ui.<gesture>` breadcrumb shape
-  // this source reproduces. Emitted through `client.addBreadcrumb`, so the app's breadcrumb filter runs
-  // over them like any other crumb. Gated by `captureInteractions` (see the provider's own note): the
-  // option means "do not watch what I click and type", which must hold whatever stream it lands on.
-  const uiBreadcrumbSource = getOrCreateInterceptor(
-    'browser-ui-breadcrumbs',
-    () => createUiBreadcrumbSource({ target: domDocument }),
-    carrier,
-  );
-  client.addCaptureProvider(
-    createUiBreadcrumbProvider(
-      uiBreadcrumbSource,
-      (crumb) => {
-        client.addBreadcrumb(crumb);
-      },
-      blackout,
-    ),
-  );
-
-  // Session replay: lazy-`import()` @bugsee/replay unless it was opted OUT (`replay: false`) or this host
-  // has no DOM (SSR / pre-render) — a separate chunk, so the errors-only opt-out keeps its ≤15KB bundle,
-  // nobody pays for rrweb who turned replay off, and no server render pays for it at all. Then install the
-  // recorder + register the replay.bin encoder into the shared map. The
-  // import resolves a tick after launch; recording starts then. Fire-and-forget (launch returns sync).
-  if (replayEnabled && fileEncoders !== undefined) {
-    // The bag is read from the host's own options (the resolved record only says "on"); an invalid value
-    // resolved to OFF (never reaching here), so anything that is not a plain object is `{}`.
-    const replayOptions: ReplayLaunchOptions =
-      typeof options.replay === 'object' &&
-      options.replay !== null &&
-      !Array.isArray(options.replay)
-        ? options.replay
-        : {};
-    const { canvas: canvasOption, ...replayMasking } = replayOptions;
-    // Canvas pixels are recorded UNMASKED, so only boolean `true` or a plain object enables the add-on; anything
-    // else (`0`, `null`, `''`, `'false'`, an array) is OFF and reported.
-    const canvasIsBag =
-      typeof canvasOption === 'object' && canvasOption !== null && !Array.isArray(canvasOption);
-    const canvasEnabled = canvasOption === true || canvasIsBag;
-    if (canvasOption !== undefined && canvasOption !== false && !canvasEnabled) {
-      reportGuarded(
-        options.onError,
-        new Error(
-          'Bugsee: replay.canvas must be a boolean or an options object; canvas replay stays OFF',
-        ),
-      );
-    }
-    // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at least
-    // twice per window (a non-finite window falls back to the longest cadence).
-    const derivedCheckoutMs = Number.isFinite(maxRecordingTime)
-      ? Math.max(
-          REPLAY_CHECKOUT_MIN_MS,
-          Math.min(REPLAY_CHECKOUT_MAX_MS, (maxRecordingTime * 1000) / 2),
-        )
-      : REPLAY_CHECKOUT_MAX_MS;
-    void import('@bugsee/replay')
-      .then(async (m) => {
-        // Canvas is an opt-in add-on: lazy-`import()` @bugsee/replay-canvas ONLY when replay.canvas is set,
-        // resolve the rrweb canvas options, and thread them into the recorder. A no-canvas
-        // replay never loads it.
-        const canvas = canvasEnabled
-          ? (await import('@bugsee/replay-canvas')).createCanvasRecordConfig(
-              canvasIsBag
-                ? (canvasOption as Exclude<typeof canvasOption, boolean | undefined>)
-                : {},
-            )
-          : undefined;
-        const recorder = m.registerReplay(client, fileEncoders, {
-          ...(streamEncoders !== undefined ? { streamEncoders } : {}),
-          // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at
-          // least twice per window. An explicit positive replay.checkoutEveryNms wins; undefined / 0 / NaN do not
-          // (they would silently restore the 60 s default, or disable periodic snapshots).
-          ...replayMasking,
-          checkoutEveryNms:
-            typeof replayMasking.checkoutEveryNms === 'number' && replayMasking.checkoutEveryNms > 0
-              ? replayMasking.checkoutEveryNms
-              : derivedCheckoutMs,
-          // The recorder follows the client's blackout: stopped for its whole span, restarted (a fresh full
-          // snapshot) at the end — and never started at all if a blackout began before this chunk loaded.
-          blackout: client.getService(BlackoutToken),
-          ...(canvas !== undefined ? { canvas } : {}),
-          // Give replay's masking resolver a sink: it drops an invalid caller selector rather than letting
-          // it disable privacy page-wide, and that downgrade must not be silent.
-          ...(options.onError !== undefined ? { onError: options.onError } : {}),
-        });
-        // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
-        if (recorder !== undefined) {
-          restartReplay = (): void => recorder.checkout();
-          captureState?.setVisualCapture(true);
-          // Replay stops being persisted under pressure (the window stays in memory), so the durable stream has a
-          // gap of incremental events. When persistence resumes, restart the recorder: the resumed tail then begins
-          // with a fresh FullSnapshot and a chunk-recovered replay never applies mutations to nodes it never saw.
-          if (diskPressure !== undefined) {
-            // `onChange` fires only on a real transition, so reaching `normal` means replay was being held back.
-            // DEBOUNCED: a medium that accepts a probe but still refuses real records flaps normal/none, and a
-            // full-DOM snapshot per flap would cost more than the replay it protects. The restart happens only once
-            // persistence has held for REPLAY_CHECKOUT_QUIET_MS, and leaving `normal` cancels a pending one.
-            const timers = globalThis as unknown as {
-              setTimeout(cb: () => void, ms: number): unknown;
-              clearTimeout(handle: unknown): void;
-            };
-            let pendingCheckout: unknown;
-            let hasPendingCheckout = false;
-            const cancelCheckout = (): void => {
-              if (hasPendingCheckout) {
-                timers.clearTimeout(pendingCheckout);
-                hasPendingCheckout = false;
-              }
-            };
-            const offChange = diskPressure.onChange((level) => {
-              cancelCheckout();
-              if (level === 'normal') {
-                hasPendingCheckout = true;
-                pendingCheckout = timers.setTimeout(() => {
-                  hasPendingCheckout = false;
-                  recorder.checkout();
-                }, REPLAY_CHECKOUT_QUIET_MS);
-              }
-            });
-            stopReplayCheckout = (): void => {
-              offChange();
-              cancelCheckout();
-            };
-          }
-        }
-      })
-      .catch((error) => {
-        try {
-          options.onError?.(error);
-        } catch {
-          // A throwing host sink must never become an unhandled rejection.
-        }
-      });
-  }
-
-  // Detection providers: window error → crash, unhandledrejection → error.
-  // The recorder lives and dies with the capture machinery: stop() AND the collector's KILL_SDK transition both halt the detection
-  // providers, so one that releases the recorder covers both (the public stop() below stops it too; the recorder's stop is idempotent).
-  if (asyncOrigins !== undefined) {
-    client.addDetectionProvider({
-      name: 'async-origin-recorder',
-      start: () => undefined,
-      stop: () => asyncOrigins.stop(),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
     });
-  }
-  client.addDetectionProvider(
-    createWindowErrorProvider(
-      win,
-      originReporting,
-      // Only when network capture is on: subscribing would otherwise activate the fetch/XHR/WS/SSE patches.
-      resolved.options.get(BugseeOption.CaptureNetwork, true) ? network.interceptor : undefined,
-      // A Worker that runs Bugsee files its own crash; the page must not file the browser's echo of it too (#265).
-      observeWorkerSessions({
-        // Parked across back/forward navigations so an open channel never blocks the bfcache.
-        page: win as unknown as PageEvents,
-        ...(options.onError !== undefined ? { onError: options.onError } : {}),
-      }),
-      early,
-    ),
-  );
-  client.addDetectionProvider(createUnhandledRejectionProvider(win, originReporting, early));
-  // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
-  client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
 
-  // The deferred event of `startInBlackout`: owed only when this launch raised the blackout (a carried one is
-  // not a new event; an internal hold never announces itself). Core announces it after Launching/Launched when
-  // the client is still launched and dark, and ahead of the Ended of a Launching listener that lifts the blackout
-  // at once, so the application never hears an Ended without its Started.
-  if (startInBlackout && !wasBlackedOut) {
-    asInternalClient(client).deferBlackoutStarted();
-  }
-  // Free-space observation: the window's StorageTracker (headroom of the origin's quota) feeds the pressure. Released
-  // by stop(); a host without the Storage API simply never reports, and the state never leaves `normal`.
-  const stopDiskFeed =
-    diskPressure !== undefined
-      ? startBrowserDiskPressureFeed(diskPressure, {
-          window: win,
-          ...(feedNavigator !== undefined ? { navigator: feedNavigator } : {}),
-          ...(domDocument !== undefined ? { document: domDocument } : {}),
-          ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-          ...(options.onError !== undefined ? { onError: options.onError } : {}),
-        })
-      : undefined;
-  client.launch();
+    clientRef = client;
 
-  // Recovery on the next launch. Self's own namespaces are empty (a fresh instanceId per launch), so the
-  // prior crashed session is just a DEAD SIBLING — ALL recovery is dead-sibling recovery, gated by each
-  // sibling's Web Lock so a LIVE tab's data is never read, recovered, or swept (this is what closes the
-  // multi-tab capture-sweep hazard).
-  //
-  // The SEQUENCE — own queue, dead-sibling scan, release pass — is core's `runLaunchRecovery`: ONE
-  // definition, which the node and worker tiers had copied verbatim. This tier supplies only what is
-  // genuinely its own: the IndexedDB scan, and the mirror-hydration promise below.
-  //
-  // The queue is only readable once its mirror has hydrated — an IndexedDB-backed store serves list()
-  // from RAM, so reading it earlier simply sees nothing. A synchronous (injected) store has none.
-  const queueReady = (bundleStore as { whenReady?: Promise<void> } | undefined)?.whenReady;
-  // The scan: per DEAD sibling, under its lock, re-upload its leftover bundles AND — when recovery is
-  // enabled — rebuild + deliver its detected incidents from its preserved capture chunks (core
-  // `recoverReports` over the sibling's prefixed views, `currentGeneration: -1` ⇒ every one of its
-  // generations is eligible). A recovered report uploads via the BASE pipeline (its marker + chunks ARE
-  // the durability — kept + retried on failure). The coordinator reads the shared stores directly (no
-  // mirror hydration needed) and hands this callback the sibling's hydrated marker store plus the
-  // incidents its bundle-queue leg already settled with (`skipReportIds`), so one incident is delivered
-  // once even when the sibling left BOTH a staged bundle and that incident's marker (the recovery
-  // double-upload — reconciled in browser-utils).
-  let recoverySettled = false;
-  let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
-  const recoveryDone = runLaunchRecovery({
-    ...(durable !== undefined ? { queue: durable } : {}),
-    // An explicit `bundleStore` bypasses coexistence: it is the integrator's own and stable across
-    // launches, so the dead-sibling scan must get first refusal on it (see the option's docs in core).
-    shared: options.bundleStore !== undefined,
-    pipeline: baseUploadPipeline,
-    ...(queueReady !== undefined ? { whenReady: queueReady } : {}),
-    ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    scan: (reconcileOwnQueue) =>
-      coexistence.recoverDeadSiblings({
-        uploadPipeline: baseUploadPipeline,
-        ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
-        ...(recoverEnabled
+    // startInBlackout: raise the blackout BEFORE any provider is added or started (everything below, and
+    // `client.launch()`, runs after this synchronously), so no visual/interaction source can observe a single
+    // event before the app is able to call `startBlackout()` itself. Goes through the state service, the same
+    // one `client.startBlackout()` drives; the lifecycle events fire as for any blackout.
+    const blackout = client.getService(BlackoutToken);
+    const startInBlackout = resolved.options.get(BugseeOption.CaptureStartInBlackout, false);
+    const wasBlackedOut = blackout.isActive();
+    if (startInBlackout || resolveFailOnBoolean(options.holdBlackout, false)) {
+      // SILENT: the client has not launched yet, and a BlackoutStarted that precedes Launching describes a
+      // client the application cannot observe. The event for a real `startInBlackout` is emitted after launch.
+      blackout.start({ silent: true });
+    }
+
+    // The identifier store. Persistence is OPT-IN (PII): when off the store is still created, but only ever
+    // used to REMOVE a value an earlier opted-in launch (or another tab) left behind. When on, restore the
+    // persisted identifier NOW — synchronously, before any provider starts, any service manifest runs or the
+    // client is handed back — so the first report already carries it and an identifier the app (or a
+    // manifest) sets afterwards simply overwrites it.
+    const persistIdentifier = resolved.options.get(BugseeOption.PersistUserIdentifier, false);
+    const identifierStore = createUserIdentifierStore(appToken, {
+      storage: options.deviceIdEnv?.localStorage,
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
+    if (persistIdentifier) {
+      const restoredIdentifier = identifierStore.read();
+      if (restoredIdentifier !== null) {
+        client.setUserIdentifier(restoredIdentifier);
+      }
+    } else {
+      identifierStore.clear();
+    }
+
+    // Run every contributed service manifest against the now-populated container.
+    for (const manifest of getServiceManifests(carrier)) {
+      manifest(client);
+    }
+
+    // Capture providers (each gated by its controllingOption). Console→log; network umbrella over the
+    // cross-runtime fetch/xhr/ws/sse/webtransport leaves; system traces (performance.memory); system
+    // events (process_started + pagehide). Each global-patching interceptor is shared via the Carrier.
+    const consoleInterceptor = getOrCreateInterceptor(
+      'console',
+      // Same dialect-dispatching parser the client's `logException` path uses above. Without it the
+      // interceptor falls back to core's V8-only parser, and `console.trace()`'s stack — the entire point
+      // of that method — is silently dropped on Firefox and Safari: `Error.captureStackTrace` EXISTS on
+      // both, so a stack is produced, just in the `fn@loc` dialect that the V8 parser yields zero frames
+      // for. One parser per platform, chosen once, used by every stack-reading path in it.
+      () => createConsoleInterceptor({ stackParser: parseStack }),
+      carrier,
+    );
+    client.addCaptureProvider(createLogCaptureProvider(consoleInterceptor));
+    const captureBodies = resolved.options.get(BugseeOption.CaptureNetworkBodies, true);
+    const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
+    const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
+    client.addCaptureProvider(network.provider);
+    // ONE lifecycle tracker over the injected window+document, shared by the traces' connection/app_state
+    // producers and the events source: the listeners are bound in a single place. (Orientation, screen size, fps and
+    // dark mode come from the per-window UiTracker, not from here.)
+    const lifecycle = applicationTrackerFor(
+      { window: win, ...(domDocument !== undefined ? { document: domDocument } : {}) },
+      options.onError,
+    );
+    // A public option: an array of trace names, or a LIVE `TraceSuppression` (what `@bugsee/electron`'s renderer and the WebView
+    // launch pass, so the host's handshake reply can change the names after launch). Anything else is IGNORED (every
+    // producer stays on) and reported, never a failed launch; a non-string element of an array is dropped and reported.
+    const rawHostOwned: unknown = options.hostOwnedTraces;
+    let suppression: TraceSuppression | undefined;
+    if (isTraceSuppression(rawHostOwned)) {
+      suppression = rawHostOwned;
+    } else if (Array.isArray(rawHostOwned)) {
+      const names = rawHostOwned.filter((n): n is string => typeof n === 'string');
+      suppression = createTraceSuppression({ host: names });
+      if (names.length !== rawHostOwned.length) reportInvalidHostOwned(options.onError);
+    } else if (rawHostOwned !== undefined) {
+      reportInvalidHostOwned(options.onError);
+    }
+    // The `capture` trace (C7): only where visual capture is configured (rrweb replay on). Whether this launch may WRITE the
+    // name is the provider suppression's call, live (a WebView / Electron renderer leaves it to its native host / main, and a
+    // host can hand it back in its handshake). It writes `active`/`blackout` once the recorder
+    // really started (below) and the disk states under `captureDiskSpace`; blackout and pressure are bound now, the
+    // recorder's own signal later.
+    let stopReplayCheckout: (() => void) | undefined;
+    const feedNavigator =
+      diskPressure !== undefined
+        ? browserTraceEnvFrom(win, domDocument, options.onError).navigator
+        : undefined;
+    const captureState = replayEnabled ? new CaptureStateProducer() : undefined;
+    captureState?.bindBlackout(blackout);
+    if (diskPressure !== undefined && resolved.isEnabled(BugseeOption.CaptureDiskSpace)) {
+      captureState?.bindPressure(diskPressure); // the disk STATES are telemetry: behind the opt-in, the protection is not
+    }
+    const captureUrl = resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
+    client.addCaptureProvider(
+      createSystemTracesProvider({
+        // A `systemMetricsSampler` REPLACES the sensor traces (heap, connection, orientation, app_state, fps), as on Node; battery still
+        // runs alongside it and OWNS its names (battery, charging, the two battery times, route, view, url when captured, capture when replay is on): a sampler row
+        // under those names is dropped (one writer per trace name, #154).
+        ...(options.systemMetricsSampler !== undefined
           ? {
-              recoverReportsForSibling: async ({ captureView, markers, skipReportIds }) => {
-                // A dead sibling that left an incident marker behind never settled that incident, which is
-                // the honest evidence this tier has that the previous run did not end cleanly. (A tab closed
-                // normally after a failed upload leaves one too, so this can over-report; it never invents one.)
-                if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
-                  crashSignalled = true;
-                  asInternalClient(client).emitLifecycleEvent(LifecycleEvents.RelaunchedAfterCrash);
-                }
-                const backend = createIdbChunkBackend(captureView, {
-                  generation: -1,
-                  cleanOtherGenerations: false,
-                  ...(options.onError !== undefined ? { onError: options.onError } : {}),
-                });
-                await recoverReports({
-                  backend,
-                  currentGeneration: -1,
-                  markers,
-                  // a recovered incident belongs to a PRIOR page/process: this launch's uptime would be wrong for it
-                  context: () => ({
-                    appToken,
-                    environment: withoutPageState(getEnvironment()),
-                    clock,
-                  }),
-                  uploadPipeline: baseUploadPipeline,
-                  skipReportIds,
-                  ...(options.onError !== undefined ? { onError: options.onError } : {}),
-                });
-                // recoverReports deletes the sibling's generations through the backend's write QUEUE, which
-                // it does not await. Settle it here so the cleanup lands before this scan counts as done
-                // (and before a stop() closes the connection under it).
-                await backend.flush?.();
-              },
+              sample: withoutTraceNames(
+                options.systemMetricsSampler,
+                producerOwnedNames(captureUrl, captureState !== undefined),
+              ),
             }
           : {}),
+        ...(suppression !== undefined ? { suppression } : {}),
+        producers: [
+          ...createBrowserSystemTraceProducers(
+            {
+              // Every surface comes from the INJECTED window/document, never the host globals.
+              ...browserTraceEnvFrom(win, domDocument, options.onError),
+              ...(options.systemMetricsSampler !== undefined ? { sensors: false } : {}),
+              captureUserIdle: resolved.options.get<boolean>(CAPTURE_USER_IDLE_OPTION_KEY, false),
+              // The page's own sanitized address: written from the navigation source, not from the performance extension.
+              ...(captureUrl
+                ? withUrl(
+                    urlProducerDepsFor(win, {
+                      ...(carrier !== undefined ? { carrier } : {}),
+                      urlSanitizer: options.urlSanitizer,
+                      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                    }),
+                  )
+                : {}),
+              // `route` / `view`: what `client.setRoute` / `setView` (the framework adapters) report, shared through the carrier.
+              routeViewState: screenTrackerFor(carrier, options.onError),
+              lifecycle,
+              ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+            },
+            options.onError,
+          ),
+          ...(captureState !== undefined ? [captureState] : []),
+        ],
+        refreshMs: deriveRefreshMs(resolved.options.get(BugseeOption.Duration, 60) * 1000),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       }),
-  }).finally(() => {
-    recoverySettled = true;
-  });
+    );
+    const matchMedia = boundMatchMedia(win, options.onError);
+    client.addCaptureProvider(
+      createSystemEventsProvider(
+        createBrowserSystemEventsSource({
+          window: win,
+          lifecycle,
+          // The window's environment singleton (EnvironmentTracker): language/timezone events, and the private-mode
+          // heuristic (on by default, `captureEnvironmentHints: false` opts out).
+          ...(domDocument !== undefined ? { document: domDocument } : {}),
+          detectPrivateMode: resolved.options.get(BugseeOption.CaptureEnvironmentHints, true),
+          ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+          // from the INJECTED window (bound to it); never the host global
+          ...(matchMedia !== undefined ? { matchMedia } : {}),
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        }),
+      ),
+    );
+    // Input capture: one carrier-shared DOM source (capture-phase, passive, observe-only) → the dedicated
+    // `input` stream (`input.json`). NOT `events.user` — that stream belongs to the application's own
+    // `client.event()` data and SDK capture must never be written into a `user.*` stream.
+    const inputSource = getOrCreateInterceptor(
+      'browser-input',
+      () => createBrowserInputSource({ target: domDocument, blackout }),
+      carrier,
+    );
+    // The source is carrier-shared and may belong to an earlier (relaunched-away) client: bind it to THIS
+    // client's blackout gate, or it keeps reading the dead client's state.
+    bindInputBlackout(inputSource, blackout);
+    client.addCaptureProvider(createInputProvider(inputSource, { blackout }));
+    // The FRAME those coordinates belong to, over time → the `video.aux` stream. Without it a consumer has
+    // to guess the frame from `environment.hardware.screen` — the whole monitor, captured once at launch,
+    // in CSS px, so it shrinks under page zoom while `clientX` does not, and the click renders off the
+    // frame. Carrier-shared and gated by the same option as `input`, because it exists to place `input`.
+    // No `onError` here, deliberately: the source is carrier-shared (the FIRST launch's config wins), so a reporter
+    // captured now would be handed to the shared per-window UiTracker at every activation and pin the first launch's
+    // sink over a later launch's. The tracker's reporter is rebound by every launch's own consumers (latest wins).
+    const viewportSource = getOrCreateInterceptor(
+      'browser-viewport',
+      () => createBrowserViewportSource({ window: win }),
+      carrier,
+    );
+    client.addCaptureProvider(createVideoAuxProvider(viewportSource));
+    // STATE-CHANGE signals (change / submit / focusin) are NOT input — they are breadcrumbs. Android draws
+    // the same line inside its input-interception coordinator: the INPUT dispatcher feeds `input.json`,
+    // while the GESTURE dispatcher feeds `BreadcrumbInputGesture`, whose `ui.<gesture>` breadcrumb shape
+    // this source reproduces. Emitted through `client.addBreadcrumb`, so the app's breadcrumb filter runs
+    // over them like any other crumb. Gated by `captureInteractions` (see the provider's own note): the
+    // option means "do not watch what I click and type", which must hold whatever stream it lands on.
+    const uiBreadcrumbSource = getOrCreateInterceptor(
+      'browser-ui-breadcrumbs',
+      () => createUiBreadcrumbSource({ target: domDocument }),
+      carrier,
+    );
+    client.addCaptureProvider(
+      createUiBreadcrumbProvider(
+        uiBreadcrumbSource,
+        (crumb) => {
+          client.addBreadcrumb(crumb);
+        },
+        blackout,
+      ),
+    );
 
-  // Flush on page hide. The browser is the one runtime with no shutdown hook at all — no
-  // `'exit'`, no signal — and a mobile browser kills a backgrounded tab with no further callbacks. Until
-  // now the SDK listened to `pagehide` only to RECORD a `process_exiting` event; nothing consumed it, so
-  // "the browser flushes via the pipeline / pagehide" was an intention rather than a code path.
-  //
-  // Two legs, because they lose different things:
-  //   · the capture store commits whatever it still has queued for IndexedDB (the async write queue is
-  //     what makes `add()` non-blocking, and it is exactly what a kill discards);
-  //   · `client.flush()` drains a report still ASSEMBLING, which has not reached the durable queue yet —
-  //     the last crash before a tab is backgrounded is the one most likely to be lost.
-  //
-  // Neither races the kill: what they buy is that the data is DURABLE, so the next page load recovers and
-  // uploads it. A page-hide window is far too short to rely on the network.
-  const uninstallPageHideFlush = installPageHideFlush(
-    () => {
-      void captureStore.flush?.();
-      void publicClient.flush(PAGE_HIDE_FLUSH_MS);
-    },
-    {
-      ...(win !== undefined ? { window: win } : {}),
-      ...(domDocument !== undefined ? { document: domDocument } : {}),
-      ...(options.onError !== undefined ? { onError: options.onError } : {}),
-    },
-  );
-  // The public client. stop() clears the process Carrier slot so a later launch() starts fresh.
-  const stopCoreRaw = client.stop;
-  // A stopped client must not start reading permissions or the GPU after the fact.
-  const stopCore: typeof stopCoreRaw = (...args) => {
-    envCollectionStopped = true;
-    return stopCoreRaw(...args);
-  };
-  // WHEN the lock is released: it follows the ONE shared real drain, not any single stop() call. Every
-  // stop() leaves a background observer on that drain (a stop(timeout) that gave up still gets its release when
-  // the upload finishes), and the caller of a stop() that sees the drain finish releases too; whoever is first
-  // releases, once. Instances are distinct (their own lock + IndexedDB prefix), so a relaunch needs no guard.
-  let released = false;
-  const releaseIfSafe = (): void => {
-    if (!released && recoverySettled) {
-      released = true;
-      coexistence.release();
-    }
-  };
-  // Commit the capture store's queued writes ONCE per stop, however many paths (the caller, the background
-  // observer) reach this point: closing IndexedDB under its write queue would lose the queue's tail.
-  let storeFlushed: Promise<void> | undefined;
-  /** A sink that throws must not turn a background step into an unhandled rejection. */
-  const reportSafe = (error: unknown): void => {
-    try {
-      options.onError?.(error);
-    } catch {
-      // the host's own sink threw: nothing left to tell
-    }
-  };
-  const flushStore = async (): Promise<void> => {
-    try {
-      await captureStore.flush?.();
-    } catch (error) {
-      reportSafe(error);
-    }
-  };
-  const makeDurable = (): Promise<void> => {
-    storeFlushed ??= flushStore();
-    return storeFlushed;
-  };
-  let observingDrain = false;
-  const observeDrain = (wasLaunched: boolean): void => {
-    if (observingDrain) {
-      return;
-    }
-    observingDrain = true;
-    stopCore().then(
-      async (drained) => {
-        if (!drained) {
-          return;
-        }
-        try {
-          if (wasLaunched) {
-            // A FRESH flush, not the memoized one: a stop(timeout) that gave up memoized its flush
-            // BEFORE the drain finished, and the drain's own writes (deferred chunk deletes) must be durable
-            // before the connections are released.
-            await flushStore();
+    // Session replay: lazy-`import()` @bugsee/replay unless it was opted OUT (`replay: false`) or this host
+    // has no DOM (SSR / pre-render) — a separate chunk, so the errors-only opt-out keeps its ≤15KB bundle,
+    // nobody pays for rrweb who turned replay off, and no server render pays for it at all. Then install the
+    // recorder + register the replay.bin encoder into the shared map. The
+    // import resolves a tick after launch; recording starts then. Fire-and-forget (launch returns sync).
+    if (replayEnabled && fileEncoders !== undefined) {
+      // The bag is read from the host's own options (the resolved record only says "on"); an invalid value
+      // resolved to OFF (never reaching here), so anything that is not a plain object is `{}`.
+      const replayOptions: ReplayLaunchOptions =
+        typeof options.replay === 'object' &&
+        options.replay !== null &&
+        !Array.isArray(options.replay)
+          ? options.replay
+          : {};
+      const { canvas: canvasOption, ...replayMasking } = replayOptions;
+      // Canvas pixels are recorded UNMASKED, so only boolean `true` or a plain object enables the add-on; anything
+      // else (`0`, `null`, `''`, `'false'`, an array) is OFF and reported.
+      const canvasIsBag =
+        typeof canvasOption === 'object' && canvasOption !== null && !Array.isArray(canvasOption);
+      const canvasEnabled = canvasOption === true || canvasIsBag;
+      if (canvasOption !== undefined && canvasOption !== false && !canvasEnabled) {
+        reportGuarded(
+          options.onError,
+          new Error(
+            'Bugsee: replay.canvas must be a boolean or an options object; canvas replay stays OFF',
+          ),
+        );
+      }
+      // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at least
+      // twice per window (a non-finite window falls back to the longest cadence).
+      const derivedCheckoutMs = Number.isFinite(maxRecordingTime)
+        ? Math.max(
+            REPLAY_CHECKOUT_MIN_MS,
+            Math.min(REPLAY_CHECKOUT_MAX_MS, (maxRecordingTime * 1000) / 2),
+          )
+        : REPLAY_CHECKOUT_MAX_MS;
+      void import('@bugsee/replay')
+        .then(async (m) => {
+          // Canvas is an opt-in add-on: lazy-`import()` @bugsee/replay-canvas ONLY when replay.canvas is set,
+          // resolve the rrweb canvas options, and thread them into the recorder. A no-canvas
+          // replay never loads it.
+          const canvas = canvasEnabled
+            ? (await import('@bugsee/replay-canvas')).createCanvasRecordConfig(
+                canvasIsBag
+                  ? (canvasOption as Exclude<typeof canvasOption, boolean | undefined>)
+                  : {},
+              )
+            : undefined;
+          const recorder = m.registerReplay(client, fileEncoders, {
+            ...(streamEncoders !== undefined ? { streamEncoders } : {}),
+            // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at
+            // least twice per window. An explicit positive replay.checkoutEveryNms wins; undefined / 0 / NaN do not
+            // (they would silently restore the 60 s default, or disable periodic snapshots).
+            ...replayMasking,
+            checkoutEveryNms:
+              typeof replayMasking.checkoutEveryNms === 'number' &&
+              replayMasking.checkoutEveryNms > 0
+                ? replayMasking.checkoutEveryNms
+                : derivedCheckoutMs,
+            // The recorder follows the client's blackout: stopped for its whole span, restarted (a fresh full
+            // snapshot) at the end — and never started at all if a blackout began before this chunk loaded.
+            blackout: client.getService(BlackoutToken),
+            ...(canvas !== undefined ? { canvas } : {}),
+            // Give replay's masking resolver a sink: it drops an invalid caller selector rather than letting
+            // it disable privacy page-wide, and that downgrade must not be silent.
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          });
+          // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
+          if (recorder !== undefined) {
+            restartReplay = (): void => recorder.checkout();
+            captureState?.setVisualCapture(true);
+            // Replay stops being persisted under pressure (the window stays in memory), so the durable stream has a
+            // gap of incremental events. When persistence resumes, restart the recorder: the resumed tail then begins
+            // with a fresh FullSnapshot and a chunk-recovered replay never applies mutations to nodes it never saw.
+            if (diskPressure !== undefined) {
+              // `onChange` fires only on a real transition, so reaching `normal` means replay was being held back.
+              // DEBOUNCED: a medium that accepts a probe but still refuses real records flaps normal/none, and a
+              // full-DOM snapshot per flap would cost more than the replay it protects. The restart happens only once
+              // persistence has held for REPLAY_CHECKOUT_QUIET_MS, and leaving `normal` cancels a pending one.
+              const timers = globalThis as unknown as {
+                setTimeout(cb: () => void, ms: number): unknown;
+                clearTimeout(handle: unknown): void;
+              };
+              let pendingCheckout: unknown;
+              let hasPendingCheckout = false;
+              const cancelCheckout = (): void => {
+                if (hasPendingCheckout) {
+                  timers.clearTimeout(pendingCheckout);
+                  hasPendingCheckout = false;
+                }
+              };
+              const offChange = diskPressure.onChange((level) => {
+                cancelCheckout();
+                if (level === 'normal') {
+                  hasPendingCheckout = true;
+                  pendingCheckout = timers.setTimeout(() => {
+                    hasPendingCheckout = false;
+                    recorder.checkout();
+                  }, REPLAY_CHECKOUT_QUIET_MS);
+                }
+              });
+              stopReplayCheckout = (): void => {
+                offChange();
+                cancelCheckout();
+              };
+            }
           }
-          await recoveryDone;
-          releaseIfSafe();
-        } catch (error) {
-          reportSafe(error); // a throwing release()/sink is reported, never an unhandled rejection
+        })
+        .catch((error) => {
+          try {
+            options.onError?.(error);
+          } catch {
+            // A throwing host sink must never become an unhandled rejection.
+          }
+        });
+    }
+
+    // Detection providers: window error → crash, unhandledrejection → error.
+    // The recorder lives and dies with the capture machinery: stop() AND the collector's KILL_SDK transition both halt the detection
+    // providers, so one that releases the recorder covers both (the public stop() below stops it too; the recorder's stop is idempotent).
+    if (asyncOrigins !== undefined) {
+      client.addDetectionProvider({
+        name: 'async-origin-recorder',
+        start: () => undefined,
+        stop: () => asyncOrigins.stop(),
+      });
+    }
+    client.addDetectionProvider(
+      createWindowErrorProvider(
+        win,
+        originReporting,
+        // Only when network capture is on: subscribing would otherwise activate the fetch/XHR/WS/SSE patches.
+        resolved.options.get(BugseeOption.CaptureNetwork, true)
+          ? respectingNetworkFilter(network.interceptor)
+          : undefined,
+        // A Worker that runs Bugsee files its own crash; the page must not file the browser's echo of it too (#265).
+        observeWorkerSessions({
+          // Parked across back/forward navigations so an open channel never blocks the bfcache.
+          page: win as unknown as PageEvents,
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        }),
+        early,
+      ),
+    );
+    client.addDetectionProvider(
+      createUnhandledRejectionProvider(
+        win,
+        originReporting,
+        early,
+        // Same gate as the error provider: subscribing would otherwise activate the fetch/XHR/WS/SSE patches. Through the user's network
+        // filter: a host the application vetoed must not reappear in a report description.
+        resolved.options.get(BugseeOption.CaptureNetwork, true)
+          ? respectingNetworkFilter(network.interceptor)
+          : undefined,
+      ),
+    );
+    // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
+    client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
+
+    // The deferred event of `startInBlackout`: owed only when this launch raised the blackout (a carried one is
+    // not a new event; an internal hold never announces itself). Core announces it after Launching/Launched when
+    // the client is still launched and dark, and ahead of the Ended of a Launching listener that lifts the blackout
+    // at once, so the application never hears an Ended without its Started.
+    if (startInBlackout && !wasBlackedOut) {
+      asInternalClient(client).deferBlackoutStarted();
+    }
+    // Free-space observation: the window's StorageTracker (headroom of the origin's quota) feeds the pressure. Released
+    // by stop(); a host without the Storage API simply never reports, and the state never leaves `normal`.
+    const stopDiskFeed =
+      diskPressure !== undefined
+        ? startBrowserDiskPressureFeed(diskPressure, {
+            window: win,
+            ...(feedNavigator !== undefined ? { navigator: feedNavigator } : {}),
+            ...(domDocument !== undefined ? { document: domDocument } : {}),
+            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          })
+        : undefined;
+    client.launch();
+
+    // Recovery on the next launch. Self's own namespaces are empty (a fresh instanceId per launch), so the
+    // prior crashed session is just a DEAD SIBLING — ALL recovery is dead-sibling recovery, gated by each
+    // sibling's Web Lock so a LIVE tab's data is never read, recovered, or swept (this is what closes the
+    // multi-tab capture-sweep hazard).
+    //
+    // The SEQUENCE — own queue, dead-sibling scan, release pass — is core's `runLaunchRecovery`: ONE
+    // definition, which the node and worker tiers had copied verbatim. This tier supplies only what is
+    // genuinely its own: the IndexedDB scan, and the mirror-hydration promise below.
+    //
+    // The queue is only readable once its mirror has hydrated — an IndexedDB-backed store serves list()
+    // from RAM, so reading it earlier simply sees nothing. A synchronous (injected) store has none.
+    const queueReady = (bundleStore as { whenReady?: Promise<void> } | undefined)?.whenReady;
+    // The scan: per DEAD sibling, under its lock, re-upload its leftover bundles AND — when recovery is
+    // enabled — rebuild + deliver its detected incidents from its preserved capture chunks (core
+    // `recoverReports` over the sibling's prefixed views, `currentGeneration: -1` ⇒ every one of its
+    // generations is eligible). A recovered report uploads via the BASE pipeline (its marker + chunks ARE
+    // the durability — kept + retried on failure). The coordinator reads the shared stores directly (no
+    // mirror hydration needed) and hands this callback the sibling's hydrated marker store plus the
+    // incidents its bundle-queue leg already settled with (`skipReportIds`), so one incident is delivered
+    // once even when the sibling left BOTH a staged bundle and that incident's marker (the recovery
+    // double-upload — reconciled in browser-utils).
+    let recoverySettled = false;
+    let crashSignalled = false; // RelaunchedAfterCrash is told at most once per launch
+    const recoveryDone = runLaunchRecovery({
+      ...(durable !== undefined ? { queue: durable } : {}),
+      // An explicit `bundleStore` bypasses coexistence: it is the integrator's own and stable across
+      // launches, so the dead-sibling scan must get first refusal on it (see the option's docs in core).
+      shared: options.bundleStore !== undefined,
+      pipeline: baseUploadPipeline,
+      ...(queueReady !== undefined ? { whenReady: queueReady } : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      scan: (reconcileOwnQueue) =>
+        coexistence.recoverDeadSiblings({
+          uploadPipeline: baseUploadPipeline,
+          ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
+          ...(recoverEnabled
+            ? {
+                recoverReportsForSibling: async ({ captureView, markers, skipReportIds }) => {
+                  // A dead sibling that left an incident marker behind never settled that incident, which is
+                  // the honest evidence this tier has that the previous run did not end cleanly. (A tab closed
+                  // normally after a failed upload leaves one too, so this can over-report; it never invents one.)
+                  if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
+                    crashSignalled = true;
+                    asInternalClient(client).emitLifecycleEvent(
+                      LifecycleEvents.RelaunchedAfterCrash,
+                    );
+                  }
+                  const backend = createIdbChunkBackend(captureView, {
+                    generation: -1,
+                    cleanOtherGenerations: false,
+                    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                  });
+                  await recoverReports({
+                    backend,
+                    currentGeneration: -1,
+                    markers,
+                    // a recovered incident belongs to a PRIOR page/process: this launch's uptime would be wrong for it
+                    context: () => ({
+                      appToken,
+                      environment: withoutPageState(getEnvironment()),
+                      clock,
+                    }),
+                    uploadPipeline: baseUploadPipeline,
+                    skipReportIds,
+                    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+                  });
+                  // recoverReports deletes the sibling's generations through the backend's write QUEUE, which
+                  // it does not await. Settle it here so the cleanup lands before this scan counts as done
+                  // (and before a stop() closes the connection under it).
+                  await backend.flush?.();
+                },
+              }
+            : {}),
+        }),
+    }).finally(() => {
+      recoverySettled = true;
+    });
+
+    // Flush on page hide. The browser is the one runtime with no shutdown hook at all — no
+    // `'exit'`, no signal — and a mobile browser kills a backgrounded tab with no further callbacks. Until
+    // now the SDK listened to `pagehide` only to RECORD a `process_exiting` event; nothing consumed it, so
+    // "the browser flushes via the pipeline / pagehide" was an intention rather than a code path.
+    //
+    // Two legs, because they lose different things:
+    //   · the capture store commits whatever it still has queued for IndexedDB (the async write queue is
+    //     what makes `add()` non-blocking, and it is exactly what a kill discards);
+    //   · `client.flush()` drains a report still ASSEMBLING, which has not reached the durable queue yet —
+    //     the last crash before a tab is backgrounded is the one most likely to be lost.
+    //
+    // Neither races the kill: what they buy is that the data is DURABLE, so the next page load recovers and
+    // uploads it. A page-hide window is far too short to rely on the network.
+    const uninstallPageHideFlush = installPageHideFlush(
+      () => {
+        void captureStore.flush?.();
+        void publicClient.flush(PAGE_HIDE_FLUSH_MS);
+      },
+      {
+        ...(win !== undefined ? { window: win } : {}),
+        ...(domDocument !== undefined ? { document: domDocument } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      },
+    );
+    // The public client. stop() clears the process Carrier slot so a later launch() starts fresh.
+    const stopCoreRaw = client.stop;
+    // A stopped client must not start reading permissions or the GPU after the fact.
+    const stopCore: typeof stopCoreRaw = (...args) => {
+      envCollectionStopped = true;
+      return stopCoreRaw(...args);
+    };
+    // WHEN the lock is released: it follows the ONE shared real drain, not any single stop() call. Every
+    // stop() leaves a background observer on that drain (a stop(timeout) that gave up still gets its release when
+    // the upload finishes), and the caller of a stop() that sees the drain finish releases too; whoever is first
+    // releases, once. Instances are distinct (their own lock + IndexedDB prefix), so a relaunch needs no guard.
+    let released = false;
+    const releaseIfSafe = (): void => {
+      if (!released && recoverySettled) {
+        released = true;
+        coexistence.release();
+      }
+    };
+    // Commit the capture store's queued writes ONCE per stop, however many paths (the caller, the background
+    // observer) reach this point: closing IndexedDB under its write queue would lose the queue's tail.
+    let storeFlushed: Promise<void> | undefined;
+    /** A sink that throws must not turn a background step into an unhandled rejection. */
+    const reportSafe = (error: unknown): void => {
+      try {
+        options.onError?.(error);
+      } catch {
+        // the host's own sink threw: nothing left to tell
+      }
+    };
+    const flushStore = async (): Promise<void> => {
+      try {
+        await captureStore.flush?.();
+      } catch (error) {
+        reportSafe(error);
+      }
+    };
+    const makeDurable = (): Promise<void> => {
+      storeFlushed ??= flushStore();
+      return storeFlushed;
+    };
+    let observingDrain = false;
+    const observeDrain = (wasLaunched: boolean): void => {
+      if (observingDrain) {
+        return;
+      }
+      observingDrain = true;
+      stopCore().then(
+        async (drained) => {
+          if (!drained) {
+            return;
+          }
+          try {
+            if (wasLaunched) {
+              // A FRESH flush, not the memoized one: a stop(timeout) that gave up memoized its flush
+              // BEFORE the drain finished, and the drain's own writes (deferred chunk deletes) must be durable
+              // before the connections are released.
+              await flushStore();
+            }
+            await recoveryDone;
+            releaseIfSafe();
+          } catch (error) {
+            reportSafe(error); // a throwing release()/sink is reported, never an unhandled rejection
+          }
+        },
+        /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
+        () => undefined,
+      );
+    };
+    const reportUi = resolved.options;
+    // `reportDefaultBugPriority` is a COMMON option: the resolver has already validated it (an invalid value
+    // was reported there, naming every severity) and core applies it to every derived bug severity - an
+    // `upload()` included. The dialog only needs it to pre-select a severity.
+    const defaultSeverity = reportUi.get<SeverityName>(
+      BugseeOption.ReportingDefaultBugPriority,
+      'high',
+    );
+    // The public setters: update the Environment (authoritative, in memory), then persist best-effort. The
+    // report dialog goes through these too, so what the reporter types survives a reload.
+    const clearUserIdentifier = (): void => {
+      client.clearUserIdentifier();
+      identifierStore.clear(); // always: a value stored by an earlier opted-in launch must be erasable
+    };
+    const setUserIdentifier = (id: string): void => {
+      // `null` / `undefined` / a non-string is "clear" on the mobile SDKs; never store the text "null".
+      if (typeof id !== 'string') {
+        clearUserIdentifier();
+        return;
+      }
+      client.setUserIdentifier(id);
+      if (persistIdentifier) {
+        identifierStore.write(id);
+      }
+    };
+    const showReportDialog = createReportDialogLauncher({
+      // No DOM (a worker, SSR) → there is nothing to draw on; the launcher then resolves null.
+      document: domDocument as Document,
+      prepare: () => asInternalClient(client).prepareUpload(),
+      isLaunched: () => domDocument !== undefined && client.isLaunched(),
+      getUserIdentifier: () => client.getUserIdentifier(),
+      setUserIdentifier: (email) => setUserIdentifier(email),
+      clearUserIdentifier: () => clearUserIdentifier(),
+      sdkVersion: SDK_VERSION,
+      emitLifecycleEvent: (eventType, data) =>
+        asInternalClient(client).emitLifecycleEvent(eventType, data),
+      ui: {
+        summaryRequired: reportUi.get(BugseeOption.ReportingUiSummaryRequired, false),
+        descriptionRequired: reportUi.get(BugseeOption.ReportingUiDescriptionRequired, false),
+        emailRequired: reportUi.get(BugseeOption.ReportingUiEmailRequired, false),
+        labelsEnabled: reportUi.get(BugseeOption.ReportingUiLabelsEnabled, false),
+        labelsRequired: reportUi.get(BugseeOption.ReportingUiLabelsRequired, false),
+        prioritySelectorEnabled: reportUi.get(
+          BugseeOption.ReportingUiPrioritySelectorEnabled,
+          false,
+        ),
+        defaultSeverity,
+      },
+    });
+    const publicClient: Bugsee = {
+      ...client,
+      setUserIdentifier,
+      clearUserIdentifier,
+      showReportDialog,
+      async stop(timeout?: number): Promise<boolean> {
+        const wasLaunched = client.isLaunched();
+        // Release the process slot, but only if it is still OURS: a repeat/late stop() must not evict a
+        // client that has since been relaunched.
+        const owned = getCarrierClient(carrier) === publicClient;
+        if (owned) {
+          setCarrierStatus(wasLaunched ? BugseeStatus.Stopping : BugseeStatus.Stopped, carrier);
+          clearCarrierClient(publicClient, carrier);
+        }
+        uninstallPageHideFlush();
+        asyncOrigins?.stop();
+        stopDiskFeed?.();
+        stopReplayCheckout?.();
+        let drained = false;
+        try {
+          const stopping = stopCore(timeout);
+          observeDrain(wasLaunched);
+          drained = await stopping;
+          return drained;
+        } finally {
+          // Make the data durable first (a launched client only: a killed one has no live store to flush).
+          if (wasLaunched) {
+            await makeDurable();
+          }
+          // The launch-time dead-sibling scan may still be reading IndexedDB (a quick launch -> stop); closing
+          // under it would just make it reopen the connection and leak it. Let it settle first — bounded by
+          // the caller's own timeout, since a long recovery upload must not hold up a deadline-bound stop.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await (timeout === undefined
+            ? recoveryDone
+            : Promise.race([
+                recoveryDone,
+                new Promise<void>((r) => {
+                  timer = setTimeout(r, timeout);
+                }),
+              ]));
+          clearTimeout(timer);
+          // Let go of the instance liveness lock (this instance now reads as dead, so the NEXT launch can
+          // recover any leftovers) and the IndexedDB connections ONLY when that is true: the drain
+          // completed (a timed-out drain's upload may still be running here, and another tab that saw this
+          // instance as dead would upload it again), the launch recovery has settled (it may still be
+          // reading or writing). A killed client is released too: the collector switched it off, so nothing
+          // of it is in flight.
+          if (drained) {
+            releaseIfSafe();
+          }
+          if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
+            setCarrierStatus(BugseeStatus.Stopped, carrier);
+          }
         }
       },
-      /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
-      () => undefined,
-    );
-  };
-  const reportUi = resolved.options;
-  // `reportDefaultBugPriority` is a COMMON option: the resolver has already validated it (an invalid value
-  // was reported there, naming every severity) and core applies it to every derived bug severity - an
-  // `upload()` included. The dialog only needs it to pre-select a severity.
-  const defaultSeverity = reportUi.get<SeverityName>(
-    BugseeOption.ReportingDefaultBugPriority,
-    'high',
-  );
-  // The public setters: update the Environment (authoritative, in memory), then persist best-effort. The
-  // report dialog goes through these too, so what the reporter types survives a reload.
-  const clearUserIdentifier = (): void => {
-    client.clearUserIdentifier();
-    identifierStore.clear(); // always: a value stored by an earlier opted-in launch must be erasable
-  };
-  const setUserIdentifier = (id: string): void => {
-    // `null` / `undefined` / a non-string is "clear" on the mobile SDKs; never store the text "null".
-    if (typeof id !== 'string') {
-      clearUserIdentifier();
-      return;
-    }
-    client.setUserIdentifier(id);
-    if (persistIdentifier) {
-      identifierStore.write(id);
-    }
-  };
-  const showReportDialog = createReportDialogLauncher({
-    // No DOM (a worker, SSR) → there is nothing to draw on; the launcher then resolves null.
-    document: domDocument as Document,
-    prepare: () => asInternalClient(client).prepareUpload(),
-    isLaunched: () => domDocument !== undefined && client.isLaunched(),
-    getUserIdentifier: () => client.getUserIdentifier(),
-    setUserIdentifier: (email) => setUserIdentifier(email),
-    clearUserIdentifier: () => clearUserIdentifier(),
-    sdkVersion: SDK_VERSION,
-    emitLifecycleEvent: (eventType, data) =>
-      asInternalClient(client).emitLifecycleEvent(eventType, data),
-    ui: {
-      summaryRequired: reportUi.get(BugseeOption.ReportingUiSummaryRequired, false),
-      descriptionRequired: reportUi.get(BugseeOption.ReportingUiDescriptionRequired, false),
-      emailRequired: reportUi.get(BugseeOption.ReportingUiEmailRequired, false),
-      labelsEnabled: reportUi.get(BugseeOption.ReportingUiLabelsEnabled, false),
-      labelsRequired: reportUi.get(BugseeOption.ReportingUiLabelsRequired, false),
-      prioritySelectorEnabled: reportUi.get(BugseeOption.ReportingUiPrioritySelectorEnabled, false),
-      defaultSeverity,
-    },
-  });
-  const publicClient: Bugsee = {
-    ...client,
-    setUserIdentifier,
-    clearUserIdentifier,
-    showReportDialog,
-    async stop(timeout?: number): Promise<boolean> {
-      const wasLaunched = client.isLaunched();
-      // Release the process slot, but only if it is still OURS: a repeat/late stop() must not evict a
-      // client that has since been relaunched.
-      const owned = getCarrierClient(carrier) === publicClient;
-      if (owned) {
-        setCarrierStatus(wasLaunched ? BugseeStatus.Stopping : BugseeStatus.Stopped, carrier);
-        clearCarrierClient(publicClient, carrier);
-      }
-      uninstallPageHideFlush();
-      asyncOrigins?.stop();
-      stopDiskFeed?.();
-      stopReplayCheckout?.();
-      let drained = false;
-      try {
-        const stopping = stopCore(timeout);
-        observeDrain(wasLaunched);
-        drained = await stopping;
-        return drained;
-      } finally {
-        // Make the data durable first (a launched client only: a killed one has no live store to flush).
-        if (wasLaunched) {
-          await makeDurable();
-        }
-        // The launch-time dead-sibling scan may still be reading IndexedDB (a quick launch -> stop); closing
-        // under it would just make it reopen the connection and leak it. Let it settle first — bounded by
-        // the caller's own timeout, since a long recovery upload must not hold up a deadline-bound stop.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await (timeout === undefined
-          ? recoveryDone
-          : Promise.race([
-              recoveryDone,
-              new Promise<void>((r) => {
-                timer = setTimeout(r, timeout);
-              }),
-            ]));
-        clearTimeout(timer);
-        // Let go of the instance liveness lock (this instance now reads as dead, so the NEXT launch can
-        // recover any leftovers) and the IndexedDB connections ONLY when that is true: the drain
-        // completed (a timed-out drain's upload may still be running here, and another tab that saw this
-        // instance as dead would upload it again), the launch recovery has settled (it may still be
-        // reading or writing). A killed client is released too: the collector switched it off, so nothing
-        // of it is in flight.
-        if (drained) {
-          releaseIfSafe();
-        }
-        if (owned && getCarrierStatus(carrier) === BugseeStatus.Stopping) {
-          setCarrierStatus(BugseeStatus.Stopped, carrier);
-        }
-      }
-    },
-  };
+    };
 
-  setCarrierClient(publicClient, carrier);
+    setCarrierClient(publicClient, carrier);
 
-  // The internal wiring the umbrella needs (everything not already a DI service). The clock/scheduler
-  // are intentionally omitted — they are resolvable via client.getService(ClockToken/SchedulerToken).
-  const internals: LaunchInternals = {
-    baseUrl,
-    api,
-    transport,
-    getEnvironment,
-    network,
-    appVersion: appIdentity.version,
-    appBuild: appIdentity.build,
-    deviceId,
-    onError: options.onError,
-    activeSpanStore: undefined, // the single-slot default is correct here — see the interface note
-  };
-  return { client: publicClient, internals };
+    // The internal wiring the umbrella needs (everything not already a DI service). The clock/scheduler
+    // are intentionally omitted — they are resolvable via client.getService(ClockToken/SchedulerToken).
+    const internals: LaunchInternals = {
+      baseUrl,
+      api,
+      transport,
+      getEnvironment,
+      network,
+      appVersion: appIdentity.version,
+      appBuild: appIdentity.build,
+      deviceId,
+      onError: options.onError,
+      activeSpanStore: undefined, // the single-slot default is correct here — see the interface note
+    };
+    return { client: publicClient, internals };
+  } catch (error) {
+    asyncOrigins?.stop();
+    throw error;
+  }
 }
 
 /** The process lifecycle state (Stopped / Launching / Launched / Stopping), also while no client exists.

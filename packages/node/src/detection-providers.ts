@@ -1,4 +1,5 @@
 import process from 'node:process';
+import type { AsyncOriginReporting } from '@bugsee/capture';
 import type { CrashJson, DetectionProvider } from '@bugsee/core';
 import {
   buildCrashJson,
@@ -6,7 +7,16 @@ import {
   describeThrown,
   type FrameEnricher,
   formatStack,
+  isErrorLike,
+  neverThrow,
   parseV8Stack,
+  plainRejectionValue,
+  rejectedAtDescription,
+  rejectionLabel,
+  stackOf,
+  stringField,
+  unlocatedRejectionLine,
+  withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import { describeModuleLoadFailure, withModuleLoadFrames } from './module-load-failure';
@@ -27,13 +37,14 @@ export interface ProcessEvents {
   off(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
-function describeError(value: unknown): { summary: string; description?: string } {
-  if (value instanceof Error) {
-    const summary = value.message || value.name;
+function describeErrorBase(value: unknown): { summary: string; description?: string } {
+  if (isErrorLike(value)) {
+    const summary = stringField(value, 'message') || stringField(value, 'name');
     // A failed module load: the failed module first (the runtime's own stack is loader internals, or absent in Bun), then whatever
     // stack there is.
     const moduleFailure = describeModuleLoadFailure(value);
-    const frames = value.stack ? formatStack(parseV8Stack(value.stack)) : undefined;
+    const stack = stackOf(value);
+    const frames = stack ? formatStack(parseV8Stack(stack)) : undefined;
     const description = [moduleFailure, frames]
       .filter((part) => part !== undefined && part !== '')
       .join('\n');
@@ -42,8 +53,17 @@ function describeError(value: unknown): { summary: string; description?: string 
   return { summary: describeThrown(value) };
 }
 
+/** The description of a thrown value, plus the members of an `AggregateError` (`Promise.any`) as `Suppressed:` lines. */
+function describeError(value: unknown): { summary: string; description?: string } {
+  const base = describeErrorBase(value);
+  const description = withSuppressed(base.description, value);
+  return description === undefined
+    ? { summary: base.summary }
+    : { summary: base.summary, description };
+}
+
 /**
- * Structured crash.json (SC3) from an uncaught value — `handled: false`. Undefined for non-Errors.
+ * Structured crash.json (SC3) from an uncaught value — `handled: false`. Always yields a crash.json (a non-Error gets a marker frame).
  *
  * `enrichFrames` has to be threaded in here rather than left to the client. This path builds its OWN
  * crash.json and never passes through `logException`, so a frame enricher configured on the client was
@@ -64,7 +84,10 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
   readonly #proc: ProcessEvents;
   // Marked as Bugsee-owned so the process policy can tell OUR listeners from the host's — the SDK installs
   // more than one listener per event, so a raw count cannot answer "does the host handle this too?".
-  readonly #handler = markOwnHandler((value: unknown): void => this.onDetected(value));
+  readonly #handler = markOwnHandler((value: unknown, extra?: unknown): void => {
+    // Never throw out of a process listener: a throw inside `uncaughtException` is itself fatal, and our detection is best-effort.
+    neverThrow(() => this.onDetected(value, extra));
+  });
 
   constructor(proc: ProcessEvents, enrichFrames?: FrameEnricher) {
     super();
@@ -80,7 +103,8 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
     this.#proc.off(this.event, this.#handler);
   }
 
-  protected abstract onDetected(value: unknown): void;
+  /** `extra` is the event's second argument: the rejected promise for `unhandledRejection`, the origin for `uncaughtException`. */
+  protected abstract onDetected(value: unknown, extra?: unknown): void;
 }
 
 class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
@@ -88,7 +112,8 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'uncaughtException' as const;
 
-  protected onDetected(value: unknown): void {
+  protected onDetected(thrown: unknown): void {
+    const value = plainRejectionValue(thrown);
     const { summary, description } = describeError(value);
     const crash = crashOf(value, this.enrichFrames);
     this.handleReportingRequest(
@@ -106,16 +131,39 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
   readonly name = 'node-unhandled-rejection';
   readonly controllingOption = BugseeOption.DetectCrash;
   protected readonly event = 'unhandledRejection' as const;
+  readonly #origins: Pick<AsyncOriginReporting, 'adoptPromise'> | undefined;
 
-  protected onDetected(value: unknown): void {
-    const { summary, description } = describeError(value);
+  constructor(
+    proc: ProcessEvents,
+    enrichFrames?: FrameEnricher,
+    origins?: Pick<AsyncOriginReporting, 'adoptPromise'>,
+  ) {
+    super(proc, enrichFrames);
+    this.#origins = origins;
+  }
+
+  protected onDetected(thrown: unknown, promise?: unknown): void {
+    // Node hands the rejected promise as the second argument: when a reason was re-wrapped on the way, the promise still points at where
+    // it was rejected. `adoptPromise` never throws, and a recorder failure must not lose the report.
+    neverThrow(() => this.#origins?.adoptPromise(thrown, promise));
+    const value = plainRejectionValue(thrown);
+    const described = describeError(value);
+    const { summary } = described;
+    // Nothing located it: say what it was, and label the structure of the reason (searchable; no built-in list of noisy sources).
     const crash = crashOf(value, this.enrichFrames);
+    // The recorder's call-site frames (`origin: 'call'`) say WHERE a stackless reason was rejected: put it in words too, since a reader
+    // of the description (not the crash.json) would otherwise see only that the value was unlocated.
+    const where = rejectedAtDescription(crash);
+    // A located rejection does not also claim "the code that rejected it cannot be named".
+    const description = described.description ?? where ?? unlocatedRejectionLine(value);
+    const label = rejectionLabel(thrown); // none for an Error: it carries its own stack
     this.handleReportingRequest(
       this.createErrorReport({
         mechanism: 'unhandledrejection',
         summary,
-        ...(description !== undefined ? { description } : {}),
+        description,
         ...(crash !== undefined ? { crash } : {}),
+        ...(label !== undefined ? { labels: [label] } : {}),
       }),
     );
   }
@@ -133,6 +181,7 @@ export function createUncaughtExceptionProvider(
 export function createUnhandledRejectionProvider(
   proc: ProcessEvents = process,
   enrichFrames?: FrameEnricher,
+  origins?: Pick<AsyncOriginReporting, 'adoptPromise'>,
 ): DetectionProvider {
-  return new UnhandledRejectionProvider(proc, enrichFrames);
+  return new UnhandledRejectionProvider(proc, enrichFrames, origins);
 }

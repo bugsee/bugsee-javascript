@@ -145,7 +145,7 @@ interface ResourceEntryLike {
 }
 
 /** Cross-origin script host → "looks like it loaded without CORS". */
-function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
+export function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
   const hosts = new Map<string, boolean>();
   const origin = env.location?.origin;
   if (typeof origin !== 'string') return hosts;
@@ -173,7 +173,7 @@ function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
   return hosts;
 }
 
-const clip = (host: string): string =>
+export const clip = (host: string): string =>
   host.length > MAX_HOST_LENGTH ? `${host.slice(0, MAX_HOST_LENGTH)}…` : host;
 
 /**

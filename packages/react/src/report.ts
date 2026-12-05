@@ -1,6 +1,8 @@
+import { captureCallSiteStack } from '@bugsee/core';
 import {
   type AdapterMechanism,
   hasClientOrPendingLaunch,
+  isErrorLike,
   neverThrow,
   type ReportErrorOptions,
   reportError,
@@ -30,7 +32,7 @@ export interface ReportReactErrorOptions extends Omit<ReportErrorOptions, 'label
  * no-op for a non-Error value or an empty/absent stack.
  */
 export function linkComponentStack(error: unknown, componentStack: string | undefined): void {
-  if (!(error instanceof Error) || componentStack === undefined || componentStack === '') return;
+  if (!isErrorLike(error) || componentStack === undefined || componentStack === '') return;
   // CONTAINED, and the containment is load-bearing rather than defensive. This mutates an object the
   // APPLICATION owns, and an app is entitled to hand us one that refuses to be written: `error.cause = …`
   // throws a TypeError in strict mode on a frozen / sealed / non-extensible Error, and reading `error.cause`
@@ -78,7 +80,11 @@ export function linkComponentStack(error: unknown, componentStack: string | unde
  * is what keeps react-router a peer rather than a dependency.
  */
 export function reportRouteError(error: unknown, options: ReportReactErrorOptions = {}): void {
-  reportReactError(error, { mechanism: 'uncaught', ...options });
+  reportReactError(error, {
+    mechanism: 'uncaught',
+    callSiteBoundary: reportRouteError,
+    ...options,
+  });
 }
 
 export function reportReactError(error: unknown, options: ReportReactErrorOptions = {}): void {
@@ -95,8 +101,26 @@ export function reportReactError(error: unknown, options: ReportReactErrorOption
     if (hasClientOrPendingLaunch(options)) {
       linkComponentStack(error, options.componentStack); // mutates error.cause (non-destructive); see above
     }
+    // A value that cannot carry a `cause` (a thrown string, a plain object) gets the component stack as description text instead, so the
+    // component that threw is still named. A cross-realm Error carries it like any other (`isErrorLike`).
+    const stackText =
+      options.componentStack !== undefined && options.componentStack !== ''
+        ? `React component stack:${options.componentStack}`
+        : undefined;
+    const extraDescription = !isErrorLike(error) ? stackText : undefined;
+    // Captured NOW: a report held for a launch in flight is delivered from a timer, long after the application's frames are gone.
+    const callSiteStack = isErrorLike(error)
+      ? undefined
+      : (options.callSiteStack ??
+        captureCallSiteStack(options.callSiteBoundary ?? reportReactError));
     runWithClient(options, (client) => {
-      reportError(error, { ...options, getClient: () => client });
+      reportError(error, {
+        ...options,
+        getClient: () => client,
+        callSiteBoundary: options.callSiteBoundary ?? reportReactError,
+        ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+        ...(extraDescription !== undefined ? { extraDescription } : {}),
+      });
     });
   }, options.onError);
 }

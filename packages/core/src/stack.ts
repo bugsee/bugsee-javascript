@@ -315,3 +315,32 @@ export function callSiteFrames(
     return [];
   }
 }
+
+/**
+ * The raw call-site stack, captured NOW, for a report that is built later. An adapter's report can be HELD until a launch in flight
+ * settles, and by then the application's frames are gone from the live stack; this keeps them. `boundary` is the adapter's public entry
+ * (every frame up to and including it is dropped); `sdkFrames` is the fallback for engines without `Error.captureStackTrace`
+ * (frames above the application, counted from the caller of this helper). Undefined when the engine gives nothing; never throws.
+ * @internal shared by the adapters; not part of the public API.
+ */
+export function captureCallSiteStack(
+  boundary: (...args: never[]) => unknown,
+  sdkFrames = 1,
+): string | undefined {
+  try {
+    const capture = (Error as { captureStackTrace?: (target: object, fn: unknown) => void })
+      .captureStackTrace;
+    if (typeof capture === 'function') {
+      const holder: { stack?: unknown } = {};
+      capture(holder, boundary);
+      return typeof holder.stack === 'string' ? holder.stack : undefined;
+    }
+    const stack = new Error().stack;
+    if (typeof stack !== 'string') return undefined;
+    const lines = stack.split('\n');
+    if (lines[0] !== undefined && !/^\s*at |@/.test(lines[0])) lines.shift(); // a V8-style header; engines without captureStackTrace usually have none
+    return lines.slice(sdkFrames + 1).join('\n');
+  } catch {
+    return undefined;
+  }
+}

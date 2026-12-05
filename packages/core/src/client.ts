@@ -58,11 +58,21 @@ import {
   type Client,
   type OptionsContainer,
 } from './contracts';
-import { applyExceptionOptions, buildCrashJson, describeThrown, type FrameEnricher } from './crash';
+import {
+  applyExceptionOptions,
+  buildCrashJson,
+  describeCauseValue,
+  describeSuppressed,
+  describeThrown,
+  type FrameEnricher,
+  stackOf,
+  stackWithHeader,
+} from './crash';
 import { checkOrSetAlreadyCaught } from './dedup';
 import { createDetectionCoordinator } from './detection-coordinator';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createEnvironment } from './environment';
+import { isErrorLike, readField, stringField } from './error-like';
 import { BugseeError } from './errors';
 import type { BreadcrumbInput, LogEvent } from './events';
 import {
@@ -166,25 +176,50 @@ const sleep = (ms: number): Promise<void> =>
 
 // The report description for an error: its stack, plus the `cause` chain (standard JS error chaining /
 // Sentry-style LinkedErrors) — so wrapped context, e.g. the React component stack a framework adapter
-// links via `error.cause`, travels with the report. Bounded depth + a seen-set guard against cycles; a
-// non-Error cause ends the chain. Preserves the prior behaviour: a non-Error value, and an Error with no
-// stack and no cause, both yield `undefined` (no description).
+// links via `error.cause`, travels with the report. Bounded depth + a seen-set guard against cycles. A
+// non-Error cause (a string, an object) is the LAST link: described by class and message, never its JSON,
+// and nothing below it is followed. The members of a real AggregateError follow as `Suppressed:` lines.
+// A non-Error VALUE, and an Error with no stack, no cause and no members, yield `undefined` (no description).
 const MAX_CAUSE_DEPTH = 5;
+/** Frames of an adapter-supplied stack string; the injected parser can throw, and that must cost the location, not the report. */
+function parseSupplied(stack: string, parse: (stack: string) => StackFrame[]): StackFrame[] {
+  try {
+    return parse(stack);
+  } catch {
+    return [];
+  }
+}
+
 function describeError(error: unknown, callSite: readonly string[] = []): string | undefined {
-  if (!(error instanceof Error)) return undefined;
-  const base = error.stack;
+  if (!isErrorLike(error)) return undefined;
+  const base = stackOf(error);
   const causes: string[] = [];
   const seen = new Set<unknown>([error]);
-  let current: unknown = (error as { cause?: unknown }).cause;
-  while (current instanceof Error && !seen.has(current) && causes.length < MAX_CAUSE_DEPTH) {
+  let current: unknown = readField(error, 'cause');
+  while (
+    current !== undefined &&
+    current !== null &&
+    !seen.has(current) &&
+    causes.length < MAX_CAUSE_DEPTH
+  ) {
     seen.add(current);
-    causes.push(`Caused by: ${current.stack ?? current.message}`);
-    current = (current as { cause?: unknown }).cause;
+    if (typeof current === 'string' && current.trim() === '') break; // blank: crash.json drops it too
+    if (!isErrorLike(current)) {
+      // Not an Error (a string, an object): nothing below it to follow, but what it SAYS is the point of the wrapper that carried it.
+      causes.push(`Caused by: ${describeCauseValue(current)}`);
+      break;
+    }
+    causes.push(`Caused by: ${stackWithHeader(current) ?? stringField(current, 'message')}`);
+    current = readField(current, 'cause');
   }
-  if (base === undefined && causes.length === 0 && callSite.length === 0) return undefined;
+  // The members of an AggregateError (`Promise.any`): the worker signs `suppressed` with UNSYMBOLICATED frames, so they are described here,
+  // where they cannot change the grouping, rather than shipped in crash.json.
+  const suppressed = describeSuppressed(error);
+  if (base === undefined && causes.length === 0 && callSite.length === 0 && suppressed.length === 0)
+    return undefined;
   // The call site (frames an enricher supplied for an error with none of its own) reads as the trace: right under the header, before any
   // linked cause (a React component stack must not push it out).
-  return [base ?? '', ...callSite, ...causes].filter(Boolean).join('\n');
+  return [base ?? '', ...callSite, ...causes, ...suppressed].filter(Boolean).join('\n');
 }
 
 /** Options for logException (a focused core subset of Android ExceptionOptions). */
@@ -226,6 +261,13 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
    * `sdkFrames` is the frames above the application when `Error.captureStackTrace` is unavailable.
    */
   callSite?: { boundary: (...args: never[]) => unknown; sdkFrames: number };
+  /**
+   * The application's call-site stack, captured by an adapter at CALL time (`captureCallSiteStack`) for a report that is built later
+   * (held across a launch in flight) or from inside several SDK layers. Used for a non-Error value in place of a live capture.
+   */
+  callSiteStack?: string;
+  /** Lines appended to the report description (a framework's component stack for a value that cannot carry a `cause`). */
+  extraDescription?: string;
 }
 
 /**
@@ -1822,16 +1864,17 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } catch (reportSiteError) {
         onError(reportSiteError);
       }
-      const message = error instanceof Error ? error.message : describeThrown(error);
+      const message = isErrorLike(error) ? stringField(error, 'message') : describeThrown(error);
       // Structured crash.json: built from the Error's stack + per-frame debug-ids. handled: true —
-      // logException is a programmatically-logged (caught) exception. Undefined for non-Errors.
+      // logException is a programmatically-logged (caught) exception. A non-Error gets a synthetic exception.
       // A thrown non-Error has no stack of its own, and shipping `frames: []` cost grouping, not just a
       // location (see callSiteFrames). The Error is constructed HERE, inside the public boundary, which
       // is what both capture strategies depend on; `logException` is a named function expression purely
       // so it can name itself as that boundary.
-      const syntheticFrames =
-        error instanceof Error
-          ? undefined
+      const syntheticFrames = isErrorLike(error)
+        ? undefined
+        : exceptionOptions?.callSiteStack !== undefined
+          ? parseSupplied(exceptionOptions.callSiteStack, options.stackParser ?? parseV8Stack)
           : callSiteFrames(
               new Error(),
               exceptionOptions?.callSite?.boundary ?? logException,
@@ -1843,6 +1886,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         handled: true,
         ...(options.enrichFrames !== undefined ? { enrichFrames: options.enrichFrames } : {}),
         ...(syntheticFrames !== undefined ? { syntheticFrames } : {}),
+        ...(exceptionOptions?.callSiteStack !== undefined ? { markerLeads: true } : {}),
       });
       // An Error with no frames of its own (an async platform rejection) may have been given a call site by an enricher (async-origin
       // capture): those frames ARE its trace, and the description reads like one. Stack + that + the `cause` chain (LinkedErrors).
@@ -1851,6 +1895,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           .filter((frame) => frame.origin === 'call')
           .map((frame) => `    ${frame.trace}`) ?? [];
       let description = describeError(error, callSite);
+      const extra = exceptionOptions?.extraDescription;
+      if (typeof extra === 'string' && extra !== '') {
+        description = description === undefined ? extra : `${description}\n${extra}`;
+      }
       // What the call was made ON (the media element, its source and error code): the root cause, which the call site is not.
       if (options.describeTarget !== undefined) {
         try {

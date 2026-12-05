@@ -7,6 +7,7 @@
 // `content-type: text/html` reached the reconstruct and turned every cached page into a 500 — so the
 // invariants are stated over the WHOLE status × content-type space rather than the handful of shapes that
 // happened to be in the example tests.
+import { renderAttribution } from '@bugsee/adapter-kit';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -266,9 +267,19 @@ describe('createBugseeMiddleware — properties', () => {
             }),
           ).rejects.toThrow();
 
-          const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-          const path = params.path as string | undefined;
+          const description = (
+            client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }]
+          )[1].extraDescription;
+          // rendered as `  path: <value>` (a string renders raw); pathnames are single-line
+          const path = description
+            .split('\n')
+            .find((line) => line.startsWith('  path: '))
+            ?.slice('  path: '.length);
+          expect(description).not.toContain('token=');
           if (path !== undefined) {
+            expect(description).toBe(
+              renderAttribution('astro.request-error', { method: 'GET', path }),
+            );
             expect(path).toBe(new URL(withSecret).pathname);
             expect(path).not.toContain('?');
             expect(path).not.toContain('#');

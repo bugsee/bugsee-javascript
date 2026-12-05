@@ -30,6 +30,7 @@ import {
 } from './durable-upload-pipeline';
 import { BugseeError } from './errors';
 import { type FilterableSpan, FiltersToken } from './filters';
+import { runInNewContext } from './foreign-realm.test-helper';
 import { BugseeStatus } from './launch-status';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import {
@@ -1101,6 +1102,76 @@ describe('createClient — crash.json', () => {
     } finally {
       (Error as { captureStackTrace?: unknown }).captureStackTrace = original;
     }
+  });
+
+  it('an adapter-supplied callSiteStack (captured at call time) locates a non-Error report', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    const callSiteStack =
+      'Error\n    at checkout (/app/checkout.js:12:3)\n    at main (/app/main.js:1:1)';
+    await asInternalClient(client).logException('card declined', { callSiteStack });
+    const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
+    expect(crash.exception.frames[0].trace).toBe('at card declined (<unknown>)');
+    expect(crash.exception.frames[1].data.member).toBe('checkout');
+    expect(crash.exception.frames).toHaveLength(3);
+  });
+
+  it('an adapter-supplied callSiteStack ships as CONTEXT behind a reason-keyed marker (its frames are the framework, not the fault)', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    const callSiteStack = 'Error\n    at layer (/app/node_modules/express/lib/layer.js:95:5)';
+    await asInternalClient(client).logException('card declined', { callSiteStack });
+    const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+    expect(frames).toHaveLength(2);
+    expect(frames[0].trace).toBe('at card declined (<unknown>)'); // the locator the backend groups on
+    expect(frames[1].data.member).toBe('layer'); // the framework frame is still shipped
+  });
+
+  it('an EMPTY callSiteStack means "no usable call site": the marker alone locates the report', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    await asInternalClient(client).logException('boom', { callSiteStack: '' });
+    const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+    expect(frames.map((f: { trace: string }) => f.trace)).toEqual(['at boom (<unknown>)']);
+  });
+
+  it('a callSiteStack that fails to parse costs the location, not the report', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const stackParser = vi.fn(() => {
+      throw new Error('parser blew up');
+    });
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, stackParser });
+    await asInternalClient(client).logException('x', { callSiteStack: 'whatever' });
+    const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
+    expect(crash.exception.frames.map((f: { trace: string }) => f.trace)).toEqual([
+      'at x (<unknown>)',
+    ]); // only the marker
+  });
+
+  it('an adapter-supplied extraDescription is appended to the description', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    await asInternalClient(client).logException('plain', {
+      extraDescription: 'React component stack:\n  at App',
+    });
+    const descriptionOf = (call: number): string | undefined =>
+      (
+        JSON.parse(
+          strFromU8(
+            unzipSync(enqueue.mock.calls[call]?.[0]?.body as Uint8Array)[
+              'request.json'
+            ] as Uint8Array,
+          ),
+        ) as { description?: string }
+      ).description;
+    // exactly the extra text: no `undefined\n` prefix from a missing base description
+    expect(descriptionOf(0)).toBe('React component stack:\n  at App');
+    const withCause = Object.assign(new Error('outer'), { cause: 'inner' });
+    await asInternalClient(client).logException(withCause, { extraDescription: 'EXTRA-LINE' });
+    const body = JSON.stringify(enqueue.mock.calls[1]?.[0]);
+    expect(body).toContain('Caused by: inner\\nEXTRA-LINE');
+    await asInternalClient(client).logException('another', { extraDescription: '' });
+    expect(descriptionOf(2)).toBeUndefined(); // an empty extra adds nothing
   });
 
   it('the wrapper callSite wins over a caller-supplied one', async () => {
@@ -2327,18 +2398,201 @@ describe('createClient — logException', () => {
     expect(request.report.description).toContain('in Widget'); // the component stack travels with the report
   });
 
-  it('falls back to the cause message when the cause has no stack, and stops at a non-Error cause', async () => {
+  it('falls back to the cause message when the cause has no stack, and renders a non-Error cause as the last link', async () => {
     const { client, report } = withTrigger();
     const noStack = new Error('inner');
     noStack.stack = undefined; // a cause without a stack → use its message
-    noStack.cause = 'a plain string cause'; // a non-Error cause ENDS the chain (not appended)
+    noStack.cause = 'a plain string cause'; // a non-Error cause is the LAST link (nothing below it to follow)
     const err = new Error('outer');
     err.stack = undefined; // the head also lacks a stack → the description is the cause chain alone
     err.cause = noStack;
     await client.logException(err);
     const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
-    expect(desc).toBe('Caused by: inner'); // head has no stack → just the linked cause (message used)
-    expect(desc).not.toContain('a plain string cause'); // the non-Error cause is not chained
+    expect(desc).toBe('Caused by: inner\nCaused by: a plain string cause');
+  });
+
+  it('keeps the cause message in Caused by when the engine stack has no header (Firefox/WebKit)', async () => {
+    const { client, report } = withTrigger();
+    const inner = new Error('inner message');
+    inner.stack = 'fa@/a.js:1:1';
+    const err = new Error('outer');
+    err.stack = undefined;
+    err.cause = inner;
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).toBe('Caused by: Error: inner message\nfa@/a.js:1:1');
+  });
+
+  it('survives an Error whose cause getter throws', async () => {
+    const { client } = withTrigger();
+    const err = new Error('outer');
+    Object.defineProperty(err, 'cause', {
+      get() {
+        throw new Error('hostile cause');
+      },
+    });
+    await expect(client.logException(err)).resolves.toEqual({ ok: true });
+  });
+
+  it('omits a blank string cause from the description, as crash.json does', async () => {
+    const { client, report } = withTrigger();
+    const err = new Error('outer');
+    err.stack = undefined;
+    err.cause = '   ';
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description;
+    expect(desc ?? '').not.toContain('Caused by');
+  });
+
+  it('links a cause by its STACK when it has one (not just its message)', async () => {
+    const { client, report } = withTrigger();
+    const inner = new Error('inner message');
+    inner.stack = 'Error: inner message\n    at deepFn (/app/deep.js:9:1)';
+    const err = new Error('outer');
+    err.cause = inner;
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).toContain('Caused by: Error: inner message\n    at deepFn (/app/deep.js:9:1)');
+  });
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+  ])('a %s cause adds no link', async (_l, cause) => {
+    const { client, report } = withTrigger();
+    const err = new Error('outer');
+    err.cause = cause;
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).not.toContain('Caused by');
+  });
+
+  it('describes an object cause by class and message only (never its JSON), and does not follow it further', async () => {
+    const { client, report } = withTrigger();
+    const err = new Error('outer');
+    err.stack = undefined;
+    err.cause = { headers: { authorization: 'Bearer abc' }, cause: new Error('never followed') };
+    await client.logException(err);
+    const desc = (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    expect(desc).toBe('Caused by: Object');
+    const withMessage = new Error('outer');
+    withMessage.stack = undefined;
+    withMessage.cause = { message: 'pool exhausted', password: 'x' };
+    await client.logException(withMessage);
+    const desc2 = (report.mock.calls[1]?.[0] as ReportingRequest).report.description as string;
+    expect(desc2).toBe('Caused by: Object: pool exhausted');
+  });
+
+  describe('AggregateError members', () => {
+    const run = async (error: unknown) => {
+      const { client, report } = withTrigger();
+      await client.logException(error);
+      return (report.mock.calls[0]?.[0] as ReportingRequest).report.description as string;
+    };
+
+    it('are listed as `Suppressed:` lines (stack when they have one, else message), after the causes', async () => {
+      const a = new Error('a');
+      a.stack = 'Error: a\n    at fa (/app/a.js:1:1)';
+      const b = new Error('b');
+      b.stack = undefined;
+      const agg = new AggregateError([a, b, 'plain', { message: 'm', secret: 's' }], 'all failed');
+      agg.stack = 'AggregateError: all failed\n    at run (/app/run.js:1:1)';
+      agg.cause = new Error('root cause');
+      const desc = await run(agg);
+      expect(desc).toContain('at run (/app/run.js:1:1)');
+      expect(desc.indexOf('Caused by: ')).toBeLessThan(desc.indexOf('Suppressed: '));
+      expect(desc).toContain('Suppressed: Error: a\n    at fa (/app/a.js:1:1)');
+      expect(desc).toContain('Suppressed: b');
+      expect(desc).toContain('Suppressed: plain');
+      expect(desc).toContain('Suppressed: Object: m');
+      expect(desc).not.toContain('secret');
+    });
+
+    it('are bounded to 10', async () => {
+      const agg = new AggregateError(
+        Array.from({ length: 50 }, (_, i) => `m${i}`),
+        'many',
+      );
+      agg.stack = undefined;
+      const desc = await run(agg);
+      expect(desc.match(/Suppressed: /g)).toHaveLength(10);
+      expect(desc).toContain('Suppressed: m9');
+      expect(desc).not.toContain('Suppressed: m10');
+    });
+
+    it('are the whole description of a stackless aggregate', async () => {
+      const agg = new AggregateError(['only'], 'x');
+      agg.stack = undefined;
+      expect(await run(agg)).toBe('Suppressed: only');
+    });
+
+    it('are NOT read from an ordinary Error that merely has an `errors` array (validation input lives there)', async () => {
+      const validation = new Error('Validation failed');
+      validation.stack = undefined;
+      (validation as { errors?: unknown }).errors = [{ field: 'password', value: 'hunter2' }];
+      const { client, report } = withTrigger();
+      await client.logException(validation);
+      const request = report.mock.calls[0]?.[0] as ReportingRequest;
+      expect(request.report.description).toBeUndefined();
+      expect(JSON.stringify(request)).not.toContain('hunter2');
+    });
+
+    it('are not read from an `errors` that is not an array (a string would be sliced into characters)', async () => {
+      const agg = new AggregateError([], 'x');
+      agg.stack = undefined;
+      Object.defineProperty(agg, 'errors', { value: 'abc' });
+      expect(await run(agg)).toBeUndefined();
+    });
+
+    it('survive a hostile `errors` (revoked proxy, throwing element)', async () => {
+      const revoked = Proxy.revocable([], {});
+      revoked.revoke();
+      const a = new AggregateError([], 'x');
+      a.stack = 'AggregateError: x\n    at f (/app/a.js:1:1)';
+      Object.defineProperty(a, 'errors', { value: revoked.proxy });
+      expect(await run(a)).toBe('AggregateError: x\n    at f (/app/a.js:1:1)');
+      const b = new AggregateError([], 'y');
+      b.stack = undefined;
+      Object.defineProperty(b, 'errors', {
+        value: [
+          {
+            get message(): string {
+              throw new Error('hostile');
+            },
+          },
+        ],
+      });
+      expect(await run(b)).toBe('Suppressed: Object');
+    });
+  });
+
+  it('reports an Error whose name and message getters throw (summary falls back to empty), and does not throw', async () => {
+    const { client, report } = withTrigger();
+    const hostile = new Error('x');
+    for (const key of ['name', 'message']) {
+      Object.defineProperty(hostile, key, {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+    }
+    await expect(client.logException(hostile)).resolves.toEqual({ ok: true });
+    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.summary).toBe('');
+  });
+
+  it('treats an Error from another realm as an Error: its stack ships and no call-site frames are invented', async () => {
+    const { client, report } = withTrigger();
+    const foreign = runInNewContext('new TypeError("from an iframe")') as Error;
+    foreign.stack = 'TypeError: from an iframe\n    at widget (https://cdn.test/w.js:3:9)';
+    await client.logException(foreign);
+    const request = report.mock.calls[0]?.[0] as ReportingRequest;
+    expect(request.report.summary).toBe('from an iframe');
+    expect(request.report.description).toContain('widget (https://cdn.test/w.js:3:9)');
+    const crash = request.report.crash as {
+      exception: { name: string; frames: { data?: { member?: string } }[] };
+    };
+    expect(crash.exception.name).toBe('TypeError');
+    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['widget']);
   });
 
   it('bounds the cause chain depth and survives a cyclic cause (no infinite loop)', async () => {

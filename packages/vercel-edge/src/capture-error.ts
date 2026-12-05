@@ -1,4 +1,10 @@
-import { asInternalClient, getCarrierClient, neverThrow } from '@bugsee/core';
+import {
+  asInternalClient,
+  captureCallSiteStack,
+  getCarrierClient,
+  isErrorLike,
+  neverThrow,
+} from '@bugsee/core';
 import type { Bugsee } from './launch';
 
 /** Options for {@link captureEdgeError}. */
@@ -24,8 +30,14 @@ export function captureEdgeError(error: unknown, options: CaptureEdgeErrorOption
   if (client === undefined) {
     return;
   }
+  // The application's call site (a framework error hook), for a value with no stack of its own: the SDK frames must not be what groups it.
+  const callSiteStack = isErrorLike(error) ? undefined : captureCallSiteStack(captureEdgeError);
   neverThrow(
-    () => asInternalClient(client).logException(error, { mechanism: 'uncaught' }),
+    () =>
+      asInternalClient(client).logException(error, {
+        mechanism: 'uncaught',
+        ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+      }),
     options.onError,
   );
 }

@@ -1,3 +1,4 @@
+import { renderAttribution } from '@bugsee/adapter-kit';
 import type { Clock, HttpRequestOptions, HttpResponse, HttpTransport } from '@bugsee/core';
 import type { NodeRuntime, SystemProbe } from '@bugsee/node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,10 @@ function fakeClient() {
   };
 }
 
+/** The options object of the first `logException` call. */
+const optionsOf = (client: ReturnType<typeof fakeClient>): Record<string, unknown> =>
+  (client.logException.mock.calls[0] as unknown as [unknown, Record<string, unknown>])[1];
+
 const request: NextRequestErrorRequest = { path: '/api/users', method: 'POST', headers: {} };
 const context: NextRequestErrorContext = {
   routerKind: 'App Router',
@@ -33,10 +38,12 @@ describe('createOnRequestError', () => {
 
     bridge(err, request, context);
 
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
-    expect(client.event).toHaveBeenCalledWith(
-      'next.request-error',
-      expect.objectContaining({
+    expect(client.logException).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
+    expect(optionsOf(client).extraDescription).toBe(
+      renderAttribution('next.request-error', {
         routerKind: 'App Router',
         routePath: '/api/users/[id]',
         routeType: 'route',
@@ -44,6 +51,8 @@ describe('createOnRequestError', () => {
         path: '/api/users',
       }),
     );
+    // the attribution rides the report: it is never written to the application-owned events.user stream
+    expect(client.event).not.toHaveBeenCalled();
   });
 
   it('includes renderSource when present', () => {
@@ -54,9 +63,15 @@ describe('createOnRequestError', () => {
       routeType: 'render',
       renderSource: 'react-server-components',
     });
-    expect(client.event).toHaveBeenCalledWith(
-      'next.request-error',
-      expect.objectContaining({ renderSource: 'react-server-components' }),
+    expect(optionsOf(client).extraDescription).toBe(
+      renderAttribution('next.request-error', {
+        routerKind: 'App Router',
+        routePath: '/api/users/[id]',
+        routeType: 'render',
+        renderSource: 'react-server-components',
+        method: 'POST',
+        path: '/api/users',
+      }),
     );
   });
 
@@ -64,8 +79,17 @@ describe('createOnRequestError', () => {
     const client = fakeClient();
     const bridge = createOnRequestError({ getClient: () => client as never });
     bridge(new Error('x'), request, context);
-    const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect('renderSource' in params).toBe(false);
+    const description = optionsOf(client).extraDescription as string;
+    expect(description).not.toContain('renderSource');
+    expect(description).toBe(
+      renderAttribution('next.request-error', {
+        routerKind: 'App Router',
+        routePath: '/api/users/[id]',
+        routeType: 'route',
+        method: 'POST',
+        path: '/api/users',
+      }),
+    );
   });
 
   it('is a no-op when no client is active (consults the resolver, does not throw)', () => {

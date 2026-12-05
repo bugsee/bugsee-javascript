@@ -115,6 +115,17 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'renderer option, forwarded to the browser read',
   },
   'nuxt:captureAsyncOrigins': { safe: 'n/a', why: 'forwarded to the browser read' },
+  'browser:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['browser', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
+  'bugsee:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the browser read above' },
+  'electron:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'renderer option, forwarded to the browser read',
+  },
+  'nuxt:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the browser read' },
   'browser:holdBlackout': {
     safe: 'on',
     why: 'INTERNAL silent hold (invalid => dark)',
@@ -130,9 +141,26 @@ const RAW_STRICT: Record<string, RawEntry> = {
     check: ['electron', /resolveFailClosedBoolean\(\s*captureWindowEvents/],
   },
   'electron:recover': { safe: 'n/a', why: 'durability behaviour' },
+  'node:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['node', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
+  'vercel-edge:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['vercel-edge', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
+  'cloudflare:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the vercel-edge read' },
+  'nextjs:captureRejectionOrigins': { safe: 'n/a', why: 'forwarded to the node read' },
   'node:recover': { safe: 'n/a', why: 'durability of already-persisted data' },
   'node:exitOnUncaught': { safe: 'n/a', why: 'process policy' },
   'electron:exitOnUncaught': { safe: 'n/a', why: 'node option: process policy' },
+  'webworker:captureRejectionOrigins': {
+    safe: 'n/a',
+    why: 'default ON, not a privacy switch: it only adds the call site of a non-Error rejection; only boolean false opts out',
+    check: ['webworker', /resolveFailOnBoolean\(\s*options\.captureRejectionOrigins/],
+  },
   'webworker:recover': { safe: 'n/a', why: 'durability behaviour' },
   'vercel-edge:partitionCaptureByTenant': {
     safe: 'on',

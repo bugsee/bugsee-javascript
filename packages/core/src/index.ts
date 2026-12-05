@@ -171,11 +171,15 @@ export {
   type CrashJson,
   type CrashProvenance,
   composeFrameEnrichers,
+  describeSuppressed,
   describeThrown,
   type FrameEnricher,
   isUserFrame,
   type NativeCrashJson,
+  stackOf,
+  stackWithHeader,
   stampCrashProvenance,
+  withSuppressed,
 } from './crash';
 export {
   applyDebugIds,
@@ -222,6 +226,7 @@ export {
   serializeBundle,
 } from './durable-upload-pipeline';
 export { createEnvironment, type Environment } from './environment';
+export { isErrorLike, readField, stringField } from './error-like';
 export { BugseeError, type BugseeErrorOptions } from './errors';
 export { createEventEmitter, type EventEmitter, type Listener } from './event-emitter';
 export type { InputEvent, LogEvent, VideoAuxEvent } from './events';
@@ -307,6 +312,13 @@ export {
   type RateLimiter,
   type RateLimiterOptions,
 } from './rate-limiter';
+export {
+  plainRejectionValue,
+  rejectedAtDescription,
+  rejectionLabel,
+  rejectionOf,
+  unlocatedRejectionLine,
+} from './rejection';
 export { RELAUNCH_KEPT_OPTIONS, relaunchWith } from './relaunch';
 export type { IgnoreErrorRule } from './report-ignore';
 export {
@@ -340,6 +352,7 @@ export {
 } from './sensitive-input';
 export type { ServiceRegistrar, ServiceResolver } from './services';
 export {
+  captureCallSiteStack,
   type FrameContext,
   formatStack,
   parseLocation,

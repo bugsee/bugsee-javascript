@@ -43,11 +43,13 @@ function reportAstroError(
   error: unknown,
   context: AstroMiddlewareContext,
   options: TraceDataOptions,
+  boundary: (...args: never[]) => unknown,
 ): void {
   const path = safePath(context?.request?.url);
   reportServerError(error, {
     ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
-    event: {
+    callSiteBoundary: boundary,
+    attribution: {
       name: 'astro.request-error',
       params: {
         ...(context?.request?.method !== undefined ? { method: context.request.method } : {}),
@@ -113,12 +115,12 @@ export async function injectTraceIntoResponse(
 export function createBugseeMiddleware(
   options: CreateBugseeMiddlewareOptions = {},
 ): AstroMiddleware {
-  return async (context, next) => {
+  return async function bugseeAstroMiddleware(context, next) {
     let response: Response;
     try {
       response = await next();
     } catch (error) {
-      reportAstroError(error, context, options);
+      reportAstroError(error, context, options, bugseeAstroMiddleware);
       throw error; // rethrow so Astro renders its error page
     }
     return injectTraceIntoResponse(response, options);

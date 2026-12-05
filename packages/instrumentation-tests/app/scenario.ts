@@ -526,6 +526,34 @@ async function runRejectScenario(launch: LaunchFn, collectorUrl: string): Promis
 }
 
 /**
+ * A string rejection nothing handles (`Promise.reject('...')`, then an executor `reject('...')`): no Error, so no stack. The rejection
+ * hook must give each report the application function that rejected it. Runs with `unhandledRejections: 'warn'` so both reports can flush
+ * before the process ends (the exit-1 policy itself is the `reject` scenario's).
+ */
+function failsToChargeCard(): void {
+  void Promise.reject('e2e string rejection');
+}
+function failsToSyncUsers(): void {
+  void new Promise((_resolve, reject) => reject('e2e executor rejection'));
+}
+async function runRejectStringScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    unhandledRejections: 'warn', // keep the process alive so both reports can flush; the policy itself is covered by `reject`
+    onError: noteOnError,
+  });
+  console.log('e2e reject-string armed');
+  failsToChargeCard();
+  failsToSyncUsers();
+  await sleep(500);
+  await client.flush();
+}
+
+/**
  * The NATIVE server path — `Bun.serve`.
  *
  * Every other server scenario goes through `node:http.createServer`, which is exactly the path idiomatic
@@ -678,6 +706,10 @@ export async function runScenario(
   }
   if (opts.scenario === 'reject') {
     await runRejectScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'reject-string') {
+    await runRejectStringScenario(launch, opts.collectorUrl);
     return;
   }
   if (opts.scenario === 'privacy') {

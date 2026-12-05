@@ -58,8 +58,15 @@ describe('createHandleError — properties', () => {
           createHandleError({ getClient: () => client as never })(new Error('x'), {
             request: { method: 'GET', url, signal: { aborted: false } } as unknown as Request,
           });
-          const params = client.event.mock.calls[0]?.[1] as Record<string, unknown>;
-          const path = params.path as string | undefined;
+          const description = (
+            client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }]
+          )[1].extraDescription;
+          // the rendered attribution is `  path: <value>` (a string renders raw); pathnames are single-line
+          const path = description
+            .split('\n')
+            .find((line) => line.startsWith('  path: '))
+            ?.slice('  path: '.length);
+          expect(description).not.toContain(SECRET);
           if (path === undefined) return; // unparseable URL → no path at all, also safe
           expect(path).not.toContain(SECRET);
           expect(path).not.toContain('?');
@@ -82,7 +89,8 @@ describe('createHandleError — properties', () => {
         // Never swallowed, never wrapped, never re-ordered into a different mechanism.
         expect(client.logException).toHaveBeenCalledTimes(1);
         expect(client.logException.mock.calls[0]?.[0]).toBe(err);
-        expect(client.logException.mock.calls[0]?.[1]).toEqual({ mechanism: 'http-error' });
+        expect(client.logException.mock.calls[0]?.[1]).toMatchObject({ mechanism: 'http-error' });
+        expect(client.event).not.toHaveBeenCalled(); // attribution never lands in events.user
       }),
       { numRuns: 200 },
     );

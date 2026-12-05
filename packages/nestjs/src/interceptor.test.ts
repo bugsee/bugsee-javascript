@@ -282,7 +282,10 @@ describe('BugseeInterceptor', () => {
         shouldReport: () => true, // override: report even HttpExceptions
       }).intercept(ctx(req(), {}), handlerOf(throwError(() => httpErr))),
     );
-    expect(logException).toHaveBeenCalledWith(httpErr, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(
+      httpErr,
+      expect.objectContaining({ mechanism: 'http-error' }),
+    );
   });
 
   it('works without the performance extension (reports, no transaction)', () => {

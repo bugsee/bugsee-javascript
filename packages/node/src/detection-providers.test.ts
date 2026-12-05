@@ -1,5 +1,5 @@
-import type { Client, CrashJson, ReportingRequest } from '@bugsee/core';
-import { describe, expect, it } from 'vitest';
+import type { Client, CrashJson, ReportingRequest, StackFrame } from '@bugsee/core';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
@@ -8,24 +8,24 @@ import {
 
 // A fake process event emitter: records listeners by event and can fire them.
 function fakeProcess() {
-  const listeners = new Map<string, Set<(value: unknown) => void>>();
+  const listeners = new Map<string, Set<(value: unknown, extra?: unknown) => void>>();
   const proc: ProcessEvents = {
     on(event, listener) {
       const set = listeners.get(event) ?? new Set();
-      set.add(listener as (value: unknown) => void);
+      set.add(listener as (value: unknown, extra?: unknown) => void);
       listeners.set(event, set);
       return proc;
     },
     off(event, listener) {
-      listeners.get(event)?.delete(listener as (value: unknown) => void);
+      listeners.get(event)?.delete(listener as (value: unknown, extra?: unknown) => void);
       return proc;
     },
   };
   return {
     proc,
-    emit: (event: string, value: unknown) => {
+    emit: (event: string, value: unknown, extra?: unknown) => {
       for (const l of listeners.get(event) ?? []) {
-        l(value);
+        l(value, extra);
       }
     },
     count: (event: string) => listeners.get(event)?.size ?? 0,
@@ -33,6 +33,31 @@ function fakeProcess() {
 }
 
 const dummyClient = {} as Client;
+
+// An Error built in ANOTHER realm (an iframe, a vm context) is not `instanceof Error` here. `process.getBuiltinModule` keeps this test
+// file free of a `node:vm` import (and of Node typings).
+const foreignError = (message: string, stack: string): Error => {
+  const vm = (
+    globalThis as unknown as {
+      process: { getBuiltinModule(id: string): { runInNewContext(source: string): unknown } };
+    }
+  ).process.getBuiltinModule('node:vm');
+  const error = vm.runInNewContext(`new TypeError(${JSON.stringify(message)})`) as Error;
+  error.stack = stack;
+  return error;
+};
+
+const hostileError = (): Error => {
+  const error = new Error('x');
+  for (const key of ['name', 'message']) {
+    Object.defineProperty(error, key, {
+      get() {
+        throw new Error('hostile');
+      },
+    });
+  }
+  return error;
+};
 
 function started(provider: ReturnType<typeof createUncaughtExceptionProvider>) {
   const requests: ReportingRequest[] = [];
@@ -89,9 +114,115 @@ describe('createUncaughtExceptionProvider', () => {
     p.emit('uncaughtException', err);
     expect(requests[0]?.report.summary).toBe('TypeError');
     expect(requests[0]?.report.description).toBeUndefined();
-    // crash.json is still built for the Error (empty frames — nothing to symbolicate, but a valid crash).
+    // crash.json is still built for the Error: nothing to symbolicate, so a marker frame named by the error is the only locator.
     expect((requests[0]?.report.crash as CrashJson | undefined)?.exception.name).toBe('TypeError');
-    expect((requests[0]?.report.crash as CrashJson | undefined)?.exception.frames).toEqual([]);
+    expect(
+      (requests[0]?.report.crash as CrashJson | undefined)?.exception.frames.map(
+        (f) => f.data?.member,
+      ),
+    ).toEqual(['TypeError']);
+  });
+
+  // A listener that throws inside `process.on('uncaughtException')` is itself fatal, so a hostile `stack` must cost the report's detail,
+  // never the process.
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('reports (and does not throw on) a %s whose stack is not a string', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    const err = new Error('boom');
+    (err as { stack?: unknown }).stack = { not: 'a string' };
+    expect(() => p.emit(event, err)).not.toThrow();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('boom');
+  });
+
+  it('a throwing frame enricher costs the enrichment, not the report or the process listener', () => {
+    const p = fakeProcess();
+    const requests = started(
+      createUncaughtExceptionProvider(p.proc, () => {
+        throw new Error('enricher failed');
+      }),
+    );
+    expect(() => p.emit('uncaughtException', new Error('boom'))).not.toThrow();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('boom');
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('contains a throwing report sink of its own on %s', (event, create) => {
+    const p = fakeProcess();
+    create(p.proc).start(dummyClient, () => {
+      throw new Error('sink failed');
+    });
+    expect(() => p.emit(event, new Error('boom'))).not.toThrow();
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('treats a %s Error from another realm as an Error (its stack ships)', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    p.emit(event, foreignError('from a vm', 'TypeError: from a vm\n    at job (/app/job.js:4:2)'));
+    expect(requests[0]?.report.summary).toBe('from a vm');
+    expect(requests[0]?.report.description).toContain('at job (/app/job.js:4:2)');
+    const crash = requests[0]?.report.crash as CrashJson;
+    expect(crash.exception.name).toBe('TypeError');
+    expect(crash.exception.frames.map((f) => f.data?.member)).toEqual(['job']);
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('describes an Event thrown through %s instead of reporting `{}`', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    p.emit(event, { [Symbol.toStringTag]: 'Event', type: 'abort' });
+    expect(requests[0]?.report.summary).toBe('Event: abort');
+    expect((requests[0]?.report.crash as CrashJson).exception.name).toBe('Event');
+  });
+
+  it('unwraps an ErrorEvent rejection to the error it carries (a WebSocket `onerror` passed to reject)', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    const inner = new TypeError('connect failed');
+    inner.stack = 'TypeError: connect failed\n    at open (/app/ws.js:2:2)';
+    p.emit('unhandledRejection', {
+      [Symbol.toStringTag]: 'ErrorEvent',
+      error: inner,
+      message: 'connect failed',
+    });
+    expect(requests[0]?.report.summary).toBe('connect failed');
+    expect((requests[0]?.report.crash as CrashJson).exception.frames[0]?.data?.member).toBe('open');
+  });
+
+  it.each([
+    ['uncaughtException', createUncaughtExceptionProvider],
+    ['unhandledRejection', createUnhandledRejectionProvider],
+  ] as const)('still reports a %s Error whose name and message getters throw', (event, create) => {
+    const p = fakeProcess();
+    const requests = started(create(p.proc));
+    p.emit(event, hostileError());
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.report.summary).toBe('');
+  });
+
+  it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {
+    const member = new Error('member one');
+    member.stack = 'Error: member one\n    at job (/app/job.js:2:2)';
+    const agg = new AggregateError([member, 'plain'], 'All promises were rejected');
+    agg.stack = 'AggregateError: All promises were rejected\n    at any (/app/any.js:1:1)';
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    p.emit('unhandledRejection', agg);
+    const description = requests[0]?.report.description ?? '';
+    expect(description).toContain('at any (/app/any.js:1:1)');
+    expect(description).toContain('Suppressed: Error: member one\n    at job (/app/job.js:2:2)');
+    expect(description).toContain('Suppressed: plain');
   });
 
   it('deregisters on stop (no report after stop)', () => {
@@ -142,11 +273,26 @@ describe('createUnhandledRejectionProvider', () => {
     const requests = started(createUnhandledRejectionProvider(p.proc));
     p.emit('unhandledRejection', { code: 42 });
     expect(requests[0]?.report.summary).toBe('Object: {"code":42}');
-    expect(requests[0]?.report.description).toBeUndefined();
+    expect(requests[0]?.report.description).toContain('Rejected with a value of type object');
+    expect(requests[0]?.report.labels).toEqual(['rejection.reason:object']);
     expect(requests[0]?.report.crash).toMatchObject({
       handled: false,
       exception: { name: 'Object', reason: '{"code":42}' },
     });
+  });
+
+  it('a rejection that has its own stack gets neither the line nor a label; an uncaught throw gets no rejection label', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    const err = new Error('located');
+    err.stack = 'Error: located\n    at f (/app/a.js:1:2)';
+    p.emit('unhandledRejection', err);
+    expect(requests[0]?.report.description).toBe('    at f (/app/a.js:1:2)');
+    expect(requests[0]?.report.labels).toEqual([]);
+    const u = fakeProcess();
+    const uncaught = started(createUncaughtExceptionProvider(u.proc));
+    u.emit('uncaughtException', 'thrown string');
+    expect(uncaught[0]?.report.labels).toEqual([]);
   });
 
   it('defaults to the global process', () => {
@@ -156,6 +302,73 @@ describe('createUnhandledRejectionProvider', () => {
     expect(process.listenerCount('unhandledRejection')).toBe(before + 1);
     provider.stop();
     expect(process.listenerCount('unhandledRejection')).toBe(before);
+  });
+});
+
+describe('rejection origins on the unhandledRejection provider', () => {
+  const reporting = () => ({
+    enrichFrames: vi.fn((_e: unknown, frames: StackFrame[]) => frames),
+    describeTarget: vi.fn(() => undefined),
+    noteRejection: vi.fn(),
+    adoptPromise: vi.fn(),
+  });
+
+  it('hands the rejected promise (the second event argument) to the recorder with the reason', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    started(createUnhandledRejectionProvider(p.proc, undefined, origins));
+    const promise = Promise.resolve();
+    p.emit('unhandledRejection', 'a reason', promise);
+    expect(origins.adoptPromise).toHaveBeenCalledWith('a reason', promise);
+  });
+
+  it('builds the crash through the recorder: a string rejection ships the call site as its frames', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    origins.enrichFrames.mockImplementation((_e, frames) =>
+      frames.length > 0
+        ? frames
+        : [{ function: 'chargeCard', file: '/app/pay.js', line: 9, column: 3, origin: 'call' }],
+    );
+    const requests = started(
+      createUnhandledRejectionProvider(p.proc, origins.enrichFrames as never, origins),
+    );
+    p.emit('unhandledRejection', 'card declined', Promise.resolve());
+    const crash = requests[0]?.report.crash as CrashJson | undefined;
+    expect(crash?.exception.frames[0]?.trace).toContain('chargeCard');
+    // …and the report says so in words, not only in crash.json
+    expect(requests[0]?.report.description).toContain('Rejected at:');
+    expect(requests[0]?.report.description).toContain('chargeCard');
+    expect(requests[0]?.report.description).not.toContain('cannot be named');
+  });
+
+  it('describes no call site when the recorder located nothing', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    const requests = started(
+      createUnhandledRejectionProvider(p.proc, origins.enrichFrames as never, origins),
+    );
+    p.emit('unhandledRejection', 'nobody knows', Promise.resolve());
+    expect(requests[0]?.report.description).not.toContain('Rejected at:');
+    expect(requests[0]?.report.description).toContain('cannot be named');
+  });
+
+  it('a recorder that throws never loses the report', () => {
+    const p = fakeProcess();
+    const origins = reporting();
+    origins.adoptPromise.mockImplementation(() => {
+      throw new Error('recorder broke');
+    });
+    const requests = started(createUnhandledRejectionProvider(p.proc, undefined, origins));
+    p.emit('unhandledRejection', 'still reported', Promise.resolve());
+    expect(requests).toHaveLength(1);
+  });
+
+  it('works without a recorder or a promise', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    p.emit('unhandledRejection', 'plain');
+    expect(requests).toHaveLength(1);
   });
 });
 
