@@ -84,7 +84,10 @@ const dirs: string[] = [];
 // test (and every parallel worker) in the process tree; a dead sibling instance's incident marker left there by an
 // unrelated crash test makes this suite's launch emit RelaunchedAfterCrash at random (seen as a CI-only flake).
 const hermeticRoot = mkdtempSync(join(tmpdir(), 'bugsee-lifecycle-root-'));
-afterAll(() => rmSync(hermeticRoot, { recursive: true, force: true }));
+/** Recursive remove that tolerates a writer still finishing inside the tree (ENOTEMPTY / EBUSY are retried). */
+const rmTree = (dir: string): void =>
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+afterAll(() => rmTree(hermeticRoot));
 
 const opts = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptions => ({
   dataRootBase: hermeticRoot,
@@ -100,7 +103,10 @@ const opts = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptions => (
 const live: Bugsee[] = [];
 afterEach(async () => {
   await Promise.all(live.splice(0).map((c) => c.stop(100))); // bounded: a repeat stop() now answers for a hung drain
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // Retried: a test whose drain timed out leaves its persist in flight (libuv threadpool), so a file can land in the
+  // subtree WHILE rmSync walks it, and the final rmdir fails ENOTEMPTY (seen on CI, main run 47275903035). rmSync's own
+  // retry re-walks the tree on exactly that error.
+  for (const dir of dirs.splice(0)) rmTree(dir);
   vi.restoreAllMocks();
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
 });
