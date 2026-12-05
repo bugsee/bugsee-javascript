@@ -772,6 +772,28 @@ export async function launchCore(
     return { client: { ...disabled, showReportDialog: async () => null }, internals: undefined };
   }
   const carrier = options.carrier;
+  // Installed HERE, synchronously, before the first await (the wait below included): a page that throws straight
+  // after an un-awaited `launch()` would otherwise raise an event nobody listens to yet, and when the launch this call
+  // waits for fails, that launch drops what IT buffered. Released once the providers have taken it over (or the launch
+  // ends any other way, a repeat call included).
+  const early = options.detectCrashes === false ? undefined : startEarlyErrorBuffer(options);
+  // A launch is already being built (an un-awaited `launch()`, React StrictMode's double effect, an adapter plus the
+  // app, a second SDK copy of this version on the page): wait for it rather than build a second client, which the
+  // repeat check below would miss because the client is registered only at the END of the async build. Once it
+  // settles the client is there (this call is then the ignored, warned repeat), or the launch failed and released the
+  // slot (this call builds). A loop, so of several callers waiting on a failed launch only the first to resume builds.
+  // Each pending launch is waited for once: one left on the carrier after it settled must not spin this loop forever
+  // on microtasks (that would freeze the page).
+  let waited: Promise<unknown> | undefined;
+  for (
+    let pending = getCarrierPendingLaunch(carrier);
+    pending !== undefined && pending !== waited;
+    pending = getCarrierPendingLaunch(carrier)
+  ) {
+    waited = pending;
+    await pending.then(noop, noop);
+  }
+  // From here to the claim of the slot below everything runs synchronously, so no other call can slip in between.
   const owned = getCarrierClient(carrier) === undefined;
   if (owned) {
     setCarrierStatus(BugseeStatus.Launching, carrier);
@@ -779,10 +801,6 @@ export async function launchCore(
   // The build is async, so `relaunch()` must be able to wait for it: until the client exists there is
   // nothing on the carrier to stop, and a relaunch that ran now would build a second client (or be handed
   // this one back with its own options dropped). Registered synchronously, cleared when it settles.
-  // Installed HERE, synchronously, before the first await of the build: a page that throws straight after an
-  // un-awaited `launch()` would otherwise raise an event nobody listens to yet. Released once the providers
-  // have taken it over (or the launch ends any other way).
-  const early = options.detectCrashes === false ? undefined : startEarlyErrorBuffer(options);
   const building = buildLaunch(appToken, options, early);
   const inFlight = owned ? building.then(noop, noop) : undefined;
   if (inFlight !== undefined) {
@@ -827,10 +845,11 @@ async function buildLaunch(
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const baseUrl = options.endpoint ?? DEFAULT_ENDPOINT;
   const win = options.window ?? window;
-  const deviceId = await resolveBrowserDeviceId(realDeviceIdEnv(options.deviceIdEnv ?? {}));
 
   // Bugsee is a per-process singleton: if a client was already launched (same SDK version on
   // the process Carrier), warn and return it rather than building a second client / second handler set.
+  // Checked BEFORE the first await, i.e. in the same tick `launchCore` decided this call is a repeat: a `stop()`
+  // landing during an await would otherwise let the repeat build a client nobody can reach.
   const carrier = options.carrier;
   const alreadyLaunched = getCarrierClient<Bugsee>(carrier);
   if (alreadyLaunched !== undefined) {
@@ -841,6 +860,7 @@ async function buildLaunch(
     );
     return { client: alreadyLaunched, internals: undefined };
   }
+  const deviceId = await resolveBrowserDeviceId(realDeviceIdEnv(options.deviceIdEnv ?? {}));
 
   // Resolve friendly options to canonical com.bugsee.option.* form once (the gate, the OptionsContainer,
   // and the wire-form record in environment.sdk.options).
