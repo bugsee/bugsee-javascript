@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { expectLinearIn, LINEARITY_TEST_TIMEOUT_MS } from './linear-time.test-helper';
+import { expectLinearIn, LINEARITY_TEST_TIMEOUT_MS, measure } from './linear-time.test-helper';
 import { FRAGMENT_PIECE_BOUNDARY, redactFormBody, redactSensitivePairs } from './pairs';
 import { redactShapes } from './shapes';
 import { sanitizeErrorMessage, sanitizeUrl } from './url';
@@ -335,9 +335,8 @@ describe('sanitizeUrl — separators, nesting, and bounds', () => {
 
   it('stays fast on a hostile query, and never throws', () => {
     const hostile = `https://api/s?q=${'?='.repeat(8000)}`;
-    const started = Date.now();
-    expect(() => sanitizeUrl(hostile)).not.toThrow();
-    expect(Date.now() - started).toBeLessThan(500);
+    // CPU time (`measure`), not wall time: a loaded machine must not charge the scan for preemption.
+    expect(measure(() => expect(() => sanitizeUrl(hostile)).not.toThrow())).toBeLessThan(500);
   });
 
   it('redacts userinfo on a protocol-relative URL', () => {
@@ -405,9 +404,12 @@ describe('sanitizeUrl — separators, nesting, and bounds', () => {
   it('does not spend unbounded time on a hostile URL', () => {
     // The JWT pattern backtracks per `eyJ`; 200 KB measured at 7.7 s synchronously on the app's thread.
     const hostile = `https://x/${'eyJ'.repeat(70_000)}`;
-    const started = Date.now();
-    const out = sanitizeUrl(hostile);
-    expect(Date.now() - started).toBeLessThan(1000);
+    let out: string | undefined;
+    expect(
+      measure(() => {
+        out = sanitizeUrl(hostile);
+      }),
+    ).toBeLessThan(1000); // CPU time, not wall time
     expect(out).toBe(hostile); // structural redaction found nothing; the shape scan was skipped
   });
 

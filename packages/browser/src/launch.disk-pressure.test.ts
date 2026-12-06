@@ -18,6 +18,13 @@ import { type Bugsee, type BugseeLaunchOptions, launch } from './launch';
 // trace's disk states, which exist only while rrweb replay is configured and the recorder is real.
 const { registerReplay } = vi.hoisted(() => ({ registerReplay: vi.fn() }));
 vi.mock('@bugsee/replay', () => ({ registerReplay }));
+/**
+ * How long a `vi.waitFor` for the lazy replay import may poll. Its default is ONE second, and the import is a
+ * condition, not a duration: under concurrent coverage runs it outlasted that second ('Timed out in waitFor',
+ * `launch.visual-reset.test.ts`, the same wait). A hang guard inside the 30 s test timeout; a condition that holds
+ * returns at the next poll.
+ */
+const REPLAY_LOADED = { timeout: 20_000, interval: 10 };
 const { idbStoreSpy } = vi.hoisted(() => ({ idbStoreSpy: vi.fn() }));
 vi.mock('@bugsee/browser-utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bugsee/browser-utils')>();
@@ -185,7 +192,7 @@ describe('launch — the `capture` trace (C7)', () => {
     registerReplay.mockReturnValue({ checkout: vi.fn() });
     const h = setup();
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     client.startBlackout();
     client.endBlackout();
@@ -197,7 +204,7 @@ describe('launch — the `capture` trace (C7)', () => {
     registerReplay.mockReturnValue(undefined);
     const h = durable({ captureDiskSpace: true });
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     client.startBlackout();
     h.state.quota = 5 * MB;
     h.tick();
@@ -222,7 +229,7 @@ describe('launch — the `capture` trace (C7)', () => {
     registerReplay.mockReturnValue({ checkout: vi.fn() });
     const h = setup({ hostOwnedTraces: ['capture'] });
     await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     expect(await captureStates(h.store)).toEqual([]);
   });
@@ -231,7 +238,7 @@ describe('launch — the `capture` trace (C7)', () => {
     registerReplay.mockReturnValue({ checkout: vi.fn() });
     const h = durable({ captureDiskSpace: true });
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     h.state.quota = 40 * MB; // headroom 40 MiB: low
     h.tick();
@@ -259,7 +266,7 @@ describe('launch — the `capture` trace (C7)', () => {
     registerReplay.mockReturnValue({ checkout: vi.fn() });
     const h = durable();
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     h.state.quota = 5 * MB;
     h.tick();
@@ -440,7 +447,7 @@ describe('launch — disk-pressure protection (C7)', () => {
     const timers = holdCheckoutTimers();
     const h = durable();
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     h.state.quota = 30 * MB; // low: replay stops being persisted
     h.tick();
@@ -472,7 +479,7 @@ describe('launch — disk-pressure protection (C7)', () => {
     const timers = holdCheckoutTimers();
     const h = durable();
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     const pressure = client.getService(DiskPressureToken);
     for (let i = 0; i < 6; i++) {
@@ -493,7 +500,7 @@ describe('launch — disk-pressure protection (C7)', () => {
     const timers = holdCheckoutTimers();
     const h = durable({}, { usage: 0, quota: 30 * MB });
     await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     h.state.quota = 900 * MB;
     h.tick();
@@ -508,7 +515,7 @@ describe('launch — disk-pressure protection (C7)', () => {
     const timers = holdCheckoutTimers();
     const h = durable();
     const client = await launched(h.options);
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     await settle();
     const pressure = client.getService(DiskPressureToken);
     pressure.noteWriteError({ code: 'ENOSPC' });

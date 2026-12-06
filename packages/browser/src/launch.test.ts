@@ -82,6 +82,13 @@ function testDeviceIdLocalStorage(): DeviceIdLocalStorage {
 // Mock the lazy-loaded @bugsee/replay so replay tests don't spin up real rrweb; assert it's wired only when on.
 const { registerReplay } = vi.hoisted(() => ({ registerReplay: vi.fn() }));
 vi.mock('@bugsee/replay', () => ({ registerReplay }));
+/**
+ * How long a `vi.waitFor` for the lazy replay import may poll. Its default is ONE second, and the import is a
+ * condition, not a duration: under concurrent coverage runs it outlasted that second ('Timed out in waitFor',
+ * `launch.visual-reset.test.ts`, the same wait). A hang guard inside the 30 s test timeout; a condition that holds
+ * returns at the next poll.
+ */
+const REPLAY_LOADED = { timeout: 20_000, interval: 10 };
 // Mock the lazy-loaded @bugsee/replay-canvas resolver (opt-in canvas add-on); assert it loads only when on.
 const { createCanvasRecordConfig } = vi.hoisted(() => ({
   createCanvasRecordConfig: vi.fn(() => ({
@@ -1209,7 +1216,7 @@ describe('launch', () => {
           'tok',
           baseOptions({ document: fakeDocument(viewEl('body')), startInBlackout: true }),
         );
-        await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
         const options = registerReplay.mock.calls[0]?.[2] as { blackout: { isActive(): boolean } };
         expect(options.blackout.isActive()).toBe(true);
       });
@@ -1293,7 +1300,7 @@ describe('launch', () => {
         'tok',
         baseOptions({ document: fakeDocument(viewEl('body')) }),
       );
-      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
       const options = registerReplay.mock.calls[0]?.[2] as {
         blackout: { isActive(): boolean };
       };
@@ -4780,7 +4787,7 @@ describe('launch — session replay (lazy)', () => {
   // opt-OUT. `replay: false` is what carries the errors-only guarantees the old default used to carry.
   it('records by DEFAULT — replay is enabled when the option is absent', async () => {
     await launchTracked('tok', domReplayOptions());
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     const call = registerReplay.mock.calls[0] as unknown[];
     expect(typeof (call[0] as { addCaptureProvider?: unknown }).addCaptureProvider).toBe(
       'function',
@@ -4798,7 +4805,7 @@ describe('launch — session replay (lazy)', () => {
     // injected seam. In a real browser nobody passes `document`; it comes off the window.
     const win = Object.assign(fakeWindow().win, { document: fakeDocument(viewEl('body')) });
     await launchTracked('tok', baseOptions({ window: win })); // no `document` option at all
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
   });
 
   it.each([
@@ -4820,7 +4827,7 @@ describe('launch — session replay (lazy)', () => {
       }),
     );
     if (replay === undefined) {
-      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
       await vi.waitFor(async () => {
         const rows = ((await drain(store, 'traces.system')) ?? []).map(
           (e) => e.data as { value: unknown },
@@ -4843,7 +4850,7 @@ describe('launch — session replay (lazy)', () => {
     // proves nothing on its own — what matters is what `{}` RESOLVES to, so run the real resolver over
     // exactly what launch forwards (importActual: this module is mocked for the rest of the file).
     await launchTracked('tok', domReplayOptions());
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     const forwarded = registerReplay.mock.calls[0]?.[2] as Record<string, unknown>;
     const { MEDIA_SELECTOR, resolveReplayMaskingOptions } =
       await vi.importActual<typeof import('@bugsee/replay')>('@bugsee/replay');
@@ -4855,7 +4862,7 @@ describe('launch — session replay (lazy)', () => {
 
   it('does NOT load @bugsee/replay-canvas on the DEFAULT path — canvas stays opt-in', async () => {
     await launchTracked('tok', domReplayOptions());
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(createCanvasRecordConfig).not.toHaveBeenCalled();
     const opts = registerReplay.mock.calls[0]?.[2] as { canvas?: unknown };
     expect(opts.canvas).toBeUndefined();
@@ -4867,7 +4874,7 @@ describe('launch — session replay (lazy)', () => {
       domReplayOptions({ replay: { maskAllText: false, checkoutEveryNms: 5000 } }),
     );
     // The dynamic import resolves on a microtask.
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     const call = registerReplay.mock.calls[0] as unknown[];
     expect(typeof (call[0] as { addCaptureProvider?: unknown }).addCaptureProvider).toBe(
       'function',
@@ -4886,13 +4893,13 @@ describe('launch — session replay (lazy)', () => {
     // production path, or the fix is only reachable from replay's own tests.
     const onError = vi.fn();
     await launchTracked('tok', domReplayOptions({ replay: { blockSelector: 'div[' }, onError }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect((registerReplay.mock.calls[0]?.[2] as { onError?: unknown }).onError).toBe(onError);
   });
 
   it('enables replay with default options when replay is `true`', async () => {
     await launchTracked('tok', domReplayOptions({ replay: true }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(registerReplay.mock.calls[0]?.[2]).toEqual({
       blackout: expect.any(Object),
       checkoutEveryNms: 30_000,
@@ -4934,7 +4941,7 @@ describe('launch — session replay (lazy)', () => {
   ])('replay.canvas=%j is OFF (add-on not loaded) and reported', async (bad) => {
     const onError = vi.fn();
     await launchTracked('tok', domReplayOptions({ replay: { canvas: bad as never }, onError }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(createCanvasRecordConfig).not.toHaveBeenCalled();
     expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeUndefined();
     expect(
@@ -4950,7 +4957,7 @@ describe('launch — session replay (lazy)', () => {
     await expect(
       launchTracked('tok', domReplayOptions({ replay: { canvas: 'yes' as never }, onError })),
     ).resolves.toBeDefined();
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(createCanvasRecordConfig).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalled();
   });
@@ -5005,7 +5012,7 @@ describe('launch — session replay (lazy)', () => {
 
   it('wires canvas when replay.canvas is set — resolves the config + threads it into registerReplay', async () => {
     await launchTracked('tok', domReplayOptions({ replay: { canvas: { fps: 4 } } }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(createCanvasRecordConfig).toHaveBeenCalledWith({ fps: 4 });
     const opts = registerReplay.mock.calls[0]?.[2] as { canvas?: unknown };
     expect(opts.canvas).toEqual({
@@ -5022,7 +5029,7 @@ describe('launch — session replay (lazy)', () => {
 
   it('does NOT load @bugsee/replay-canvas when canvas is off (replay without canvas)', async () => {
     await launchTracked('tok', domReplayOptions({ replay: true }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(createCanvasRecordConfig).not.toHaveBeenCalled();
     const opts = registerReplay.mock.calls[0]?.[2] as { canvas?: unknown };
     expect(opts.canvas).toBeUndefined();
@@ -5030,7 +5037,7 @@ describe('launch — session replay (lazy)', () => {
 
   it('does NOT load @bugsee/replay-canvas when replay.canvas is explicitly false', async () => {
     await launchTracked('tok', domReplayOptions({ replay: { canvas: false } }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(createCanvasRecordConfig).not.toHaveBeenCalled(); // explicit opt-out must not load the add-on
     const opts = registerReplay.mock.calls[0]?.[2] as { canvas?: unknown };
     expect(opts.canvas).toBeUndefined();
@@ -5038,7 +5045,7 @@ describe('launch — session replay (lazy)', () => {
 
   it('forwards blockAllCanvas through to the replay masking options', async () => {
     await launchTracked('tok', domReplayOptions({ replay: { blockAllCanvas: true } }));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     const opts = registerReplay.mock.calls[0]?.[2] as { blockAllCanvas?: boolean };
     expect(opts.blockAllCanvas).toBe(true); // not stripped by the canvas destructure; flows to masking
   });

@@ -389,22 +389,35 @@ describe('reads', () => {
       };
       make('sib', false);
       make('mov', true);
-      await time('sib'); // warm up both layouts (JIT, the fs cache) before anything is kept
-      await time('mov');
       // INTERLEAVED rounds, best of each: both layouts sample the same conditions, and noise only ever ADDS
       // cost, so the cheapest reading is the least contaminated one. A quadratic pairing pays its extra work
-      // on EVERY round, so the minimum cannot hide it. The rounds stop early once 60 s of CPU has been spent:
-      // healthy code needs ~4 s a round, while a quadratic pairing costs ~45 s for ONE moved diagnosis — it
-      // must fail as an assertion with its numbers, not as a test timeout.
+      // on EVERY round, so the minimum cannot hide it. No separate warm-up: round 1 IS the warm-up (JIT, the fs
+      // cache), and the minimum discards its inflated readings.
+      //
+      // BOUNDED, so a regression fails as THIS assertion with its numbers rather than as the test timeout:
+      // another round starts only if one more of the same cost stays inside both a CPU budget and a wall-clock
+      // deadline. Healthy code costs ~4 s CPU a round (≤ ~16 s for all four); a quadratic pairing costs ~45 s
+      // for ONE moved diagnosis, so it stops after the first round (~47 s CPU) and the ratio reports it.
+      const CPU_BUDGET_MS = 40_000;
+      const WALL_DEADLINE_MS = 150_000; // half the 300 s test timeout
+      const wallStart = performance.now();
       let sibling = Number.POSITIVE_INFINITY;
       let moved = Number.POSITIVE_INFINITY;
       let spent = 0;
-      for (let round = 0; round < 5 && spent < 60_000; round++) {
+      for (let round = 0; round < 4; round++) {
+        const roundWall = performance.now();
         const s = await time('sib');
         const m = await time('mov');
         spent += s + m;
         sibling = Math.min(sibling, s);
         moved = Math.min(moved, m);
+        const lastWall = performance.now() - roundWall;
+        if (
+          spent + (s + m) > CPU_BUDGET_MS ||
+          performance.now() - wallStart + lastWall > WALL_DEADLINE_MS
+        ) {
+          break; // one more round of this cost would not fit
+        }
       }
       // measured: ~2x (each map is read to index it and again to validate it); the old per-bundle scan was ~5x and growing
       expect(moved / sibling, `moved ${moved} ms vs sibling ${sibling} ms`).toBeLessThan(3);
