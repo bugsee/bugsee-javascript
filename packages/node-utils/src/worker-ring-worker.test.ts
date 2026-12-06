@@ -102,28 +102,34 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
     // CONCURRENTLY with the next burst (its interval-driven drain loop keeps running), so the race window is unchanged;
     // what changed is that every pause now ends with a drained ring, so each burst leaves a ring's worth
     // of survivors however slowly the worker was scheduled.
+    //
+    // ONE budget shared by all twenty waits (not one per wait): with the 3 s final flush it stays inside
+    // the 30 s test timeout, so a worker that never drains fails on the assertions below, not as a timeout.
     const ctl = new BigInt64Array(control);
+    const drainDeadline = Date.now() + 20_000;
     const drained = async (): Promise<void> => {
-      const deadline = Date.now() + 5_000;
-      while (Atomics.load(ctl, 0) < Atomics.load(ctl, 1) && Date.now() < deadline) {
+      while (Atomics.load(ctl, 0) < Atomics.load(ctl, 1) && Date.now() < drainDeadline) {
         await sleep(1);
       }
     };
     const N = 4000;
-    for (let id = 1; id <= N; id++) {
-      const s = `${id}:${String(id).padStart(10, '0')}\n`; // id, colon, the SAME id padded → self-check
-      const b = enc.encode(s);
-      const v = p.reserve(b.length);
-      if (v === null) continue; // transiently undroppable (consumer mid-read) — skip
-      v.set(b);
-      p.commit(encodePathId(0, 0), b.length);
-      if (id % 200 === 0) {
-        await sleep(1); // let the worker drain concurrently (maximize the race window)
-        await drained();
+    try {
+      for (let id = 1; id <= N; id++) {
+        const s = `${id}:${String(id).padStart(10, '0')}\n`; // id, colon, the SAME id padded → self-check
+        const b = enc.encode(s);
+        const v = p.reserve(b.length);
+        if (v === null) continue; // transiently undroppable (consumer mid-read) — skip
+        v.set(b);
+        p.commit(encodePathId(0, 0), b.length);
+        if (id % 200 === 0) {
+          await sleep(1); // let the worker drain concurrently (maximize the race window)
+          await drained();
+        }
       }
+      worker.flushAndWait(3000); // drain the residual
+    } finally {
+      worker.stop(); // also when the test times out or throws mid-loop: no worker thread is left running
     }
-    worker.flushAndWait(3000); // drain the residual
-    worker.stop();
 
     const text = readFileSync(diskPath(root, 0, 'log'), 'utf8');
     const lines = text.split('\n').filter(Boolean);
