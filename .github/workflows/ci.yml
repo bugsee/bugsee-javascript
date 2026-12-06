@@ -241,7 +241,7 @@ jobs:
           - shard: nextjs-rest
             package: '@bugsee/nextjs-e2e'
             args: --exclude test/source-maps.e2e.ts --exclude test/clean-install.e2e.ts
-            browsers: ''
+            browsers: chromium # what source-maps uses: a new nextjs-e2e file lands here first
           - shard: nuxt
             package: '@bugsee/nuxt-e2e'
             args: ''

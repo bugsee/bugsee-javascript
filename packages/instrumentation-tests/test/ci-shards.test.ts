@@ -106,6 +106,24 @@ function turboSelects(task: string, filter: string): string[] {
     .map((t) => t.package);
 }
 
+/** The e2e files vitest would run in `pkgDir` (`include: ['test/**\/*.e2e.ts']`), relative to it. */
+function e2eFiles(pkgDir: string): string[] {
+  return (readdirSync(join(pkgDir, 'test'), { recursive: true }) as string[])
+    .filter((f) => f.endsWith('.e2e.ts'))
+    .map((f) => `test/${f}`);
+}
+
+/** The Playwright engines a source file imports as VALUES (`type` imports launch nothing). */
+function enginesOf(source: string): string[] {
+  const engines: string[] = [];
+  for (const m of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'playwright'/g)) {
+    for (const name of (m[1] as string).split(',').map((n) => n.trim())) {
+      if (/^(chromium|firefox|webkit)$/.test(name)) engines.push(name);
+    }
+  }
+  return engines;
+}
+
 const sorted = (xs: Iterable<string>): string[] => [...xs].sort();
 
 /** Runs an aggregator's step script with `needs` as given, returning the exit status. */
@@ -181,6 +199,27 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
         expect(existsSync(join(root, dir, file)), `${name}/${file}`).toBe(true);
       expect(sorted(rests[0]?.excludes ?? [])).toEqual(sorted(files));
     }
+  });
+
+  it('e2e: every shard installs each browser engine its files launch', () => {
+    const job = workflow().jobs['e2e-suite'] as Job;
+    const ws = workspace();
+    let launching = 0;
+    for (const s of job.strategy?.matrix.include ?? []) {
+      const dir = ws.get(s.package as string)?.dir as string;
+      const { files } = parseArgs(s.args as string);
+      // A package's rest (or whole) shard is where a NEW file lands first, so it installs every engine the package uses.
+      const runs = files.length > 0 ? files : e2eFiles(join(root, dir));
+      const needed = new Set(runs.flatMap((f) => enginesOf(read(join(dir, f)))));
+      if (needed.size > 0) launching += 1;
+      const installed = (s.browsers as string).split(' ').filter(Boolean);
+      for (const engine of needed) {
+        expect(installed, `${s.shard} launches ${engine} but does not install it`).toContain(
+          engine,
+        );
+      }
+    }
+    expect(launching, 'no shard launches a browser: the scan reads nothing').toBeGreaterThan(1);
   });
 
   it('the aggregators keep the required names and need every other job', () => {
