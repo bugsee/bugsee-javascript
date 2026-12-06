@@ -63,7 +63,7 @@ export interface RecoverInstancesOptions {
    * Absent → native recovery is skipped.
    */
   nativeCrashSource?: NativeCrashSource;
-  /** Now (ms) for the heartbeat-staleness check. Default Date.now. */
+  /** Now (ms) for the heartbeat-staleness check and the recovered-blob TTL. Default Date.now. */
   now?: () => number;
   /** How long an alive-pid subtree may be heartbeat-stale before reclaim. Default DEFAULT_PATIENT_MS. */
   patientMs?: number;
@@ -96,6 +96,7 @@ async function drainBundles(
   store: BundleStore,
   uploadPipeline: UploadPipeline,
   onError: (error: unknown) => void,
+  now: () => number,
 ): Promise<void> {
   for (const id of store.list()) {
     const bytes = store.read(id);
@@ -115,10 +116,7 @@ async function drainBundles(
     // The durable TTL, applied HERE because nothing else reaches these blobs: this launch's own recover() pass
     // ran before the scan, and the instance sweep keys on the subtree's (fresh) heartbeat. An unknown staging time
     // (an older frame) is never expired — same rule as `recoverPass`.
-    if (
-      firstSeenMs !== undefined &&
-      Date.now() - firstSeenMs > DEFAULT_DURABLE_RETENTION.maxAgeMs
-    ) {
+    if (firstSeenMs !== undefined && now() - firstSeenMs > DEFAULT_DURABLE_RETENTION.maxAgeMs) {
       uploadPipeline.drop('retention_expired', 'issue'); // announced, not silent
       store.remove(id);
       continue;
@@ -343,7 +341,12 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
     // earlier one, and the scan's own directory order would decide whether it duplicated.
     for (const { sub } of claimed) {
       try {
-        await drainBundles(createNodeBundleStore(join(sub, 'pending')), replay.pipeline, onError);
+        await drainBundles(
+          createNodeBundleStore(join(sub, 'pending')),
+          replay.pipeline,
+          onError,
+          now,
+        );
       } catch (error) {
         onError(error); // a failed subtree is left in place to retry on a later launch
       }
