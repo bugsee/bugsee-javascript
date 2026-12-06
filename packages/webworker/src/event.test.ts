@@ -39,7 +39,7 @@ describe('withBugseeEvent', () => {
         throw boom;
       })(event),
     ).toThrow('sw boom');
-    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught', uncaught: true }); // rethrown: a crash
     await settle();
     expect(flush).toHaveBeenCalledTimes(1);
   });
@@ -53,7 +53,7 @@ describe('withBugseeEvent', () => {
     })(event);
     expect(logException).not.toHaveBeenCalled(); // not yet — the rejection settles async
     await settle();
-    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught' }); // swallowed: not a crash
     expect(flush).toHaveBeenCalledTimes(1); // flushed AFTER capturing the rejection
   });
 

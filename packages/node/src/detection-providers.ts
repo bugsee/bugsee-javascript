@@ -122,6 +122,7 @@ class UncaughtExceptionProvider extends NodeProcessDetectionProvider {
         summary,
         ...(description !== undefined ? { description } : {}),
         ...(crash !== undefined ? { crash } : {}),
+        thrown, // the object itself: one already reported with logException is not reported again
       }),
     );
   }
@@ -164,6 +165,7 @@ class UnhandledRejectionProvider extends NodeProcessDetectionProvider {
         description,
         ...(crash !== undefined ? { crash } : {}),
         ...(label !== undefined ? { labels: [label] } : {}),
+        thrown, // the object itself: one already reported with logException is not reported again
       }),
     );
   }

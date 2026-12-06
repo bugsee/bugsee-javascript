@@ -103,6 +103,21 @@ export interface ReportingRequestInit {
   attachments?: readonly ReportAttachment[];
   /** Application-supplied attachments (see {@link Report.userAttachments}). */
   userAttachments?: readonly ReportAttachmentInput[];
+  /**
+   * The thrown value this report describes (a detector's `event.error` / rejection reason). Kept OFF the
+   * request (see {@link thrownValueOf}): the client uses it only to tell whether `logException` already
+   * reported this very object, so one thrown error is one report.
+   */
+  thrown?: unknown;
+}
+
+// The thrown value a request was built from, out-of-band like `derivedSeverity` below, so it is never
+// serialized into a marker or a bundle and the request shape is unchanged.
+const thrownValues = new WeakMap<ReportingRequest, unknown>();
+
+/** The thrown value `request` was created from (`ReportingRequestInit.thrown`); `undefined` when none. */
+export function thrownValueOf(request: ReportingRequest): unknown {
+  return thrownValues.get(request);
 }
 
 const defaultGenerateId = (): string =>
@@ -174,5 +189,7 @@ export function createReportingRequest(
   if (init.severity === undefined) {
     derivedSeverity.add(report);
   }
-  return { id, source: init.source, report };
+  const request: ReportingRequest = { id, source: init.source, report };
+  thrownValues.set(request, init.thrown);
+  return request;
 }

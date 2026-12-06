@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkOrSetAlreadyCaught } from './dedup';
+import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS, isAlreadyCaught } from './dedup';
 
 describe('checkOrSetAlreadyCaught', () => {
   it('reports false on first sight of an error and true thereafter', () => {
@@ -40,20 +40,79 @@ describe('checkOrSetAlreadyCaught', () => {
     expect(checkOrSetAlreadyCaught(value)).toBe(false);
   });
 
-  it('does not throw and reports false for a frozen object (untaggable)', () => {
-    const frozen = Object.freeze({ msg: 'x' });
-    expect(() => checkOrSetAlreadyCaught(frozen)).not.toThrow();
+  it('dedups a frozen object too (nothing is written onto it)', () => {
+    const frozen = Object.freeze(new Error('frozen'));
     expect(checkOrSetAlreadyCaught(frozen)).toBe(false);
-    expect(checkOrSetAlreadyCaught(frozen)).toBe(false); // still can't tag -> still false
+    expect(checkOrSetAlreadyCaught(frozen)).toBe(true);
   });
 
-  it('adds the tag as a non-enumerable symbol that does not leak when cloning the error', () => {
+  it('dedups a Proxy whose every trap throws, without touching it', () => {
+    const trap = (name: string) => () => {
+      throw new Error(`${name} trap`);
+    };
+    const hostile = new Proxy(new Error('hostile'), {
+      get: trap('get'),
+      has: trap('has'),
+      defineProperty: trap('defineProperty'),
+      getOwnPropertyDescriptor: trap('getOwnPropertyDescriptor'),
+    });
+    expect(checkOrSetAlreadyCaught(hostile)).toBe(false);
+    expect(checkOrSetAlreadyCaught(hostile)).toBe(true);
+  });
+
+  it('leaves no mark on the error object itself, so a clone is a different instance', () => {
     const err = Object.assign(new Error('boom'), { extra: 1 });
     checkOrSetAlreadyCaught(err);
-    expect(Object.keys(err)).toEqual(['extra']); // string keys unaffected
-    expect(Object.getOwnPropertySymbols(err).length).toBe(1); // the hidden tag exists on the error
-    // enumerable:false means a spread/Object.assign clone does NOT carry the tag along.
-    const clone = { ...err };
-    expect(Object.getOwnPropertySymbols(clone)).toEqual([]);
+    expect(Object.keys(err)).toEqual(['extra']);
+    expect(Object.getOwnPropertySymbols(err)).toEqual([]);
+    expect(checkOrSetAlreadyCaught({ ...err })).toBe(false);
+  });
+});
+
+describe('isAlreadyCaught', () => {
+  it('answers without marking', () => {
+    const err = new Error('peek');
+    expect(isAlreadyCaught(err)).toBe(false);
+    expect(isAlreadyCaught(err)).toBe(false);
+    expect(checkOrSetAlreadyCaught(err)).toBe(false);
+    expect(isAlreadyCaught(err)).toBe(true);
+  });
+
+  it.each([
+    ['string', 'oops'],
+    ['null', null],
+    ['undefined', undefined],
+  ])('is false for a %s value even after a check', (_label, value) => {
+    checkOrSetAlreadyCaught(value);
+    expect(isAlreadyCaught(value)).toBe(false);
+  });
+});
+
+describe('the dedup window', () => {
+  it('is one propagation long: within it the same instance is caught, after it it is a new occurrence', () => {
+    const err = new Error('reused');
+    expect(checkOrSetAlreadyCaught(err, 1_000)).toBe(false);
+    expect(checkOrSetAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS)).toBe(true);
+    expect(isAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS)).toBe(true);
+    expect(isAlreadyCaught(err, 1_001 + INSTANCE_DEDUP_WINDOW_MS)).toBe(false);
+    expect(checkOrSetAlreadyCaught(err, 1_001 + INSTANCE_DEDUP_WINDOW_MS)).toBe(false); // re-marked here
+    expect(checkOrSetAlreadyCaught(err, 1_002 + INSTANCE_DEDUP_WINDOW_MS)).toBe(true);
+  });
+
+  it('a hit does not extend the window (a steady re-throw is still reported once per window)', () => {
+    const err = new Error('steady');
+    checkOrSetAlreadyCaught(err, 0);
+    expect(checkOrSetAlreadyCaught(err, INSTANCE_DEDUP_WINDOW_MS - 1)).toBe(true);
+    expect(checkOrSetAlreadyCaught(err, INSTANCE_DEDUP_WINDOW_MS + 1)).toBe(false);
+  });
+
+  it('a clock that stepped BACK still counts as the same propagation', () => {
+    const err = new Error('skew');
+    checkOrSetAlreadyCaught(err, 5_000);
+    expect(checkOrSetAlreadyCaught(err, 4_000)).toBe(true);
+  });
+
+  it('is ten seconds', () => {
+    expect(INSTANCE_DEDUP_WINDOW_MS).toBe(10_000);
   });
 });

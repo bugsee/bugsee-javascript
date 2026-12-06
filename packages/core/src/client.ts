@@ -68,7 +68,7 @@ import {
   stackOf,
   stackWithHeader,
 } from './crash';
-import { checkOrSetAlreadyCaught } from './dedup';
+import { checkOrSetAlreadyCaught, identifiable, isAlreadyCaught } from './dedup';
 import { createDetectionCoordinator } from './detection-coordinator';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createEnvironment } from './environment';
@@ -113,6 +113,7 @@ import {
   parseSeverityName,
   type ReportAttachmentInput,
   type ReportingRequest,
+  thrownValueOf,
 } from './reporting';
 import { type ContextProvider, ContextProviderToken, type RequestContext } from './request-context';
 import type { ServiceRegistrar, ServiceResolver } from './services';
@@ -154,6 +155,7 @@ const globalTimers = globalThis as unknown as {
   setInterval(cb: () => void, ms: number): unknown;
   clearInterval(handle: unknown): void;
 };
+
 /** The default scheduler: the global timers, unref'd where supported. */
 export const defaultScheduler: Scheduler = {
   setInterval: (callback, ms) => {
@@ -268,6 +270,13 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
   callSiteStack?: string;
   /** Lines appended to the report description (a framework's component stack for a value that cannot carry a `cause`). */
   extraDescription?: string;
+  /**
+   * The caller RETHROWS the error to the host, where nothing catches it (a Service Worker event handler): report
+   * it as the crash it is — trigger `crash`, `handled: false`, the crash severity default, mechanism `uncaught`
+   * unless given — exactly what the global detector would file, which then skips the same object. Ignored while
+   * crash detection is off (`detectCrashes: false`): the report keeps the handled error shape.
+   */
+  uncaught?: boolean;
 }
 
 /**
@@ -794,6 +803,14 @@ function arrayCapture(
 export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const clock = options.clock ?? createSystemClock();
   const isEnabled = options.isEnabled ?? (() => true);
+  const crashDetectionOn = (): boolean => {
+    try {
+      return isEnabled(BugseeOption.DetectCrash);
+    } catch (error) {
+      onErrorSafe(error);
+      return false;
+    }
+  };
   const onError = options.onError ?? (() => {});
   // `onError` is the raw user callback, and the sites below call it from PROMISE callbacks where a throw
   // would surface as an unhandled rejection in the host application. Reporting a failure must never
@@ -924,6 +941,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // The handler's `after` as it stood at submit: the handler that ran `before` is the one that runs `after`,
   // even if the app replaces it while the report waits for assembly.
   const reportAfter = new WeakMap<ReportingRequest, NonNullable<ReportHandler['after']>>();
+  const noAfter: NonNullable<ReportHandler['after']> = () => {}; // an explicit "no after" for one pairing
+  // The report logException submitted for a thrown object, so a crash detector that meets the same object can
+  // UPGRADE it (upgradeToCrash) instead of filing a second report; and the reports whose assembly has begun
+  // reading them, after which an upgrade would no longer reach the bundle.
+  // `null`: this client VETOED its report of the object (stay quiet behind the veto); absent: not this client's.
+  const takenReports = new WeakMap<object, ReportingRequest | null>();
+  const assemblyStarted = new WeakSet<ReportingRequest>();
+  const derivedAtSubmit = new WeakSet<ReportingRequest>();
+  const upgrading = new WeakSet<ReportingRequest>(); // an upgrade decision is open (its filters are running)
   const liveIdentity = (): ReportIdentity => ({
     attributes: environment.getAllAttributes(),
     userIdentifier: environment.getUserIdentifier(),
@@ -1181,6 +1207,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       try {
         bundle = await assembleReport(request);
       } catch (error) {
+        assemblyStarted.add(request); // nothing ships for it: a crash detector must file its own crash
         lifecycle.emit(LifecycleEvents.ReportAssemblyFailed, { reportId: request.id, error });
         throw error;
       }
@@ -1220,6 +1247,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // assembly has not started. The handler may still mutate the request (labels, attributes,
       // attachments) and the bundle below carries the result. Reaching here is what "created" means, so a
       // veto, a missing pipeline, a queue overflow and a failed capture drain never call it.
+      assemblyStarted.add(request); // from here the report is being read: too late to upgrade it
       const afterHandler = reportAfter.get(request) ?? filters.report?.after;
       const beforeAfter =
         afterHandler !== undefined ? reportChangeSignature(request.report) : undefined;
@@ -1237,22 +1265,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // Only when `after` actually changed the report: an unreadable report counts as changed.
       if (
         afterHandler !== undefined &&
-        reportMarkers !== undefined &&
         (beforeAfter === undefined || beforeAfter !== reportChangeSignature(request.report))
       ) {
-        try {
-          const rewritten = reportMarkers.store.put({
-            generation: reportMarkers.generation,
-            request: encodeRequestForMarker(limitAttachmentsForMarker(request)),
-            attributes: identity.attributes,
-            userIdentifier: identity.userIdentifier,
-          });
-          if (isThenable(rewritten)) {
-            Promise.resolve(rewritten).catch(onErrorSafe);
-          }
-        } catch (error) {
-          onErrorSafe(error);
-        }
+        rewriteMarker(request, identity);
       }
       // Stamp the incident's id onto the bundle (NOT onto `request.json` — this never goes on the wire).
       // The durable queue writes it into its frame header, which is the only thing that later lets
@@ -1507,6 +1522,167 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // retire it once the incident is genuinely accounted for. All marker I/O is guarded; it must never
   // block or throw the capture path.
   const reportMarkers = options.reportMarkers;
+  // Replace an incident's recovery marker (same id) with the report as it is NOW.
+  const rewriteMarker = (
+    request: ReportingRequest,
+    identity: ReportIdentity = reportIdentity.get(request) ?? liveIdentity(),
+  ): void => {
+    if (reportMarkers === undefined) {
+      return;
+    }
+    try {
+      const rewritten = reportMarkers.store.put({
+        generation: reportMarkers.generation,
+        request: encodeRequestForMarker(limitAttachmentsForMarker(request)),
+        attributes: identity.attributes,
+        userIdentifier: identity.userIdentifier,
+      });
+      if (isThenable(rewritten)) {
+        Promise.resolve(rewritten).catch(onErrorSafe);
+      }
+    } catch (error) {
+      onErrorSafe(error);
+    }
+  };
+  // A crash detector met an object logException already reported: the error was NOT handled after all, it
+  // escaped to the top (the app's `catch { logException(e); throw e }`). While that report is still unread by
+  // assembly, make it the crash it turned out to be — trigger and mechanism from the detector, `handled: false`,
+  // and the crash severity when the error one was only the default — so the incident keeps its crash semantics
+  // AND stays one report. Returns whether the crash is accounted for. It is NOT when that report has already been
+  // read (assembly began, or an injected pipeline serialized it at hand-off): then the caller files the
+  // detector's crash as well — a crash is never lost to the dedup, even at the price of a second report.
+  // Contained: a detector must never throw because an upgrade failed.
+  // The crash passes the app's entry filters (ignore rules, then `before`) as the detector's own report would have,
+  // but on a DETACHED candidate (copies of the pending report and its mutable parts), so a veto, or a handler that
+  // scribbles on the candidate and then vetoes, leaves the pending error untouched. An accepted candidate (or the copy
+  // `before` returned) is adopted onto the in-flight request, which is the one that ships: only the fields that
+  // differ are written, and each completed write is reverted on its own if a later one is refused (a handler froze
+  // part of the report), so the shipped report never says `crash` in one field and `error` in another.
+  const upgradeToCrash = (thrown: unknown, detected: ReportingRequest): boolean => {
+    const taken = identifiable(thrown) ? takenReports.get(thrown) : undefined;
+    if (taken === undefined) {
+      return false; // claimed, but not by this client (another client, a relaunch): this detector files its report
+    }
+    if (taken === null) {
+      return true; // this client vetoed its report of the object: stay quiet behind the veto
+    }
+    if (detected.source.type !== 'crash') {
+      return true; // only a crash detector changes what the incident was
+    }
+    const reverts: Array<() => void> = [];
+    let deciding = false;
+    try {
+      const { report } = taken;
+      if (report.type === 'crash') {
+        return true; // the one report already is the crash
+      }
+      if (assemblyStarted.has(taken)) {
+        return false;
+      }
+      if (upgrading.has(taken)) {
+        return true; // a detection nested in the crash filters below: the open decision is the one that counts
+      }
+      upgrading.add(taken);
+      deciding = true;
+      const fields = report as unknown as Record<string, unknown>;
+      // Every own field, a non-enumerable one included: the serializer reads them by name, so a crash-time scrub must
+      // see (and be able to drop) each of them.
+      const own = Object.fromEntries(
+        Object.getOwnPropertyNames(fields).map((key) => [key, fields[key]]),
+      ) as unknown as typeof report;
+      const { crash, severity } = report;
+      const candidate: ReportingRequest = {
+        ...taken,
+        source: { ...detected.source },
+        report: {
+          ...own,
+          type: 'crash',
+          labels: [...report.labels],
+          attributes: { ...report.attributes },
+          signatures: [...report.signatures],
+          ...(report.attachments !== undefined ? { attachments: [...report.attachments] } : {}),
+          ...(report.userAttachments !== undefined
+            ? { userAttachments: [...report.userAttachments] }
+            : {}),
+          ...(crash !== undefined
+            ? { crash: 'handled' in crash ? { ...crash, handled: false } : { ...crash } }
+            : {}),
+          severity:
+            derivedAtSubmit.has(taken) && severity === errorPriority ? crashPriority : severity,
+        },
+      };
+      // A fresh object, so the default-severity stamp does not re-apply: the severity is settled above.
+      const accepted = applyReportBefore(candidate);
+      if (accepted === null) {
+        return true; // the app drops this crash: the error stays exactly as it was
+      }
+      const write = (target: Record<string, unknown>, key: string, value: unknown): void => {
+        const had = Object.hasOwn(target, key);
+        const previous = target[key];
+        target[key] = value;
+        reverts.push(() => {
+          if (had) {
+            target[key] = previous;
+          } else {
+            delete target[key];
+          }
+        });
+      };
+      const remove = (target: Record<string, unknown>, key: string): void => {
+        const previous = target[key];
+        delete target[key]; // strict mode: a key the report refuses to drop throws here
+        reverts.push(() => {
+          target[key] = previous;
+        });
+      };
+      const next = accepted.report as unknown as Record<string, unknown>;
+      for (const key of Object.getOwnPropertyNames(fields)) {
+        if (!Object.hasOwn(next, key)) {
+          remove(fields, key);
+        }
+      }
+      for (const [key, value] of Object.entries(next)) {
+        if (fields[key] !== value) {
+          write(fields, key, value);
+        }
+      }
+      write(taken as unknown as Record<string, unknown>, 'source', accepted.source);
+      // The handler whose `before` accepted the crash is the one whose `after` runs at assembly (none, if it has none).
+      reportAfter.set(taken, filters.report?.after ?? noAfter);
+      rewriteMarker(taken);
+      return true;
+    } catch (error) {
+      onErrorSafe(error); // a report that refuses the upgrade: leave it as it was, and file the crash as well
+      for (const revert of reverts.reverse()) {
+        neverThrow(revert, onErrorSafe);
+      }
+      return false;
+    } finally {
+      if (deciding) {
+        upgrading.delete(taken);
+      }
+    }
+  };
+  // Claim a thrown object for the dedup window: true when it is already taken. Every claim this client makes ends in
+  // `takeReport` (its report) or `takeVeto` (none), so an earlier occurrence's entry never outlives a new claim.
+  const claim = (thrown: unknown): boolean => checkOrSetAlreadyCaught(thrown, clock.monotonicNow());
+  const takeVeto = (thrown: unknown): void => {
+    if (identifiable(thrown)) {
+      takenReports.set(thrown, null);
+    }
+  };
+  // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
+  // late for that, file its crash once). `derived`: its severity was the per-type default before the handler ran,
+  // tracked per submitted request so a handler that returns a COPY keeps the default's provenance.
+  const takeReport = (thrown: unknown, handled: ReportingRequest, derived: boolean): void => {
+    if (!identifiable(thrown)) {
+      return;
+    }
+    takenReports.set(thrown, handled);
+    if (derived) {
+      derivedAtSubmit.add(handled);
+    }
+  };
   const submitReport = (handled: ReportingRequest): Promise<UploadResult> => {
     // Capture the active request context NOW (submit is synchronous in the originating async context);
     // assembly runs detached/queued later, so it reads this snapshot from the WeakMap rather than a
@@ -1583,13 +1759,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             )
           : true;
       } catch (error) {
-        onError(error);
+        onErrorSafe(error); // a throwing onError must not stop the report reaching its pipeline
         markerDurable = false;
       }
     }
     if (options.triggerPipeline !== undefined) {
       // An injected pipeline (Electron renderer, WebView) never goes through `assembleReport`, which is where
-      // `after` runs for the built one. The report exists and `before` has had its say: same moment.
+      // `after` runs for the built one. The report exists and `before` has had its say: same moment. It may
+      // also SERIALIZE the request right here, so from now on an upgrade could not reach what is sent.
+      assemblyStarted.add(handled);
       neverThrow(() => filters.report?.after?.(handled), onErrorSafe);
     }
     const result = track(triggerPipeline?.report(handled) ?? Promise.resolve({ ok: false }));
@@ -1597,6 +1775,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     // report must never be able to break it. (The report handler's `after` is NOT here: it runs before
     // assembly, see `assembleReport`.)
     const onSettled = (settled: UploadResult | undefined): void => {
+      // Settled without being read (the queue refused it): nothing will ship it, so it must not be upgraded.
+      assemblyStarted.add(handled);
       try {
         if (settled !== undefined && assembledReports.has(handled)) {
           const data = { reportId: handled.id, result: settled };
@@ -1849,20 +2029,25 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (stopped || killed) {
         return Promise.resolve({ ok: false });
       }
-      // Instance dedup: a re-capture of the same thrown object is a no-op.
-      if (checkOrSetAlreadyCaught(error)) {
+      // Instance dedup: a re-capture of the same thrown object — by logException or by a detector (see the
+      // detection sink in launch) — is a no-op.
+      if (isAlreadyCaught(error, clock.monotonicNow())) {
         return Promise.resolve({ ok: false });
       }
-      // Storm self-protection: drop beyond the rolling capture rate.
+      // Storm self-protection: drop beyond the rolling capture rate. A dropped error is NOT recorded as
+      // caught, so a detector that meets it next (a wrapper rethrew it) still reports it.
       if (!rateLimiter.tryAcquire()) {
         return Promise.resolve({ ok: false });
       }
+      // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
+      // skip this object, and the incident would have no report at all. Hence `onErrorSafe` throughout.
+      claim(error);
       // The caller's catch block is still on the stack RIGHT HERE and nowhere after here. Isolated: a
       // platform failing to read the live scope must never cost the report it was decorating.
       try {
         options.onReportSite?.(error);
       } catch (reportSiteError) {
-        onError(reportSiteError);
+        onErrorSafe(reportSiteError);
       }
       const message = isErrorLike(error) ? stringField(error, 'message') : describeThrown(error);
       // Structured crash.json: built from the Error's stack + per-frame debug-ids. handled: true —
@@ -1881,9 +2066,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
               options.stackParser ?? parseV8Stack,
               exceptionOptions?.callSite?.sdkFrames,
             );
+      // Only while crash detection is on: `detectCrashes: false` is an opt-out of crash reports, so a wrapper's
+      // rethrow then stays the handled error it always was. A gate that cannot answer counts as off (as it does for
+      // the crash detectors, which it would not start).
+      const uncaught = exceptionOptions?.uncaught === true && crashDetectionOn();
       const crash = buildCrashJson(error, {
         parseStack: options.stackParser,
-        handled: true,
+        handled: !uncaught,
         ...(options.enrichFrames !== undefined ? { enrichFrames: options.enrichFrames } : {}),
         ...(syntheticFrames !== undefined ? { syntheticFrames } : {}),
         ...(exceptionOptions?.callSiteStack !== undefined ? { markerLeads: true } : {}),
@@ -1914,9 +2103,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       const domain = exceptionOptions?.domain;
       if (domain !== undefined) {
         if (typeof domain === 'string' && domain !== '') {
-          crashOptions.domain = capDomain(domain, onError);
+          crashOptions.domain = capDomain(domain, onErrorSafe);
         } else {
-          onError(
+          onErrorSafe(
             new Error('logException: ignoring invalid `domain` (expected a non-empty string)'),
           );
         }
@@ -1926,16 +2115,18 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         if (Number.isInteger(skipFrames) && skipFrames >= 0) {
           crashOptions.skipFrames = skipFrames;
         } else {
-          onError(
+          onErrorSafe(
             new Error(
               'logException: ignoring invalid `skipFrames` (expected a non-negative integer)',
             ),
           );
         }
       }
-      applyExceptionOptions(crash, crashOptions, onError);
+      applyExceptionOptions(crash, crashOptions, onErrorSafe);
       const request = createReportingRequest({
-        source: { type: 'error', mechanism: exceptionOptions?.mechanism ?? 'programmatic' },
+        source: uncaught
+          ? { type: 'crash', mechanism: exceptionOptions?.mechanism ?? 'uncaught' }
+          : { type: 'error', mechanism: exceptionOptions?.mechanism ?? 'programmatic' },
         summary: message,
         ...(description !== undefined ? { description } : {}),
         ...(crash !== undefined ? { crash } : {}),
@@ -1944,10 +2135,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           : {}),
         ...(exceptionOptions?.labels !== undefined ? { labels: exceptionOptions.labels } : {}),
       });
+      const derived = hasDefaultSeverity(request.report);
       const handled = applyReportBefore(request);
       if (handled === null) {
+        takeVeto(error); // a crash detector meeting this object stays quiet behind the veto
         return Promise.resolve({ ok: false }); // vetoed by the report handler
       }
+      takeReport(error, handled, derived); // a crash detector meeting this object may still upgrade it
       return submitReport(handled);
     },
 
@@ -2130,10 +2324,23 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       try {
         detectionCoordinator.start(context, isEnabled, (request) => {
-          const handled = applyReportBefore(request);
-          if (handled !== null) {
-            void submitReport(handled);
+          // One thrown object is one report: a wrapper that captured it with logException and rethrew it
+          // (withBugseeEvent) hands the SAME object to the global error detector, whose report would be a
+          // second issue (a different type). Read off the ORIGINAL request, before a handler can replace it.
+          const thrown = thrownValueOf(request);
+          if (claim(thrown) && upgradeToCrash(thrown, request)) {
+            return;
           }
+          const derived = hasDefaultSeverity(request.report);
+          const handled = applyReportBefore(request);
+          if (handled === null) {
+            takeVeto(thrown);
+            return;
+          }
+          // A rejection report may still be upgraded by a later crash of the same object; a crash filed because the
+          // upgrade came too late now is the one report, so a repeat detection stays quiet.
+          takeReport(thrown, handled, derived);
+          void submitReport(handled);
         });
       } catch (error) {
         /* v8 ignore next 2 -- belt and braces: the coordinator isolates provider and gate failures */

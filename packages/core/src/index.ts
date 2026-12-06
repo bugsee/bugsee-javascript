@@ -337,6 +337,7 @@ export {
   type ReportingRequestInit,
   type ReportingSource,
   type ReportingTriggerType,
+  thrownValueOf,
 } from './reporting';
 export {
   type ContextProvider,

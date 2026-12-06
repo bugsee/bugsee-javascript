@@ -72,9 +72,15 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
     typeof options === 'function' ? { onError: options } : (options ?? {});
   const onError = resolved.onError;
   const flushTimeoutMs = resolved.flushTimeoutMs ?? SW_FLUSH_TIMEOUT_MS;
-  const capture = (error: unknown): void => {
+  // `rethrown`: the error goes on to the host uncaught, so it is reported as the crash it is (what the global
+  // `error` detector would file, which then skips the same object). A swallowed async rejection is not.
+  const capture = (error: unknown, rethrown = false): void => {
     neverThrow(
-      () => asInternalClient(client).logException(error, { mechanism: 'uncaught' }),
+      () =>
+        asInternalClient(client).logException(
+          error,
+          rethrown ? { mechanism: 'uncaught', uncaught: true } : { mechanism: 'uncaught' },
+        ),
       onError,
     );
   };
@@ -115,8 +121,11 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
         keepAlive(event, flushed());
       }
     } catch (error) {
-      // A synchronous throw: capture + flush (kept alive) + rethrow so the platform still sees the failure.
-      capture(error);
+      // A synchronous throw: capture + flush (kept alive) + rethrow so the platform still sees the failure. The
+      // rethrow reaches the scope's global `error` detector with this same object; the client's instance dedup
+      // makes that a no-op, so one thrown error stays one report (unless the capture rate limit dropped the
+      // logException above: then the detector's report is the only one).
+      capture(error, true);
       keepAlive(event, flushed());
       throw error;
     }
