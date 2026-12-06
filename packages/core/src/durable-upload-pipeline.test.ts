@@ -1275,6 +1275,135 @@ describe('createDurableUploadPipeline — draining a burst the pipeline refused'
     expect(map.size).toBe(0); // every durable copy dropped once delivered
   });
 
+  it('suspend() forwards to the wrapped pipeline and keeps the pump from handing over the next staged bundle', async () => {
+    const { store, map } = memStore();
+    // One slot, held by the first upload until suspend() ends it; anything else is refused for capacity.
+    let endInFlight: ((r: UploadResult) => void) | undefined;
+    const enqueue = vi.fn<UploadPipeline['enqueue']>(() =>
+      endInFlight === undefined
+        ? new Promise<UploadResult>((resolve) => {
+            endInFlight = resolve;
+          })
+        : Promise.resolve({
+            ok: false,
+            error: new BugseeError('upload queue overflow', QUEUE_OVERFLOW_CODE),
+          }),
+    );
+    const suspend = vi.fn(() => {
+      // The wrapped pipeline's suspend ends its in-flight operation as a retryable failure.
+      endInFlight?.({ ok: false, error: new BugseeError('aborted', 0) });
+    });
+    const durable = createDurableUploadPipeline({
+      pipeline: { enqueue, flush: async () => true, drop: () => {}, suspend },
+      store,
+    });
+    const first = durable.enqueue(bundle({ request: request('a') }));
+    const second = durable.enqueue(bundle({ request: request('b') }));
+    expect((await second).ok).toBe(false); // refused for capacity: staged, waiting for the pump
+
+    durable.suspend();
+
+    const settled = await first;
+    for (let i = 0; i < 10; i += 1) await Promise.resolve(); // give a (wrong) pump its microtasks
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(settled.retained).toBe(true); // the durable copy is kept for the next launch: no data loss
+    expect(enqueue).toHaveBeenCalledTimes(2); // 'b' was NOT handed over again after the suspend
+    expect(map.size).toBe(2); // both stay staged
+  });
+
+  it('stays suspended for a bundle enqueued afterwards: its completion pumps nothing', async () => {
+    const { store, map } = memStore();
+    const { pipeline, delivered, release } = boundedPipeline(1);
+    const durable = createDurableUploadPipeline({ pipeline, store });
+    durable.suspend(); // a wrapped pipeline without suspend()/resume() is tolerated
+    const first = durable.enqueue(bundle({ request: request('a') }));
+    void durable.enqueue(bundle({ request: request('b') })); // refused for capacity, staged
+    release.shift()?.();
+    await first;
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(release).toHaveLength(0); // 'b' was not handed over
+    expect(delivered).toEqual(['a']);
+    expect(map.size).toBe(1); // 'b' stays staged for the next launch
+  });
+
+  it('resume() lets the pump run again, and forwards to the wrapped pipeline', async () => {
+    const { store, map } = memStore();
+    const { pipeline, delivered, release } = boundedPipeline(1);
+    const resume = vi.fn();
+    const durable = createDurableUploadPipeline({ pipeline: { ...pipeline, resume }, store });
+    durable.suspend();
+    durable.resume();
+    expect(resume).toHaveBeenCalledTimes(1);
+    const first = durable.enqueue(bundle({ request: request('a') }));
+    void durable.enqueue(bundle({ request: request('b') })); // refused for capacity, staged
+    release.shift()?.();
+    await first;
+    for (let i = 0; i < 10 && release.length === 0; i += 1) await Promise.resolve();
+    release.shift()?.();
+    for (let i = 0; i < 10 && map.size > 0; i += 1) await Promise.resolve();
+    expect(delivered).toEqual(['a', 'b']);
+    expect(map.size).toBe(0);
+  });
+
+  it('resume() without a wrapped resume() is tolerated', () => {
+    const { store } = memStore();
+    const { pipeline } = boundedPipeline(1);
+    const durable = createDurableUploadPipeline({ pipeline, store });
+    expect(() => durable.resume()).not.toThrow();
+  });
+
+  it('end to end over the real pipeline: suspend clears the back-off timer and the bundle stays staged', async () => {
+    const { store, map } = memStore();
+    const live = new Set<unknown>();
+    let next = 0;
+    const timers = {
+      setTimeout: (_cb: () => void, _ms: number): unknown => {
+        next += 1;
+        live.add(next);
+        return next;
+      },
+      clearTimeout: (handle: unknown): void => {
+        live.delete(handle);
+      },
+    };
+    const put = vi.fn(async () => ({ ok: false as const, status: 503, retryable: true }));
+    const real = createUploadPipeline({
+      api: {
+        sessionId: 's',
+        ensureSession: async () => 't' as AccessToken,
+        createIssue: async () => ({
+          endpoint: 'https://put',
+          issueId: 'i' as IssueId,
+          recordingId: 'r' as RecordingId,
+        }),
+        renewUpload: async () => ({
+          endpoint: 'https://put',
+          issueId: 'i' as IssueId,
+          recordingId: 'r' as RecordingId,
+        }),
+        invalidateSession: () => {},
+        notify: async () => ({ outcome: 'sent' as const }),
+      },
+      uploader: { putBundle: put },
+      sha256: async () => 'x',
+      computeDelay: () => 10_000,
+      timers,
+    });
+    const durable = createDurableUploadPipeline({ pipeline: real, store });
+    const result = durable.enqueue(bundle());
+    for (let i = 0; i < 50 && live.size === 0; i += 1) await Promise.resolve();
+    expect(live.size).toBe(1); // sleeping in its retry back-off
+
+    durable.suspend();
+
+    const settled = await result;
+    expect(live.size).toBe(0);
+    expect(settled.ok).toBe(false);
+    expect(settled.retained).toBe(true);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(map.size).toBe(1); // the staged bundle is still on disk for the next launch
+  });
+
   it('purges an unparseable staged blob instead of letting it wedge the pump', async () => {
     // A corrupt leftover must not be handed to the pipeline, and must not be re-read on every
     // completion for the rest of the process either.

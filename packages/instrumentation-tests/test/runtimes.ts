@@ -126,6 +126,7 @@ export function runScenarioProcess(
     | 'propagation'
     | 'privacy'
     | 'exit-clean'
+    | 'stop-unreachable'
     | 'reject'
     | 'reject-string'
     | 'native-server'

@@ -1114,3 +1114,307 @@ describe('createUploadPipeline — body ownership', () => {
     expect(result.ok).toBe(true);
   });
 });
+
+/**
+ * A timer seam that records every pending timer, so a test can see exactly what would still hold a process's
+ * event loop open — the measured bug: stop() returned, and the retry back-off timers kept a node process alive
+ * for ~67 s afterwards.
+ */
+function fakeTimers() {
+  let nextHandle = 1;
+  const live = new Map<number, { callback: () => void; ms: number }>();
+  return {
+    live,
+    setTimeout: vi.fn((callback: () => void, ms: number): unknown => {
+      const handle = nextHandle;
+      nextHandle += 1;
+      live.set(handle, { callback, ms });
+      return handle;
+    }),
+    clearTimeout: vi.fn((handle: unknown): void => {
+      live.delete(handle as number);
+    }),
+    /** Fire every pending timer (as if its delay elapsed). */
+    elapse(): void {
+      for (const [handle, timer] of [...live]) {
+        live.delete(handle);
+        timer.callback();
+      }
+    },
+  };
+}
+const until = async (condition: () => boolean): Promise<void> => {
+  for (let i = 0; i < 100 && !condition(); i += 1) {
+    await Promise.resolve();
+  }
+  expect(condition()).toBe(true);
+};
+
+describe('createUploadPipeline — suspend (stop must not leave retry timers behind)', () => {
+  // Defaults the suspend tests share: the REAL default sleep over a recording timer seam, a 10 s back-off.
+  const suspendDeps = (over: Partial<UploadPipelineOptions>): UploadPipelineOptions => {
+    const { sleep: _real, ...rest } = deps({ computeDelay: () => 10_000, ...over });
+    return rest;
+  };
+
+  it('cancels a pending session/issue back-off timer and ends that operation as retryable', async () => {
+    const timers = fakeTimers();
+    const ensureSession = vi.fn(async (): Promise<AccessToken> => {
+      throw new Error('ECONNREFUSED');
+    });
+    const outcomes: PipelineOutcome[] = [];
+    const pipeline = createUploadPipeline(
+      suspendDeps({ api: fakeApi({ ensureSession }), timers, onOutcome: (o) => outcomes.push(o) }),
+    );
+    const result = pipeline.enqueue(bundle);
+    await until(() => timers.live.size === 1);
+    expect([...timers.live.values()][0]?.ms).toBe(10_000);
+
+    pipeline.suspend?.();
+
+    expect(timers.live.size).toBe(0); // the timer itself is cleared, not merely ignored
+    const settled = await result;
+    expect(settled.ok).toBe(false);
+    expect(settled.permanent).toBeUndefined(); // the durable queue keeps it for the next launch
+    expect(settled.error?.message).toBe('session/issue failed');
+    expect((settled.error?.cause as Error).message).toBe('ECONNREFUSED'); // the real failure is kept
+    expect(ensureSession).toHaveBeenCalledTimes(1); // and it was NOT retried
+    expect(outcomes).toEqual([{ kind: 'drop', category: 'issue', reason: 'upload_failed' }]);
+    expect(timers.live.size).toBe(0);
+  });
+
+  it('cancels a pending PUT back-off timer: no further PUT, the status is kept', async () => {
+    const timers = fakeTimers();
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put), timers }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => timers.live.size === 1);
+
+    pipeline.suspend?.();
+
+    const settled = await result;
+    expect(timers.live.size).toBe(0);
+    expect(settled.ok).toBe(false);
+    expect(settled.permanent).toBeUndefined();
+    expect(settled.error?.code).toBe(503);
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it('an attempt already on the wire when suspend() is called is not retried once it fails', async () => {
+    const timers = fakeTimers();
+    const gate = createDeferred<PutResult>();
+    const put = vi.fn(() => gate.promise);
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put), timers }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => put.mock.calls.length === 1);
+
+    pipeline.suspend?.();
+    gate.resolve({ ok: false, status: 502, retryable: true });
+
+    const settled = await result;
+    expect(settled.ok).toBe(false);
+    expect(settled.error?.code).toBe(502);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(timers.setTimeout).not.toHaveBeenCalled(); // no back-off was ever scheduled
+  });
+
+  it('a session failure on the wire when suspend() is called is not retried either', async () => {
+    const timers = fakeTimers();
+    const gate = createDeferred<AccessToken>();
+    const ensureSession = vi.fn(() => gate.promise);
+    const pipeline = createUploadPipeline(suspendDeps({ api: fakeApi({ ensureSession }), timers }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => ensureSession.mock.calls.length === 1);
+
+    pipeline.suspend?.();
+    gate.reject(new BugseeError('offline', 0));
+
+    const settled = await result;
+    expect(settled.ok).toBe(false);
+    expect(settled.error?.message).toBe('offline');
+    expect(ensureSession).toHaveBeenCalledTimes(1);
+    expect(timers.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it('an attempt that SUCCEEDS after suspend() still counts as delivered', async () => {
+    const gate = createDeferred<PutResult>();
+    const put = vi.fn(() => gate.promise);
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put) }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => put.mock.calls.length === 1);
+    pipeline.suspend?.();
+    gate.resolve({ ok: true });
+    expect((await result).ok).toBe(true);
+  });
+
+  it('settles every bundle WAITING for a slot without ever starting it, and releases its body', async () => {
+    const timers = fakeTimers();
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    const outcomes: PipelineOutcome[] = [];
+    const pipeline = createUploadPipeline(
+      suspendDeps({
+        uploader: fakeUploader(put),
+        timers,
+        bufferSize: 1,
+        onOutcome: (o) => outcomes.push(o),
+      }),
+    );
+    const dispose = vi.fn();
+    const first = pipeline.enqueue(bundle);
+    const waiting = pipeline.enqueue(
+      { ...bundle, body: { ...createMemoryBody([new Uint8Array([7])]), dispose } },
+      { category: 'performance' },
+    );
+    await until(() => timers.live.size === 1);
+
+    pipeline.suspend?.();
+
+    const [a, b] = await Promise.all([first, waiting]);
+    expect(a.ok).toBe(false);
+    expect(b.ok).toBe(false);
+    expect(b.permanent).toBeUndefined();
+    expect(b.error?.message).toMatch(/suspended/);
+    expect(put).toHaveBeenCalledTimes(1); // the waiting bundle never reached the wire
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(outcomes).toContainEqual({
+      kind: 'drop',
+      category: 'performance',
+      reason: 'upload_failed',
+    });
+    expect(timers.live.size).toBe(0);
+  });
+
+  it('lets an unbounded flush() finish once the retry loops are suspended', async () => {
+    const timers = fakeTimers();
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put), timers }));
+    void pipeline.enqueue(bundle);
+    await until(() => timers.live.size === 1);
+    const flushed = pipeline.flush();
+    pipeline.suspend?.();
+    expect(await flushed).toBe(true);
+  });
+
+  it('while suspended a newly enqueued bundle gets ONE attempt and no back-off (a report that finished assembling late)', async () => {
+    const timers = fakeTimers();
+    const ensureSession = vi.fn(async (): Promise<AccessToken> => {
+      throw new BugseeError('offline', 0);
+    });
+    const pipeline = createUploadPipeline(suspendDeps({ api: fakeApi({ ensureSession }), timers }));
+    pipeline.suspend?.();
+    const settled = await pipeline.enqueue(bundle);
+    expect(settled.ok).toBe(false);
+    expect(settled.permanent).toBeUndefined();
+    expect(ensureSession).toHaveBeenCalledTimes(1);
+    expect(timers.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it('while suspended a newly enqueued PUT that fails is not retried either', async () => {
+    const timers = fakeTimers();
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put), timers }));
+    pipeline.suspend?.();
+    const settled = await pipeline.enqueue(bundle);
+    expect(settled.error?.code).toBe(503);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(timers.setTimeout).not.toHaveBeenCalled();
+  });
+
+  it('resume() restores retrying: a bundle enqueued afterwards backs off and retries as normal', async () => {
+    const timers = fakeTimers();
+    const put = vi
+      .fn<BundleUploader['putBundle']>()
+      .mockResolvedValueOnce({ ok: false, status: 503, retryable: true })
+      .mockResolvedValueOnce({ ok: true });
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put), timers }));
+    pipeline.suspend?.(); // nothing pending: nothing to settle
+    pipeline.resume?.();
+    const result = pipeline.enqueue(bundle);
+    await until(() => timers.live.size === 1);
+    timers.elapse();
+    expect((await result).ok).toBe(true);
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+
+  it('a back-off that elapses on its own leaves nothing for suspend() to clear', async () => {
+    const timers = fakeTimers();
+    const put = vi
+      .fn<BundleUploader['putBundle']>()
+      .mockResolvedValueOnce({ ok: false, status: 503, retryable: true })
+      .mockResolvedValueOnce({ ok: true });
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put), timers }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => timers.live.size === 1);
+    timers.elapse();
+    expect((await result).ok).toBe(true);
+    const clearsBefore = timers.clearTimeout.mock.calls.length;
+    pipeline.suspend?.();
+    expect(timers.clearTimeout.mock.calls.length).toBe(clearsBefore); // nothing was left to cancel
+  });
+
+  it('an injected sleep that REJECTS ends its back-off instead of hanging the operation', async () => {
+    const put = vi
+      .fn<BundleUploader['putBundle']>()
+      .mockResolvedValueOnce({ ok: false, status: 503, retryable: true })
+      .mockResolvedValueOnce({ ok: true });
+    const sleep = vi.fn(async (_ms: number): Promise<void> => {
+      throw new Error('timer gone');
+    });
+    const result = await createUploadPipeline(deps({ uploader: fakeUploader(put), sleep })).enqueue(
+      bundle,
+    );
+    expect(result.ok).toBe(true);
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+
+  it('wakes an INJECTED sleep it cannot cancel, so the operation still ends', async () => {
+    const never = vi.fn((_ms: number) => new Promise<void>(() => {}));
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    const pipeline = createUploadPipeline(deps({ uploader: fakeUploader(put), sleep: never }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => never.mock.calls.length === 1);
+    pipeline.suspend?.();
+    const settled = await result;
+    expect(settled.ok).toBe(false);
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it("flush(timeout) clears its own deadline timer when the drain wins (it must not hold the process for the deadline's length)", async () => {
+    const timers = fakeTimers();
+    const gate = createDeferred<PutResult>();
+    const pipeline = createUploadPipeline(
+      suspendDeps({ uploader: fakeUploader(() => gate.promise), timers }),
+    );
+    void pipeline.enqueue(bundle);
+    const flushed = pipeline.flush(30_000);
+    expect([...timers.live.values()].map((t) => t.ms)).toEqual([30_000]);
+    gate.resolve({ ok: true });
+    expect(await flushed).toBe(true);
+    expect(timers.live.size).toBe(0);
+  });
+
+  it('flush(timeout) still answers false when its deadline fires first', async () => {
+    const timers = fakeTimers();
+    const gate = createDeferred<PutResult>();
+    const pipeline = createUploadPipeline(
+      suspendDeps({ uploader: fakeUploader(() => gate.promise), timers }),
+    );
+    void pipeline.enqueue(bundle);
+    const flushed = pipeline.flush(30_000);
+    timers.elapse();
+    expect(await flushed).toBe(false);
+    gate.resolve({ ok: true });
+  });
+
+  it('uses the global timers by default', async () => {
+    vi.useFakeTimers();
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    const pipeline = createUploadPipeline(suspendDeps({ uploader: fakeUploader(put) }));
+    const result = pipeline.enqueue(bundle);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    pipeline.suspend?.();
+    expect(vi.getTimerCount()).toBe(0);
+    expect((await result).ok).toBe(false);
+  });
+});

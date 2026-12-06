@@ -1,0 +1,182 @@
+import type { EnvironmentEnvelope } from '@bugsee/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { createClient } from './client';
+import { BugseeStatus } from './launch-status';
+import { LifecycleEvents } from './lifecycle-events';
+import type { UploadPipeline } from './transport';
+
+// A stop(timeout) that gives up must also stop the uploads RETRYING. Measured on node and bun: launch, one
+// logException to an unreachable endpoint, `await stop(2000)` → false at 2 s, and then the process stayed alive
+// ~67 s (node) / ~75 s (bun) on the upload pipeline's back-off timers. stop()'s verdict is unchanged — false still
+// means "could not drain in time" — but once it is given, the pipeline is suspended so nothing outlives it.
+
+const getEnvironment = (): EnvironmentEnvelope => ({
+  platform: { type: 'web', version: '1' },
+  runtime: { type: 'web', version: '' },
+  sdk: { version: '0', type: 'javascript' },
+});
+const noScheduler = { setInterval: () => 'h', clearInterval: () => {} };
+const tick = async (): Promise<void> => {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+};
+
+/** A pipeline whose drain waits for `release`; its suspend() is a spy. */
+const gated = (over: Partial<UploadPipeline> = {}) => {
+  let release: (ok: boolean) => void = () => {};
+  const gate = new Promise<boolean>((resolve) => {
+    release = resolve;
+  });
+  const suspend = vi.fn();
+  const resume = vi.fn();
+  const uploadPipeline: UploadPipeline = {
+    enqueue: async () => ({ ok: true }),
+    flush: () => gate,
+    drop: vi.fn(),
+    suspend,
+    resume,
+    ...over,
+  };
+  const onError = vi.fn();
+  const client = createClient({
+    uploadPipeline,
+    appToken: 'tok',
+    getEnvironment,
+    scheduler: noScheduler,
+    onError,
+  });
+  return { client, suspend, resume, onError, release: (ok = true) => release(ok) };
+};
+
+describe('stop(timeout) suspends the upload retries once it gives up', () => {
+  it('a stop that times out answers false and THEN suspends the pipeline, once', async () => {
+    const { client, suspend } = gated();
+    client.launch();
+    const stopping = client.stop(10);
+    await tick();
+    expect(suspend).not.toHaveBeenCalled(); // the uploads get the whole deadline first
+    await expect(stopping).resolves.toBe(false); // the public verdict is unchanged
+    expect(suspend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stop that drains in time leaves the pipeline alone', async () => {
+    const { client, suspend, release } = gated();
+    client.launch();
+    release(true);
+    await expect(client.stop(1000)).resolves.toBe(true);
+    expect(suspend).not.toHaveBeenCalled();
+  });
+
+  it('an unbounded stop() waits for the uploads and never suspends them', async () => {
+    const { client, suspend, release } = gated();
+    client.launch();
+    const stopping = client.stop();
+    await tick();
+    release(true);
+    await expect(stopping).resolves.toBe(true);
+    expect(suspend).not.toHaveBeenCalled();
+  });
+
+  it('a repeat stop(timeout) that gives up on the first stop’s drain suspends too', async () => {
+    const { client, suspend } = gated();
+    client.launch();
+    void client.stop(); // unbounded: still draining
+    await tick();
+    await expect(client.stop(10)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stop superseded by a re-launch before its deadline does not suspend the new life’s uploads', async () => {
+    const { client, suspend } = gated();
+    client.launch();
+    const stopping = client.stop(20);
+    client.launch(); // the bare kernel is restartable: this client is live again
+    await expect(stopping).resolves.toBe(false);
+    expect(suspend).not.toHaveBeenCalled();
+  });
+
+  it('a repeat stop superseded by a re-launch does not suspend either', async () => {
+    const { client, suspend } = gated();
+    client.launch();
+    void client.stop();
+    await tick();
+    const repeat = client.stop(20);
+    client.launch();
+    await expect(repeat).resolves.toBe(false);
+    expect(suspend).not.toHaveBeenCalled();
+  });
+
+  it('a pipeline without suspend() is tolerated', async () => {
+    const { client } = gated({ suspend: undefined });
+    client.launch();
+    await expect(client.stop(10)).resolves.toBe(false);
+  });
+
+  it('a suspend() that throws is reported, and stop still answers', async () => {
+    const boom = new Error('suspend failed');
+    const { client, onError } = gated({
+      suspend: () => {
+        throw boom;
+      },
+    });
+    client.launch();
+    await expect(client.stop(10)).resolves.toBe(false);
+    expect(onError).toHaveBeenCalledWith(boom);
+    expect(client.getStatus()).toBe(BugseeStatus.Stopped);
+  });
+});
+
+describe('launch() resumes the upload retries', () => {
+  it('every launch resumes the pipeline — including a re-launch after a stop that suspended it', async () => {
+    const { client, suspend, resume } = gated();
+    client.launch();
+    expect(resume).toHaveBeenCalledTimes(1);
+    await expect(client.stop(10)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledTimes(1);
+    client.launch();
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(resume.mock.invocationCallOrder[1]).toBeGreaterThan(
+      suspend.mock.invocationCallOrder[0] as number,
+    );
+    expect(client.isLaunched()).toBe(true);
+  });
+
+  it('a resume() that throws is reported and the launch still completes', async () => {
+    const boom = new Error('resume failed');
+    const { client, onError } = gated({
+      resume: () => {
+        throw boom;
+      },
+    });
+    client.launch();
+    expect(onError).toHaveBeenCalledWith(boom);
+    expect(client.getStatus()).toBe(BugseeStatus.Launched);
+  });
+
+  it('a pipeline without resume() is tolerated', () => {
+    const { client } = gated({ resume: undefined });
+    client.launch();
+    expect(client.isLaunched()).toBe(true);
+  });
+
+  it('a launch a listener stops before it starts does not resume', () => {
+    const resume = vi.fn();
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: async () => ({ ok: true }),
+        flush: async () => true,
+        drop: vi.fn(),
+        resume,
+      },
+      appToken: 'tok',
+      getEnvironment,
+      scheduler: noScheduler,
+      carrier: {},
+      lifecycleEventsListener: (type) => {
+        if (type === LifecycleEvents.Launching) void client.stop();
+      },
+    });
+    client.launch();
+    expect(client.isLaunched()).toBe(false);
+    expect(resume).not.toHaveBeenCalled();
+  });
+});

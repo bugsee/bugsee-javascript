@@ -45,21 +45,41 @@ export interface UploadPipelineOptions {
    * never pulled into the heap for it. Absent: such a body is uploaded without a checksum (nothing sends it today).
    */
   sha256Stream?: (chunks: AsyncIterable<Uint8Array>) => Promise<string>;
-  /** Delay primitive (injected for tests). Default setTimeout-based. */
+  /** Delay primitive (injected for tests). Default: a timer from {@link timers}, which `suspend()` can CLEAR. An
+   *  injected `sleep` cannot be cleared, only woken early: its own timer is the injector's to manage. */
   sleep?: (ms: number) => Promise<void>;
+  /** The timers behind the default delay and the `flush(timeout)` deadline. Default the global ones. */
+  timers?: UploadPipelineTimers;
   /** Backoff delay for retry `attempt` (1-based). Default util.computeBackoff. */
   computeDelay?: (attempt: number) => number;
   /** Outcome accounting sink. */
   onOutcome?: (outcome: PipelineOutcome) => void;
 }
 
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
+/** A one-shot timer pair: the seam behind the pipeline's back-off and flush deadline. */
+export interface UploadPipelineTimers {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+// Read at call time, not bound at import, so a host (or a test) that swaps the global timers is honoured.
+// Deliberately NOT unref'd: a live client retrying a failed upload is real work, exactly like the request
+// socket it retries, and an unref'd back-off would let `await client.flush()` return into a process that has
+// already exited (Node ends an unsettled top-level await with code 13) and lose an in-memory report. What ended
+// the "stopped SDK keeps the process alive" bug is that stop() now CLEARS these timers (`suspend`).
+const globalTimers: UploadPipelineTimers = {
+  setTimeout: (callback, ms) =>
     (globalThis as unknown as { setTimeout(cb: () => void, ms: number): unknown }).setTimeout(
-      resolve,
+      callback,
       ms,
-    );
-  });
+    ),
+  clearTimeout: (handle) =>
+    (globalThis as unknown as { clearTimeout(handle: unknown): void }).clearTimeout(handle),
+};
+
+/** The error a bundle still waiting for a slot settles with when `suspend()` ends it before it was attempted. */
+const suspendedError = (): BugseeError =>
+  new BugseeError('upload suspended before it was attempted (the client was stopped)', 0);
 
 /**
  * The code on the error returned when a bundle is refused for CAPACITY rather than rejected.
@@ -84,10 +104,46 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
   }> = [];
   const maxRetries = options.maxRetries ?? 3;
   const sha256 = options.sha256 ?? sha256Hex;
-  const sleep = options.sleep ?? defaultSleep;
+  const timers = options.timers ?? globalTimers;
   const computeDelay = options.computeDelay ?? computeBackoff;
 
   const inFlight = new Set<Promise<UploadResult>>();
+
+  /** A delay and the means to cancel its timer (a no-op for an injected `sleep`, which owns its own). */
+  const delay = (ms: number): { elapsed: Promise<void>; cancel: () => void } => {
+    if (options.sleep !== undefined) {
+      return { elapsed: options.sleep(ms), cancel: () => {} };
+    }
+    let handle: unknown;
+    const elapsed = new Promise<void>((resolve) => {
+      handle = timers.setTimeout(resolve, ms);
+    });
+    return { elapsed, cancel: () => timers.clearTimeout(handle) };
+  };
+
+  // Set by suspend() (stop gave up), cleared by resume() (a re-launch). While set nothing retries: every attempt is
+  // the last one — including one for a report that was still assembling when stop gave up and is enqueued later.
+  let suspended = false;
+  // The wake-up of every back-off still sleeping; suspend() runs them all (clearing each timer).
+  const sleepers = new Set<() => void>();
+
+  /** A retry back-off that `suspend()` can end early — clearing its timer, so nothing is left holding the loop. */
+  const backoff = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const { elapsed, cancel } = delay(ms);
+      const wake = (): void => {
+        sleepers.delete(wake);
+        cancel();
+        resolve();
+      };
+      sleepers.add(wake);
+      const elapsedOnItsOwn = (): void => {
+        sleepers.delete(wake); // nothing left for suspend() to clear
+        resolve();
+      };
+      // A rejecting delay (an injected `sleep`) ends the back-off too, rather than hanging the operation.
+      void elapsed.then(elapsedOnItsOwn, elapsedOnItsOwn);
+    });
 
   const fail = (
     error: BugseeError,
@@ -153,12 +209,19 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
           throw final; // retrying cannot change the collector's mind about this payload
         }
         api.invalidateSession();
-        if (attempt >= maxRetries) {
-          throw err instanceof BugseeError
+        const giveUp = (): BugseeError =>
+          err instanceof BugseeError
             ? err
             : new BugseeError('session/issue failed', 0, { cause: err });
+        // Out of budget — or suspended (stop gave up): checked before the back-off AND once it wakes, because
+        // suspend() can land while this attempt is on the wire or while it sleeps.
+        if (attempt >= maxRetries || suspended) {
+          throw giveUp();
         }
-        await sleep(computeDelay(attempt + 1));
+        await backoff(computeDelay(attempt + 1));
+        if (suspended) {
+          throw giveUp();
+        }
       }
     }
   };
@@ -246,7 +309,15 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
     // Phase 2: signed PUT, bounded by maxRetries; 403 → renew (once), retryable → backoff.
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       if (attempt > 0) {
-        await sleep(computeDelay(attempt));
+        // Suspended (stop gave up) while the last attempt was on the wire, or while this back-off slept: stop
+        // here, a retryable failure the durable queue carries to the next launch.
+        if (suspended) {
+          break;
+        }
+        await backoff(computeDelay(attempt));
+        if (suspended) {
+          break;
+        }
       }
       let put: PutResult;
       try {
@@ -351,11 +422,30 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
       if (timeout === undefined) {
         return drained;
       }
-      return Promise.race([drained, sleep(timeout).then(() => false)]);
+      // The deadline's timer is cleared when the drain wins: left running, a flush(30_000) that drained at once
+      // held the process open for the full 30 s.
+      const deadline = delay(timeout);
+      return Promise.race([drained, deadline.elapsed.then(() => false)]).finally(deadline.cancel);
     },
 
     drop(reason: DropReason, category: OutcomeCategory): void {
       onOutcome?.({ kind: 'drop', category, reason });
+    },
+
+    suspend(): void {
+      suspended = true; // every operation now ends at its next retry point
+      // Nothing already waiting for a slot gets one: it settles now, and the durable queue keeps its copy.
+      for (const next of waiting.splice(0)) {
+        disposeBody(next.bundle);
+        next.resolve(fail(suspendedError(), next.category));
+      }
+      for (const wake of [...sleepers]) {
+        wake(); // clears the back-off's timer and lets its operation see the suspension
+      }
+    },
+
+    resume(): void {
+      suspended = false;
     },
   };
 }

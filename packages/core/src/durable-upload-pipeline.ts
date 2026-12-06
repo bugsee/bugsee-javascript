@@ -116,6 +116,10 @@ export interface DurableUploadPipeline extends UploadPipeline {
    * several selective passes followed by an unfiltered one together replay each blob exactly once.
    */
   recover(options?: DurableRecoverOptions): void;
+  /** {@link UploadPipeline.suspend}, plus: no staged bundle is handed over to the pump until {@link resume}. */
+  suspend(): void;
+  /** {@link UploadPipeline.resume}: the pump runs again. */
+  resume(): void;
 }
 
 export interface DurableUploadPipelineOptions {
@@ -328,6 +332,11 @@ export function createDurableUploadPipeline(
   // precisely the blob that needed it.
   const deferred = new Set<string>();
 
+  // Set by suspend() (stop gave up), cleared by resume() (a re-launch). While set the pump hands nothing over: the
+  // suspended uploads complete at once, and each completion would otherwise start the next staged bundle — more
+  // network work on a client that was just stopped. The staged blobs simply wait for the next launch.
+  let suspended = false;
+
   /**
    * Report a staged bundle's bytes as still held by this queue — but only while they really are.
    *
@@ -393,6 +402,9 @@ export function createDurableUploadPipeline(
    * own admission limit.
    */
   const pump = (): void => {
+    if (suspended) {
+      return; // staged blobs stay staged: the next launch carries them
+    }
     // The store is a PLATFORM component (node:fs, IndexedDB, or one the integrator injected): its list/read
     // can throw on a permission error, a `pending` path that is not a directory, a closed database. The pump
     // runs inside an upload's completion handler, so an escaping throw becomes an unhandled rejection.
@@ -629,6 +641,17 @@ export function createDurableUploadPipeline(
 
     drop(reason: string, category: OutcomeCategory): void {
       pipeline.drop(reason, category);
+    },
+
+    suspend(): void {
+      // The completions the wrapped suspend causes run as later microtasks, and find the pump off.
+      suspended = true;
+      pipeline.suspend?.();
+    },
+
+    resume(): void {
+      suspended = false;
+      pipeline.resume?.();
     },
   };
 }
