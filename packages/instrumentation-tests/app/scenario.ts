@@ -254,6 +254,20 @@ async function runMultiInstanceScenario(launch: LaunchFn, collectorUrl: string):
     await client.flush(2000); // assembly+persist complete; the upload fails (unreachable) — bundle kept
     process.exit(1); // die — this instance's pid is now gone (a dead sibling for the recoverer)
   }
+  if (process.env.BUGSEE_E2E_PHASE === 'offline') {
+    // A relaunch that is STILL offline: its scan finds the dead sibling(s), tries to deliver, fails
+    // retryably, and must leave the incident with exactly ONE owner on disk for a later launch.
+    const client = await launch('e2e-app-token', {
+      endpoint: 'http://127.0.0.1:1',
+      dataDir,
+      detectHangs: false,
+      profiling: false,
+      recover: true,
+      onError: noteOnError,
+    });
+    await client.stop(5000); // waits (bounded) for the launch-time recovery scan to finish
+    process.exit(1); // die like the seed did: this subtree is a dead sibling for the next launch
+  }
   const client = await launch('e2e-app-token', {
     endpoint: collectorUrl,
     dataDir,

@@ -456,6 +456,76 @@ describe.each(
     });
   });
 
+  // One incident, then several launches that are STILL offline, then one online: the collector must see
+  // it ONCE. Each offline launch's scan used to replay the dead sibling's blob through the durable
+  // queue, which staged a FRESH copy in the recoverer's own subtree while the retryable failure kept
+  // the original too, so the incident gained one copy per offline launch (measured: 4 deliveries).
+  describe('multi-instance: offline relaunches never multiply a recovered incident', () => {
+    const OFFLINE_LAUNCHES = 3;
+    let collector: MockCollector;
+    let dataDir: string;
+    const exits: Array<{ phase: string; exitCode: number | null; stderr: string }> = [];
+    let uploadsWhileOffline: number;
+    let pendingWhileOffline: number[]; // staged blobs across every subtree after each offline launch
+
+    const pendingBlobs = (): number =>
+      readdirSync(dataDir)
+        .filter((n) => /^\d+-\d+-/.test(n))
+        .reduce((sum, sub) => {
+          try {
+            return sum + readdirSync(join(dataDir, sub, 'pending')).length;
+          } catch {
+            return sum; // a subtree without a pending/ dir holds no blob
+          }
+        }, 0);
+
+    beforeAll(async () => {
+      collector = await startMockCollector();
+      dataDir = mkdtempSync(join(tmpdir(), 'bugsee-mio-'));
+      const run = async (phase: string): Promise<void> => {
+        const r = await runScenarioProcess(target, collector.url, 'multi-instance', {
+          BUGSEE_E2E_DATADIR: dataDir,
+          BUGSEE_E2E_PHASE: phase,
+        });
+        exits.push({ phase, exitCode: r.exitCode, stderr: r.stderr });
+      };
+      await run('seed');
+      pendingWhileOffline = [pendingBlobs()];
+      for (let i = 0; i < OFFLINE_LAUNCHES; i += 1) {
+        await run('offline');
+        pendingWhileOffline.push(pendingBlobs());
+      }
+      uploadsWhileOffline = collector.uploads.length;
+      await run('recover');
+    }, 180_000);
+
+    afterAll(async () => {
+      await collector.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    it('every phase ran to completion (seed + offline die non-zero by design; recover exits 0)', () => {
+      expect(exits.map((e) => [e.phase, e.exitCode])).toEqual([
+        ['seed', 1],
+        ...Array.from({ length: OFFLINE_LAUNCHES }, () => ['offline', 1]),
+        ['recover', 0],
+      ]);
+      expect(uploadsWhileOffline).toBe(0);
+    });
+
+    it('keeps exactly ONE staged copy of the incident across every offline relaunch', () => {
+      expect(pendingWhileOffline).toEqual(Array.from({ length: OFFLINE_LAUNCHES + 1 }, () => 1));
+    });
+
+    it('delivers the incident exactly ONCE when the endpoint comes back', () => {
+      const incidents = parseBundles(collector).filter(
+        (b) => b.request.summary === 'e2e multi-instance incident',
+      );
+      expect(incidents).toHaveLength(1);
+      expect(pendingBlobs()).toBe(0); // delivered ⇒ nothing left to replay on a later launch
+    });
+  });
+
   describe('disk-recovery: a crash that beat its bundle is rebuilt from the durable capture chunks', () => {
     let collector: MockCollector;
     let dataDir: string;
