@@ -74,7 +74,10 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
     s.dispose?.();
   });
 
-  it('drop-storm: a real worker drains while the producer drop-oldests — every survivor on disk is INTACT', async () => {
+  it('drop-storm: a real worker drains while the producer drop-oldests — every survivor on disk is INTACT', async ({
+    onTestFinished,
+    signal,
+  }) => {
     // Stress the cross-thread drop-oldest + read-cursor protection: a small ring forces constant
     // drops while the worker is concurrently mid-writev. Each frame self-describes its id twice; a torn read
     // (the producer overwriting a frame the worker is reading) would corrupt a line. With the claim-verify +
@@ -92,6 +95,18 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
       fileTypes: FILE_TYPES,
       onError,
     });
+    // Stopped exactly once, whichever comes first: the normal path below, or the test ending some other way.
+    // Vitest does not interrupt a timed-out body (it is still awaiting), so `finally` alone could run after
+    // teardown; `onTestFinished` stops the worker when the test is settled, and `signal` (aborted on timeout)
+    // keeps the producer loop and the drain waits from going on behind it.
+    let stopped = false;
+    const stopWorker = (): void => {
+      if (!stopped) {
+        stopped = true;
+        worker.stop();
+      }
+    };
+    onTestFinished(stopWorker);
     const p = new RingProducer(data, control);
     const enc = new TextEncoder();
     const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -108,13 +123,17 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
     const ctl = new BigInt64Array(control);
     const drainDeadline = Date.now() + 20_000;
     const drained = async (): Promise<void> => {
-      while (Atomics.load(ctl, 0) < Atomics.load(ctl, 1) && Date.now() < drainDeadline) {
+      while (
+        Atomics.load(ctl, 0) < Atomics.load(ctl, 1) &&
+        Date.now() < drainDeadline &&
+        !signal.aborted
+      ) {
         await sleep(1);
       }
     };
     const N = 4000;
     try {
-      for (let id = 1; id <= N; id++) {
+      for (let id = 1; id <= N && !signal.aborted; id++) {
         const s = `${id}:${String(id).padStart(10, '0')}\n`; // id, colon, the SAME id padded → self-check
         const b = enc.encode(s);
         const v = p.reserve(b.length);
@@ -128,7 +147,7 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
       }
       worker.flushAndWait(3000); // drain the residual
     } finally {
-      worker.stop(); // also when the test times out or throws mid-loop: no worker thread is left running
+      stopWorker(); // also when the loop throws: no worker thread is left running
     }
 
     const text = readFileSync(diskPath(root, 0, 'log'), 'utf8');
