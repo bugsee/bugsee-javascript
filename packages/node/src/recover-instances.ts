@@ -97,6 +97,7 @@ async function drainBundles(
   uploadPipeline: UploadPipeline,
   onError: (error: unknown) => void,
   now: () => number,
+  expired: { retireMarker: (reportId: string) => void; skipReportIds: Set<string> },
 ): Promise<void> {
   for (const id of store.list()) {
     const bytes = store.read(id);
@@ -117,6 +118,20 @@ async function drainBundles(
     // ran before the scan, and the instance sweep keys on the subtree's (fresh) heartbeat. An unknown staging time
     // (an older frame) is never expired — same rule as `recoverPass`.
     if (firstSeenMs !== undefined && now() - firstSeenMs > DEFAULT_DURABLE_RETENTION.maxAgeMs) {
+      // The incident's marker (if any) goes WITH the blob: left behind, the marker leg would rebuild the same
+      // incident from its capture under a fresh staging time, a new retention window. The id is withheld from
+      // this launch's marker leg either way; a marker that cannot be retired keeps the blob too, so a later
+      // launch retries both rather than rebuilding the incident from the marker alone.
+      const { reportId } = frame.bundle as IdentifiedBundle;
+      if (reportId !== undefined) {
+        expired.skipReportIds.add(reportId);
+        try {
+          expired.retireMarker(reportId);
+        } catch (error) {
+          onError(error);
+          continue;
+        }
+      }
       uploadPipeline.drop('retention_expired', 'issue'); // announced, not silent
       store.remove(id);
       continue;
@@ -334,6 +349,7 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
     pipeline: options.uploadPipeline,
     onError,
   });
+  const expired = { retireMarker: markerUnion.remove, skipReportIds: new Set<string>() };
 
   try {
     // PASS 1 — every claimed subtree's durable bundle queue. All of them, before any marker leg: an
@@ -346,6 +362,7 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
           replay.pipeline,
           onError,
           now,
+          expired,
         );
       } catch (error) {
         onError(error); // a failed subtree is left in place to retry on a later launch
@@ -358,7 +375,7 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
         await finishSubtree(
           sub,
           markers,
-          replay.skipReportIds,
+          new Set([...replay.skipReportIds, ...expired.skipReportIds]),
           options,
           onError,
           signalCrashEvidence,

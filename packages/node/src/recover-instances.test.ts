@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -428,6 +436,94 @@ describe('recoverInstances', () => {
     expect(pipe.enqueue).not.toHaveBeenCalled();
     expect(drop).toHaveBeenCalledWith('retention_expired', 'issue');
     expect(existsSync(join(dir, '9-9-dead'))).toBe(false);
+  });
+
+  // An expired blob takes its incident's marker with it. Otherwise the marker leg rebuilds the same incident
+  // from its capture, under a FRESH staging time (a new retention window), right after the drop was announced.
+  it('retires the marker of an EXPIRED blob so the marker leg does not rebuild the incident', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '9-9-dead', 500, 'inc-old');
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'old',
+      serializeBundle(
+        aBundle('inc-old (expired)', 'inc-old'),
+        Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000,
+      ),
+    );
+    const drop = vi.fn();
+    const pipe = { ...fakePipeline({ ok: false }), drop };
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).not.toHaveBeenCalled(); // neither delivered nor rebuilt
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(drop).toHaveBeenCalledWith('retention_expired', 'issue');
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // blob AND marker gone: nothing for a later launch
+  });
+
+  // The two halves can sit in different dead subtrees; the marker is retired wherever it lives.
+  it('retires an EXPIRED blob marker that lives in ANOTHER dead subtree', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '8-8-dead', 500, 'inc-old');
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'old',
+      serializeBundle(
+        aBundle('inc-old (expired)', 'inc-old'),
+        Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000,
+      ),
+    );
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).not.toHaveBeenCalled();
+    expect(
+      createNodeReportMarkerStore(join(dir, '8-8-dead', 'incidents'))
+        .list()
+        .map((m) => m.request.id),
+    ).toEqual([]);
+  });
+
+  // A marker that cannot be retired keeps the blob too (a later launch retries both), and this launch's marker
+  // leg still stands down for the incident.
+  it('keeps an EXPIRED blob whose marker cannot be retired, and still does not rebuild the incident', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '9-9-dead', 500, 'inc-old');
+    const pending = createNodeBundleStore(join(dir, '9-9-dead', 'pending'));
+    pending.put(
+      'old',
+      serializeBundle(
+        aBundle('inc-old (expired)', 'inc-old'),
+        Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000,
+      ),
+    );
+    const incidents = join(dir, '9-9-dead', 'incidents');
+    chmodSync(incidents, 0o555); // unlink of the marker fails (EACCES)
+    const onError = vi.fn();
+    const drop = vi.fn();
+    const pipe = { ...fakePipeline({ ok: false }), drop };
+    try {
+      await recoverInstances({
+        dataDir: dir,
+        ownInstanceId: '1-0-live',
+        uploadPipeline: pipe,
+        context,
+        onError,
+      });
+    } finally {
+      chmodSync(incidents, 0o755);
+    }
+    expect(pipe.enqueue).not.toHaveBeenCalled(); // the marker leg stood down
+    expect(drop).not.toHaveBeenCalled(); // nothing was dropped this launch
+    expect(onError).toHaveBeenCalled();
+    expect(createNodeBundleStore(join(dir, '9-9-dead', 'pending')).list()).toEqual(['old']);
   });
 
   // An injected `bundleStore` is the integrator's own, stable across launches and outside the
