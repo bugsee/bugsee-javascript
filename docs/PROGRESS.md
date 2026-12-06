@@ -21,7 +21,13 @@ Browser and worker recovery is not affected: it passes the base pipeline, which 
 
 **Timer audit after stop:** the probe wraps `setTimeout` and `setInterval` and checks `process.getActiveResourcesInfo()`, on node and bun, after a default launch (hang detection and profiling on), two reports, a notify, and 30 relaunches. No ref'd timer is left after stop. One unref'd timer remains: the durable pipeline's 5 s `stagedWaitMs` deadline. It cannot hold the loop, and browsers have no process to hold. Already unref'd or cleared before this change: the client's tick interval (`defaultScheduler`), the stop and flush bound in `client.ts` (`sleep`, unref'd), the notify relay (suspended on stop), the node heartbeat, the profiler and the capture flush timer (cleared in node `stop`). Accepted trade-offs and known limits:
 - Without a durable queue (`recover: false`, or no store), a bundle that is suspended has no staged copy, so it is given up instead of being retried for up to about 70 s more.
-- On the restartable bare kernel, `resume()` does not re-attempt what the suspension settled. The next launch's recovery does that. The platform clients cannot be restarted anyway.
+- On the restartable bare kernel, `resume()` does not re-attempt what the suspension settled. The durable `resume()` does pump a staged bundle that was never attempted, and the next launch's recovery handles the rest. The platform clients cannot be restarted anyway.
+- One shared drain serves every `stop()` call, so a bounded `stop()` that gives up suspends the retries for all callers, including an earlier unbounded one. This is documented on `stop()`.
+- Review hardening (#327):
+  - `onErrorSafe` for `suspend`/`resume` failures.
+  - No capture starts after a `stop()` called from the `onError` of a failing `resume()`.
+  - No signed-URL renew on a 403 that arrives while suspended.
+  - A throwing outcome sink cannot leave waiters unsettled.
 
 Also noted, not changed: `relaunch()` waits up to `stopTimeoutMs` (5 s) for each old client when the endpoint is dead, so 30 relaunches took about 152 s. That is by design. Tests: pipeline unit tests over a recording timer seam (`upload-pipeline.test.ts`, `durable-upload-pipeline.test.ts`), `client-stop-suspend.test.ts`, the recovery tests, and the real-process e2e `lifecycle.e2e.ts` "stop() against an unreachable endpoint…" on node and bun (scenario `stop-unreachable`: exits within 30 s, measured about 3 s, versus about 70 s before; the bundle stays staged). A separate local branch also edits `core/client.ts` and the upload code nearby.
 
