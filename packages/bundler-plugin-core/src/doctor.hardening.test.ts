@@ -412,10 +412,12 @@ describe('reads', () => {
         sibling = Math.min(sibling, s);
         moved = Math.min(moved, m);
         const lastWall = performance.now() - roundWall;
-        if (
-          spent + (s + m) > CPU_BUDGET_MS ||
-          performance.now() - wallStart + lastWall > WALL_DEADLINE_MS
-        ) {
+        // Round 1 alone may end the loop on the CPU budget only when it already FAILS. Its cold start lands on
+        // `sib` (measured first), which can only LOWER the ratio, so a passing round 1 is not trusted alone: it
+        // always gets a second round. A failing one is the quadratic case, whose next round would not fit.
+        const overBudget = spent + (s + m) > CPU_BUDGET_MS;
+        const decided = round > 0 || moved / sibling >= 3;
+        if ((overBudget && decided) || performance.now() - wallStart + lastWall > WALL_DEADLINE_MS) {
           break; // one more round of this cost would not fit
         }
       }
