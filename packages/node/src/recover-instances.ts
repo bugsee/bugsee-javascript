@@ -111,9 +111,11 @@ async function drainBundles(
     }
     try {
       const result = await uploadPipeline.enqueue(bundle);
-      if (isUploadSettled(result)) {
-        // Delivered, or REFUSED — the same rule the live durable pipeline applies. Keeping a refused
-        // bundle means re-uploading it at every launch forever; a retryable failure leaves it in place.
+      // Delivered, or REFUSED — the same rule the live durable pipeline applies. Keeping a refused bundle means
+      // re-uploading it at every launch forever; a retryable failure leaves it in place — UNLESS this launch's
+      // durable queue `retained` its own copy, which then owns delivery. Keeping this one as well made every
+      // later launch copy both again: offline, the staged bundles went 1 → 3 → 7 → 15 over four launches.
+      if (isUploadSettled(result) || result.retained === true) {
         store.remove(id);
       }
     } catch (error) {

@@ -317,6 +317,25 @@ describe('recoverInstances', () => {
     expect(createNodeBundleStore(join(dir, '9-9-dead', 'pending')).list()).toEqual(['b1']);
   });
 
+  // launch.ts hands recovery the DURABLE pipeline, which stages its own copy of every recovered bundle and says
+  // so with `retained`. Keeping the dead sibling's blob as well made every later launch copy BOTH again: measured
+  // offline, the staged bundles went 1 → 3 → 7 → 15 over four launches, and 30 relaunches left ~24,000 files.
+  it('frees a dead sibling’s blob once this launch’s durable queue RETAINED its own copy', async () => {
+    const dir = mkDir();
+    seedPendingBundle(dir, '9-9-dead', 'b1', aBundle('moved'));
+    const pipe = fakePipeline({ ok: false, retained: true });
+
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+
+    expect(pipe.enqueue).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // nothing left there: the subtree is removed
+  });
+
   // An injected `bundleStore` is the integrator's own, stable across launches and outside the
   // per-instance layout — so it can hold a dead sibling's staged bundle while that sibling's marker is
   // still here. The scan hands each sibling's marker store to `reconcileOwnQueue` and withholds whatever

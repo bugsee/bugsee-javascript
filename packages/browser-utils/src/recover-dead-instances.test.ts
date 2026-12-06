@@ -83,6 +83,19 @@ describe('recoverSiblingBundleQueue', () => {
     expect(shared.map.has('dead/b1')).toBe(true); // not delivered → kept
   });
 
+  // The pipeline handed in is the live DURABLE one, which stages its own copy and says so with `retained`.
+  // Keeping the dead instance's copy as well made every later launch copy both again (doubling while offline).
+  it('drops the dead instance copy once the live durable queue RETAINED its own', async () => {
+    const shared = memBlobWith([['dead/b1', serializeBundle(aBundle('moved'))]]);
+    const pipeline: UploadPipeline = {
+      enqueue: () => Promise.resolve({ ok: false, retained: true }),
+      flush: () => Promise.resolve(true),
+      drop: () => {},
+    };
+    await recoverSiblingBundleQueue(shared.store, 'dead', pipeline);
+    expect(shared.map.has('dead/b1')).toBe(false);
+  });
+
   it('purges an unparseable leftover (onError) and survives an enqueue throw', async () => {
     const onError = vi.fn();
     const shared = memBlobWith([
