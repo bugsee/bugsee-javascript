@@ -76,7 +76,9 @@ export class RingDrainer {
   readonly #consumer: RingConsumer;
   readonly #ops: DrainerOps;
   readonly #fds = new Map<number, number>(); // pathId → fd, opened lazily on first write and held
-  /** Bytes of the frame at the head of the ring already written by an earlier, failed pass (it stays pinned in the ring). */
+  /** Bytes of the frame at the head of the ring already written by an earlier, failed pass (it stays pinned in the ring).
+   * Resumed at HEAD: this drainer shares the producer's thread, so HEAD cannot move past the claimed frame
+   * between passes. The off-thread worker (`worker-ring-worker.ts`) can see that, and resumes at READING. */
   #written = 0;
 
   constructor(consumer: RingConsumer, ops: DrainerOps) {

@@ -9,6 +9,12 @@ import { createSyncRingWorker, type RingWorker, type RingWorkerArgs } from './ca
 // + RingDrainer.drain (same frame + control layout); that pure logic is the spec, and this glue is validated
 // end-to-end by the adverse-I/O e2e + a real-worker integration test (the ANR-worker precedent). The MAIN
 // side here (spawn + the Atomics flush-and-ack/shutdown handshake) IS exercised by the real-worker test.
+//
+// ONE deliberate divergence from that spec: after a failed short write, this worker resumes on the frame it
+// still holds (READING), not at HEAD. Only a consumer on ANOTHER thread can see the producer's Dekker
+// back-off move HEAD past its claimed frame; RingDrainer runs on the producer's thread (the sync fallback),
+// where `reserve` and `drain` never interleave and HEAD == READING whenever `#written > 0`. It is tested
+// here directly, against this script text ("resumes the frame it was WRITING").
 
 // `flags` Int32 layout (shared main↔worker): [SIGNAL(unused/reserved), FLUSH_REQ, FLUSH_ACK, SHUTDOWN].
 const FLUSH_REQ = 1;
