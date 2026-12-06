@@ -1386,6 +1386,17 @@ describe('createDurableUploadPipeline — draining a burst the pipeline refused'
     expect(map.size).toBe(0);
   });
 
+  it('resume() on a queue that was NOT suspended hands nothing over (launch() calls it before recovery runs)', () => {
+    // Every launch() resumes. A pump there handed a staged blob of an injected store over BEFORE the launch's
+    // selective, marker-reconciled recovery — which then uploaded the same incident a second time.
+    const { store } = memStore();
+    store.put('staged', serializeBundle(bundle({ request: request('staged') }), Date.now()));
+    const { pipeline, enqueue } = fakePipeline();
+    const durable = createDurableUploadPipeline({ pipeline, store });
+    durable.resume();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it('resume() without a wrapped resume() is tolerated', () => {
     const { store } = memStore();
     const { pipeline } = boundedPipeline(1);

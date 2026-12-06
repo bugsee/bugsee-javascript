@@ -658,11 +658,16 @@ export function createDurableUploadPipeline(
     },
 
     resume(): void {
+      const wasSuspended = suspended;
       suspended = false;
       pipeline.resume?.();
       // A slot that freed during the suspension pumped nothing: hand over a staged, never-attempted bundle now.
-      // `attempted` keeps in-flight and suspension-settled ones out, exactly as on any completion.
-      pump();
+      // `attempted` keeps in-flight and suspension-settled ones out, exactly as on any completion. ONLY after a
+      // real suspension: every launch() resumes, and a pump there would hand an injected store's blob over ahead
+      // of the launch's selective, marker-reconciled recovery — uploading that incident twice.
+      if (wasSuspended) {
+        pump();
+      }
     },
   };
 }
