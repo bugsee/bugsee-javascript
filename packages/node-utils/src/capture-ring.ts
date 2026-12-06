@@ -97,8 +97,10 @@ export class RingProducer extends RingBase {
    * Returns null when the frame can't be placed: either it is OVERSIZED (HEADER + maxPayload > capacity —
    * the caller side-channels it) OR the ring is transiently full AND the only droppable-oldest frame is one
    * the consumer is mid-read on (counted as a drop). The caller tells them apart with {@link fits}.
+   * `countRefusal: false` leaves that refusal uncounted, for a caller that retries it; frames dropped by
+   * drop-oldest on the way are always counted.
    */
-  reserve(maxPayload: number): Uint8Array | null {
+  reserve(maxPayload: number, countRefusal = true): Uint8Array | null {
     const need = HEADER + maxPayload;
     if (!this.fits(maxPayload)) {
       return null; // oversized — can never fit; NOT counted as a drop (caller side-channels)
@@ -140,8 +142,7 @@ export class RingProducer extends RingBase {
       // Nothing between the held frame and HEAD can be dropped (HEAD is already past it), and neither the
       // drop below nor the empty-ring reposition may reuse its bytes: drop THIS record instead.
       if (heldBehind) {
-        Atomics.add(this.ctl, DROPPED, 1n);
-        return null;
+        return this.#refuse(countRefusal);
       }
       // WAVE 6.7 — an EMPTY ring has no oldest frame to drop.
       //
@@ -173,8 +174,7 @@ export class RingProducer extends RingBase {
       // Not enough free → drop the oldest committed frame, unless the consumer is mid-read on it.
       const readingNow = Atomics.load(this.ctl, READING);
       if (readingNow >= 0n && head === readingNow) {
-        Atomics.add(this.ctl, DROPPED, 1n); // can't reclaim the in-flight read → drop THIS record instead
-        return null;
+        return this.#refuse(countRefusal); // can't reclaim the in-flight read → drop THIS record instead
       }
       const physHead = this.phys(head);
       const isPad =
@@ -196,11 +196,18 @@ export class RingProducer extends RingBase {
         // validated by the real-worker drop-storm integration test.
         /* v8 ignore next 3 */
         if (Atomics.load(this.ctl, READING) === head) {
-          Atomics.add(this.ctl, DROPPED, 1n);
-          return null;
+          return this.#refuse(countRefusal);
         }
       }
     }
+  }
+
+  /** A record that fits but cannot be placed now: dropped instead of an in-flight read (optionally counted). */
+  #refuse(count: boolean): null {
+    if (count) {
+      Atomics.add(this.ctl, DROPPED, 1n);
+    }
+    return null;
   }
 
   /** Commit the reservation as a frame for `pathId` with the actual encoded payload length. */
