@@ -4,7 +4,9 @@ import {
   type BundleStore,
   createFileChunkBackend,
   createMarkerAwareBundleReplay,
-  deserializeBundle,
+  DEFAULT_DURABLE_RETENTION,
+  deserializeBundleFrame,
+  type IdentifiedBundle,
   isUploadSettled,
   type NativeCrashSource,
   type ReportMarkerStore,
@@ -101,14 +103,29 @@ async function drainBundles(
     if (bytes === undefined) {
       continue;
     }
-    let bundle: ReturnType<typeof deserializeBundle>;
+    let frame: ReturnType<typeof deserializeBundleFrame>;
     try {
-      bundle = deserializeBundle(bytes);
+      frame = deserializeBundleFrame(bytes);
     } catch (error) {
       onError(error);
       store.remove(id); // unparseable leftover — purge so it can't wedge recovery forever
       continue;
     }
+    const { firstSeenMs } = frame;
+    // The durable TTL, applied HERE because nothing else reaches these blobs: this launch's own recover() pass
+    // ran before the scan, and the instance sweep keys on the subtree's (fresh) heartbeat. An unknown staging time
+    // (an older frame) is never expired — same rule as `recoverPass`.
+    if (
+      firstSeenMs !== undefined &&
+      Date.now() - firstSeenMs > DEFAULT_DURABLE_RETENTION.maxAgeMs
+    ) {
+      uploadPipeline.drop('retention_expired', 'issue'); // announced, not silent
+      store.remove(id);
+      continue;
+    }
+    // Handed over WITH its age, so the durable queue re-stages it under the original stamp (not "now").
+    const bundle: IdentifiedBundle =
+      firstSeenMs !== undefined ? { ...frame.bundle, firstSeenMs } : frame.bundle;
     try {
       const result = await uploadPipeline.enqueue(bundle);
       // Delivered, or REFUSED — the same rule the live durable pipeline applies. Keeping a refused bundle means

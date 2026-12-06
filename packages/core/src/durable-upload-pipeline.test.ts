@@ -1345,6 +1345,28 @@ describe('createDurableUploadPipeline — draining a burst the pipeline refused'
     expect(map.size).toBe(0);
   });
 
+  it('stages a bundle that carries its ORIGINAL firstSeenMs (one moved by recovery) under that stamp, not now', () => {
+    // Re-stamping a moved bundle as "staged now" let an undeliverable one hop subtree to subtree and never reach
+    // the TTL. A bundle without the field is stamped now, exactly as before.
+    const { store, map } = memStore();
+    const durable = createDurableUploadPipeline({
+      pipeline: fakePipeline({ ok: false }).pipeline,
+      store,
+      now: () => 9_000,
+      newId: (() => {
+        let n = 0;
+        return () => {
+          n += 1;
+          return `id-${n}`;
+        };
+      })(),
+    });
+    void durable.enqueue({ ...bundle(), firstSeenMs: 1_234 } as IdentifiedBundle);
+    void durable.enqueue(bundle());
+    expect(deserializeBundleFrame(map.get('id-1') as Uint8Array).firstSeenMs).toBe(1_234);
+    expect(deserializeBundleFrame(map.get('id-2') as Uint8Array).firstSeenMs).toBe(9_000);
+  });
+
   it('resume() without a wrapped resume() is tolerated', () => {
     const { store } = memStore();
     const { pipeline } = boundedPipeline(1);

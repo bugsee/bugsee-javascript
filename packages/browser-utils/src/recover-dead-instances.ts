@@ -90,10 +90,8 @@ export async function recoverSiblingBundleQueue(
     }
     try {
       const result = await pipeline.enqueue(bundle);
-      // Delivered, or refused → drop the durable copy; retryable → keep it, unless the live durable queue
-      // `retained` its own copy (it owns delivery now — keeping both doubled the queue at every launch).
-      if (isUploadSettled(result) || result.retained === true) {
-        await view.remove(id);
+      if (isUploadSettled(result)) {
+        await view.remove(id); // delivered, or refused → drop the durable copy; retryable → keep it
       }
     } catch (error) {
       onError(error);

@@ -44,6 +44,12 @@ import { QUEUE_OVERFLOW_CODE } from './upload-pipeline';
 export interface IdentifiedBundle extends Bundle {
   /** The `ReportingRequest.id` this bundle was assembled for; matches its {@link ReportMarker} key. */
   readonly reportId?: string;
+  /**
+   * When the bundle was FIRST staged, for one moved from another queue (recovery of a dead sibling). Staged
+   * under this stamp instead of "now", so a bundle that cannot be delivered still ages out by the TTL rather
+   * than hopping subtree to subtree for ever. Frame-local, like `reportId`: never sent.
+   */
+  readonly firstSeenMs?: number;
 }
 
 // Unref'd, so a pending staging deadline never keeps a process alive on its own.
@@ -560,11 +566,13 @@ export function createDurableUploadPipeline(
       // each releases its own claim, and the underlying body (a temp file) goes away when the LAST one does.
       const streamed = isBundleBody(bundle.body) && bundle.body.peek() === undefined;
       const shared = streamed ? retainBody(bundle.body as BundleBody, 2) : undefined;
+      // A bundle moved from another queue keeps its age (see IdentifiedBundle.firstSeenMs).
+      const firstSeenMs = (bundle as IdentifiedBundle).firstSeenMs ?? now();
       try {
         const written =
           shared !== undefined
-            ? stageStreamed(id, bundle, shared, now()) // durable BEFORE the attempt is confirmed
-            : store.put(id, serializeBundle(bundle, now())); // durable BEFORE the attempt
+            ? stageStreamed(id, bundle, shared, firstSeenMs) // durable BEFORE the attempt is confirmed
+            : store.put(id, serializeBundle(bundle, firstSeenMs)); // durable BEFORE the attempt
         // `Promise.resolve` normalizes a hand-rolled thenable whose `then` returns something other than
         // a promise — otherwise `staged` lands on neither branch below and a working store is silently
         // reported as unstaged forever.

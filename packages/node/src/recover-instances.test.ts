@@ -6,6 +6,7 @@ import {
   type CrashpadSessionMarker,
   createFileChunkBackend,
   createReportingRequest,
+  DEFAULT_DURABLE_RETENTION,
   type HarvestedDump,
   type IdentifiedBundle,
   type NativeCrashSource,
@@ -334,6 +335,61 @@ describe('recoverInstances', () => {
 
     expect(pipe.enqueue).toHaveBeenCalledTimes(1);
     expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // nothing left there: the subtree is removed
+  });
+
+  // A moved blob must keep its age, or an undeliverable one hops subtree to subtree at every launch and never
+  // reaches the TTL (nothing else bounds it: the launch's own recover() pass runs before the scan, and the
+  // instance sweep keys on the subtree's fresh heartbeat).
+  it('hands a recovered blob over WITH its original staging time', async () => {
+    const dir = mkDir();
+    const firstSeen = Date.now() - 60_000;
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'b1',
+      serializeBundle(aBundle('aged'), firstSeen),
+    );
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect((pipe.bundles[0] as IdentifiedBundle).firstSeenMs).toBe(firstSeen);
+  });
+
+  it('a blob from a frame without a staging time is handed over without one (never treated as the epoch)', async () => {
+    const dir = mkDir();
+    seedPendingBundle(dir, '9-9-dead', 'b1', aBundle('legacy'));
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.bundles).toHaveLength(1);
+    expect('firstSeenMs' in (pipe.bundles[0] as object)).toBe(false);
+  });
+
+  it('drops (announced) a recovered blob older than the retention TTL instead of re-staging it', async () => {
+    const dir = mkDir();
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'old',
+      serializeBundle(aBundle('too old'), Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000),
+    );
+    const drop = vi.fn();
+    const pipe = { ...fakePipeline({ ok: false }), drop };
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).not.toHaveBeenCalled();
+    expect(drop).toHaveBeenCalledWith('retention_expired', 'issue');
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false);
   });
 
   // An injected `bundleStore` is the integrator's own, stable across launches and outside the
