@@ -497,7 +497,7 @@ describe.each(
       }
       uploadsWhileOffline = collector.uploads.length;
       await run('recover');
-    }, 180_000);
+    }, 300_000); // the seed alone waits out its upload retries (~75 s), then 4 more processes
 
     afterAll(async () => {
       await collector.close();
