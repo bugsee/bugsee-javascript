@@ -1,0 +1,59 @@
+name: Set up the workspace
+description: >-
+  pnpm + Node (+ Bun) + `pnpm install --frozen-lockfile`, and the turbo BUILD cache restored. The one place every CI job's
+  toolchain is defined, so the split jobs cannot drift apart in Node version or install flags.
+
+inputs:
+  bun:
+    description: Also install Bun (the e2e jobs, whose harness SKIPS a runtime whose binary is absent).
+    default: 'false'
+  turbo-cache:
+    description: >-
+      Restore the turbo cache saved by the `typecheck` job (build outputs ONLY: it is saved right after the build step, so no
+      test or typecheck result is ever in it, and every test task still runs).
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # pnpm first (setup-node's pnpm cache needs pnpm on PATH). Version comes from the root package.json `packageManager` field.
+    - name: Install pnpm
+      uses: pnpm/action-setup@v6
+
+    # vitest 4 (rolldown) requires Node ≥ 20; the SDK targets Node ≥ 18 at runtime, but the toolchain runs on 22. The floor is
+    # Astro 7's (it refuses to build below 22.23.4).
+    #
+    # `cache: pnpm`: GitHub-hosted runners start from a clean VM, so the pnpm store does not survive between runs (it did on the
+    # old self-hosted machine, which is why this option was once left off). Keyed on pnpm-lock.yaml.
+    - name: Setup Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: '>=22.23.4 <23'
+        cache: pnpm
+
+    - name: Setup Bun
+      if: inputs.bun == 'true'
+      uses: oven-sh/setup-bun@v2
+
+    # `--frozen-lockfile` is part of the gate: it fails when the lockfile is out of sync with a package.json.
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    # Pin turbo's cache to one known directory: left to itself turbo picks its own location, and the cache steps below and in
+    # save-turbo-build-cache would be pointed at nothing.
+    - name: Pin the turbo cache directory
+      shell: bash
+      run: echo "TURBO_CACHE_DIR=$GITHUB_WORKSPACE/.turbo/cache" >> "$GITHUB_ENV"
+
+    # Turbo's content hashes decide what is reused, so an entry from another commit is only ever used when its inputs are
+    # identical; a miss just builds. The newest entry for this lockfile wins, then the newest for this OS.
+    - name: Restore the turbo build cache
+      if: inputs.turbo-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: .turbo/cache
+        key: turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+        restore-keys: |
+          turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+          turbo-build-${{ runner.os }}-
