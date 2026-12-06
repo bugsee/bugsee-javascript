@@ -1,0 +1,239 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+
+// The CI gate is split into parallel jobs (.github/workflows/ci.yml): the coverage gate sharded by package, the e2e suites
+// by package and test file, and two aggregator jobs carrying the names branch protection requires. Splitting is where a
+// check gets silently DROPPED — a package left out of every shard, a test file a "rest" shard excludes but no named shard
+// runs, a job the aggregator does not wait for. Each of those would stay green while testing strictly less, so this pins
+// the tables: every package is in exactly one shard, every rest excludes exactly what its siblings take, and the
+// aggregators need every job and fail on anything but success.
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const read = (path: string): string => readFileSync(join(root, path), 'utf8');
+
+interface Step {
+  name?: string;
+  run?: string;
+  if?: string;
+  env?: Record<string, string>;
+}
+interface Job {
+  name: string;
+  if?: string;
+  needs?: string[];
+  strategy?: { 'fail-fast'?: boolean; matrix: { include: Array<Record<string, string>> } };
+  steps: Step[];
+}
+interface Workflow {
+  jobs: Record<string, Job>;
+}
+
+const workflow = (): Workflow => parse(read('.github/workflows/ci.yml')) as Workflow;
+
+/** Workspace packages (packages/*) by name, with their scripts. */
+function workspace(): Map<string, { dir: string; scripts: Record<string, string> }> {
+  const out = new Map<string, { dir: string; scripts: Record<string, string> }>();
+  for (const dir of readdirSync(join(root, 'packages'))) {
+    const manifest = join(root, 'packages', dir, 'package.json');
+    if (!existsSync(manifest)) continue;
+    const pkg = JSON.parse(readFileSync(manifest, 'utf8')) as {
+      name: string;
+      scripts?: Record<string, string>;
+    };
+    out.set(pkg.name, { dir: join('packages', dir), scripts: pkg.scripts ?? {} });
+  }
+  return out;
+}
+
+/** `--filter=a --filter=!b` → { include: [a], exclude: [b] }. Anything else throws. */
+function parseFilters(filter: string): { include: string[]; exclude: string[] } {
+  const include: string[] = [];
+  const exclude: string[] = [];
+  for (const token of filter.split(/\s+/).filter(Boolean)) {
+    const m = /^--filter=(!?)(@[\w-]+\/[\w-]+)$/.exec(token);
+    if (!m) throw new Error(`not a --filter=<package>: ${token}`);
+    (m[1] ? exclude : include).push(m[2] as string);
+  }
+  return { include, exclude };
+}
+
+/** A shard's vitest args → the files it names, or the files it `--exclude`s. Mixing the two throws. */
+function parseArgs(args: string): { files: string[]; excludes: string[] } {
+  const tokens = args.split(/\s+/).filter(Boolean);
+  const files: string[] = [];
+  const excludes: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i] as string;
+    if (token === '--exclude') {
+      const file = tokens[++i];
+      if (file === undefined) throw new Error('--exclude without a file');
+      excludes.push(file);
+    } else if (token.startsWith('-')) {
+      throw new Error(`unexpected option ${token}`);
+    } else {
+      files.push(token);
+    }
+  }
+  if (files.length > 0 && excludes.length > 0)
+    throw new Error(`mixes files and --exclude: ${args}`);
+  for (const file of [...files, ...excludes]) {
+    if (!/^test\/[\w.-]+\.e2e\.ts$/.test(file))
+      throw new Error(`not a plain test file path: ${file}`);
+  }
+  return { files, excludes };
+}
+
+/** The packages `turbo run <task> <filter>` would run the task in (a real script, not turbo's `<NONEXISTENT>`). */
+function turboSelects(task: string, filter: string): string[] {
+  const run = spawnSync(
+    'pnpm',
+    ['exec', 'turbo', 'run', task, ...filter.split(/\s+/).filter(Boolean), '--dry=json'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, TURBO_TELEMETRY_DISABLED: '1' },
+    },
+  );
+  if (run.status !== 0) throw new Error(`turbo --dry failed: ${run.stderr}`);
+  const dry = JSON.parse(run.stdout) as {
+    tasks: Array<{ package: string; task: string; command: string }>;
+  };
+  return dry.tasks
+    .filter((t) => t.task === task && t.command !== '<NONEXISTENT>')
+    .map((t) => t.package);
+}
+
+const sorted = (xs: Iterable<string>): string[] => [...xs].sort();
+
+/** Runs an aggregator's step script with `needs` as given, returning the exit status. */
+function aggregate(job: Job, needs: Record<string, { result: string }>): number | null {
+  const step = job.steps.find((s) => s.run !== undefined) as Step;
+  const run = spawnSync('bash', ['-e', '-c', step.run as string], {
+    encoding: 'utf8',
+    env: { ...process.env, NEEDS: JSON.stringify(needs) },
+  });
+  return run.status;
+}
+
+describe('CI shards (.github/workflows/ci.yml)', () => {
+  it('coverage: every package with test:coverage is in exactly one shard; rest excludes exactly the named shards', () => {
+    const job = workflow().jobs.coverage as Job;
+    expect(job.strategy?.['fail-fast']).toBe(false);
+    expect(job.steps.map((s) => s.run)).toContain(
+      `pnpm exec turbo run test:coverage \${{ matrix.filter }}`,
+    );
+    const shards = job.strategy?.matrix.include ?? [];
+    const parsed = shards.map((s) => ({ shard: s.shard, ...parseFilters(s.filter as string) }));
+    const rest = parsed.filter((s) => s.include.length === 0);
+    expect(rest).toHaveLength(1);
+    const named = parsed.filter((s) => s.include.length > 0);
+    for (const s of named) expect(s.exclude, `${s.shard} mixes include and exclude`).toEqual([]);
+    const taken = named.flatMap((s) => s.include);
+    expect(new Set(taken).size, 'a package is in two shards').toBe(taken.length);
+    expect(sorted(rest[0]?.exclude ?? [])).toEqual(sorted(taken));
+
+    const covered = sorted(
+      [...workspace()].filter(([, p]) => p.scripts['test:coverage']).map(([n]) => n),
+    );
+    for (const name of taken) expect(covered, `${name} has no test:coverage`).toContain(name);
+
+    // And what turbo ACTUALLY selects for each shard's filter: together, every package exactly once.
+    const selected = shards.flatMap((s) => turboSelects('test:coverage', s.filter as string));
+    expect(new Set(selected).size, 'turbo runs a package in two shards').toBe(selected.length);
+    expect(sorted(selected)).toEqual(covered);
+  });
+
+  it('e2e: every package with test:e2e is in the table; each rest excludes exactly its siblings` files', () => {
+    const job = workflow().jobs['e2e-suite'] as Job;
+    expect(job.strategy?.['fail-fast']).toBe(false);
+    expect(job.steps.map((s) => s.run)).toContain(
+      `pnpm exec turbo run test:e2e --filter=\${{ matrix.package }} -- \${{ matrix.args }}`,
+    );
+    const ws = workspace();
+    const shards = job.strategy?.matrix.include ?? [];
+    expect(new Set(shards.map((s) => s.shard)).size).toBe(shards.length);
+    const byPackage = new Map<string, Array<{ files: string[]; excludes: string[] }>>();
+    for (const s of shards) {
+      expect(Object.keys(s).sort()).toEqual(['args', 'browsers', 'package', 'shard']);
+      expect(s.browsers).toMatch(/^((chromium|firefox|webkit)( (chromium|firefox|webkit))*)?$/);
+      const list = byPackage.get(s.package as string) ?? [];
+      list.push(parseArgs(s.args as string));
+      byPackage.set(s.package as string, list);
+    }
+    const e2ePackages = sorted([...ws].filter(([, p]) => p.scripts['test:e2e']).map(([n]) => n));
+    expect(sorted(byPackage.keys())).toEqual(e2ePackages);
+
+    for (const [name, list] of byPackage) {
+      const dir = ws.get(name)?.dir as string;
+      const whole = list.filter((a) => a.files.length === 0 && a.excludes.length === 0);
+      if (whole.length > 0) {
+        expect(list, `${name} runs whole AND sharded`).toHaveLength(1);
+        continue;
+      }
+      const rests = list.filter((a) => a.excludes.length > 0);
+      expect(rests, `${name} needs exactly one --exclude (rest) shard`).toHaveLength(1);
+      const files = list.flatMap((a) => a.files);
+      expect(new Set(files).size, `${name}: a file is in two shards`).toBe(files.length);
+      for (const file of files)
+        expect(existsSync(join(root, dir, file)), `${name}/${file}`).toBe(true);
+      expect(sorted(rests[0]?.excludes ?? [])).toEqual(sorted(files));
+    }
+  });
+
+  it('the aggregators keep the required names and need every other job', () => {
+    const { jobs } = workflow();
+    expect(jobs.check?.name).toBe('Lint · Typecheck · Cycles · Coverage');
+    expect(jobs.e2e?.name).toBe('E2E (node · bun · real frameworks)');
+    const needed: string[] = [];
+    for (const id of ['check', 'e2e'] as const) {
+      const job = jobs[id] as Job;
+      expect(job.if).toBe('always()');
+      needed.push(...(job.needs ?? []));
+    }
+    expect(jobs.e2e?.needs?.every((id) => id.startsWith('e2e-'))).toBe(true);
+    expect(jobs.check?.needs?.some((id) => id.startsWith('e2e'))).toBe(false);
+    expect(sorted(needed)).toEqual(
+      sorted(Object.keys(jobs).filter((id) => id !== 'check' && id !== 'e2e')),
+    );
+    // no other job may carry a required name (it would satisfy the requirement on its own)
+    for (const [id, job] of Object.entries(jobs)) {
+      if (id === 'check' || id === 'e2e') continue;
+      expect([jobs.check?.name, jobs.e2e?.name]).not.toContain(job.name);
+    }
+  });
+
+  it('an aggregator passes only when every needed job succeeded', () => {
+    for (const id of ['check', 'e2e'] as const) {
+      const job = workflow().jobs[id] as Job;
+      expect(aggregate(job, { a: { result: 'success' }, b: { result: 'success' } })).toBe(0);
+      for (const bad of ['failure', 'cancelled', 'skipped']) {
+        expect(aggregate(job, { a: { result: 'success' }, b: { result: bad } }), bad).not.toBe(0);
+      }
+      expect(aggregate(job, {}), 'no needs at all').not.toBe(0);
+    }
+  });
+
+  it('reads filters and args, rejecting anything it would misread', () => {
+    expect(parseFilters('--filter=@a/b  --filter=!@c/d')).toEqual({
+      include: ['@a/b'],
+      exclude: ['@c/d'],
+    });
+    expect(() => parseFilters('--filter=@a/b...')).toThrow('not a --filter=<package>');
+    expect(parseArgs('')).toEqual({ files: [], excludes: [] });
+    expect(parseArgs('test/a.e2e.ts test/b.e2e.ts')).toEqual({
+      files: ['test/a.e2e.ts', 'test/b.e2e.ts'],
+      excludes: [],
+    });
+    expect(parseArgs('--exclude test/a.e2e.ts --exclude test/b.e2e.ts')).toEqual({
+      files: [],
+      excludes: ['test/a.e2e.ts', 'test/b.e2e.ts'],
+    });
+    expect(() => parseArgs('--exclude')).toThrow('--exclude without a file');
+    expect(() => parseArgs('-t x')).toThrow('unexpected option -t');
+    expect(() => parseArgs('test/a.e2e.ts --exclude test/b.e2e.ts')).toThrow('mixes files');
+    expect(() => parseArgs('test/*.e2e.ts')).toThrow('not a plain test file path');
+  });
+});

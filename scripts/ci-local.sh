@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run the GitHub Actions CI gate locally, step for step.
 #
-#   pnpm ci:local            # the `check` job (lint → typecheck → cycles → coverage → unit)
-#   pnpm ci:local --e2e      # also the `e2e` job (node · bun · real frameworks), ~5 min
+#   pnpm ci:local            # the `check` gate (lint → typecheck → cycles → coverage → unit)
+#   pnpm ci:local --e2e      # also the `e2e` gate (node · bun · real frameworks), ~5 min
 #   pnpm ci:local --force    # ignore the turbo cache, so every package really re-runs
 #   pnpm ci:local --no-install
 #
@@ -12,6 +12,10 @@
 # `pnpm test` and still fail the gate.
 #
 # Kept in lockstep with .github/workflows/ci.yml BY HAND — if you add a step there, add it here.
+# The workflow runs each gate as several PARALLEL jobs (two aggregator jobs carry the required check names); this
+# script runs the same commands serially, job by job in the workflow's order, and unsharded: the coverage and e2e
+# shards together are exactly `turbo run test:coverage` / `turbo run test:e2e` (packages/instrumentation-tests/
+# test/ci-shards.test.ts holds them to that).
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
@@ -75,17 +79,23 @@ if [ "$INSTALL" -eq 1 ]; then
   step "Install dependencies (frozen lockfile)" pnpm install --frozen-lockfile
 fi
 
+# job `lint`
 step "Lint (biome)" pnpm lint
-step "Typecheck (tsc)" pnpm typecheck
 step "Dependency cycles (madge)" pnpm check:cycles
-step "Strict consumer types" pnpm check:consumer-types
 step "Publishable packages" pnpm check:publishable
+# job `typecheck`
+step "Build (turbo)" pnpm exec turbo run build $FORCE
+step "Typecheck (tsc)" pnpm typecheck
+step "Strict consumer types" pnpm check:consumer-types
+step "Dist survives source-map-comment stripping" bash -c 'pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps'
+# job `coverage` (every shard)
 step "Test + per-package coverage gate (vitest)" pnpm exec turbo run test:coverage $FORCE
-step "Harness unit tests (vitest)" pnpm exec turbo run test:unit $FORCE
+# job `harness-unit`
+step "Harness unit tests (vitest)" env BUGSEE_REQUIRE_OTEL3=1 pnpm exec turbo run test:unit $FORCE
 
 if [ "$RUN_E2E" -eq 1 ]; then
-  # The harness SKIPS a runtime whose binary is absent, so a missing bun would quietly test
-  # less rather than fail — same reason the workflow verifies the matrix before running.
+  # The workflow's `e2e-suite` shards, run as one. The harness SKIPS a runtime whose binary is absent, so a
+  # missing bun would quietly test less rather than fail — same reason the workflow verifies the matrix before running.
   bold "── Verify the runtime matrix is complete"
   MISSING=0
   for bin in node bun; do

@@ -88,8 +88,8 @@ Package manager: **pnpm 11.3.0** (declared in root `package.json` `packageManage
 ### Reproducing the CI gate locally
 
 ```bash
-pnpm ci:local                 # the `check` job: lint → typecheck → cycles → coverage → unit  (~35 s)
-pnpm ci:local --e2e           # also the `e2e` job: node · bun · real frameworks       (~4 min)
+pnpm ci:local                 # the `check` gate: lint → typecheck → cycles → coverage → unit  (~35 s)
+pnpm ci:local --e2e           # also the `e2e` gate: node · bun · real frameworks       (~4 min)
 pnpm ci:local --force         # ignore the turbo cache so every package really re-runs
 ```
 
@@ -97,34 +97,36 @@ pnpm ci:local --force         # ignore the turbo cache so every package really r
 own thresholds) plus `turbo run test:unit` (harness-owned suites that define no `test:coverage` script and
 are therefore invisible to the other task). A change can pass `pnpm test` and still fail the gate — that
 is how several red builds reached `main`. `scripts/ci-local.sh` mirrors `.github/workflows/ci.yml`
-step for step and is kept in lockstep with it BY HAND.
+command for command (serially, job by job) and is kept in lockstep with it BY HAND.
 
-**CI runs on a self-hosted arm64 macOS runner** (`runs-on: [self-hosted, macOS, ARM64]`), the same pool
-the appserver repo uses — hosted Actions minutes are exhausted. That closed most of the gap this section
-used to describe: the runner is now the same OS, the same architecture and roughly the same speed as the
-machine you develop on.
+**CI runs on GitHub-hosted `ubuntu-latest` runners**, as PARALLEL jobs (the repository is public, so a
+self-hosted runner must never run it — see the header of `ci.yml`):
 
-What is left:
+| Required check (aggregator) | Jobs it waits for |
+|---|---|
+| `Lint · Typecheck · Cycles · Coverage` | `lint` (biome, madge, publishable) · `typecheck` (build, tsc, consumer types, dist source-map check) · `coverage` × 5 package shards · `harness-unit` |
+| `E2E (node · bun · real frameworks)` | `e2e-suite` × 9 shards (instrumentation runtimes / browsers / rest, nextjs source-maps / clean-install / rest, nuxt, sveltekit, astro) |
+
+Branch protection requires only the two aggregator names; each aggregator runs `if: always()` and fails
+unless every job it needs succeeded (failed, cancelled and skipped all fail it). The shard tables are
+pinned by `packages/instrumentation-tests/test/ci-shards.test.ts`: every package with `test:coverage` /
+`test:e2e` is in exactly one shard, and each `rest` shard excludes exactly what its siblings take — so a new
+package or e2e file lands in a `rest` shard, never nowhere. Rebalance by moving entries between shards (the
+test fails until both sides agree). The `typecheck` job saves turbo's BUILD cache right after building
+(nothing else is ever in it) and every job restores it, so an unchanged package is not rebuilt.
+
+What differs from a developer's machine:
 
 - **Node version.** CI pins Node `>=22.23.4 <23` (Astro 7 refuses anything older); the script warns when the local major differs.
-- **A clean tree, not a clean machine.** `actions/checkout` wipes the working tree (`git clean -ffdx`),
-  so `node_modules` and the local turbo cache are cold every run — but the pnpm store, the runner tool
-  cache and *anything a previous run leaked* persist. Leaked processes are the practical hazard: the
-  nuxt/sveltekit/astro harnesses bind fixed ports, and a cancelled run can leave a dev server holding
-  one. `scripts/free-e2e-ports.sh` clears them before and after the e2e job, and `pnpm ci:local --e2e`
-  runs it too.
-- **No Linux anywhere.** The gate exercised linux-x64 before the move and now exercises only
-  darwin-arm64. Nothing in the SDK is knowingly platform-specific, but nothing checks that any more
-  either.
-- **Serialisation.** `check` and `e2e` are separate jobs so they *can* run at once; with a single
-  runner in the pool they queue instead. Wall-clock only — adding a runner restores it.
+- **OS.** CI is linux-x64; `pnpm ci:local` usually runs on macOS arm64. An OS-specific difference (paths,
+  case sensitivity, a missing binary) can pass on one and fail on the other.
+- **A clean machine.** Every job starts on a fresh VM, so nothing leaks between runs. The nuxt/sveltekit/astro
+  harnesses bind fixed ports; `scripts/free-e2e-ports.sh` clears them before and after each e2e job (a hung
+  harness within one run, or a developer's machine), and `pnpm ci:local --e2e` runs it too.
 
-⚠️ **The speed warning inverted.** It used to read "the runner is 7–18× slower, so a duration-sensitive
-test can pass locally and fail there". That was true of `ubuntu-latest`. A runner at dev-machine speed
-has the opposite failure mode: it can *lose* a race the slow one always won. (That is exactly how a
-start-up race surfaced in the appserver deploy job after its own move.) Treat a timing-shaped failure
-on CI as a probable real race rather than as a slow runner — and assert ratios rather than wall-clock
-budgets either way.
+⚠️ **Never assert wall-clock durations.** Hosted runners are shared and noisy; a timing-shaped failure on CI
+is not necessarily a real race, and a fast machine can lose a race a slow one always wins. Assert ratios,
+not budgets.
 
 ### Install
 

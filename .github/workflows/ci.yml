@@ -3,7 +3,7 @@ name: CI
 # Runs the full per-change gate on every push to main and every pull request:
 # lint (biome) → typecheck (tsc via turbo) → dependency-cycle check (madge) →
 # tests with the per-package coverage gate (vitest via turbo — each package
-# enforces its own 100% line/fn/stmt + ≥90% branch threshold).
+# enforces its own 100% line/fn/stmt + ≥90% branch threshold) → e2e.
 #
 # ⚠️ GITHUB-HOSTED RUNNERS, ON PURPOSE. This repository is PUBLIC. A self-hosted runner must never run
 # a public repository's workflows: any fork can open a pull request, and `pull_request` workflows
@@ -15,8 +15,25 @@ name: CI
 # cheapest and most plentiful; `pnpm ci:local` runs the same gate on a developer's Mac.
 #
 # What follows from hosted runners: every run starts on a clean VM, so there is no leaked-process or
-# stale-port hygiene to do between runs (the port steps in the e2e job are kept; they are cheap and
+# stale-port hygiene to do between runs (the port steps in the e2e jobs are kept; they are cheap and
 # still guard against a hung harness inside one run).
+#
+# ── LAYOUT: many parallel jobs, two required names ─────────────────────────────────────────────────────
+# The gate used to be two jobs (`check`, `e2e`) of ~11 and ~13 minutes. It is now split into jobs that run in
+# parallel on their own runners (split by the per-step / per-suite durations of the last 10 green runs, 2026-12-06), and two AGGREGATOR jobs keep the exact
+# names branch protection requires:
+#
+#   "Lint · Typecheck · Cycles · Coverage"  ← lint, typecheck, coverage (matrix), harness-unit
+#   "E2E (node · bun · real frameworks)"    ← e2e (matrix)
+#
+# An aggregator runs `if: always()` and fails unless EVERY job it needs succeeded — a failed, cancelled or
+# skipped job fails it, so a required check can never go green on a job that did not run.
+#
+# Each job's commands are its own single-line `run:` steps, in order; the toolchain + install live in ONE place,
+# .github/actions/setup. The shard tables (coverage + e2e matrices) are checked by
+# packages/instrumentation-tests/test/ci-shards.test.ts (part of the gate): every package with a test:coverage /
+# test:e2e script is in exactly one shard, every "rest" shard excludes exactly what the named shards take, and
+# the aggregators need every job — so a shard cannot silently drop a package or a test file.
 
 on:
   push:
@@ -34,71 +51,112 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Lint · Typecheck · Cycles · Coverage
+  # ── the `check` gate ───────────────────────────────────────────────────────────────────────────────────
+  lint:
+    name: Lint · Cycles · Publishable
     runs-on: ubuntu-latest
-    # The runner is shared. Without a bound, a hung vitest worker holds it against
-    # every other repo's queue until someone notices by hand.
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
-      # pnpm first (setup-node's pnpm cache needs pnpm on PATH). Version comes from
-      # the root package.json `packageManager` field (pnpm@11.3.0).
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      # vitest 4 (rolldown) requires Node ≥ 20; the SDK targets Node ≥ 18 at runtime,
-      # but the toolchain runs on 22.
-      #
-      # NO `cache: pnpm` since the move. That option round-trips the pnpm store through
-      # GitHub's cache service, which only pays off when the machine is thrown away. Here
-      # the store lives at ~/Library/pnpm/store and survives every run — actions/checkout
-      # wipes node_modules (`git clean -ffdx`) but never touches the store — so the cache
-      # would be uploading and re-downloading something already on disk.
-      - name: Setup Node
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/setup
         with:
-          node-version: '>=22.23.4 <23'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          turbo-cache: 'false' # nothing here runs turbo
 
       - name: Lint (biome)
         run: pnpm lint
 
-      - name: Typecheck (tsc)
-        run: pnpm typecheck
-
       - name: Dependency cycles (madge)
         run: pnpm check:cycles
-
-      # The structural framework types (hapi/elysia/sveltekit/cloudflare under strict tsc via the package
-      # typecheck above; vue/react under exactOptionalPropertyTypes here) must accept the real objects.
-      - name: Strict consumer types
-        run: pnpm check:consumer-types
 
       # Every publishable package is public, carries npm's metadata and ships the one version the SDK
       # reports about itself — so a release never discovers a drift at publish time.
       - name: Publishable packages
         run: pnpm check:publishable
 
+  typecheck:
+    name: Build · Typecheck · Consumer types · Dist
+    runs-on: ubuntu-latest
+    # The runner is shared. Without a bound, a hung worker holds it against
+    # every other repo's queue until someone notices by hand.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+
+      # Every package's dist, as `turbo run typecheck` (dependsOn ^build) used to produce them as a side effect. Built explicitly
+      # so the cache can be saved with build outputs ONLY, before any check runs (.github/actions/save-turbo-build-cache).
+      - name: Build (turbo)
+        run: pnpm exec turbo run build
+
+      - uses: ./.github/actions/save-turbo-build-cache
+
+      - name: Typecheck (tsc)
+        run: pnpm typecheck
+
+      # The structural framework types (hapi/elysia/sveltekit/cloudflare under strict tsc via the package
+      # typecheck above; vue/react under exactOptionalPropertyTypes here) must accept the real objects.
+      - name: Strict consumer types
+        run: pnpm check:consumer-types
+
       # A dist whose `//# sourceMappingURL=` comment sits mid-file (e.g. at the tail of an inlined worker
       # string) is corrupted by Angular's esbuild builder, which strips such lines. Build the one package
-      # that inlines a vendored worker, then scan every dist present (0.1.0-beta.6 regression).
+      # that inlines a vendored worker, then scan every dist present (0.1.0-beta.6 regression) — every
+      # package's, from the build step above.
       - name: Dist survives source-map-comment stripping
         run: pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps
 
-      # Per-package coverage gate (turbo runs each package's own test:coverage,
-      # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged
-      # `pnpm test:coverage`, whose single aggregate threshold the scaffold-only
-      # stub packages would drag below 100%.
-      - name: Test + per-package coverage gate (vitest)
-        run: pnpm exec turbo run test:coverage
+  # Per-package coverage gate (turbo runs each package's own test:coverage,
+  # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged
+  # `pnpm test:coverage`, whose single aggregate threshold the scaffold-only
+  # stub packages would drag below 100%.
+  #
+  # Sharded by package, balanced by measured duration (2026-12-06). `rest` EXCLUDES every package the named shards
+  # take, so a new package lands there with no edit here; ci-shards.test.ts holds the exclusions equal to the
+  # named shards. Each package still runs whole, with its own thresholds.
+  coverage:
+    name: Coverage · ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: bundler-plugin-core
+            filter: --filter=@bugsee/bundler-plugin-core
+          - shard: protocol
+            filter: --filter=@bugsee/protocol --filter=@bugsee/rrweb --filter=@bugsee/angular --filter=@bugsee/replay
+          - shard: browser
+            filter: --filter=@bugsee/browser --filter=@bugsee/bugsee --filter=@bugsee/webview --filter=@bugsee/react
+          - shard: node
+            filter: --filter=@bugsee/node --filter=@bugsee/core --filter=@bugsee/capture --filter=@bugsee/electron
+          - shard: rest
+            filter: >-
+              --filter=!@bugsee/bundler-plugin-core
+              --filter=!@bugsee/protocol --filter=!@bugsee/rrweb --filter=!@bugsee/angular --filter=!@bugsee/replay
+              --filter=!@bugsee/browser --filter=!@bugsee/bugsee --filter=!@bugsee/webview --filter=!@bugsee/react
+              --filter=!@bugsee/node --filter=!@bugsee/core --filter=!@bugsee/capture --filter=!@bugsee/electron
+    steps:
+      - uses: actions/checkout@v7
 
-      # Harness-owned unit tests (e.g. the bundle-assertion library's negative suite). These live in a
-      # package with no test:coverage script, so `turbo run test:coverage` skipped them silently — the same
-      # <NONEXISTENT> hole the e2e job exists to close.
+      - uses: ./.github/actions/setup
+
+      - name: Test + per-package coverage gate (vitest)
+        run: pnpm exec turbo run test:coverage ${{ matrix.filter }}
+
+  # Harness-owned unit tests (e.g. the bundle-assertion library's negative suite). These live in a
+  # package with no test:coverage script, so `turbo run test:coverage` skipped them silently — the same
+  # <NONEXISTENT> hole the e2e job exists to close.
+  harness-unit:
+    name: Harness unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+
       - name: Harness unit tests (vitest)
         run: pnpm exec turbo run test:unit
         env:
@@ -106,46 +164,104 @@ jobs:
           # RUN here. With this set, a too-old Node fails that suite instead of skipping it silently.
           BUGSEE_REQUIRE_OTEL3: '1'
 
+  # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it, and keep `needs`
+  # listing every job above — ci-shards.test.ts fails when one is missing.
+  check:
+    name: Lint · Typecheck · Cycles · Coverage
+    if: always()
+    needs: [lint, typecheck, coverage, harness-unit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'length > 0 and (to_entries | all(.value.result == "success"))' > /dev/null
+
+  # ── the `e2e` gate ─────────────────────────────────────────────────────────────────────────────────────
   # End-to-end harnesses: the REAL SDK booted in real node/bun processes against a
   # mock collector, plus the real-framework suites (nuxt / sveltekit / astro / next).
   #
   # These existed but were OUTSIDE the gate until 2026-07-27: the `check` job runs
-  # `turbo run test:coverage`, and the four harness packages define only `test:e2e`, so
+  # `turbo run test:coverage`, and the harness packages define only `test:e2e`, so
   # turbo reported `<NONEXISTENT>` and skipped them silently. An adversarial review
   # identified that as the root cause of most of its ~90 severe findings surviving ~100% unit coverage.
   #
-  # Separate job so it runs alongside `check` and so its extra runtime setup
-  # (bun) is isolated. Bun is installed deliberately: the harness SKIPS
-  # a runtime whose binary is absent (packages/instrumentation-tests/test/runtimes.ts),
-  # so without them CI would go green while testing strictly less.
+  # Sharded by package and, for the two long packages, by test FILE (measured 2026-12-06): `args` go to the
+  # package's `vitest run` — a list of files, or `--exclude` of the files its sibling shards take (the package's
+  # `rest`). ci-shards.test.ts holds every test:e2e package in the table and every rest's exclusions equal to its
+  # siblings' files. File paths only: `args` is pasted into the shell command, so a glob would be expanded there.
   #
-  # Hosted runners are provisioned per job, so the two jobs run in parallel.
-  e2e:
-    name: E2E (node · bun · real frameworks)
+  # Bun is installed in every shard deliberately: the harness SKIPS a runtime whose binary is absent
+  # (packages/instrumentation-tests/test/runtimes.ts), so without it CI would go green while testing strictly
+  # less. `browsers` is what that shard's files launch (empty: none) — scripts/ci-install-playwright.sh installs
+  # exactly those.
+  e2e-suite:
+    name: E2E · ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: instrumentation-runtimes
+            package: '@bugsee/instrumentation-tests'
+            args: test/instrumentation.e2e.ts
+            browsers: ''
+          - shard: instrumentation-browsers
+            package: '@bugsee/instrumentation-tests'
+            args: >-
+              test/replay-masking.browser.e2e.ts test/async-origin.browser.e2e.ts
+              test/async-origin.apis.browser.e2e.ts test/async-origin.adapters.browser.e2e.ts
+              test/async-origin.promise-libs.browser.e2e.ts test/rejection-origin.promise-libs.browser.e2e.ts
+              test/stackless.browser.e2e.ts test/sw-event.browser.e2e.ts test/send-beacon.browser.e2e.ts
+            browsers: chromium firefox webkit
+          - shard: instrumentation-rest
+            package: '@bugsee/instrumentation-tests'
+            args: >-
+              --exclude test/instrumentation.e2e.ts
+              --exclude test/replay-masking.browser.e2e.ts --exclude test/async-origin.browser.e2e.ts
+              --exclude test/async-origin.apis.browser.e2e.ts --exclude test/async-origin.adapters.browser.e2e.ts
+              --exclude test/async-origin.promise-libs.browser.e2e.ts --exclude test/rejection-origin.promise-libs.browser.e2e.ts
+              --exclude test/stackless.browser.e2e.ts --exclude test/sw-event.browser.e2e.ts --exclude test/send-beacon.browser.e2e.ts
+            browsers: chromium
+          - shard: nextjs-source-maps
+            package: '@bugsee/nextjs-e2e'
+            args: test/source-maps.e2e.ts
+            browsers: chromium
+          - shard: nextjs-clean-install
+            package: '@bugsee/nextjs-e2e'
+            args: test/clean-install.e2e.ts
+            browsers: ''
+          - shard: nextjs-rest
+            package: '@bugsee/nextjs-e2e'
+            args: --exclude test/source-maps.e2e.ts --exclude test/clean-install.e2e.ts
+            browsers: ''
+          - shard: nuxt
+            package: '@bugsee/nuxt-e2e'
+            args: ''
+            browsers: ''
+          - shard: sveltekit
+            package: '@bugsee/sveltekit-e2e'
+            args: ''
+            browsers: ''
+          - shard: astro
+            package: '@bugsee/astro-e2e'
+            args: ''
+            browsers: ''
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-
-      # No `cache: pnpm` — see the note in the `check` job.
-      - name: Setup Node
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/setup
         with:
-          node-version: '>=22.23.4 <23'
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          bun: 'true'
 
       # Fail loudly if a runtime the harness expects is missing, rather than letting
       # runtimes.ts silently skip it and report green.
       #
-      # ⚠️ These three commands were never the thing that could go missing. What the node target
+      # ⚠️ These commands were never the thing that could go missing. What the node target
       # actually needs is `tsx`, and the harness resolved it only from the WORKSPACE ROOT's
       # node_modules/.bin — where pnpm does not put a package's own devDependency, and where
       # `git clean -ffdx` removes the stale copy a developer's machine happens to have. So node
@@ -160,11 +276,13 @@ jobs:
 
       # Playwright ships a downloader, not the browsers: `pnpm install` does not fetch them, so
       # `browser.e2e.ts` fails with "Executable doesn't exist at .../chrome-headless-shell".
-      # Chromium drives the browser harness; Firefox and WebKit join it for the async-origin e2e (the engines differ in WHEN the media error
-      # event fires, in the stack format, and WebKit eliminates tail calls, which is exactly what that feature depends on). WebKit needs
-      # its system libraries, hence --with-deps.
-      # On a fresh hosted VM this always downloads; it is a few seconds, not a failure.
-      - name: Install Playwright's browsers (Chromium, Firefox, WebKit)
+      # Chromium drives the browser harness (and the next source-maps suite); Firefox and WebKit join it for the
+      # async-origin e2e (the engines differ in WHEN the media error event fires, in the stack format, and WebKit
+      # eliminates tail calls, which is exactly what that feature depends on). WebKit needs its system libraries,
+      # hence --with-deps. A shard that launches a browser it did not install fails ("Executable doesn't exist"),
+      # it never skips.
+      - name: Install Playwright's browsers (${{ matrix.browsers }})
+        if: matrix.browsers != ''
         # Hosted-runner DNS/mirror outages make `apt` hang for ~20 minutes before failing (seen 2026-11-11),
         # so bound each attempt and retry; apt itself is told to retry and give up quickly.
         # The per-attempt `timeout` orphans the `apt-get` it kills the wrapper of; that orphan keeps the dpkg lock and
@@ -172,6 +290,8 @@ jobs:
         # orphans and waits for the apt/dpkg locks between attempts (tested in
         # packages/instrumentation-tests/test/ci-install-playwright.test.ts).
         timeout-minutes: 25
+        env:
+          INSTALL_CMD: pnpm --filter @bugsee/instrumentation-tests exec playwright install --with-deps ${{ matrix.browsers }}
         run: |
           echo 'Acquire::Retries "5"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries
           scripts/ci-install-playwright.sh
@@ -184,10 +304,25 @@ jobs:
         run: scripts/free-e2e-ports.sh
 
       - name: E2E suites (turbo run test:e2e)
-        run: pnpm exec turbo run test:e2e
+        run: pnpm exec turbo run test:e2e --filter=${{ matrix.package }} -- ${{ matrix.args }}
 
       # `always()` so a CANCELLED or failed run cleans up after itself instead of leaving
       # the mess for whoever runs next — which is the run that would get blamed for it.
       - name: Release the harness ports
         if: always()
         run: scripts/free-e2e-ports.sh
+
+  # REQUIRED CHECK (branch protection on main requires this exact name). Do not rename it.
+  e2e:
+    name: E2E (node · bun · real frameworks)
+    if: always()
+    needs: [e2e-suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every e2e job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'length > 0 and (to_entries | all(.value.result == "success"))' > /dev/null

@@ -1,0 +1,24 @@
+name: Save the turbo build cache
+description: >-
+  Saves .turbo/cache right after `turbo run build`, pruned to THIS build's entries. Run it before any other turbo task, so the
+  saved cache holds build outputs only — a cached test or typecheck result would let a later run skip a check.
+
+runs:
+  using: composite
+  steps:
+    # The restored cache plus this build's new entries would otherwise grow with every run. The dry run lists the task hashes of
+    # the build that just ran; every other entry is dropped. (An empty list drops everything: the next run is just cold.)
+    - name: Keep only this build's entries
+      shell: bash
+      env:
+        TURBO_TELEMETRY_DISABLED: '1' # keep the first-run notice out of the JSON
+      run: |
+        pnpm exec turbo run build --dry=json | jq -r '.tasks[].hash' | sort -u > "$RUNNER_TEMP/turbo-keep"
+        find .turbo/cache -type f | grep -vFf "$RUNNER_TEMP/turbo-keep" | xargs -r rm -f
+        echo "kept $(find .turbo/cache -type f | wc -l) file(s), $(du -sh .turbo/cache | cut -f1)"
+
+    - name: Save
+      uses: actions/cache/save@v6
+      with:
+        path: .turbo/cache
+        key: turbo-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
