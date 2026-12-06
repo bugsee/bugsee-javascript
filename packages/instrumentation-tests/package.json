@@ -30,7 +30,8 @@
     "@bugsee/vercel-edge": "workspace:*",
     "@bugsee/vite-plugin": "workspace:*",
     "@bugsee/webpack-plugin": "workspace:*",
-    "@bugsee/webview": "workspace:*"
+    "@bugsee/webview": "workspace:*",
+    "@bugsee/webworker": "workspace:*"
   },
   "devDependencies": {
     "@bugsee/react": "workspace:*",
