@@ -197,7 +197,7 @@ jobs:
   # Bun is installed in every shard deliberately: the harness SKIPS a runtime whose binary is absent
   # (packages/instrumentation-tests/test/runtimes.ts), so without it CI would go green while testing strictly
   # less. `browsers` is what that shard's files launch (empty: none) — scripts/ci-install-playwright.sh installs
-  # exactly those.
+  # exactly those. A package's `rest` installs every engine its package uses, because a new file lands there.
   e2e-suite:
     name: E2E · ${{ matrix.shard }}
     runs-on: ubuntu-latest
@@ -217,6 +217,7 @@ jobs:
               test/async-origin.apis.browser.e2e.ts test/async-origin.adapters.browser.e2e.ts
               test/async-origin.promise-libs.browser.e2e.ts test/rejection-origin.promise-libs.browser.e2e.ts
               test/stackless.browser.e2e.ts test/sw-event.browser.e2e.ts test/send-beacon.browser.e2e.ts
+              test/concurrent-launch.browser.e2e.ts
             browsers: chromium firefox webkit
           - shard: instrumentation-rest
             package: '@bugsee/instrumentation-tests'
@@ -226,7 +227,9 @@ jobs:
               --exclude test/async-origin.apis.browser.e2e.ts --exclude test/async-origin.adapters.browser.e2e.ts
               --exclude test/async-origin.promise-libs.browser.e2e.ts --exclude test/rejection-origin.promise-libs.browser.e2e.ts
               --exclude test/stackless.browser.e2e.ts --exclude test/sw-event.browser.e2e.ts --exclude test/send-beacon.browser.e2e.ts
-            browsers: chromium
+              --exclude test/concurrent-launch.browser.e2e.ts
+            # all three, not just what its files launch today: a NEW multi-engine file lands here first
+            browsers: chromium firefox webkit
           - shard: nextjs-source-maps
             package: '@bugsee/nextjs-e2e'
             args: test/source-maps.e2e.ts

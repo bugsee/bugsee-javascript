@@ -40,6 +40,12 @@ runs:
       shell: bash
       run: pnpm install --frozen-lockfile
 
+    # Pin turbo's cache to one known directory: left to itself turbo picks its own location, and the cache steps below and in
+    # save-turbo-build-cache would be pointed at nothing.
+    - name: Pin the turbo cache directory
+      shell: bash
+      run: echo "TURBO_CACHE_DIR=$GITHUB_WORKSPACE/.turbo/cache" >> "$GITHUB_ENV"
+
     # Turbo's content hashes decide what is reused, so an entry from another commit is only ever used when its inputs are
     # identical; a miss just builds. The newest entry for this lockfile wins, then the newest for this OS.
     - name: Restore the turbo build cache

@@ -14,7 +14,9 @@ runs:
         TURBO_TELEMETRY_DISABLED: '1' # keep the first-run notice out of the JSON
       run: |
         pnpm exec turbo run build --dry=json | jq -r '.tasks[].hash' | sort -u > "$RUNNER_TEMP/turbo-keep"
-        find .turbo/cache -type f | grep -vFf "$RUNNER_TEMP/turbo-keep" | xargs -r rm -f
+        test -d "$TURBO_CACHE_DIR" || { echo "no turbo cache at $TURBO_CACHE_DIR: did the build run with .github/actions/setup?" >&2; exit 1; }
+        # `|| true`: grep exits 1 when it selects nothing (every entry is this build's), which pipefail would turn into a failure
+        find .turbo/cache -type f | { grep -vFf "$RUNNER_TEMP/turbo-keep" || true; } | xargs -r rm -f
         echo "kept $(find .turbo/cache -type f | wc -l) file(s), $(du -sh .turbo/cache | cut -f1)"
 
     - name: Save
