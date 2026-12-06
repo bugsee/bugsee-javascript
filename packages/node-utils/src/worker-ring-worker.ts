@@ -49,14 +49,22 @@ const start = (wt, fs) => {
   };
   const drain = () => {
     for (;;) {
-      const head = Atomics.load(ctl, HEAD), tail = Atomics.load(ctl, TAIL);
-      if (head >= tail) { Atomics.store(ctl, READING, NO_READ); return; }
+      // A failed pass left part of a frame on disk and that frame still CLAIMED: finish THAT frame. HEAD may
+      // have moved past it meanwhile (the producer's Dekker back-off; it keeps the bytes of a frame held
+      // behind HEAD), and resuming "at HEAD" would skip the first bytes of the NEXT frame and tear this one.
+      const held = Atomics.load(ctl, READING);
+      const resuming = progress > 0 && held >= 0n;
+      const head = resuming ? held : Atomics.load(ctl, HEAD);
       const p = Number(head % capBig);
-      if (cap - p < HEADER || view.getUint32(p, true) === SKIP) {
-        Atomics.compareExchange(ctl, HEAD, head, head + BigInt(sizeAt(head))); continue; // pad skip (CAS)
+      if (!resuming) {
+        const tail = Atomics.load(ctl, TAIL);
+        if (head >= tail) { Atomics.store(ctl, READING, NO_READ); return; }
+        if (cap - p < HEADER || view.getUint32(p, true) === SKIP) {
+          Atomics.compareExchange(ctl, HEAD, head, head + BigInt(sizeAt(head))); continue; // pad skip (CAS)
+        }
+        Atomics.store(ctl, READING, head); // CLAIM
+        if (Atomics.load(ctl, HEAD) !== head) continue; // VERIFY — dropped under us → retry from new HEAD
       }
-      Atomics.store(ctl, READING, head); // CLAIM
-      if (Atomics.load(ctl, HEAD) !== head) continue; // VERIFY — dropped under us → retry from new HEAD
       const len = view.getUint32(p+4, true), size = HEADER + len;
       const payload = bytes.subarray(p+HEADER, p+HEADER+len);
       // WAVE 6.7 — a corrupted header decodes to a type index past the end of fileTypes. Unguarded, the
