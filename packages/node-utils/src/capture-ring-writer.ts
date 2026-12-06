@@ -234,8 +234,15 @@ export function createCaptureRingWriter(
         return;
       }
       // Reserve an upper bound, encode IN PLACE, commit the actual byte length (zero-copy hot path).
-      const view = producer.reserve(dataStr.length * MAX_UTF8_PER_CHAR);
+      const reserveBytes = dataStr.length * MAX_UTF8_PER_CHAR;
+      const view = producer.reserve(reserveBytes);
       if (view === null) {
+        // Refused for now, not oversized: the ring is full and the worker holds the only frame that could
+        // be dropped. `reserve` already counted it in `dropped`; shed it like any drop-oldest victim. The
+        // fallback below would block this thread on a flush exactly when the worker is slow.
+        if (producer.fits(reserveBytes)) {
+          return;
+        }
         // Oversized for the ring (shouldn't happen with the default cap). It targets the SAME file the worker
         // owns — so drain the ring FIRST, then main-append, preserving per-file order.
         worker.flushAndWait(flushTimeout);

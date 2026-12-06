@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFileChunkBackend } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { allocCaptureRing, RingProducer } from './capture-ring';
+import { allocCaptureRing, RingConsumer, RingProducer } from './capture-ring';
 import { encodePathId } from './capture-ring-drainer';
 import {
   type CaptureRingWriterOptions,
@@ -189,6 +189,59 @@ describe('createSyncRingWorker + CaptureRingWriter', () => {
     const s = mk(root, { ringCapacity: 64 }); // tiny ring: a 100-byte record can never fit
     s.append(GEN, 0, 'log', `${'B'.repeat(100)}\n`); // oversized for the ring → main-thread append
     expect(readFileSync(diskPath(root, 0, 'log'), 'utf8')).toBe(`${'B'.repeat(100)}\n`);
+    s.dispose?.();
+  });
+
+  it('a record that FITS but is refused for now (the worker holds the oldest frame) is shed — no blocking flush, no main-thread write', () => {
+    // `reserve` returns null for two different things: a record that can never fit (oversized → the
+    // flush-then-main-append fallback) and a ring that is full while the worker is mid-read on the only
+    // droppable frame (transient → already counted in `dropped`). The second used to take the first's path:
+    // a blocking `flushAndWait` plus a synchronous write on the host thread, exactly when the worker is slow.
+    const root = mkRoot();
+    let ring: { data: SharedArrayBuffer; control: SharedArrayBuffer } | undefined;
+    const flushAndWait = vi.fn();
+    const s = mk(root, {
+      ringCapacity: 64,
+      workerFactory: (args: RingWorkerArgs): RingWorker => {
+        ring = { data: args.data, control: args.control };
+        return { flushAndWait, closeChunk: vi.fn(), closeAll: vi.fn(), stop: vi.fn() };
+      },
+    });
+    // A 3-char record reserves 8 + 9 bytes but commits 8 + 3 = 11: five fill 55 of 64, and the sixth
+    // (9 left before the end) needs the oldest frame dropped, which the worker holds.
+    for (const s5 of ['a1\n', 'a2\n', 'a3\n', 'a4\n', 'a5\n']) s.append(GEN, 0, 'log', s5);
+    const { data, control } = ring as { data: SharedArrayBuffer; control: SharedArrayBuffer };
+    expect(new BigInt64Array(control)[1]).toBe(55n); // TAIL: the ring is as full as computed
+    const held = new RingConsumer(data, control).peek(); // the worker is mid-read on the oldest frame
+    expect(held?.pathId).toBe(encodePathId(0, 0));
+    s.append(GEN, 0, 'log', 'a6\n');
+    expect(flushAndWait).not.toHaveBeenCalled();
+    expect(existsSync(diskPath(root, 0, 'log'))).toBe(false); // nothing written on the host thread
+    expect(new BigInt64Array(control)[2]).toBe(1n); // DROPPED: the refused record is counted, once
+    // the oversized fallback still flushes first and appends on the main thread
+    s.append(GEN, 0, 'log', `${'B'.repeat(100)}\n`);
+    expect(flushAndWait).toHaveBeenCalledTimes(1);
+    expect(readFileSync(diskPath(root, 0, 'log'), 'utf8')).toBe(`${'B'.repeat(100)}\n`);
+    s.dispose?.();
+  });
+
+  it('"oversized" is judged on the RESERVED bytes (3 per char), not the character count', () => {
+    // 30 chars: 8 + 30 would fit a 64-byte ring, but the writer reserves 8 + 90, which never can. That is
+    // the oversized path (flush, then main-thread append), not a transient refusal to shed.
+    const root = mkRoot();
+    const flushAndWait = vi.fn();
+    const s = mk(root, {
+      ringCapacity: 64,
+      workerFactory: (): RingWorker => ({
+        flushAndWait,
+        closeChunk: vi.fn(),
+        closeAll: vi.fn(),
+        stop: vi.fn(),
+      }),
+    });
+    s.append(GEN, 0, 'log', `${'C'.repeat(29)}\n`);
+    expect(flushAndWait).toHaveBeenCalledTimes(1);
+    expect(readFileSync(diskPath(root, 0, 'log'), 'utf8')).toBe(`${'C'.repeat(29)}\n`);
     s.dispose?.();
   });
 

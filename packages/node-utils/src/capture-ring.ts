@@ -85,16 +85,22 @@ export class RingProducer extends RingBase {
     return Number(Atomics.load(this.ctl, DROPPED));
   }
 
+  /** Whether a frame with a `maxPayload`-byte payload can EVER be placed in this ring (header included).
+   * A `reserve` null for a payload that fits is transient (already counted in `dropped`), not oversized. */
+  fits(maxPayload: number): boolean {
+    return HEADER + maxPayload <= this.cap;
+  }
+
   /**
    * Reserve room for a frame whose payload is at most `maxPayload` bytes, DROPPING the oldest committed
    * frames as needed to make room (bumping `dropped`), then return the payload subarray to `encodeInto`.
    * Returns null when the frame can't be placed: either it is OVERSIZED (HEADER + maxPayload > capacity —
    * the caller side-channels it) OR the ring is transiently full AND the only droppable-oldest frame is one
-   * the consumer is mid-read on (counted as a drop). The caller distinguishes via `HEADER + maxPayload > cap`.
+   * the consumer is mid-read on (counted as a drop). The caller tells them apart with {@link fits}.
    */
   reserve(maxPayload: number): Uint8Array | null {
     const need = HEADER + maxPayload;
-    if (need > this.cap) {
+    if (!this.fits(maxPayload)) {
       return null; // oversized — can never fit; NOT counted as a drop (caller side-channels)
     }
     for (;;) {

@@ -74,6 +74,14 @@ describe('CaptureRing', () => {
     expect(producer.dropped).toBe(0); // oversized is the caller's side-channel, NOT counted as a drop
   });
 
+  it('fits() is exact at the boundary: header + payload == capacity fits, one byte more never does', () => {
+    const { producer } = newRing(64);
+    expect(producer.fits(56)).toBe(true); // 8 + 56 == 64
+    expect(producer.fits(57)).toBe(false);
+    expect(producer.reserve(56)).not.toBeNull(); // and reserve agrees on an empty ring
+    expect(producer.reserve(57)).toBeNull();
+  });
+
   it('wraps with padding when a frame does not fit contiguously before the ring end (frames stay contiguous)', () => {
     // capacity 64; header 8. Fill most of the ring, drain it (head advances), then push a frame that would
     // straddle the physical end → producer pads to the boundary + writes at offset 0; consumer follows.
