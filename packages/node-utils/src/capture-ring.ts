@@ -103,7 +103,12 @@ export class RingProducer extends RingBase {
       const physTail = this.phys(tail);
       const toEnd = this.cap - physTail;
       const pad = toEnd < need ? toEnd : 0; // pad to the boundary when the frame would straddle the end
-      const free = this.cap - Number(tail - head);
+      // A frame the consumer holds BEHIND HEAD: our Dekker back-off (below) returns AFTER its CAS moved HEAD
+      // past the frame the consumer had just claimed, and cannot undo that. Until the consumer's `consume`,
+      // those bytes are still being written to disk, so space is counted from the held frame, not from HEAD.
+      const reading = Atomics.load(this.ctl, READING);
+      const heldBehind = reading >= 0n && reading < head;
+      const free = this.cap - Number(tail - (heldBehind ? reading : head));
       if (free >= pad + need) {
         if (pad > 0) {
           if (pad >= HEADER) {
@@ -119,6 +124,12 @@ export class RingProducer extends RingBase {
         }
         const h = this.#pendingHeader;
         return this.bytes.subarray(h + HEADER, h + HEADER + maxPayload);
+      }
+      // Nothing between the held frame and HEAD can be dropped (HEAD is already past it), and neither the
+      // drop below nor the empty-ring reposition may reuse its bytes: drop THIS record instead.
+      if (heldBehind) {
+        Atomics.add(this.ctl, DROPPED, 1n);
+        return null;
       }
       // WAVE 6.7 — an EMPTY ring has no oldest frame to drop.
       //
@@ -148,8 +159,8 @@ export class RingProducer extends RingBase {
       }
 
       // Not enough free → drop the oldest committed frame, unless the consumer is mid-read on it.
-      const reading = Atomics.load(this.ctl, READING);
-      if (reading >= 0n && head === reading) {
+      const readingNow = Atomics.load(this.ctl, READING);
+      if (readingNow >= 0n && head === readingNow) {
         Atomics.add(this.ctl, DROPPED, 1n); // can't reclaim the in-flight read → drop THIS record instead
         return null;
       }

@@ -118,10 +118,10 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
     //
     // MEASURED LIMIT (2026-12-06, under load): this test does not catch a producer whose drop-oldest
     // protection (the READING pre-check and the Dekker re-check in `RingProducer.reserve`) is removed —
-    // 0/20 with this wait and 0/20 with the old fixed `sleep(1)` alike. A producer that resumes as soon
-    // as the worker STARTS draining (overlapping its writev) does catch it, but on the UNMODIFIED ring
-    // it also lands torn lines (frame-header bytes inside a payload) in 1-8 of 30 runs: a real race in
-    // the ring that needs its own fix before this test can be tightened.
+    // 0/20 with this wait and 0/20 with the old fixed `sleep(1)` alike. What it DID catch, now and then
+    // (2 of 108 runs; 8 of 30 with a wait that overlaps the worker's writev), was a real race: after the
+    // Dekker back-off HEAD sat past the frame the worker held, and later appends reused its bytes. That
+    // is fixed in `reserve` and pinned deterministically in `capture-ring.test.ts` ("held BEHIND HEAD").
     //
     // ONE budget shared by all twenty waits (not one per wait): with the 3 s final flush it stays inside
     // the 30 s test timeout, so a worker that never drains fails on the assertions below, not as a timeout.
