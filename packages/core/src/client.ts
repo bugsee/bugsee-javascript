@@ -2408,9 +2408,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (!launched) {
         // Already stopped, or stopping: answer for the drain of THAT stop, within this call's own bound.
         // Never started, or killed (no drain was started): there is nothing left to wait for.
-        return stopDrain !== undefined
-          ? boundDrain(stopDrain, timeout).then(suspendUploadsIfGivenUp(generation))
-          : Promise.resolve(true);
+        if (stopDrain === undefined) {
+          return Promise.resolve(true);
+        }
+        const repeat = boundDrain(stopDrain, timeout);
+        // relaunch() can meet a client that is already stopping: its stop hands over here too, and does not suspend.
+        return processCarrier !== undefined && getCarrierRelaunching(processCarrier)
+          ? repeat
+          : repeat.then(suspendUploadsIfGivenUp(generation));
       }
       // Is this the stop relaunch() issues? Decided NOW: by the time the drain settles the new client may be up.
       const handsOver = processCarrier !== undefined && getCarrierRelaunching(processCarrier);

@@ -144,6 +144,19 @@ describe('the bounded stop relaunch() issues hands over and does not suspend', (
     expect(suspend).not.toHaveBeenCalled();
   });
 
+  it('a hand-over stop that arrives while an earlier stop() is still draining does not suspend either', async () => {
+    const host = {};
+    const { client, suspend } = gated({}, host);
+    client.launch();
+    void client.stop(); // the app's own unbounded stop, still draining
+    await tick();
+    setCarrierRelaunching(true, host);
+    const handover = client.stop(10); // relaunch() meets an already-stopping client: the repeat path
+    setCarrierRelaunching(false, host);
+    await expect(handover).resolves.toBe(false);
+    expect(suspend).not.toHaveBeenCalled();
+  });
+
   it('an ordinary stop on a client with a carrier still suspends', async () => {
     const host = {};
     const { client, suspend } = gated({}, host);
