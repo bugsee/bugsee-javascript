@@ -13,6 +13,13 @@ const { registerReplay } = vi.hoisted(() => ({ registerReplay: vi.fn() }));
 vi.mock('@bugsee/replay', () => ({ registerReplay }));
 
 const MB = 1024 * 1024;
+/**
+ * How long a `vi.waitFor` here may poll. Its default is ONE second, and what it waits for — the lazy
+ * replay import resolving, the store draining — is a condition, not a duration: under three concurrent
+ * coverage runs the import alone outlasted that second ('Timed out in waitFor', 1 of 9 runs). A hang
+ * guard, well inside the 30 s test timeout; a condition that holds returns at the first poll after it does.
+ */
+const SETTLED = { timeout: 20_000, interval: 10 };
 const DEVICE_ID = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
 const probe: BrowserProbe = {
   userAgent: () => 'Mozilla/5.0 Chrome/119.0.0.0 Safari/537.36',
@@ -80,7 +87,7 @@ function opts(over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptions {
 const launched = async (o: BugseeLaunchOptions): Promise<Bugsee> => {
   const client = await launch('tok', o);
   clients.push(client);
-  await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), SETTLED);
   return client;
 };
 const cadenceFor = async (over: Partial<BugseeLaunchOptions>): Promise<unknown> => {
@@ -140,7 +147,7 @@ describe('launch — a dropped replay restarts the recorder', () => {
     const checkout = vi.fn();
     registerReplay.mockReturnValue({ checkout });
     const client = await launched(opts({ maxDataSize: 1 } as Partial<BugseeLaunchOptions>));
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), SETTLED);
     await flush();
     const store = client.getService(CaptureStoreToken);
     overflow(store);
@@ -214,7 +221,7 @@ describe('launch — a dropped replay restarts the recorder', () => {
     overflow(store); // the lazy replay import has not resolved yet: nothing to restart, nothing spent
     await flush();
     expect(registerReplay).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), SETTLED);
     overflow(store); // same instant: still the first restart the launch can honour
     await flush();
     expect(checkout).toHaveBeenCalledTimes(1);
@@ -286,7 +293,7 @@ describe('launch — the default byte cap is the one the store enforces', () => 
     await vi.waitFor(async () => {
       count = ((await store.snapshot().drainAll()).get('log') ?? []).length;
       expect(count).toBeGreaterThan(0);
-    });
+    }, SETTLED);
     return count;
   };
 

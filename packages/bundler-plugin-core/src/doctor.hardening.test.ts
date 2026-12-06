@@ -374,18 +374,40 @@ describe('reads', () => {
         }
         return join(dist, sub);
       };
+      // PROCESS CPU TIME, not wall time. One wall-clock reading per layout, taken one after the other, failed
+      // healthy code at 6.3x (and 4.23x) against 3 on a loaded machine: whichever layout was preempted more
+      // was charged for it. `process.cpuUsage()` advances only while this process runs — the libuv threads
+      // doing the fs work included — so preemption, the dominant noise under load, is not in the reading.
+      const cpuMs = (): number => {
+        const { user, system } = process.cpuUsage();
+        return (user + system) / 1000;
+      };
       const time = async (sub: string): Promise<number> => {
-        const started = performance.now();
+        const started = cpuMs();
         await diagnoseBuildOutput(join(dist, sub), { projectRoot: root, skipEnv: true });
-        return performance.now() - started;
+        return cpuMs() - started;
       };
       make('sib', false);
       make('mov', true);
-      await time('sib'); // warm up
-      const sibling = await time('sib');
-      const moved = await time('mov');
+      await time('sib'); // warm up both layouts (JIT, the fs cache) before anything is kept
+      await time('mov');
+      // INTERLEAVED rounds, best of each: both layouts sample the same conditions, and noise only ever ADDS
+      // cost, so the cheapest reading is the least contaminated one. A quadratic pairing pays its extra work
+      // on EVERY round, so the minimum cannot hide it. The rounds stop early once 60 s of CPU has been spent:
+      // healthy code needs ~4 s a round, while a quadratic pairing costs ~45 s for ONE moved diagnosis — it
+      // must fail as an assertion with its numbers, not as a test timeout.
+      let sibling = Number.POSITIVE_INFINITY;
+      let moved = Number.POSITIVE_INFINITY;
+      let spent = 0;
+      for (let round = 0; round < 5 && spent < 60_000; round++) {
+        const s = await time('sib');
+        const m = await time('mov');
+        spent += s + m;
+        sibling = Math.min(sibling, s);
+        moved = Math.min(moved, m);
+      }
       // measured: ~2x (each map is read to index it and again to validate it); the old per-bundle scan was ~5x and growing
-      expect(moved / sibling).toBeLessThan(3);
+      expect(moved / sibling, `moved ${moved} ms vs sibling ${sibling} ms`).toBeLessThan(3);
     }, 300000);
 
     it('a map at the bundle path but naming another file is not its map', async () => {

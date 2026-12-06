@@ -36,7 +36,7 @@ const SIZE_SEPARATION = 16;
 
 /**
  * The ceiling, expressed as a multiple of what the SAME MACHINE measures for work that is linear by
- * construction (see `referenceRatioFor`). Healthy work lands near 1x that reference and quadratic
+ * construction (see `referenceWork`). Healthy work lands near 1x that reference and quadratic
  * work near `SIZE_SEPARATION`x it, so 4 is the geometric middle with equal room on each side.
  *
  * It is a RELATIVE budget because an absolute one is not portable, and that cost two red builds. A
@@ -54,44 +54,78 @@ export const LINEAR_TOLERANCE = 4;
  * assertion, so it is sized from what the measurement genuinely costs and never tuned to pass.
  *
  * Each call measures TWO workloads at two sizes over several rounds: the subject, and the control it
- * is judged against (the same work on benign input, or a reference scan) — twice the work of the
- * version the old 30 s limit was set for. The slowest caller, the three-shape XML guard, measures
- * 3.4 s on a developer machine and 4.0 s under coverage instrumentation.
+ * is judged against (the same work on benign input, or a reference scan). The slowest caller, the
+ * three-shape XML guard, measures a few seconds on a developer machine.
  *
  * On 2026-09-23 it took 32.9 s on the CI runner and failed. That is NOT the runner's speed — idle, it
  * is at least as fast as a developer machine (this guard ran in 618 ms there on 2026-09-22, and
  * the development notes record the old "runner is 7–18× slower" note as obsolete). Nor is it a
  * race: the work is CPU-bound with nothing to lose a race against. It is CONTENTION — the runner is
  * one machine shared by several repositories' jobs — and contention has no fixed ceiling, so the only
- * honest budget is a generous multiple of the real cost: 180 s is ~45× it, and still stops a
- * measurement that has genuinely hung.
+ * honest budget is a generous multiple of the real cost, which still stops a measurement that has
+ * genuinely hung.
  */
 export const LINEARITY_TEST_TIMEOUT_MS = 180_000;
 
-// `performance.now()`, not `Date.now()`: this tier compiles with neither the DOM nor the Node libs
-// (tsconfig.base `lib: ["ES2023"]`, `types: []`), so it is reached through the same globalThis cast
-// the runtime-portable tiers use. Millisecond resolution is NOT ample, which is what the previous
-// version got wrong: on a fast machine the baseline rounded to 0-1 ms, and the floor that was added
-// to compensate quietly converted this from a ratio into a fixed 40 ms wall-clock ceiling.
-const now = (): number =>
-  (globalThis as unknown as { performance: { now(): number } }).performance.now();
+type ClockGlobals = {
+  process?: { cpuUsage?: () => { user: number; system: number } };
+  performance?: { now(): number };
+};
 
 /**
- * One measurement, in milliseconds.
+ * Picks the clock every measurement here is taken on: this PROCESS'S CPU TIME, in milliseconds, where
+ * the runtime exposes it, and the wall clock only where it does not.
  *
- * Exported for the one guard that legitimately wants an ABSOLUTE ceiling rather than a ratio: the
+ * ⚠️ CPU TIME, NOT WALL TIME — the change that made the guard survive a loaded machine. Wall time
+ * charges the work for every moment the scheduler gave the core to someone else, and on a machine with
+ * a load average of 15 (a parallel coverage run, three other repositories' jobs) that is most of the
+ * moments: one preempted sample inflates its side of a ratio by whatever the preemption cost, and no
+ * amount of interleaving makes two samples get preempted equally. CPU time only advances while this
+ * process is actually running, so preemption — the dominant noise under load — does not reach it at
+ * all. What it cannot remove (a slower core, a colder cache) is what the reference, measured in the
+ * same rounds, divides out.
+ *
+ * Vitest runs each file in its own forked worker by default, so "this process" is this file's work,
+ * not its neighbours'. Taken from an injected globals object so both branches are testable; this tier
+ * compiles with neither the DOM nor the Node libs, hence the structural type rather than `process`.
+ */
+export const clockFrom = (globals: ClockGlobals): (() => number) => {
+  const cpuUsage = globals.process?.cpuUsage;
+  if (typeof cpuUsage === 'function') {
+    return () => {
+      const { user, system } = cpuUsage();
+      return (user + system) / 1000; // microseconds → milliseconds
+    };
+  }
+  const performance = globals.performance as { now(): number };
+  return () => performance.now();
+};
+
+const now = clockFrom(globalThis as unknown as ClockGlobals);
+
+/** The clock {@link measure} and the guard use (CPU time where available — see {@link clockFrom}). */
+export const defaultClock = now;
+
+/**
+ * One measurement, in milliseconds, on {@link defaultClock}.
+ *
+ * Exported for the guards that legitimately want an ABSOLUTE comparison rather than a ratio: the
  * `end`-overshoot test, whose baseline is a 14-character scan that no clock can resolve, and whose
  * defect costs 301 ms against ~0. When the gap is six orders of magnitude an absolute budget
  * separates the two cleanly; it is only the 4x-versus-16x distinction that needs a ratio.
  */
-export const measure = (fn: () => void): number => {
-  const started = now();
+export const measure = (fn: () => void, clock: () => number = now): number => {
+  const started = clock();
   fn();
-  return now() - started;
+  return clock() - started;
 };
 
-/** How many interleaved rounds each size is measured over. The BEST of each is kept — see below. */
-const ROUNDS = 3;
+/**
+ * How many interleaved rounds each workload is measured over. The BEST of each is kept — see
+ * {@link measurePairs}. Five rather than three: under load every extra round is another chance for
+ * each side to land one uncontaminated reading, and that is the reading the minimum keeps.
+ */
+const ROUNDS = 5;
 
 /**
  * How long ONE measurement must run before it is trusted, in milliseconds.
@@ -104,16 +138,16 @@ const ROUNDS = 3;
  * machine, and failed a ceiling of 8.
  *
  * Repeating the work until the batch reaches this long makes a mid-batch migration a fraction of the
- * sample rather than the whole of it. 25 ms costs about a second across all six guards.
+ * sample rather than the whole of it.
  */
 const MIN_SAMPLE_MS = 25;
 
 /**
- * The ceiling on a MATCHED small-side batch (see `measurePair`).
+ * The ceiling on a MATCHED small-side batch (see `measurePairs`).
  *
  * The small side is batched to last as long as one large call, but a large call can run for seconds
- * under coverage on the runner (1.6 s measured), and matching that in full across three rounds and
- * several shapes would push a guard past its 30 s timeout. A second still spans the scheduler's core
+ * under coverage on the runner (1.6 s measured), and matching that in full across every round and
+ * several shapes would push a guard past its timeout. A second still spans the scheduler's core
  * moves, which is the noise being matched.
  */
 const MATCHED_SAMPLE_CAP_MS = 1_000;
@@ -176,43 +210,64 @@ export const timePerCall = (
   );
 };
 
+/** Two sizes of one workload: what {@link measurePairs} times, side by side. */
+export type SizedWork = { small: () => void; large: () => void };
+
 /**
- * Measure both sizes over `ROUNDS` INTERLEAVED rounds and keep the best of each.
+ * Measure EVERY workload's two sizes over `ROUNDS` rounds, interleaved, and keep the best of each.
  *
- * DURATION-MATCHED: each round times the large side first, then batches the small side until it has
- * run about as long as ONE large call (never less than `MIN_SAMPLE_MS`, never more than
+ * ⚠️ ALL THE WORKLOADS SHARE THE SAME ROUNDS. This is what the guard got wrong before: the subject was
+ * measured in one block and the reference it is judged against in another — the reference, worse, ONCE
+ * per size per worker, then cached — so a reference taken in a quiet moment (6.3x on a loaded machine)
+ * was applied to subjects measured in a noisy one, and the verdict read that difference as growth.
+ * Healthy route sanitization failed at 4.19, 5.50, 6.43 and once 12.43 against a ceiling of 4. The
+ * majority-of-three vote could not cancel it: the skew was in the cached denominator, so all three
+ * attempts carried it. Measured in the same rounds, the subject and its control see the same conditions
+ * — whatever the machine does to one it does to the other in the same second.
+ *
+ * DURATION-MATCHED: each round times a workload's large side first, then batches its small side until it
+ * has run about as long as ONE large call (never less than `MIN_SAMPLE_MS`, never more than
  * `MATCHED_SAMPLE_CAP_MS`). Before this, a large sample that was a single 1.6 s call on the CI runner
  * straddled the scheduler moving the thread between performance and efficiency cores, while the 25 ms
- * small batch usually did not — so the noise inflated ONLY the large side, and healthy XML work read
- * 65.5 against a ceiling of 64 (it measures ~16 locally). Equal-length samples see the same noise.
+ * small batch usually did not — so the noise inflated ONLY the large side. Equal-length samples see the
+ * same noise.
  *
- * Interleaved, not one size and then the other: the failure this replaced measured three small runs
- * and then three large ones, so a throttling episode or a core migration between the two blocks
- * moved one group entire and the ratio absorbed all of it. Alternating means both sizes sample the
- * same conditions. The minimum is kept because noise only ever ADDS time, so the cheapest reading is
- * the least contaminated estimate of the work itself.
+ * The minimum is kept because noise only ever ADDS time, so the cheapest reading is the least
+ * contaminated estimate of the work itself.
  */
+export const measurePairs = (
+  workloads: readonly SizedWork[],
+  clock: () => number = now,
+): Array<{ small: number; large: number }> => {
+  const best = workloads.map(() => ({
+    small: Number.POSITIVE_INFINITY,
+    large: Number.POSITIVE_INFINITY,
+  }));
+  for (let round = 0; round < ROUNDS; round += 1) {
+    workloads.forEach((work, index) => {
+      const slot = best[index] as { small: number; large: number };
+      // Per-call cost of the large side; when it already exceeds the floor it ran ONCE, so this is also
+      // how long that single sample lasted.
+      const largeCost = timePerCall(work.large, clock);
+      slot.large = Math.min(slot.large, largeCost);
+      const matched = Math.min(MATCHED_SAMPLE_CAP_MS, Math.max(MIN_SAMPLE_MS, largeCost));
+      slot.small = Math.min(slot.small, timePerCall(work.small, clock, matched));
+    });
+  }
+  return best;
+};
+
+/** {@link measurePairs} for a single workload. */
 export const measurePair = (
   small: () => void,
   large: () => void,
   clock: () => number = now,
-): { small: number; large: number } => {
-  let bestSmall = Number.POSITIVE_INFINITY;
-  let bestLarge = Number.POSITIVE_INFINITY;
-  for (let round = 0; round < ROUNDS; round += 1) {
-    // Per-call cost of the large side; when it already exceeds the floor it ran ONCE, so this is also
-    // how long that single sample lasted.
-    const largeCost = timePerCall(large, clock);
-    bestLarge = Math.min(bestLarge, largeCost);
-    const matched = Math.min(MATCHED_SAMPLE_CAP_MS, Math.max(MIN_SAMPLE_MS, largeCost));
-    bestSmall = Math.min(bestSmall, timePerCall(small, clock, matched));
-  }
-  return { small: bestSmall, large: bestLarge };
-};
+): { small: number; large: number } =>
+  measurePairs([{ small, large }], clock)[0] as { small: number; large: number };
 
 /**
- * Work that is LINEAR BY CONSTRUCTION — one pass over a string of the given length — used to
- * calibrate the ceiling on the machine actually running the test.
+ * Work that is LINEAR BY CONSTRUCTION — one pass over a string of the given length — the control for a
+ * subject that has no benign input of its own.
  *
  * It is deliberately STRING-SHAPED rather than a pure arithmetic loop. What makes a machine read a
  * healthy subject as superlinear is the large input falling out of a cache the small one fits in, and
@@ -238,29 +293,6 @@ const referenceWork = (input: string): void => {
 };
 
 /**
- * The ratio the reference produces at this size on this machine — what "linear" MEASURES here, as
- * opposed to what it predicts (`SIZE_SEPARATION`). Memoised: it depends only on the size, and several
- * subjects share one, so a suite pays for each distinct size once.
- */
-const referenceRatios = new Map<number, number>();
-
-const referenceRatioFor = (size: number): number => {
-  const cached = referenceRatios.get(size);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const small = 'a'.repeat(Math.round(size / SIZE_SEPARATION));
-  const large = 'a'.repeat(Math.round(size));
-  const measured = measurePair(
-    () => referenceWork(small),
-    () => referenceWork(large),
-  );
-  const ratio = measured.large / measured.small;
-  referenceRatios.set(size, ratio);
-  return ratio;
-};
-
-/**
  * How much MORE than linear the subject grew, in multiples of what linear growth actually measures on
  * this machine. 1 means "grew exactly like known-linear work"; `SIZE_SEPARATION` means quadratic.
  *
@@ -277,6 +309,7 @@ export const linearityVerdict = (observed: number, reference: number): number =>
  * loaded local machine read a quadratic one under 4 once. A genuinely super-linear subject is
  * `SIZE_SEPARATION`x the reference on EVERY attempt and a healthy one is near 1x on every attempt, so two
  * agreeing attempts settle it and a third is only run to break a split. The median verdict is reported.
+ * Symmetric on purpose: it is never "retry until it passes", so it cannot launder a real regression.
  */
 const MAX_ATTEMPTS = 3;
 
@@ -300,13 +333,28 @@ export const settleLinearity = (measure: () => Reading): Reading => {
   return sorted[Math.floor((sorted.length - 1) / 2)] as Reading;
 };
 
+/**
+ * What the guard can be run on instead of the real machine: a clock, and the known-linear reference
+ * scan. Production callers pass neither. The guard's OWN tests pass both, so they run on a virtual clock
+ * whose readings are fixed by construction — a test that decides whether the guard works must not
+ * itself depend on how loaded the machine is (its self-tests failed 5 of 9 loaded coverage runs when
+ * they burned real CPU and read it back).
+ */
+export type LinearityRig = {
+  clock?: () => number;
+  reference?: (input: string) => void;
+};
+
 export const expectLinearIn = <T>(
   prepare: (size: number) => T,
   work: (input: T) => void,
   size: number,
   benign?: (size: number) => T,
+  rig: LinearityRig = {},
 ): void => {
-  const median = settleLinearity(() => measureLinearity(prepare, work, size, benign));
+  const median = settleLinearity(() =>
+    measureLinearity(prepare, work, size, benign, rig.clock, rig.reference),
+  );
   // EVERY number rides along in the message. This fails on machines that cannot be inspected, and
   // the verdict alone does not say whether the subject grew, the baseline shrank, or the machine
   // simply reads a 16x step as more than 16x for everything — which is the whole reason the ceiling
@@ -314,55 +362,73 @@ export const expectLinearIn = <T>(
   expect(median.verdict, median.message).toBeLessThan(LINEAR_TOLERANCE);
 };
 
-const measureLinearity = <T>(
+/**
+ * The control a subject is judged against, at the same two sizes: THE SAME `work` on `benign` input
+ * when the caller has one, else the reference scan.
+ *
+ * The benign control is the best one available: same code path, same allocations, same regexes — only
+ * the hostile shape differs, so whatever the machine does to this function it does to both sides. A
+ * synthetic scan was tried first as the ONLY control and was wrong in a way worth recording: it read
+ * 6.8x on the CI runner where it reads 14.2x here, because it only walks characters and never
+ * allocates, so it could not feel what actually stretches the subject on a small container.
+ */
+export const controlFor = <T>(
+  work: (input: T) => void,
+  size: number,
+  benign?: (size: number) => T,
+  reference: (input: string) => void = referenceWork,
+): SizedWork => {
+  if (benign === undefined) {
+    const small = 'a'.repeat(Math.round(size / SIZE_SEPARATION));
+    const large = 'a'.repeat(Math.round(size));
+    return { small: () => reference(small), large: () => reference(large) };
+  }
+  const small = benign(size / SIZE_SEPARATION);
+  const large = benign(size);
+  return { small: () => work(small), large: () => work(large) };
+};
+
+/**
+ * ONE attempt: the subject and its control, measured in the same rounds. Exported, with an injectable
+ * clock, so the property that fixed the load flake — the control shares the subject's rounds and is
+ * never reused from an earlier attempt — is pinned with a scripted clock rather than with real timings.
+ */
+export const measureLinearity = <T>(
   prepare: (size: number) => T,
   work: (input: T) => void,
   size: number,
   benign?: (size: number) => T,
-): { verdict: number; message: string } => {
+  clock: () => number = now,
+  referenceScan: (input: string) => void = referenceWork,
+): Reading => {
   // Warm up BELOW the baseline, purely to get the path JIT-compiled before the baseline is taken. An
   // unwarmed baseline is inflated, which makes the ceiling too generous and could mask a regression.
   work(prepare(size / (SIZE_SEPARATION * 4)));
 
+  // Inputs are built OUTSIDE the timed region: preparing a large input costs more than a small one, and
+  // charging that to the work would read a linear subject as super-linear.
   const smallInput = prepare(size / SIZE_SEPARATION);
   const largeInput = prepare(size);
-  const { small, large } = measurePair(
-    () => work(smallInput),
-    () => work(largeInput),
-  );
+  const [subject, control] = measurePairs(
+    [
+      { small: () => work(smallInput), large: () => work(largeInput) },
+      controlFor(work, size, benign, referenceScan),
+    ],
+    clock,
+  ) as [{ small: number; large: number }, { small: number; large: number }];
 
-  // No "is the baseline measurable" check any more: `timePerCall` guarantees every sample runs for
-  // at least MIN_SAMPLE_MS, so a per-call cost is always positive and always meaningful. The
-  // invariant moved from a defensive branch nothing could reach into the construction of the
-  // measurement itself.
-  const observed = large / small;
-  // The control, and the best one available: THE SAME `work`, at the same two sizes, on input that
-  // cannot reach the shape under suspicion. Same code path, same allocations, same regexes — only the
-  // hostile shape differs, so whatever the machine does to this function it does to both sides.
-  //
-  // A synthetic scan was tried first and was WRONG in a way worth recording: it read 6.8x on the CI
-  // runner where it reads 14.2x here, because it only walks characters and never allocates, so it
-  // could not feel the thing that actually stretches the subject on a small container. Calibrating
-  // against work of a different shape is calibrating against a different question.
-  const reference =
-    benign === undefined
-      ? referenceRatioFor(size)
-      : (() => {
-          const refSmall = benign(size / SIZE_SEPARATION);
-          const refLarge = benign(size);
-          const pair = measurePair(
-            () => work(refSmall),
-            () => work(refLarge),
-          );
-          return pair.large / pair.small;
-        })();
+  // `timePerCall` guarantees every sample runs for at least MIN_SAMPLE_MS, so a per-call cost is always
+  // positive and always meaningful.
+  const observed = subject.large / subject.small;
+  const reference = control.large / control.small;
   const verdict = linearityVerdict(observed, reference);
 
   return {
     verdict,
     message:
-      `linearity: ${small.toFixed(4)} ms at n/${SIZE_SEPARATION} vs ${large.toFixed(4)} ms at n ` +
-      `= ${observed.toFixed(1)}x, against ${reference.toFixed(1)}x for work that is linear by ` +
-      `construction on this machine (quadratic would be ~${SIZE_SEPARATION}x the reference)`,
+      `linearity: ${subject.small.toFixed(4)} ms at n/${SIZE_SEPARATION} vs ` +
+      `${subject.large.toFixed(4)} ms at n = ${observed.toFixed(1)}x, against ` +
+      `${reference.toFixed(1)}x for the control measured in the same rounds ` +
+      `(quadratic would be ~${SIZE_SEPARATION}x the control)`,
   };
 };

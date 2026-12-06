@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clockFrom,
+  controlFor,
+  defaultClock,
   expectLinearIn,
   LINEAR_TOLERANCE,
   LINEARITY_TEST_TIMEOUT_MS,
   linearityVerdict,
+  measure,
+  measureLinearity,
   measurePair,
+  measurePairs,
   settleLinearity,
   timePerCall,
 } from './linear-time.test-helper';
@@ -94,8 +100,11 @@ describe('timePerCall', () => {
     let calls = 0;
     timePerCall(() => {
       calls += 1;
-      const started = Date.now();
-      while (Date.now() - started < 30) {
+      // Busy on the SAME clock the helper measures with (CPU time). A wall-clock spin would accumulate
+      // less CPU than its 30 ms on a loaded machine — the scheduler takes the core away mid-spin — and
+      // then fall short of the floor and be called again, which is a test of the load, not the helper.
+      const started = defaultClock();
+      while (defaultClock() - started < 30) {
         // deliberately busy: one call alone exceeds the sample floor
       }
     });
@@ -202,9 +211,9 @@ describe('measurePair', () => {
     );
 
     expect(result).toStrictEqual({ small: 1, large: 200 });
-    expect(largeCalls).toBe(3);
-    // Each round: a 1-call probe, then a batch reaching 200 ms — not the 25 ms default floor.
-    expect(smallCalls).toBe(3 * (1 + 200));
+    expect(largeCalls).toBe(5);
+    // Each of the five rounds: a 1-call probe, then a batch reaching 200 ms — not the 25 ms default floor.
+    expect(smallCalls).toBe(5 * (1 + 200));
   });
 
   it('never matches BELOW the default floor when the large side is cheap', () => {
@@ -221,7 +230,7 @@ describe('measurePair', () => {
       () => t,
     );
 
-    expect(smallCalls).toBe(3 * (1 + 25));
+    expect(smallCalls).toBe(5 * (1 + 25));
   });
 
   it('caps that matched batch, so a very slow large call cannot stall the suite', () => {
@@ -238,56 +247,314 @@ describe('measurePair', () => {
       () => t,
     );
 
-    expect(smallCalls).toBe(3 * (1 + 1_000));
+    expect(smallCalls).toBe(5 * (1 + 1_000));
   });
 
   it('keeps the CHEAPEST reading of each size, not the dearest', () => {
     // Noise only ever ADDS time, so the minimum is the least contaminated estimate of the work
-    // itself. This workload is cheap for its first batch and 20x dearer thereafter, which puts min
-    // and max at opposite ends: keeping the worst would report the dear phase and inflate the
-    // baseline, which is exactly how a single slow round would poison the ratio.
-    const CHEAP = 40_000;
-    const DEAR = 800_000;
-    // Comfortably more calls than one batch needs to reach the sample floor, and comfortably fewer
-    // than three batches make — so round 1 is entirely cheap and rounds 2 and 3 entirely dear.
-    const FIRST_BATCH_CALLS = 4_000;
-
-    const reference = timePerCall(() => burn(CHEAP));
-
-    let calls = 0;
+    // itself. On a scripted clock the small side costs 1 ms a call in round 1 and 20 ms in every later
+    // round (the small side's batch is its first calls, so the round boundary is exact): keeping the
+    // worst would report 20 and inflate the baseline, which is how one slow round poisons the ratio.
+    // Scripted rather than burned: this decides whether the guard works, so it must not depend on the
+    // machine's load (the real-CPU version of it was one of the self-tests that flaked under load).
+    let t = 0;
+    let round = 0;
     const measured = measurePair(
       () => {
-        calls += 1;
-        burn(calls <= FIRST_BATCH_CALLS ? CHEAP : DEAR);
+        t += round === 1 ? 1 : 20;
       },
-      () => burn(CHEAP),
+      () => {
+        round += 1; // the large side opens each round and runs once (100 ms is past the floor)
+        t += 100;
+      },
+      () => t,
     );
-
-    // Landing near the all-cheap reference is only possible if the cheap round was the one kept;
-    // the dear phase costs 20x as much.
-    expect(measured.small).toBeLessThan(reference * 4);
+    expect(measured).toStrictEqual({ small: 1, large: 100 });
   });
 });
 
-// These tests run the helper against work that is quadratic ON PURPOSE (millions of iterations, measured
-// repeatedly), so a shared CI runner under a parallel coverage run needs far more than the package-wide 30 s.
-// A timeout here is a slow machine, never a verdict: the assertion inside decides.
-describe('expectLinearIn', { timeout: LINEARITY_TEST_TIMEOUT_MS }, () => {
+describe('clockFrom / defaultClock — CPU time, so preemption is not charged to the work', () => {
+  it('reads the process CPU time (user + system), in milliseconds, where the runtime has it', () => {
+    let user = 1_000;
+    let system = 500;
+    const clock = clockFrom({
+      process: { cpuUsage: () => ({ user, system }) },
+      performance: { now: () => 99_999 }, // present, and must NOT be preferred
+    });
+    expect(clock()).toBe(1.5);
+    user += 2_000;
+    system += 1_000;
+    expect(clock()).toBe(4.5); // live, not a snapshot: µs → ms of BOTH user and system time
+  });
+
+  it('falls back to the wall clock where there is no process CPU time (a browser, an edge runtime)', () => {
+    let t = 7;
+    const performance = {
+      now() {
+        // called as a method: a bare-function call would lose `this` on a real `performance`
+        expect(this).toBe(performance);
+        return t;
+      },
+    };
+    const clock = clockFrom({ performance });
+    expect(clock()).toBe(7);
+    t = 12;
+    expect(clock()).toBe(12);
+    // and a `process` without `cpuUsage` (a shim) is not mistaken for one that has it
+    expect(clockFrom({ process: {}, performance })()).toBe(12);
+  });
+
+  it('the default clock does NOT advance while this process is not running', () => {
+    // The whole point of the switch: 60 ms BLOCKED (exactly what preemption on a loaded machine looks
+    // like from inside the process) costs no CPU, so a measurement spanning it is not inflated. A wall
+    // clock reads ≥ 60 here. One-sided on purpose: no lower bound, because CPU time may legitimately
+    // read 0 for a blocked thread.
+    const blocked = measure(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
+    });
+    expect(blocked).toBeLessThan(30);
+  });
+
+  it('measure() takes an injected clock and reports end minus start', () => {
+    let t = 100;
+    expect(
+      measure(
+        () => {
+          t += 42;
+        },
+        () => t,
+      ),
+    ).toBe(42);
+  });
+});
+
+describe('measurePairs', () => {
+  it('measures EVERY workload in EVERY round — the subject and its control share the same moments', () => {
+    // THE LOAD FLAKE this answers: the control was measured in a separate block (and for the reference,
+    // once per worker, then cached), so a quiet control was set against a loaded subject. Sharing rounds
+    // means each round visits each workload before the next round starts.
+    const order: string[] = [];
+    let t = 0;
+    const step = (label: string) => () => {
+      order.push(label);
+      t += 100; // past the floor: each side runs once per round, so the order is exact
+    };
+    measurePairs(
+      [
+        { small: step('A.small'), large: step('A.large') },
+        { small: step('B.small'), large: step('B.large') },
+      ],
+      () => t,
+    );
+    const round = ['A.large', 'A.small', 'B.large', 'B.small'];
+    expect(order).toStrictEqual([...round, ...round, ...round, ...round, ...round]);
+  });
+
+  it('keeps the best of each side of each workload independently', () => {
+    let t = 0;
+    let round = -1;
+    // workload A is dearest in round 1, workload B in round 5: a shared minimum would mix them up
+    const costs = { a: [9, 3, 4, 5, 6], b: [2, 3, 4, 5, 90] };
+    const out = measurePairs(
+      [
+        {
+          large: () => {
+            round += 1; // A.large opens each round (it runs once: one call is past the floor)
+            t += 100 * (costs.a[round] as number);
+          },
+          small: () => {
+            t += 10 * (costs.a[round] as number);
+          },
+        },
+        {
+          large: () => {
+            t += 100 * (costs.b[round] as number);
+          },
+          small: () => {
+            t += 10 * (costs.b[round] as number); // batched: every call of a batch costs the same
+          },
+        },
+      ],
+      () => t,
+    );
+    expect(out).toStrictEqual([
+      { small: 30, large: 300 },
+      { small: 20, large: 200 },
+    ]);
+  });
+});
+
+describe('controlFor', () => {
+  it('runs THE SAME work on benign input at the two sizes, built once up front', () => {
+    const built: number[] = [];
+    const ran: string[] = [];
+    const control = controlFor(
+      (input: string) => {
+        ran.push(input);
+      },
+      1_600,
+      (n) => {
+        built.push(n);
+        return `benign:${n}`;
+      },
+    );
+    expect(built).toStrictEqual([100, 1_600]); // n/16 and n, and nothing rebuilt per call
+    control.small();
+    control.large();
+    control.large();
+    expect(ran).toStrictEqual(['benign:100', 'benign:1600', 'benign:1600']);
+    expect(built).toHaveLength(2);
+  });
+
+  it('without a benign input, runs the known-linear reference on n/16 and n — never the subject', () => {
+    let subjectCalls = 0;
+    const scanned: number[] = [];
+    const control = controlFor(
+      () => {
+        subjectCalls += 1;
+      },
+      1_600,
+      undefined,
+      (input) => {
+        scanned.push(input.length);
+      },
+    );
+    control.small();
+    control.large();
+    expect(scanned).toStrictEqual([100, 1_600]);
+    expect(subjectCalls).toBe(0);
+  });
+
+  it('the default reference is the built-in scan (it runs, and never calls the subject)', () => {
+    let subjectCalls = 0;
+    const control = controlFor(() => {
+      subjectCalls += 1;
+    }, 1_600);
+    expect(() => {
+      control.small();
+      control.large();
+    }).not.toThrow();
+    expect(subjectCalls).toBe(0);
+  });
+});
+
+describe('measureLinearity — one attempt, on a scripted clock', () => {
+  it('runs the reference scan it is given (the real clock; sizes n/16 and n)', () => {
+    const seen = new Set<number>();
+    const reading = measureLinearity(
+      (n) => 'a'.repeat(n),
+      () => {},
+      160_000,
+      undefined,
+      defaultClock,
+      (input) => {
+        seen.add(input.length);
+        for (let i = 0; i < input.length; i += 1)
+          if (input.charCodeAt(i) === -1) throw new Error('x');
+      },
+    );
+    expect([...seen].sort((a, b) => a - b)).toStrictEqual([10_000, 160_000]);
+    expect(Number.isFinite(reading.verdict)).toBe(true);
+  });
+
+  // Work whose cost on the virtual clock is fixed by construction: `n` units for linear input, n²/size
+  // for the hostile shape. `penalty` multiplies the LARGE calls while it is on — what load does to a
+  // machine: the big input falls out of cache, so the large side slows and the small side does not.
+  const SIZE = 1_600;
+  const harness = (penaltyFor: (largeCall: number) => number) => {
+    let t = 0;
+    let largeCalls = 0;
+    const work = (input: { n: number; quadratic: boolean }): void => {
+      const units = input.quadratic ? (input.n * input.n) / SIZE : input.n;
+      const isLarge = input.n === SIZE;
+      t += units * (isLarge ? penaltyFor(largeCalls) : 1);
+      if (isLarge) {
+        largeCalls += 1;
+      }
+    };
+    return { work, clock: () => t };
+  };
+  const linear = (n: number) => ({ n, quadratic: false });
+  const quadratic = (n: number) => ({ n, quadratic: true });
+
+  it('a linear subject reads 1x and a quadratic one 16x on a quiet machine', () => {
+    const quiet = harness(() => 1);
+    expect(measureLinearity(linear, quiet.work, SIZE, linear, quiet.clock).verdict).toBeCloseTo(
+      1,
+      10,
+    );
+    expect(measureLinearity(quadratic, quiet.work, SIZE, linear, quiet.clock).verdict).toBeCloseTo(
+      16,
+      10,
+    );
+  });
+
+  it('load that hits only the EARLY rounds cannot skew the verdict: both sides had the quiet ones', () => {
+    // The first five large calls are 5x dearer. Measured in shared rounds that is rounds 1–2 (both
+    // workloads) and round 3's subject; rounds 4–5 are quiet for both, so both minima are clean and a
+    // linear subject reads exactly 1. Measured in separate blocks — the subject's five rounds and THEN
+    // the control's — every subject sample is penalised and no control sample is: 5x, a false failure.
+    const loadedEarly = harness((call) => (call < 5 ? 5 : 1));
+    const reading = measureLinearity(linear, loadedEarly.work, SIZE, linear, loadedEarly.clock);
+    expect(reading.verdict).toBeCloseTo(1, 10);
+    expect(reading.message).toContain('= 16.0x, against 16.0x for the control');
+  });
+
+  it('a control is never carried over from an earlier, quieter attempt', () => {
+    // Attempt 1 runs quiet; attempt 2 runs entirely under load. A control remembered from attempt 1
+    // (the cached reference this replaced: 6.3x taken in a quiet moment, applied to every later
+    // subject) would read attempt 2's loaded subject at 5x. Re-measured alongside it, it reads 1x.
+    let loaded = false;
+    const h = harness(() => (loaded ? 5 : 1));
+    expect(measureLinearity(linear, h.work, SIZE, linear, h.clock).verdict).toBeCloseTo(1, 10);
+    loaded = true;
+    expect(measureLinearity(linear, h.work, SIZE, linear, h.clock).verdict).toBeCloseTo(1, 10);
+  });
+
+  it('a quadratic subject still reads 16x under that load — the guard did not go blind', () => {
+    const loadedEarly = harness((call) => (call < 5 ? 5 : 1));
+    expect(
+      measureLinearity(quadratic, loadedEarly.work, SIZE, linear, loadedEarly.clock).verdict,
+    ).toBeCloseTo(16, 10);
+  });
+});
+
+// The guard end to end, on a VIRTUAL rig: a scripted clock, and work whose cost on it is fixed by
+// construction (`linear(n)` costs n/1000 ms, `quadratic(n)` (n/1000)²/1000 ms, the reference scan
+// length/1000 ms). These used to burn real CPU and read it back, and under three concurrent coverage
+// runs they failed 5 of 9 times — a test that decides whether the guard works cannot itself be a timing
+// measurement. The real clock's wiring is pinned separately (`clockFrom`/`defaultClock` above) and every
+// production caller of the guard exercises it on real work.
+describe('expectLinearIn', () => {
+  const rig = () => {
+    let t = 0;
+    return {
+      clock: () => t,
+      reference: (input: string) => {
+        t += input.length / 1000;
+      },
+      linear: (n: number) => {
+        t += n / 1000;
+      },
+      quadratic: (n: number) => {
+        t += ((n / 1000) * (n / 1000)) / 1000;
+      },
+      charge: (ms: number) => {
+        t += ms;
+      },
+    };
+  };
+
   it('accepts work that grows linearly with the input', () => {
-    expect(() => expectLinearIn((n) => n, burn, 4_000_000)).not.toThrow();
+    const r = rig();
+    expect(() => expectLinearIn((n) => n, r.linear, 4_000_000, undefined, r)).not.toThrow();
   });
 
   it('REJECTS work that grows quadratically — the regression it exists to catch', () => {
-    expect(() =>
-      expectLinearIn(
-        (n) => n,
-        (n) => {
-          // n^2 in shape, scaled down so the small case stays quick: 4x the input, 16x the work.
-          burn((n / 1000) * (n / 1000));
-        },
-        4_000_000,
-      ),
-    ).toThrow();
+    const r = rig();
+    expect(() => expectLinearIn((n) => n, r.quadratic, 4_000_000, undefined, r)).toThrow(
+      /= 256\.0x, against 16\.0x/,
+    );
   });
 
   // The benign control is the same `work` on input that cannot reach the shape under suspicion. Two
@@ -299,55 +566,94 @@ describe('expectLinearIn', { timeout: LINEARITY_TEST_TIMEOUT_MS }, () => {
   // read 256 against 256 = 1x and the guard would NEVER refuse anything — the failure mode that
   // matters, because it is silent.
   it('REJECTS quadratic work measured against its own benign control', () => {
+    const r = rig();
     const work = (input: { n: number; hostile: boolean }): void => {
-      burn(input.hostile ? (input.n / 1000) * (input.n / 1000) : input.n);
+      (input.hostile ? r.quadratic : r.linear)(input.n);
     };
-
     expect(() =>
       expectLinearIn(
         (n) => ({ n, hostile: true }),
         work,
         4_000_000,
         (n) => ({ n, hostile: false }),
+        r,
       ),
-    ).toThrow();
+    ).toThrow(/= 256\.0x, against 16\.0x/);
   });
 
   it('accepts linear work against its own benign control', () => {
+    const r = rig();
     const work = (input: { n: number; hostile: boolean }): void => {
       // Both paths linear: the hostile shape costs more per byte, but grows at the same rate — which
       // is exactly the case a guard must NOT refuse.
-      burn(input.hostile ? input.n * 2 : input.n);
+      r.linear(input.hostile ? input.n * 2 : input.n);
     };
-
     expect(() =>
       expectLinearIn(
         (n) => ({ n, hostile: true }),
         work,
         4_000_000,
         (n) => ({ n, hostile: false }),
+        r,
       ),
     ).not.toThrow();
   });
 
   it('does NOT charge the work for the cost of preparing its input', () => {
-    // The decisive case. `prepare` here is deliberately QUADRATIC while `work` is linear, so the two
-    // verdicts disagree: measured separately the ratio is ~4 and this passes; fold `prepare` into the
-    // measurement and it becomes ~16 and fails. A build that costs more at the large size is exactly
-    // what the real guards do — they allocate a string proportional to the input.
+    // The decisive case. `prepare` here is QUADRATIC while `work` is linear: measured separately the
+    // ratio is 16x against a 16x reference and this passes; fold `prepare` into the measurement and the
+    // large side gains 64 s against the small side's 0.25 s, and it fails. A build that costs more at
+    // the large size is exactly what the real guards do — they allocate a string proportional to the
+    // input.
+    const r = rig();
     expect(() =>
       expectLinearIn(
         (n) => {
-          // Quadratic, and scaled so it DOMINATES the linear work at the large size — otherwise the
-          // folded-in cost lands right on the ceiling and the test stops discriminating.
-          burn((n / 500) * (n / 500));
+          r.charge(((n / 500) * (n / 500)) / 1000);
           return n;
         },
-        burn,
+        r.linear,
         4_000_000,
+        undefined,
+        r,
       ),
     ).not.toThrow();
   });
+
+  // The production wiring, on the REAL clock, given a wide margin: a linear scan judged against the same
+  // scan reads ~1x and the ceiling is 4x. These pin the PLUMBING (which reference runs, at which sizes),
+  // not sensitivity — the rigged tests above do that. On the real clock on purpose: a rig reference that
+  // is dropped on the way falls back to the built-in scan, which on the VIRTUAL clock never accumulates
+  // time and spins; here it just runs, and the recorded sizes say it was the wrong one.
+  const scan = (input: string): void => {
+    let hits = 0;
+    for (let i = 0; i < input.length; i += 1) if (input.charCodeAt(i) === 0x61) hits += 1;
+    if (hits === -1) throw new Error('unreachable');
+  };
+
+  it(
+    'with no rig, measures on the real clock against the built-in reference (a linear scan passes)',
+    () => {
+      expect(() => expectLinearIn((n) => 'a'.repeat(n), scan, 400_000)).not.toThrow();
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'a rig reference alone is used, on the real clock, at n/16 and n',
+    () => {
+      const seen = new Set<number>();
+      const reference = (input: string): void => {
+        seen.add(input.length);
+        scan(input);
+      };
+      expect(() =>
+        expectLinearIn((n) => 'a'.repeat(n), scan, 400_000, undefined, { reference }),
+      ).not.toThrow();
+      expect([...seen].sort((a, b) => a - b)).toStrictEqual([25_000, 400_000]);
+    },
+    LINEARITY_TEST_TIMEOUT_MS,
+  );
 });
 
 // The CI failure this exists to answer, stated in the numbers that produced it. It cannot be

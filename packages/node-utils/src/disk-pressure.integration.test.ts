@@ -425,24 +425,45 @@ describe('the off-thread ring writer (real worker_threads, real fs)', () => {
 // A REAL full disk: a tiny APFS image on macOS. Skipped where `hdiutil` does not exist (CI Linux, Windows): mounting a
 // small tmpfs on Linux needs root, which the CI job and a developer shell do not have. Run on a Mac to verify for real.
 const canMakeTinyDisk = process.platform === 'darwin' && existsSync('/usr/bin/hdiutil');
+
+/**
+ * Create and mount the 8 MB image, or say why it could not be done.
+ *
+ * `hdiutil` existing is not the same as being allowed to use it: a sandboxed shell, a managed Mac or a CI
+ * agent without disk-image privileges has the binary and is refused at `create` or `attach`. That is a
+ * missing CAPABILITY of the machine, not a defect in the writer, so it must SKIP with the reason visible —
+ * it used to throw out of the test and fail the suite.
+ */
+const makeTinyDisk = (base: string): { mount: string } | { reason: string } => {
+  const image = join(base, 'tiny.dmg');
+  const mount = join(base, 'mnt');
+  mkdirSync(mount);
+  const run = (args: string[]): string | undefined => {
+    try {
+      execFileSync('/usr/bin/hdiutil', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      return undefined;
+    } catch (error) {
+      const stderr = String((error as { stderr?: unknown }).stderr ?? '').trim();
+      return `hdiutil ${args[0]} failed: ${stderr || (error as Error).message}`;
+    }
+  };
+  const created = run(['create', '-size', '8m', '-fs', 'APFS', '-volname', 'bugseetiny', image]);
+  if (created !== undefined) return { reason: created };
+  const attached = run(['attach', image, '-mountpoint', mount, '-nobrowse']);
+  if (attached !== undefined) return { reason: attached };
+  return { mount };
+};
+
 describe.skipIf(!canMakeTinyDisk)(
   'disk pressure on a REAL full disk (macOS: an 8 MB APFS image)',
   () => {
-    it('no record is lost from the live window when the volume fills, and the pin releases once space returns', async () => {
-      const base = mkRoot();
-      const image = join(base, 'tiny.dmg');
-      const mount = join(base, 'mnt');
-      mkdirSync(mount);
-      execFileSync(
-        '/usr/bin/hdiutil',
-        ['create', '-size', '8m', '-fs', 'APFS', '-volname', 'bugseetiny', image],
-        {
-          stdio: 'ignore',
-        },
-      );
-      execFileSync('/usr/bin/hdiutil', ['attach', image, '-mountpoint', mount, '-nobrowse'], {
-        stdio: 'ignore',
-      });
+    it('no record is lost from the live window when the volume fills, and the pin releases once space returns', async (ctx) => {
+      const disk = makeTinyDisk(mkRoot());
+      if ('reason' in disk) {
+        ctx.skip(`cannot create a real disk image on this machine (${disk.reason})`);
+        return;
+      }
+      const { mount } = disk;
       try {
         const pressure = createDiskPressure();
         const storage = createBatchedFsChunkStorage(join(mount, 'cap'), {

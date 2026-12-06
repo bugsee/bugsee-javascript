@@ -95,6 +95,20 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
     const p = new RingProducer(data, control);
     const enc = new TextEncoder();
     const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    // HEAD === TAIL: the worker has consumed everything committed so far. Waited for (bounded) at each
+    // pause instead of trusting a fixed 1 ms to be enough: on a loaded machine the worker thread may get
+    // no CPU in that millisecond, so it drained too little and only 32 survivors landed against the
+    // `> 50` below — a test of the scheduler, not of the ring. The pause still lets the worker drain
+    // CONCURRENTLY with the next burst (its interval-driven drain loop keeps running), so the race window is unchanged;
+    // what changed is that every pause now ends with a drained ring, so each burst leaves a ring's worth
+    // of survivors however slowly the worker was scheduled.
+    const ctl = new BigInt64Array(control);
+    const drained = async (): Promise<void> => {
+      const deadline = Date.now() + 5_000;
+      while (Atomics.load(ctl, 0) < Atomics.load(ctl, 1) && Date.now() < deadline) {
+        await sleep(1);
+      }
+    };
     const N = 4000;
     for (let id = 1; id <= N; id++) {
       const s = `${id}:${String(id).padStart(10, '0')}\n`; // id, colon, the SAME id padded → self-check
@@ -103,7 +117,10 @@ describe('createWorkerThreadRingWorker (real worker_threads)', () => {
       if (v === null) continue; // transiently undroppable (consumer mid-read) — skip
       v.set(b);
       p.commit(encodePathId(0, 0), b.length);
-      if (id % 200 === 0) await sleep(1); // let the worker drain concurrently (maximize the race window)
+      if (id % 200 === 0) {
+        await sleep(1); // let the worker drain concurrently (maximize the race window)
+        await drained();
+      }
     }
     worker.flushAndWait(3000); // drain the residual
     worker.stop();
