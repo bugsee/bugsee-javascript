@@ -400,7 +400,12 @@ describe('recoverInstances', () => {
       serializeBundle(aBundle('inc-1 (pre-crash assembly)', 'inc-1')),
     );
     const pipe = fakePipeline({ ok: false, retained: true });
-    await recoverInstances({ dataDir: dir, ownInstanceId: '1-0-live', uploadPipeline: pipe, context });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
     expect(pipe.enqueue).toHaveBeenCalledTimes(1); // the marker leg did not rebuild it
     expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // blob freed AND marker retired
   });
