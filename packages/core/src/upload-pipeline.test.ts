@@ -1236,6 +1236,50 @@ describe('createUploadPipeline — suspend (stop must not leave retry timers beh
     expect(timers.setTimeout).not.toHaveBeenCalled();
   });
 
+  it('a 403 that lands after suspend() does not renew the signed url (no request whose result nobody uses)', async () => {
+    const gate = createDeferred<PutResult>();
+    const put = vi.fn(() => gate.promise);
+    const api = fakeApi();
+    const pipeline = createUploadPipeline(suspendDeps({ api, uploader: fakeUploader(put) }));
+    const result = pipeline.enqueue(bundle);
+    await until(() => put.mock.calls.length === 1);
+    pipeline.suspend?.();
+    gate.resolve({ ok: false, status: 403, retryable: false });
+    const settled = await result;
+    expect(api.renewUpload).not.toHaveBeenCalled();
+    expect(settled.ok).toBe(false);
+    expect(settled.permanent).toBeUndefined(); // retryable: the durable queue keeps it
+    expect(settled.error?.code).toBe(403);
+  });
+
+  it('a throwing onOutcome cannot stop suspend() settling every waiting bundle and waking every back-off', async () => {
+    const timers = fakeTimers();
+    const put = vi.fn(async () => ({ ok: false, status: 503, retryable: true }) as PutResult);
+    let throwing = false; // only while suspend() settles the waiters
+    const pipeline = createUploadPipeline(
+      suspendDeps({
+        uploader: fakeUploader(put),
+        timers,
+        bufferSize: 1,
+        onOutcome: () => {
+          if (throwing) throw new Error('sink failed');
+        },
+      }),
+    );
+    const first = pipeline.enqueue(bundle);
+    const w1 = pipeline.enqueue(bundle);
+    const w2 = pipeline.enqueue(bundle);
+    await until(() => timers.live.size === 1);
+    throwing = true;
+    expect(() => pipeline.suspend?.()).not.toThrow();
+    throwing = false;
+    expect(timers.live.size).toBe(0);
+    const [b, c] = await Promise.all([w1, w2]);
+    expect(b.ok).toBe(false);
+    expect(c.ok).toBe(false);
+    await first;
+  });
+
   it('an attempt that SUCCEEDS after suspend() still counts as delivered', async () => {
     const gate = createDeferred<PutResult>();
     const put = vi.fn(() => gate.promise);

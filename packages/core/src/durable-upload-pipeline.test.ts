@@ -1367,6 +1367,25 @@ describe('createDurableUploadPipeline — draining a burst the pipeline refused'
     expect(deserializeBundleFrame(map.get('id-2') as Uint8Array).firstSeenMs).toBe(9_000);
   });
 
+  it('resume() hands over a bundle refused for capacity whose slot freed DURING the suspension', async () => {
+    const { store, map } = memStore();
+    const { pipeline, delivered, release } = boundedPipeline(1);
+    const durable = createDurableUploadPipeline({ pipeline, store });
+    const first = durable.enqueue(bundle({ request: request('a') }));
+    void durable.enqueue(bundle({ request: request('b') })); // refused for capacity, staged
+    durable.suspend();
+    release.shift()?.(); // the slot frees while suspended: the pump stays off
+    await first;
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(release).toHaveLength(0);
+    durable.resume(); // live again: the staged, never-attempted bundle goes out now
+    expect(release).toHaveLength(1);
+    release.shift()?.();
+    for (let i = 0; i < 10 && map.size > 0; i += 1) await Promise.resolve();
+    expect(delivered).toEqual(['a', 'b']);
+    expect(map.size).toBe(0);
+  });
+
   it('resume() without a wrapped resume() is tolerated', () => {
     const { store } = memStore();
     const { pipeline } = boundedPipeline(1);

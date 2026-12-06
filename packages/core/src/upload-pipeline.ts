@@ -336,6 +336,9 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
       }
       lastStatus = put.status;
       lastCause = put.cause;
+      if (put.status === 403 && suspended) {
+        break; // no renewal whose url nothing will use: a retryable failure, the durable copy stays
+      }
       if (put.status === 403) {
         // 403 (signed PUT): renew the signed url once; a second 403 gives up `renew_failed`.
         if (renewed) {
@@ -435,12 +438,19 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
     suspend(): void {
       suspended = true; // every operation now ends at its next retry point
       // Nothing already waiting for a slot gets one: it settles now, and the durable queue keeps its copy.
-      for (const next of waiting.splice(0)) {
-        disposeBody(next.bundle);
-        next.resolve(fail(suspendedError(), next.category));
-      }
+      // Back-offs first (a wake cannot throw); then each waiter settles even if the outcome sink throws, or one
+      // throwing sink would leave the rest of the waiters, and every timer, behind.
       for (const wake of [...sleepers]) {
         wake(); // clears the back-off's timer and lets its operation see the suspension
+      }
+      for (const next of waiting.splice(0)) {
+        disposeBody(next.bundle);
+        const error = suspendedError();
+        try {
+          next.resolve(fail(error, next.category));
+        } catch {
+          next.resolve({ ok: false, error }); // the sink threw; the bundle still settles, retryable
+        }
       }
     },
 

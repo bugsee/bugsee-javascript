@@ -660,6 +660,9 @@ export function createDurableUploadPipeline(
     resume(): void {
       suspended = false;
       pipeline.resume?.();
+      // A slot that freed during the suspension pumped nothing: hand over a staged, never-attempted bundle now.
+      // `attempted` keeps in-flight and suspension-settled ones out, exactly as on any completion.
+      pump();
     },
   };
 }

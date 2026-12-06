@@ -498,7 +498,9 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
   /**
    * Stop capture + detection and drain pending uploads. Resolves true if drained within `timeout`; false means
    * they could not be delivered in time — and then their retries are suspended (undelivered bundles stay staged
-   * for the next launch), so no back-off timer outlives the stop. Without a `timeout` it waits for every retry.
+   * for the next launch), so no back-off timer outlives the stop. Without a `timeout` it waits for every retry —
+   * unless another, bounded stop() gives up meanwhile: the retries belong to the one shared drain, so the latest
+   * caller's "give up" suspends them for every caller (the SDK is being stopped; nobody is left to keep them).
    */
   stop(timeout?: number): Promise<boolean>;
   /** Drain pending uploads. Resolves true if drained within `timeout`. */
@@ -1431,7 +1433,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         try {
           uploadPipeline?.suspend?.();
         } catch (error) {
-          onError(error); // an injected pipeline's suspend must not turn stop() into a rejection
+          onErrorSafe(error); // an injected pipeline's suspend must not turn stop() into a rejection
         }
       }
       return drained;
@@ -2337,9 +2339,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       try {
         uploadPipeline?.resume?.(); // a stop() that gave up suspended its retries
       } catch (error) {
-        onError(error); // launch() must never throw, an injected pipeline included
+        onErrorSafe(error); // launch() must never throw, an injected pipeline included
       }
       adoptNotifyBacklog();
+      if (mine !== generation) {
+        return; // the onError of a failing resume() stopped the client: start nothing on it
+      }
       // launch() must never throw: a throwing provider.start is isolated per coordinator
       // (a failed capture start must not prevent detection from starting) and routed to onError.
       try {

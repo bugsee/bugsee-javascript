@@ -179,4 +179,84 @@ describe('launch() resumes the upload retries', () => {
     expect(client.isLaunched()).toBe(false);
     expect(resume).not.toHaveBeenCalled();
   });
+
+  it('a stop() from the onError of a failing resume() ends the launch before capture starts', () => {
+    let client: ReturnType<typeof createClient> | undefined;
+    const client_ = createClient({
+      uploadPipeline: {
+        enqueue: async () => ({ ok: true }),
+        flush: async () => true,
+        drop: vi.fn(),
+        resume: () => {
+          throw new Error('resume failed');
+        },
+      },
+      appToken: 'tok',
+      getEnvironment,
+      scheduler: noScheduler,
+      onError: () => {
+        void client?.stop();
+      },
+    });
+    client = client_;
+    const starts = vi.fn();
+    client_.addCaptureProvider({
+      name: 'p',
+      init: () => {},
+      start: starts,
+      stop: () => {},
+    } as never);
+    client_.launch();
+    expect(starts).not.toHaveBeenCalled(); // nothing left running on a stopped client
+    expect(client_.isLaunched()).toBe(false);
+  });
+
+  it('a throwing onError cannot turn a failing resume() into a throwing launch()', () => {
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: async () => ({ ok: true }),
+        flush: async () => true,
+        drop: vi.fn(),
+        resume: () => {
+          throw new Error('resume failed');
+        },
+      },
+      appToken: 'tok',
+      getEnvironment,
+      scheduler: noScheduler,
+      onError: () => {
+        throw new Error('sink failed');
+      },
+    });
+    expect(() => client.launch()).not.toThrow();
+    expect(client.isLaunched()).toBe(true);
+  });
+});
+
+describe('a throwing onError around a failing suspend()', () => {
+  it('cannot turn stop() into a rejection', async () => {
+    let release: (ok: boolean) => void = () => {};
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    const client = createClient({
+      uploadPipeline: {
+        enqueue: async () => ({ ok: true }),
+        flush: () => gate,
+        drop: vi.fn(),
+        suspend: () => {
+          throw new Error('suspend failed');
+        },
+      },
+      appToken: 'tok',
+      getEnvironment,
+      scheduler: noScheduler,
+      onError: () => {
+        throw new Error('sink failed');
+      },
+    });
+    client.launch();
+    await expect(client.stop(10)).resolves.toBe(false);
+    release(true);
+  });
 });
