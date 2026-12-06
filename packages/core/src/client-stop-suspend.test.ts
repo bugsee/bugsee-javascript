@@ -1,8 +1,10 @@
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { setCarrierClient, setCarrierLastLaunch, setCarrierRelaunching } from './carrier';
 import { createClient } from './client';
 import { BugseeStatus } from './launch-status';
 import { LifecycleEvents } from './lifecycle-events';
+import { relaunchWith } from './relaunch';
 import type { UploadPipeline } from './transport';
 
 // A stop(timeout) that gives up must also stop the uploads RETRYING. Measured on node and bun: launch, one
@@ -21,7 +23,7 @@ const tick = async (): Promise<void> => {
 };
 
 /** A pipeline whose drain waits for `release`; its suspend() is a spy. */
-const gated = (over: Partial<UploadPipeline> = {}) => {
+const gated = (over: Partial<UploadPipeline> = {}, carrier?: object) => {
   let release: (ok: boolean) => void = () => {};
   const gate = new Promise<boolean>((resolve) => {
     release = resolve;
@@ -43,6 +45,7 @@ const gated = (over: Partial<UploadPipeline> = {}) => {
     getEnvironment,
     scheduler: noScheduler,
     onError,
+    ...(carrier !== undefined ? { carrier } : {}),
   });
   return { client, suspend, resume, onError, release: (ok = true) => release(ok) };
 };
@@ -122,6 +125,67 @@ describe('stop(timeout) suspends the upload retries once it gives up', () => {
     await expect(client.stop(10)).resolves.toBe(false);
     expect(onError).toHaveBeenCalledWith(boom);
     expect(client.getStatus()).toBe(BugseeStatus.Stopped);
+  });
+});
+
+// relaunch() stops the old client with a bounded stop while the PROCESS stays up. Suspending there cancelled
+// retries nothing else would pick up while the process lives: the old instance subtree belongs to a live pid and
+// is not marked cleanly stopped, so the new client's recovery skips it. The old client keeps retrying instead,
+// within its retry budget, exactly as before the suspend existed (review on #327).
+describe('the bounded stop relaunch() issues hands over and does not suspend', () => {
+  it('a hand-over stop that gives up keeps the old pipeline retrying', async () => {
+    const host = {};
+    const { client, suspend } = gated({}, host);
+    client.launch();
+    setCarrierRelaunching(true, host);
+    const stopping = client.stop(10);
+    setCarrierRelaunching(false, host); // relaunch() clears it before the old drain settles
+    await expect(stopping).resolves.toBe(false);
+    expect(suspend).not.toHaveBeenCalled();
+  });
+
+  it('an ordinary stop on a client with a carrier still suspends', async () => {
+    const host = {};
+    const { client, suspend } = gated({}, host);
+    client.launch();
+    await expect(client.stop(10)).resolves.toBe(false);
+    expect(suspend).toHaveBeenCalledTimes(1);
+  });
+
+  it('integration: a real relaunchWith() whose bounded stop gives up leaves the old pipeline unsuspended', async () => {
+    const host = {};
+    const old = gated({}, host);
+    old.client.launch();
+    setCarrierClient(old.client, host);
+    setCarrierLastLaunch('tok', {}, host);
+    const next = gated({}, host);
+    const relaunched = await relaunchWith(
+      () => {
+        next.client.launch();
+        return next.client;
+      },
+      undefined,
+      host,
+      { stopTimeoutMs: 10 },
+    );
+    expect(relaunched).toBe(next.client);
+    expect(old.client.getStatus()).toBe(BugseeStatus.Stopped);
+    await tick();
+    expect(old.suspend).not.toHaveBeenCalled(); // its retries are still running
+    expect(next.suspend).not.toHaveBeenCalled();
+    old.release(true);
+  });
+
+  it('a later explicit stop of the handed-over client that gives up does suspend', async () => {
+    const host = {};
+    const { client, suspend } = gated({}, host);
+    client.launch();
+    setCarrierRelaunching(true, host);
+    const handover = client.stop(10);
+    setCarrierRelaunching(false, host);
+    await expect(handover).resolves.toBe(false);
+    await expect(client.stop(10)).resolves.toBe(false); // the app shuts the old client down for good
+    expect(suspend).toHaveBeenCalledTimes(1);
   });
 });
 

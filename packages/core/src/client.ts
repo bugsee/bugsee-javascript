@@ -501,6 +501,7 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * for the next launch), so no back-off timer outlives the stop. Without a `timeout` it waits for every retry —
    * unless another, bounded stop() gives up meanwhile: the retries belong to the one shared drain, so the latest
    * caller's "give up" suspends them for every caller (the SDK is being stopped; nobody is left to keep them).
+   * The stop relaunch() issues is the exception: the process stays up, so the old client's retries keep running.
    */
   stop(timeout?: number): Promise<boolean>;
   /** Drain pending uploads. Resolves true if drained within `timeout`. */
@@ -2429,8 +2430,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // its own timeout only when racing it.
       const realDrain = startDrain();
       stopDrain = realDrain;
-      return boundDrain(realDrain, timeout)
-        .then(suspendUploadsIfGivenUp(mine))
+      // The stop relaunch() issues does NOT suspend: the process stays up, and nothing else would retry the old
+      // client's uploads while it lives (its instance data belongs to a live pid that is not marked cleanly
+      // stopped, so the new client's recovery leaves it alone). Its retries run on within their budget, as they
+      // did before the suspend existed. A later explicit stop() of that client (the repeat path) still suspends.
+      const settled = boundDrain(realDrain, timeout);
+      return (handsOver ? settled : settled.then(suspendUploadsIfGivenUp(mine)))
         .finally(() => {
           // Only the LATEST transition owns these: a launch() that superseded this stop has already cleared
           // `stopping`, and its notify relay must keep running.
