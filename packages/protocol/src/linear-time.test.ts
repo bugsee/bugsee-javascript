@@ -305,14 +305,19 @@ describe('clockFrom / defaultClock — CPU time, so preemption is not charged to
   });
 
   it('the default clock does NOT advance while this process is not running', () => {
-    // The whole point of the switch: 60 ms BLOCKED (exactly what preemption on a loaded machine looks
-    // like from inside the process) costs no CPU, so a measurement spanning it is not inflated. A wall
-    // clock reads ≥ 60 here. One-sided on purpose: no lower bound, because CPU time may legitimately
-    // read 0 for a blocked thread.
+    // The whole point of the switch: time spent BLOCKED (exactly what preemption on a loaded machine looks
+    // like from inside the process) costs no CPU, so a measurement spanning it is not inflated. Judged
+    // against the wall time of the SAME span, with a wide margin: `cpuUsage` is process-wide, so GC, JIT
+    // and coverage threads do accrue CPU meanwhile, but they would need half of a 300 ms window to fail
+    // this. A wall clock in place of the CPU clock reads the whole span and fails it. One-sided on
+    // purpose: no lower bound, because CPU time may legitimately read 0 for a blocked thread.
+    const wallStart = Date.now();
     const blocked = measure(() => {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
     });
-    expect(blocked).toBeLessThan(30);
+    const wall = Date.now() - wallStart;
+    expect(wall).toBeGreaterThanOrEqual(290); // the wait really blocked (else the bound below is vacuous)
+    expect(blocked).toBeLessThan(wall / 2);
   });
 
   it('measure() takes an injected clock and reports end minus start', () => {
