@@ -92,13 +92,28 @@ const stagedBlobs = (dataDir: string): number =>
     .filter((name) => /^\d+-\d+-/.test(name) && existsSync(join(dataDir, name, 'pending')))
     .reduce((sum, name) => sum + readdirSync(join(dataDir, name, 'pending')).length, 0);
 
+/** A pid no process holds right now (`kill(pid, 0)` answers ESRCH), at or above `from`. */
+const deadPid = (from: number): number => {
+  for (let pid = from; ; pid += 1) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+        return pid;
+      }
+    }
+  }
+};
+
 describe('launch — dead-sibling recovery across offline relaunches', () => {
   it('keeps ONE owner of a recovered incident per offline relaunch, and delivers it ONCE when online', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'bugsee-relaunch-'));
     const { state, transport } = switchableCollector();
     let launches = 0;
+    let lastPid = 999_900;
     const start = () => {
       launches += 1;
+      lastPid = deadPid(lastPid + 1);
       return launch('tok', {
         process: fakeProcess(),
         transport,
@@ -108,7 +123,7 @@ describe('launch — dead-sibling recovery across offline relaunches', () => {
         captureRejectionOrigins: false,
         dataDir,
         // A DEAD pid per lifetime, so the next launch's liveness gate treats this subtree as a dead sibling.
-        instanceIdentity: { pid: 999_900 + launches, threadId: 0, nonce: () => `n${launches}` },
+        instanceIdentity: { pid: lastPid, threadId: 0, nonce: () => `n${launches}` },
       });
     };
     /** End a lifetime the way a process exit does: nothing in flight is awaited. */
