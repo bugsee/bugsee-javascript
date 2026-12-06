@@ -106,6 +106,12 @@ export class RingProducer extends RingBase {
       // A frame the consumer holds BEHIND HEAD: our Dekker back-off (below) returns AFTER its CAS moved HEAD
       // past the frame the consumer had just claimed, and cannot undo that. Until the consumer's `consume`,
       // those bytes are still being written to disk, so space is counted from the held frame, not from HEAD.
+      // Accepted cost: `READING < HEAD` is also briefly true when nobody holds a frame there: between the
+      // consumer's two stores in `consume` (HEAD, then READING), and after a failed VERIFY until its next
+      // claim. A record that does not fit in those few instructions is dropped (counted) where drop-oldest
+      // would have placed it. Conservative, never a corruption. The consumer's store order must NOT be
+      // swapped to clear READING first: we could then advance HEAD past the frame, and its unconditional
+      // HEAD store would move HEAD backward.
       const reading = Atomics.load(this.ctl, READING);
       const heldBehind = reading >= 0n && reading < head;
       const free = this.cap - Number(tail - (heldBehind ? reading : head));
@@ -176,7 +182,7 @@ export class RingProducer extends RingBase {
         }
         // Dekker completion (the symmetric half of the consumer's CLAIM-then-VERIFY): re-check READING AFTER
         // advancing HEAD. If the consumer CLAIMED this frame in the store-buffer window after our pre-check
-        // (line 124) — i.e. its VERIFY observed HEAD still unmoved and it is now mid-`writev` on these bytes —
+        // (the `readingNow` check above) — i.e. its VERIFY observed HEAD still unmoved and it is now mid-`writev` on these bytes —
         // we must NOT reuse them. Back off: drop THIS record instead of overwriting an in-flight read. (Seq-cst
         // guarantees at least one side observes the other: either we see READING here, or the consumer's
         // VERIFY saw our advanced HEAD and retried.)
