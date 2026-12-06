@@ -403,26 +403,37 @@ describe('reads', () => {
       const wallStart = performance.now();
       let sibling = Number.POSITIVE_INFINITY;
       let moved = Number.POSITIVE_INFINITY;
+      // A passing round 1 is never trusted alone: its cold start lands on `sib` (measured first), which can
+      // only LOWER the ratio. So a passing first round always earns a second, against the deadline the test
+      // can still afford (just under the 300 s timeout) instead of the usual one. A failing round 1 is the
+      // quadratic case, whose next round would not fit: it ends the loop and the ratio reports it.
+      const SECOND_ROUND_DEADLINE_MS = 270_000;
       let spent = 0;
+      let rounds = 0;
       for (let round = 0; round < 4; round++) {
         const roundWall = performance.now();
         const s = await time('sib');
         const m = await time('mov');
+        rounds += 1;
         spent += s + m;
         sibling = Math.min(sibling, s);
         moved = Math.min(moved, m);
-        const lastWall = performance.now() - roundWall;
-        // Round 1 alone may end the loop on the CPU budget only when it already FAILS. Its cold start lands on
-        // `sib` (measured first), which can only LOWER the ratio, so a passing round 1 is not trusted alone: it
-        // always gets a second round. A failing one is the quadratic case, whose next round would not fit.
-        const overBudget = spent + (s + m) > CPU_BUDGET_MS;
+        const projected = performance.now() - wallStart + (performance.now() - roundWall);
         const decided = round > 0 || moved / sibling >= 3;
-        if ((overBudget && decided) || performance.now() - wallStart + lastWall > WALL_DEADLINE_MS) {
+        const fits = decided
+          ? spent + (s + m) <= CPU_BUDGET_MS && projected <= WALL_DEADLINE_MS
+          : projected <= SECOND_ROUND_DEADLINE_MS;
+        if (!fits) {
           break; // one more round of this cost would not fit
         }
       }
+      const ratio = moved / sibling;
+      const reading = `moved ${moved} ms vs sibling ${sibling} ms over ${rounds} round(s)`;
+      // Only reachable on a machine where ONE round takes over ~2 minutes of wall time: a single cold
+      // reading cannot pass this test, so it is reported as inconclusive rather than as a pass.
+      expect(rounds > 1 || ratio >= 3, `inconclusive, one cold round only: ${reading}`).toBe(true);
       // measured: ~2x (each map is read to index it and again to validate it); the old per-bundle scan was ~5x and growing
-      expect(moved / sibling, `moved ${moved} ms vs sibling ${sibling} ms`).toBeLessThan(3);
+      expect(ratio, reading).toBeLessThan(3);
     }, 300000);
 
     it('a map at the bundle path but naming another file is not its map', async () => {
