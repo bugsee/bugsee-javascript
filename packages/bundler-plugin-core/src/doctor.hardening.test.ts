@@ -374,18 +374,66 @@ describe('reads', () => {
         }
         return join(dist, sub);
       };
+      // PROCESS CPU TIME, not wall time. One wall-clock reading per layout, taken one after the other, failed
+      // healthy code at 6.3x (and 4.23x) against 3 on a loaded machine: whichever layout was preempted more
+      // was charged for it. `process.cpuUsage()` advances only while this process runs — the libuv threads
+      // doing the fs work included — so preemption, the dominant noise under load, is not in the reading.
+      const cpuMs = (): number => {
+        const { user, system } = process.cpuUsage();
+        return (user + system) / 1000;
+      };
       const time = async (sub: string): Promise<number> => {
-        const started = performance.now();
+        const started = cpuMs();
         await diagnoseBuildOutput(join(dist, sub), { projectRoot: root, skipEnv: true });
-        return performance.now() - started;
+        return cpuMs() - started;
       };
       make('sib', false);
       make('mov', true);
-      await time('sib'); // warm up
-      const sibling = await time('sib');
-      const moved = await time('mov');
+      // INTERLEAVED rounds, best of each: both layouts sample the same conditions, and noise only ever ADDS
+      // cost, so the cheapest reading is the least contaminated one. A quadratic pairing pays its extra work
+      // on EVERY round, so the minimum cannot hide it. No separate warm-up: round 1 IS the warm-up (JIT, the fs
+      // cache), and the minimum discards its inflated readings.
+      //
+      // BOUNDED, so a regression fails as THIS assertion with its numbers rather than as the test timeout:
+      // another round starts only if one more of the same cost stays inside both a CPU budget and a wall-clock
+      // deadline. Healthy code costs ~4 s CPU a round (≤ ~16 s for all four); a quadratic pairing costs ~45 s
+      // for ONE moved diagnosis, so it stops after the first round (~47 s CPU) and the ratio reports it.
+      const CPU_BUDGET_MS = 40_000;
+      const WALL_DEADLINE_MS = 150_000; // half the 300 s test timeout
+      const wallStart = performance.now();
+      let sibling = Number.POSITIVE_INFINITY;
+      let moved = Number.POSITIVE_INFINITY;
+      // A passing round 1 is never trusted alone: its cold start lands on `sib` (measured first), which can
+      // only LOWER the ratio. So a passing first round always earns a second, against the deadline the test
+      // can still afford (just under the 300 s timeout) instead of the usual one. A failing round 1 is the
+      // quadratic case, whose next round would not fit: it ends the loop and the ratio reports it.
+      const SECOND_ROUND_DEADLINE_MS = 270_000;
+      let spent = 0;
+      let rounds = 0;
+      for (let round = 0; round < 4; round++) {
+        const roundWall = performance.now();
+        const s = await time('sib');
+        const m = await time('mov');
+        rounds += 1;
+        spent += s + m;
+        sibling = Math.min(sibling, s);
+        moved = Math.min(moved, m);
+        const projected = performance.now() - wallStart + (performance.now() - roundWall);
+        const decided = round > 0 || moved / sibling >= 3;
+        const fits = decided
+          ? spent + (s + m) <= CPU_BUDGET_MS && projected <= WALL_DEADLINE_MS
+          : projected <= SECOND_ROUND_DEADLINE_MS;
+        if (!fits) {
+          break; // one more round of this cost would not fit
+        }
+      }
+      const ratio = moved / sibling;
+      const reading = `moved ${moved} ms vs sibling ${sibling} ms over ${rounds} round(s)`;
+      // Only reachable on a machine where ONE round takes over ~2 minutes of wall time: a single cold
+      // reading cannot pass this test, so it is reported as inconclusive rather than as a pass.
+      expect(rounds > 1 || ratio >= 3, `inconclusive, one cold round only: ${reading}`).toBe(true);
       // measured: ~2x (each map is read to index it and again to validate it); the old per-bundle scan was ~5x and growing
-      expect(moved / sibling).toBeLessThan(3);
+      expect(ratio, reading).toBeLessThan(3);
     }, 300000);
 
     it('a map at the bundle path but naming another file is not its map', async () => {

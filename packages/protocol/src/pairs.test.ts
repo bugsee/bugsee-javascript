@@ -206,8 +206,7 @@ describe('redactSensitivePairs — no nesting, by design', () => {
     const nested = 'next=https://y.com/?token=SECRET';
     expect(all(nested)).toBe(nested);
     const hostile = `q=${'?='.repeat(4000)}`;
-    const started = Date.now();
-    expect(() => all(hostile)).not.toThrow();
-    expect(Date.now() - started).toBeLessThan(500);
+    // CPU time (`measure`), not wall time: a loaded machine must not charge the scan for preemption.
+    expect(measure(() => expect(() => all(hostile)).not.toThrow())).toBeLessThan(500);
   });
 });

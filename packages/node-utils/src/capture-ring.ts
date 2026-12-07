@@ -85,16 +85,24 @@ export class RingProducer extends RingBase {
     return Number(Atomics.load(this.ctl, DROPPED));
   }
 
+  /** Whether a frame with a `maxPayload`-byte payload can EVER be placed in this ring (header included).
+   * A `reserve` null for a payload that fits is transient (already counted in `dropped`), not oversized. */
+  fits(maxPayload: number): boolean {
+    return HEADER + maxPayload <= this.cap;
+  }
+
   /**
    * Reserve room for a frame whose payload is at most `maxPayload` bytes, DROPPING the oldest committed
    * frames as needed to make room (bumping `dropped`), then return the payload subarray to `encodeInto`.
    * Returns null when the frame can't be placed: either it is OVERSIZED (HEADER + maxPayload > capacity —
    * the caller side-channels it) OR the ring is transiently full AND the only droppable-oldest frame is one
-   * the consumer is mid-read on (counted as a drop). The caller distinguishes via `HEADER + maxPayload > cap`.
+   * the consumer is mid-read on (counted as a drop). The caller tells them apart with {@link fits}.
+   * `countRefusal: false` leaves that refusal uncounted, for a caller that retries it; frames dropped by
+   * drop-oldest on the way are always counted.
    */
-  reserve(maxPayload: number): Uint8Array | null {
+  reserve(maxPayload: number, countRefusal = true): Uint8Array | null {
     const need = HEADER + maxPayload;
-    if (need > this.cap) {
+    if (!this.fits(maxPayload)) {
       return null; // oversized — can never fit; NOT counted as a drop (caller side-channels)
     }
     for (;;) {
@@ -103,7 +111,18 @@ export class RingProducer extends RingBase {
       const physTail = this.phys(tail);
       const toEnd = this.cap - physTail;
       const pad = toEnd < need ? toEnd : 0; // pad to the boundary when the frame would straddle the end
-      const free = this.cap - Number(tail - head);
+      // A frame the consumer holds BEHIND HEAD: our Dekker back-off (below) returns AFTER its CAS moved HEAD
+      // past the frame the consumer had just claimed, and cannot undo that. Until the consumer's `consume`,
+      // those bytes are still being written to disk, so space is counted from the held frame, not from HEAD.
+      // Accepted cost: `READING < HEAD` is also briefly true when nobody holds a frame there: between the
+      // consumer's two stores in `consume` (HEAD, then READING), and after a failed VERIFY until its next
+      // claim. A record that does not fit in those few instructions is dropped (counted) where drop-oldest
+      // would have placed it. Conservative, never a corruption. The consumer's store order must NOT be
+      // swapped to clear READING first: we could then advance HEAD past the frame, and its unconditional
+      // HEAD store would move HEAD backward.
+      const reading = Atomics.load(this.ctl, READING);
+      const heldBehind = reading >= 0n && reading < head;
+      const free = this.cap - Number(tail - (heldBehind ? reading : head));
       if (free >= pad + need) {
         if (pad > 0) {
           if (pad >= HEADER) {
@@ -119,6 +138,11 @@ export class RingProducer extends RingBase {
         }
         const h = this.#pendingHeader;
         return this.bytes.subarray(h + HEADER, h + HEADER + maxPayload);
+      }
+      // Nothing between the held frame and HEAD can be dropped (HEAD is already past it), and neither the
+      // drop below nor the empty-ring reposition may reuse its bytes: drop THIS record instead.
+      if (heldBehind) {
+        return this.#refuse(countRefusal);
       }
       // WAVE 6.7 — an EMPTY ring has no oldest frame to drop.
       //
@@ -148,10 +172,9 @@ export class RingProducer extends RingBase {
       }
 
       // Not enough free → drop the oldest committed frame, unless the consumer is mid-read on it.
-      const reading = Atomics.load(this.ctl, READING);
-      if (reading >= 0n && head === reading) {
-        Atomics.add(this.ctl, DROPPED, 1n); // can't reclaim the in-flight read → drop THIS record instead
-        return null;
+      const readingNow = Atomics.load(this.ctl, READING);
+      if (readingNow >= 0n && head === readingNow) {
+        return this.#refuse(countRefusal); // can't reclaim the in-flight read → drop THIS record instead
       }
       const physHead = this.phys(head);
       const isPad =
@@ -165,7 +188,7 @@ export class RingProducer extends RingBase {
         }
         // Dekker completion (the symmetric half of the consumer's CLAIM-then-VERIFY): re-check READING AFTER
         // advancing HEAD. If the consumer CLAIMED this frame in the store-buffer window after our pre-check
-        // (line 124) — i.e. its VERIFY observed HEAD still unmoved and it is now mid-`writev` on these bytes —
+        // (the `readingNow` check above) — i.e. its VERIFY observed HEAD still unmoved and it is now mid-`writev` on these bytes —
         // we must NOT reuse them. Back off: drop THIS record instead of overwriting an in-flight read. (Seq-cst
         // guarantees at least one side observes the other: either we see READING here, or the consumer's
         // VERIFY saw our advanced HEAD and retried.)
@@ -173,11 +196,18 @@ export class RingProducer extends RingBase {
         // validated by the real-worker drop-storm integration test.
         /* v8 ignore next 3 */
         if (Atomics.load(this.ctl, READING) === head) {
-          Atomics.add(this.ctl, DROPPED, 1n);
-          return null;
+          return this.#refuse(countRefusal);
         }
       }
     }
+  }
+
+  /** A record that fits but cannot be placed now: dropped instead of an in-flight read (optionally counted). */
+  #refuse(count: boolean): null {
+    if (count) {
+      Atomics.add(this.ctl, DROPPED, 1n);
+    }
+    return null;
   }
 
   /** Commit the reservation as a frame for `pathId` with the actual encoded payload length. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { redactShapes, unfinishedSecretStart } from './index';
+import { measure } from './linear-time.test-helper';
 import { compileShapePattern } from './shapes';
 
 const R = '<redacted>';
@@ -132,9 +133,9 @@ describe('the length bound is scoped to the JWT pattern alone', () => {
 
   it('skips only the JWT scan above the bound, and stays fast', () => {
     const hostile = 'eyJ'.repeat(30_000); // ~90 KB, the shape that backtracks
-    const started = Date.now();
-    expect(() => redactShapes(hostile)).not.toThrow();
-    expect(Date.now() - started).toBeLessThan(200);
+    // CPU time (`measure`), not `Date.now()`: on a loaded machine wall time charges the scan for every
+    // moment another process held the core; the defect this guards against costs seconds of CPU.
+    expect(measure(() => expect(() => redactShapes(hostile)).not.toThrow())).toBeLessThan(200);
   });
 
   it('still redacts a JWT below the bound', () => {
@@ -173,9 +174,7 @@ describe('the JWT scan is linear, so size no longer costs coverage', () => {
     // They are IN the base64url class, so admitting them as leading delimiters puts a candidate start at
     // every `_eyJ` and restores the quadratic blow-up the anchor exists to remove: 1915 ms at 128 KB.
     const hostile = '_eyJ'.repeat(32_768); // 128 KB
-    const started = Date.now();
-    redactShapes(hostile);
-    expect(Date.now() - started).toBeLessThan(100);
+    expect(measure(() => redactShapes(hostile))).toBeLessThan(100); // CPU time, not wall time
   });
 
   it('stays fast on a huge hostile value — the pattern cannot backtrack', () => {
@@ -184,9 +183,7 @@ describe('the JWT scan is linear, so size no longer costs coverage', () => {
     // `(?=(x+))\1` — which the SAME commit had already deleted as provably redundant. The comment
     // outlived the code it described by one file.)
     const hostile = 'eyJ'.repeat(170_000); // ~512 KB
-    const started = Date.now();
-    redactShapes(hostile);
-    expect(Date.now() - started).toBeLessThan(100);
+    expect(measure(() => redactShapes(hostile))).toBeLessThan(100); // CPU time, not wall time
   });
 
   it('still matches a JWT glued mid-identifier, below the bound', () => {
@@ -242,6 +239,33 @@ describe('the JWT scan is linear, so size no longer costs coverage', () => {
 });
 
 describe('the JWT bound sits at 8 KB, where the reachable window is', () => {
+  /**
+   * The cost of 5 `redactShapes` calls on each input, best of 7 INTERLEAVED rounds, on CPU time.
+   *
+   * It was one wall-clock (`Date.now()`) reading per side, taken one after the other, and on a loaded
+   * machine (load average ~15+) that failed healthy code at 17 ms against a ceiling of 6: the skipped
+   * side happened to be preempted, and wall time charged it for the preemption. CPU time (`measure`) is
+   * not charged for time the process was not running, alternating the two sides makes them sample the
+   * same conditions, and the minimum is the least contaminated reading — noise only ever adds. A broken
+   * bound costs the superset pass on EVERY round, so the minimum cannot hide it.
+   */
+  const bestInterleaved = (a: string, b: string): [number, number] => {
+    const five = (value: string) => () => {
+      for (let i = 0; i < 5; i += 1) {
+        redactShapes(value);
+      }
+    };
+    five(a)(); // warm up, so JIT state is not attributed to the measurement
+    five(b)();
+    let bestA = Number.POSITIVE_INFINITY;
+    let bestB = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 7; round += 1) {
+      bestA = Math.min(bestA, measure(five(a)));
+      bestB = Math.min(bestB, measure(five(b)));
+    }
+    return [bestA, bestB];
+  };
+
   it('does not run the unanchored superset pass above 8 KB', () => {
     // Pins the bound from ABOVE. Without this, `MAX_UNANCHORED_SCAN = 16_384` passed all 302 tests — the
     // two existing tests only bracket it to [8042, 16499], a 2× window costing 43–53 ms/request. 8.4 KB is
@@ -252,21 +276,10 @@ describe('the JWT bound sits at 8 KB, where the reachable window is', () => {
     // scale dependence — the quadratic pass costs ~1000× the linear one whatever the hardware.
     const above = 'eyJ'.repeat(2_800); // 8400 bytes — just above the bound
     const below = 'eyJ'.repeat(2_600); // 7800 bytes — just below it, so the superset pass DOES run
-    // `Date.now()`, not `performance.now()` — this package compiles without the DOM or Node libs, so
-    // `performance` is not a declared global here. 5 iterations puts the slow side at ~60 ms, well clear
-    // of the 1 ms resolution.
-    const time = (value: string): number => {
-      const started = Date.now();
-      for (let i = 0; i < 5; i += 1) {
-        redactShapes(value);
-      }
-      return Date.now() - started;
-    };
-    time(above); // warm up, so JIT state is not attributed to the measurement
-    time(below);
+    const [skipped, processed] = bestInterleaved(above, below);
     // Same input size to within 8%, so any difference is the skipped pass rather than the length. The
-    // `+ 1` keeps the comparison meaningful when the fast side rounds to 0 ms.
-    expect(time(above) + 1).toBeLessThan(time(below) / 10);
+    // `+ 1` keeps the comparison meaningful if the fast side reads ~0.
+    expect(skipped + 1, `${skipped} ms vs ${processed} ms`).toBeLessThan(processed / 10);
   });
 
   it('is fast in the 8–32 KB window Node’s default header size lands in', () => {
@@ -280,18 +293,10 @@ describe('the JWT bound sits at 8 KB, where the reachable window is', () => {
     // out of a ratio; it does not divide out of a millisecond budget.
     const hostile = 'eyJ'.repeat(5_500); // ~16.5 KB — above the bound, so the superset pass is skipped
     const processed = 'eyJ'.repeat(2_600); // 7.8 KB — below it, so the pass DOES run
-    const time = (value: string): number => {
-      const started = Date.now();
-      for (let i = 0; i < 5; i += 1) {
-        redactShapes(value);
-      }
-      return Date.now() - started;
-    };
-    time(hostile); // warm up
-    time(processed);
+    const [skipped, scanned] = bestInterleaved(hostile, processed);
     // The hostile input is more than TWICE the length of the one that is actually processed, so this
     // is a conservative comparison: were it not being skipped, it would cost far more, not less.
-    expect(time(hostile) + 1).toBeLessThan(time(processed) / 10);
+    expect(skipped + 1, `${skipped} ms vs ${scanned} ms`).toBeLessThan(scanned / 10);
   });
 
   it('still redacts a JWT just under the bound', () => {
@@ -429,9 +434,7 @@ describe('unfinishedSecretStart', () => {
 
   it('stays bounded and safe on text dense with starts: past the candidate limit it backs off to the current one', () => {
     const dense = `x=${'eyJ'.repeat(5000)}`;
-    const started = Date.now();
-    expect(unfinishedSecretStart(dense)).toBe(2);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(measure(() => expect(unfinishedSecretStart(dense)).toBe(2))).toBeLessThan(2000); // CPU time
   });
 });
 

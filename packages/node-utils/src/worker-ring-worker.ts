@@ -9,6 +9,12 @@ import { createSyncRingWorker, type RingWorker, type RingWorkerArgs } from './ca
 // + RingDrainer.drain (same frame + control layout); that pure logic is the spec, and this glue is validated
 // end-to-end by the adverse-I/O e2e + a real-worker integration test (the ANR-worker precedent). The MAIN
 // side here (spawn + the Atomics flush-and-ack/shutdown handshake) IS exercised by the real-worker test.
+//
+// ONE deliberate divergence from that spec: after a failed short write, this worker resumes on the frame it
+// still holds (READING), not at HEAD. Only a consumer on ANOTHER thread can see the producer's Dekker
+// back-off move HEAD past its claimed frame; RingDrainer runs on the producer's thread (the sync fallback),
+// where `reserve` and `drain` never interleave and HEAD == READING whenever `#written > 0`. It is tested
+// here directly, against this script text ("resumes the frame it was WRITING").
 
 // `flags` Int32 layout (shared main↔worker): [SIGNAL(unused/reserved), FLUSH_REQ, FLUSH_ACK, SHUTDOWN].
 const FLUSH_REQ = 1;
@@ -49,14 +55,22 @@ const start = (wt, fs) => {
   };
   const drain = () => {
     for (;;) {
-      const head = Atomics.load(ctl, HEAD), tail = Atomics.load(ctl, TAIL);
-      if (head >= tail) { Atomics.store(ctl, READING, NO_READ); return; }
+      // A failed pass left part of a frame on disk and that frame still CLAIMED: finish THAT frame. HEAD may
+      // have moved past it meanwhile (the producer's Dekker back-off; it keeps the bytes of a frame held
+      // behind HEAD), and resuming "at HEAD" would skip the first bytes of the NEXT frame and tear this one.
+      const held = Atomics.load(ctl, READING);
+      const resuming = progress > 0 && held >= 0n;
+      const head = resuming ? held : Atomics.load(ctl, HEAD);
       const p = Number(head % capBig);
-      if (cap - p < HEADER || view.getUint32(p, true) === SKIP) {
-        Atomics.compareExchange(ctl, HEAD, head, head + BigInt(sizeAt(head))); continue; // pad skip (CAS)
+      if (!resuming) {
+        const tail = Atomics.load(ctl, TAIL);
+        if (head >= tail) { Atomics.store(ctl, READING, NO_READ); return; }
+        if (cap - p < HEADER || view.getUint32(p, true) === SKIP) {
+          Atomics.compareExchange(ctl, HEAD, head, head + BigInt(sizeAt(head))); continue; // pad skip (CAS)
+        }
+        Atomics.store(ctl, READING, head); // CLAIM
+        if (Atomics.load(ctl, HEAD) !== head) continue; // VERIFY — dropped under us → retry from new HEAD
       }
-      Atomics.store(ctl, READING, head); // CLAIM
-      if (Atomics.load(ctl, HEAD) !== head) continue; // VERIFY — dropped under us → retry from new HEAD
       const len = view.getUint32(p+4, true), size = HEADER + len;
       const payload = bytes.subarray(p+HEADER, p+HEADER+len);
       // WAVE 6.7 — a corrupted header decodes to a type index past the end of fileTypes. Unguarded, the

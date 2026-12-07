@@ -74,6 +74,14 @@ describe('CaptureRing', () => {
     expect(producer.dropped).toBe(0); // oversized is the caller's side-channel, NOT counted as a drop
   });
 
+  it('fits() is exact at the boundary: header + payload == capacity fits, one byte more never does', () => {
+    const { producer } = newRing(64);
+    expect(producer.fits(56)).toBe(true); // 8 + 56 == 64
+    expect(producer.fits(57)).toBe(false);
+    expect(producer.reserve(56)).not.toBeNull(); // and reserve agrees on an empty ring
+    expect(producer.reserve(57)).toBeNull();
+  });
+
   it('wraps with padding when a frame does not fit contiguously before the ring end (frames stay contiguous)', () => {
     // capacity 64; header 8. Fill most of the ring, drain it (head advances), then push a frame that would
     // straddle the physical end → producer pads to the boundary + writes at offset 0; consumer follows.
@@ -112,6 +120,50 @@ describe('CaptureRing', () => {
     expect(dec.decode(peeked?.payload as Uint8Array)).toBe('a'.repeat(20)); // the held frame is uncorrupted
     consumer.consume(); // release frame0
     expect(consumer.peek()?.pathId).toBe(2); // frame1 still there
+  });
+
+  // The Dekker back-off in `reserve` (the consumer CLAIMED the oldest frame between the producer's pre-check
+  // and its CAS) returns null AFTER the CAS already moved HEAD past that frame — it cannot undo the move. So
+  // the consumer is mid-`writev` on a frame BEHIND HEAD (READING < HEAD) until its `consume`. Two threads
+  // are needed to land in that window; the state it leaves is set up here directly through the control
+  // words, which is what the drop-storm integration test reaches by chance (torn lines like
+  // "\u00001919:000000191" on the unmodified ring, 2 of 108 runs under load).
+  const backedOff = (capacity: number, frames: string[]) => {
+    const { data, control } = allocCaptureRing(capacity);
+    const producer = new RingProducer(data, control);
+    const consumer = new RingConsumer(data, control);
+    for (const [i, s] of frames.entries()) push(producer, i + 1, s);
+    const held = consumer.peek(); // READING = the oldest frame's offset (0)
+    const ctl = new BigInt64Array(control);
+    ctl[0] = BigInt(8 + (frames[0] as string).length); // HEAD past the held frame, as the backed-off CAS left it
+    return { producer, consumer, held: held as { pathId: number; payload: Uint8Array }, ctl };
+  };
+
+  it('a frame the consumer holds BEHIND HEAD (after the Dekker back-off) is never overwritten', () => {
+    const { producer, consumer, held, ctl } = backedOff(64, ['a'.repeat(20), 'b'.repeat(20)]);
+    // Counting from HEAD, 36 bytes look free — enough for a padded frame at offset 0, which is frame0's
+    // bytes. Counting from the held frame, nothing is: the new record is the one dropped.
+    expect(push(producer, 3, 'c'.repeat(20))).toBe(false);
+    expect(producer.dropped).toBe(1);
+    expect(dec.decode(held.payload)).toBe('a'.repeat(20)); // the in-flight read is intact
+    consumer.consume();
+    expect(ctl[0]).toBe(28n); // HEAD never moved backward or forward under the read
+    expect(drainAll(consumer)).toEqual([{ pathId: 2, text: 'b'.repeat(20) }]); // frame1 survives, whole
+    expect(push(producer, 4, 'd'.repeat(20))).toBe(true); // once released, the space is reused normally
+    expect(drainAll(consumer)).toEqual([{ pathId: 4, text: 'd'.repeat(20) }]);
+  });
+
+  it('nor by repositioning an apparently EMPTY ring (HEAD caught up with TAIL past the held frame)', () => {
+    const { producer, consumer, held, ctl } = backedOff(64, ['a'.repeat(20)]);
+    expect(ctl[0]).toBe(ctl[1]); // HEAD == TAIL: "empty" from the producer's side
+    // 48 bytes do not fit before the end (36 left); an empty ring would reposition to the boundary and write
+    // at offset 0 — frame0's bytes, still being written to disk. It must drop the new record instead.
+    expect(push(producer, 2, 'c'.repeat(40))).toBe(false);
+    expect(producer.dropped).toBe(1);
+    expect(dec.decode(held.payload)).toBe('a'.repeat(20));
+    consumer.consume();
+    expect(push(producer, 3, 'c'.repeat(40))).toBe(true);
+    expect(drainAll(consumer)).toEqual([{ pathId: 3, text: 'c'.repeat(40) }]);
   });
 
   it('reports the dropped count cumulatively', () => {
