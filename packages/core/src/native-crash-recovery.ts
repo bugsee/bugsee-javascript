@@ -73,7 +73,10 @@ export interface RecoverNativeCrashesOptions {
   source: NativeCrashSource;
   /** Base assembly context (appToken + environment + clock); the marker supplies attributes + user. */
   context: () => Omit<BundleAssemblyContext, 'attributes' | 'userIdentifier'>;
-  /** The (durable) upload pipeline recovered bundles are enqueued through. */
+  /**
+   * The upload pipeline recovered bundles are enqueued through: the BASE pipeline, never a durable queue,
+   * which would stage a copy while the unclaimed dump is harvested again on the next launch.
+   */
   uploadPipeline: Pick<UploadPipeline, 'enqueue'>;
   /** Entry factory for reifying stored records. Default defaultEntryFactory. */
   entryFactory?: CaptureEntryFactory;
