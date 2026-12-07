@@ -99,7 +99,9 @@ export function createMarkerAwareBundleReplay(
           skipReportIds.add(reportId);
         }
         const result = await pipeline.enqueue(bundle, hint);
-        if (shadowsMarker && isUploadSettled(result)) {
+        // …or `retained`: the durable queue of THIS launch staged its own copy (the caller then frees the blob it
+        // came from), so that copy owns the incident now — exactly the rule the live client retires a marker by.
+        if (shadowsMarker && (isUploadSettled(result) || result.retained === true)) {
           // SETTLED — delivered, or permanently refused. Either way there is nothing left to retry, the
           // durable copy is freed by the caller, and the marker is redundant: keeping it would rebuild the
           // same incident on every later launch and pin its capture generation for good. A RETRYABLE

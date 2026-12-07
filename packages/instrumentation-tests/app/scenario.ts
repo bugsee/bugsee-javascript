@@ -526,6 +526,39 @@ async function runRejectScenario(launch: LaunchFn, collectorUrl: string): Promis
 }
 
 /**
+ * stop-unreachable — the upload endpoint refuses every connection, one `logException`, then `stop(2000)`, then the
+ * program simply returns. The process must end promptly once stop() has given up. It did not: the upload pipeline's
+ * retry back-off timers (~10 s, ~20 s, ~40 s) outlived stop(), so the process lingered ~67 s after the SDK was
+ * stopped — every CLI, Lambda and test runner that met a dead network paid that on its way out. Prints the stop()
+ * verdict and how long it took. The endpoint is a port this process bound and released, so nothing listens there.
+ */
+async function runStopUnreachableScenario(launch: LaunchFn): Promise<void> {
+  const { createServer } = await import('node:net');
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer();
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address() as { port: number };
+      probe.close(() => resolve(address.port));
+    });
+  });
+  const client = await launch('e2e-app-token', {
+    endpoint: `http://127.0.0.1:${port}`,
+    appVersion: '1.2.3',
+    dataDir: process.env.BUGSEE_E2E_DATADIR ?? '',
+    detectHangs: false,
+    profiling: false,
+    // `recover` left at its DEFAULT: the durable queue must keep the undelivered bundle for the next launch.
+  });
+  console.log('e2e stop-unreachable launched');
+  void client.logException(new Error('e2e unreachable report'));
+  await sleep(300); // let the first attempt reach the dead endpoint and fall into its retry back-off
+  const started = Date.now();
+  const drained = await client.stop(2000);
+  console.log(`e2e stop-unreachable stopped drained=${drained} ms=${Date.now() - started}`);
+  // Deliberately nothing after this: the SDK has been stopped and must not keep the event loop alive.
+}
+
+/**
  * A string rejection nothing handles (`Promise.reject('...')`, then an executor `reject('...')`): no Error, so no stack. The rejection
  * hook must give each report the application function that rejected it. Runs with `unhandledRejections: 'warn'` so both reports can flush
  * before the process ends (the exit-1 policy itself is the `reject` scenario's).
@@ -702,6 +735,10 @@ export async function runScenario(
   }
   if (opts.scenario === 'exit-clean') {
     await runExitCleanScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'stop-unreachable') {
+    await runStopUnreachableScenario(launch);
     return;
   }
   if (opts.scenario === 'reject') {

@@ -15,8 +15,9 @@ export function runEntry(launch: LaunchFn): void {
     .then(() => {
       // `exit-clean` asserts that a default launch() leaves the process able to exit BY ITSELF. Calling
       // process.exit() here would end it regardless, making that assertion incapable of failing — so this
-      // one scenario returns and lets the event loop drain (or not) on its own merits.
-      if (scenario !== 'exit-clean') {
+      // scenario returns and lets the event loop drain (or not) on its own merits. `stop-unreachable` makes the
+      // same claim about a process whose SDK was stopped while its uploads were still failing.
+      if (scenario !== 'exit-clean' && scenario !== 'stop-unreachable') {
         process.exit(0);
       }
     })

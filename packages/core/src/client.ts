@@ -495,7 +495,14 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
   getLaunchOptions(): Record<string, unknown>;
   /** Only the options the host supplied at launch, by canonical key. */
   getHostLaunchOptions(): Record<string, unknown>;
-  /** Stop capture + detection and drain pending uploads. Resolves true if drained within `timeout`. */
+  /**
+   * Stop capture + detection and drain pending uploads. Resolves true if drained within `timeout`; false means
+   * they could not be delivered in time — and then their retries are suspended (undelivered bundles stay staged
+   * for the next launch), so no back-off timer outlives the stop. Without a `timeout` it waits for every retry —
+   * unless another, bounded stop() gives up meanwhile: the retries belong to the one shared drain, so the latest
+   * caller's "give up" suspends them for every caller (the SDK is being stopped; nobody is left to keep them).
+   * The stop relaunch() issues is the exception: the process stays up, so the old client's retries keep running.
+   */
   stop(timeout?: number): Promise<boolean>;
   /** Drain pending uploads. Resolves true if drained within `timeout`. */
   flush(timeout?: number): Promise<boolean>;
@@ -1412,6 +1419,26 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     timeout === undefined ? drained : Promise.race([drained, sleep(timeout).then(() => false)]);
   const drainPending = (timeout?: number): Promise<boolean> =>
     boundDrain(startDrain(timeout), timeout);
+  /**
+   * After a stop(timeout) gave up (`drained` false — or an unbounded drain reported a failed flush, when every
+   * upload has already settled and this is a no-op), stop the uploads RETRYING: their back-off timers (~10 s,
+   * ~20 s, ~40 s) otherwise outlived stop() and held a node/bun process open for over a minute after the SDK was
+   * stopped. Undelivered bundles stay staged for the next launch, which resumes the pipeline. Skipped when a
+   * launch() superseded this stop (`mine` is stale): the pipeline then carries the new life's uploads. stop()'s own
+   * verdict is untouched.
+   */
+  const suspendUploadsIfGivenUp =
+    (mine: number) =>
+    (drained: boolean): boolean => {
+      if (!drained && mine === generation) {
+        try {
+          uploadPipeline?.suspend?.();
+        } catch (error) {
+          onErrorSafe(error); // an injected pipeline's suspend must not turn stop() into a rejection
+        }
+      }
+      return drained;
+    };
   // The REAL drain of the latest stop(), kept after it settles: a repeat stop() while it is still
   // running, or after a bounded stop() gave up on it, must answer for THAT drain. Answering "drained" at once
   // let a platform mark the instance's data recoverable (node `.stopped`) or release its lock (browser,
@@ -2310,7 +2337,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       stopDrain = undefined; // this launch starts a fresh life: a repeat stop() answers for ITS drain
       notifyRelay?.resume(); // a stop() suspended it; what was kept goes out now
+      try {
+        uploadPipeline?.resume?.(); // a stop() that gave up suspended its retries
+      } catch (error) {
+        onErrorSafe(error); // launch() must never throw, an injected pipeline included
+      }
       adoptNotifyBacklog();
+      if (mine !== generation) {
+        return; // the onError of a failing resume() stopped the client: start nothing on it
+      }
       // launch() must never throw: a throwing provider.start is isolated per coordinator
       // (a failed capture start must not prevent detection from starting) and routed to onError.
       try {
@@ -2373,7 +2408,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       if (!launched) {
         // Already stopped, or stopping: answer for the drain of THAT stop, within this call's own bound.
         // Never started, or killed (no drain was started): there is nothing left to wait for.
-        return stopDrain !== undefined ? boundDrain(stopDrain, timeout) : Promise.resolve(true);
+        if (stopDrain === undefined) {
+          return Promise.resolve(true);
+        }
+        const repeat = boundDrain(stopDrain, timeout);
+        // relaunch() can meet a client that is already stopping: its stop hands over here too, and does not suspend.
+        return processCarrier !== undefined && getCarrierRelaunching(processCarrier)
+          ? repeat
+          : repeat.then(suspendUploadsIfGivenUp(generation));
       }
       // Is this the stop relaunch() issues? Decided NOW: by the time the drain settles the new client may be up.
       const handsOver = processCarrier !== undefined && getCarrierRelaunching(processCarrier);
@@ -2393,7 +2435,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // its own timeout only when racing it.
       const realDrain = startDrain();
       stopDrain = realDrain;
-      return boundDrain(realDrain, timeout)
+      // The stop relaunch() issues does NOT suspend: the process stays up, and nothing else would retry the old
+      // client's uploads while it lives (its instance data belongs to a live pid that is not marked cleanly
+      // stopped, so the new client's recovery leaves it alone). Its retries run on within their budget, as they
+      // did before the suspend existed. A later explicit stop() of that client (the repeat path) still suspends.
+      const settled = boundDrain(realDrain, timeout);
+      return (handsOver ? settled : settled.then(suspendUploadsIfGivenUp(mine)))
         .finally(() => {
           // Only the LATEST transition owns these: a launch() that superseded this stop has already cleared
           // `stopping`, and its notify relay must keep running.
