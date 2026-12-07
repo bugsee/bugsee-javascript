@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -6,6 +14,7 @@ import {
   type CrashpadSessionMarker,
   createFileChunkBackend,
   createReportingRequest,
+  DEFAULT_DURABLE_RETENTION,
   type HarvestedDump,
   type IdentifiedBundle,
   type NativeCrashSource,
@@ -315,6 +324,206 @@ describe('recoverInstances', () => {
     });
 
     expect(createNodeBundleStore(join(dir, '9-9-dead', 'pending')).list()).toEqual(['b1']);
+  });
+
+  // launch.ts hands recovery the DURABLE pipeline, which stages its own copy of every recovered bundle and says
+  // so with `retained`. Keeping the dead sibling's blob as well made every later launch copy BOTH again: measured
+  // offline, the staged bundles went 1 → 3 → 7 → 15 over four launches, and 30 relaunches left ~24,000 files.
+  it('frees a dead sibling’s blob once this launch’s durable queue RETAINED its own copy', async () => {
+    const dir = mkDir();
+    seedPendingBundle(dir, '9-9-dead', 'b1', aBundle('moved'));
+    const pipe = fakePipeline({ ok: false, retained: true });
+
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+
+    expect(pipe.enqueue).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // nothing left there: the subtree is removed
+  });
+
+  // A moved blob must keep its age, or an undeliverable one hops subtree to subtree at every launch and never
+  // reaches the TTL (nothing else bounds it: the launch's own recover() pass runs before the scan, and the
+  // instance sweep keys on the subtree's fresh heartbeat).
+  it('hands a recovered blob over WITH its original staging time', async () => {
+    const dir = mkDir();
+    const firstSeen = Date.now() - 60_000;
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'b1',
+      serializeBundle(aBundle('aged'), firstSeen),
+    );
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect((pipe.bundles[0] as IdentifiedBundle).firstSeenMs).toBe(firstSeen);
+  });
+
+  it('a blob from a frame without a staging time is handed over without one (never treated as the epoch)', async () => {
+    const dir = mkDir();
+    seedPendingBundle(dir, '9-9-dead', 'b1', aBundle('legacy'));
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.bundles).toHaveLength(1);
+    expect('firstSeenMs' in (pipe.bundles[0] as object)).toBe(false);
+  });
+
+  it('measures the TTL on the injected clock, and keeps a blob exactly AT the limit', async () => {
+    const dir = mkDir();
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'edge',
+      serializeBundle(aBundle('at the limit'), 1_000),
+    );
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+      now: () => 1_000 + DEFAULT_DURABLE_RETENTION.maxAgeMs,
+    });
+    expect(pipe.enqueue).toHaveBeenCalledTimes(1); // not expired: `>` the limit, like recoverPass
+  });
+
+  // The blob moves into THIS launch's durable queue; the marker it shadowed (in the same dead subtree) is
+  // retired through the scan's marker union, so the subtree is freed and no later launch rebuilds the incident.
+  it('retires the shadowed marker when the moved blob is RETAINED, and removes the subtree', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '9-9-dead', 500, 'inc-1');
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'staged',
+      serializeBundle(aBundle('inc-1 (pre-crash assembly)', 'inc-1')),
+    );
+    const pipe = fakePipeline({ ok: false, retained: true });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).toHaveBeenCalledTimes(1); // the marker leg did not rebuild it
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // blob freed AND marker retired
+  });
+
+  it('drops (announced) a recovered blob older than the retention TTL instead of re-staging it', async () => {
+    const dir = mkDir();
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'old',
+      serializeBundle(aBundle('too old'), Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000),
+    );
+    const drop = vi.fn();
+    const pipe = { ...fakePipeline({ ok: false }), drop };
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).not.toHaveBeenCalled();
+    expect(drop).toHaveBeenCalledWith('retention_expired', 'issue');
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false);
+  });
+
+  // An expired blob takes its incident's marker with it. Otherwise the marker leg rebuilds the same incident
+  // from its capture, under a FRESH staging time (a new retention window), right after the drop was announced.
+  it('retires the marker of an EXPIRED blob so the marker leg does not rebuild the incident', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '9-9-dead', 500, 'inc-old');
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'old',
+      serializeBundle(
+        aBundle('inc-old (expired)', 'inc-old'),
+        Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000,
+      ),
+    );
+    const drop = vi.fn();
+    const pipe = { ...fakePipeline({ ok: false }), drop };
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).not.toHaveBeenCalled(); // neither delivered nor rebuilt
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(drop).toHaveBeenCalledWith('retention_expired', 'issue');
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // blob AND marker gone: nothing for a later launch
+  });
+
+  // The two halves can sit in different dead subtrees; the marker is retired wherever it lives.
+  it('retires an EXPIRED blob marker that lives in ANOTHER dead subtree', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '8-8-dead', 500, 'inc-old');
+    writeOwner(dir, '9-9-dead', DEAD_PID);
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'old',
+      serializeBundle(
+        aBundle('inc-old (expired)', 'inc-old'),
+        Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000,
+      ),
+    );
+    const pipe = fakePipeline({ ok: false });
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.enqueue).not.toHaveBeenCalled();
+    expect(
+      createNodeReportMarkerStore(join(dir, '8-8-dead', 'incidents'))
+        .list()
+        .map((m) => m.request.id),
+    ).toEqual([]);
+  });
+
+  // A marker that cannot be retired keeps the blob too (a later launch retries both), and this launch's marker
+  // leg still stands down for the incident.
+  it('keeps an EXPIRED blob whose marker cannot be retired, and still does not rebuild the incident', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '9-9-dead', 500, 'inc-old');
+    const pending = createNodeBundleStore(join(dir, '9-9-dead', 'pending'));
+    pending.put(
+      'old',
+      serializeBundle(
+        aBundle('inc-old (expired)', 'inc-old'),
+        Date.now() - DEFAULT_DURABLE_RETENTION.maxAgeMs - 1_000,
+      ),
+    );
+    const incidents = join(dir, '9-9-dead', 'incidents');
+    chmodSync(incidents, 0o555); // unlink of the marker fails (EACCES)
+    const onError = vi.fn();
+    const drop = vi.fn();
+    const pipe = { ...fakePipeline({ ok: false }), drop };
+    try {
+      await recoverInstances({
+        dataDir: dir,
+        ownInstanceId: '1-0-live',
+        uploadPipeline: pipe,
+        context,
+        onError,
+      });
+    } finally {
+      chmodSync(incidents, 0o755);
+    }
+    expect(pipe.enqueue).not.toHaveBeenCalled(); // the marker leg stood down
+    expect(drop).not.toHaveBeenCalled(); // nothing was dropped this launch
+    expect(onError).toHaveBeenCalled();
+    expect(createNodeBundleStore(join(dir, '9-9-dead', 'pending')).list()).toEqual(['old']);
   });
 
   // An injected `bundleStore` is the integrator's own, stable across launches and outside the

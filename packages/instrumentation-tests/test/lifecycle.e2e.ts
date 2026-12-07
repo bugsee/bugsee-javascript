@@ -1,6 +1,9 @@
 // Process-lifecycle e2e. Both claims here are about what a REAL process does,
 // which is the only place they are observable: whether it exits at all, and with which code. Unit tests
 // cover the SDK's logic; a supervisor only ever sees these two facts.
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
@@ -31,6 +34,39 @@ describe.each(targets)('process lifecycle — $name', (target) => {
     expect(result.stdout).toContain('e2e exit-clean launched');
     expect(result.stdout).toContain('e2e exit-clean work done');
   }, 30_000);
+
+  it('stop() against an unreachable endpoint lets the process exit promptly, and keeps the bundle staged', async () => {
+    // Measured before the fix: stop(2000) answered false at 2 s and the process then lived on for ~67 s (node) /
+    // ~75 s (bun) — the upload pipeline's retry back-off timers (~10/20/40 s) outlived stop(). The bound below is
+    // far from both ends: the fixed process exits within a few seconds of stop, the broken one not before ~10 s
+    // past it even on its FIRST back-off, and ~70 s overall.
+    const dataDir = mkdtempSync(join(tmpdir(), 'bugsee-stop-unreachable-'));
+    try {
+      const result = await runScenarioProcess(
+        target,
+        collector.url,
+        'stop-unreachable',
+        { BUGSEE_E2E_DATADIR: dataDir },
+        30_000,
+      );
+      expect(result.timedOut, `process outlived stop():\n${result.stdout}\n${result.stderr}`).toBe(
+        false,
+      );
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toContain('e2e stop-unreachable launched');
+      // stop()'s contract is unchanged: false = the upload could not be delivered within the deadline.
+      const stopped = /e2e stop-unreachable stopped drained=(\w+) ms=(\d+)/.exec(result.stdout);
+      expect(stopped?.[1]).toBe('false');
+      expect(Number(stopped?.[2])).toBeGreaterThanOrEqual(1900);
+      // No data loss: the undelivered bundle is still staged in the durable queue for the next launch.
+      const staged = readdirSync(dataDir, { recursive: true, encoding: 'utf8' }).filter((p) =>
+        /pending[\\/][^\\/]+\.bundle$/.test(p),
+      );
+      expect(staged).toHaveLength(1);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 45_000);
 
   it('an unhandled rejection still crashes the process with exit 1', async () => {
     // Registering ANY unhandledRejection listener disables Node's default disposition. A passive reporting
