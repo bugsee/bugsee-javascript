@@ -44,6 +44,12 @@ import { QUEUE_OVERFLOW_CODE } from './upload-pipeline';
 export interface IdentifiedBundle extends Bundle {
   /** The `ReportingRequest.id` this bundle was assembled for; matches its {@link ReportMarker} key. */
   readonly reportId?: string;
+  /**
+   * When the bundle was FIRST staged, for one moved from another queue (recovery of a dead sibling). Staged
+   * under this stamp instead of "now", so a bundle that cannot be delivered still ages out by the TTL rather
+   * than hopping subtree to subtree for ever. Frame-local, like `reportId`: never sent.
+   */
+  readonly firstSeenMs?: number;
 }
 
 // Unref'd, so a pending staging deadline never keeps a process alive on its own.
@@ -116,6 +122,10 @@ export interface DurableUploadPipeline extends UploadPipeline {
    * several selective passes followed by an unfiltered one together replay each blob exactly once.
    */
   recover(options?: DurableRecoverOptions): void;
+  /** {@link UploadPipeline.suspend}, plus: no staged bundle is handed over to the pump until {@link resume}. */
+  suspend(): void;
+  /** {@link UploadPipeline.resume}: the pump runs again. */
+  resume(): void;
 }
 
 export interface DurableUploadPipelineOptions {
@@ -328,6 +338,11 @@ export function createDurableUploadPipeline(
   // precisely the blob that needed it.
   const deferred = new Set<string>();
 
+  // Set by suspend() (stop gave up), cleared by resume() (a re-launch). While set the pump hands nothing over: the
+  // suspended uploads complete at once, and each completion would otherwise start the next staged bundle — more
+  // network work on a client that was just stopped. The staged blobs simply wait for the next launch.
+  let suspended = false;
+
   /**
    * Report a staged bundle's bytes as still held by this queue — but only while they really are.
    *
@@ -393,6 +408,9 @@ export function createDurableUploadPipeline(
    * own admission limit.
    */
   const pump = (): void => {
+    if (suspended) {
+      return; // staged blobs stay staged: the next launch carries them
+    }
     // The store is a PLATFORM component (node:fs, IndexedDB, or one the integrator injected): its list/read
     // can throw on a permission error, a `pending` path that is not a directory, a closed database. The pump
     // runs inside an upload's completion handler, so an escaping throw becomes an unhandled rejection.
@@ -548,11 +566,13 @@ export function createDurableUploadPipeline(
       // each releases its own claim, and the underlying body (a temp file) goes away when the LAST one does.
       const streamed = isBundleBody(bundle.body) && bundle.body.peek() === undefined;
       const shared = streamed ? retainBody(bundle.body as BundleBody, 2) : undefined;
+      // A bundle moved from another queue keeps its age (see IdentifiedBundle.firstSeenMs).
+      const firstSeenMs = (bundle as IdentifiedBundle).firstSeenMs ?? now();
       try {
         const written =
           shared !== undefined
-            ? stageStreamed(id, bundle, shared, now()) // durable BEFORE the attempt is confirmed
-            : store.put(id, serializeBundle(bundle, now())); // durable BEFORE the attempt
+            ? stageStreamed(id, bundle, shared, firstSeenMs) // durable BEFORE the attempt is confirmed
+            : store.put(id, serializeBundle(bundle, firstSeenMs)); // durable BEFORE the attempt
         // `Promise.resolve` normalizes a hand-rolled thenable whose `then` returns something other than
         // a promise — otherwise `staged` lands on neither branch below and a working store is silently
         // reported as unstaged forever.
@@ -629,6 +649,25 @@ export function createDurableUploadPipeline(
 
     drop(reason: string, category: OutcomeCategory): void {
       pipeline.drop(reason, category);
+    },
+
+    suspend(): void {
+      // The completions the wrapped suspend causes run as later microtasks, and find the pump off.
+      suspended = true;
+      pipeline.suspend?.();
+    },
+
+    resume(): void {
+      const wasSuspended = suspended;
+      suspended = false;
+      pipeline.resume?.();
+      // A slot that freed during the suspension pumped nothing: hand over a staged, never-attempted bundle now.
+      // `attempted` keeps in-flight and suspension-settled ones out, exactly as on any completion. ONLY after a
+      // real suspension: every launch() resumes, and a pump there would hand an injected store's blob over ahead
+      // of the launch's selective, marker-reconciled recovery — uploading that incident twice.
+      if (wasSuspended) {
+        pump();
+      }
     },
   };
 }

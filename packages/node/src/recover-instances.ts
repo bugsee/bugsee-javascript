@@ -4,7 +4,9 @@ import {
   type BundleStore,
   createFileChunkBackend,
   createMarkerAwareBundleReplay,
-  deserializeBundle,
+  DEFAULT_DURABLE_RETENTION,
+  deserializeBundleFrame,
+  type IdentifiedBundle,
   isUploadSettled,
   type NativeCrashSource,
   type ReportMarkerStore,
@@ -68,7 +70,7 @@ export interface RecoverInstancesOptions {
    * Absent → native recovery is skipped.
    */
   nativeCrashSource?: NativeCrashSource;
-  /** Now (ms) for the heartbeat-staleness check. Default Date.now. */
+  /** Now (ms) for the heartbeat-staleness check and the recovered-blob TTL. Default Date.now. */
   now?: () => number;
   /** How long an alive-pid subtree may be heartbeat-stale before reclaim. Default DEFAULT_PATIENT_MS. */
   patientMs?: number;
@@ -101,6 +103,8 @@ async function drainBundles(
   store: BundleStore,
   uploadPipeline: UploadPipeline,
   onError: (error: unknown) => void,
+  now: () => number,
+  expired: { retireMarker: (reportId: string) => void; skipReportIds: Set<string> },
 ): Promise<void> {
   for (const id of store.list()) {
     const bytes = store.read(id);
@@ -108,19 +112,47 @@ async function drainBundles(
     if (bytes === undefined) {
       continue;
     }
-    let bundle: ReturnType<typeof deserializeBundle>;
+    let frame: ReturnType<typeof deserializeBundleFrame>;
     try {
-      bundle = deserializeBundle(bytes);
+      frame = deserializeBundleFrame(bytes);
     } catch (error) {
       onError(error);
       store.remove(id); // unparseable leftover — purge so it can't wedge recovery forever
       continue;
     }
+    const { firstSeenMs } = frame;
+    // The durable TTL, applied HERE because nothing else reaches these blobs: this launch's own recover() pass
+    // ran before the scan, and the instance sweep keys on the subtree's (fresh) heartbeat. An unknown staging time
+    // (an older frame) is never expired — same rule as `recoverPass`.
+    if (firstSeenMs !== undefined && now() - firstSeenMs > DEFAULT_DURABLE_RETENTION.maxAgeMs) {
+      // The incident's marker (if any) goes WITH the blob: left behind, the marker leg would rebuild the same
+      // incident from its capture under a fresh staging time, a new retention window. The id is withheld from
+      // this launch's marker leg either way; a marker that cannot be retired keeps the blob too, so a later
+      // launch retries both rather than rebuilding the incident from the marker alone.
+      const { reportId } = frame.bundle as IdentifiedBundle;
+      if (reportId !== undefined) {
+        expired.skipReportIds.add(reportId);
+        try {
+          expired.retireMarker(reportId);
+        } catch (error) {
+          onError(error);
+          continue;
+        }
+      }
+      uploadPipeline.drop('retention_expired', 'issue'); // announced, not silent
+      store.remove(id);
+      continue;
+    }
+    // Handed over WITH its age, so the durable queue re-stages it under the original stamp (not "now").
+    const bundle: IdentifiedBundle =
+      firstSeenMs !== undefined ? { ...frame.bundle, firstSeenMs } : frame.bundle;
     try {
       const result = await uploadPipeline.enqueue(bundle);
-      if (isUploadSettled(result)) {
-        // Delivered, or REFUSED — the same rule the live durable pipeline applies. Keeping a refused
-        // bundle means re-uploading it at every launch forever; a retryable failure leaves it in place.
+      // Delivered, or REFUSED — the same rule the live durable pipeline applies. Keeping a refused bundle means
+      // re-uploading it at every launch forever; a retryable failure leaves it in place — UNLESS this launch's
+      // durable queue `retained` its own copy, which then owns delivery. Keeping this one as well made every
+      // later launch copy both again: offline, the staged bundles went 1 → 3 → 7 → 15 over four launches.
+      if (isUploadSettled(result) || result.retained === true) {
         store.remove(id);
       }
     } catch (error) {
@@ -325,6 +357,7 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
     pipeline: options.uploadPipeline,
     onError,
   });
+  const expired = { retireMarker: markerUnion.remove, skipReportIds: new Set<string>() };
 
   try {
     // PASS 1 — every claimed subtree's durable bundle queue. All of them, before any marker leg: an
@@ -332,7 +365,13 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
     // earlier one, and the scan's own directory order would decide whether it duplicated.
     for (const { sub } of claimed) {
       try {
-        await drainBundles(createNodeBundleStore(join(sub, 'pending')), replay.pipeline, onError);
+        await drainBundles(
+          createNodeBundleStore(join(sub, 'pending')),
+          replay.pipeline,
+          onError,
+          now,
+          expired,
+        );
       } catch (error) {
         onError(error); // a failed subtree is left in place to retry on a later launch
       }
@@ -344,7 +383,7 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
         await finishSubtree(
           sub,
           markers,
-          replay.skipReportIds,
+          new Set([...replay.skipReportIds, ...expired.skipReportIds]),
           options,
           onError,
           signalCrashEvidence,

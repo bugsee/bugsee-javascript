@@ -723,6 +723,18 @@ describe('createMarkerAwareBundleReplay', () => {
     expect([...replay.skipReportIds]).toEqual(['inc1']); // but not attempted twice in ONE pass either
   });
 
+  it('retires the marker when this launch’s durable queue RETAINED the bundle (the blob moved, it owns delivery)', async () => {
+    // node recovery frees the dead sibling's blob on `retained`; a marker left behind would rebuild the same
+    // incident on a later launch — the live client already retires its marker on `retained` the same way.
+    const markers = fakeMarkers([marker('inc1', 100)]);
+    const inner = innerPipeline({ ok: false, retained: true });
+    const replay = createMarkerAwareBundleReplay({ markers, pipeline: inner.pipeline });
+
+    await replay.pipeline.enqueue(staged('inc1 bundle', 'inc1'));
+
+    expect(markers.list()).toEqual([]);
+  });
+
   it('leaves an unrelated incident alone — the case the old set-emptiness key silently deleted', async () => {
     const markers = fakeMarkers([marker('inc1', 100)]);
     const inner = innerPipeline();

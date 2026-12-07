@@ -328,6 +328,25 @@ export interface UploadPipeline {
   enqueue(bundle: Bundle, hint?: UploadHint): Promise<UploadResult>;
   flush(timeout?: number): Promise<boolean>;
   drop(reason: DropReason, category: OutcomeCategory): void;
+  /**
+   * Stop RETRYING until {@link resume}: cancel every retry back-off timer, settle every bundle still waiting for
+   * a slot, and let no operation schedule another attempt — including one enqueued while suspended (a report
+   * that was still assembling when stop gave up), which gets its single attempt and no more. Each ends as an
+   * ordinary retryable failure (never `permanent`), so a durable queue keeps its staged copy for the next launch.
+   * An attempt already on the wire is not cut off — if it lands, it is delivered.
+   *
+   * The client calls this once a `stop(timeout)` has given up waiting. Without it the back-off timers (~10 s,
+   * ~20 s, ~40 s) outlived stop() and held a node/bun process open for over a minute after the SDK was stopped.
+   * Optional so an injected pipeline need not implement it; one that does not simply keeps its own retries.
+   * Without a durable queue (`recover: false`, or no store) a suspended bundle has no staged copy: it is given up
+   * here rather than retried for up to ~70 s more by a client that was told to stop.
+   */
+  suspend?(): void;
+  /**
+   * Undo {@link suspend}: retry as normal again. The client calls it from launch(). It does not re-attempt what the
+   * suspension settled — a durable queue's staged copies go out at the next launch's recovery.
+   */
+  resume?(): void;
 }
 
 // Per-platform SERVICE tokens in the internal container: core owns the `HttpTransport`
