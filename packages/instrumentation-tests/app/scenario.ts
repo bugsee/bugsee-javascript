@@ -231,12 +231,14 @@ async function runServerScenario(launch: LaunchFn, collectorUrl: string): Promis
 }
 
 /**
- * Multi-instance recovery battery (two phases over a SHARED dataDir, one process each):
+ * Multi-instance recovery battery (phases over a SHARED dataDir, one process each):
  *   seed    — a DOOMED instance persists an incident to the shared dataDir, then dies (process.exit) WITHOUT
  *             delivering it — its endpoint is unreachable, so the durable bundle stays in its own subtree's
  *             pending/ queue and its pid is now gone.
  *   recover — a FRESH instance launches on the SAME dataDir; its coordinator finds the dead sibling subtree
  *             (dead pid), recovers its persisted bundle, and delivers it to the real collector.
+ *   offline — (optional, repeatable, between the two) a FRESH instance that is STILL offline: its scan tries
+ *             the dead siblings' incident and the process ends with that upload still in flight.
  * Proves cross-PROCESS recovery end-to-end with the real liveness gate, on each runtime.
  */
 async function runMultiInstanceScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
@@ -253,6 +255,20 @@ async function runMultiInstanceScenario(launch: LaunchFn, collectorUrl: string):
     await client.logException(new Error('e2e multi-instance incident'));
     await client.flush(2000); // assembly+persist complete; the upload fails (unreachable) — bundle kept
     process.exit(1); // die — this instance's pid is now gone (a dead sibling for the recoverer)
+  }
+  if (process.env.BUGSEE_E2E_PHASE === 'offline') {
+    // A relaunch that is STILL offline: its scan finds the dead sibling(s) and tries to deliver, and the
+    // process ends with that upload still retrying. The incident must keep exactly ONE owner on disk.
+    const client = await launch('e2e-app-token', {
+      endpoint: 'http://127.0.0.1:1',
+      dataDir,
+      detectHangs: false,
+      profiling: false,
+      recover: true,
+      onError: noteOnError,
+    });
+    await client.stop(5000); // bounded: the scan's upload is still retrying, so this times out
+    process.exit(1); // die like the seed did: this subtree is a dead sibling for the next launch
   }
   const client = await launch('e2e-app-token', {
     endpoint: collectorUrl,

@@ -36,8 +36,11 @@ import { claimSubtree, releaseClaim } from './recovery-claim';
 // launch, a live aggregator scans the SIBLING instance subtrees under the shared `dataDir` and recovers each
 // one's pending bundles (its durable queue) + detected-incident markers (rebuilt from its capture chunks),
 // enqueuing them through THIS instance's upload pipeline, then removes the subtree — but ONLY once it is
-// fully delivered (a failed upload leaves the subtree for a later launch to retry; the backend dedups a
-// duplicate). It reuses the existing per-incident recovery pipeline — only the per-sibling scan is new.
+// fully delivered (a failed upload leaves the subtree for a later launch to retry). The dead sibling's own
+// artifacts stay the ONE owner of each incident until it settles, so the pipeline must deliver without
+// re-staging: a durable queue copies the blob before uploading, and the collector cannot dedup the copies
+// (request.json carries no id it could key on). It reuses the existing per-incident recovery pipeline —
+// only the per-sibling scan is new.
 // Both gates are now in place: the liveness skip (only DEAD siblings are touched) and the CLAIM
 // (`recovery-claim.ts`) that stops two simultaneous launches recovering — and re-uploading — the same
 // subtree. Fully defensive: a failure on one subtree goes to onError and never blocks the others or the
@@ -53,7 +56,11 @@ export interface RecoverInstancesOptions {
   dataDir: string;
   /** This launch's own instance id — its subtree is never touched. */
   ownInstanceId: string;
-  /** The live upload pipeline recovered bundles are enqueued through. */
+  /**
+   * The upload pipeline recovered bundles are delivered through. Pass the BASE pipeline, not a durable
+   * queue: a queue that stages its own copy before uploading leaves two owners of the incident whenever
+   * the upload does not settle (one more per offline relaunch), and each copy is delivered later.
+   */
   uploadPipeline: UploadPipeline;
   /** Base assembly context (appToken + environment + clock); the marker supplies per-incident state. */
   context: () => Omit<BundleAssemblyContext, 'attributes' | 'userIdentifier'>;
@@ -330,12 +337,13 @@ export async function recoverInstances(options: RecoverInstancesOptions): Promis
   // and that id withheld from the marker leg. A blob whose incident has no pending marker anywhere — its
   // marker was cleared on a non-ok upload, or it predates the id — is replayed exactly as before.
   //
-  // The reconciliation is SCAN-WIDE, not per-subtree, because an incident's two halves routinely end up in
-  // DIFFERENT subtrees: recovery re-stages a dead sibling's bundle into the RECOVERER's queue, and if that
-  // upload does not settle the marker stays behind with the original sibling. When the recoverer later dies
-  // too, both are dead siblings — one holding the blob, the other the marker — and a per-subtree view sees
-  // no conflict in either, so the incident is uploaded twice (byte-identical, and still twice). A union
-  // view over every claimed subtree's markers sees the pair, and retires the marker wherever it lives.
+  // The reconciliation is SCAN-WIDE, not per-subtree, because an incident's two halves can end up in
+  // DIFFERENT subtrees: a scan handed a durable queue (as `launch()` did before it passed the base pipeline,
+  // and such subtrees can still be on disk) re-stages the blob into the RECOVERER's queue while the marker
+  // stays behind with the original sibling. When the recoverer dies too, both are dead siblings — one
+  // holding the blob, the other the marker — and a per-subtree view sees no conflict in either, so the
+  // incident is uploaded twice (byte-identical, and still twice). A union view over every claimed
+  // subtree's markers sees the pair, and retires the marker wherever it lives.
   const markerUnion: Pick<ReportMarkerStore, 'list' | 'remove'> = {
     list: () => claimed.flatMap((entry) => entry.markers.list()),
     remove: (reportId: string) => {

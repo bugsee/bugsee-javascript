@@ -1315,13 +1315,20 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
     // subsumes the old "recover my own prior generations" — a prior crashed run is just a dead sibling. A
     // LIVE sibling is skipped by the liveness gate, and two SIMULTANEOUS launches are serialized by the
     // recovery claim (`recovery-claim.ts`).
+    //
+    // The scan delivers through the BASE pipeline, never the durable queue (the browser/worker scan does
+    // the same). A dead sibling's own artifacts (its staged blob, its marker + chunks, its crash dump) are
+    // already durable, and they stay the ONE owner of the incident until it settles. Routing them through
+    // the durable queue staged a fresh copy here BEFORE the upload while the original stayed behind on a
+    // retryable failure or on a process that ended mid-upload, so every offline relaunch added one more
+    // copy and the collector got the incident once per copy.
     const scan =
       recoverEnabled && instanceLayout !== undefined && effectiveDataDir !== undefined
         ? (reconcileOwnQueue?: ReconcileOwnQueue): Promise<void> =>
             recoverInstances({
               dataDir: effectiveDataDir,
               ownInstanceId: instanceLayout.instanceId,
-              uploadPipeline,
+              uploadPipeline: baseUploadPipeline,
               // a recovered incident belongs to a PRIOR process: this launch's uptime would be wrong for it, so it is omitted
               context: () => ({
                 appToken,
@@ -1346,8 +1353,8 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
               },
             })
         : (): Promise<void> => Promise.resolve();
-    // Kept (not `void`ed): stop() must not mark this instance's subtree recoverable while the recovery can
-    // still be staging bundles into it. The promise never rejects.
+    // Kept (not `void`ed): stop() must not mark this instance's subtree recoverable while the recovery is
+    // still running (its own-queue replay may still be uploading from it). The promise never rejects.
     let recoverySettled = false;
     const recoveryDone = runLaunchRecovery({
       ...(durable !== undefined ? { queue: durable } : {}),
@@ -1531,7 +1538,7 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
     // NOT marked: its upload may still be running in this process, and recovering it now would duplicate it.
     //
     // The marker is written only when it can still be TRUE: the drain completed, the launch-time recovery has
-    // settled (it may still be staging bundles into the subtree), and no OTHER live launch uses the same subtree root
+    // settled (its own-queue replay may still be uploading from the subtree), and no OTHER live launch uses the same subtree root
     // (tracked process-wide by `instance-layout`; a plain relaunch has a FRESH root, so the old one is still
     // marked, whereas a relaunch into the same PINNED `instanceIdentity` is live in this subtree; `writeInstanceOwner` clears the
     // marker at that launch, and an old drain finishing late must not put it back). A stopped client never
