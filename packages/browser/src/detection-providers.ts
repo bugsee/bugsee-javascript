@@ -6,6 +6,7 @@ import {
   buildCrashJson,
   DetectionProviderBase,
   describeThrown,
+  errorSummary,
   formatStack,
   isErrorLike,
   neverThrow,
@@ -14,7 +15,6 @@ import {
   rejectionLabel,
   rejectionOf,
   stackOf,
-  stringField,
   withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
@@ -48,7 +48,7 @@ function describeErrorBase(
   origins?: AsyncOriginReporting,
 ): { summary: string; description?: string } {
   if (isErrorLike(value)) {
-    const summary = stringField(value, 'message') || stringField(value, 'name');
+    const summary = errorSummary(value);
     const stack = stackOf(value);
     const frames = stack ? parseStack(stack) : [];
     if (frames.length > 0) {
@@ -197,7 +197,8 @@ function describeErrorEvent(
       ? { ...described, description: formatStack([errorEventFrame(event)]) }
       : described;
   }
-  const summary = event.message;
+  // No thrown value and no message: the crash is named `Error` (crashOfErrorEvent), and so is the summary, never `''`.
+  const summary = event.message || 'Error';
   if (event.filename) {
     return { summary, description: formatStack([errorEventFrame(event)]) };
   }

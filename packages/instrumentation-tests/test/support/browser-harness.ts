@@ -25,6 +25,16 @@ export interface BridgeState {
   }>;
 }
 
+/**
+ * The browser waiters' condition, run IN THE PAGE by `page.waitForFunction` (so it must stay self-contained): the bridge EXISTS
+ * and has left `running`. Round 17: `__E2E__?.state !== 'running'` was already true before the scenario set the bridge, so the
+ * wait returned at once and the read after it found no bridge at all.
+ */
+export function bridgeSettled(): boolean {
+  const bridge = (globalThis as { __E2E__?: { state?: unknown } }).__E2E__;
+  return bridge !== undefined && bridge.state !== 'running';
+}
+
 /** Bundle a scenario the way a customer's bundler would: real esbuild over the real workspace source, unminified (frame names matter). */
 export async function bundleEntry(
   entry: string,
@@ -57,18 +67,27 @@ export const libSource = (specifier: string): string =>
 export type PageScript = string | { inline: string };
 
 /**
- * Serve the pages. `/scenario.js` is the bundle; `assets` are extra files by URL path (`/zone.js`); `pages` says which scripts the HTML
- * at a path loads BEFORE the scenario, in order (any other path gets an empty page). A page that loads a library first is how an
- * Angular (zone.js) or Bluebird page looks to the SDK.
+ * Serve the pages. `/scenario.js` is the bundle; `assets` are extra files by URL path (`/zone.js`; a `.css` path is served as a
+ * stylesheet), each answered after `delays[path]` ms when given (a slow script keeps the document parsing); `pages` says which scripts
+ * the HTML at a path loads BEFORE the scenario, in order (any other path gets an empty page), `stylesheets` which stylesheets it links,
+ * and `headers` which response headers it carries (a Content-Security-Policy). A page that loads a library first is how an Angular
+ * (zone.js) or Bluebird page looks to the SDK.
  */
 export async function startPageServer(
   script: string,
-  options: { assets?: Record<string, string>; pages?: Record<string, PageScript[]> } = {},
+  options: {
+    assets?: Record<string, string>;
+    pages?: Record<string, PageScript[]>;
+    stylesheets?: Record<string, string[]>;
+    headers?: Record<string, Record<string, string>>;
+    delays?: Record<string, number>;
+  } = {},
 ): Promise<{ url: string; close: () => Promise<void> }> {
   const server: Server = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0] as string;
     const js = (body: string): void => {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      const type = path.endsWith('.css') ? 'text/css' : 'text/javascript';
+      res.writeHead(200, { 'content-type': `${type}; charset=utf-8` });
       res.end(body);
     };
     if (path === '/scenario.js') {
@@ -85,17 +104,23 @@ export async function startPageServer(
     }
     const asset = options.assets?.[path];
     if (asset !== undefined) {
-      js(asset);
+      const delay = options.delays?.[path] ?? 0;
+      if (delay > 0) setTimeout(() => js(asset), delay);
+      else js(asset);
       return;
     }
-    const head = (options.pages?.[path] ?? [])
-      .map((entry) =>
-        typeof entry === 'string'
-          ? `<script src="${entry}"></script>`
-          : `<script>${entry.inline}</script>`,
-      )
-      .join('');
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const head =
+      (options.stylesheets?.[path] ?? [])
+        .map((href) => `<link rel="stylesheet" href="${href}">`)
+        .join('') +
+      (options.pages?.[path] ?? [])
+        .map((entry) =>
+          typeof entry === 'string'
+            ? `<script src="${entry}"></script>`
+            : `<script>${entry.inline}</script>`,
+        )
+        .join('');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...options.headers?.[path] });
     res.end(
       `<!doctype html><html><head><title>bugsee e2e</title>${head}</head><body></body></html>`,
     );
@@ -118,8 +143,10 @@ export async function runPage(
   pageUrl: string,
   path: string,
   collectorUrl: string,
-  // Awaited with the finished bridge before the context closes: closing it cancels an upload still in flight.
-  beforeClose: (bridge: BridgeState) => Promise<void> = async () => undefined,
+  // Awaited with the finished bridge (and the still-open page) before the context closes: closing it cancels an upload still in flight.
+  beforeClose: (bridge: BridgeState, page: Page) => Promise<void> = async () => undefined,
+  // The page loads `/scenario.js` ITSELF (from its HTML, while the document is still parsing); the collector is set before any script.
+  options: { scenarioInPage?: boolean } = {},
 ): Promise<{
   sdkErrors: string[];
   pageErrors: string[];
@@ -131,23 +158,28 @@ export async function runPage(
     const page: Page = await context.newPage();
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(String(err)));
-    await page.goto(`${pageUrl}${path}`);
-    await page.evaluate((collector) => {
-      (window as unknown as { __E2E_COLLECTOR__: string }).__E2E_COLLECTOR__ = collector as string;
-    }, collectorUrl);
-    await page.addScriptTag({ url: `${pageUrl}/scenario.js` });
-    await page.waitForFunction(
-      () => (window as unknown as { __E2E__?: BridgeState }).__E2E__?.state !== 'running',
-      undefined,
-      { timeout: 90_000 },
-    );
+    if (options.scenarioInPage === true) {
+      await page.addInitScript((collector) => {
+        (window as unknown as { __E2E_COLLECTOR__: string }).__E2E_COLLECTOR__ =
+          collector as string;
+      }, collectorUrl);
+      await page.goto(`${pageUrl}${path}`);
+    } else {
+      await page.goto(`${pageUrl}${path}`);
+      await page.evaluate((collector) => {
+        (window as unknown as { __E2E_COLLECTOR__: string }).__E2E_COLLECTOR__ =
+          collector as string;
+      }, collectorUrl);
+      await page.addScriptTag({ url: `${pageUrl}/scenario.js` });
+    }
+    await page.waitForFunction(bridgeSettled, undefined, { timeout: 90_000 });
     const bridge = (await page.evaluate(
       () => (window as unknown as { __E2E__: BridgeState }).__E2E__,
     )) as BridgeState;
     if (bridge.state === 'failed') {
       throw new Error(`scenario failed: ${bridge.error ?? '(no error)'}`);
     }
-    await beforeClose(bridge);
+    await beforeClose(bridge, page);
     return {
       sdkErrors: bridge.sdkErrors,
       pageErrors,

@@ -20,6 +20,30 @@ export abstract class InterceptorBase<StageMap>
   #started = false;
   #listenersActive = false;
   #active = false;
+  #silent = 0;
+
+  /**
+   * Run `run` with this interceptor's events muted (nested runs too; restored even when it throws). For a probe through the
+   * interceptor's own wrapper, made only to learn where its frames are: no listener may see that call as the application's.
+   */
+  protected silently(run: () => void): void {
+    this.#silent++;
+    try {
+      run();
+    } finally {
+      this.#silent--;
+    }
+  }
+
+  /** Inside {@link silently}: a wrapper skips capture work of its own (an id, a clock read) for the probe, not only the emit. */
+  protected get silent(): boolean {
+    return this.#silent > 0;
+  }
+
+  override emit<K extends keyof StageMap>(name: K, payload: StageMap[K]): void {
+    if (this.#silent > 0) return;
+    super.emit(name, payload);
+  }
 
   /** Explicitly activate (the coordinator-driven half); idempotent. Stays active while subscribed. */
   start(): void {

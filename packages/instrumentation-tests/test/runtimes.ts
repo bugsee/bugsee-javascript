@@ -129,6 +129,7 @@ export function runScenarioProcess(
     | 'stop-unreachable'
     | 'reject'
     | 'reject-string'
+    | 'native-frames'
     | 'native-server'
     | 'concurrent-server',
   extraEnv: Record<string, string> = {},

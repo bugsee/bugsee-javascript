@@ -147,6 +147,192 @@ describe('createFetchInterceptor — capture', () => {
   });
 });
 
+// Round 22: the wrapper runs INSIDE the application's fetch call. Its reads of the application's values (the input, init.headers,
+// the body, the response, the rejection reason) were unguarded: `fetch()` threw synchronously (real fetch never does: it rejects), the
+// application's response turned into the SDK's TypeError, and a rejection reason was replaced by the SDK's.
+describe('createFetchInterceptor — hostile application values (round 22)', () => {
+  // capture's tsconfig carries no DOM / node types: the runtime globals these tests use, typed here
+  const host = globalThis as unknown as {
+    URLSearchParams: new (init: string) => object;
+    setTimeout: (cb: () => void, ms: number) => void;
+    process: {
+      on(event: string, listener: (reason: unknown) => void): void;
+      off(event: string, listener: (reason: unknown) => void): void;
+    };
+  };
+  const throwingGetter = (key: string): object =>
+    Object.defineProperty({}, key, {
+      enumerable: true,
+      get() {
+        throw new Error(`${key} getter`);
+      },
+    });
+  const revoked = (): object => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy;
+  };
+
+  it.each([
+    ['a headers array with a null entry', 'u', { headers: [null] }],
+    [
+      'a header value whose toString throws',
+      'u',
+      {
+        headers: {
+          a: {
+            toString: () => {
+              throw new Error('ts');
+            },
+          },
+        },
+      },
+    ],
+    ['init.headers getter throws', 'u', throwingGetter('headers')],
+    ['an input with no prototype', Object.create(null), undefined],
+    ['a revoked Proxy input', revoked(), undefined],
+  ])('%s: the call reaches fetch untouched, uncaptured, never throws', async (_label, input, init) => {
+    const original = vi.fn(async (_input: unknown, _init?: unknown) => okResponse());
+    const { target, call } = harness(original);
+    const events = collect(createFetchInterceptor({ target }));
+    let result: unknown;
+    expect(() => {
+      result = call(input, init);
+    }).not.toThrow();
+    await result;
+    expect(original).toHaveBeenCalledTimes(1);
+    expect(original.mock.calls[0]?.[0]).toBe(input);
+    expect(original.mock.calls[0]?.[1]).toBe(init);
+    expect(events).toEqual([]);
+  });
+
+  it('a body the SDK cannot read (after fetch was called): no throw, the body is cant_read_data', async () => {
+    const original = vi.fn(async () => okResponse());
+    const { target, call } = harness(original);
+    const events = collect(createFetchInterceptor({ target }));
+    const body = Object.defineProperty(new host.URLSearchParams('a=1'), 'toString', {
+      value: () => {
+        throw new Error('toString');
+      },
+    });
+    const response = await call('u', { method: 'POST', body });
+    expect(response).toMatchObject({ status: 200, statusText: 'OK' });
+    expect(events[0]?.event.custom).toMatchObject({ no_body_reason: 'cant_read_data' });
+  });
+
+  it('a fetch that returns something that is not a promise: handed back as it is', () => {
+    const plain = { not: 'a promise' };
+    const { target, call } = harness((() => plain) as never);
+    collect(createFetchInterceptor({ target }));
+    expect(call('u')).toBe(plain);
+    // biome-ignore lint/suspicious/noThenProperty: a `then` that is not callable is exactly what is under test
+    const notCallable = { then: 'not a function' };
+    const { target: t1, call: c1 } = harness((() => notCallable) as never);
+    collect(createFetchInterceptor({ target: t1 }));
+    expect(c1('u')).toBe(notCallable);
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const { target: t2, call: c2 } = harness((() => revocable.proxy) as never);
+    collect(createFetchInterceptor({ target: t2 }));
+    expect(() => c2('u')).not.toThrow();
+  });
+
+  it('a thenable whose `then` getter answers a different function each read: the first is called, `then` is read once', async () => {
+    let reads = 0;
+    const first = vi.fn(function (this: unknown, onOk: (value: unknown) => unknown) {
+      return Promise.resolve(onOk(okResponse()));
+    });
+    const second = vi.fn(() => Promise.resolve('second'));
+    const thenable = {
+      // biome-ignore lint/suspicious/noThenProperty: a `then` getter that answers differently per read is exactly what is under test
+      get then() {
+        reads += 1;
+        return reads === 1 ? first : second;
+      },
+    };
+    const { target, call } = harness((() => thenable) as never);
+    const events = collect(createFetchInterceptor({ target }));
+    const result = call('u');
+    expect(reads).toBe(1);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first.mock.contexts[0]).toBe(thenable);
+    expect(second).not.toHaveBeenCalled();
+    await expect(result).resolves.toMatchObject({ status: 200 });
+    expect(events.map((e) => e.stage)).toEqual(['before', 'complete']);
+  });
+
+  // (Not a revoked Proxy: resolving ANY promise with one reads its `then` and rejects — the unwrapped fetch's own promise does too.)
+  it.each([
+    ['undefined', undefined],
+    ['a response whose headers getter throws', throwingGetter('headers')],
+  ])('a response that is %s resolves to the application as it is', async (_label, response) => {
+    const { target, call } = harness(async () => response);
+    const events = collect(createFetchInterceptor({ target }));
+    await expect(call('u')).resolves.toBe(response);
+    expect(events.map((e) => e.stage)).toEqual(['before']);
+  });
+
+  it.each([
+    ['an object with no prototype', Object.create(null)],
+    ['a revoked Proxy', revoked()],
+    [
+      'an Error whose name getter throws',
+      Object.defineProperty(new Error('n'), 'name', {
+        get() {
+          throw new Error('name');
+        },
+      }),
+    ],
+  ])('a rejection with %s rejects the application with THAT value', async (_label, reason) => {
+    const { target, call } = harness(() => Promise.reject(reason));
+    const events = collect(createFetchInterceptor({ target }));
+    let caught: unknown;
+    await call('u').catch((e: unknown) => {
+      caught = e;
+    });
+    expect(caught === reason).toBe(true);
+    expect(events[1]?.stage).toBe('error');
+  });
+
+  it('a rejection whose init.signal getter throws still rejects with the reason; a huge message is bounded', async () => {
+    const reason = new Error('m'.repeat(5_000_000));
+    const { target, call } = harness(() => Promise.reject(reason));
+    const events = collect(createFetchInterceptor({ target }));
+    const init = Object.defineProperty({}, 'signal', {
+      get() {
+        throw new Error('signal getter');
+      },
+    });
+    await expect(call('u', init)).rejects.toBe(reason);
+    expect(events[1]?.event.customError).toHaveLength(1024);
+  });
+
+  it('a response clone whose body getter throws: no unhandled rejection, the body is cant_read_data', async () => {
+    const response = {
+      ...okResponse(),
+      clone: () => throwingGetter('body'),
+    };
+    const { target, call } = harness(async () => response);
+    const events = collect(createFetchInterceptor({ target }));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    host.process.on('unhandledRejection', onUnhandled);
+    try {
+      await call('u');
+      await new Promise<void>((resolve) => host.setTimeout(resolve, 10));
+    } finally {
+      host.process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+    expect(events.at(-1)?.event).toMatchObject({
+      override: true,
+      custom: { no_body_reason: 'cant_read_data' },
+    });
+  });
+});
+
 describe('createFetchInterceptor — self-isolation', () => {
   it('skips the SDK own requests (X-Bugsee-Internal) but still calls through', async () => {
     const resp = okResponse();

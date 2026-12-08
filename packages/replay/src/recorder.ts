@@ -59,6 +59,13 @@ export interface ReplayCaptureProviderOptions {
   blackout?: BlackoutGate;
   /** Sink for a recorder-level degradation (canvas recording given up after repeated restarts). */
   onError?: (error: unknown) => void;
+  /**
+   * Registers the frames of rrweb's patches on application-called methods as the SDK's own (`probeRecorderPatches`). Started right
+   * after a recording started; it calls `done` once it ran (at once, or after `load` on a page still loading), and returns a cancel for
+   * a probe still waiting. A recording that ends first cancels it (its patches are gone) and the next recording starts it again; once
+   * it ran, or if it throws, it is never started again. Never stops the recording.
+   */
+  probePatches?: (done: () => void) => () => void;
 }
 
 /** A capture provider that also exposes blackout controls (wired to the client `startBlackout`). */
@@ -137,6 +144,10 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   // stopped session's canvas Worker / rAF loops (see MAX_CANVAS_STARTS).
   #session = 0;
   #offBlackout: (() => void) | undefined;
+  /** Until the probe RAN (or threw): it is started again on each recording that begins while it is not waiting. */
+  #probePatches: ((done: () => void) => () => void) | undefined;
+  /** The cancel of a probe waiting for its recording's `load`. */
+  #cancelProbe: (() => void) | undefined;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -146,6 +157,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#canvas = options.canvas;
     this.#blackout = options.blackout;
     this.#onError = options.onError;
+    this.#probePatches = options.probePatches;
   }
 
   protected onStart(): void {
@@ -234,14 +246,37 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     });
     // rrweb emits its opening Meta + FullSnapshot before `record()` returns: if a report made by the guard on
     // them ended this session (a blackout, stop()), nothing was holding the handle yet, so stop it here.
-    if (session === this.#session) {
-      this.#stop = stop;
-    } else {
+    if (session !== this.#session) {
       stop?.();
+      return;
+    }
+    this.#stop = stop;
+    // A live recording: probe its patches (at once, or once rrweb installed them at `load`).
+    if (stop !== undefined && this.#probePatches !== undefined && this.#cancelProbe === undefined) {
+      const probe = this.#probePatches;
+      let ran = false;
+      try {
+        const cancel = probe(() => {
+          ran = true;
+          this.#probePatches = undefined;
+          this.#cancelProbe = undefined;
+        });
+        if (!ran) this.#cancelProbe = cancel;
+      } catch {
+        this.#probePatches = undefined; // best effort, tried no more: the patches' frames simply stay as they were
+      }
     }
   }
 
   #halt(): void {
+    // The recording ends and its patches with it: a probe still waiting for them is cancelled (the next recording starts it again).
+    const cancel = this.#cancelProbe;
+    this.#cancelProbe = undefined;
+    try {
+      cancel?.();
+    } catch {
+      /* the probe's own business; the recording ends regardless */
+    }
     this.#session += 1;
     this.#stop?.();
     this.#stop = undefined;

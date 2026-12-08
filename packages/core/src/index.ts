@@ -41,6 +41,8 @@ export {
   resolveAppIdentity,
 } from './app-identity';
 export { createDisabledClientForMissingToken, isValidAppToken } from './app-token';
+/** @internal The platform tiers locate caller-supplied bytes (an HTTP body chunk) through it. */
+export { byteView } from './attachment-data';
 export {
   addReportAttachment,
   decodeRequestFromMarker,
@@ -173,8 +175,13 @@ export {
   composeFrameEnrichers,
   describeSuppressed,
   describeThrown,
+  errorName,
+  errorSummary,
   type FrameEnricher,
   isUserFrame,
+  markSdkFrames,
+  markSdkPatch,
+  markSdkWrapper,
   type NativeCrashJson,
   stackOf,
   stackWithHeader,
@@ -366,6 +373,8 @@ export {
   type StreamingCaptureEntry,
   type StreamingCaptureStoreOptions,
 } from './streaming-capture-store';
+/** @internal The platform tiers' listeners on application emitters read a thrown value's message through it: guarded and bounded. */
+export { bounded, MAX_TEXT_FIELD_LENGTH, messageText } from './text-bound';
 export type {
   BugseeApi,
   Bundle,

@@ -72,6 +72,15 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     );
   });
 
+  it('an Error with an empty message AND name is summarised by its class, never as empty', () => {
+    const t = fakeTarget();
+    const requests = start(createEdgeUnhandledRejectionProvider(t.target));
+    const err = new RangeError('');
+    err.name = '';
+    t.emit('unhandledrejection', { reason: err });
+    expect(requests[0]?.report.summary).toBe('RangeError');
+  });
+
   it('treats a rejection Error from another realm as an Error (its stack ships)', () => {
     const t = fakeTarget();
     const requests = start(createEdgeUnhandledRejectionProvider(t.target));
@@ -112,7 +121,7 @@ describe('createEdgeUnhandledRejectionProvider', () => {
     const requests = start(createEdgeUnhandledRejectionProvider(t.target));
     t.emit('unhandledrejection', { reason: hostileError() });
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.report.summary).toBe('');
+    expect(requests[0]?.report.summary).toBe('Error'); // its class: a summary is never empty;
   });
 
   it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {

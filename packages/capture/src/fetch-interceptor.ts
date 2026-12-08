@@ -1,4 +1,10 @@
-import { type Interceptor, InterceptorBase, isErrorLike, stringField } from '@bugsee/core';
+import {
+  byteView,
+  type Interceptor,
+  InterceptorBase,
+  markSdkWrapper,
+  messageText,
+} from '@bugsee/core';
 import type { NetworkEvent, NetworkStage, NoBodyReason } from '@bugsee/protocol';
 import {
   decodeUtf8,
@@ -164,11 +170,17 @@ const readBoundedBody = async (
   if (contentLength !== undefined && contentLength > maxBytes) {
     return { reason: 'size_too_large' }; // known over-cap → don't read at all
   }
-  const stream = (clone as { body?: unknown }).body;
-  if (stream === null || stream === undefined) {
-    return undefined; // no body (e.g. 204 / HEAD)
-  }
-  if (typeof (stream as { getReader?: unknown }).getReader !== 'function') {
+  let stream: unknown;
+  try {
+    stream = (clone as { body?: unknown }).body;
+    if (stream === null || stream === undefined) {
+      return undefined; // no body (e.g. 204 / HEAD)
+    }
+    if (typeof (stream as { getReader?: unknown }).getReader !== 'function') {
+      return { reason: 'cant_read_data' };
+    }
+  } catch {
+    // round 22: outside a guard, a throwing getter was an unhandled rejection out of the floated read
     return { reason: 'cant_read_data' };
   }
   const chunks: Uint8Array[] = [];
@@ -181,8 +193,15 @@ const readBoundedBody = async (
       if (done) {
         break;
       }
-      const chunk = value as Uint8Array;
-      total += chunk.byteLength;
+      // The chunk is whatever the application's Response stream enqueued (round 20): located through the intrinsic getters (a plain
+      // view, no copy), never its own `byteLength`; one that is not bytes (a string, a spoof) is unreadable. Read and joined outside
+      // this guard, a lying chunk threw an UNHANDLED rejection out of the floated read.
+      const chunk = byteView(value);
+      if (chunk === undefined) {
+        releaseReader(reader);
+        return { reason: 'cant_read_data' };
+      }
+      total += chunk.length;
       if (total > maxBytes) {
         releaseReader(reader);
         return { reason: 'size_too_large' };
@@ -332,6 +351,9 @@ class FetchInterceptor
     }
     this.#original = original;
     this.#target.set(this.#wrap(original));
+    // The wrapper's call of `original` is the top frame of a fetch that fails for the application: the SDK's, never the grouping location.
+    // Nothing to mute: the probe throws at that call, before the wrapper captures or emits anything.
+    markSdkWrapper((thrower) => this.#wrap(thrower as never)('about:blank', undefined));
   }
 
   protected override onDeactivate(): void {
@@ -343,28 +365,52 @@ class FetchInterceptor
 
   #wrap(original: FetchFn): FetchFn {
     return (input, init) => {
-      const reqHeaders = requestHeaders(input, init);
-      const url = resolveUrl(input);
-      if (this.#isInternal(url, reqHeaders)) {
-        return original(input, init); // the SDK's own traffic — pass through untouched (no decorate/capture)
+      // Round 22: this runs INSIDE the application's fetch call, reading the application's values. Anything here that cannot be read
+      // (a throwing getter, a revoked Proxy, a header value whose toString throws) leaves the call uncaptured and UNTOUCHED: never a
+      // synchronous throw out of fetch (the real one rejects instead), never a decorated init the SDK could not build.
+      let prepared:
+        | {
+            url: string;
+            method: string;
+            reqHeaders: Record<string, string>;
+            effectiveInit: unknown;
+          }
+        | undefined;
+      try {
+        const reqHeaders = requestHeaders(input, init);
+        const url = resolveUrl(input);
+        if (!this.#isInternal(url, reqHeaders)) {
+          const method = resolveMethod(input, init);
+          // Request decorators (the transformer seam) — the ONLY place piped data is altered. With none
+          // registered (or none applicable), `run` returns undefined and `effectiveInit === init`, so the
+          // call is byte-identical to the unwrapped fetch.
+          let effectiveInit = init;
+          const additions = this.#decorators.run({ url, method, headers: reqHeaders });
+          if (additions !== undefined) {
+            Object.assign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
+            effectiveInit = {
+              ...(init as Record<string, unknown> | undefined),
+              headers: { ...reqHeaders },
+            };
+          }
+          prepared = { url, method, reqHeaders, effectiveInit };
+        }
+      } catch {
+        prepared = undefined;
       }
-      const method = resolveMethod(input, init);
-      // Request decorators (the transformer seam) — the ONLY place piped data is altered. With none
-      // registered (or none applicable), `run` returns undefined and `effectiveInit === init`, so the
-      // call is byte-identical to the unwrapped fetch.
-      let effectiveInit = init;
-      const additions = this.#decorators.run({ url, method, headers: reqHeaders });
-      if (additions !== undefined) {
-        Object.assign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
-        effectiveInit = {
-          ...(init as Record<string, unknown> | undefined),
-          headers: { ...reqHeaders },
-        };
+      if (prepared === undefined) {
+        return original(input, init); // the SDK's own traffic, or values it cannot read — pass through untouched
       }
+      const { url, method, reqHeaders, effectiveInit } = prepared;
       const call = original(input, effectiveInit);
       const id = this.#newId();
       const startedAt = this.#now();
-      const reqBody = readRequestBody(input, init);
+      let reqBody: ReturnType<typeof readRequestBody>;
+      try {
+        reqBody = readRequestBody(input, init);
+      } catch {
+        reqBody = { reason: 'cant_read_data' }; // read after fetch took it: a throw here would lose the application's promise
+      }
       // Reflect the runtime-implied Content-Type only when the caller set none (so the captured headers
       // match the wire and the downstream gate keeps the body).
       if (reqBody.contentType !== undefined && !hasContentType(reqHeaders)) {
@@ -384,41 +430,65 @@ class FetchInterceptor
           ...(reqBody.reason !== undefined ? { no_body_reason: reqBody.reason } : {}),
         },
       });
-      return call.then(
+      // What fetch returned is the application's (a mock, a polyfill): one that is not a promise is handed back as it is.
+      // Its `then` is read ONCE and that value is the one called (round 23: a getter may answer differently on a second read).
+      let then: unknown;
+      try {
+        then = (call as { then?: unknown } | null | undefined)?.then;
+      } catch {
+        then = undefined;
+      }
+      if (typeof then !== 'function') {
+        return call;
+      }
+      return (then as Promise<unknown>['then']).call(
+        call,
         (response) => {
-          const res = response as {
-            status: number;
-            statusText: string;
-            redirected: boolean;
-            headers: unknown;
-          };
-          const resHeaders = headersToRecord(res.headers);
-          this.emit('complete', {
-            timestamp: this.#now(),
-            id,
-            sequence: id,
-            mechanism: 'fetch',
-            url,
-            method,
-            type: 'complete',
-            status: res.status,
-            statusText: res.statusText,
-            redirect: res.redirected,
-            custom: {
-              headers: resHeaders,
-              timings: { duration: this.#now() - startedAt },
-            },
-          });
-          if (this.#captureBodies) {
-            this.#captureResponseBody(response, resHeaders, id, url, method);
+          // Guarded (round 22): an unreadable response is the application's to have, uncaptured — never a rejection of its own.
+          try {
+            const res = response as {
+              status: number;
+              statusText: string;
+              redirected: boolean;
+              headers: unknown;
+            };
+            const resHeaders = headersToRecord(res.headers);
+            this.emit('complete', {
+              timestamp: this.#now(),
+              id,
+              sequence: id,
+              mechanism: 'fetch',
+              url,
+              method,
+              type: 'complete',
+              status: res.status,
+              statusText: res.statusText,
+              redirect: res.redirected,
+              custom: {
+                headers: resHeaders,
+                timings: { duration: this.#now() - startedAt },
+              },
+            });
+            if (this.#captureBodies) {
+              this.#captureResponseBody(response, resHeaders, id, url, method);
+            }
+          } catch {
+            // uncaptured
           }
           return response;
         },
         (error: unknown) => {
-          const message = isErrorLike(error) ? stringField(error, 'message') : String(error);
+          // Guarded and bounded (round 22): the application's own rejection reason is what it gets, whatever it is.
+          const message = messageText(error);
           // A request the caller cancelled is an ABORT, not a failure (Android's RequestAborted stage):
           // `AbortError`, or any rejection once the caller's own signal has fired.
-          const stage = isAbortError(error) || callerSignalAborted(input, init) ? 'abort' : 'error';
+          let aborted = false;
+          try {
+            aborted = isAbortError(error) || callerSignalAborted(input, init);
+          } catch {
+            // unreadable: a failure
+          }
+          const stage = aborted ? 'abort' : 'error';
           this.emit(stage, {
             timestamp: this.#now(),
             id,

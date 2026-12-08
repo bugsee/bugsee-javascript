@@ -1,4 +1,4 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import {
   boundedText,
@@ -136,6 +136,15 @@ class XhrInterceptor
     proto.open = this.#wrapOpen(this.#originals.open);
     proto.setRequestHeader = this.#wrapSetHeader(this.#originals.setRequestHeader);
     proto.send = this.#wrapSend(this.#originals.send, this.#originals.setRequestHeader);
+    // Each wrapper's call of the native method is the top frame of what that method throws for the application (an invalid
+    // method, a send before open): the SDK's, never the grouping location. Probed on throwaway receivers, which no listener ever
+    // hears of (a receiver without an `open` of record is never captured, so nothing is emitted).
+    const probe = {} as XhrInstance;
+    markSdkWrapper((thrower) => this.#wrapOpen(thrower as never).call(probe, 'GET', 'about:blank'));
+    markSdkWrapper((thrower) => this.#wrapSetHeader(thrower as never).call(probe, 'x', 'y'));
+    markSdkWrapper((thrower) =>
+      this.#wrapSend(thrower as never, thrower as never).call({} as XhrInstance),
+    );
   }
 
   protected override onDeactivate(): void {
@@ -205,7 +214,13 @@ class XhrInterceptor
         }
         // Capture the request body (string / URLSearchParams). Reflect the runtime-implied Content-Type
         // only when the caller set none (so the captured headers match the wire and the gate keeps it).
-        const reqBody = readSyncRequestBody(body);
+        // Guarded (round 22): read BEFORE the real send, inside the application's call — a body the SDK cannot read is still sent.
+        let reqBody: ReturnType<typeof readSyncRequestBody>;
+        try {
+          reqBody = readSyncRequestBody(body);
+        } catch {
+          reqBody = { reason: 'cant_read_data' };
+        }
         if (reqBody.contentType !== undefined && !hasContentType(state.headers)) {
           state.headers['content-type'] = reqBody.contentType;
         }
@@ -255,7 +270,17 @@ class XhrInterceptor
     return { reason: 'cant_read_data' }; // arraybuffer / blob / document — not text
   }
 
+  // A listener on the application's XHR (round 22): a response it cannot read leaves the request uncaptured, never a throw (on a real
+  // XHR that is a crash the SDK would report as the application's).
   #complete(xhr: XhrInstance, state: XhrState): void {
+    try {
+      this.#emitComplete(xhr, state);
+    } catch {
+      // uncaptured
+    }
+  }
+
+  #emitComplete(xhr: XhrInstance, state: XhrState): void {
     const resBody = this.#captureBodies ? this.#readResponseBody(xhr) : {};
     this.emit('complete', {
       timestamp: this.#now(),

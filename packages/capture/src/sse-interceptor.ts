@@ -1,5 +1,6 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { throwingBase } from './wrapper-probe';
 
 // Server-Sent Events (EventSource) capture SOURCE. EventSource is browser/Deno (and
 // Node ≥ very recent), so the wrap installs only when it exists. Each connection is instrumented at
@@ -66,14 +67,25 @@ class SseInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
       return;
     }
     this.#original = original;
+    this.#target.set(this.#subclass(original));
+    // The constructor's `super(...)` (a URL the browser refuses) and the close wrapper's call: the SDK's frames, never the grouping
+    // location of what they throw for the application.
+    this.silently(() => {
+      markSdkWrapper(
+        (thrower) => new (this.#subclass(throwingBase<ESConstructor>(thrower)))('about:blank'),
+      );
+      markSdkWrapper((thrower) => this.#wrapClose({ id: '', url: '' }, thrower)());
+    });
+  }
+
+  #subclass(original: ESConstructor): ESConstructor {
     const self = this;
-    const wrapped = class extends original {
+    return class extends original {
       constructor(url: string, init?: unknown) {
         super(url, init);
         self.#instrument(this, String(url));
       }
     };
-    this.#target.set(wrapped);
   }
 
   protected override onDeactivate(): void {
@@ -108,8 +120,11 @@ class SseInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>>
       this.emit('error', this.#event(state, 'error', { customError: 'eventsource error' })),
     );
     // close() is a method, not an event — wrap it on this instance to emit a 'close'.
-    const originalClose = source.close.bind(source);
-    source.close = (): void => {
+    source.close = this.#wrapClose(state, source.close.bind(source));
+  }
+
+  #wrapClose(state: SseState, originalClose: () => void): () => void {
+    return (): void => {
       this.emit('close', this.#event(state, 'close'));
       originalClose();
     };

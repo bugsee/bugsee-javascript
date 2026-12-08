@@ -13,13 +13,31 @@ const tagOf = (value: object): string => Object.prototype.toString.call(value);
 export function isErrorLike(value: unknown): value is Error {
   if (typeof value !== 'object' || value === null) return false;
   try {
+    if (isGenuineError(value)) return true;
+    const shaped = value as { message?: unknown; stack?: unknown };
+    return typeof shaped.message === 'string' && typeof shaped.stack === 'string';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @internal A REAL error, not one only shaped like it: a native Error of any realm (or a subclass), or a DOMException of any realm.
+ * Its `name` is the developer's (a class), where an object that merely looks like an error carries application data in `name`.
+ * Never throws: a revoked proxy or a hostile tag getter answers `false`.
+ */
+export function isGenuineError(value: object): boolean {
+  try {
     if (value instanceof Error) return true;
     const isError = (Error as { isError?: (candidate: unknown) => boolean }).isError;
     if (typeof isError === 'function' && isError(value)) return true;
     const tag = tagOf(value);
-    if (tag === '[object Error]' || tag === '[object DOMException]') return true;
-    const shaped = value as { message?: unknown; stack?: unknown };
-    return typeof shaped.message === 'string' && typeof shaped.stack === 'string';
+    if (tag === '[object DOMException]') return true; // WebIDL gives a DOMException its tag as a `Symbol.toStringTag`
+    // A native Error has no `Symbol.toStringTag`: its tag is the engine's own. One that only SAYS `Error` there is a plain object.
+    return (
+      tag === '[object Error]' &&
+      typeof (value as { [Symbol.toStringTag]?: unknown })[Symbol.toStringTag] !== 'string'
+    );
   } catch {
     return false;
   }

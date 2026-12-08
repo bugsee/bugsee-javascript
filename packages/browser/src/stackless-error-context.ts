@@ -184,17 +184,49 @@ export function detectModuleLoadFailure(
     : { failedUrl: scrub(failed.name), source: 'timing', recentScripts };
 }
 
-/** JavaScriptCore's own location for an error that has no stack: `sourceURL`, `line`, `column`. */
+/**
+ * The engine's own location for an error that has no stack: JavaScriptCore's `sourceURL` / `line` / `column`, else Firefox's
+ * `fileName` (an Error) or `filename` (an XPCOM `Exception`, whose fields are prototype accessors) with `lineNumber` /
+ * `columnNumber`. Firefox answers `''` / 0 for an exception raised by native code: that names nothing and is no location.
+ *
+ * Read ONLY off an engine error ({@link isEngineError}): an application object that merely has fields of those names (a rejected
+ * `{ message, fileName: 'customers.csv', lineNumber }`, a record carried as a `cause`) is the application's data. As a frame it would
+ * both group on it and ship it, past the rule that a cause object's contents are never sent.
+ */
 export function engineLocationFrame(value: unknown): StackFrame | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { sourceURL, line, column } = value as {
-    sourceURL?: unknown;
-    line?: unknown;
-    column?: unknown;
-  };
-  if (typeof sourceURL !== 'string' || sourceURL === '' || typeof line !== 'number')
+  if (!isEngineError(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  const { sourceURL, line, column } = v;
+  if (typeof sourceURL === 'string' && sourceURL !== '' && typeof line === 'number') {
+    return located(sourceURL, line, column);
+  }
+  const file = typeof v.fileName === 'string' && v.fileName !== '' ? v.fileName : v.filename;
+  const lineNumber = v.lineNumber;
+  if (
+    typeof file !== 'string' ||
+    file === '' ||
+    typeof lineNumber !== 'number' ||
+    !(lineNumber > 0)
+  ) {
     return undefined;
-  const frame = parseLocation(sourceURL);
+  }
+  return located(file, lineNumber, v.columnNumber);
+}
+
+/** The engine tags of the errors it raises: an Error (any realm, any subclass), a DOMException, a Firefox XPCOM `Exception`. */
+const ENGINE_ERROR_TAGS: ReadonlySet<string> = new Set([
+  '[object Error]',
+  '[object DOMException]',
+  '[object Exception]',
+]);
+
+/** Is `value` an error the ENGINE made (by its engine tag), as opposed to an object that is merely error-shaped? */
+function isEngineError(value: unknown): boolean {
+  return ENGINE_ERROR_TAGS.has(Object.prototype.toString.call(value));
+}
+
+function located(file: string, line: number, column: unknown): StackFrame {
+  const frame = parseLocation(file);
   frame.line = line;
   if (typeof column === 'number') frame.column = column;
   return frame;

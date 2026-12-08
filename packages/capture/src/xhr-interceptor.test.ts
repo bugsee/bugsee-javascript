@@ -59,6 +59,43 @@ function setup(opts: Partial<XhrInterceptorOptions> = {}) {
   return { Xhr, ic, events };
 }
 
+// Round 22: the send wrapper read the body (`instanceof URLSearchParams`, `String(body)`) before calling the real send, and the 'load'
+// listener read the response unguarded: a body whose toString throws made `xhr.send()` throw from SDK code (the request never went),
+// and an unreadable response threw out of the listener (on a real XHR: a crash the SDK would report as the application's).
+describe('createXhrInterceptor — hostile application values (round 22)', () => {
+  it('a body the SDK cannot read is still SENT; the capture says cant_read_data', () => {
+    const { Xhr, events } = setup();
+    const xhr = new Xhr();
+    xhr.open('post', 'https://api/x');
+    // capture's tsconfig carries no DOM types: the runtime's URLSearchParams, typed here
+    const { URLSearchParams: Params } = globalThis as unknown as {
+      URLSearchParams: new (init: string) => object;
+    };
+    const body = Object.defineProperty(new Params('a=1'), 'toString', {
+      value: () => {
+        throw new Error('toString');
+      },
+    });
+    expect(() => xhr.send(body)).not.toThrow();
+    expect(xhr.sent).toEqual([body]);
+    expect(events[0]?.[1].custom).toMatchObject({ no_body_reason: 'cant_read_data' });
+  });
+
+  it('a response the SDK cannot read: the load listener never throws, the request is uncaptured', () => {
+    const { Xhr, events } = setup();
+    const xhr = new Xhr();
+    xhr.open('get', 'https://api/x');
+    xhr.send();
+    Object.defineProperty(xhr, 'responseText', {
+      get() {
+        throw new Error('responseText getter');
+      },
+    });
+    expect(() => xhr.fire('load')).not.toThrow();
+    expect(events.map(([s]) => s)).toEqual(['before']);
+  });
+});
+
 describe('createXhrInterceptor — capture', () => {
   it('coerces a non-string header value, and still sends the caller’s own value', () => {
     // `setRequestHeader('X-Count', 42)` is ordinary JS — the browser coerces it. This interceptor stored it

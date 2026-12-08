@@ -3,6 +3,7 @@
 // bundle's own file, so we can build a `file → debugId` map and stamp `debugId` onto captured stack frames
 // (so a report carries the join key that ties each frame to its uploaded source-map). Runtime-portable:
 // reaches the global only via an injectable seam, never imports node/DOM.
+import { sharedRegistry } from './shared-registry';
 import { parseV8Stack, type StackFrame } from './stack';
 
 /** Shape of the injected registration global. */
@@ -116,14 +117,19 @@ function probe(proc: unknown): boolean {
 /** Does this registration (its top-frame file + debug-id) really belong to the stamped bundle? */
 export type RegistrationVerifier = (file: string, debugId: string) => boolean;
 
-let installedVerifier: RegistrationVerifier | undefined;
+// Held in a shared registry, not a module `let`: the platform installs it through ITS copy of core, and the copy that
+// applies debug ids may be another (ESM and CJS builds, an inlined copy).
+const INSTALLED = sharedRegistry(
+  'debugIdRegistrationVerifier',
+  (): { verifier: RegistrationVerifier | undefined } => ({ verifier: undefined }),
+);
 
 /**
- * Install the process-wide registration verifier (a platform with a filesystem: `@bugsee/node`). Module state,
+ * Install the process-wide registration verifier (a platform with a filesystem: `@bugsee/node`). Process state,
  * like `setStackAppRoot`: core is runtime-portable and cannot read files itself. `undefined` removes it.
  */
 export function setDebugIdRegistrationVerifier(verifier: RegistrationVerifier | undefined): void {
-  installedVerifier = verifier;
+  INSTALLED.verifier = verifier;
 }
 
 /**
@@ -154,7 +160,7 @@ export function applyDebugIds(
     return;
   }
   const parseStack = options.parseStack ?? parseV8Stack;
-  const verifier = options.verifyRegistration ?? installedVerifier;
+  const verifier = options.verifyRegistration ?? INSTALLED.verifier;
   // No verifier (browsers, Electron renderers, a node process that never launched): exactly the pre-#185 join, and the
   // runtime is not even probed.
   const verify =

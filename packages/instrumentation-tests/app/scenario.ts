@@ -602,6 +602,84 @@ async function runRejectStringScenario(launch: LaunchFn, collectorUrl: string): 
   await client.flush();
 }
 
+/** The error a call raised, or a marker when it unexpectedly did not throw (so the test sees a report either way). */
+function raisedBy(run: () => unknown): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return new Error('e2e native-frames: the call did not throw');
+}
+
+/** A builtin the runtime implements in JS refuses its argument: Bun shows `new Promise (native:1:11)`, V8 `new Promise (<anonymous>)`. */
+function appConstructsAPromise(): unknown {
+  const executor = 5 as unknown as () => void;
+  const promise = new Promise(executor);
+  return promise;
+}
+
+/** A host function throws from inside a builtin's callback: Bun shows `<parse> (:0)`, `parse (unknown)` and `map (native:1:11)`. */
+function appParsesInAMap(): unknown {
+  const parsed = ['{'].map((text) => JSON.parse(text) as unknown);
+  return parsed;
+}
+
+/** A static the SDK's Promise hook forwards refuses its argument: the refusal is raised inside the forwarding wrapper. */
+function appCallsPromiseAll(): Promise<unknown> {
+  return Promise.all(undefined as never);
+}
+function appCallsPromiseRace(): Promise<unknown> {
+  return Promise.race(5 as never);
+}
+
+/** node:http refuses the URL: the refusal is raised inside the SDK's node:http interceptor, which wraps `http.request`. */
+function appRequestsAnInvalidUrl(http: { request: (url: string) => unknown }): unknown {
+  try {
+    http.request('not a url');
+  } catch (error) {
+    return error;
+  }
+  return new Error('e2e native-frames: http.request did not throw');
+}
+
+/** The error a promise rejected with. */
+const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>
+  promise.then(
+    () => new Error('e2e native-frames: the promise did not reject'),
+    (error: unknown) => error,
+  );
+
+/**
+ * Errors raised INSIDE the runtime's own builtins (`native-frames.e2e.ts`): the runtime's frames sit on top of the application's, and
+ * must never be the user's (they would be every such report's grouping location). Reported with `logException`, then the process ends.
+ */
+async function runNativeFramesScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    onError: noteOnError,
+  });
+  await client.logException(raisedBy(appConstructsAPromise));
+  await client.logException(raisedBy(appParsesInAMap));
+  await client.logException(await rejectionOf(appCallsPromiseAll()));
+  await client.logException(await rejectionOf(appCallsPromiseRace()));
+  // Read through the module object at CALL time: the interceptor replaced `request` on it when the SDK launched.
+  const http = (await import('node:http')).default as unknown as {
+    request: (url: string) => unknown;
+  };
+  await client.logException(appRequestsAnInvalidUrl(http));
+  // `reject` handed to `catch` unbound: the engine calls the hook's `reject` wrapper with no receiver, which the native one refuses.
+  await client.logException(
+    await rejectionOf(Promise.reject(new Error('first')).catch(Promise.reject)),
+  );
+  await client.flush(20_000);
+  await client.stop(20_000);
+}
+
 /**
  * The NATIVE server path — `Bun.serve`.
  *
@@ -763,6 +841,10 @@ export async function runScenario(
   }
   if (opts.scenario === 'reject-string') {
     await runRejectStringScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'native-frames') {
+    await runNativeFramesScenario(launch, opts.collectorUrl);
     return;
   }
   if (opts.scenario === 'privacy') {

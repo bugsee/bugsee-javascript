@@ -11,6 +11,7 @@ import {
   type WindowEvents,
 } from './detection-providers';
 import { bufferEarlyWindowErrors } from './early-errors';
+import { nsNotInitialized } from './firefox-exception.test-helper';
 import { parseStack } from './stack';
 
 // A fake window event target: records listeners by type and can dispatch synthetic events.
@@ -84,6 +85,33 @@ describe('createWindowErrorProvider', () => {
 
   it('has the stable provider name', () => {
     expect(createWindowErrorProvider(fakeWindow().win).name).toBe('browser-window-error');
+  });
+
+  it('an error event with no thrown value and no message is summarised as its exception name, never as empty', () => {
+    const w = fakeWindow();
+    const requests = started(createWindowErrorProvider(w.win));
+    w.emit('error', {
+      error: null,
+      message: '',
+      filename: 'https://app.test/a.js',
+      lineno: 3,
+      colno: 4,
+    });
+    w.emit('error', { error: null, message: '', filename: '', lineno: 0, colno: 0 });
+    expect(requests.map((r) => r.report.summary)).toEqual(['Error', 'Error']);
+    expect(requests.map((r) => (r.report.crash as CrashJson).exception.name)).toEqual([
+      'Error',
+      'Error',
+    ]);
+  });
+
+  it('a thrown Error with an empty message and name (window error) is summarised by its class', () => {
+    const w = fakeWindow();
+    const requests = started(createWindowErrorProvider(w.win));
+    const thrown = new TypeError('');
+    thrown.name = '';
+    w.emit('error', { error: thrown, message: '', filename: '', lineno: 0, colno: 0 });
+    expect(requests[0]?.report.summary).toBe('TypeError');
   });
 
   describe('benign ResizeObserver notices (#226)', () => {
@@ -699,7 +727,9 @@ describe('createWindowErrorProvider', () => {
       const requests = started(createWindowErrorProvider(w.win));
       w.emit('error', { error: outer, message: 'outer', ...location });
       const crash = requests[0]?.report.crash as CrashJson;
-      expect(crash.exception.cause?.frames).toEqual([]); // no location borrowed from the event, and no marker either
+      // no location borrowed from the event: the cause carries only its own marker (a signed link needs a location)
+      expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['cause']);
+      expect(crash.exception.cause?.frames.some((f) => f.trace.includes('app.test'))).toBe(false);
     });
 
     it('without a filename the thrown value alone describes it (no invented location)', () => {
@@ -762,6 +792,34 @@ describe('createUnhandledRejectionProvider', () => {
     expect(createUnhandledRejectionProvider(fakeWindow().win).name).toBe(
       'browser-unhandled-rejection',
     );
+  });
+
+  describe('a value with no message and no name gets an informative, stable summary (never empty, never its contents)', () => {
+    const summaryOf = (reason: unknown): string | undefined => {
+      const w = fakeWindow();
+      const requests = started(createUnhandledRejectionProvider(w.win));
+      w.emit('unhandledrejection', { reason });
+      return requests[0]?.report.summary;
+    };
+
+    it('an Error with an empty message and name: its class', () => {
+      const reason = new RangeError('');
+      reason.name = '';
+      expect(summaryOf(reason)).toBe('RangeError');
+    });
+
+    it('a Firefox XPCOM Exception: its NS_ERROR_* name, else class + nsresult; never its toString (which names the script)', () => {
+      expect(summaryOf(nsNotInitialized({ message: '' }))).toBe('NS_ERROR_NOT_INITIALIZED');
+      const nameless = nsNotInitialized({ name: '', message: '' });
+      expect(summaryOf(nameless)).toBe('Exception 0xc1f30001');
+      expect(summaryOf(nsNotInitialized({ name: '', message: '' }))).toBe(summaryOf(nameless));
+      expect(String(nameless)).toContain('JS frame ::'); // what Firefox's own rendering would have leaked
+      expect(summaryOf(nameless)).not.toContain('JS frame');
+    });
+
+    it('an empty object: its class, not "Object: {}"', () => {
+      expect(summaryOf({})).toBe('Object');
+    });
   });
 
   it('reports an error (mechanism unhandledrejection) with summary + stack from event.reason', () => {
@@ -1385,7 +1443,7 @@ describe('async origin (a stackless platform rejection reported WITH its call si
     const requests = started(createUnhandledRejectionProvider(w.win));
     w.emit('unhandledrejection', { reason: hostileError() });
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.report.summary).toBe('');
+    expect(requests[0]?.report.summary).toBe('Error'); // its class: a summary is never empty;
   });
 
   it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {

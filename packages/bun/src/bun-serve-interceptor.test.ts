@@ -1,4 +1,4 @@
-import type { BugseeClient } from '@bugsee/core';
+import { type BugseeClient, buildCrashJson, type CrashJson, parseV8Stack } from '@bugsee/core';
 import { createNodeRequestContextStore, type FetchRequestLike } from '@bugsee/node';
 import { describe, expect, it, vi } from 'vitest';
 import { createBunServeInterceptor } from './bun-serve-interceptor';
@@ -160,5 +160,42 @@ describe('createBunServeInterceptor', () => {
     expect(host.Bun.serve).toBe(serve); // restored
     ic.uninstall(); // idempotent — safe second uninstall
     expect(host.Bun.serve).toBe(serve);
+  });
+});
+
+// The patched `Bun.serve` calls the original from one place per branch: what it throws for the application (a port in use, options
+// it refuses) is raised right there, above the application's call. That place is the SDK's, never the grouping location.
+describe('createBunServeInterceptor: the patched serve is never the user frame', () => {
+  it.each([
+    ['with a fetch handler', { fetch: () => new Response('ok') }],
+    ['without one', { port: 1 }],
+  ])("Bun.serve throwing (%s): the patch's frame is not the user's, the application call right under it is", (_label, serveOptions) => {
+    const serve = vi.fn(function nativeServe(_options: unknown): never {
+      const error = new Error('Failed to start server. Is port 1 in use?');
+      (error as { code?: string }).code = 'EADDRINUSE';
+      throw error;
+    });
+    const host = { Bun: { serve } };
+    const interceptor = createBunServeInterceptor({ target: host as never });
+    interceptor.install();
+    let caught: unknown;
+    function appServes(): void {
+      try {
+        host.Bun.serve(serveOptions as never);
+      } catch (error) {
+        caught = error;
+      }
+    }
+    appServes();
+    interceptor.uninstall();
+    expect((caught as { code?: string }).code).toBe('EADDRINUSE');
+    expect(serve).toHaveBeenCalledTimes(1); // the probes never reached the real serve
+    const frames = (buildCrashJson(caught, { parseStack: parseV8Stack }) as CrashJson).exception
+      .frames;
+    const shown = JSON.stringify(frames);
+    const patch = frames.findIndex((f) => /bun-serve-interceptor\.ts/.test(f.trace));
+    expect(patch, shown).toBeGreaterThan(0); // never vacuous: the patch IS on the stack, under the original
+    expect(frames[patch]?.user, shown).toBe(false);
+    expect(frames.slice(patch).find((f) => f.user === true)?.data?.member, shown).toBe('appServes');
   });
 });

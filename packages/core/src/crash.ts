@@ -3,10 +3,22 @@
 // `debug_id` (each bundle/chunk its own source-map). This composes the existing `parseV8Stack` +
 // `applyDebugIds` primitives into that container. Runtime-portable: the runtime-specific stack parser +
 // debug-id registration global are injected seams (browser passes its multi-engine parser).
+
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
+import { JsonLimitError, jsonTree, lenientJsonTree } from './bounded-json';
 import { applyDebugIds } from './debug-id';
-import { aggregateMembersOf, isErrorLike, readField, stringField } from './error-like';
+import {
+  aggregateMembersOf,
+  isErrorLike,
+  isGenuineError,
+  readField,
+  stringField,
+} from './error-like';
+import { sharedRegistry } from './shared-registry';
 import { type FrameContext, parseV8Stack, type StackFrame } from './stack';
+import { cutAt } from './text-bound';
+
+export { cutAt };
 
 /** A crash.json stack frame: an Android-parity `trace` string + the structured `data` the worker
  *  symbolicates against + the per-frame source-map `debug_id`. */
@@ -126,15 +138,22 @@ export interface BuildCrashOptions {
   handled?: boolean;
   /**
    * The CALLER's frames, for a thrown value that carries no stack of its own (see
-   * {@link callSiteFrames}). Ignored for a real Error, which has its own. Absent or empty keeps the
-   * previous frameless behaviour rather than losing the crash.
+   * {@link callSiteFrames}). Absent or empty keeps the previous frameless behaviour rather than losing the crash.
+   * A function is asked only when they are needed: for an Error, only when it has no frames of its own (a stack stripped or
+   * emptied; round 16 U1: its message marker grouped every call site of one message together), and never for its causes.
    */
-  syntheticFrames?: StackFrame[];
+  syntheticFrames?: StackFrame[] | (() => StackFrame[]);
   /**
    * The `syntheticFrames` are an ADAPTER's call site (a framework's frames, not the fault's): lead with the reason-keyed marker so it,
    * not a framework function, is the grouping location. The frames still ship behind it as context.
    */
   markerLeads?: boolean;
+  /**
+   * The display-only context THIS report shows after its chain (an adapter's component stack, see {@link attachDisplayOnlyContext});
+   * `null` for none. Absent: the context attached to the error, TAKEN ({@link takeDisplayOnlyContext}): it applies to one report, so
+   * the same instance reported again (an error the application reuses) shows none. Given, the attached one is left alone.
+   */
+  displayContext?: Error | null;
   /**
    * Last chance to add to the parsed frames before they become wire frames — the seam the node tier
    * attaches captured LOCAL VARIABLES through.
@@ -150,14 +169,47 @@ export interface BuildCrashOptions {
 /** The Android cause-chain depth cap (matches the mobile serializer). */
 const MAX_CAUSE_DEPTH = 10;
 
+// A script URL's query and fragment (the page's `?session=…#/route` for an inline script, a cache-buster) and a blob URL's per-load UUID
+// change on every page load: in the trace they made each load a new grouping signature (the worker signs on `trace` when nothing
+// symbolicated the frame). Only the URL that STARTS the file is touched; a suffix after whitespace (Firefox's ` line 2 > eval`) stays.
+const BLOB_FILE = /^blob:([A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s?#]*|null)\/\S*/;
+const URL_QUERY = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s?#]*)[?#]\S*/;
+// A PLAIN path (a bundler or server file, no scheme) can carry the same per-load suffix (`/srv/main.js?v=3`, `x.mjs#L12`). Cut only
+// where it follows a file extension (a letter first) AND ends the file (nothing after it holds a `/` or `\`): a `?` or `#` inside a name
+// (`a?b.js`, `c#/`), after a version (`v1.2#`) or in a DIRECTORY (`My.App#2/index.js`, `C:\proj.v2#x\a.js`) stays, so the files under
+// such a folder never merge into one location. A query that itself holds a separator (`?from=a/b`) is therefore kept on a plain path.
+const PATH_QUERY = /^([^\s?#]*\.[A-Za-z][A-Za-z0-9]*)[?#][^\s/\\]*(?=\s|$)/;
+// Firefox and Safari give each INSTALL of an extension its own random host UUID (`moz-extension://<uuid>/`), so the same extension
+// script is a different file for every user. Chrome's id is the extension's own, the same everywhere, and names which one it is: kept.
+const PER_INSTALL_EXTENSION = /^(moz-extension|safari-web-extension):\/\/[^/\s?#]*/i;
+
+/**
+ * A frame file as a GROUPING location: a URL without its query and fragment (a plain path without one that follows its file
+ * extension), a `blob:` URL collapsed to its origin, a per-install
+ * extension UUID (`moz-extension://`, `safari-web-extension://`) replaced by `extension`. Used for the
+ * crash frame's `trace` only: `data.source` keeps the full file (the `file → debug_id` join and what a reader sees), and the digits
+ * of a reason or a path are never touched.
+ */
+export function stableFrameFile(file: string): string {
+  const blob = BLOB_FILE.exec(file);
+  if (blob !== null) return `blob:${blob[1] as string}${file.slice(blob[0].length)}`;
+  const extension = PER_INSTALL_EXTENSION.exec(file);
+  const stable =
+    extension === null
+      ? file
+      : `${(extension[1] as string).toLowerCase()}://extension${file.slice(extension[0].length)}`;
+  return stable.replace(URL_QUERY, '$1').replace(PATH_QUERY, '$1');
+}
+
 /** Format a frame as a single `at fn (file:line:col)` trace line — WITHOUT a debugId suffix (the debug_id
- *  is a separate structured field in the contract). */
+ *  is a separate structured field in the contract). The file is the grouping-stable one ({@link stableFrameFile}). */
 function frameTrace(frame: StackFrame): string {
   const fn = frame.function ?? '<anonymous>';
+  const file = frame.file === undefined ? undefined : stableFrameFile(frame.file);
   const location =
     frame.line !== undefined && frame.column !== undefined
-      ? `${frame.file}:${frame.line}:${frame.column}`
-      : (frame.file ?? '<unknown>');
+      ? `${file}:${frame.line}:${frame.column}`
+      : (file ?? '<unknown>');
   return `at ${fn} (${location})`;
 }
 
@@ -207,13 +259,253 @@ function toCrashFrame(frame: StackFrame): CrashFrame {
  * getting it wrong hides the frame the reader actually needs.
  */
 export function isUserFrame(frame: StackFrame): boolean {
+  // Resolved here too, not only by a report: a caller may judge frames without building one (node's local variables). With the V8
+  // parser, which reads nothing of another engine's stack, so a probe it cannot place waits for that engine's report parser.
+  if (PENDING_WRAPPER_PROBES.length > 0) resolveWrapperProbes(parseV8Stack);
   const file = frame.file;
   if (file === undefined) return true; // nothing to judge by; assume the application's
   // `node:internal/...`, `node:events` — the runtime's own modules, never application code.
   if (file.startsWith('node:')) return false;
-  // The SDK's published packages. Anchored on the path separator so an APPLICATION file that merely
-  // mentions bugsee (`src/bugsee-client.ts`) is not mistaken for one of ours.
-  return !(file.includes('/@bugsee/') || file.includes('\\@bugsee\\'));
+  // The engine's own native code: JavaScriptCore's `[native code]`, V8's `<anonymous>` WITHOUT a line (a builtin such as
+  // `new Promise`). `<anonymous>` WITH a line is code the application made with `new Function` / `eval`, so it stays the user's.
+  if (file === NATIVE_CODE || (file === V8_ANONYMOUS && frame.line === undefined)) return false;
+  // Bun's (measured, 1.4.5): its JS builtins `forEach (native:1:11)` / `new Promise (native:1:11)`, its host functions
+  // `parse (unknown)` (no line), and its JSON parser `<parse> (:0)` (no file at all). Exact names only: `/srv/native`, `unknown.js`
+  // and `unknown:3:4` are an application's files.
+  if (
+    file === BUN_BUILTIN ||
+    (file === BUN_HOST && frame.line === undefined) ||
+    file === BUN_PARSER
+  ) {
+    return false;
+  }
+  // A location the SDK registered as its own (`markSdkFrames`): how its frames are known when it is bundled into one file with the
+  // application's, where no path can tell them apart.
+  if (SDK_FRAME_LOCATIONS.has(locationKey(file, frame.line, frame.column))) return false;
+  return !SDK_PACKAGE_FILE.test(file);
+}
+
+const NATIVE_CODE = '[native code]';
+const V8_ANONYMOUS = '<anonymous>';
+const BUN_BUILTIN = 'native';
+const BUN_HOST = 'unknown';
+const BUN_PARSER = ':0';
+/**
+ * The SDK's published packages (`@bugsee/<name>`), by name. A bundler that FLATTENS a module path into a file name drops the `/` after
+ * the scope (and webpack drops the `@` too), so `@bugsee_fan/x`, an unscoped `bugsee` or `bugsee_fan` package would read like ours but
+ * for the name that follows: only these names are. `instrumentation-tests` `test/sdk-package-names.test.ts` keeps the list equal to
+ * the workspace's published packages.
+ */
+// ONE string, split: a package name such as `capture` is also a system wire name, and none is spelled as a literal here (spec-drift).
+const SDK_PACKAGE_NAMES = `
+adapter-kit angular astro babel-plugin-component-annotate browser browser-utils bugsee bun bundler-plugin-core
+capture cloudflare core electron elysia express fastify hapi hono integration-shims koa logger nestjs nextjs
+node node-utils nuxt opentelemetry performance protocol react remix replay replay-canvas rrweb service solid
+svelte svelte-plugin-component-annotate sveltekit trackers types util vercel-edge vite-plugin vue web-adapter
+webpack-plugin webview webworker
+`
+  .trim()
+  .split(/\s+/);
+/** A flattened `@bugsee/<name>`: one of ours, then the flattened path goes on (`_`) or the file's extension starts (`.`). */
+const FLATTENED_SDK_PACKAGE = `bugsee_(?:${SDK_PACKAGE_NAMES.join('|')})[_.]`;
+/**
+ * The SDK's published packages, as a path or as a bundler names the file. Each form is anchored so an APPLICATION file that merely
+ * mentions bugsee (`src/bugsee-client.ts`, an unscoped `bugsee-tools` package, `@acme/bugsee-helpers`) is not mistaken for ours:
+ *  - `/@bugsee/…` (`%40` is the `@` of a URL-encoded path);
+ *  - a Turbopack chunk named after the module path its modules SHARE (`node_modules_%40bugsee_bugsee_index_mjs_<hash>.js`; measured on a
+ *    Next build: a chunk is named by the common path prefix of its modules, so it holds only the SDK's);
+ *  - a Vite pre-bundled dependency (`/.vite/deps/@bugsee_browser.js`, one file per package entry);
+ *  - a webpack VENDOR chunk that starts with the SDK (`vendors-node_modules_bugsee_browser_…`): a vendor chunk holds only
+ *    `node_modules`, so never application code. A webpack chunk that mixes application modules is not matched.
+ * The three flattened forms name one of {@link SDK_PACKAGE_NAMES}.
+ */
+const SDK_PACKAGE_FILE = new RegExp(
+  [
+    String.raw`[/\\](?:@|%40)bugsee[/\\]`,
+    `node_modules_(?:@|%40)${FLATTENED_SDK_PACKAGE}`,
+    String.raw`[/\\]\.vite[/\\]deps(?:_temp_[^/\\]*)?[/\\](?:@|%40)${FLATTENED_SDK_PACKAGE}`,
+    String.raw`[/\\]vendors-node_modules_${FLATTENED_SDK_PACKAGE}`,
+  ].join('|'),
+  'i',
+);
+
+/** The SDK's own frame locations (file, line, column), registered by `markSdkFrames`. Process-wide: every client, and every copy of core, shares them. */
+const SDK_FRAME_LOCATIONS = sharedRegistry('sdkFrameLocations', () => new Set<string>());
+const locationKey = (file: string, line: number | undefined, column: number | undefined): string =>
+  `${line}:${column}:${file}`;
+
+/**
+ * Register frames as the SDK's own, by exact location (file, line and column): a crash frame there is then never the user's, so it is
+ * never the grouping location. For SDK code that sits on an application's stack (the rejection hook's Promise wrapper) and is bundled
+ * into the same file as the application's code. A frame without a line and column is not registered (it would match too much).
+ * @internal
+ */
+export function markSdkFrames(frames: readonly StackFrame[]): void {
+  for (const frame of frames) {
+    if (frame.file !== undefined && frame.line !== undefined && frame.column !== undefined) {
+      SDK_FRAME_LOCATIONS.add(locationKey(frame.file, frame.line, frame.column));
+    }
+  }
+}
+
+/** Probes taken by `markSdkWrapper` / `markSdkPatch`, not yet resolved into locations (that needs the report's stack parser), with the
+ *  parsers that could not place each one: asked once, never again (a parser is a pure function of the stack). */
+interface WrapperProbe {
+  outer: string;
+  inner: string;
+  /** How many top frames of `inner` are not the wrapper's: 1, the thrower (`markSdkWrapper`); 0, none (`markSdkPatch`). */
+  skip: number;
+  failed: Set<(stack: string) => StackFrame[]>;
+}
+const PENDING_WRAPPER_PROBES = sharedRegistry('pendingWrapperProbes', (): WrapperProbe[] => []);
+/** A probe that never resolves (an engine whose stack the parser cannot read) is kept, so their number is bounded. */
+const MAX_PENDING_WRAPPER_PROBES = 64;
+const PROBE_THROW: object = Object.freeze({});
+/**
+ * The probes already taken (pending or resolved), by what is particular to each: its stack down to its caller. The same probe taken
+ * again (every relaunch probes every wrapper again, from another call path) is a repeat: never pending twice, so repeats cannot fill
+ * the bound. Bounded too (the SDK has a few dozen probe sites); past it, repeats are only bounded by the pending cap.
+ */
+const TAKEN_PROBES = sharedRegistry('takenProbes', () => new Set<string>());
+const MAX_TAKEN_PROBES = 256;
+
+/**
+ * @internal exported for its tests.
+ * What is particular to a probe: the lines of `inner` ABOVE the caller of the probe function. The outer stack is [the probe function,
+ * its caller, ...] and the inner one [..., the probe function, its caller, ...]: the probe function's own line differs between the two
+ * (where it makes the outer error vs where it calls in), so the first line of `outer` found in `inner` is the caller's, at its exact
+ * location. Found by the line, not by aligning the two ENDS: V8 cuts both at `Error.stackTraceLimit` frames from the top, and the inner
+ * stack, deeper by the wrapper's frames, is cut higher up the caller's path. A blank line (the trailing newline of a Firefox or WebKit
+ * stack) is no one's, and the inner's first line is never the cut (a V8 header both share). No caller found: the whole inner.
+ */
+export function probeKey(outer: string, inner: string): string {
+  const innerLines = inner.split('\n');
+  for (const line of outer.split('\n')) {
+    if (line.trim() === '') continue;
+    const at = innerLines.indexOf(line);
+    if (at > 0) return innerLines.slice(0, at).join('\n');
+  }
+  return inner;
+}
+
+/** Keep a probe unless it repeats one already taken (see {@link probeKey}). */
+function keepProbe(outer: string, inner: string, skip: number): void {
+  const key = probeKey(outer, inner);
+  if (TAKEN_PROBES.has(key) || PENDING_WRAPPER_PROBES.length >= MAX_PENDING_WRAPPER_PROBES) return;
+  if (TAKEN_PROBES.size < MAX_TAKEN_PROBES) TAKEN_PROBES.add(key);
+  PENDING_WRAPPER_PROBES.push({ outer, inner, skip, failed: new Set() });
+}
+
+/**
+ * Read a rejection of `result` when it is a thenable of ANY kind, through its own `then`: a page that replaced the global Promise
+ * (zone.js, in most Angular applications) still gets NATIVE promises from DOM methods, which are not `instanceof` the global, and a
+ * rejection left unread there is an unhandled rejection in the application's page (and a report of our own detector).
+ */
+function readRejection(result: unknown, take: (reason: unknown) => void): void {
+  if ((typeof result === 'object' && result !== null) || typeof result === 'function') {
+    const then = (result as { then?: unknown }).then;
+    if (typeof then === 'function') Reflect.apply(then, result, [undefined, take]);
+  }
+}
+const ignore = (): void => undefined;
+
+/**
+ * THE way an SDK wrapper on the application's path (the fetch, XHR, WebSocket, EventSource, sendBeacon and WebTransport interceptors,
+ * the rejection hook's Promise) registers its frames as the SDK's own. `invoke(thrower)` must call the wrapper so that it calls
+ * `thrower` exactly where it calls the function it wraps. The stack inside the thrower then holds the wrapper's frames at the very
+ * locations they have when the wrapped function throws or rejects for the application (a native `fetch` failing, `new WebSocket`
+ * refusing a URL), and those locations are registered with `markSdkFrames`: never the user's, so never the grouping location, even
+ * when the SDK is bundled into the application's own file. Taken now and resolved by the next report (which has the engine's stack
+ * parser); the frames between the thrower and this function are the wrapper's, found by this function's own frame, so it needs no
+ * knowledge of how an engine or a minifier names anything. Never throws; a probe that cannot be read registers nothing.
+ * @internal
+ */
+export function markSdkWrapper(invoke: (thrower: (...args: never[]) => never) => unknown): void {
+  try {
+    const outer = new Error().stack;
+    let inner: string | undefined;
+    try {
+      // An async wrapper rejects instead of throwing: read, so the probe never leaves an unhandled rejection in the page.
+      readRejection(
+        invoke(() => {
+          inner = new Error().stack;
+          throw PROBE_THROW;
+        }),
+        ignore,
+      );
+    } catch {
+      // the probe's own throw, or the wrapper refusing the probe before reaching it
+    }
+    if (typeof outer === 'string' && typeof inner === 'string') keepProbe(outer, inner, 1);
+  } catch {
+    // best effort: the wrapper's frames simply stay as they were
+  }
+}
+
+/**
+ * `markSdkWrapper` for a patch whose original cannot be swapped for a thrower: a vendored library's (rrweb's CSSOM and `attachShadow`
+ * patches hold the native method in their own closure). `provoke` calls the patched method so that the NATIVE method throws (or, for
+ * a promise-returning one, rejects with an error it creates at once): every frame of that error above this function is the patch's,
+ * the native method having none a parser places, and is registered the same way. A provoke that neither throws nor rejects with a
+ * stack registers nothing. Never throws, and a rejection it reads is handled.
+ * @internal
+ */
+export function markSdkPatch(provoke: () => unknown): void {
+  try {
+    const outer = new Error().stack;
+    const take = (error: unknown): void => {
+      const inner = stackOf(error);
+      if (typeof outer === 'string' && inner !== undefined) keepProbe(outer, inner, 0);
+    };
+    let result: unknown;
+    try {
+      result = provoke();
+    } catch (error) {
+      take(error);
+    }
+    readRejection(result, take);
+  } catch {
+    // best effort: the patch's frames simply stay as they were
+  }
+}
+
+/** Turn the pending probes into registered locations with `parseStack`; one this parser cannot place stays for another parser. */
+function resolveWrapperProbes(parseStack: (stack: string) => StackFrame[]): void {
+  for (let i = PENDING_WRAPPER_PROBES.length - 1; i >= 0; i--) {
+    const probe = PENDING_WRAPPER_PROBES[i] as WrapperProbe;
+    if (probe.failed.has(parseStack)) continue;
+    let boundary = -1;
+    let frames: StackFrame[] = [];
+    try {
+      // The outer stack is [this probe function, its caller, ...]; the inner one ends [..., this probe function, its caller, ...]. The
+      // caller is found at its EXACT location (a minifier may give a wrapper the probe function's own short name in the same file),
+      // and the frame above it must be the probe function.
+      const [anchor, caller] = parseStack(probe.outer);
+      if (anchor !== undefined && caller !== undefined) {
+        frames = parseStack(probe.inner);
+        const at = frames.findIndex(
+          (frame) =>
+            frame.function === caller.function &&
+            frame.file === caller.file &&
+            frame.line === caller.line &&
+            frame.column === caller.column,
+        );
+        const probeFrame = frames[at - 1];
+        if (probeFrame?.function === anchor.function && probeFrame?.file === anchor.file) {
+          boundary = at - 1;
+        }
+      }
+    } catch {
+      // a parser that throws places nothing
+    }
+    if (boundary === -1) {
+      probe.failed.add(parseStack); // this parser cannot place it: left for another
+      continue;
+    }
+    // [thrower?, ...wrapper frames, the probe function, its caller]: the frames above the probe function are the wrapper's.
+    markSdkFrames(frames.slice(probe.skip, boundary));
+    PENDING_WRAPPER_PROBES.splice(i, 1);
+  }
 }
 
 /**
@@ -261,6 +553,99 @@ function enrichSafely(
   }
 }
 
+/** The display-only context attached to a REPORTED error (see {@link attachDisplayOnlyContext}). Shared by every copy of core. */
+const DISPLAY_CONTEXTS = sharedRegistry('displayContexts', () => new WeakMap<object, Error>());
+
+/** The depth of the last link a report shows below `error` (0: no cause), walked as `linkOf` walks it, at most `MAX_CAUSE_DEPTH`. */
+function shownChainDepth(error: object): number {
+  const seen = new Set<unknown>([error]);
+  let value: unknown = error;
+  let depth = 0;
+  while (depth < MAX_CAUSE_DEPTH) {
+    const next = readField(value, 'cause');
+    if (next === undefined || next === null || (typeof next === 'string' && next.trim() === ''))
+      break;
+    if (typeof next === 'object' || typeof next === 'function') {
+      if (seen.has(next)) break;
+      seen.add(next);
+    }
+    depth++;
+    if (!isErrorLike(next)) break; // a value that is not an Error is a link of its own, and the last
+    value = next;
+  }
+  return depth;
+}
+
+/**
+ * Attach CONTEXT to an error the adapter is about to report (a framework's component stack): the report shows it as the LAST link
+ * of the error's `cause` chain, `display_only` (shown, never a grouping input). Nothing is written into the error or its causes: a
+ * cause is often an object the application REUSES (`const offline = new Error('offline')`), and writing the context into it showed
+ * one component's stack on every later report through that cause. Kept beside the error (a WeakMap) until the FIRST report of that
+ * instance takes it ({@link takeDisplayOnlyContext}), whichever path files it; attached again before that, the latest replaces it. A
+ * later report of the same instance shows none. Returns `false`, attaching nothing, when the chain a
+ * report shows has no room left (the context would be an 11th link, never shown) or `reported` is not an Error. Never throws.
+ * @internal
+ */
+export function attachDisplayOnlyContext(reported: unknown, context: Error): boolean {
+  // Never throws without a try: `isErrorLike` and `readField` contain whatever a hostile value does.
+  if (!isErrorLike(reported) || shownChainDepth(reported) >= MAX_CAUSE_DEPTH) return false;
+  DISPLAY_CONTEXTS.set(reported, context);
+  return true;
+}
+
+/**
+ * The context attached to `error` with {@link attachDisplayOnlyContext}, if any, left in place (a read for tests and diagnostics).
+ * @internal
+ */
+export function displayOnlyContextOf(error: object): Error | undefined {
+  return DISPLAY_CONTEXTS.get(error);
+}
+
+/**
+ * TAKE the context attached to `error`: return it and forget it. A context applies to the ONE report it was attached for: the
+ * application reuses error instances (a module-level `new Error('offline')`), so a context left on one would show a component's
+ * stack on a later, unrelated report through it. The report path takes it when the report is made ({@link buildCrashJson}, and
+ * `logException` before anything else, so a report that files nothing still takes it). `undefined` for any value without one.
+ * @internal
+ */
+export function takeDisplayOnlyContext(error: unknown): Error | undefined {
+  // A WeakMap answers `undefined` / `false` for a primitive (never a throw), so any value can be asked.
+  const context = DISPLAY_CONTEXTS.get(error as object);
+  DISPLAY_CONTEXTS.delete(error as object);
+  return context;
+}
+
+/**
+ * Forget `context` on `error` when it is STILL the one attached: a caller that attached it for a report that will never be made (held
+ * across a launch that ended without a client, or dropped by a full backlog) undoes its own link, never one attached since. Never throws.
+ * @internal
+ */
+export function detachDisplayOnlyContext(error: unknown, context: Error): void {
+  if (DISPLAY_CONTEXTS.get(error as object) === context) DISPLAY_CONTEXTS.delete(error as object);
+}
+
+/** Append `context` after the last link of the built chain, when the chain has room and does not show it yet. */
+function appendDisplayContext(
+  context: Error | undefined,
+  exception: CrashException,
+  build: (context: Error, depth: number) => CrashException,
+  seen: Set<unknown>,
+): void {
+  if (context === undefined || seen.has(context)) return;
+  let tail = exception;
+  let depth = 0;
+  while (tail.cause !== undefined) {
+    tail = tail.cause;
+    depth++;
+  }
+  if (depth >= MAX_CAUSE_DEPTH) return; // full (a chain that grew after attaching): a signed link is never cut for it
+  seen.add(context);
+  // Display-only HERE, as this report's context: the object itself is not marked, so it stays signed wherever it is a cause.
+  const link = build(context, depth + 1);
+  link.display_only = true;
+  tail.cause = link;
+}
+
 function buildException(
   error: Error,
   parseStack: (stack: string) => StackFrame[],
@@ -268,6 +653,7 @@ function buildException(
   seen: Set<unknown>,
   depth: number,
   enrichFrames?: FrameEnricher,
+  callSite?: { frames: () => StackFrame[]; markerLeads: boolean },
 ): CrashException {
   const stack = stackOf(error);
   const parsed = stack !== undefined ? parseStack(stack) : [];
@@ -282,14 +668,26 @@ function buildException(
     applyDebugIds(frames, { globalObject, parseStack });
   }
 
-  const name = stringField(error, 'name') || 'Error';
+  const name = errorName(error);
   const message = stringField(error, 'message');
   // Still no frame (a stack stripped, emptied or never filled): the backend emits no grouping signature without a top frame, so
   // the message stands in as the locator, exactly as for a non-Error (see syntheticException).
-  // Only for the thrown value itself: a frameless CAUSE keeps no frames, because the worker signs the cause chain and a message with an id
-  // in it would split issues that used to group.
-  const located =
-    frames.length > 0 || depth > 0 ? frames : [{ function: clip(collapseSpace(message) || name) }];
+  // A frameless CAUSE too: the worker takes the top location only from the INNERMOST signed link (common._construct_signature), so a
+  // frameless innermost cause left the whole report without a signature. The link's reason is already signed, so the marker adds no split.
+  // The REPORTED Error with none (only it is given `callSite`): the caller's frames locate it, as they do a thrown non-Error (round 16 U1:
+  // the marker alone grouped every call site of one message together); an adapter's call site ships behind the marker.
+  const marker: StackFrame = { function: clip(collapseSpace(message) || name) };
+  let located = frames;
+  if (frames.length === 0) {
+    const caller = callSite?.frames() ?? [];
+    stampDebugIds(caller, { globalObject, parseStack });
+    // Through the enricher too, as a non-Error's caller frames are (round 17: locals and source context); stamped again when it supplied
+    // frames of its own.
+    const enrichedCaller =
+      caller.length === 0 ? caller : enrichSafely(enrichFrames, error, caller, depth);
+    if (enrichedCaller !== caller) stampDebugIds(enrichedCaller, { globalObject, parseStack });
+    located = locatedBy(marker, enrichedCaller, callSite?.markerLeads === true);
+  }
   const exception: CrashException = { name, frames: located.map(toCrashFrame) };
   if (message) {
     exception.reason = message;
@@ -348,6 +746,20 @@ function stampDebugIds(
 }
 
 /**
+ * The frames that locate a value with no stack of its own, given its CALLER's frames: none, the `marker` alone; an adapter's call site
+ * (`markerLeads`: a framework's frames, not the fault's), the marker, then them as context; else from the first frame that is the
+ * application's. Round 17: an SDK function that reports what it caught (a server adapter, a wrapper) calls `logException` itself, so its
+ * own frames came first and every route collapsed onto one SDK location; they are never the location now, and with no application frame
+ * left the marker leads.
+ */
+function locatedBy(marker: StackFrame, caller: StackFrame[], markerLeads: boolean): StackFrame[] {
+  if (caller.length === 0) return [marker];
+  if (markerLeads) return [marker, ...caller];
+  const first = caller.findIndex(isUserFrame);
+  return first < 0 ? [marker, ...caller] : caller.slice(first);
+}
+
+/**
  * The exception for a value that is NOT an Error.
  *
  * JS throws non-Errors routinely — a string, a plain object, a rejected promise's value — and
@@ -392,11 +804,19 @@ function syntheticException(
   // Still no frame (a stackless rejection thrown from a script that is not ours): the backend emits no grouping signature without a
   // top frame, so every occurrence became its own issue titled "String at Unknown location". The reason is the only locator
   // such a value has: a marker frame named by it groups equal reasons together and keeps different ones apart.
-  const marker: StackFrame = { function: clip(collapseSpace(reason) || '<no message>') };
+  // A reason-less object (`{}`, a nameless `Exception`) is named by its class: stable, and never its contents.
+  const marker: StackFrame = {
+    function: clip(
+      collapseSpace(reason) ||
+        ((typeof value === 'object' && value !== null) || typeof value === 'function'
+          ? typeTag(value)
+          : '<no message>'),
+    ),
+  };
   // An ADAPTER's call site (a framework hook that caught a thrown string) is the framework's frames, not the fault's: left as the location,
   // every such report would group under the same framework function. The marker leads (the backend takes the first user frame as the
   // location) and the framework frames still ship behind it as context.
-  const located = enriched.length === 0 ? [marker] : markerLeads ? [marker, ...enriched] : enriched;
+  const located = locatedBy(marker, enriched, markerLeads);
   const exception: CrashException = { name: typeTag(value), frames: located.map(toCrashFrame) };
   if (reason !== '') {
     exception.reason = reason;
@@ -407,28 +827,96 @@ function syntheticException(
   return exception;
 }
 
-/** A display name for a thrown value: its own `name`, else its class, else its primitive type. Never throws. */
+/**
+ * A display name for a thrown value: the `name` a value gives ITSELF ({@link selfName}), else its class (constructor, else
+ * the engine's tag), else its primitive type. A nameless Firefox XPCOM `Exception` adds its nsresult (`Exception 0xc1f30001`): the code
+ * is the only stable thing it says. Never throws, and never shows the value's contents.
+ */
 function typeTag(value: unknown): string {
   if (typeof value === 'object' && value !== null) {
-    // Two reads, each guarded on its own: a throwing `name` getter must not cost the class name.
-    let named: unknown;
-    try {
-      named = (value as { name?: unknown }).name;
-    } catch {
-      named = undefined;
-    }
-    if (typeof named === 'string' && named !== '') return named;
-    try {
-      const ctor = (value as { constructor?: { name?: unknown } }).constructor?.name;
-      return typeof ctor === 'string' && ctor !== '' ? ctor : 'Object';
-    } catch {
-      return 'Object'; // a revoked proxy or a throwing getter
-    }
+    const named = selfName(value);
+    if (named !== undefined) return named;
+    const label = classOf(value);
+    const code = nsresultOf(value);
+    return code === undefined ? label : `${label} ${code}`;
   }
   if (value === null) return 'Null';
   // 'string' -> 'String', matching how the mobile SDKs label a thrown primitive.
   const type = typeof value;
   return type.charAt(0).toUpperCase() + type.slice(1);
+}
+
+/** An error class name: an identifier (`HttpError`, `NS_ERROR_FAILURE`), never free text such as a person's or a file's name. */
+const ERROR_CLASS_NAME = /^[A-Za-z_$][\w$]*$/;
+/** The longest own `name` taken as a class name: a class name is short, a blob of data is not. */
+const MAX_CLASS_NAME = 64;
+
+/**
+ * The `name` an object gives ITSELF, when it says what KIND of error it is; `undefined` when the class must name it instead.
+ *  - A REAL error (any realm, a DOMException) and a Firefox XPCOM `Exception`: its `name`, verbatim (the developer's class), when it
+ *    is at most 64 characters: a longer one is a blob, not a class name, and the class names it.
+ *  - Anything else (a plain or serialised error, an object only shaped like an error, an instance of a class that is not an Error):
+ *    its OWN DATA `name`, when that is a string shaped like a class name (an identifier) of at most 64 characters. A bundler minifies
+ *    class names (`class ApiError` becomes `e`, and a different letter next deploy), while a `name` field survives, so it groups
+ *    stably. Never an inherited or accessor `name` (a File's file name, a form field's name: prototype accessors), never free text (an
+ *    e-mail, a full name, a file name). The residual risk is a single-word own `name` that is data (`{ name: 'Jane' }`).
+ * Never throws (a revoked proxy or a throwing trap answers `undefined`).
+ */
+function selfName(value: object): string | undefined {
+  try {
+    if (isGenuineError(value) || engineTag(value) === '[object Exception]') {
+      const name: unknown = (value as { name?: unknown }).name;
+      return typeof name === 'string' && name !== '' && name.length <= MAX_CLASS_NAME
+        ? name
+        : undefined;
+    }
+    const own = Object.getOwnPropertyDescriptor(value, 'name');
+    const name: unknown = own !== undefined && 'value' in own ? own.value : undefined;
+    return typeof name === 'string' && name.length <= MAX_CLASS_NAME && ERROR_CLASS_NAME.test(name)
+      ? name
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The class of an object: its constructor's name, else the engine's tag (`[object Exception]` -> `Exception`), else `Object`. */
+function classOf(value: object): string {
+  try {
+    const ctor = (value as { constructor?: { name?: unknown } }).constructor?.name;
+    if (typeof ctor === 'string' && ctor !== '' && ctor !== 'Object') return ctor;
+  } catch {
+    // a revoked proxy or a throwing getter: the engine's tag below
+  }
+  return engineTag(value).slice('[object '.length, -1); // always `[object X]`
+}
+
+/** The `result` (nsresult) of a Firefox XPCOM `Exception`, as `0x` + 8 hex digits; undefined for anything else. */
+function nsresultOf(value: object): string | undefined {
+  if (engineTag(value) !== '[object Exception]') return undefined;
+  const result = readField(value, 'result');
+  return typeof result === 'number' && Number.isInteger(result)
+    ? `0x${(result >>> 0).toString(16).padStart(8, '0')}`
+    : undefined;
+}
+
+/**
+ * The exception NAME of an error-like: its own `name`, else its class, else `Error` (a serialised `{ message, stack }` has no class of
+ * its own). What `crash.json` names it, so a summary built from it matches.
+ * @internal
+ */
+export function errorName(value: unknown): string {
+  const tag = typeTag(value);
+  return tag === 'Object' ? 'Error' : tag;
+}
+
+/**
+ * The report SUMMARY of an error-like: its message, else {@link errorName}. Never empty: an Error with an empty message and name
+ * (or a Firefox `Exception` with neither) used to be summarised as `''`.
+ * @internal
+ */
+export function errorSummary(value: unknown): string {
+  return stringField(value, 'message') || errorName(value);
 }
 
 // The engine's own tag; a revoked proxy or a throwing `Symbol.toStringTag` getter makes even that throw.
@@ -457,12 +945,8 @@ function renderThrowable(value: unknown): string {
 }
 
 const REASON_LIMIT = 1024;
-
-/** `text` cut to `end` UTF-16 units, backing off one when the cut would leave half of a surrogate pair (a lone surrogate is not valid UTF-8). */
-function cutAt(text: string, end: number): string {
-  const last = text.charCodeAt(end - 1);
-  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
-}
+/** The budget of a thrown object's JSON rendering: far past what a reason keeps ({@link REASON_LIMIT} characters). */
+const REASON_JSON_LIMITS = { nodes: 4096, chars: 64 * 1024 };
 
 /**
  * The reason of a synthetic LINK (a non-Error `cause`): a message when the value has one, else nothing. Never the value's JSON: an
@@ -496,8 +980,18 @@ function renderThrowableUnbounded(value: unknown): string {
           return `HTTP ${status}${typeof statusText === 'string' && statusText !== '' ? ` ${statusText}` : ''}`;
         }
       }
-      // A circular or getter-throwing object must not take the report down with it.
-      return JSON.stringify(value) ?? String(value);
+      // A circular or getter-throwing object must not take the report down with it. An empty `{}` / `[]` (a class instance whose fields
+      // are prototype accessors, a Firefox `Exception`) says nothing: no reason, so the class labels it instead.
+      // Bounded (round 15): JSON re-expands a shared part at every reference, so a thrown `{ a: x, b: x }` 64 levels deep never ended.
+      // Over the budget, the part that fits, marked cut: the reason is clipped to REASON_LIMIT anyway.
+      let json: string;
+      try {
+        json = JSON.stringify(jsonTree(value, REASON_JSON_LIMITS));
+      } catch (error) {
+        if (!(error instanceof JsonLimitError)) throw error;
+        json = `${JSON.stringify(lenientJsonTree(value, REASON_JSON_LIMITS))}\u2026`;
+      }
+      return json === '{}' || json === '[]' ? '' : json;
     } catch {
       return engineTag(value);
     }
@@ -568,7 +1062,8 @@ export function describeThrown(value: unknown): string {
       const tag = typeTag(value);
       return clip(reason === '' ? tag : `${tag}: ${reason}`);
     }
-    return clip(String(value));
+    const text = String(value);
+    return text.trim() === '' ? typeTag(value) : clip(text); // a blank string says nothing: its type does
   } catch {
     return clip(engineTag(value));
   }
@@ -610,6 +1105,7 @@ export function applyExceptionOptions(
  * exception rather than nothing at all — see {@link syntheticException}.
  */
 export function buildCrashJson(error: unknown, options: BuildCrashOptions = {}): CrashJson {
+  if (PENDING_WRAPPER_PROBES.length > 0) resolveWrapperProbes(options.parseStack ?? parseV8Stack);
   if (!isErrorLike(error)) {
     return {
       exception_type: 'error',
@@ -617,7 +1113,9 @@ export function buildCrashJson(error: unknown, options: BuildCrashOptions = {}):
       handled: options.handled ?? false,
       exception: syntheticException(
         error,
-        options.syntheticFrames,
+        typeof options.syntheticFrames === 'function'
+          ? options.syntheticFrames()
+          : options.syntheticFrames,
         options.enrichFrames,
         {
           globalObject: options.globalObject ?? (globalThis as unknown),
@@ -630,18 +1128,36 @@ export function buildCrashJson(error: unknown, options: BuildCrashOptions = {}):
   }
   const parseStack = options.parseStack ?? parseV8Stack;
   const globalObject = options.globalObject ?? (globalThis as unknown);
+  const seen = new Set<unknown>([error]);
+  const { syntheticFrames } = options;
+  const exception = buildException(
+    error,
+    parseStack,
+    globalObject,
+    seen,
+    0,
+    options.enrichFrames,
+    syntheticFrames === undefined
+      ? undefined
+      : {
+          frames: typeof syntheticFrames === 'function' ? syntheticFrames : () => syntheticFrames,
+          markerLeads: options.markerLeads === true,
+        },
+  );
+  appendDisplayContext(
+    options.displayContext !== undefined
+      ? (options.displayContext ?? undefined)
+      : takeDisplayOnlyContext(error),
+    exception,
+    (context, depth) =>
+      buildException(context, parseStack, globalObject, seen, depth, options.enrichFrames),
+    seen,
+  );
   return {
     exception_type: 'error',
     ndkCrash: false,
     handled: options.handled ?? false,
-    exception: buildException(
-      error,
-      parseStack,
-      globalObject,
-      new Set<unknown>([error]),
-      0,
-      options.enrichFrames,
-    ),
+    exception,
   };
 }
 

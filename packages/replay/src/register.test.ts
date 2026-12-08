@@ -76,6 +76,67 @@ describe('registerReplay', () => {
     expect(typeof recorder.stopBlackout).toBe('function');
   });
 
+  it("probes rrweb's patches once the recorder runs (here: jsdom's attachShadow, provoked on a detached <input>)", () => {
+    const attachShadow = vi.spyOn(Element.prototype, 'attachShadow');
+    try {
+      const client = fakeClient();
+      const fake = fakeRecord();
+      mustRegister(client, {}, { record: fake.record });
+      client.providers[0]?.init(fakeInit());
+      expect(attachShadow).not.toHaveBeenCalled();
+      client.providers[0]?.start({} as never);
+      expect(fake.record).toHaveBeenCalledTimes(1);
+      expect(attachShadow).toHaveBeenCalledTimes(1);
+      expect(attachShadow.mock.contexts[0]).toBeInstanceOf(HTMLInputElement);
+      expect((attachShadow.mock.contexts[0] as Element).isConnected).toBe(false);
+      expect(attachShadow).toHaveBeenCalledWith({ mode: 'open' });
+    } finally {
+      attachShadow.mockRestore();
+    }
+  });
+
+  // The recorder learns the probe RAN only through `done`: without it, every new recording would provoke the patches again.
+  it('probes once per page: a recording restarted after the probe ran does not provoke the patches again', () => {
+    const attachShadow = vi.spyOn(Element.prototype, 'attachShadow');
+    try {
+      const client = fakeClient();
+      const fake = fakeRecord();
+      mustRegister(client, {}, { record: fake.record });
+      const provider = client.providers[0] as CaptureProvider;
+      provider.init(fakeInit());
+      provider.start({} as never);
+      provider.stop?.();
+      provider.start({} as never);
+      expect(fake.record).toHaveBeenCalledTimes(2); // really a second recording
+      expect(attachShadow).toHaveBeenCalledTimes(1);
+    } finally {
+      attachShadow.mockRestore();
+    }
+  });
+
+  it('a page still loading: a recording that ends before `load` provokes nothing; the next recording probes', async () => {
+    const attachShadow = vi.spyOn(Element.prototype, 'attachShadow');
+    let readyState: DocumentReadyState = 'loading';
+    Object.defineProperty(document, 'readyState', { configurable: true, get: () => readyState });
+    try {
+      const client = fakeClient();
+      mustRegister(client, {}, { record: fakeRecord().record });
+      const provider = client.providers[0] as CaptureProvider;
+      provider.init(fakeInit());
+      provider.start({} as never);
+      provider.stop?.(); // before `load`: its probe is cancelled
+      readyState = 'complete';
+      window.dispatchEvent(new Event('load'));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(attachShadow).not.toHaveBeenCalled(); // nothing recording, nothing patched: nothing provoked
+      provider.start({} as never);
+      expect(attachShadow).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, 'readyState');
+      attachShadow.mockRestore();
+    }
+  });
+
   it('threads the blackout gate into the recorder: a blackout active at registration never records', () => {
     const blackout = createBlackoutState();
     blackout.start();

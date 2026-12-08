@@ -1,4 +1,7 @@
 import { Buffer } from 'node:buffer';
+import { EventEmitter } from 'node:events';
+import { inspect } from 'node:util';
+import { buildCrashJson, type CrashJson, parseV8Stack } from '@bugsee/core';
 import type { NetworkEvent } from '@bugsee/protocol';
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,21 +11,12 @@ import {
   type NodeHttpTarget,
 } from './http-interceptor';
 
-// A fake ClientRequest: records 'response'/'error' listeners (the test fires them) and the
-// write/end body-writing calls that reach the ORIGINAL methods (to verify pass-through).
-class FakeReq {
-  readonly #listeners: Record<string, Array<(arg: unknown) => void>> = {};
+// A fake ClientRequest: a real EventEmitter (the test fires 'response'/'error' through its `emit`, which the interceptor wraps,
+// with node's own semantics: an 'error' nobody listens for throws) and the write/end body-writing calls that reach the ORIGINAL
+// methods (to verify pass-through).
+class FakeReq extends EventEmitter {
   readonly writes: unknown[][] = [];
   readonly ends: unknown[][] = [];
-  on(event: string, listener: (arg: unknown) => void): this {
-    let list = this.#listeners[event];
-    if (list === undefined) {
-      list = [];
-      this.#listeners[event] = list;
-    }
-    list.push(listener);
-    return this;
-  }
   write(...args: unknown[]): boolean {
     this.writes.push(args);
     return true;
@@ -32,12 +26,7 @@ class FakeReq {
     return this;
   }
   fire(event: string, arg?: unknown): void {
-    for (const l of this.#listeners[event] ?? []) {
-      l(arg);
-    }
-  }
-  listenerCount(event: string): number {
-    return this.#listeners[event]?.length ?? 0;
+    this.emit(event, arg);
   }
 }
 
@@ -233,11 +222,215 @@ describe('createNodeHttpInterceptor', () => {
     expect(events.map((e) => e.type)).toEqual(['before', 'error']);
   });
 
-  it('re-raises a non-Error error value UNCHANGED (no Error wrapping)', () => {
+  it("a non-Error error value nobody handles throws what node's own emit throws (round 23: no SDK rethrow)", () => {
     const { target, last, events } = harness();
     target.http.request('http://api.test/e');
-    expect(caught(() => last().fire('error', 'kaput'))).toBe('kaput'); // the raw string, not Error('kaput')
+    const thrown = caught(() => last().fire('error', 'kaput'));
+    expect((thrown as { code?: unknown }).code).toBe('ERR_UNHANDLED_ERROR'); // node's, exactly as uninstrumented
     expect(events[1]?.customError).toBe('kaput');
+  });
+
+  it('an observer that throws never reaches the emit, and a request whose emit cannot be wrapped is left uncaptured', () => {
+    const { target, last, events } = harness();
+    target.http.request('http://api.test/e');
+    const appSaw: unknown[] = [];
+    last().on('response', (r) => appSaw.push(r));
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    expect(() => last().fire('response', revoked.proxy)).not.toThrow();
+    expect(appSaw).toHaveLength(1);
+    expect(appSaw[0] === revoked.proxy).toBe(true); // identity, compared without walking the revoked proxy
+    expect(events.map((e) => e.type)).toEqual(['before']); // the unreadable response is left uncaptured
+    // emit not a function / a read-only emit: no throw out of http.request, nothing captured past `before`
+    const frozen = Object.defineProperty(new FakeReq(), 'emit', {
+      value: EventEmitter.prototype.emit,
+      writable: false,
+    });
+    const odd = { write() {}, end() {}, emit: 42 };
+    const t2: NodeHttpTarget = {
+      http: { request: () => frozen, get: () => odd },
+      https: { request: () => frozen, get: () => frozen },
+    };
+    const ic = createNodeHttpInterceptor({ target: t2 });
+    const seen: NetworkEvent[] = [];
+    ic.onAny((_s, e) => seen.push(e as NetworkEvent));
+    ic.start();
+    expect(t2.http.request('http://a.test/')).toBe(frozen);
+    expect(t2.http.get('http://a.test/')).toBe(odd);
+    expect(odd.emit).toBe(42);
+    expect(frozen.emit).toBe(EventEmitter.prototype.emit); // unwrapped
+    frozen.emit('response', mkRes());
+    ic.stop();
+    expect(seen.filter((e) => e.type === 'complete')).toEqual([]);
+  });
+
+  it('the emit wrapper keeps the receiver and every argument, and returns what the original returns', () => {
+    const { target, last } = harness();
+    target.http.request('http://api.test/e');
+    const req = last();
+    const seen: unknown[][] = [];
+    req.on('custom', (...a: unknown[]) => seen.push(a));
+    expect(req.emit('custom', 1, 2, 3)).toBe(true);
+    expect(req.emit('nobody')).toBe(false);
+    expect(seen).toEqual([[1, 2, 3]]);
+    expect(Object.hasOwn(req, 'emit')).toBe(true);
+  });
+
+  it('the emit wrapper passes on the receiver it is CALLED with, not the request it was installed on', () => {
+    const receivers: unknown[] = [];
+    class RecordingReq extends FakeReq {
+      override emit(event: string | symbol, ...args: unknown[]): boolean {
+        receivers.push(this);
+        return super.emit(event, ...args);
+      }
+    }
+    const { target } = makeTarget();
+    target.http.request = (() => new RecordingReq()) as never;
+    createNodeHttpInterceptor({ target }).start();
+    const req = target.http.request('http://api.test/e') as RecordingReq;
+    const other = new FakeReq();
+    // An object built on the request (a subclass instance, an `Object.create(req)` wrapper) or a borrowed emit: `this` is the caller's.
+    req.emit.call(other, 'custom');
+    const derived = Object.create(req) as RecordingReq;
+    derived.emit('custom');
+    req.emit('custom');
+    expect(receivers).toHaveLength(3);
+    expect(receivers[0]).toBe(other);
+    expect(receivers[1]).toBe(derived);
+    expect(receivers[2]).toBe(req);
+  });
+
+  it("the emit wrapper calls the original through Reflect.apply, never the original's own (or a patched) `apply`", () => {
+    const original = EventEmitter.prototype.emit;
+    const shadowed = function emit(this: EventEmitter, ...args: unknown[]): boolean {
+      return Reflect.apply(original, this, args);
+    };
+    for (const key of ['apply', 'call']) {
+      Object.defineProperty(shadowed, key, {
+        value: () => {
+          throw new Error(`the original's own ${key} was used`);
+        },
+      });
+    }
+    const { target } = makeTarget();
+    target.http.request = (() => {
+      const r = new FakeReq();
+      r.emit = shadowed as never;
+      return r;
+    }) as never;
+    createNodeHttpInterceptor({ target }).start();
+    const req = target.http.request('http://api.test/e') as FakeReq;
+    const seen: unknown[] = [];
+    req.on('custom', (v) => seen.push(v));
+    expect(req.emit('custom', 1)).toBe(true);
+    expect(seen).toEqual([1]);
+  });
+
+  describe("the SDK's per-instance wrappers are invisible to enumeration (round 24)", () => {
+    // An uninstrumented request has no own `emit` / `write` / `end` (they are the prototype's), nor a response an own `push`, so
+    // `Object.keys`, a spread, `JSON.stringify` and `util.inspect` never list one; the SDK's own wrappers must not add them.
+    const instrumented = (
+      make: () => FakeReq,
+      extra: Omit<NodeHttpInterceptorOptions, 'target'> = {},
+    ) => {
+      const { target } = makeTarget();
+      target.http.request = make as never;
+      const ic = createNodeHttpInterceptor({ target, ...extra });
+      const seen: NetworkEvent[] = [];
+      ic.onAny((_s, e) => seen.push(e as NetworkEvent));
+      ic.start();
+      return { req: target.http.request('http://api.test/e') as FakeReq, seen };
+    };
+    const WRAPPED = ['emit', 'write', 'end'] as const;
+
+    it('Object.keys, a spread, JSON and util.inspect equal an uninstrumented request (and response)', () => {
+      const { req } = instrumented(() => new FakeReq());
+      const plain = new FakeReq();
+      for (const key of WRAPPED) expect(Object.hasOwn(req, key), key).toBe(true); // wrapped: not vacuous
+      expect(Object.keys(req)).toEqual(Object.keys(plain));
+      expect(Object.keys({ ...req })).toEqual(Object.keys({ ...plain }));
+      expect(JSON.stringify(req)).toBe(JSON.stringify(plain));
+      expect(inspect(req, { depth: 2 })).toBe(inspect(plain, { depth: 2 }));
+      const res = mkRes();
+      req.emit('response', res);
+      expect(Object.hasOwn(res, 'push')).toBe(true); // the body observer is on
+      expect(Object.keys(res)).toEqual(Object.keys(mkRes()));
+      expect(inspect(res, { depth: 2 })).toBe(inspect(mkRes(), { depth: 2 }));
+    });
+
+    it('each own wrapper is writable and configurable: the application can still replace or delete it', () => {
+      const { req } = instrumented(() => new FakeReq());
+      const res = mkRes();
+      req.emit('response', res);
+      const at: Array<[object, string, unknown]> = [
+        [req, 'emit', EventEmitter.prototype.emit],
+        [req, 'write', FakeReq.prototype.write],
+        [req, 'end', FakeReq.prototype.end],
+        [res, 'push', FakeRes.prototype.push],
+      ];
+      for (const [owner, key, inherited] of at) {
+        expect(Object.getOwnPropertyDescriptor(owner, key), key).toMatchObject({
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+        const replacement = (): boolean => true;
+        (owner as Record<string, unknown>)[key] = replacement;
+        expect((owner as Record<string, unknown>)[key]).toBe(replacement);
+        expect(Object.keys(owner), key).not.toContain(key); // assignment keeps the attributes
+        expect(delete (owner as Record<string, unknown>)[key]).toBe(true);
+        expect((owner as Record<string, unknown>)[key]).toBe(inherited);
+      }
+    });
+
+    it('a request that already has its OWN emit / write / end keeps each property as it was (enumerable stays enumerable)', () => {
+      const own = (): FakeReq => {
+        const r = new FakeReq();
+        // an application or library wrap: own, enumerable data properties
+        r.emit = EventEmitter.prototype.emit.bind(r) as never;
+        r.write = FakeReq.prototype.write.bind(r);
+        r.end = FakeReq.prototype.end.bind(r) as never;
+        return r;
+      };
+      const { req } = instrumented(own);
+      const plain = own();
+      expect(Object.keys(req)).toEqual(Object.keys(plain));
+      for (const key of WRAPPED) {
+        expect(Object.getOwnPropertyDescriptor(req, key), key).toMatchObject({
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        expect(req[key], key).not.toBe(plain[key]); // wrapped all the same
+      }
+    });
+
+    it('a request that cannot take a new property (preventExtensions) is passed through uncaptured: http.request never throws', () => {
+      const sealed = Object.preventExtensions(new FakeReq());
+      const { req, seen } = instrumented(() => sealed);
+      expect(req).toBe(sealed);
+      for (const key of WRAPPED) expect(Object.hasOwn(sealed, key), key).toBe(false);
+      sealed.write('a');
+      sealed.end('b');
+      expect(sealed.writes).toEqual([['a']]);
+      expect(sealed.ends).toEqual([['b']]);
+      sealed.emit('response', mkRes());
+      expect(seen.map((e) => e.type)).toEqual(['before']);
+    });
+
+    it('a response that cannot take a new property: complete is captured, the body is not, nothing throws', () => {
+      const { req, seen } = instrumented(() => new FakeReq());
+      const res = Object.preventExtensions(mkRes());
+      expect(() => req.emit('response', res)).not.toThrow();
+      expect(Object.hasOwn(res, 'push')).toBe(false);
+      res.push('x');
+      res.push(null);
+      expect(res.pushed).toEqual([
+        ['x', undefined],
+        [null, undefined],
+      ]);
+      expect(seen.map((e) => e.type)).toEqual(['before', 'complete']);
+    });
   });
 
   it('does NOT re-raise when the request has its own error listener (app handles it)', () => {
@@ -595,5 +788,153 @@ describe('createNodeHttpInterceptor — response body', () => {
     res.push(Buffer.from('chan-body'));
     res.push(null);
     expect(completeBodies).toContain('chan-body'); // arrived on the 'complete' channel
+  });
+});
+
+// The wrappers call the originals from ONE place each: what node throws for the application's arguments (`http.request('not a url')`:
+// ERR_INVALID_URL; `req.write(5)`: ERR_INVALID_ARG_TYPE) is raised right there, above the application's call. That place is the
+// SDK's (when the SDK is bundled with the application, no path tells them apart), never the grouping location.
+describe('createNodeHttpInterceptor: the wrappers are never the user frame', () => {
+  const nodeRefusal = (code: string): never => {
+    const error = new TypeError(code);
+    (error as { code?: string }).code = code;
+    throw error;
+  };
+  const check = (caughtError: unknown, appFunction: string) => {
+    const frames = (buildCrashJson(caughtError, { parseStack: parseV8Stack }) as CrashJson)
+      .exception.frames;
+    const shown = JSON.stringify(frames);
+    const wrapper = frames.findIndex((f) => /http-interceptor\.ts/.test(f.trace));
+    expect(wrapper, shown).toBeGreaterThan(0); // never vacuous: the wrapper IS on the stack, under the original
+    expect(frames[wrapper]?.user, shown).toBe(false);
+    expect(frames.slice(wrapper).find((f) => f.user === true)?.data?.member, shown).toBe(
+      appFunction,
+    );
+  };
+
+  it('http.request refusing its URL; the probe emits nothing', () => {
+    const { target } = makeTarget();
+    target.http.request = function nativeRequest(): never {
+      return nodeRefusal('ERR_INVALID_URL');
+    } as never;
+    const interceptor = createNodeHttpInterceptor({ target });
+    const events: NetworkEvent[] = [];
+    interceptor.onAny((_stage, payload) => events.push(payload as NetworkEvent));
+    interceptor.start();
+    let thrown: unknown;
+    function appRequests(): void {
+      try {
+        target.http.request('not a url');
+      } catch (error) {
+        thrown = error;
+      }
+    }
+    appRequests();
+    expect((thrown as { code?: string }).code).toBe('ERR_INVALID_URL');
+    expect(events).toEqual([]); // neither the probe nor the refused call
+    check(thrown, 'appRequests');
+  });
+
+  it('req.write / req.end refusing their chunk: the body wrappers are not the user frame either', () => {
+    class RefusingReq extends FakeReq {
+      override write(...args: unknown[]): boolean {
+        if (typeof args[0] === 'number') nodeRefusal('ERR_INVALID_ARG_TYPE');
+        return super.write(...args);
+      }
+      override end(...args: unknown[]): this {
+        if (typeof args[0] === 'number') nodeRefusal('ERR_INVALID_ARG_TYPE');
+        return super.end(...args);
+      }
+    }
+    const { target } = makeTarget();
+    target.http.request = (() => new RefusingReq()) as never;
+    const interceptor = createNodeHttpInterceptor({ target });
+    const events: NetworkEvent[] = [];
+    interceptor.onAny((_stage, payload) => events.push(payload as NetworkEvent));
+    interceptor.start();
+    const req = target.http.request('http://example.test/', { method: 'POST' }) as RefusingReq;
+    expect(events.map((e) => e.type)).toEqual(['before']); // the application's request, and nothing of the probes
+    let wrote: unknown;
+    let ended: unknown;
+    function appWrites(): void {
+      try {
+        req.write(5);
+      } catch (error) {
+        wrote = error;
+      }
+    }
+    function appEnds(): void {
+      try {
+        req.end(5);
+      } catch (error) {
+        ended = error;
+      }
+    }
+    appWrites();
+    appEnds();
+    expect((wrote as { code?: string }).code).toBe('ERR_INVALID_ARG_TYPE');
+    expect((ended as { code?: string }).code).toBe('ERR_INVALID_ARG_TYPE');
+    check(wrote, 'appWrites');
+    check(ended, 'appEnds');
+  });
+
+  // The emit wrapper calls node's own `emit`: what that emit throws carries the wrapper's frame right under node's. The registration
+  // (`markSdkWrapper` over `#observeEmit` in onActivate) is what keeps that frame from being the first user frame.
+  describe("the emit wrapper: what node's emit throws never has the SDK's frame as the user frame", () => {
+    const instrumentedRequest = (): FakeReq => {
+      const { target, last } = makeTarget();
+      createNodeHttpInterceptor({ target }).start();
+      target.http.request('http://api.test/e');
+      return last();
+    };
+
+    it("a non-Error 'error' nobody handles: node's ERR_UNHANDLED_ERROR, made inside emit (its stack starts there)", () => {
+      const req = instrumentedRequest();
+      let thrown: unknown;
+      function appEmitsAnError(): void {
+        try {
+          req.emit('error', 'kaput');
+        } catch (error) {
+          thrown = error;
+        }
+      }
+      appEmitsAnError();
+      expect((thrown as { code?: string }).code).toBe('ERR_UNHANDLED_ERROR');
+      check(thrown, 'appEmitsAnError');
+    });
+
+    it("an application 'response' / 'error' listener that throws: the wrapper frame under it is never the user's", () => {
+      const req = instrumentedRequest();
+      function onResponse(): never {
+        throw new Error('listener threw');
+      }
+      req.on('response', onResponse);
+      req.on('error', onResponse);
+      const thrownBy = (event: string, arg: unknown): unknown => {
+        let thrown: unknown;
+        function appEmits(): void {
+          try {
+            req.emit(event, arg);
+          } catch (error) {
+            thrown = error;
+          }
+        }
+        appEmits();
+        return thrown;
+      };
+      for (const thrown of [thrownBy('response', mkRes()), thrownBy('error', new Error('x'))]) {
+        expect((thrown as Error).message).toBe('listener threw');
+        const frames = (buildCrashJson(thrown, { parseStack: parseV8Stack }) as CrashJson).exception
+          .frames;
+        const shown = JSON.stringify(frames);
+        expect(frames.find((f) => f.user === true)?.data?.member, shown).toBe('FakeReq.onResponse');
+        const wrapper = frames.findIndex((f) => /http-interceptor\.ts/.test(f.trace));
+        expect(wrapper, shown).toBeGreaterThan(0);
+        expect(frames[wrapper]?.user, shown).toBe(false);
+        expect(frames.slice(wrapper).find((f) => f.user === true)?.data?.member, shown).toBe(
+          'appEmits',
+        );
+      }
+    });
   });
 });
