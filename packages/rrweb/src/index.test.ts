@@ -14,11 +14,11 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(typeof record).toBe('function');
   });
 
-  it('is wired to the 2.3.1-labelled record-only bundle', () => {
+  it('is wired to the 2.4.0-labelled record-only bundle', () => {
     const pkg = JSON.parse(
       readFileSync(join(dirname(require.resolve('@bugsee/rrweb-record')), 'package.json'), 'utf8'),
     ) as { version: string };
-    expect(pkg.version).toBe('2.3.1');
+    expect(pkg.version).toBe('2.4.0');
   });
 
   // Provenance pin: the vendored bundle is the ONLY copy until bugsee/rrweb has a bugsee-dist branch, so a
@@ -26,7 +26,7 @@ describe('@bugsee/rrweb wrapper', () => {
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
     const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
-    expect(sha).toBe('14b28561c371d25da7557b7f8446aabdc4b335cfbfd308457632d3b7d252ed3c');
+    expect(sha).toBe('e54d950ed5ee471144c9b2775fbda71c6ba2dc7cda406fe5cc74e293c9e129a6');
   });
 
   it('records media interaction for a <video> inside an iframe (cross-realm nodeName check)', async () => {

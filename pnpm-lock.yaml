@@ -1283,10 +1283,10 @@ importers:
     devDependencies:
       '@bugsee/rrweb-record':
         specifier: file:../../vendor/rrweb-record
-        version: file:vendor/rrweb-record(@rrweb/types@2.3.1)(rrweb@2.3.1)
+        version: file:vendor/rrweb-record(@rrweb/types@2.4.0)(rrweb@2.4.0)
       '@rrweb/types':
-        specifier: ^2.3.1
-        version: 2.3.1
+        specifier: ^2.4.0
+        version: 2.4.0
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -1294,8 +1294,8 @@ importers:
         specifier: ^25.0.1
         version: 25.0.1
       rrweb:
-        specifier: ^2.3.1
-        version: 2.3.1
+        specifier: ^2.4.0
+        version: 2.4.0
 
   packages/service:
     dependencies:
@@ -2251,8 +2251,8 @@ packages:
   '@bugsee/rrweb-record@file:vendor/rrweb-record':
     resolution: {directory: vendor/rrweb-record, type: directory}
     peerDependencies:
-      '@rrweb/types': ^2.3.1
-      rrweb: ^2.3.1
+      '@rrweb/types': ^2.4.0
+      rrweb: ^2.4.0
     peerDependenciesMeta:
       '@rrweb/types':
         optional: true
@@ -4434,11 +4434,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@rrweb/types@2.3.1':
-    resolution: {integrity: sha512-vgDUX6CTYxIqoohTC7HPNz+PonGxoajlinqt0NrltvZRtZ2lmRPPDDe8mj6V6KqpwnNuMIXCRFsG1kTwxKLwMQ==}
+  '@rrweb/types@2.4.0':
+    resolution: {integrity: sha512-e68oXlobOTAY5D+5KdtDfOM+uUz28Y9vS+S85G7tu8zEZOGej8MpxaiV7heIGRXUZxrIG9PeJTOWq0FLSa5d6g==}
 
-  '@rrweb/utils@2.3.1':
-    resolution: {integrity: sha512-04LX4JftJAtwF3wYU1M9OGKvDO0Rky/rKCRBS1UZCkszFadzzXY8gZImj7bmKxWyUWP9pz8Z0hc0yT8VPYA0fQ==}
+  '@rrweb/utils@2.4.0':
+    resolution: {integrity: sha512-uvjv5nPVnwjsgM+Sh0gIH9p6zQ0OrfOXfmcshNRk6VFzrR8j6Wj+G2XBowkMmkagb0BKn5D7S+qvyO/vTTSlWg==}
 
   '@rspack/binding-darwin-arm64@2.3.4':
     resolution: {integrity: sha512-eBD71fbmoJKnxcHD03bukbAIOP5r7nD0Ehs+mUrUQlZ6N53EhuJsTeJ1oYdg5L4GoSeQ+KecCqME81Nm0COLrA==}
@@ -8105,8 +8105,8 @@ packages:
     resolution: {integrity: sha512-nLTrUKm2UyiL7rlhapu/Zl45FwNgkZGaCpZbIHajDYgwlJCOzLSk+cIPAnsEqV955GjILJnKbdQC1nVPz+gAYQ==}
     engines: {node: '>= 18'}
 
-  rrdom@2.3.1:
-    resolution: {integrity: sha512-1Dm8Mbeal8zLkb6gsIILYWS0MhtkrW+W8AHXdIcQ4CdVxr5p7L0ubTVxGXm69oWb2BHIxoF7bveba6xPRR44qA==}
+  rrdom@2.4.0:
+    resolution: {integrity: sha512-IbBL4i09f+XYAYe6suej65q4MQ6Xyoe3yk/laZ7xurei+ImPi3GgrKz+UTCQMZglTcNqg+3K+mfIcsNexSTSPw==}
 
   rrweb-cssom@0.7.1:
     resolution: {integrity: sha512-TrEMa7JGdVm0UThDJSx7ddw5nVm3UJS9o9CCIZ72B1vSyEZoziDqBYP3XIoi/12lKrJR8rE3jeFHMok2F/Mnsg==}
@@ -8114,11 +8114,11 @@ packages:
   rrweb-cssom@0.8.0:
     resolution: {integrity: sha512-guoltQEx+9aMf2gDZ0s62EcV8lsXR+0w8915TC3ITdn2YueuNjdAYh/levpU9nFaoChh9RUS5ZdQMrKfVEN9tw==}
 
-  rrweb-snapshot@2.3.1:
-    resolution: {integrity: sha512-2QY3s44erRBvX0gxJ3KnMHJ2IKwH0OJb+QEfL/lCvcoPz05EPgqbrfAzPPBMo0leNQxyzP2sB6VvSHUkfR1uNg==}
+  rrweb-snapshot@2.4.0:
+    resolution: {integrity: sha512-+6o10eOZLnFTqv/iFpjudFGCW9DEDjM6Nge9ItcrVLyjJzspaL941RKxH6sqzInLbe9dDxJ9fkDd4Ss9syPwUA==}
 
-  rrweb@2.3.1:
-    resolution: {integrity: sha512-Z17eHhVeotKyqKNe6TC5QU7yGanF0G1zd1mfCgbmb1j2o2iNru0/Hy87XIsFFce9PQ1TxpWsDwEgohQ3aeFmJw==}
+  rrweb@2.4.0:
+    resolution: {integrity: sha512-TBxpTLSjktAgSLzV42g380eKEOCe16mxLdAAZQJIkKql+4NTiSX9LxHplBxVPAc6T2drNFeNW2RtVy0QfQe+mQ==}
 
   run-applescript@7.1.0:
     resolution: {integrity: sha512-DPe5pVFaAsinSaV6QjQ6gdiedWDcRCbUuiQfQa2wmWV7+xC9bGulGI8+TdRmoFkAPaBXk8CrAbnlY2ISniJ47Q==}
@@ -10318,10 +10318,10 @@ snapshots:
       '@bugsee/cli-win32-arm64': 0.9.0
       '@bugsee/cli-win32-x64': 0.9.0
 
-  '@bugsee/rrweb-record@file:vendor/rrweb-record(@rrweb/types@2.3.1)(rrweb@2.3.1)':
+  '@bugsee/rrweb-record@file:vendor/rrweb-record(@rrweb/types@2.4.0)(rrweb@2.4.0)':
     optionalDependencies:
-      '@rrweb/types': 2.3.1
-      rrweb: 2.3.1
+      '@rrweb/types': 2.4.0
+      rrweb: 2.4.0
 
   '@capsizecss/unpack@4.0.1':
     dependencies:
@@ -12740,9 +12740,9 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.69.1':
     optional: true
 
-  '@rrweb/types@2.3.1': {}
+  '@rrweb/types@2.4.0': {}
 
-  '@rrweb/utils@2.3.1': {}
+  '@rrweb/utils@2.4.0': {}
 
   '@rspack/binding-darwin-arm64@2.3.4':
     optional: true
@@ -17284,28 +17284,28 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  rrdom@2.3.1:
+  rrdom@2.4.0:
     dependencies:
-      rrweb-snapshot: 2.3.1
+      rrweb-snapshot: 2.4.0
 
   rrweb-cssom@0.7.1: {}
 
   rrweb-cssom@0.8.0: {}
 
-  rrweb-snapshot@2.3.1:
+  rrweb-snapshot@2.4.0:
     dependencies:
-      postcss: 8.5.33
+      postcss: 8.5.34
 
-  rrweb@2.3.1:
+  rrweb@2.4.0:
     dependencies:
-      '@rrweb/types': 2.3.1
-      '@rrweb/utils': 2.3.1
+      '@rrweb/types': 2.4.0
+      '@rrweb/utils': 2.4.0
       '@types/css-font-loading-module': 0.0.7
       '@xstate/fsm': 1.6.5
       base64-arraybuffer: 1.0.2
       mitt: 3.0.1
-      rrdom: 2.3.1
-      rrweb-snapshot: 2.3.1
+      rrdom: 2.4.0
+      rrweb-snapshot: 2.4.0
 
   run-applescript@7.1.0: {}
 
