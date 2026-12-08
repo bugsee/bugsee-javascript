@@ -64,13 +64,3 @@ overrides:
   undici@7: ^7.30.1
   # GHSA-mrhx-c7xc-m3w5 (via mutation-server-protocol, @stryker-mutator/core); drop when it requires >=4.6.6.
   zod@4: ^4.6.6
-
-# Temporary: rrweb 2.4.0 was published 2026-12-07 ~15:17Z; pnpm 11's default 24h
-# minimumReleaseAge blocks it until ~2026-12-08 15:17Z. Remove this once that
-# cooldown has elapsed (a plain install then resolves 2.4.0).
-minimumReleaseAgeExclude:
-  - rrweb@2.4.0
-  - '@rrweb/types@2.4.0'
-  - '@rrweb/utils@2.4.0'
-  - rrweb-snapshot@2.4.0
-  - rrdom@2.4.0
