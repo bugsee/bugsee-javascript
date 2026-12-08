@@ -433,8 +433,10 @@ export interface ReplayMaskingContext {
 /** The rrweb `record()` masking/blocking fields we resolve. Selectors are always populated (fail-closed). */
 export type ResolvedReplayMasking = Pick<
   recordOptions<unknown>,
-  'maskAllInputs' | 'maskInputOptions' | 'maskAttributeFn' | 'maskAllText'
+  'maskAllInputs' | 'maskAttributeFn' | 'maskAllText'
 > & {
+  // The vendored recorder (Bugsee port P5b) also understands `hidden`, which upstream's typings omit.
+  maskInputOptions: NonNullable<recordOptions<unknown>['maskInputOptions']> & { hidden?: boolean };
   maskTextSelector: string;
   unmaskTextSelector: string;
   unmaskInputSelector: string;
@@ -540,7 +542,9 @@ export function resolveReplayMaskingOptions(
     maskAllInputs,
     // The floor rrweb applies when it DOES consult masking — the live input observer gates on this map
     // alone and never re-derives the sensitive rules, so every sensitive type has to be named here.
-    maskInputOptions: { password: true, tel: true },
+    // `hidden` carries CSRF / anti-forgery tokens and server state: invisible to the user, so replaying them
+    // buys nothing and leaks a session-bound secret when an app opts out of `maskAllInputs`.
+    maskInputOptions: { password: true, tel: true, hidden: true },
     // When masking all text, also redact attribute values, which rrweb serializes separately from text
     // nodes. Consistent with text: skipped when maskAllText is off.
     // With maskAllText off, attribute masking still applies to elements the app EXPLICITLY marked — the

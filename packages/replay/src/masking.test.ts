@@ -34,7 +34,7 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
     // declared, since the live observer gates on this map alone.
     const m = resolveReplayMaskingOptions({ maskAllInputs: false });
     expect(m.maskAllInputs).toBe(false);
-    expect(m.maskInputOptions).toEqual({ password: true, tel: true });
+    expect(m.maskInputOptions).toEqual({ password: true, tel: true, hidden: true });
   });
 
   it('falls back to the fail-closed defaults when handed a non-object', () => {

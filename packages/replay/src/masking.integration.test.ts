@@ -76,6 +76,18 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
     expect(json).not.toContain('PWSECRET');
   });
 
+  it('masks a hidden (CSRF / anti-forgery) input even with maskAllInputs:false', async () => {
+    const { json } = await drive(
+      '<input type="hidden" name="csrf" value="CSRFSECRET"><input type="text" value="VISIBLE_TEXT">',
+      {
+        maskAllInputs: false,
+      },
+    );
+    // control: the opt-out is in effect (a plain text input is recorded), so the absence is the floor
+    expect(json).toContain('VISIBLE_TEXT');
+    expect(json).not.toContain('CSRFSECRET');
+  });
+
   it('masks a password input marked `.bugsee-unmask`', async () => {
     // The documented invariant: "Password inputs are ALWAYS masked — never unmaskable". rrweb checks the
     // unmask selector FIRST and short-circuits the whole masking call, so reusing the text unmask selector

@@ -26,7 +26,7 @@ describe('@bugsee/rrweb wrapper', () => {
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
     const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
-    expect(sha).toBe('f75b12cc7cbd4c40e20e263d775192333beaf4a054bccab7f113d8cd589a2f21');
+    expect(sha).toBe('c091eaae960513f9290c2a97532ae090a16ec2996d9452ed515714c69ffcc3af');
   });
 
   it('records media interaction for a <video> inside an iframe (cross-realm nodeName check)', async () => {
@@ -155,6 +155,70 @@ describe('@bugsee/rrweb wrapper', () => {
     stop?.();
     host.remove();
     expect(JSON.stringify(events)).not.toContain('SHADOW_SECRET_TEXT');
+  });
+
+  async function recordShadow(
+    build: (host: HTMLElement) => ShadowRoot,
+    options: Record<string, unknown> = {},
+  ): Promise<string> {
+    const wrapper = document.createElement('section');
+    wrapper.className = 'unmask-wrapper';
+    const host = document.createElement('div');
+    wrapper.appendChild(host);
+    document.body.appendChild(wrapper);
+    const events: unknown[] = [];
+    try {
+      build(host);
+      const stop = record({ emit: (e) => events.push(e), ...options });
+      await new Promise((r) => setTimeout(r, 30));
+      stop?.();
+      return JSON.stringify(events);
+    } finally {
+      wrapper.remove();
+    }
+  }
+
+  it('masks a text node placed DIRECTLY in a masked host shadow root (P5c)', async () => {
+    const out = await recordShadow((host) => {
+      host.className = 'rr-mask';
+      const root = host.attachShadow({ mode: 'open' });
+      root.appendChild(document.createTextNode('DIRECT_SHADOW_SECRET'));
+      return root;
+    });
+    expect(out).not.toContain('DIRECT_SHADOW_SECRET');
+  });
+
+  it('records a text node placed directly in an unmasked shadow root (P5c direct-text control)', async () => {
+    const out = await recordShadow((host) => {
+      const root = host.attachShadow({ mode: 'open' });
+      root.appendChild(document.createTextNode('DIRECT_SHADOW_PLAIN'));
+      return root;
+    });
+    expect(out).toContain('DIRECT_SHADOW_PLAIN');
+  });
+
+  it('fails closed: an unmask mark above a shadow host does not expose its text under maskAllText (P5c)', async () => {
+    const opts = { maskAllText: true, unmaskTextSelector: '.unmask-wrapper' };
+    const out = await recordShadow((host) => {
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML = '<p>UNMASK_ABOVE_SECRET</p>';
+      root.appendChild(document.createTextNode('UNMASK_ABOVE_DIRECT'));
+      return root;
+    }, opts);
+    expect(out).not.toContain('UNMASK_ABOVE_SECRET');
+    expect(out).not.toContain('UNMASK_ABOVE_DIRECT');
+  });
+
+  it('an unmask mark inside the shadow root still unmasks (P5c unmask control)', async () => {
+    const out = await recordShadow(
+      (host) => {
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = '<p class="ok">UNMASK_INSIDE_PLAIN</p>';
+        return root;
+      },
+      { maskAllText: true, unmaskTextSelector: '.ok' },
+    );
+    expect(out).toContain('UNMASK_INSIDE_PLAIN');
   });
 
   it('still records shadow text when no mask applies (P5c control)', async () => {

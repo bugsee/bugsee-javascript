@@ -31,7 +31,7 @@ index 33455e21..a4e15cba 100644
    stringifyStylesheet,
    getInputType,
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index 26c35212..4fb4b71a 100644
+index 26c35212..fd1420b1 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -3,6 +3,7 @@ import type {
@@ -138,7 +138,7 @@ index 26c35212..4fb4b71a 100644
  export function classMatchesRegex(
    node: Node | null,
    regex: RegExp,
-@@ -263,47 +314,141 @@ export function classMatchesRegex(
+@@ -263,47 +314,148 @@ export function classMatchesRegex(
    return classMatchesRegex(dom.parentNode(node), regex, checkAncestors);
  }
  
@@ -162,14 +162,17 @@ index 26c35212..4fb4b71a 100644
 +  matchPredicate: (node: Node) => boolean,
 +  limit = Infinity,
 +  distance = 0,
++  crossShadow = true,
 +): number {
 +  if (!node) return -1;
-+  // A ShadowRoot is a fragment, not an element: step through it to its host so a mask/unmask mark on the
-+  // host governs the shadow content too (otherwise the walk dies at the boundary and masked text leaks).
++  // A ShadowRoot is a fragment, not an element: a MASK walk steps through it to its host so a mask mark on
++  // the host governs the shadow content too (otherwise the walk dies at the boundary and masked text
++  // leaks). An UNMASK walk must NOT cross (`crossShadow=false`): a mark on a layout wrapper above a web
++  // component would otherwise expose that component's internals, and masking fails closed.
 +  if (isShadowRoot(node)) {
-+    const host = dom.host(node);
++    const host = crossShadow ? dom.host(node) : null;
 +    return host
-+      ? distanceToMatch(host, matchPredicate, limit, distance + 1)
++      ? distanceToMatch(host, matchPredicate, limit, distance + 1, crossShadow)
 +      : -1;
 +  }
 +  if (node.nodeType !== node.ELEMENT_NODE) return -1;
@@ -180,6 +183,7 @@ index 26c35212..4fb4b71a 100644
 +    matchPredicate,
 +    limit,
 +    distance + 1,
++    crossShadow,
 +  );
 +}
 +
@@ -241,17 +245,15 @@ index 26c35212..4fb4b71a 100644
 -        if (el.closest(`.${maskTextClass}`)) return true;
 -      } else {
 -        if (el.classList.contains(maskTextClass)) return true;
-+    let el: HTMLElement | null =
++    let el: Node | null =
 +      node.nodeType === node.ELEMENT_NODE
-+        ? (node as HTMLElement)
++        ? node
 +        : dom.parentElement(node);
 +    if (el === null) {
-+      // A text node placed directly in a shadow root has no parent ELEMENT: its context is the host.
++      // A text node placed directly in a shadow root has no parent ELEMENT: walk from the ShadowRoot
++      // itself, which the mask walk steps through to the host and the unmask walk stops at.
 +      const parent = dom.parentNode(node);
-+      el =
-+        parent && isShadowRoot(parent)
-+          ? (dom.host(parent) as HTMLElement | null)
-+          : null;
++      el = parent && isShadowRoot(parent) ? parent : null;
 +    }
 +    if (el === null) return false;
 +
@@ -262,6 +264,9 @@ index 26c35212..4fb4b71a 100644
 +      unmaskDistance = distanceToMatch(
 +        el,
 +        createMatchPredicate(unmaskTextClass, unmaskTextSelector),
++        Infinity,
++        0,
++        false,
 +      );
 +      if (unmaskDistance < 0) {
 +        return true;
@@ -290,6 +295,8 @@ index 26c35212..4fb4b71a 100644
 +        el,
 +        createMatchPredicate(unmaskTextClass, unmaskTextSelector),
 +        maskDistance,
++        0,
++        false,
 +      );
      }
 +
@@ -308,7 +315,7 @@ index 26c35212..4fb4b71a 100644
  }
  
  // https://stackoverflow.com/a/36155560
-@@ -392,11 +537,14 @@ function serializeNode(
+@@ -392,11 +544,14 @@ function serializeNode(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -323,7 +330,7 @@ index 26c35212..4fb4b71a 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -413,11 +561,14 @@ function serializeNode(
+@@ -413,11 +568,14 @@ function serializeNode(
      mirror,
      blockClass,
      blockSelector,
@@ -338,7 +345,7 @@ index 26c35212..4fb4b71a 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -454,9 +605,12 @@ function serializeNode(
+@@ -454,9 +612,12 @@ function serializeNode(
          doc,
          blockClass,
          blockSelector,
@@ -351,7 +358,7 @@ index 26c35212..4fb4b71a 100644
          dataURLOptions,
          inlineImages,
          recordCanvas,
-@@ -544,9 +698,12 @@ function serializeElementNode(
+@@ -544,9 +705,12 @@ function serializeElementNode(
      doc: Document;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -364,7 +371,7 @@ index 26c35212..4fb4b71a 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -562,9 +719,12 @@ function serializeElementNode(
+@@ -562,9 +726,12 @@ function serializeElementNode(
      doc,
      blockClass,
      blockSelector,
@@ -377,7 +384,7 @@ index 26c35212..4fb4b71a 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -572,7 +732,12 @@ function serializeElementNode(
+@@ -572,7 +739,12 @@ function serializeElementNode(
      newlyAddedElement = false,
      rootId,
    } = options;
@@ -391,7 +398,7 @@ index 26c35212..4fb4b71a 100644
    const tagName = getValidTagName(n);
    let attributes: attributes = {};
    const len = n.attributes.length;
-@@ -584,6 +749,8 @@ function serializeElementNode(
+@@ -584,6 +756,8 @@ function serializeElementNode(
          tagName,
          toLowerCase(attr.name),
          attr.value,
@@ -400,7 +407,7 @@ index 26c35212..4fb4b71a 100644
        );
      }
    }
-@@ -618,21 +785,27 @@ function serializeElementNode(
+@@ -618,21 +792,27 @@ function serializeElementNode(
    if (['input', 'textarea', 'select'].includes(tagName)) {
      const value = (n as HTMLInputElement | HTMLTextAreaElement).value;
      const checked = (n as HTMLInputElement).checked;
@@ -433,7 +440,7 @@ index 26c35212..4fb4b71a 100644
      } else if (checked) {
        attributes.checked = checked;
      }
-@@ -928,15 +1101,20 @@ export function serializeNodeWithId(
+@@ -928,15 +1108,20 @@ export function serializeNodeWithId(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -455,7 +462,7 @@ index 26c35212..4fb4b71a 100644
      slimDOMOptions: SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      keepIframeSrcFn?: KeepIframeSrcFn;
-@@ -962,13 +1140,19 @@ export function serializeNodeWithId(
+@@ -962,13 +1147,19 @@ export function serializeNodeWithId(
      mirror,
      blockClass,
      blockSelector,
@@ -475,7 +482,7 @@ index 26c35212..4fb4b71a 100644
      slimDOMOptions,
      dataURLOptions = {},
      inlineImages = false,
-@@ -982,30 +1166,32 @@ export function serializeNodeWithId(
+@@ -982,30 +1173,32 @@ export function serializeNodeWithId(
      newlyAddedElement = false,
      cssCaptured = false,
    } = options;
@@ -519,7 +526,7 @@ index 26c35212..4fb4b71a 100644
      dataURLOptions,
      inlineImages,
      recordCanvas,
-@@ -1046,8 +1232,12 @@ export function serializeNodeWithId(
+@@ -1046,8 +1239,12 @@ export function serializeNodeWithId(
      onSerialize(n);
    }
    let recordChild = !skipChild;
@@ -533,7 +540,7 @@ index 26c35212..4fb4b71a 100644
      // this property was not needed in replay side
      delete serializedNode.needBlock;
      const shadowRootEl = dom.shadowRoot(n);
-@@ -1072,14 +1262,19 @@ export function serializeNodeWithId(
+@@ -1072,14 +1269,19 @@ export function serializeNodeWithId(
        mirror,
        blockClass,
        blockSelector,
@@ -554,7 +561,7 @@ index 26c35212..4fb4b71a 100644
        slimDOMOptions,
        dataURLOptions,
        inlineImages,
-@@ -1137,11 +1332,23 @@ export function serializeNodeWithId(
+@@ -1137,11 +1339,23 @@ export function serializeNodeWithId(
    if (
      serializedNode.type === NodeType.Element &&
      serializedNode.tagName === 'iframe' &&
@@ -579,7 +586,7 @@ index 26c35212..4fb4b71a 100644
          const iframeDoc = (n as HTMLIFrameElement).contentDocument;
          if (iframeDoc && onIframeLoad) {
            const serializedIframeNode = serializeNodeWithId(iframeDoc, {
-@@ -1149,14 +1356,19 @@ export function serializeNodeWithId(
+@@ -1149,14 +1363,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -600,7 +607,7 @@ index 26c35212..4fb4b71a 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1201,14 +1413,19 @@ export function serializeNodeWithId(
+@@ -1201,14 +1420,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -621,7 +628,7 @@ index 26c35212..4fb4b71a 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1243,12 +1460,18 @@ function snapshot(
+@@ -1243,12 +1467,18 @@ function snapshot(
      mirror?: Mirror;
      blockClass?: string | RegExp;
      blockSelector?: string | null;
@@ -640,7 +647,7 @@ index 26c35212..4fb4b71a 100644
      slimDOM?: 'all' | boolean | SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      inlineImages?: boolean;
-@@ -1272,14 +1495,20 @@ function snapshot(
+@@ -1272,14 +1502,20 @@ function snapshot(
      mirror = new Mirror(),
      blockClass = 'rr-block',
      blockSelector = null,
@@ -661,7 +668,7 @@ index 26c35212..4fb4b71a 100644
      slimDOM = false,
      dataURLOptions,
      preserveWhiteSpace,
-@@ -1309,6 +1538,7 @@ function snapshot(
+@@ -1309,6 +1545,7 @@ function snapshot(
            textarea: true,
            select: true,
            password: true,
@@ -669,7 +676,7 @@ index 26c35212..4fb4b71a 100644
          }
        : maskAllInputs === false
        ? {
-@@ -1322,13 +1552,19 @@ function snapshot(
+@@ -1322,13 +1559,19 @@ function snapshot(
      mirror,
      blockClass,
      blockSelector,
