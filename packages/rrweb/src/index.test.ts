@@ -26,7 +26,7 @@ describe('@bugsee/rrweb wrapper', () => {
   it('pins the vendored record.js by sha256', () => {
     const file = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
     const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
-    expect(sha).toBe('e54d950ed5ee471144c9b2775fbda71c6ba2dc7cda406fe5cc74e293c9e129a6');
+    expect(sha).toBe('f75b12cc7cbd4c40e20e263d775192333beaf4a054bccab7f113d8cd589a2f21');
   });
 
   it('records media interaction for a <video> inside an iframe (cross-realm nodeName check)', async () => {
@@ -77,5 +77,85 @@ describe('@bugsee/rrweb wrapper', () => {
     expect(await recordIframeSecret('.secret-frame')).not.toContain(
       'IFRAME_SECRET_SHOULD_NOT_LEAK',
     );
+  });
+
+  // P5a-c: privacy patches of the vendored recorder, pinned at the SDK boundary so a bundle swap cannot
+  // silently drop them (each is a leak, not a rendering nicety).
+  type SnapNode = {
+    tagName?: string;
+    attributes?: Record<string, unknown>;
+    childNodes?: SnapNode[];
+  };
+  const fullSnapshot = (events: unknown[]): SnapNode =>
+    (events.find((e) => (e as { type: number }).type === 2) as { data: { node: SnapNode } }).data
+      .node;
+  const inputsOf = (n: SnapNode, out: SnapNode[] = []): SnapNode[] => {
+    if (n.tagName === 'input') out.push(n);
+    for (const c of n.childNodes ?? []) inputsOf(c, out);
+    return out;
+  };
+  async function snapshotOf(html: string, options: Record<string, unknown>): Promise<SnapNode> {
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.appendChild(host);
+    const events: unknown[] = [];
+    const stop = record({ emit: (e) => events.push(e), ...options });
+    await new Promise((r) => setTimeout(r, 30));
+    stop?.();
+    const snap = fullSnapshot(events);
+    host.remove();
+    return snap;
+  }
+
+  it('does not replay the server-rendered default of a cleared input (P5a)', async () => {
+    const host = document.createElement('div');
+    host.innerHTML = '<input id="p5a" type="password" value="hunter2-default">';
+    document.body.appendChild(host);
+    (document.getElementById('p5a') as HTMLInputElement).value = '';
+    const events: unknown[] = [];
+    const stop = record({ emit: (e) => events.push(e) });
+    await new Promise((r) => setTimeout(r, 30));
+    stop?.();
+    host.remove();
+    expect(JSON.stringify(events)).not.toContain('hunter2-default');
+  });
+
+  it('masks a hidden (CSRF) input under maskAllInputs (P5b)', async () => {
+    const snap = await snapshotOf('<input type="hidden" value="csrf-token-123">', {
+      maskAllInputs: true,
+    });
+    expect(JSON.stringify(snap)).not.toContain('csrf-token-123');
+  });
+
+  it('leaves a hidden input alone when maskAllInputs is off (P5b opt-out control)', async () => {
+    const snap = await snapshotOf('<input type="hidden" value="csrf-token-123">', {
+      maskAllInputs: false,
+    });
+    expect(inputsOf(snap).some((i) => i.attributes?.value === 'csrf-token-123')).toBe(true);
+  });
+
+  it('masks text inside a shadow root whose host carries the mask class (P5c)', async () => {
+    const host = document.createElement('div');
+    host.className = 'rr-mask';
+    document.body.appendChild(host);
+    host.attachShadow({ mode: 'open' }).innerHTML = '<p>SHADOW_SECRET_TEXT</p>';
+    const events: unknown[] = [];
+    const stop = record({ emit: (e) => events.push(e) });
+    await new Promise((r) => setTimeout(r, 30));
+    stop?.();
+    host.remove();
+    expect(JSON.stringify(events)).not.toContain('SHADOW_SECRET_TEXT');
+  });
+
+  it('still records shadow text when no mask applies (P5c control)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    host.attachShadow({ mode: 'open' }).innerHTML = '<p>SHADOW_PLAIN_TEXT</p>';
+    const events: unknown[] = [];
+    const stop = record({ emit: (e) => events.push(e) });
+    await new Promise((r) => setTimeout(r, 30));
+    stop?.();
+    host.remove();
+    expect(JSON.stringify(events)).toContain('SHADOW_PLAIN_TEXT');
   });
 });

@@ -1,5 +1,5 @@
 diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
-index 0218c36..0897134 100644
+index 0218c36b..08971344 100644
 --- a/packages/rrweb-snapshot/src/index.ts
 +++ b/packages/rrweb-snapshot/src/index.ts
 @@ -9,6 +9,8 @@ import snapshot, {
@@ -19,7 +19,7 @@ index 0218c36..0897134 100644
 +  _isBlockedInContext,
  };
 diff --git a/packages/rrweb-snapshot/src/snapshot-utils.ts b/packages/rrweb-snapshot/src/snapshot-utils.ts
-index 33455e2..a4e15cb 100644
+index 33455e21..a4e15cba 100644
 --- a/packages/rrweb-snapshot/src/snapshot-utils.ts
 +++ b/packages/rrweb-snapshot/src/snapshot-utils.ts
 @@ -12,6 +12,7 @@ export {
@@ -31,7 +31,7 @@ index 33455e2..a4e15cb 100644
    stringifyStylesheet,
    getInputType,
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index 26c3521..2d236d7 100644
+index 26c35212..4fb4b71a 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -3,6 +3,7 @@ import type {
@@ -138,7 +138,7 @@ index 26c3521..2d236d7 100644
  export function classMatchesRegex(
    node: Node | null,
    regex: RegExp,
-@@ -263,47 +314,125 @@ export function classMatchesRegex(
+@@ -263,47 +314,141 @@ export function classMatchesRegex(
    return classMatchesRegex(dom.parentNode(node), regex, checkAncestors);
  }
  
@@ -164,6 +164,14 @@ index 26c3521..2d236d7 100644
 +  distance = 0,
 +): number {
 +  if (!node) return -1;
++  // A ShadowRoot is a fragment, not an element: step through it to its host so a mask/unmask mark on the
++  // host governs the shadow content too (otherwise the walk dies at the boundary and masked text leaks).
++  if (isShadowRoot(node)) {
++    const host = dom.host(node);
++    return host
++      ? distanceToMatch(host, matchPredicate, limit, distance + 1)
++      : -1;
++  }
 +  if (node.nodeType !== node.ELEMENT_NODE) return -1;
 +  if (distance > limit) return -1;
 +  if (matchPredicate(node)) return distance;
@@ -233,10 +241,18 @@ index 26c3521..2d236d7 100644
 -        if (el.closest(`.${maskTextClass}`)) return true;
 -      } else {
 -        if (el.classList.contains(maskTextClass)) return true;
-+    const el: HTMLElement | null =
++    let el: HTMLElement | null =
 +      node.nodeType === node.ELEMENT_NODE
 +        ? (node as HTMLElement)
 +        : dom.parentElement(node);
++    if (el === null) {
++      // A text node placed directly in a shadow root has no parent ELEMENT: its context is the host.
++      const parent = dom.parentNode(node);
++      el =
++        parent && isShadowRoot(parent)
++          ? (dom.host(parent) as HTMLElement | null)
++          : null;
++    }
 +    if (el === null) return false;
 +
 +    let maskDistance = -1;
@@ -292,7 +308,7 @@ index 26c3521..2d236d7 100644
  }
  
  // https://stackoverflow.com/a/36155560
-@@ -392,11 +521,14 @@ function serializeNode(
+@@ -392,11 +537,14 @@ function serializeNode(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -307,7 +323,7 @@ index 26c3521..2d236d7 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -413,11 +545,14 @@ function serializeNode(
+@@ -413,11 +561,14 @@ function serializeNode(
      mirror,
      blockClass,
      blockSelector,
@@ -322,7 +338,7 @@ index 26c3521..2d236d7 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -454,9 +589,12 @@ function serializeNode(
+@@ -454,9 +605,12 @@ function serializeNode(
          doc,
          blockClass,
          blockSelector,
@@ -335,7 +351,7 @@ index 26c3521..2d236d7 100644
          dataURLOptions,
          inlineImages,
          recordCanvas,
-@@ -544,9 +682,12 @@ function serializeElementNode(
+@@ -544,9 +698,12 @@ function serializeElementNode(
      doc: Document;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -348,7 +364,7 @@ index 26c3521..2d236d7 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -562,9 +703,12 @@ function serializeElementNode(
+@@ -562,9 +719,12 @@ function serializeElementNode(
      doc,
      blockClass,
      blockSelector,
@@ -361,7 +377,7 @@ index 26c3521..2d236d7 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -572,7 +716,12 @@ function serializeElementNode(
+@@ -572,7 +732,12 @@ function serializeElementNode(
      newlyAddedElement = false,
      rootId,
    } = options;
@@ -375,7 +391,7 @@ index 26c3521..2d236d7 100644
    const tagName = getValidTagName(n);
    let attributes: attributes = {};
    const len = n.attributes.length;
-@@ -584,6 +733,8 @@ function serializeElementNode(
+@@ -584,6 +749,8 @@ function serializeElementNode(
          tagName,
          toLowerCase(attr.name),
          attr.value,
@@ -384,11 +400,21 @@ index 26c3521..2d236d7 100644
        );
      }
    }
-@@ -625,13 +776,15 @@ function serializeElementNode(
-       attributes.type !== 'button' &&
-       value
-     ) {
+@@ -618,21 +785,27 @@ function serializeElementNode(
+   if (['input', 'textarea', 'select'].includes(tagName)) {
+     const value = (n as HTMLInputElement | HTMLTextAreaElement).value;
+     const checked = (n as HTMLInputElement).checked;
+-    if (
++    const isValueField =
+       attributes.type !== 'radio' &&
+       attributes.type !== 'checkbox' &&
+       attributes.type !== 'submit' &&
+-      attributes.type !== 'button' &&
+-      value
+-    ) {
 -      attributes.value = maskInputValue({
++      attributes.type !== 'button';
++    if (isValueField && value) {
 +      // `unmaskInputSelector` opts an input out of value masking — never a sensitive one (resolveInputValue).
 +      attributes.value = resolveInputValue({
          element: n,
@@ -399,9 +425,15 @@ index 26c3521..2d236d7 100644
          maskInputFn,
 +        unmaskInputSelector,
        });
++    } else if (isValueField) {
++      // The live value is empty (the user cleared the field), so the copied `value` ATTRIBUTE is the
++      // server-rendered default: it is neither what the page shows nor masked. Drop it, or a cleared
++      // field (a password included) replays its default in the clear.
++      delete attributes.value;
      } else if (checked) {
        attributes.checked = checked;
-@@ -928,15 +1081,20 @@ export function serializeNodeWithId(
+     }
+@@ -928,15 +1101,20 @@ export function serializeNodeWithId(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -423,7 +455,7 @@ index 26c3521..2d236d7 100644
      slimDOMOptions: SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      keepIframeSrcFn?: KeepIframeSrcFn;
-@@ -962,13 +1120,19 @@ export function serializeNodeWithId(
+@@ -962,13 +1140,19 @@ export function serializeNodeWithId(
      mirror,
      blockClass,
      blockSelector,
@@ -443,7 +475,7 @@ index 26c3521..2d236d7 100644
      slimDOMOptions,
      dataURLOptions = {},
      inlineImages = false,
-@@ -982,30 +1146,32 @@ export function serializeNodeWithId(
+@@ -982,30 +1166,32 @@ export function serializeNodeWithId(
      newlyAddedElement = false,
      cssCaptured = false,
    } = options;
@@ -487,7 +519,7 @@ index 26c3521..2d236d7 100644
      dataURLOptions,
      inlineImages,
      recordCanvas,
-@@ -1046,8 +1212,12 @@ export function serializeNodeWithId(
+@@ -1046,8 +1232,12 @@ export function serializeNodeWithId(
      onSerialize(n);
    }
    let recordChild = !skipChild;
@@ -501,7 +533,7 @@ index 26c3521..2d236d7 100644
      // this property was not needed in replay side
      delete serializedNode.needBlock;
      const shadowRootEl = dom.shadowRoot(n);
-@@ -1072,14 +1242,19 @@ export function serializeNodeWithId(
+@@ -1072,14 +1262,19 @@ export function serializeNodeWithId(
        mirror,
        blockClass,
        blockSelector,
@@ -522,7 +554,7 @@ index 26c3521..2d236d7 100644
        slimDOMOptions,
        dataURLOptions,
        inlineImages,
-@@ -1137,11 +1312,23 @@ export function serializeNodeWithId(
+@@ -1137,11 +1332,23 @@ export function serializeNodeWithId(
    if (
      serializedNode.type === NodeType.Element &&
      serializedNode.tagName === 'iframe' &&
@@ -547,7 +579,7 @@ index 26c3521..2d236d7 100644
          const iframeDoc = (n as HTMLIFrameElement).contentDocument;
          if (iframeDoc && onIframeLoad) {
            const serializedIframeNode = serializeNodeWithId(iframeDoc, {
-@@ -1149,14 +1336,19 @@ export function serializeNodeWithId(
+@@ -1149,14 +1356,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -568,7 +600,7 @@ index 26c3521..2d236d7 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1201,14 +1393,19 @@ export function serializeNodeWithId(
+@@ -1201,14 +1413,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -589,7 +621,7 @@ index 26c3521..2d236d7 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1243,12 +1440,18 @@ function snapshot(
+@@ -1243,12 +1460,18 @@ function snapshot(
      mirror?: Mirror;
      blockClass?: string | RegExp;
      blockSelector?: string | null;
@@ -608,7 +640,7 @@ index 26c3521..2d236d7 100644
      slimDOM?: 'all' | boolean | SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      inlineImages?: boolean;
-@@ -1272,14 +1475,20 @@ function snapshot(
+@@ -1272,14 +1495,20 @@ function snapshot(
      mirror = new Mirror(),
      blockClass = 'rr-block',
      blockSelector = null,
@@ -629,7 +661,15 @@ index 26c3521..2d236d7 100644
      slimDOM = false,
      dataURLOptions,
      preserveWhiteSpace,
-@@ -1322,13 +1531,19 @@ function snapshot(
+@@ -1309,6 +1538,7 @@ function snapshot(
+           textarea: true,
+           select: true,
+           password: true,
++          hidden: true,
+         }
+       : maskAllInputs === false
+       ? {
+@@ -1322,13 +1552,19 @@ function snapshot(
      mirror,
      blockClass,
      blockSelector,
@@ -650,10 +690,19 @@ index 26c3521..2d236d7 100644
      dataURLOptions,
      inlineImages,
 diff --git a/packages/rrweb-snapshot/src/types.ts b/packages/rrweb-snapshot/src/types.ts
-index 83b50e2..842ea8c 100644
+index 83b50e26..e93e1332 100644
 --- a/packages/rrweb-snapshot/src/types.ts
 +++ b/packages/rrweb-snapshot/src/types.ts
-@@ -68,6 +68,11 @@ export type SlimDOMOptions = Partial<{
+@@ -47,6 +47,8 @@ export type MaskInputOptions = Partial<{
+   textarea: boolean;
+   select: boolean;
+   password: boolean;
++  // anti-forgery / CSRF tokens and other server state ride in hidden inputs
++  hidden: boolean;
+ }>;
+ 
+ export type SlimDOMOptions = Partial<{
+@@ -68,6 +70,11 @@ export type SlimDOMOptions = Partial<{
  
  export type MaskTextFn = (text: string, element: HTMLElement | null) => string;
  export type MaskInputFn = (text: string, element: HTMLElement) => string;
@@ -666,7 +715,7 @@ index 83b50e2..842ea8c 100644
  export type KeepIframeSrcFn = (src: string) => boolean;
  
 diff --git a/packages/rrweb-snapshot/src/utils.ts b/packages/rrweb-snapshot/src/utils.ts
-index 2f19e95..557f868 100644
+index 2f19e952..557f8687 100644
 --- a/packages/rrweb-snapshot/src/utils.ts
 +++ b/packages/rrweb-snapshot/src/utils.ts
 @@ -264,6 +264,57 @@ export function createMirror(): Mirror {
@@ -809,7 +858,7 @@ index 2f19e95..557f868 100644
    return str.toLowerCase() as unknown as Lowercase<T>;
  }
 diff --git a/packages/rrweb/src/record/iframe-manager.ts b/packages/rrweb/src/record/iframe-manager.ts
-index edff63d..032cec0 100644
+index edff63d7..032cec02 100644
 --- a/packages/rrweb/src/record/iframe-manager.ts
 +++ b/packages/rrweb/src/record/iframe-manager.ts
 @@ -34,6 +34,18 @@ export class IframeManager {
@@ -1015,7 +1064,7 @@ index edff63d..032cec0 100644
      const transformedEvent = this.transformCrossOriginEvent(
        iframeEl,
 diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
-index 2caa88a..9dfb100 100644
+index 2caa88aa..35ec5a6a 100644
 --- a/packages/rrweb/src/record/index.ts
 +++ b/packages/rrweb/src/record/index.ts
 @@ -14,6 +14,7 @@ import {
@@ -1048,7 +1097,15 @@ index 2caa88a..9dfb100 100644
      maskTextFn,
      hooks,
      packFn,
-@@ -276,17 +283,26 @@ function record<T = eventWithTime>(
+@@ -156,6 +163,7 @@ function record<T = eventWithTime>(
+           textarea: true,
+           select: true,
+           password: true,
++          hidden: true,
+         }
+       : _maskInputOptions !== undefined
+       ? _maskInputOptions
+@@ -276,17 +284,26 @@ function record<T = eventWithTime>(
        },
      });
  
@@ -1078,7 +1135,7 @@ index 2caa88a..9dfb100 100644
    });
  
    /**
-@@ -316,18 +332,25 @@ function record<T = eventWithTime>(
+@@ -316,18 +333,25 @@ function record<T = eventWithTime>(
    });
  
    const shadowDomManager = new ShadowDomManager({
@@ -1104,7 +1161,7 @@ index 2caa88a..9dfb100 100644
        recordCanvas,
        inlineImages,
        sampling,
-@@ -368,12 +391,18 @@ function record<T = eventWithTime>(
+@@ -368,12 +392,18 @@ function record<T = eventWithTime>(
        mirror,
        blockClass,
        blockSelector,
@@ -1123,7 +1180,7 @@ index 2caa88a..9dfb100 100644
        slimDOM: slimDOMOptions,
        dataURLOptions,
        recordCanvas,
-@@ -391,8 +420,9 @@ function record<T = eventWithTime>(
+@@ -391,8 +421,9 @@ function record<T = eventWithTime>(
          }
        },
        onIframeLoad: (iframe, childSn) => {
@@ -1135,7 +1192,7 @@ index 2caa88a..9dfb100 100644
        },
        onStylesheetLoad: (linkEl, childSn) => {
          stylesheetManager.attachLinkElement(linkEl, childSn);
-@@ -429,11 +459,21 @@ function record<T = eventWithTime>(
+@@ -429,11 +460,21 @@ function record<T = eventWithTime>(
      const handlers: listenerHandler[] = [];
  
      const observe = (doc: Document) => {
@@ -1159,7 +1216,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source,
-@@ -441,16 +481,16 @@ function record<T = eventWithTime>(
+@@ -441,16 +482,16 @@ function record<T = eventWithTime>(
                },
              }),
            mouseInteractionCb: (d) =>
@@ -1179,7 +1236,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.ViewportResize,
-@@ -458,7 +498,7 @@ function record<T = eventWithTime>(
+@@ -458,7 +499,7 @@ function record<T = eventWithTime>(
                },
              }),
            inputCb: (v) =>
@@ -1188,7 +1245,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Input,
-@@ -466,7 +506,7 @@ function record<T = eventWithTime>(
+@@ -466,7 +507,7 @@ function record<T = eventWithTime>(
                },
              }),
            mediaInteractionCb: (p) =>
@@ -1197,7 +1254,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.MediaInteraction,
-@@ -474,7 +514,7 @@ function record<T = eventWithTime>(
+@@ -474,7 +515,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleSheetRuleCb: (r) =>
@@ -1206,7 +1263,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleSheetRule,
-@@ -482,7 +522,7 @@ function record<T = eventWithTime>(
+@@ -482,7 +523,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleDeclarationCb: (r) =>
@@ -1215,7 +1272,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleDeclaration,
-@@ -491,7 +531,7 @@ function record<T = eventWithTime>(
+@@ -491,7 +532,7 @@ function record<T = eventWithTime>(
              }),
            canvasMutationCb: wrappedCanvasMutationEmit,
            fontCb: (p) =>
@@ -1224,7 +1281,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Font,
-@@ -499,7 +539,7 @@ function record<T = eventWithTime>(
+@@ -499,7 +540,7 @@ function record<T = eventWithTime>(
                },
              }),
            selectionCb: (p) => {
@@ -1233,7 +1290,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Selection,
-@@ -508,7 +548,7 @@ function record<T = eventWithTime>(
+@@ -508,7 +549,7 @@ function record<T = eventWithTime>(
              });
            },
            customElementCb: (c) => {
@@ -1242,7 +1299,7 @@ index 2caa88a..9dfb100 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.CustomElement,
-@@ -521,6 +561,9 @@ function record<T = eventWithTime>(
+@@ -521,6 +562,9 @@ function record<T = eventWithTime>(
            ignoreSelector,
            maskTextClass,
            maskTextSelector,
@@ -1252,7 +1309,7 @@ index 2caa88a..9dfb100 100644
            maskInputOptions,
            inlineStylesheet,
            sampling,
-@@ -531,9 +574,12 @@ function record<T = eventWithTime>(
+@@ -531,9 +575,12 @@ function record<T = eventWithTime>(
            collectFonts,
            doc,
            maskInputFn,
@@ -1265,7 +1322,7 @@ index 2caa88a..9dfb100 100644
            slimDOMOptions,
            dataURLOptions,
            mirror,
-@@ -550,7 +596,7 @@ function record<T = eventWithTime>(
+@@ -550,7 +597,7 @@ function record<T = eventWithTime>(
                  observer: p.observer!,
                  options: p.options,
                  callback: (payload: object) =>
@@ -1275,7 +1332,7 @@ index 2caa88a..9dfb100 100644
                      data: {
                        plugin: p.name,
 diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
-index 4c76dfb..deaf5cb 100644
+index 4c76dfb4..deaf5cb2 100644
 --- a/packages/rrweb/src/record/mutation.ts
 +++ b/packages/rrweb/src/record/mutation.ts
 @@ -5,7 +5,7 @@ import {
@@ -1419,7 +1476,7 @@ index 4c76dfb..deaf5cb 100644
            if (attributeName === 'style') {
              const old = this.doc.createElement('span');
 diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
-index 755cef9..46ed276 100644
+index 755cef93..46ed276a 100644
 --- a/packages/rrweb/src/record/observer.ts
 +++ b/packages/rrweb/src/record/observer.ts
 @@ -1,6 +1,5 @@
@@ -1480,7 +1537,7 @@ index 755cef9..46ed276 100644
            type,
            id: mirror.getId(target as Node),
 diff --git a/packages/rrweb/src/record/shadow-dom-manager.ts b/packages/rrweb/src/record/shadow-dom-manager.ts
-index 94dd508..187f047 100644
+index 94dd5084..187f0479 100644
 --- a/packages/rrweb/src/record/shadow-dom-manager.ts
 +++ b/packages/rrweb/src/record/shadow-dom-manager.ts
 @@ -30,13 +30,17 @@ export class ShadowDomManager {
@@ -1542,7 +1599,7 @@ index 94dd508..187f047 100644
          shadowRoot.adoptedStyleSheets &&
          shadowRoot.adoptedStyleSheets.length > 0
 diff --git a/packages/rrweb/src/record/stylesheet-manager.ts b/packages/rrweb/src/record/stylesheet-manager.ts
-index 8656c09..34db59d 100644
+index 8656c09c..34db59d1 100644
 --- a/packages/rrweb/src/record/stylesheet-manager.ts
 +++ b/packages/rrweb/src/record/stylesheet-manager.ts
 @@ -14,11 +14,15 @@ export class StylesheetManager {
@@ -1570,7 +1627,7 @@ index 8656c09..34db59d 100644
        this.mutationCb({
          adds: [],
 diff --git a/packages/rrweb/src/utils.ts b/packages/rrweb/src/utils.ts
-index bd1f7e0..59a49d1 100644
+index bd1f7e02..59a49d1c 100644
 --- a/packages/rrweb/src/utils.ts
 +++ b/packages/rrweb/src/utils.ts
 @@ -11,7 +11,12 @@ import type {
