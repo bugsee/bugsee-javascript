@@ -4,7 +4,7 @@ Prebuilt record-only bundle of the Bugsee-hardened rrweb fork. `@bugsee/rrweb` i
 
 ## Provenance
 
-- Source of the CURRENT `record.js`: local merge `bugsee-port-2.4.0` (`2c269a465272d01f3ebc28c0c83d9faf9d4ed527`). **Not pushed to `bugsee/rrweb`** (403: Cursor GitHub App is installed only on `bugsee/bugsee-javascript`). The SHA is a local merge of upstream tag `rrweb@2.4.0` into `bugsee-port-2.2.2`; it is not reachable on the remote. The record-path delta against `rrweb@2.4.0` is `bugsee-port-2.4.0.record-path.patch` in this directory so a later bump can re-apply the hardening without that checkout.
+- Source of the CURRENT `record.js`: local merge `bugsee-port-2.4.0` (`2c269a465272d01f3ebc28c0c83d9faf9d4ed527`). **Not pushed to `bugsee/rrweb`** (403: Cursor GitHub App is installed only on `bugsee/bugsee-javascript`). The SHA is a local merge of upstream tag `rrweb@2.4.0` into `bugsee-port-2.2.2`; it is not reachable on the remote. The record-path delta against `rrweb@2.4.0` is `bugsee-port-2.4.0.record-path.patch` in this directory (record sources, snapshot, utils, and `packages/rrweb/src/types.ts` so a later bump typechecks) so the hardening can be re-applied without that checkout.
   - merge of upstream tag `rrweb@2.4.0` into `bugsee-port-2.2.2`
   - P4 iframe-block kept over the weaker upstream #1964 check
   - media-element guard (from 2.2.1) uses `AUDIO`/`VIDEO` `nodeName` (cross-realm; upstream `instanceof HTMLMediaElement` dropped iframe media)
