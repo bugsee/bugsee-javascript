@@ -1,4 +1,4 @@
-import { describeValue } from '@bugsee/util';
+import { describeValue, reportGuarded } from '@bugsee/util';
 import type { OutgoingRequest, RequestDecorator } from './request-decorator';
 import {
   type BugseeTraceState,
@@ -141,13 +141,8 @@ function compileTargets(
   list: unknown,
   onError: ((error: unknown) => void) | undefined,
 ): AllowTarget[] {
-  const report = (message: string): void => {
-    try {
-      onError?.(new Error(message));
-    } catch {
-      /* a throwing sink must not break creating the decorator */
-    }
-  };
+  // a throwing or rejecting sink must not break creating the decorator
+  const report = (message: string): void => reportGuarded(onError, new Error(message));
   if (list === undefined) {
     return [];
   }

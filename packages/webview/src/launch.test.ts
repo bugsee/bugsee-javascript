@@ -34,6 +34,12 @@ import {
 } from './launch';
 import { SECURE_INPUT_SELECTOR } from './obscuring-source';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
 // A passthrough spy, so the wiring of the opaque-error attribution's network source is observable.
 vi.mock('@bugsee/browser', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bugsee/browser')>();
@@ -2633,6 +2639,38 @@ describe('launch (webview)', () => {
     expect(said('flush')).toBe(true);
     // The real session is still running — the refusal was not merely cosmetic.
     expect(first.isLaunched()).toBe(true);
+  });
+
+  it('a repeat launch told to an onError that throws, or that rejects: launch never throws, nothing is left unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      const told: string[] = [];
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (e: unknown): void => {
+          told.push((e as Error).message);
+          throw new Error('sink throws');
+        },
+        async (e: unknown): Promise<void> => {
+          told.push((e as Error).message);
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const carrier: Record<string, unknown> = {};
+        setCarrierClient({ isLaunched: () => true } as never, carrier);
+        setCarrierStatus(BugseeStatus.Launched, carrier);
+        expect(() => launch('tok', baseOptions({ carrier, onError }))).not.toThrow();
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told.filter((m) => m.includes('more than once'))).toHaveLength(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('a repeat launch from a FOREIGN module copy returns an inert client, never undefined', () => {

@@ -10,6 +10,21 @@ import {
 } from './span';
 import { createTransactionStore } from './transaction-store';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
+/** A macrotask later, through the runtime's timer (no Node or DOM types here). */
+const later = (ms: number): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }).setTimeout(
+      resolve,
+      ms,
+    ),
+  );
+
 const fixedClock: Clock = { wallNow: () => 1000, monotonicNow: () => 0 };
 
 describe('createPerformanceController', () => {
@@ -403,6 +418,36 @@ describe('createPerformanceController — the injectable active-span store', () 
     }).not.toThrow();
     expect(() => api.getActiveSpan()).not.toThrow();
     expect(() => txn.finish('OK')).not.toThrow();
+  });
+
+  it('a degraded slot told to an onError that REJECTS leaves no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // a plain async function: a `vi.fn` would attach its own handlers to the promise it returns
+      const onError = async (): Promise<void> => {
+        told++;
+        throw new Error('sink rejects');
+      };
+      const broken = (): never => {
+        throw new Error('custom store broken');
+      };
+      const api = createPerformanceController({
+        clock: fixedClock,
+        store: createTransactionStore(),
+        activeSpanStore: { get: broken, set: broken, clear: broken },
+        onError,
+      });
+      api.getActiveSpan();
+      await later(20);
+      expect(told).toBeGreaterThanOrEqual(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('a store returning a HOSTILE transaction never throws out of the naming seams either', () => {

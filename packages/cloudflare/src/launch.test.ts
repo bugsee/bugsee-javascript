@@ -2,6 +2,12 @@ import * as edge from '@bugsee/vercel-edge';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launch } from './launch';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
 // The Cloudflare launch is a thin wrapper over @bugsee/vercel-edge's launchEdge — spy on launchEdge and assert
 // the delegation contract (platformType default 'workers' + option threading + return). The full edge behavior
 // (capture → bundle → upload, platformType reaching the environment) is covered in @bugsee/vercel-edge.
@@ -156,6 +162,32 @@ describe('launch (Cloudflare) — tenant partitioning', () => {
       launch('tok', { partitionCaptureByTenant: false, carrier: {}, onError }),
     ).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('the opt-out warning told to an onError that REJECTS leaves no rejection unhandled; launchEdge is handed a guarded sink', async () => {
+    const spy = vi.spyOn(edge, 'launchEdge').mockReturnValue({} as edge.Bugsee);
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // a plain async function: a `vi.fn` would attach its own handlers to the promise it returns
+      const onError = async (): Promise<void> => {
+        told++;
+        throw new Error('the host sink rejects');
+      };
+      launch('tok', { partitionCaptureByTenant: false, carrier: {}, onError });
+      const handed = spy.mock.calls[0]?.[1]?.onError;
+      expect(handed).toBeTypeOf('function');
+      expect(handed).not.toBe(onError);
+      expect(() => handed?.(new Error('from the edge launch'))).not.toThrow();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('the default, true and an explicit undefined do not warn', () => {

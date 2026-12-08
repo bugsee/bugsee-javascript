@@ -210,6 +210,45 @@ describe('createElectronMainReceiver — report routing + listener containment',
     ).not.toThrow();
     expect(String(errors[0])).toContain('join boom');
   });
+
+  // The application's onError is called from inside Electron's IPC dispatch: its own throw, or its rejection, must not escape either.
+  it('an onError that throws, or that rejects, never escapes the listener nor leaves a rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const { ipcMain, send } = ipc();
+        createElectronMainReceiver({
+          ipcMain,
+          store: {
+            add: () => {
+              throw new Error('store boom');
+            },
+          },
+          onError,
+        }).start();
+        expect(() => send(JSON.stringify({ k: 'entry', t: 'log', p: {} }))).not.toThrow();
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
 });
 
 describe('createElectronMainReceiver — one visual lane per window', () => {

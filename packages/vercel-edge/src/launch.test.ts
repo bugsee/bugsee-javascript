@@ -902,7 +902,11 @@ describe('launchEdge — injected seams reach their destination', () => {
     const clientSpy = vi.spyOn(core, 'createClient');
     launchTracked('tok', baseOptions({ scheduler: inertScheduler, onError }));
     expect(clientSpy.mock.calls[0]?.[0]?.scheduler).toBe(inertScheduler);
-    expect(clientSpy.mock.calls[0]?.[0]?.onError).toBe(onError);
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect(clientSpy.mock.calls[0]?.[0]?.onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (clientSpy.mock.calls[0]?.[0]?.onError as (error: unknown) => void)(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
   });
 
   it('omits the seams entirely when they are not supplied (core keeps its own defaults)', () => {
@@ -925,7 +929,11 @@ describe('launchEdge — injected seams reach their destination', () => {
     const spy = vi.spyOn(core, 'createPartitionedCaptureStore');
     launchTracked('tok', baseOptions({ partitionCaptureByTenant: true, onError }));
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[0]?.onError).toBe(onError);
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect(spy.mock.calls[0]?.[0]?.onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (spy.mock.calls[0]?.[0]?.onError as (error: unknown) => void)(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
   });
 
   it('warns THROUGH the injected logger when AsyncLocalStorage cannot be probed', () => {

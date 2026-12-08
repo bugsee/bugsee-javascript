@@ -250,7 +250,11 @@ describe('launch — captureDiskSpace disk-pressure protection (C7)', () => {
     hooks.onWriteFailure(new Error('EPERM')); // not out-of-space: ignored
     hooks.onWriteRecovered();
     expect(h.pressure().level()).toBe('normal');
-    expect(hooks.onError).toBe(onError); // host reporting is untouched
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect(hooks.onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (hooks.onError as (error: unknown) => void)(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
   });
 
   it("wires the OFF-THREAD ring writer's health hooks the same way (captureWriter: 'worker')", async () => {

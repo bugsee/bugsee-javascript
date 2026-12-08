@@ -958,6 +958,45 @@ describe('bugsee umbrella launch', () => {
       expect(result.errors[0]?.message).toContain(kind);
       expect(result.bugseeGotBatch).toBe(true); // Bugsee still receives its own batch
     });
+
+    it('an invalid value told to an onError that throws, or that rejects: launch still resolves, nothing left unhandled', async () => {
+      const unhandled: unknown[] = [];
+      const listen = (reason: unknown): void => void unhandled.push(reason);
+      process.on('unhandledRejection', listen);
+      try {
+        const told: string[] = [];
+        // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+        const sinks = [
+          (error: unknown): void => {
+            told.push((error as Error).message);
+            throw new Error('sink throws');
+          },
+          async (error: unknown): Promise<void> => {
+            told.push((error as Error).message);
+            throw new Error('sink rejects');
+          },
+        ];
+        for (const onError of sinks) {
+          const { scheduler } = fakeScheduler();
+          const transport = vi.fn<HttpTransport>(async () => ({
+            status: 200,
+            headers: {},
+            body: jsonBody({ access_token: 'tok' }),
+          }));
+          await track(
+            await launch(
+              'tok',
+              base({ carrier: {}, scheduler, transport, onError, otelExportUrl: 5 as never }),
+            ),
+          );
+        }
+        await new Promise((r) => setTimeout(r, 20));
+        expect(told.filter((m) => m.includes('otelExportUrl'))).toHaveLength(2);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', listen);
+      }
+    });
   });
 
   it('produce-tee: an OTLP failure surfaces to onError, but Bugsee still receives the batch', async () => {

@@ -3,7 +3,9 @@
 // store, merging all renderers + the main process's own capture into ONE rolling timeline / one bundle.
 // Entry timestamps are already wall-clock unix-ms (shared OS clock), so they're directly comparable across
 // processes — no re-basing needed. `electron` is taken as plain args (no dependency; fully testable).
+
 import type { StoredEntry } from '@bugsee/core';
+import { reportGuarded } from '@bugsee/util';
 import { BUGSEE_STREAM_CHANNEL } from './preload-bridge';
 import {
   type DecodedReport,
@@ -92,7 +94,7 @@ export function createElectronMainReceiver(
       });
       options.onEntry?.(decoded, windowId);
     } catch (error) {
-      options.onError?.(error);
+      reportGuarded(options.onError, error); // the application's sink, inside Electron's IPC dispatch: contained too
     }
   };
 

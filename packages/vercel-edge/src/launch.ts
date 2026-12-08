@@ -48,7 +48,7 @@ import {
   withTransportHeaders,
 } from '@bugsee/core';
 import { BugseeOption, type RuntimeType } from '@bugsee/protocol';
-import { describeValue, reportGuarded } from '@bugsee/util';
+import { describeValue, reportGuarded, withGuardedOnError } from '@bugsee/util';
 import { createEdgeAppIdentity, EDGE_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import { createDeferredTimers, retryOnAdd } from './deferred-timers';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
@@ -245,7 +245,10 @@ const internalTagged = (transport: HttpTransport): HttpTransport =>
   withTransportHeaders(transport, { 'x-bugsee-internal': '1' });
 
 /** Launch the edge SDK. A per-isolate singleton (a repeat call is ignored). Returns the started client. */
-export function launchEdge(appToken: string, options: BugseeEdgeLaunchOptions = {}): Bugsee {
+export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions = {}): Bugsee {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   // A missing / empty / non-string token must not crash the host at startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {

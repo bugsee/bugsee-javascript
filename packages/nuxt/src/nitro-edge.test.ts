@@ -247,6 +247,35 @@ describe('installBugseeNitroEdge — the flush deadline', () => {
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
   });
 
+  it('the abandoned-flush report told to an onError that REJECTS leaves no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // a plain async function: a `vi.fn` would attach its own handlers to the promise it returns
+      const onError = async (): Promise<void> => {
+        told++;
+        throw new Error('sink rejects');
+      };
+      const client = {
+        logException: vi.fn(async () => ({ ok: true }) as const),
+        flush: vi.fn(async () => false), // abandoned on the deadline
+      };
+      launchEdge.mockReturnValue(client);
+      const { drain } = captureWaitUntil();
+      const { nitroApp, fireError } = fakeNitro();
+      installBugseeNitroEdge(nitroApp, { appToken: 'tok', onError });
+      fireError(Object.assign(new Error('boom'), { statusCode: 500 }));
+      await drain();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
+
   it('lets the caller choose the deadline via flushTimeoutMs', async () => {
     const client = fakeClient();
     launchEdge.mockReturnValue(client);

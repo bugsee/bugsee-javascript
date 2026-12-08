@@ -93,7 +93,7 @@ import {
 } from '@bugsee/core';
 import { BugseeOption, type EnvironmentEnvelope, TraceName } from '@bugsee/protocol';
 import { applicationTrackerFor } from '@bugsee/trackers/browser';
-import { reportGuarded } from '@bugsee/util';
+import { reportGuarded, withGuardedOnError } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
 import type { WindowEvents } from './detection-providers';
 import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
@@ -764,8 +764,11 @@ function producerOwnedNames(withUrl: boolean, withCapture: boolean): ReadonlySet
 // (a client already owns the slot) leaves the state alone.
 export async function launchCore(
   appToken: string,
-  options: BugseeLaunchOptions = {},
+  rawOptions: BugseeLaunchOptions = {},
 ): Promise<LaunchResult> {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {

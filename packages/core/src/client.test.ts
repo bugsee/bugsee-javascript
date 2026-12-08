@@ -57,6 +57,21 @@ import {
 } from './transport';
 import type { TriggerPipeline } from './trigger-pipeline';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
+/** A macrotask later, through the runtime's timer (no Node or DOM types here). */
+const later = (ms: number): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }).setTimeout(
+      resolve,
+      ms,
+    ),
+  );
+
 /** Test-only service token (mirrors how a real contract exports its token). */
 const Svc = serviceToken<{ v: number }>('svc');
 
@@ -3360,6 +3375,36 @@ describe('createClient — upload (manual report)', () => {
         .filter((f: { type: string }) => f.type === 'attachment')
         .map((f: { name: string }) => f.name),
     ).toEqual(['ok']);
+  });
+
+  // An `async` onError (or one returning any thenable) that rejects: the rejection is absorbed, never unhandled in the host.
+  it('an onError that REJECTS: the diagnostic is told, and no rejection is left unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      const { uploadPipeline } = fakeUpload();
+      // A plain function, not `vi.fn`: a mock attaches its own handlers to the promise it returns (`settledResults`).
+      const told: unknown[] = [];
+      const onError = async (e: unknown): Promise<void> => {
+        told.push(e);
+        throw new Error('async sink');
+      };
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      client.setReportHandler({
+        after: () => {
+          throw new Error('after boom');
+        },
+      });
+      const result = await client.upload({ summary: 'x' });
+      expect(result.ok).toBe(true);
+      expect(told).toEqual([expect.objectContaining({ message: 'after boom' })]);
+      await later(20);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('delivers the report for a plain-JS attachment with a non-string fileName', async () => {

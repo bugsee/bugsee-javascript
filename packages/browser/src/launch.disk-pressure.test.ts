@@ -397,7 +397,11 @@ describe('launch — disk-pressure protection (C7)', () => {
     };
     const pressure = client.getService(DiskPressureToken);
     expect(given.diskPressure).toBe(pressure);
-    expect(given.onError).toBe(onError); // host reporting is untouched
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect(given.onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (given.onError as (error: unknown) => void)(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
     given.onWriteFailure(Object.assign(new Error('quota'), { name: 'QuotaExceededError' }));
     expect(pressure.level()).toBe('none');
     h.state.quota = 900 * MB;

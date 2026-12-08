@@ -4,6 +4,7 @@ import {
   type BugseeClient,
   ClockToken,
   type HttpTransport,
+  reportGuarded,
   resolveLaunchOptions,
   SchedulerToken,
 } from '@bugsee/core';
@@ -174,15 +175,13 @@ function resolveOtlpUrl(
         ? (value as { href: string }).href
         : undefined;
   if (text === undefined) {
-    try {
-      onError?.(
-        new Error(
-          `otelExportUrl must be a string or a URL (got ${typeof value}); no OTLP exporter is configured`,
-        ),
-      );
-    } catch {
-      /* a throwing onError must not break launch */
-    }
+    // a throwing or rejecting onError must not break launch
+    reportGuarded(
+      onError,
+      new Error(
+        `otelExportUrl must be a string or a URL (got ${typeof value}); no OTLP exporter is configured`,
+      ),
+    );
     return undefined;
   }
   const trimmed = text.trim();

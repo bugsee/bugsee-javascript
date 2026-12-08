@@ -158,7 +158,7 @@ export function createElectronMainControl(
         options.onRendererLeft?.(id);
       }
     } catch (error) {
-      options.onError?.(error);
+      reportGuarded(options.onError, error);
     }
   };
 

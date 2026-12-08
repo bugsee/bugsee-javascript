@@ -1233,4 +1233,44 @@ describe('onRendererLeft', () => {
     expect(() => destroyed[0]?.()).not.toThrow();
     expect(control.rendererCount).toBe(0);
   });
+
+  it('a throwing onRendererLeft told to an onError that throws, or that rejects: nothing escapes, nothing is left unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const ipc = fakeIpcMain();
+        const control = createElectronMainControl({
+          ipcMain: ipc.ipcMain,
+          sessionId: 's1',
+          onRendererLeft: () => {
+            throw new Error('host broke');
+          },
+          onError,
+        });
+        control.start();
+        ipc.emit(BUGSEE_HELLO_CHANNEL, { sender: fakeSender(2).sender }, encodeHello());
+        expect(() => control.rendererGone(2)).not.toThrow();
+        expect(control.rendererCount).toBe(0);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
 });

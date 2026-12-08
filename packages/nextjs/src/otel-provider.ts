@@ -333,7 +333,7 @@ export async function attachBugseeOtelProvider(
   try {
     mods = await (options.load ? options.load() : defaultLoad(options.onError));
   } catch (error) {
-    options.onError?.(error);
+    reportGuarded(options.onError, error); // the application's sink: its throw or rejection never becomes ours
     return 'unavailable';
   }
   if (mods === undefined) {
@@ -357,7 +357,8 @@ export async function attachBugseeOtelProvider(
     if (mods.setGlobalTracerProvider(provider)) return 'registered';
     // First-wins: someone (e.g. @vercel/otel) already owns the slot. Don't clobber — tell the user how to
     // feed Next's spans into Bugsee via their existing provider instead.
-    options.onError?.(
+    reportGuarded(
+      options.onError,
       new Error(
         'Bugsee: an OpenTelemetry TracerProvider is already registered — kept it and did not register a ' +
           "second. Add Bugsee's SpanProcessor to your provider (e.g. registerOTel({ spanProcessors: " +
@@ -366,7 +367,7 @@ export async function attachBugseeOtelProvider(
     );
     return 'existing-provider';
   } catch (error) {
-    options.onError?.(error);
+    reportGuarded(options.onError, error);
     return 'error';
   }
 }

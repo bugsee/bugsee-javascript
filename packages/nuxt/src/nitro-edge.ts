@@ -14,6 +14,7 @@ import {
   captureCallSiteStack,
   getCarrierClient,
   isErrorLike,
+  reportGuarded,
 } from '@bugsee/core';
 import {
   type Bugsee,
@@ -114,7 +115,8 @@ export function installBugseeNitroEdge(
             // Abandoned on the deadline rather than completed. The edge tier has no durable queue, so
             // this incident is gone — reporting it is what makes that a tuning problem rather than an
             // invisible one.
-            launchOptions.onError?.(
+            reportGuarded(
+              launchOptions.onError,
               new Error(
                 `Bugsee: incident upload did not finish within ${flushTimeoutMs}ms and was abandoned; ` +
                   'raise flushTimeoutMs if your platform budget allows.',

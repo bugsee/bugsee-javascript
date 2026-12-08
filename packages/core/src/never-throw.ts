@@ -1,3 +1,5 @@
+import { reportGuarded } from '@bugsee/util';
+
 // The host-boundary guard.
 //
 // The SDK's binding rule is that it never alters host application behaviour, and the review found the same
@@ -61,11 +63,9 @@ export function guarded<A extends unknown[], R>(
   return (...args: A) => neverThrow(() => fn(...args), onError);
 }
 
-/** Route to the sink, and never let a THROWING sink defeat the guard — the last place a throw may escape. */
-function report(onError: ((error: unknown) => void) | undefined, error: unknown): void {
-  try {
-    onError?.(error);
-  } catch {
-    // A reporting sink that throws must not re-introduce the very failure this helper exists to contain.
-  }
-}
+/**
+ * Route to the sink, and never let a THROWING (or rejecting) sink defeat the guard — the last place a failure may escape. A reporting
+ * sink that fails must not re-introduce the very failure this helper exists to contain.
+ */
+const report = (onError: ((error: unknown) => void) | undefined, error: unknown): void =>
+  reportGuarded(onError, error);

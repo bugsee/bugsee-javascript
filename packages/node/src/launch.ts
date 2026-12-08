@@ -93,7 +93,7 @@ import {
 import type { ActiveSpanStore } from '@bugsee/performance';
 import { BugseeOption, DEFAULT_FILENAMES, type EnvironmentEnvelope } from '@bugsee/protocol';
 import { processTrackerFor } from '@bugsee/trackers/node';
-import { reportGuarded, reportOncePerMessage } from '@bugsee/util';
+import { reportGuarded, reportOncePerMessage, withGuardedOnError } from '@bugsee/util';
 import { createRequestScopedActiveSpanStore } from './active-span-store';
 import { createNodeAppIdentitySource } from './app-identity-source';
 import { type CpuProfiler, createCpuProfiler } from './cpu-profiler';
@@ -656,7 +656,10 @@ const warnToConsole = (message: string): void => {
 
 // The public composition root's lifecycle shell: it publishes Launched once a client was built (the Node
 // launch is synchronous, so Launching is never observable here) and records the arguments for relaunch().
-export function launchCore(appToken: string, options: BugseeLaunchOptions = {}): LaunchResult {
+export function launchCore(appToken: string, rawOptions: BugseeLaunchOptions = {}): LaunchResult {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to (launch diagnostics, timers, IPC, interceptors)
+  // then calls a sink whose throw or rejection is contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   // A missing / empty / non-string token (`launch(process.env.BUGSEE_APP_TOKEN)` with the variable unset) must not
   // crash the host at startup: report once, hand back a disabled client, claim nothing.
   const disabled = createDisabledClientForMissingToken(appToken, options);
