@@ -12,6 +12,8 @@ export default defineConfig({
     testTimeout: 30_000,
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // A private os.tmpdir() per test file: see vitest.setup.ts.
+    setupFiles: ['./vitest.setup.ts'],
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],

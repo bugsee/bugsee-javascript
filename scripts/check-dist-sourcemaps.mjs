@@ -9,10 +9,12 @@
 //   (a) a column-0 sourceMappingURL comment appears only in the file's trailing run of comment lines;
 //   (b) after applying the regex exactly like Angular does, the file still parses.
 //
-//   pnpm --filter @bugsee/rrweb build && node scripts/check-dist-sourcemaps.mjs
+// Only a PUBLISHED package's dist is scanned: a `"private": true` one (an e2e app, the harness) reaches no consumer.
+//
+//   pnpm --filter @bugsee/rrweb build && node scripts/check-dist-sourcemaps.mjs [packagesDir]
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,6 +59,29 @@ export function checkSource(code, format, parse) {
   return problems;
 }
 
+/** Whether the manifest at `path` says `"private": true`. A missing or unreadable one does not: its dist is scanned (fail closed). */
+function isPrivate(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')).private === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The dist directories the gate scans: `<packagesDir>/<name>/dist` of every package that is not private.
+ * @param {string} [packagesDir]
+ * @returns {string[]}
+ */
+export function distDirs(packagesDir = join(root, 'packages')) {
+  const dirs = [];
+  for (const pkg of readdirSync(packagesDir)) {
+    const dist = join(packagesDir, pkg, 'dist');
+    if (existsSync(dist) && !isPrivate(join(packagesDir, pkg, 'package.json'))) dirs.push(dist);
+  }
+  return dirs;
+}
+
 function* walk(dir) {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
@@ -70,14 +95,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const parse = (code, format) => transformSync(code, { format, loader: 'js', logLevel: 'silent' });
   const errors = [];
   let scanned = 0;
-  for (const pkg of readdirSync(join(root, 'packages'))) {
-    const dist = join(root, 'packages', pkg, 'dist');
-    if (!existsSync(dist)) continue;
+  const packagesDir = resolve(process.argv[2] ?? join(root, 'packages'));
+  for (const dist of distDirs(packagesDir)) {
     for (const file of walk(dist)) {
       scanned++;
       const format = file.endsWith('.cjs') ? 'cjs' : 'esm';
       for (const p of checkSource(readFileSync(file, 'utf8'), format, parse))
-        errors.push(`${file.slice(root.length + 1)}: ${p}`);
+        errors.push(`${relative(root, file)}: ${p}`);
     }
   }
   if (!scanned)

@@ -35,10 +35,10 @@
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",
     "@bugsee/node": "workspace:*",
-    "@bugsee/performance": "workspace:*"
+    "@bugsee/performance": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
-    "@bugsee/util": "workspace:*",
     "@types/node": "^22.20.7",
     "hono": "^4.13.23"
   },

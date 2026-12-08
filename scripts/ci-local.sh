@@ -11,7 +11,10 @@
 # define no test:coverage script and are therefore invisible to the other task). A change can pass
 # `pnpm test` and still fail the gate.
 #
-# Kept in lockstep with .github/workflows/ci.yml BY HAND — if you add a step there, add it here.
+# Kept in lockstep with .github/workflows/ci.yml, and CHECKED: packages/instrumentation-tests/test/ci-local-drift.test.ts (part of
+# the gate) compares the steps below, in order and with their environment, with the run steps of the workflow's `check` jobs
+# (`lint`, `typecheck`, `coverage`, `harness-unit`) and its install with .github/actions/setup; and the e2e part's commands and
+# browsers with the `e2e-suite` shards. A step added there fails until it is added here.
 # The workflow runs each gate as several PARALLEL jobs (two aggregator jobs carry the required check names); this
 # script runs the same commands serially, job by job in the workflow's order, and unsharded: the coverage and e2e
 # shards together are exactly `turbo run test:coverage` / `turbo run test:e2e` (packages/instrumentation-tests/
@@ -83,14 +86,17 @@ fi
 step "Lint (biome)" pnpm lint
 step "Dependency cycles (madge)" pnpm check:cycles
 step "Publishable packages" pnpm check:publishable
+step "Runtime @bugsee imports are declared dependencies" pnpm check:runtime-deps
 # job `typecheck`
 step "Build (turbo)" pnpm exec turbo run build $FORCE
 step "Typecheck (tsc)" pnpm typecheck
 step "Strict consumer types" pnpm check:consumer-types
 step "Dist survives source-map-comment stripping" bash -c 'pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps'
+step "No dist inlines another workspace package" pnpm check:dist-inlining
 # job `coverage` (every shard)
 step "Test + per-package coverage gate (vitest)" pnpm exec turbo run test:coverage $FORCE
-# job `harness-unit`
+# job `harness-unit`. The workflow step sets BUGSEE_REQUIRE_OTEL3=1: on Node 22 the otel3-compat suite must RUN, and a too-old Node
+# fails it rather than skipping it silently. A step's env is compared too (ci-local-drift.test.ts).
 step "Harness unit tests (vitest)" env BUGSEE_REQUIRE_OTEL3=1 pnpm exec turbo run test:unit $FORCE
 
 if [ "$RUN_E2E" -eq 1 ]; then
@@ -111,8 +117,10 @@ if [ "$RUN_E2E" -eq 1 ]; then
   else
     # Playwright ships a downloader, not the browsers. A developer who has run it before already
     # has them cached, which is precisely why their absence on CI went unnoticed — so this mirrors
-    # the workflow rather than assuming a warm cache.
-    step "Install Playwright's Chromium" pnpm --filter @bugsee/instrumentation-tests exec playwright install chromium
+    # the workflow rather than assuming a warm cache. The SAME browsers as the runner: the union of the `e2e-suite` shards' `browsers`
+    # (each shard installs only its own; this runs every shard), which is also scripts/ci-install-playwright.sh's default. Compared by
+    # ci-local-drift.test.ts. No --with-deps: those are the runner's Linux libraries.
+    step "Install Playwright's browsers (Chromium, Firefox, WebKit)" pnpm --filter @bugsee/instrumentation-tests exec playwright install chromium firefox webkit
 
     # Same reason the workflow does this: nuxt/sveltekit/astro bind fixed ports, and a Ctrl-C'd
     # run can leave the dev server holding one. The next run then dies with EADDRINUSE and looks

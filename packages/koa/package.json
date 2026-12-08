@@ -32,13 +32,13 @@
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",
     "@bugsee/node": "workspace:*",
-    "@bugsee/performance": "workspace:*"
+    "@bugsee/performance": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "engines": {
     "node": ">=18"
   },
   "devDependencies": {
-    "@bugsee/util": "workspace:*",
     "@types/koa": "^3.0.3",
     "@types/node": "^22.20.7",
     "koa": "^3.3.0"

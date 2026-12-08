@@ -24,6 +24,8 @@
     "check:consumer-types": "node scripts/check-consumer-types.mjs",
     "check:publishable": "node scripts/check-publishable.mjs",
     "check:dist-sourcemaps": "node scripts/check-dist-sourcemaps.mjs",
+    "check:runtime-deps": "node scripts/check-runtime-deps.mjs",
+    "check:dist-inlining": "node scripts/check-dist-inlining.mjs",
     "mutation": "turbo run mutation",
     "changeset": "changeset",
     "version-packages": "changeset version",

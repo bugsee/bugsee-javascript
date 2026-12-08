@@ -36,10 +36,10 @@
     "@bugsee/node-utils": "workspace:*",
     "@bugsee/performance": "workspace:*",
     "@bugsee/protocol": "workspace:*",
-    "@bugsee/trackers": "workspace:*"
+    "@bugsee/trackers": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
-    "@bugsee/util": "workspace:*",
     "@types/node": "^22.20.7"
   },
   "publishConfig": {
