@@ -1,8 +1,11 @@
-import { captureCallSiteStack } from '@bugsee/core';
+import {
+  attachDisplayOnlyContext,
+  captureCallSiteStack,
+  detachDisplayOnlyContext,
+} from '@bugsee/core';
 import {
   type AdapterMechanism,
   hasClientOrPendingLaunch,
-  isErrorLike,
   neverThrow,
   type ReportErrorOptions,
   readCallerOptions,
@@ -12,42 +15,39 @@ import {
 
 // The @bugsee/react REPORTING core — runtime-portable, no React import, so it is
 // unit-tested injection-first and reused by the ErrorBoundary, a React-19 global handler, or a direct app
-// call. Links the React component stack to the error via `error.cause` (Sentry-style LinkedErrors), which
-// the core's `logException` surfaces in the report description. The client defaults to the process carrier
-// (the launched SDK); a no-op when none is launched.
+// call. The React component stack is CONTEXT, never a grouping input: the report shows it at the END of the error's `cause`
+// chain as a display-only link (core `attachDisplayOnlyContext`), which the worker shows and does not sign, else names it in
+// the report description. (It used to be linked in front of the chain as a signed `cause`: React 18 production writes
+// it in V8 format with the deployed script URLs in it, so every redeploy regrouped every React error, and Firefox's
+// format split them by browser.) The client defaults to the process carrier (the launched SDK); a no-op when none is
+// launched.
 
 /** Capture mechanism for a React error report (the `logException` mechanism vocabulary). */
 export type ReactErrorMechanism = AdapterMechanism;
 
 export interface ReportReactErrorOptions extends Omit<ReportErrorOptions, 'labels'> {
-  /** The React component stack (`errorInfo.componentStack`) — linked to the error via `error.cause`. */
+  /** The React component stack (`errorInfo.componentStack`): a display-only `cause` link, else description text. */
   componentStack?: string;
 }
 
 /**
- * Link a React component stack to an error via `error.cause` (the LinkedErrors convention) so it travels with the report (surfaced by the core's `describeError`).
- * DELIBERATELY mutates
- * the caught error's `.cause` — non-destructively: any EXISTING cause is preserved by chaining it behind the
- * component-stack frame, so no information is lost (this is opt-in instrumentation the app added around its
- * own tree, and the original error object is what reaches `logException`, preserving instance-dedup). A
- * no-op for a non-Error value or an empty/absent stack.
+ * Link a React component stack to an error: the report shows it as the LAST link of the error's `cause` chain, display-only
+ * (core `attachDisplayOnlyContext`), never signed. It is kept BESIDE the error until the first report of that instance takes it,
+ * whichever path files it, and nothing is written into the error or its causes: a cause is often an object the application reuses (a
+ * module-level `new Error('offline')`), and writing the stack into it once showed one component's stack on every later report
+ * through that cause. Returns whether it linked: not when the chain a report shows has no room left (`reportReactError` then names
+ * the stack in the description instead). A no-op for a non-Error value or an empty/absent stack.
  */
-export function linkComponentStack(error: unknown, componentStack: string | undefined): void {
-  if (!isErrorLike(error) || componentStack === undefined || componentStack === '') return;
-  // CONTAINED, and the containment is load-bearing rather than defensive. This mutates an object the
-  // APPLICATION owns, and an app is entitled to hand us one that refuses to be written: `error.cause = …`
-  // throws a TypeError in strict mode on a frozen / sealed / non-extensible Error, and reading `error.cause`
-  // runs an app-defined getter. That throw used to reach `reportReactError`'s outer `neverThrow` BEFORE
-  // `reportError` ran, so a frozen error produced NO REPORT AT ALL — the customer's crash disappeared
-  // because the SDK could not decorate it. Enrichment is best-effort; the report is not.
-  try {
-    const frame = new Error(`React component stack:${componentStack}`);
-    frame.stack = `React component stack:${componentStack}`; // describeError reads `.stack` for the description
-    frame.cause = error.cause; // chain any existing cause BEHIND the frame (non-destructive)
-    error.cause = frame;
-  } catch {
-    // an error object that refuses the link is still reported, just without the component stack attached
-  }
+export function linkComponentStack(error: unknown, componentStack: string | undefined): boolean {
+  return linkedContext(error, componentStack) !== undefined;
+}
+
+/** {@link linkComponentStack}, returning the context it attached (the report passes it on as its own), or `undefined`. */
+function linkedContext(error: unknown, componentStack: string | undefined): Error | undefined {
+  if (componentStack === undefined || componentStack === '') return undefined;
+  const frame = new Error(`React component stack:${componentStack}`);
+  frame.stack = `React component stack:${componentStack}`;
+  return attachDisplayOnlyContext(error, frame) ? frame : undefined;
 }
 
 /**
@@ -104,28 +104,42 @@ export function reportReactError(error: unknown, givenOptions: ReportReactErrorO
     // the report until its client exists (a first-render error precedes an un-awaited `launch()`).
     // The stack is linked NOW (not when a held report is delivered): the same instance can reach the core through
     // the window `error` event replayed at launch start, and the instance dedup keeps whichever is filed first.
-    if (hasClientOrPendingLaunch(options)) {
-      linkComponentStack(error, options.componentStack); // mutates error.cause (non-destructive); see above
-    }
-    // A value that cannot carry a `cause` (a thrown string, a plain object) gets the component stack as description text instead, so the
-    // component that threw is still named. A cross-realm Error carries it like any other (`isErrorLike`).
-    const stackText =
-      options.componentStack !== undefined && options.componentStack !== ''
+    // It is ALSO passed with the report as its own: a report held across a launch in flight must show its component's stack,
+    // not one attached to the same instance by another component meanwhile (the client takes the attached one either way).
+    const displayContext = hasClientOrPendingLaunch(options)
+      ? linkedContext(error, options.componentStack)
+      : undefined;
+    // A value that cannot take the link (a thrown string or another non-Error, or an error whose shown `cause` chain is already full)
+    // gets the component stack as description text instead, so the component that threw is still named. A frozen error takes it: the
+    // link is kept beside the error, never written into it.
+    const extraDescription =
+      displayContext === undefined &&
+      options.componentStack !== undefined &&
+      options.componentStack !== ''
         ? `React component stack:${options.componentStack}`
         : undefined;
-    const extraDescription = !isErrorLike(error) ? stackText : undefined;
     // Captured NOW: a report held for a launch in flight is delivered from a timer, long after the application's frames are gone.
     // For every value (round 17): an Error whose stack was stripped is located by it too.
     const callSiteStack =
       options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportReactError);
-    runWithClient(options, (client) => {
-      reportError(error, {
-        ...options,
-        getClient: () => client,
-        callSiteBoundary: options.callSiteBoundary ?? reportReactError,
-        ...(callSiteStack !== undefined ? { callSiteStack } : {}),
-        ...(extraDescription !== undefined ? { extraDescription } : {}),
-      });
-    });
+    runWithClient(
+      options,
+      (client) => {
+        reportError(error, {
+          ...options,
+          getClient: () => client,
+          callSiteBoundary: options.callSiteBoundary ?? reportReactError,
+          ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+          ...(extraDescription !== undefined ? { extraDescription } : {}),
+          ...(displayContext !== undefined ? { displayContext } : {}),
+        });
+      },
+      undefined,
+      () => {
+        // Never run (the backlog was full, or the launch ended without a client): the link made for it must not stay on the instance,
+        // where a later, unrelated report through the same (reused) error would show this component's stack. Only its own link goes.
+        if (displayContext !== undefined) detachDisplayOnlyContext(error, displayContext);
+      },
+    );
   }, options.onError);
 }

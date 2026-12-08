@@ -1,6 +1,14 @@
 import type { Bugsee } from '@bugsee/browser';
+import { buildCrashJson, parseV8Stack } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createBugseeErrorHandlers } from './handlers';
+
+/** The last link a report shows for `error` (the display-only component-stack link, when one was attached). */
+const lastShown = (error: unknown) => {
+  let link = buildCrashJson(error, { parseStack: parseV8Stack }).exception;
+  while (link.cause !== undefined) link = link.cause;
+  return link;
+};
 
 function fakeClient() {
   const logException = vi.fn(
@@ -19,7 +27,9 @@ describe('createBugseeErrorHandlers', () => {
     const err = new Error('outside a boundary');
     handlers.onUncaughtError(err, errorInfo('\n    in Page'));
     expect(logException.mock.calls[0]?.[0]).toBe(err);
-    expect((err.cause as Error).stack).toContain('in Page'); // component stack linked through reportReactError
+    const last = lastShown(err); // built once: a context applies to one report
+    expect(last.reason).toContain('in Page'); // component stack linked through reportReactError
+    expect(last.display_only).toBe(true);
   });
 
   it('onCaughtError reports too (a boundary that does not itself report)', () => {
@@ -44,7 +54,7 @@ describe('createBugseeErrorHandlers', () => {
     const handlers = createBugseeErrorHandlers({ getClient: () => client });
     const err = new Error('x');
     handlers.onUncaughtError(err, errorInfo(null));
-    expect(err.cause).toBeUndefined(); // null stack → nothing linked
+    expect(lastShown(err).reason).not.toContain('React component stack'); // null stack → nothing linked
     expect(() =>
       handlers.onUncaughtError(new Error('y'), undefined as unknown as { componentStack: null }),
     ).not.toThrow(); // a missing errorInfo must not throw

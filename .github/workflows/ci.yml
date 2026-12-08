@@ -112,10 +112,11 @@ jobs:
       - name: Dist survives source-map-comment stripping
         run: pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps
 
-      # The BUILT packages: no dist carries a copy of another workspace package (read from the source maps). The dists are the ones
-      # the `Build (turbo)` step above produced.
-      - name: No dist inlines another workspace package
-        run: pnpm check:dist-inlining
+      # The BUILT packages: no dist carries a copy of another workspace package (read from the source maps), and the published
+      # @bugsee/react runs against the published @bugsee/core (test/published resolves every @bugsee/* to its dist, not src). The
+      # dists are the ones the `Build (turbo)` step above produced.
+      - name: Published builds share one core
+        run: pnpm check:dist-inlining && pnpm --filter @bugsee/instrumentation-tests test:dist
 
   # Per-package coverage gate (turbo runs each package's own test:coverage,
   # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged

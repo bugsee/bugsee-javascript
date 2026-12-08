@@ -76,7 +76,9 @@ are cheap parity wins.
 
 ### 1.4 Per-framework adapter shapes (what to copy)
 - **React:** `ErrorBoundary` + `withErrorBoundary` HOC + (React 19) an `onUncaughtError`/`onCaughtError` global
-  handler; the component stack is linked to the error via **`error.cause`** (Sentry `LinkedErrors`). react-router
+  handler; the component stack is shown as the LAST link of the error's `cause` chain, **display-only** (core
+  `attachDisplayOnlyContext`: kept beside the reported error, never written into it or its causes; shown, never signed), else named
+  in the description. react-router
   v6/v7 integration supplies parameterized names (wrap `createBrowserRouter` / instrument `<Routes>`). Datadog
   ships `@datadog/browser-rum-react` (react-router v6/v7 + TanStack); Faro `@grafana/faro-react`.
 - **Vue:** pass the `app` to init → registers `app.config.errorHandler`; router via the integration, `routeLabel:
@@ -293,7 +295,9 @@ framework first (table per adapter, as the backend did).
 - **F6 DONE** (2026-06-24) `@bugsee/react` — the first tier-4 adapter (proves the pattern). (1) CORE ENABLER:
   `logException` links the `error.cause` chain into the report description (LinkedErrors; bounded + cycle-safe).
   (2) ERROR SEAM: `BugseeErrorBoundary` + `withBugseeErrorBoundary` + the React-free `reportReactError`/
-  `linkComponentStack` core (component stack linked via `error.cause`; original error passed → dedup preserved;
+  `linkComponentStack` core (component stack shown as the last, display-only link of the error's `cause` chain, never a
+  grouping input; kept BESIDE the error with core `attachDisplayOnlyContext`, never written into the error or a cause the
+  application may reuse; else description text; original error passed → dedup preserved;
   default mechanism `uncaught`). (3) ROUTER NAMING: `routePatternFromMatches`/`setRouteName`/
   `instrumentRouterMatches` — a STRUCTURAL PEER over react-router's `matchRoutes()` shape (no react-router
   import), refining the active navigation to the route pattern via the F5/D5 seam. React is peer(>=18)+devDep,

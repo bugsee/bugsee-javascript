@@ -1,6 +1,8 @@
 import type { Bugsee } from '@bugsee/browser';
 import {
+  buildCrashJson,
   createClient,
+  parseV8Stack,
   type ReportingRequest,
   setCarrierClient,
   setCarrierPendingLaunch,
@@ -76,7 +78,7 @@ describe('the call site of a value with no stack, through every React entry', ()
       getClient: () => b.client,
       componentStack: '\n    at X',
     });
-    expect(b.logException.mock.calls[0]?.[1]?.extraDescription).toBeUndefined();
+    expect(b.logException.mock.calls[0]?.[1]?.extraDescription).toBeUndefined(); // an Error takes the display-only link
     const c = fakeClient();
     reportReactError('plain', { getClient: () => c.client, componentStack: '' });
     expect(c.logException.mock.calls[0]?.[1]?.extraDescription).toBeUndefined();
@@ -86,7 +88,10 @@ describe('the call site of a value with no stack, through every React entry', ()
     const a = fakeClient();
     const foreign = { message: 'm', stack: 'Error: m\n    at f (a.js:1:1)', name: 'Error' };
     reportReactError(foreign, { getClient: () => a.client, componentStack: '\n    at Page' });
-    expect(String((foreign as { cause?: { stack?: string } }).cause?.stack)).toContain('at Page');
+    expect(Object.hasOwn(foreign, 'cause')).toBe(false); // nothing written into it
+    const link = buildCrashJson(foreign, { parseStack: parseV8Stack }).exception.cause;
+    expect(link?.reason).toContain('at Page');
+    expect(link?.display_only).toBe(true);
   });
 });
 
