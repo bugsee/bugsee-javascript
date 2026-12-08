@@ -108,6 +108,8 @@ export interface ProcessResult {
   stderr: string;
   /** True when the child had to be killed because it never exited (only set when a timeout was given). */
   timedOut?: boolean;
+  /** The signal that ended the child, when one did (`exitCode` is then null). */
+  signal?: NodeJS.Signals | null;
 }
 
 /** Spawn one scenario in the target runtime; resolve when it exits. `extraEnv` parameterizes a scenario
@@ -125,13 +127,21 @@ export function runScenarioProcess(
     | 'worker'
     | 'propagation'
     | 'privacy'
+    | 'report-attributes'
     | 'exit-clean'
     | 'stop-unreachable'
     | 'reject'
     | 'reject-string'
+    | 'flood-fatal'
+    | 'flood-preserve'
+    | 'origin-flood'
+    | 'before-fail-open'
+    | 'veto-type'
+    | 'fatal-storm'
     | 'native-frames'
     | 'native-server'
-    | 'concurrent-server',
+    | 'concurrent-server'
+    | 'once-handlers',
   extraEnv: Record<string, string> = {},
   /** Kill the child and report `timedOut` if it has not exited by then. Used by the process-lifecycle
    *  scenarios, where "exits on its own" IS the assertion — without it a pinned process just stalls. */
@@ -170,9 +180,9 @@ export function runScenarioProcess(
             child.kill('SIGKILL');
           }, timeoutMs);
     child.on('error', reject);
-    child.on('exit', (exitCode) => {
+    child.on('exit', (exitCode, signal) => {
       if (timer !== undefined) clearTimeout(timer);
-      resolve({ exitCode, stdout, stderr, timedOut });
+      resolve({ exitCode, stdout, stderr, timedOut, signal });
     });
   });
 }

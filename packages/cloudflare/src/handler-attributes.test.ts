@@ -6,6 +6,26 @@ import {
   tailAttributes,
 } from './handler-attributes';
 
+// Round 22: `?.` covers only null / undefined. A controller / batch the wrapper cannot read (a throwing getter, a revoked Proxy) threw
+// before the scheduled / queue handler ran. It degrades to the markers.
+describe('handler attributes of an unreadable trigger argument (round 22)', () => {
+  const revoked = (): never => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy as never;
+  };
+  it('scheduled and queue degrade to their markers, never a throw', () => {
+    expect(scheduledAttributes(revoked())).toStrictEqual({
+      'faas.trigger': 'timer',
+      'cloudflare.handler': 'scheduled',
+    });
+    expect(queueAttributes(revoked())).toStrictEqual({
+      'faas.trigger': 'pubsub',
+      'cloudflare.handler': 'queue',
+    });
+  });
+});
+
 describe('scheduledAttributes', () => {
   it('stamps faas timer + the cron expression + the canonical faas.time (ISO)', () => {
     expect(scheduledAttributes({ cron: '0 * * * *', scheduledTime: 1_700_000_000_000 })).toEqual({

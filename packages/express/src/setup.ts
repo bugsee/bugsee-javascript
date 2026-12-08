@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/core';
 import { neverThrow } from '@bugsee/node';
 import {
   type ErrorMiddleware,
@@ -94,7 +95,9 @@ export interface SetupExpressOptions extends ExpressAdapterOptions {
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupExpress(app: ExpressApp, options: SetupExpressOptions = {}): void {
+export function setupExpress(app: ExpressApp, givenOptions: SetupExpressOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<SetupExpressOptions>('setupExpress', givenOptions);
   neverThrow(() => setupExpressUnsafe(app, options), options.onError);
 }
 
@@ -135,8 +138,12 @@ function setupExpressUnsafe(app: ExpressApp, options: SetupExpressOptions = {}):
  */
 export function setupExpressErrorHandler(
   app: ExpressApp,
-  options: ExpressAdapterOptions = {},
+  givenOptions: ExpressAdapterOptions = {},
 ): void {
+  const options = readCallerOptions<ExpressAdapterOptions>(
+    'setupExpressErrorHandler',
+    givenOptions,
+  ); // ONCE, guarded (round 20)
   // CONTAINED for the same reason as setupExpress — see its doc comment. Registration runs at bootstrap.
   neverThrow(() => app.use(errorHandler(options)), options.onError);
 }

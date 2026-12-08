@@ -15,6 +15,7 @@ import {
   CaptureDataEntryBase,
   createBlackoutState,
   createMemoryCaptureStore,
+  createReportingRequest,
   type StoredEntry,
 } from '@bugsee/core';
 import { type NodeRuntime, realSystemProbe } from '@bugsee/node';
@@ -279,6 +280,58 @@ describe('Electron main + 2 renderers converge into one session/bundle', () => {
     expect(r2.stop).toHaveBeenCalled();
     // The main's stream listener is gone after stop (no more renderer→main capture).
     expect(bus.mainListeners.get(BUGSEE_STREAM_CHANNEL)).toEqual([]);
+  });
+});
+
+describe('the per-window incident budget of the REAL main is noted by its flood control', () => {
+  it("an incident over a window's budget, and the drops it carried, are noted on the next detected report main sends", async () => {
+    const bus = fakeElectronBus();
+    const { fn: transport, puts } = recordingTransport();
+    const mainClient = launchMain('tok', {
+      ipcMain: bus.ipcMain,
+      transport,
+      captureStore: createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY }),
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      detectHangs: false,
+      process: fakeProcess(),
+      systemProbe: realSystemProbe,
+      onError: vi.fn(),
+    });
+    const incident = (summary: string, fn?: number) =>
+      JSON.stringify({
+        k: 'report',
+        p: {
+          source: { type: 'error', mechanism: 'unhandledrejection' },
+          report: createReportingRequest({
+            source: { type: 'error', mechanism: 'unhandledrejection' },
+            summary,
+          }).report,
+        },
+        ts: 1,
+        ...(fn !== undefined ? { fn } : {}),
+      });
+    try {
+      const one = bus.renderer(1).ipcRenderer;
+      for (let i = 0; i < 10; i++) one.send(BUGSEE_STREAM_CHANNEL, incident(`distinct ${i}`));
+      one.send(BUGSEE_STREAM_CHANNEL, incident('over the budget', 3)); // dropped in main: itself + the 3 it carried
+      bus.renderer(2).ipcRenderer.send(BUGSEE_STREAM_CHANNEL, incident('another window'));
+      await vi.waitFor(() => expect(puts).toHaveLength(11), { timeout: 10_000 });
+      const descriptions = puts.map(
+        (put) =>
+          (
+            JSON.parse(strFromU8(unzipSync(put)['request.json'] as Uint8Array)) as {
+              description?: string;
+              summary?: string;
+            }
+          ).description,
+      );
+      expect(descriptions.filter((d) => d !== undefined)).toEqual([
+        'Not sent (flood control): 4 detected reports since the previous detected report sent.',
+      ]);
+    } finally {
+      await mainClient.stop();
+    }
   });
 });
 

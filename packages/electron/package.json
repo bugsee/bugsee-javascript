@@ -50,6 +50,7 @@
     "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
+    "@bugsee/node-utils": "workspace:*",
     "@types/node": "^22.20.7"
   },
   "publishConfig": {

@@ -310,6 +310,23 @@ describe('RelaunchedAfterCrash needs evidence that the previous run did not stop
   });
 });
 
+// Round 21 (item 6a): the guarded options read dropped every undefined-valued key, so `relaunch({ onError: undefined })` no longer cleared
+// the kept sink (the raw spread `{ ...kept, ...options }` it replaced did). An own `undefined` is the caller saying "none".
+describe('relaunch({ seam: undefined }) clears a kept seam', () => {
+  const INVALID = /must be/; // what an invalid option value tells onError
+  it('an explicit onError: undefined clears the kept sink; leaving it out keeps it', async () => {
+    const onError = vi.fn();
+    launch('tok', opts({ onError }));
+    live.push(await relaunch({ captureLogs: 'yes' as never }));
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(INVALID) }),
+    ); // control: the kept sink is told about the invalid value
+    onError.mockClear();
+    live.push(await relaunch({ onError: undefined, captureLogs: 'yes' as never }));
+    expect(onError).not.toHaveBeenCalled();
+  });
+});
+
 describe('relaunch() with NO options means defaults, with the seams kept', () => {
   it('drops a host Bugsee option and keeps the transport, process and error sink', async () => {
     const transport = okTransport();

@@ -16,7 +16,7 @@
 // The report itself (attribution + logException + defensiveness) is the shared `@bugsee/adapter-kit`
 // `reportServerError` — Next only maps its error context to the attribution.
 import { reportServerError } from '@bugsee/adapter-kit';
-import type { BugseeClient } from '@bugsee/core';
+import { type BugseeClient, readCallerOptions } from '@bugsee/core';
 
 /** The `request` argument Next passes to `onRequestError` (the subset we read; structural, no `next` dep). */
 export interface NextRequestErrorRequest {
@@ -52,7 +52,9 @@ export interface OnRequestErrorOptions {
  * from `instrumentation.ts` as `export const onRequestError = ...`. Fully defensive — it never throws out
  * of Next's hook and no-ops when Bugsee is not launched.
  */
-export function createOnRequestError(options: OnRequestErrorOptions = {}): NextOnRequestError {
+export function createOnRequestError(givenOptions: OnRequestErrorOptions = {}): NextOnRequestError {
+  // Read ONCE, guarded (round 20): `options.getClient` was read RAW on every error, so `null` or a revoked Proxy threw out of the hook.
+  const options = readCallerOptions<OnRequestErrorOptions>('createOnRequestError', givenOptions);
   return function bugseeOnRequestError(error, request, context) {
     // Route attribution rides the report's description (portable, correlated to the active session via the
     // context `logException` merges); the kit does the defensive report + carrier default.

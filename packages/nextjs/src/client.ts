@@ -15,6 +15,7 @@ import {
   getCarrierClient,
   getCarrierPendingLaunch,
   isErrorLike,
+  readCallerOptions,
 } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { type ReportReactErrorOptions, reportReactError } from '@bugsee/react';
@@ -76,14 +77,16 @@ export interface ReportNextErrorOptions extends ReportReactErrorOptions {}
  */
 export async function reportNextError(
   error: unknown,
-  options: ReportNextErrorOptions = {},
+  givenOptions: ReportNextErrorOptions = {},
 ): Promise<void> {
   if (typeof error === 'object' && !isErrorLike(error)) return; // {} / null / plain objects
   if (error === undefined) return;
+  // Read ONCE, guarded (round 23): read raw, `null`, a revoked Proxy or a throwing getter REJECTED a call documented never to.
+  const options = readCallerOptions<ReportNextErrorOptions>('reportNextError', givenOptions);
   // Captured BEFORE the await: after it only SDK code is on the stack, and the application's `useEffect` site is the call site worth reporting.
-  const callSiteStack = isErrorLike(error)
-    ? undefined
-    : (options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportNextError));
+  // For every value (round 17): an Error whose stack was stripped is located by it too.
+  const callSiteStack =
+    options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportNextError);
   try {
     await getCarrierPendingLaunch(); // the launch still being built, set by the platform launch itself
   } catch {
@@ -115,8 +118,14 @@ export interface OnRouterTransitionStartOptions {
  * Fully defensive: never throws out of Next's router, no-ops when Bugsee is not launched, and holds transitions that arrive while the launch is still being built.
  */
 export function createOnRouterTransitionStart(
-  options: OnRouterTransitionStartOptions = {},
+  givenOptions: OnRouterTransitionStartOptions = {},
 ): NextRouterTransitionStart {
+  // Read ONCE, guarded (round 23): read raw, a revoked Proxy or a throwing getter threw at `instrumentation-client` load.
+  const options = readCallerOptions<OnRouterTransitionStartOptions>(
+    'createOnRouterTransitionStart',
+    givenOptions,
+    ['getClient'],
+  );
   const getClient = options.getClient ?? (() => getCarrierClient<Bugsee>());
   const record = (
     client: Bugsee,

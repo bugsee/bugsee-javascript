@@ -18,7 +18,9 @@ vi.mock('@bugsee/vercel-edge', () => ({
 const { getCarrierClient } = vi.hoisted(() => ({ getCarrierClient: vi.fn() }));
 // `ContextProviderToken` is a real value import in @bugsee/adapter-kit's trace read, which this suite
 // deliberately runs UNMOCKED (the <meta> injection is an integration seam, not a stub).
-vi.mock('@bugsee/core', () => ({
+// The real module beneath (round 20): the guarded option / context readers (`readCallerOptions`, `readContextIds`) are real code.
+vi.mock('@bugsee/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@bugsee/core')>()),
   getCarrierClient,
   ContextProviderToken: Symbol.for('bugsee.context-provider'),
 }));

@@ -7,7 +7,7 @@
 //
 // EDGE-only (imports the `@bugsee/vercel-edge` family) → behind the `./middleware` subpath, never the
 // portable `.` graph. The launched edge client comes from `register()` (edge branch) on the carrier.
-import { type BugseeClient, getCarrierClient } from '@bugsee/core';
+import { type BugseeClient, getCarrierClient, readCallerOptions } from '@bugsee/core';
 import {
   type EdgeExecutionContext,
   requestAttributes,
@@ -46,8 +46,13 @@ export interface WithBugseeMiddlewareOptions {
  */
 export function withBugseeMiddleware<Req extends Request, Res, Ev extends NextFetchEventLike>(
   middleware: NextMiddleware<Req, Res, Ev>,
-  options: WithBugseeMiddlewareOptions = {},
+  givenOptions: WithBugseeMiddlewareOptions = {},
 ): NextMiddleware<Req, Res, Ev> {
+  // Read ONCE, guarded (round 22): `options.getClient` was read raw, so a revoked Proxy threw out of the middleware module's top level.
+  const options = readCallerOptions<WithBugseeMiddlewareOptions>(
+    'withBugseeMiddleware',
+    givenOptions,
+  );
   const getClient = options.getClient ?? (() => getCarrierClient<BugseeClient>());
   return (request, event) => {
     const client = getClient();

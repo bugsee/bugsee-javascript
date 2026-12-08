@@ -1,11 +1,17 @@
 import process from 'node:process';
 import type { SystemEvent } from '@bugsee/capture';
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import {
+  bounded,
+  type Interceptor,
+  InterceptorBase,
+  MAX_TEXT_FIELD_LENGTH,
+  messageText,
+} from '@bugsee/core';
 import { EventName } from '@bugsee/protocol';
 import type { ProcessTracker } from '@bugsee/trackers/node';
 import { reportGuarded } from '@bugsee/util';
 import type { ProcessEvents } from './detection-providers';
-import { markOwnHandler, releaseSignalToDefault } from './process-policy';
+import { markOwnHandler, recordForeignListeners, releaseSignalToDefault } from './process-policy';
 
 // Node system-event SOURCE for @bugsee/capture's systemEventsProvider (Android events.system parity,
 // Node subset). A listenable InterceptorBase: while active it emits a 'process_started' marker, then
@@ -43,10 +49,21 @@ export interface NodeSystemEventsOptions {
 // Pause figures are float noise past the microsecond (21.458208084106445): three decimals.
 const ms3 = (ms: number): number => Math.round(ms * 1000) / 1000;
 
-const warningParams = (warning: unknown): Record<string, unknown> =>
-  warning instanceof Error
-    ? { name: warning.name, message: warning.message }
-    : { message: String(warning) };
+// Round 22: read guarded and bounded. This is a listener on the application's process: a throwing getter or a revoked Proxy threw out
+// of `emit('warning')` (the listeners after it never ran; through `process.emitWarning`, an uncaught exception), and a 50 MB message
+// was copied whole. A name that cannot be read is left out; a message that cannot be, empty.
+const warningParams = (warning: unknown): Record<string, unknown> => {
+  let name: unknown;
+  try {
+    name = warning instanceof Error ? warning.name : undefined;
+  } catch {
+    // a throwing getter, a revoked Proxy: no name
+  }
+  return {
+    ...(typeof name === 'string' ? { name: bounded(name, MAX_TEXT_FIELD_LENGTH) } : {}),
+    message: messageText(warning, ''),
+  };
+};
 
 class NodeSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> {
   readonly name = 'node-system-events';
@@ -55,6 +72,8 @@ class NodeSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> {
   readonly #tracker: Pick<ProcessTracker, 'on'> | undefined;
   readonly #onError: ((error: unknown) => void) | undefined;
   #offGc: (() => void) | undefined;
+  /** Releases of the per-signal emit records (round 23: the re-raise is decided from the listeners present BEFORE the emit). */
+  #emitRecordReleases: Array<() => void> = [];
 
   readonly #onExit = (...args: unknown[]): void => {
     this.emit('event', {
@@ -100,6 +119,7 @@ class NodeSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> {
     this.#proc.on('warning', this.#onWarning);
     for (const [signal, handler] of this.#signalHandlers) {
       this.#proc.on(signal, handler);
+      this.#emitRecordReleases.push(recordForeignListeners(this.#proc, signal));
     }
     if (this.#tracker !== undefined) {
       try {
@@ -128,6 +148,9 @@ class NodeSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> {
     this.#proc.off('warning', this.#onWarning);
     for (const [signal, handler] of this.#signalHandlers) {
       this.#proc.off(signal, handler);
+    }
+    for (const release of this.#emitRecordReleases.splice(0)) {
+      release();
     }
   }
 }

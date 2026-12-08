@@ -2,9 +2,10 @@ import { parseTraceparent } from '@bugsee/capture';
 import {
   asInternalClient,
   type BugseeClient,
+  bounded,
   captureCallSiteStack,
   getCarrierClient,
-  isErrorLike,
+  MAX_TEXT_FIELD_LENGTH,
   type RequestContext,
 } from '@bugsee/core';
 import type { PerformanceApi, Transaction } from '@bugsee/performance';
@@ -229,14 +230,15 @@ function buildTraceResponseHeaders(
  * non-Error (`throw 'x'`, `Promise.reject({ code })`) is handled the same everywhere: its call site is the framework's frames (the
  * throw frame is gone by the time a hook runs), so it ships marker-led (grouped by what was thrown) with those frames as context,
  * instead of grouping every such report under the same framework function. `boundary` is the adapter's outermost function: every
- * frame up to and including it is dropped. Not for an Error, which carries its own stack.
+ * frame up to and including it is dropped. Taken for an Error too (round 17): one whose stack was stripped is located the same way,
+ * instead of by this SDK function (an Error with frames of its own never reads it).
  */
 export function reportServerThrown(
   client: BugseeClient,
   err: unknown,
   boundary: (...args: never[]) => unknown,
 ): void {
-  const callSiteStack = isErrorLike(err) ? undefined : captureCallSiteStack(boundary);
+  const callSiteStack = captureCallSiteStack(boundary);
   void asInternalClient(client).logException(err, {
     mechanism: 'http-error',
     ...(callSiteStack !== undefined ? { callSiteStack } : {}),
@@ -575,7 +577,12 @@ function makeSpan(
           return false;
         }
         try {
-          store?.setAttribute('http.route', route ?? urlPath(info.url));
+          // Round 23: bounded (cut on a code point) — the SDK's own write of a long path was refused at 1,024 characters and told
+          // the APPLICATION's onError about a value it never set.
+          store?.setAttribute(
+            'http.route',
+            bounded(route ?? urlPath(info.url), MAX_TEXT_FIELD_LENGTH),
+          );
         } catch {
           // The context merge is enrichment, not the report: a custom store whose mutator throws
           // must not convert a reportable error into a silent "not reported".

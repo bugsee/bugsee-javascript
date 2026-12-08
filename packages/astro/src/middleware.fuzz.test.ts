@@ -16,14 +16,21 @@ import {
   injectTraceIntoResponse,
 } from './middleware';
 
-const TAG = '<meta name="traceparent" content="00-t-s-01">';
+const TAG =
+  '<meta name="traceparent" content="00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01">';
 
 /** A client whose context provider reports an ACTIVE trace, so `traceMetaTag` really produces `TAG`. */
 const traced = {
   getClient: () => ({
     getServiceProvider: () => ({
       getImmediate: () => ({
-        getCurrent: () => ({ trace: { traceId: 't', spanId: 's', sampled: true } }),
+        getCurrent: () => ({
+          trace: {
+            traceId: '0af7651916cd43dd8448eb211c80319c',
+            spanId: 'b7ad6b7169203331',
+            sampled: true,
+          },
+        }),
       }),
     }),
   }),

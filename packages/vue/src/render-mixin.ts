@@ -1,5 +1,6 @@
 import {
   type AdapterClientOptions,
+  readCallerOptions,
   recordRenderSpan,
   resolveTimeOrigin,
 } from '@bugsee/web-adapter';
@@ -50,8 +51,15 @@ const defaultNow = (): number => {
 /** A Vue global mixin that records a `ui.render` span per component mount/update on the active transaction.
  *  Register once: `app.mixin(createBugseeVueRenderMixin())`. */
 export function createBugseeVueRenderMixin(
-  options: VueRenderMixinOptions = {},
+  givenOptions: VueRenderMixinOptions = {},
 ): BugseeVueRenderMixin {
+  // Read ONCE, guarded (round 23): read raw, a revoked Proxy or a throwing getter threw out of the app's setup (`app.mixin(…)`), and
+  // `getClient` was read again on every render.
+  const options = readCallerOptions<VueRenderMixinOptions>(
+    'createBugseeVueRenderMixin',
+    givenOptions,
+    ['now', 'minDurationMs', 'getClient', 'onError'],
+  );
   const now = options.now ?? defaultNow;
   const minDurationMs = options.minDurationMs ?? 0;
   const starts = new WeakMap<object, number>();
@@ -70,7 +78,7 @@ export function createBugseeVueRenderMixin(
       if (endTimestampMs - start < minDurationMs) return; // below the volume threshold
       recordRenderSpan(
         { name, startTimestampMs: start, endTimestampMs, phase },
-        { getClient: options.getClient },
+        { getClient: options.getClient, onError: options.onError },
       );
     } catch {
       // observe-only: a hostile component instance must never disrupt Vue's render lifecycle

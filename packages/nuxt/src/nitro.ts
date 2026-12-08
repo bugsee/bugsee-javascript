@@ -16,6 +16,7 @@ import {
 import {
   describeValue,
   getCarrierClient,
+  readCallerOptions,
   reportGuarded,
   resolveFailClosedBoolean,
 } from '@bugsee/core';
@@ -58,8 +59,27 @@ export interface InstallBugseeNitroOptions extends BugseeNodeLaunchOptions {
 /** An H3Error carries a numeric `statusCode`; a <500 status is an expected client error (404/422/…), not a
  *  crash worth reporting. */
 function isExpectedClientError(error: unknown): boolean {
-  const statusCode = (error as { statusCode?: unknown } | null | undefined)?.statusCode;
-  return typeof statusCode === 'number' && statusCode < 500;
+  // Guarded (round 22): a throwing `statusCode` getter threw out of Nitro's `error` hook — unreadable means "report it".
+  try {
+    const statusCode = (error as { statusCode?: unknown } | null | undefined)?.statusCode;
+    return typeof statusCode === 'number' && statusCode < 500;
+  } catch {
+    return false;
+  }
+}
+
+/** The attribution params, read guarded (round 22): an unreadable event/tags leaves them out, the error is still reported. */
+function requestErrorParams(context: NitroErrorContext | undefined): Record<string, unknown> {
+  try {
+    const tags = context?.tags;
+    return {
+      ...(context?.event?.method !== undefined ? { method: context.event.method } : {}),
+      ...(context?.event?.path !== undefined ? { path: context.event.path } : {}),
+      ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -69,9 +89,16 @@ function isExpectedClientError(error: unknown): boolean {
  */
 export function installBugseeNitro(
   nitroApp: NitroAppLike,
-  options: InstallBugseeNitroOptions,
+  givenOptions: InstallBugseeNitroOptions,
 ): Bugsee {
-  const { appToken, launch = nodeLaunch, injectTraceMeta, ...launchOptions } = options;
+  // Read ONCE, guarded (round 22): the options were DESTRUCTURED raw, so `null` or a revoked Proxy threw out of the Nitro plugin (the
+  // server's startup), and an options class's getters were lost to the rest spread. A hostile argument is no options.
+  const {
+    appToken,
+    launch = nodeLaunch,
+    injectTraceMeta,
+    ...launchOptions
+  } = readCallerOptions<InstallBugseeNitroOptions>('installBugseeNitro', givenOptions);
   // Emits trace ids into every rendered page, so only boolean `true` (or absent) injects: `'false'`, `1`, `0`,
   // `null` are OFF and reported, never read as "on".
   const inject = resolveFailClosedBoolean(injectTraceMeta, true);
@@ -83,25 +110,18 @@ export function installBugseeNitro(
       ),
     );
   }
-  const client = launch(appToken, launchOptions);
+  // A missing token is the launch's to answer (the disabled client, told), as with any other launch.
+  const client = launch(appToken as string, launchOptions);
   // The hooks outlive this client: `relaunch()` stops it and starts another. Resolve the CURRENT client per
   // invocation (the carrier slot), keeping the launched one as the fallback while the slot is empty.
   const current = (): Bugsee => getCarrierClient<Bugsee>(launchOptions.carrier) ?? client;
 
   nitroApp.hooks.hook('error', function bugseeNuxtErrorHook(error, context) {
     if (isExpectedClientError(error)) return;
-    const tags = context?.tags;
     reportServerError(error, {
       getClient: current,
       callSiteBoundary: bugseeNuxtErrorHook,
-      attribution: {
-        name: 'nuxt.request-error',
-        params: {
-          ...(context?.event?.method !== undefined ? { method: context.event.method } : {}),
-          ...(context?.event?.path !== undefined ? { path: context.event.path } : {}),
-          ...(tags !== undefined && tags.length > 0 ? { tags } : {}),
-        },
-      },
+      attribution: { name: 'nuxt.request-error', params: requestErrorParams(context) },
       mechanism: 'http-error',
     });
   });

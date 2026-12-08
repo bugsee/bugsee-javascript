@@ -6,7 +6,7 @@ import {
   navigationSourceFor,
   readMetaTraceContinuation,
 } from '@bugsee/browser';
-import { BlackoutToken, relaunchWith } from '@bugsee/core';
+import { BlackoutToken, readCallerOptions, relaunchWith } from '@bugsee/core';
 import type { PerformanceFacade } from '@bugsee/performance';
 import { withPerformanceFacade } from './performance-facade';
 import { type UmbrellaExtensionOptions, wireUmbrella } from './wire';
@@ -28,8 +28,11 @@ export interface BugseeLaunchOptionsWithPerformance
 
 export async function launch(
   appToken: string,
-  options: BugseeLaunchOptionsWithPerformance = {},
+  givenOptions: BugseeLaunchOptionsWithPerformance = {},
 ): Promise<Bugsee> {
+  // Read ONCE, guarded (round 20): `options.window` / `carrier` / `onError` were read RAW, so `null` or a revoked Proxy rejected the
+  // application's startup. Ignored now, and what cannot be read is told to `onError`.
+  const options = readCallerOptions<BugseeLaunchOptionsWithPerformance>('launch', givenOptions);
   const { client, internals } = await launchCore(appToken, options);
   // The window the SDK is bound to (the launch's own `window` option, else the host's).
   const boundWindow = options.window ?? (globalThis as { window?: object }).window;
@@ -63,6 +66,8 @@ export async function launch(
 
 /** Stop the running client (if any) and launch again with the same token, re-wiring the on-by-default
  *  extensions; `options` replace the previous launch options when given. */
-export function relaunch(options?: BugseeLaunchOptionsWithPerformance): Promise<Bugsee> {
+export function relaunch(givenOptions?: BugseeLaunchOptionsWithPerformance): Promise<Bugsee> {
+  // Read ONCE, guarded (round 20): `options?.carrier` was read RAW, so a revoked Proxy threw synchronously out of relaunch().
+  const options = readCallerOptions<BugseeLaunchOptionsWithPerformance>('relaunch', givenOptions);
   return relaunchWith(launch, options, options?.carrier);
 }

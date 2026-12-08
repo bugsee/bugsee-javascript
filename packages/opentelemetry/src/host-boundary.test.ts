@@ -34,6 +34,76 @@ const hostileSpan = (): never =>
     },
   });
 
+// Round 23 (item 3): the OPTIONS were read raw at construction (`options.onTransaction`, `.clock`, `.maxAgeMs`, `.maxTraces`) and
+// `options.onError` again on every span, so a revoked Proxy or a throwing getter threw out of the app's OTel setup. Read once, guarded.
+describe('createBugseeSpanProcessor with a hostile options argument (round 23)', () => {
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  const allTrapsThrow = (): object =>
+    new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('getter boom');
+        },
+        ownKeys() {
+          throw new Error('keys boom');
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error('desc boom');
+        },
+      },
+    );
+  it.each([
+    ['null', () => null],
+    ['a revoked Proxy', revoked],
+    ['a Proxy whose every trap throws', allTrapsThrow],
+  ])('with %s: builds, and onEnd / forceFlush / shutdown never throw', async (_n, make) => {
+    let processor: ReturnType<typeof createBugseeSpanProcessor> | undefined;
+    expect(() => {
+      processor = createBugseeSpanProcessor(make() as never);
+    }).not.toThrow();
+    expect(() => processor?.onEnd(WELL_FORMED as never)).not.toThrow();
+    await expect(processor?.forceFlush()).resolves.toBeUndefined();
+    await expect(processor?.shutdown()).resolves.toBeUndefined();
+  });
+
+  it('a throwing getter loses only its own key: the sink it CAN read still receives the transaction, onError told once', () => {
+    const onTransaction = vi.fn();
+    const onError = vi.fn();
+    const options = Object.defineProperty({ onTransaction, onError }, 'maxTraces', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile maxTraces');
+      },
+    });
+    const processor = createBugseeSpanProcessor(options as never);
+    processor.onEnd(WELL_FORMED as never);
+    expect(onTransaction).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      'createBugseeSpanProcessor: ignoring options that cannot be read: `maxTraces`',
+    ]);
+  });
+
+  it('reads onError ONCE, at construction (not again per span)', () => {
+    let reads = 0;
+    const options = {
+      onTransaction: () => {},
+      get onError() {
+        reads++;
+        return () => {};
+      },
+    };
+    const processor = createBugseeSpanProcessor(options);
+    processor.onEnd(hostileSpan());
+    processor.onEnd(hostileSpan());
+    expect(reads).toBe(1);
+  });
+});
+
 describe('the OTel SpanProcessor is a contained host boundary', () => {
   it('onEnd does not throw into the host’s span.end()', () => {
     const onError = vi.fn();

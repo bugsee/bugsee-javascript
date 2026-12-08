@@ -1,4 +1,5 @@
 import { neverThrow } from '@bugsee/node';
+import { readCallerOptions } from '@bugsee/util';
 import { bugseeHono, type HonoAdapterOptions, type HonoMiddleware } from './middleware';
 
 // One-call setup over the Bugsee Hono middleware. Call it once
@@ -20,7 +21,9 @@ export interface HonoApp {
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupHono(app: HonoApp, options: HonoAdapterOptions = {}): void {
+export function setupHono(app: HonoApp, givenOptions: HonoAdapterOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<HonoAdapterOptions>('setupHono', givenOptions);
   neverThrow(() => setupHonoUnsafe(app, options), options.onError);
 }
 

@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import type { SystemEvent, TraceProducer, TraceSink } from '@bugsee/capture';
 import {
   BlackoutToken,
   CaptureDataEntryBase,
   CaptureStoreToken,
   createBlackoutState,
+  createReportingRequest,
   InterceptorBase,
 } from '@bugsee/core';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
@@ -79,6 +81,7 @@ function fakeLaunch(options: { internals?: boolean } = {}) {
     // The real client has this (client.ts:493); the fake lacked it, which is why wiring the detection
     // provider surfaced here rather than in production.
     addDetectionProvider: vi.fn(),
+    noteDroppedUpstream: vi.fn(), // internal (asInternalClient): the per-window budget's drops go to main's flood control
     stop,
     flush,
   } as unknown as Bugsee;
@@ -712,7 +715,8 @@ describe('launchMain — renderer incidents are WIRED end to end', () => {
         k: 'report',
         p: {
           source: { type: 'crash', mechanism: 'uncaught' },
-          report: { summary: 'renderer boom' },
+          report: createReportingRequest({ source: { type: 'crash' }, summary: 'renderer boom' })
+            .report,
         },
         ts: 1,
       }),
@@ -722,6 +726,34 @@ describe('launchMain — renderer incidents are WIRED end to end', () => {
     expect(JSON.stringify(submitted[0])).toContain('renderer boom');
     // The mechanism must survive — re-filing it as a handled error is the defect the design forbids.
     expect(JSON.stringify(submitted[0])).toContain('uncaught');
+  });
+
+  it("what the per-window budget drops (10 a minute) is told to the client's flood control, with the drops its note reported", () => {
+    const { launch, client } = fakeLaunch();
+    const ipc = fakeIpcMain();
+    launchMain('tok', { ipcMain: ipc.ipcMain, launch });
+    const provider = (client.addDetectionProvider as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as { start: (c: unknown, report: (r: unknown) => void) => void };
+    const submitted: unknown[] = [];
+    provider.start(client, (r) => submitted.push(r));
+    const incident = (fn?: number) =>
+      JSON.stringify({
+        k: 'report',
+        p: {
+          source: { type: 'error', mechanism: 'unhandledrejection' },
+          report: createReportingRequest({ source: { type: 'error' }, summary: 'x' }).report,
+        },
+        ts: 1,
+        ...(fn !== undefined ? { fn } : {}),
+      });
+    for (let i = 0; i < 10; i++) ipc.emit(BUGSEE_STREAM_CHANNEL, {}, incident());
+    ipc.emit(BUGSEE_STREAM_CHANNEL, {}, incident(3));
+    expect(submitted).toHaveLength(10);
+    const noted = (client as unknown as { noteDroppedUpstream: ReturnType<typeof vi.fn> })
+      .noteDroppedUpstream;
+    expect(noted.mock.calls).toEqual([
+      [4, 'dropping incidents a renderer window forwards beyond 10 a minute'],
+    ]);
   });
 
   it('watches render-process-gone when an app is supplied', () => {
@@ -790,6 +822,25 @@ describe('launchMain — render-process-gone wiring detail', () => {
     provider.start(client, (r) => submitted.push(r));
     expect(() => listener?.({}, undefined, { reason: 'oom' })).not.toThrow();
     await vi.waitFor(() => expect(submitted).toHaveLength(1));
+  });
+
+  it('a non-number webContents id is reported as -1, never copied (round 22)', async () => {
+    const { launch, client } = fakeLaunch();
+    let listener: ((e: unknown, c: unknown, d: { reason: string }) => void) | undefined;
+    launchMain('tok', {
+      ipcMain: fakeIpcMain().ipcMain,
+      launch,
+      app: { on: (_e: string, l: never) => (listener = l) } as never,
+    });
+    const provider = (client.addDetectionProvider as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as {
+      start: (c: unknown, r: (x: unknown) => void) => void;
+    };
+    const submitted: Array<{ report: Record<string, unknown> }> = [];
+    provider.start(client, (r) => submitted.push(r as { report: Record<string, unknown> }));
+    listener?.({}, { id: 'x'.repeat(100_000) }, { reason: 'oom' });
+    await vi.waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]?.report.electron_window_id).toBe(-1);
   });
 });
 
@@ -2224,6 +2275,33 @@ describe('launchMain — a gone renderer is forgotten by the control channel', (
     r.sent.length = 0;
     void client.flush();
     expect(r.sent).toHaveLength(1);
+  });
+
+  // Round 22: `contents.id` was read unguarded inside the APP's `emit('render-process-gone')`: a throwing getter threw
+  // out of `emit` and skipped the app's own listeners after this one. A non-number id named no window.
+  it("an unreadable or non-number contents id never throws out of the app's emit and forgets nothing", () => {
+    const ipc = fakeIpcMain();
+    const f = fakeLaunch();
+    const app = new EventEmitter();
+    const client = launchMain('tok', { ipcMain: ipc.ipcMain, launch: f.launch, app: app as never });
+    const after = vi.fn();
+    app.on('render-process-gone', after);
+    const r = fakeSender(5);
+    ipc.emit(BUGSEE_HELLO_CHANNEL, { sender: r }, encodeHello());
+    const hostile = Object.defineProperty({}, 'id', {
+      get() {
+        throw new Error('id getter');
+      },
+    });
+    expect(() => app.emit('render-process-gone', {}, hostile, { reason: 'killed' })).not.toThrow();
+    app.emit('render-process-gone', {}, { id: '5' }, { reason: 'killed' });
+    expect(after).toHaveBeenCalledTimes(2);
+    expect(f.retireLane).not.toHaveBeenCalled();
+    r.sent.length = 0;
+    void client.flush();
+    expect(r.sent).toHaveLength(1); // still addressed
+    app.emit('render-process-gone', {}, { id: 5 }, { reason: 'killed' });
+    expect(f.retireLane).toHaveBeenCalledExactlyOnceWith('5');
   });
 
   it('an id-less gone event forgets nothing even with other senders registered; a shared id forgets every match', () => {

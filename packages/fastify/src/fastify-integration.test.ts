@@ -1,9 +1,27 @@
 import type { AddressInfo } from 'node:net';
-import { type Bugsee, launch, type NodeRuntime } from '@bugsee/node';
+import path from 'node:path';
+import process from 'node:process';
+import {
+  type Bugsee,
+  createNodeRequestContextStore,
+  launch,
+  type NodeRuntime,
+  type RequestContextStore,
+  RequestContextStoreToken,
+} from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setupFastify } from './index';
+
+/**
+ * Whether a crash frame's `source` is an SDK source file (`packages/<pkg>/src`, not a test). It is relative to the working directory
+ * (`./src/x.ts` from the package, `./packages/<pkg>/src/x.ts` from the root): resolved first, or the check holds only from the root
+ * (round 22: matched as written it was vacuous in the per-package run, the CI gate).
+ */
+const isSdkSource = (source: string | undefined): boolean =>
+  source !== undefined &&
+  /(^|\/)packages\/[^/]+\/src\/(?!.*\.test\.ts)/.test(path.resolve(process.cwd(), source));
 
 /**
  * `fetch` with a deadline.
@@ -199,6 +217,199 @@ describe('fastify adapter: shouldReport against REAL Fastify Ajv schema validati
       // ONLY the genuine throw produced an incident — the schema-validation 400 did not.
       expect(parsed).toHaveLength(1);
       expect(parsed[0]?.request.source.mechanism).toBe('http-error');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// Round 17 (item 2): an Error whose stack was stripped, reported through the REAL adapter. The adapter hands
+// the SDK its call site, so the message-keyed marker LEADS (the fault's own location is unknown) and the
+// SDK's own frames never become the crash location.
+describe('fastify adapter — a stack-stripped Error is located by its marker (round 17)', () => {
+  it('leads every stripped-Error crash with the marker, never an SDK frame', async () => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+    });
+    clients.push(client);
+    const app = Fastify({ logger: false });
+    setupFastify(app);
+    const stripped = (): Error => {
+      const e = new Error('stripped boom');
+      e.stack = '';
+      return e;
+    };
+    app.get('/a', async () => {
+      throw stripped();
+    });
+    app.get('/b', async () => {
+      throw stripped();
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const port = (app.server.address() as AddressInfo).port;
+      expect((await fetchWithDeadline(`http://127.0.0.1:${port}/a`)).status).toBe(500);
+      expect((await fetchWithDeadline(`http://127.0.0.1:${port}/b`)).status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(2);
+      for (const zip of bundles) {
+        const files = unzipSync(zip) as Record<string, Uint8Array>;
+        const crash = JSON.parse(strFromU8(files['crash.json'] as Uint8Array));
+        const frames = crash.exception.frames as Array<{
+          trace: string;
+          data?: { source?: string };
+        }>;
+        expect(frames[0]?.trace).toBe('at stripped boom (<unknown>)');
+        // No SDK source frame anywhere (the monorepo's SDK is `packages/<pkg>/src`; this file is a test).
+        const sdk = frames.filter((f) => isSdkSource(f.data?.source));
+        expect(sdk).toEqual([]);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+// Round 19 (item 3): the app owns the request context and may leave a hostile `attributes` value on it. The
+// onError hook's `http.route` decoration used to throw on it inside the same try as the report, so the route
+// error was silently NOT reported. It must be reported exactly once whatever `attributes` holds, and even when
+// the context store's own write throws.
+describe('fastify adapter — a broken context never costs the report (round 19)', () => {
+  const revoked = (): unknown => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy;
+  };
+  const hostile: Array<[string, () => unknown]> = [
+    ['frozen', () => Object.freeze({ tenant: 'acme' })],
+    ['a number', () => 42],
+    ['a revoked Proxy', revoked],
+    ['a BigInt', () => 10n],
+    ['a Symbol', () => Symbol('s')],
+  ];
+
+  const run = async (poison: () => unknown, requestContextStore?: RequestContextStore) => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      ...(requestContextStore !== undefined ? { requestContextStore } : {}),
+    });
+    clients.push(client);
+    const app = Fastify({ logger: false });
+    setupFastify(app);
+    app.get('/orders/:id', async () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) {
+        (context as { attributes?: unknown }).attributes = poison();
+      }
+      throw new Error('route boom');
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const port = (app.server.address() as AddressInfo).port;
+      const res = await fetchWithDeadline(`http://127.0.0.1:${port}/orders/7`);
+      await res.text();
+      expect(res.status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+    } finally {
+      await app.close();
+    }
+  };
+
+  it.each(
+    hostile,
+  )('attributes %s: the route error is reported exactly once', async (_n, poison) => {
+    await run(poison);
+  });
+
+  it('a context store whose setAttribute throws: the route error is still reported exactly once', async () => {
+    const throwing: RequestContextStore = {
+      ...createNodeRequestContextStore(),
+      setAttribute: () => {
+        throw new Error('store write refused');
+      },
+    };
+    await run(() => undefined, throwing);
+  });
+});
+
+// Round 20 (item 3): a context field the app turned into a throwing ACCESSOR (attributes, user, trace) or a contextId that is not a
+// string LOST the report (`logException` resolved `{ok:false}`, nothing told). Core now reads the context once, guarded: the route
+// error is reported exactly once, without only the broken field, and onError is told.
+describe('fastify adapter — a context field the app broke with an accessor never costs the report (round 20)', () => {
+  const accessor =
+    (name: string) =>
+    (context: object): void => {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`${name} getter`);
+        },
+      });
+    };
+  const poisons: Array<[string, (context: object) => void, string, boolean]> = [
+    ['attributes', accessor('attributes'), 'Request context attributes cannot be read', true],
+    ['user', accessor('user'), 'Request context user cannot be read', true],
+    ['trace', accessor('trace'), 'Request context trace cannot be read', true],
+    [
+      'contextId (not a string)',
+      (context) => Object.assign(context, { contextId: { id: 1 } }),
+      'Request context contextId is not a string',
+      false,
+    ],
+  ];
+
+  it.each(
+    poisons,
+  )('%s: the route error is reported exactly once, told', async (_name, poison, text, hasId) => {
+    const { transport, bundles } = recordingTransport();
+    const told: string[] = [];
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      onError: (error: unknown) => told.push(String((error as Error)?.message ?? error)),
+    });
+    clients.push(client);
+    const app = Fastify({ logger: false });
+    setupFastify(app);
+    app.get('/orders/:id', async () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) poison(context);
+      throw new Error('route boom');
+    });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const port = (app.server.address() as AddressInfo).port;
+      const res = await fetchWithDeadline(`http://127.0.0.1:${port}/orders/7`);
+      await res.text();
+      expect(res.status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      const { request } = parseBundle(bundles[0] as Uint8Array);
+      expect(request.source.mechanism).toBe('http-error');
+      expect(typeof request.context_id === 'string').toBe(hasId);
+      expect(told.filter((t) => t.includes(text))).toHaveLength(1);
     } finally {
       await app.close();
     }

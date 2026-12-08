@@ -6,7 +6,13 @@
 //
 // RUNTIME-PORTABLE (node + edge): reads the trace through the core `ContextProvider` (`RequestContext.trace`)
 // — never a node-only store or the DOM performance ext. Fully defensive — never throws.
-import { type BugseeClient, ContextProviderToken, getCarrierClient } from '@bugsee/core';
+import {
+  type BugseeClient,
+  ContextProviderToken,
+  getCarrierClient,
+  readCallerOptions,
+  readContextIds,
+} from '@bugsee/core';
 
 /** W3C trace-context version (`traceparent` = `<version>-<traceId>-<spanId>-<flags>`). */
 const W3C_VERSION = '00';
@@ -17,14 +23,22 @@ export interface TraceDataOptions {
 }
 
 /** The active server-request trace as a W3C `traceparent` string, or `undefined` when none is active. */
-export function getTraceparent(options: TraceDataOptions = {}): string | undefined {
+export function getTraceparent(givenOptions: TraceDataOptions = {}): string | undefined {
+  // Read ONCE, guarded (round 23): a hostile argument counts as no options (the carrier client), and an options class's `getClient`
+  // method runs bound to its instance. The shared root of every adapter's trace-meta helper.
+  const options = readCallerOptions<TraceDataOptions>('getTraceparent', givenOptions, [
+    'getClient',
+  ]);
   try {
     const client = (options.getClient ?? (() => getCarrierClient<BugseeClient>()))();
     if (client === undefined) return undefined;
     const provider = client
       .getServiceProvider(ContextProviderToken)
       .getImmediate({ optional: true });
-    const trace = provider?.getCurrent()?.trace;
+    // Read once, guarded, and only a W3C id pair (round 20): the context is the application's to write, and this string goes into the
+    // page's HTML unescaped. `readContextIds` applies the one W3C rule (`w3cId`, round 21): lower-case hex of the exact length, never
+    // all zero, an upper-case id lower-cased; anything else is no trace. The same rule as request.json and outgoing propagation.
+    const trace = readContextIds(provider?.getCurrent())?.trace;
     if (trace === undefined) return undefined;
     return `${W3C_VERSION}-${trace.traceId}-${trace.spanId}-${trace.sampled ? '01' : '00'}`;
   } catch {

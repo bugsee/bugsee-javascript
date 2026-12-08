@@ -44,6 +44,7 @@ import {
   createServiceContainer,
   createSystemClock,
   createUploadPipeline,
+  type DetectedReportLimitOptions,
   defineService,
   FAIL_CLOSED_BOOLEAN_OPTION,
   getCarrierClient,
@@ -68,7 +69,7 @@ import {
   withTransportHeaders,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
-import { isServiceWorker, withGuardedOnError } from '@bugsee/util';
+import { isServiceWorker, readCallerOptions, withGuardedOnError } from '@bugsee/util';
 import { WORKER_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import {
   buildWorkerEnvironment,
@@ -167,6 +168,26 @@ export interface BugseeWorkerLaunchOptions {
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
   ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
+  /**
+   * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
+   * it: `logException` (and so a server/edge framework adapter's request errors, which go through `logException` and
+   * its own storm guard), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
+   * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting
+   * are limited like any other). An Electron renderer's detected errors are limited in the renderer and again in main,
+   * whose budgets are shared by every window and survive a reload. Default ON, two SLIDING windows: at most
+   * `perSignature` (5) reports of the same error (same type, and the same name, reason and first user frame of the error
+   * and of each link of its cause chain) in any `perSignatureWindowMs` (10 minutes): a burst of 5, then nothing until the
+   * oldest leaves the window, then a fresh burst; and at most `maxReports` (100) detected reports in any
+   * `maxReportsWindowMs` (1 hour). Detected reports do not share the 100-per-minute storm guard of `logException`, so
+   * neither can starve the other. Budgets are spent only by reports really sent (one your `before` handler vetoes costs
+   * nothing), and `relaunch()` starts them over. Dropped reports are counted, and so is a detected report the full report
+   * queue (100 waiting to be assembled) refuses: the first drop of each kind is reported through `onError` once, and the
+   * next detected report sent (a process-ending one included) says how many were not sent before it; its two lines
+   * overlap (a dropped repeat of that error is counted in both). Only a report that is never sent at all (the process
+   * ends first) goes unnoted. `false` turns flood control off (detected reports are then not limited at all); an invalid
+   * scalar keeps it ON and is reported; an invalid field of the object keeps that field's default and is reported.
+   */
+  limitDetectedReports?: boolean | DetectedReportLimitOptions;
   /** Capture a body even when its Content-Type is missing/blank. Default false. */
   captureNetworkBodyWithoutType?: boolean;
   /** Detect global `error` + `unhandledrejection` on the worker scope. Default true. */
@@ -241,7 +262,11 @@ const internalTagged = (transport: HttpTransport): HttpTransport =>
 export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions = {}): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // Read ONCE, guarded (review round 19, item 6): `null`, a revoked Proxy or a throwing getter is ignored (what cannot be read is told
+  // to `onError`), never thrown out of launch.
+  const options = withGuardedOnError(
+    readCallerOptions<BugseeWorkerLaunchOptions>('launch', rawOptions),
+  );
   // A missing / empty / non-string token must not crash the host at startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {
@@ -395,6 +420,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
       // stop() releases the carrier slot, the liveness lock and the IndexedDB handles, so a stopped client must
       // not be restarted in place: a new one comes from `launch(appToken)`.
       restartable: false,
+      detectedReportLimit: options.limitDetectedReports,
       // The browser's multi-engine parser: core's default is V8-only, so a Safari/Firefox worker stack would
       // ship `frames: []` in crash.json.
       stackParser: parseStack,

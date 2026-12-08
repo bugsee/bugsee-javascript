@@ -1,13 +1,12 @@
 import type { OptionGate } from './capture-coordinator';
-import type { Client, DetectionProvider } from './contracts';
-import type { ReportingRequest } from './reporting';
+import type { Client, DetectionProvider, DetectionReportSink } from './contracts';
 
 // Detection-provider lifecycle manager (Android BugseeDetectionCoordinator parity).
 // Mirrors the capture coordinator, but each provider's start receives a `report` callback: the
-// coordinator wires it to a single onReport sink (the pipeline's report-assembly entry).
+// coordinator wires it to a single onReport sink (the pipeline's report-assembly entry), whose answer reaches the provider as is.
 // Re-entrancy/queue guarding of submitted requests belongs to the pipeline, not here.
 
-export type ReportListener = (request: ReportingRequest) => void;
+export type ReportListener = DetectionReportSink;
 
 export interface DetectionCoordinator {
   /** Register a provider (unique name). If already running, the provider is started immediately. */

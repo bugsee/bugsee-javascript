@@ -129,15 +129,15 @@ describe('reportServerError', () => {
       expect(stack).not.toMatch(/at adapterEntry /);
     });
 
-    it('is not captured for an Error (it has its own stack), error-likes from any realm included', () => {
+    it('is captured for an Error too (round 17: a stripped one is located by it, never by this SDK function)', () => {
       const client = fakeClient();
-      reportServerError(new Error('x'), { getClient: () => client as never });
-      reportServerError(
-        { name: 'Error', message: 'm', stack: 'Error: m\n    at f (a.js:1:1)' },
-        { getClient: () => client as never },
-      );
-      expect('callSiteStack' in optionsOf(client, 0)).toBe(false);
-      expect('callSiteStack' in optionsOf(client, 1)).toBe(false);
+      function frameworkHook(): void {
+        reportServerError(new Error('x'), { getClient: () => client as never });
+      }
+      frameworkHook();
+      const stack = optionsOf(client, 0).callSiteStack ?? '';
+      expect(stack).toContain('frameworkHook');
+      expect(stack).not.toMatch(/at reportServerError /);
     });
   });
 });

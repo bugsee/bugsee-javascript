@@ -1,5 +1,6 @@
 import { serviceToken } from '@bugsee/service';
 import type { AttributeValue } from '@bugsee/types';
+import { hash53 } from './detected-report-limiter';
 import type { ReportingRequest } from './reporting';
 
 // A durable PENDING-REPORT marker (capture recovery, the detected-incident gap). When an incident is
@@ -17,6 +18,24 @@ export interface ReportMarker {
   readonly attributes: Record<string, AttributeValue>;
   /** Global user identifier as of the incident (Environment.getUserIdentifier()). */
   readonly userIdentifier: string | null;
+  /**
+   * The key this marker was stored under before a store RE-KEYED it (an older SDK keyed it by an id no file can take: `order:42`). A
+   * bundle that SDK staged for the incident carries that old key as its `reportId`, so the recovery replay matches it by this too. A list
+   * when the old key had two spellings: a file name the filesystem rewrote (HFS+ stores names in Unicode NFD) and the id inside the file.
+   * @internal
+   */
+  readonly supersedes?: string | readonly string[];
+}
+
+/**
+ * The key a marker stored under `key` (one no report id can take: `order:42`, a 129-character id) is RE-STORED under. Deterministic,
+ * so a store that dies between writing it and removing the old entry writes the SAME entry on the next launch, never a second copy of
+ * the incident; in a namespace `generateReportId` cannot produce (it never writes a `.`), so it never names another incident's
+ * marker. Two 53-bit digests and the length: a collision between two legacy keys of one store is not a practical concern.
+ * @internal
+ */
+export function legacyMarkerKey(key: string): string {
+  return `legacy.${hash53(key, 0).toString(36)}.${hash53(key, 1).toString(36)}.${key.length.toString(36)}`;
 }
 
 /**
@@ -37,7 +56,12 @@ export interface ReportMarkerStore {
    * nothing and throws.
    */
   put(marker: ReportMarker): void | Promise<void>;
-  /** Every marker currently persisted (for recovery on the next launch). */
+  /**
+   * Every marker currently persisted (for recovery on the next launch), each with `request.id` set to the KEY it is stored under:
+   * recovery removes a marker by that id, so one whose JSON carries another id (or none: `undefined.marker`, written for a forwarded
+   * report before round 8) would otherwise never be removed and would be rebuilt on every launch. Stored under a key no id can
+   * name, it is purged.
+   */
   list(): ReportMarker[];
   /** Remove the marker for report `id`; a no-op if absent. */
   remove(id: string): void;

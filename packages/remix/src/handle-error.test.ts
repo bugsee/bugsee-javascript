@@ -27,6 +27,30 @@ const req = (over: Partial<{ method: string; url: string; aborted: boolean }> = 
 describe('createHandleError', () => {
   afterEach(() => setCarrierClient(undefined));
 
+  // Round 22: `options.getClient` was read raw on every error.
+  it('a revoked Proxy is no options: the error is still reported, to the carrier client', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const client = fakeClient();
+    setCarrierClient(client as never);
+    const err = new Error('loader boom');
+    createHandleError(proxy as never)(err, { request: req() });
+    expect(client.logException).toHaveBeenCalledWith(err, expect.anything());
+  });
+
+  it('an options CLASS: its #private-backed getClient method is read bound to the instance', () => {
+    const client = fakeClient();
+    class Options {
+      readonly #client = client;
+      getClient() {
+        return this.#client as never;
+      }
+    }
+    const err = new Error('loader boom');
+    createHandleError(new Options() as never)(err, { request: req() });
+    expect(client.logException).toHaveBeenCalledWith(err, expect.anything());
+  });
+
   it('reports the error (http-error) and captures route attribution (method/path/params)', () => {
     const client = fakeClient();
     const bridge = createHandleError({ getClient: () => client as never });

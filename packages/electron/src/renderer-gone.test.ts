@@ -72,6 +72,23 @@ describe('createRendererGoneHandler — reason gating', () => {
     await h.handler.handle(42, { reason: 'oom', exitCode: 9 });
     expect(h.submitted[0]).toMatchObject({ windowId: 42, reason: 'oom', exitCode: 9 });
   });
+
+  // Round 22: the `details` come through the app's own emitter; a non-number exit code was copied into the report as is.
+  it('drops an exit code that is not a finite number; an unreadable details object is reported, never thrown', async () => {
+    const h = harness();
+    await h.handler.handle(1, { reason: 'oom', exitCode: 'x'.repeat(10_000) as never });
+    await h.handler.handle(2, { reason: 'oom', exitCode: Number.NaN });
+    expect(h.submitted).toHaveLength(2);
+    for (const incident of h.submitted) expect(incident).not.toHaveProperty('exitCode');
+    const hostile = Object.defineProperty({}, 'reason', {
+      get() {
+        throw new Error('reason getter');
+      },
+    });
+    await expect(h.handler.handle(3, hostile as never)).resolves.toBeUndefined();
+    expect(h.submitted).toHaveLength(2);
+    expect(h.errors).toEqual([expect.objectContaining({ message: 'reason getter' })]);
+  });
 });
 
 describe('createRendererGoneHandler — claiming the minidump', () => {

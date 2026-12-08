@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/core';
 import {
   type Bugsee,
   type ServerInstrumentOptions,
@@ -55,7 +56,9 @@ export class BugseeInterceptor {
   /** Shared cross-seam dedup set (injected by setupNest in `both` mode); undefined disables dedup. */
   private readonly reported: WeakSet<object> | undefined;
 
-  constructor(options: NestAdapterOptions = {}, reported?: WeakSet<object>) {
+  constructor(givenOptions: NestAdapterOptions = {}, reported?: WeakSet<object>) {
+    // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw out of the DI container building the interceptor.
+    const options = readCallerOptions<NestAdapterOptions>('BugseeInterceptor', givenOptions);
     this.getClient = options.getClient ?? defaultGetClient;
     this.shouldReport = options.shouldReport ?? defaultShouldReport;
     this.user = options.user;
@@ -84,8 +87,15 @@ export class BugseeInterceptor {
     }
 
     const activeClient = client;
-    // Start (standalone) or refine (re-entrancy with the node:http owner) the http.server span.
-    const span = this.openSpan(activeClient, req);
+    // Start (standalone) or refine (re-entrancy with the node:http owner) the http.server span. Guarded (round 22): in a non-HTTP
+    // context `getRequest()` does not throw — it returns the handler's first argument (a GraphQL parent, a socket, a payload), which
+    // has no route / headers to read. Such a call is passed through untouched.
+    let span: ServerRequestSpan;
+    try {
+      span = this.openSpan(activeClient, req);
+    } catch {
+      return next.handle();
+    }
     // Outcome for the transaction: success defaults to OK; an error sets it from the THROWN error's status
     // (a 4xx HttpException is client control flow → still OK; a 5xx / non-HttpException → ERROR). Under
     // re-entrancy the refining span's finish is a no-op and the node:http owner finishes by response status

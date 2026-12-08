@@ -63,6 +63,17 @@ If no version can be found, Bugsee logs a single warning to the console and repo
 
 On Vercel, if no build is given by an option, a build-time constant or `BUGSEE_APP_BUILD`, the deployed commit (`VERCEL_GIT_COMMIT_SHA`) is used as the build.
 
+## Flood control (`limitDetectedReports`)
+
+Detected reports are the ones the SDK detects itself (an unhandled rejection, an HTTP error with `detectHttpErrors`); the budgets belong to the isolate's client. Detected reports are flood-controlled by default; `logException`, a bug report and `upload()` never are. At most 5 reports of one signature (same report type, exception name, reason and first application frame, through the cause chain) in any 10 minutes, and at most 100 detected reports in any hour (both sliding windows). A budget is spent only by a report that is really sent (one your `before` handler vetoes costs nothing). Drops are counted: the first drop of each kind is reported once through `onError`, and the next detected report that is sent carries `Not sent (flood control): N ...` lines in its description. `relaunch()` starts every budget over. An invalid value keeps flood control on and is reported through `onError`; an invalid field keeps that field's default.
+
+```ts
+launch(appToken, {
+  limitDetectedReports: { perSignature: 10, perSignatureWindowMs: 60_000, maxReports: 500, maxReportsWindowMs: 3_600_000 },
+});
+launch(appToken, { limitDetectedReports: false }); // detected reports are not limited at all
+```
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/vercel-edge

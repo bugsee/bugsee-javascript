@@ -20,6 +20,16 @@ ajv.addSchema(uploadContract, 'upload-contract');
 const validator = (name: string): ValidateFunction =>
   ajv.getSchema(`upload-contract#/definitions/${name}`) as ValidateFunction;
 
+/**
+ * What the collector's own validator says about `value` as the named upload-contract definition (`requestJson`, `manifestJson`, …):
+ * one `<path> <message>` line per error, empty when it is valid. For a harness that checks a bundle it assembled without uploading it.
+ */
+export function contractErrors(definition: string, value: unknown): string[] {
+  const validate = validator(definition);
+  if (validate(value)) return [];
+  return (validate.errors ?? []).map((error) => `${error.instancePath} ${error.message}`);
+}
+
 /** One captured signed-PUT upload: the issue it belongs to + the raw bundle (zip) bytes. */
 export interface CapturedUpload {
   issueId: string;

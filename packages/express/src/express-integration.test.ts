@@ -1,10 +1,28 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { type Bugsee, launch, type NodeRuntime } from '@bugsee/node';
+import path from 'node:path';
+import process from 'node:process';
+import {
+  type Bugsee,
+  createNodeRequestContextStore,
+  launch,
+  type NodeRuntime,
+  type RequestContextStore,
+  RequestContextStoreToken,
+} from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { errorHandler, requestHandler, setupExpress } from './index';
+
+/**
+ * Whether a crash frame's `source` is an SDK source file (`packages/<pkg>/src`, not a test). It is relative to the working directory
+ * (`./src/x.ts` from the package, `./packages/<pkg>/src/x.ts` from the root): resolved first, or the check holds only from the root
+ * (round 22: matched as written it was vacuous in the per-package run, the CI gate).
+ */
+const isSdkSource = (source: string | undefined): boolean =>
+  source !== undefined &&
+  /(^|\/)packages\/[^/]+\/src\/(?!.*\.test\.ts)/.test(path.resolve(process.cwd(), source));
 
 /**
  * `fetch` with a deadline.
@@ -211,6 +229,291 @@ describe('express adapter — real-server concurrency isolation (e2e)', () => {
       expect(bundle.request.source.mechanism).toBe('http-error');
       expect(bundle.request.email).toBe('dave@x.com');
       expect(bundle.request.context_id).toBeDefined();
+    } finally {
+      server.close();
+    }
+  });
+
+  // Round 13 (async-origin-capture.md §15): a scrubbing `before` that returns something BROKEN never sends what it scrubbed, on the
+  // adapter path too (an `http-error` report built by the error middleware). Each route's error carries the secret; the scrubber
+  // replaces every field holding it and breaks one more field. The secret must be in no file of any bundle.
+  it('a scrubbing `before` that returns something broken: every route error is sent, and the secret is in no bundle file', async () => {
+    const SECRET = 'SECRET-PII-4111';
+    const { transport, bundles } = recordingTransport();
+    const told: string[] = [];
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      onError: (e) => told.push(String(e)),
+    });
+    clients.push(client);
+    type Report = Record<string, unknown> & { crash?: { exception?: object } };
+    const redacted = (crash: Report['crash']) =>
+      crash && { ...crash, exception: { ...crash.exception, reason: '[R]', frames: [] } };
+    client.setReportHandler({
+      before: (request) => {
+        const report = request.report as unknown as Report;
+        const which = String(report.summary);
+        const scrubbed = { summary: '[R]', description: '[R]', crash: redacted(report.crash) };
+        if (which.includes('copy-bad-field')) {
+          return { ...request, report: { ...report, ...scrubbed, signatures: 5 } } as never;
+        }
+        if (which.includes('in-place-bad-types')) {
+          report.summary = 0;
+          report.crash = '[REDACTED]' as never;
+          report.description = '[R]';
+          return request;
+        }
+        const { attributes: _dropped, ...rest } = report;
+        return { ...request, report: { ...rest, ...scrubbed } } as never;
+      },
+    });
+
+    const app = express();
+    setupExpress(app);
+    app.get('/:which', (req: Request, _res: Response, next: NextFunction) => {
+      next(new Error(`${String(req.params.which)}: card ${SECRET}`));
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const port = (server.address() as AddressInfo).port;
+      for (const which of ['copy-bad-field', 'in-place-bad-types', 'copy-no-attributes']) {
+        await (await fetchWithDeadline(`http://127.0.0.1:${port}/${which}`)).text();
+      }
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(3);
+      for (const zip of bundles) {
+        const files = unzipSync(zip) as Record<string, Uint8Array>;
+        for (const [name, bytes] of Object.entries(files)) {
+          expect(strFromU8(bytes).includes(SECRET), `${SECRET} in ${name}`).toBe(false);
+        }
+        expect(parseBundle(zip).request.source.mechanism).toBe('http-error');
+      }
+      // Told once per broken result: the copy with a bad field and the in-place wrong types. A copy without its
+      // attributes is not broken (round 14: attributes are optional; removing them sends none).
+      expect(told.filter((t) => t.includes('ReportHandler.before must return'))).toHaveLength(2);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+// Round 17 (item 2): an Error whose stack was stripped, reported through the REAL adapter. The adapter hands
+// the SDK its call site, so the message-keyed marker LEADS (the fault's own location is unknown) and neither
+// the SDK's nor the framework's frames become the crash location; two routes throwing the same stripped
+// message share that leading frame.
+describe('express adapter — a stack-stripped Error is located by its marker (round 17)', () => {
+  it('leads every stripped-Error crash with the marker, never an SDK frame', async () => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+    });
+    clients.push(client);
+    const app = express();
+    setupExpress(app);
+    const stripped = (): Error => {
+      const e = new Error('stripped boom');
+      e.stack = '';
+      return e;
+    };
+    app.get('/a', () => {
+      throw stripped();
+    });
+    app.get('/b', () => {
+      throw stripped();
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const port = (server.address() as AddressInfo).port;
+      expect((await fetchWithDeadline(`http://127.0.0.1:${port}/a`)).status).toBe(500);
+      expect((await fetchWithDeadline(`http://127.0.0.1:${port}/b`)).status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(2);
+      for (const zip of bundles) {
+        const files = unzipSync(zip) as Record<string, Uint8Array>;
+        const crash = JSON.parse(strFromU8(files['crash.json'] as Uint8Array));
+        const frames = crash.exception.frames as Array<{
+          trace: string;
+          data?: { source?: string };
+        }>;
+        expect(frames[0]?.trace).toBe('at stripped boom (<unknown>)');
+        // No SDK source frame anywhere (the monorepo's SDK is `packages/<pkg>/src`; this file is a test).
+        const sdk = frames.filter((f) => isSdkSource(f.data?.source));
+        expect(sdk).toEqual([]);
+      }
+    } finally {
+      server.close();
+    }
+  });
+});
+
+// Round 19 (item 3): the app owns the request context and may leave a hostile `attributes` value on it. The
+// adapter's `http.route` decoration used to throw on it inside the same try as the report, so the route error
+// was silently NOT reported. The error must be reported exactly once whatever `attributes` holds, and even
+// when the context store's own write throws.
+describe('express adapter — a broken context never costs the report (round 19)', () => {
+  const revoked = (): unknown => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy;
+  };
+  const hostile: Array<[string, () => unknown]> = [
+    ['frozen', () => Object.freeze({ tenant: 'acme' })],
+    ['a number', () => 42],
+    ['a revoked Proxy', revoked],
+    ['a BigInt', () => 10n],
+    ['a Symbol', () => Symbol('s')],
+  ];
+
+  const boot = (requestContextStore?: RequestContextStore) => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      ...(requestContextStore !== undefined ? { requestContextStore } : {}),
+    });
+    clients.push(client);
+    return { client, bundles };
+  };
+
+  const serve = async (
+    client: Bugsee,
+    poison: () => unknown,
+  ): Promise<{ status: number; close: () => void }> => {
+    const app = express();
+    setupExpress(app);
+    app.get('/orders/:id', () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) {
+        (context as { attributes?: unknown }).attributes = poison();
+      }
+      throw new Error('route boom');
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    const res = await fetchWithDeadline(`http://127.0.0.1:${port}/orders/7`);
+    await res.text();
+    return { status: res.status, close: () => server.close() };
+  };
+
+  it.each(
+    hostile,
+  )('attributes %s: the route error is reported exactly once', async (_n, poison) => {
+    const { client, bundles } = boot();
+    const { status, close } = await serve(client, poison);
+    try {
+      expect(status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+    } finally {
+      close();
+    }
+  });
+
+  it('a context store whose setAttribute throws: the route error is still reported exactly once', async () => {
+    const real = createNodeRequestContextStore();
+    const throwing: RequestContextStore = {
+      ...real,
+      setAttribute: () => {
+        throw new Error('store write refused');
+      },
+    };
+    const { client, bundles } = boot(throwing);
+    const { status, close } = await serve(client, () => undefined);
+    try {
+      expect(status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+    } finally {
+      close();
+    }
+  });
+});
+
+// Round 20 (item 3): a context field the app turned into a throwing ACCESSOR (attributes, user, trace) or a contextId that is not a
+// string LOST the report on every adapter (`logException` resolved `{ok:false}`, nothing told). Core now reads the context once,
+// guarded: the route error is reported exactly once, without only the broken field, and onError is told.
+describe('express adapter — a context field the app broke with an accessor never costs the report (round 20)', () => {
+  const accessor =
+    (name: string) =>
+    (context: object): void => {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`${name} getter`);
+        },
+      });
+    };
+  const poisons: Array<[string, (context: object) => void, string, boolean]> = [
+    ['attributes', accessor('attributes'), 'Request context attributes cannot be read', true],
+    ['user', accessor('user'), 'Request context user cannot be read', true],
+    ['trace', accessor('trace'), 'Request context trace cannot be read', true],
+    [
+      'contextId (not a string)',
+      (context) => Object.assign(context, { contextId: { id: 1 } }),
+      'Request context contextId is not a string',
+      false,
+    ],
+  ];
+
+  it.each(
+    poisons,
+  )('%s: the route error is reported exactly once, told', async (_name, poison, text, hasId) => {
+    const { transport, bundles } = recordingTransport();
+    const told: string[] = [];
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      onError: (error: unknown) => told.push(String((error as Error)?.message ?? error)),
+    });
+    clients.push(client);
+    const app = express();
+    setupExpress(app);
+    app.get('/orders/:id', () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) poison(context);
+      throw new Error('route boom');
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const res = await fetchWithDeadline(`http://127.0.0.1:${port}/orders/7`);
+      await res.text();
+      expect(res.status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      const { request } = parseBundle(bundles[0] as Uint8Array);
+      expect(request.source.mechanism).toBe('http-error');
+      expect(typeof request.context_id === 'string').toBe(hasId);
+      expect(told.filter((t) => t.includes(text))).toHaveLength(1);
     } finally {
       server.close();
     }

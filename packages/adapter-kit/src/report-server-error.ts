@@ -11,7 +11,6 @@ import {
   captureCallSiteStack,
   getCarrierClient,
   type InternalLogExceptionOptions,
-  isErrorLike,
 } from '@bugsee/core';
 
 export interface ReportServerErrorOptions {
@@ -71,9 +70,8 @@ export function reportServerError(error: unknown, options: ReportServerErrorOpti
   try {
     const client = (options.getClient ?? (() => getCarrierClient<BugseeClient>()))();
     if (client === undefined) return;
-    const callSiteStack = isErrorLike(error)
-      ? undefined
-      : captureCallSiteStack(options.callSiteBoundary ?? reportServerError);
+    // The call site, for every value (round 17): an Error whose stack was stripped is located by it too, never by this SDK function.
+    const callSiteStack = captureCallSiteStack(options.callSiteBoundary ?? reportServerError);
     void asInternalClient(client).logException(error, {
       mechanism: options.mechanism ?? 'http-error',
       ...(options.attribution !== undefined

@@ -4,7 +4,9 @@
 // outgoing fetch, real console output, the real V8 CPU profiler, and the real worker-thread hang
 // watchdog. The only "mock" is the upload destination (the collector), exactly as a customer's backend
 // would be the destination in production.
+import process from 'node:process';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
+import { fireBeforeCases } from './before-fail-open';
 
 export type LaunchFn = (token: string, options?: BugseeLaunchOptions) => Bugsee | Promise<Bugsee>;
 
@@ -315,6 +317,57 @@ async function runDiskRecoveryScenario(launch: LaunchFn, collectorUrl: string): 
     void client.logException(new Error('e2e disk-recovery incident'));
     process.exit(0);
   }
+  if (process.env.BUGSEE_E2E_PHASE === 'seed-retrying') {
+    // Round 24 (item 7): the host handles an uncaught exception (`process.once`, added after launch), so the process lives on with
+    // nothing left to do; the SDK's crash report cannot reach the (unreachable) endpoint and retries. Uninstrumented the process exits
+    // at once; the retry back-offs held it ~70 s. It must now exit on its own, the report staged in the durable queue for the next launch.
+    // Round 25 (item 1): …but only WITH a durable queue. `BUGSEE_E2E_STORE` = `memory` (capturedDataStore 'memory') or `norecover`
+    // (on disk, recover:false) leaves the report only in memory: its retry back-off must keep the process alive until it is delivered,
+    // or it is lost. `BUGSEE_E2E_HOST=none` + exitOnUncaught:false: no host handler, the SDK does not exit (no flush either).
+    // The endpoint is the test's (a collector that fails the first attempt), so the seed's attempts are observable.
+    const store = process.env.BUGSEE_E2E_STORE ?? 'disk';
+    const hostHandles = process.env.BUGSEE_E2E_HOST !== 'none';
+    await launch('e2e-app-token', {
+      endpoint: collectorUrl,
+      ...(store === 'memory' ? { capturedDataStore: 'memory' as const } : { dataDir }),
+      detectHangs: false,
+      profiling: false,
+      recover: store !== 'norecover',
+      ...(hostHandles ? {} : { exitOnUncaught: false }),
+      onError: noteOnError,
+    });
+    if (hostHandles) {
+      process.once('uncaughtException', (e) =>
+        console.log(`e2e retrying handled ${(e as Error).message}`),
+      );
+    }
+    const started = Date.now();
+    process.on('exit', () => console.log(`e2e retrying exited after ${Date.now() - started} ms`));
+    setTimeout(() => {
+      throw new Error('e2e retrying report');
+    }, 20);
+    // Never settles: the entry's process.exit(0) after a scenario would end the process regardless, and leaving on its own IS the
+    // claim. A pending promise holds nothing, so the process exits when its loop drains.
+    await new Promise<never>(() => undefined);
+  }
+  if (process.env.BUGSEE_E2E_PHASE === 'seed-same-id') {
+    // Two incidents whose `before` gives both the SAME id, then SIGKILL (no exit hook runs): each submission is keyed by the client's
+    // own id, so BOTH markers survive and the next launch recovers both. Sharing the id once shared one marker: one incident was lost.
+    const client = await launch('e2e-app-token', {
+      endpoint: 'http://127.0.0.1:1',
+      dataDir,
+      detectHangs: false,
+      profiling: false,
+      recover: true,
+      exitOnUncaught: false,
+      onError: noteOnError,
+    });
+    client.setReportHandler({ before: (request) => ({ ...request, id: 'my-report' }) });
+    void client.logException(new Error('e2e same-id incident A'));
+    void client.logException(new Error('e2e same-id incident B'));
+    process.kill(process.pid, 'SIGKILL');
+    await sleep(10_000); // never reached
+  }
   const client = await launch('e2e-app-token', {
     endpoint: collectorUrl,
     dataDir,
@@ -602,6 +655,131 @@ async function runRejectStringScenario(launch: LaunchFn, collectorUrl: string): 
   await client.flush();
 }
 
+/**
+ * `ReportHandler.before` FAILS OPEN (`flood-control.e2e.ts`, `app/before-fail-open.ts`): one `logException` per misbehaving handler
+ * case, then a flush. Every case but the explicit `null` veto must upload, each told to onError once.
+ */
+async function runBeforeFailOpenScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    onError: noteOnError,
+  });
+  console.log('e2e before-fail-open armed');
+  await fireBeforeCases(client);
+  await client.flush();
+}
+
+/**
+ * One stackless rejection SITE flooding (`flood-control.e2e.ts`): ORIGIN_FLOOD identical rejections of a plain object (no stack, so
+ * the rejection hook's recorded call site is what locates it), more than the hook ever had a per-minute budget for (200). Every one
+ * must sign the same, so flood control keeps them to ONE signature and at most its burst of 5 reports.
+ */
+const ORIGIN_FLOOD = 300;
+function rejectsStacklessFromOneSite(): void {
+  void Promise.reject({ name: 'NS_ERROR_FAILURE', message: 'e2e stackless flood' });
+}
+async function runOriginFloodScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    unhandledRejections: 'warn', // not fatal: every rejection is a limited detected report
+    onError: noteOnError,
+  });
+  let seen = 0;
+  // Counted after the SDK's own listener (added later, so it runs later): once all are seen, the SDK has decided every one.
+  process.on('unhandledRejection', () => {
+    seen++;
+  });
+  console.log('e2e origin-flood armed');
+  for (let i = 0; i < ORIGIN_FLOOD; i++) rejectsStacklessFromOneSite();
+  const deadline = Date.now() + 20_000;
+  while (seen < ORIGIN_FLOOD && Date.now() < deadline) await sleep(20);
+  console.log(`e2e origin-flood dispatched ${seen}`);
+  await client.flush();
+}
+
+/**
+ * Flood control in a REAL process (`flood-control.e2e.ts`). 120 DISTINCT unhandled rejections (each its own signature, so only the
+ * long-window cap of 100 bounds them) with `unhandledRejections: 'warn'` (not fatal, so limited), then one uncaught throw: that report
+ * ends the process, so it is exempt from flood control and carries the count of what was dropped.
+ *  flood-fatal    — the above: 100 rejection reports + the fatal one, exit 1.
+ *  flood-preserve — the same rejections with the DEFAULT policy ('preserve'): the first one ends the process, so the exit policy is
+ *                   unchanged by flood control (exit 1, that one report).
+ */
+const FLOOD_REJECTIONS = 120;
+function floodsDistinctRejections(): void {
+  for (let i = 0; i < FLOOD_REJECTIONS; i++) {
+    void Promise.reject(new Error(`e2e flood rejection ${i}`));
+  }
+}
+async function runFloodScenario(
+  launch: LaunchFn,
+  collectorUrl: string,
+  policy: 'warn' | 'preserve',
+): Promise<void> {
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    ...(policy === 'warn' ? { unhandledRejections: 'warn' } : {}),
+    onError: noteOnError,
+  });
+  console.log(`e2e flood-${policy} armed`);
+  if (policy === 'preserve') {
+    // No listener of our own here: ANY unhandledRejection listener is the application handling rejections, and then neither Node nor
+    // the SDK ends the process on one (that is the policy under test).
+    floodsDistinctRejections();
+    await sleep(10_000); // the first rejection must end the process
+    return;
+  }
+  let seen = 0;
+  // Counted after the SDK's own listener (added later, so it runs later): once all are seen, the SDK has decided every one.
+  process.on('unhandledRejection', () => {
+    seen++;
+  });
+  floodsDistinctRejections();
+  const deadline = Date.now() + 20_000;
+  while (seen < FLOOD_REJECTIONS && Date.now() < deadline) await sleep(20);
+  console.log(`e2e flood dispatched ${seen}`);
+  await client.flush(); // the admitted reports are uploaded before the process is ended
+  setTimeout(() => {
+    throw new Error('e2e fatal after the flood');
+  }, 0);
+  await sleep(10_000); // stay alive; the SDK's exit policy is what must end this process
+}
+
+/**
+ * An interval that throws every millisecond (`flood-control.e2e.ts`): the first uncaught exception ends the process, but only after the
+ * shutdown flush window, and the interval keeps throwing inside it. Only that FIRST report is exempt from flood control; the rest are
+ * limited, so the uploads and the on-disk incident markers stay bounded. `BUGSEE_E2E_PHASE=offline` points the SDK at a closed port,
+ * so every admitted report leaves its marker behind for the test to count.
+ */
+async function runFatalStormScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const offline = process.env.BUGSEE_E2E_PHASE === 'offline';
+  await launch('e2e-app-token', {
+    endpoint: offline ? 'http://127.0.0.1:1' : collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    dataDir: process.env.BUGSEE_E2E_DATADIR ?? '', // recovery ON (the default): it is what writes the incident markers
+    onError: noteOnError,
+  });
+  console.log('e2e fatal-storm armed');
+  setInterval(() => {
+    throw new Error('e2e storm');
+  }, 1);
+  await sleep(20_000); // stay alive; the SDK's exit policy is what must end this process
+}
+
 /** The error a call raised, or a marker when it unexpectedly did not throw (so the test sees a report either way). */
 function raisedBy(run: () => unknown): unknown {
   try {
@@ -788,11 +966,81 @@ async function runConcurrentServerScenario(launch: LaunchFn, collectorUrl: strin
   await client.flush(20_000);
   await client.stop(20_000);
 }
+/**
+ * The report's own attributes reach the uploaded manifest (owner, 2026-12-06): a real 503 from a local server is reported by the HTTP-error
+ * detector, whose `http_*` attributes ride `report.attributes`, next to a global attribute set on the client.
+ */
+async function runReportAttributesScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    detectHttpErrors: true,
+    onError: noteOnError,
+  });
+  client.setAttribute('e2e_global', 'g');
+  const http = await import('node:http');
+  const server = http.createServer((_req, res) => {
+    res.writeHead(503, 'Service Unavailable');
+    res.end('down');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  const response = await fetch(`http://127.0.0.1:${port}/e2e-attributes/fail`);
+  await response.text();
+  await sleep(200); // the detector reports on the completed response
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await client.flush(20_000);
+  await client.stop(20_000);
+}
+
+/**
+ * The application's `catch (e) { logException(e); throw e }` under a `before` that drops ONE report type (`veto-type.e2e.ts`, round 15,
+ * finding 2): only an explicit null vetoes THAT report. BUGSEE_E2E_VETO=error: the logged error is dropped and the uncaught crash of the
+ * same object is still filed (it used to stay quiet behind the error's veto: nothing reached the collector). =crash: the logged error is
+ * filed and its crash upgrade is dropped, so the error stands. The uncaught throw ends the process (exit 1) after the flush.
+ */
+async function runVetoTypeScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const vetoed = process.env.BUGSEE_E2E_VETO;
+  const client = await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    onError: noteOnError,
+  });
+  client.setReportHandler({
+    before: (request) => {
+      console.log(`e2e veto-type before ${request.report.type}`);
+      return request.report.type === vetoed ? null : request;
+    },
+  });
+  console.log(`e2e veto-type armed ${vetoed}`);
+  // In a timer task, so the rethrow is uncaughtException (thrown here it would reject the scenario's promise instead).
+  setTimeout(() => {
+    const error = new Error(`e2e veto-type ${vetoed}`);
+    try {
+      throw error;
+    } catch (caught) {
+      void client.logException(caught);
+      throw caught;
+    }
+  });
+  await sleep(10_000); // stay alive; the SDK's uncaught-exception policy is what must end this process
+}
+
 /** Dispatch by the BUGSEE_E2E_SCENARIO the runner sets when spawning. */
 export async function runScenario(
   launch: LaunchFn,
   opts: { collectorUrl: string; scenario: string },
 ): Promise<void> {
+  if (opts.scenario === 'report-attributes') {
+    await runReportAttributesScenario(launch, opts.collectorUrl);
+    return;
+  }
   if (opts.scenario === 'locals') {
     await runLocalsScenario(launch, opts.collectorUrl);
     return;
@@ -847,9 +1095,129 @@ export async function runScenario(
     await runNativeFramesScenario(launch, opts.collectorUrl);
     return;
   }
+  if (opts.scenario === 'fatal-storm') {
+    await runFatalStormScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'flood-fatal' || opts.scenario === 'flood-preserve') {
+    await runFloodScenario(
+      launch,
+      opts.collectorUrl,
+      opts.scenario === 'flood-fatal' ? 'warn' : 'preserve',
+    );
+    return;
+  }
+  if (opts.scenario === 'before-fail-open') {
+    await runBeforeFailOpenScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'veto-type') {
+    await runVetoTypeScenario(launch, opts.collectorUrl);
+    return;
+  }
+  if (opts.scenario === 'origin-flood') {
+    await runOriginFloodScenario(launch, opts.collectorUrl);
+    return;
+  }
   if (opts.scenario === 'privacy') {
     await runPrivacyScenario(launch, opts.collectorUrl);
     return;
   }
+  if (opts.scenario === 'once-handlers') {
+    await runOnceHandlersScenario(launch, opts.collectorUrl);
+    return;
+  }
   await runMainScenario(launch, opts.collectorUrl);
+}
+
+/**
+ * Round 23: the application handles a process event with `process.once`, registered BEFORE launch(). The SDK decided "does the host
+ * handle this?" inside its own listener, after the host's once listener had run and removed itself: it re-raised a SIGTERM the host was
+ * shutting down gracefully on, and exited 1 on an exception or a rejection the host had handled. `BUGSEE_E2E_ONCE` picks the event
+ * (`sigterm` | `uncaught` | `rejection`); `BUGSEE_E2E_ONCE_HOST=none` registers no host handler (the control: node's own outcome).
+ * Uninstrumented, a handled event leaves the process running: it prints `survived` and the runner exits 0 (SIGTERM: the host's
+ * graceful shutdown prints `graceful done` and exits 0).
+ */
+async function runOnceHandlersScenario(launch: LaunchFn, collectorUrl: string): Promise<void> {
+  const what = process.env.BUGSEE_E2E_ONCE ?? 'sigterm';
+  const host = process.env.BUGSEE_E2E_ONCE_HOST !== 'none';
+  if (what.startsWith('double-')) {
+    await runDoubleSignal(launch, collectorUrl, what.slice('double-'.length) as NodeJS.Signals);
+    return;
+  }
+  if (host && what === 'sigterm') {
+    process.once('SIGTERM', () => {
+      console.log('e2e once graceful started');
+      setTimeout(() => {
+        console.log('e2e once graceful done');
+        process.exit(0);
+      }, 300);
+    });
+  } else if (host && what === 'uncaught') {
+    process.once('uncaughtException', (e) =>
+      console.log(`e2e once handled ${(e as Error).message}`),
+    );
+  } else if (host) {
+    process.once('unhandledRejection', (e) =>
+      console.log(`e2e once handled ${(e as Error).message}`),
+    );
+  }
+  await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    shutdownTimeoutMs: 2000,
+    onError: noteOnError,
+  });
+  console.log('e2e once armed');
+  setTimeout(() => {
+    if (what === 'sigterm') process.kill(process.pid, 'SIGTERM');
+    else if (what === 'uncaught') throw new Error('e2e once boom');
+    else void Promise.reject(new Error('e2e once rejected'));
+  }, 50);
+  await sleep(2500);
+  console.log('e2e once survived');
+}
+
+/**
+ * Round 24: the host handles the FIRST signal with `process.once` and starts a slow graceful shutdown; a SECOND signal ("Ctrl-C again
+ * to force quit", an orchestrator's repeated SIGTERM) must end the process with the runtime's default, as it does uninstrumented.
+ * Both Bugsee handlers stood down after the first signal and the recording sentinel stayed as the only listener: it swallowed the
+ * second signal and the process finished its graceful shutdown (exit 0). `BUGSEE_E2E_ONCE_WHEN=after` registers the host handler after
+ * launch() instead of before.
+ */
+async function runDoubleSignal(
+  launch: LaunchFn,
+  collectorUrl: string,
+  signal: NodeJS.Signals,
+): Promise<void> {
+  const graceful = (): void => {
+    console.log('e2e once graceful started');
+    setTimeout(() => {
+      console.log('e2e once graceful done');
+      process.exit(0);
+    }, 3000);
+  };
+  const after = process.env.BUGSEE_E2E_ONCE_WHEN === 'after';
+  if (!after) process.once(signal, graceful);
+  await launch('e2e-app-token', {
+    endpoint: collectorUrl,
+    appVersion: '1.2.3',
+    detectHangs: false,
+    profiling: false,
+    recover: false,
+    shutdownTimeoutMs: 2000,
+    onError: noteOnError,
+  });
+  if (after) process.once(signal, graceful);
+  console.log('e2e once armed');
+  setTimeout(() => process.kill(process.pid, signal), 50);
+  setTimeout(() => {
+    console.log(`e2e once listeners ${process.listenerCount(signal)}`);
+    process.kill(process.pid, signal);
+  }, 500);
+  await sleep(5000);
+  console.log('e2e once survived');
 }

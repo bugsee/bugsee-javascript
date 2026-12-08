@@ -218,6 +218,33 @@ describe('registerReplay', () => {
     expect(rec.getOptions()?.maskTextSelector).toContain('.bugsee-mask');
   });
 
+  // Round 22: a consumer's options were read raw.
+  it('a revoked Proxy is no options: registers (fail-closed masking), never throws', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const client = fakeClient();
+    expect(() => registerReplay(client, {}, proxy as never)).not.toThrow();
+    expect(client.providers).toHaveLength(1);
+  });
+
+  it('an options CLASS: its #private-backed getters (record seam, masking) are read with the instance', () => {
+    const rec = fakeRecord();
+    class Options {
+      readonly #record = rec.record;
+      get record() {
+        return this.#record;
+      }
+      get maskAllText(): boolean {
+        return false;
+      }
+    }
+    const recorder = mustRegister(fakeClient(), {}, new Options() as never);
+    recorder.init(fakeInit());
+    recorder.start({} as never);
+    expect(rec.record).toHaveBeenCalled(); // the getter's record seam ran, not real rrweb
+    expect(rec.getOptions()?.maskTextSelector).not.toBe('*'); // and `maskAllText: false` was honoured
+  });
+
   it('defaults to the real @bugsee/rrweb record when no record seam is given', () => {
     // No `record` option → the default `rrwebRecord` branch. The provider is created (not started here, so
     // real rrweb never runs) — this exercises the `options.record ?? rrwebRecord` default.

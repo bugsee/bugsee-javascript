@@ -26,13 +26,17 @@ export type EdgeFetchHandler<Args extends unknown[] = unknown[]> = (
 // malformed URL keeps its raw value rather than being dropped.
 export function requestAttributes(request: Request): Record<string, AttributeValue> {
   const attributes: Record<string, AttributeValue> = {};
-  if (typeof request?.method === 'string') {
-    attributes['http.method'] = request.method;
+  // Each field read ONCE, guarded (review round 19, item 6): this runs synchronously in the wrapper, before the handler, so a request
+  // that cannot be read (a revoked Proxy, a throwing getter) must cost its attributes, never the request.
+  const method = readGuarded(() => request.method);
+  if (typeof method === 'string') {
+    attributes['http.method'] = method;
   }
-  if (typeof request?.url === 'string') {
-    let target = request.url;
+  const url = readGuarded(() => request.url);
+  if (typeof url === 'string') {
+    let target = url;
     try {
-      target = new URL(request.url).pathname;
+      target = new URL(url).pathname;
     } catch {
       // a relative / malformed URL → keep the raw value
     }
@@ -41,6 +45,16 @@ export function requestAttributes(request: Request): Record<string, AttributeVal
     attributes['http.url'] = sanitizeUrl(target);
   }
   return attributes;
+}
+
+/** What `read` answers, or undefined when it throws (a null or revoked request, a throwing getter). A reader function, not a key
+ * string, so no wire name is spelled as a literal (the spec-drift guard). */
+function readGuarded(read: () => unknown): unknown {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 /** Wrap an edge `fetch` handler with Bugsee per-request context + error capture + a `waitUntil` flush. */

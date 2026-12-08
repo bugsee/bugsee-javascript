@@ -109,6 +109,20 @@ Pass any of `powerMonitor`, `screen` and `BrowserWindow` (the Electron objects, 
 
 All of these events are recorded only while `captureSystemEvents` is on, the listeners are removed again by `client.stop()`, and a throwing Electron getter is reported through `onError` and never fails the launch. Window titles and URLs are never read.
 
+## Flood control (`limitDetectedReports`)
+
+Both `launchMain` and `launchRenderer` take it. A renderer's detected errors are limited in the renderer and again in main, whose budgets are shared by every window and survive a reload; a native crash is never limited. Detected reports are flood-controlled by default; `logException`, a bug report and `upload()` never are. At most 5 reports of one signature (same report type, exception name, reason and first application frame, through the cause chain) in any 10 minutes, and at most 100 detected reports in any hour (both sliding windows). A budget is spent only by a report that is really sent (one your `before` handler vetoes costs nothing). Drops are counted: the first drop of each kind is reported once through `onError`, and the next detected report that is sent carries `Not sent (flood control): N ...` lines in its description. `@bugsee/electron` has no `relaunch()` (`launchMain` installs IPC handlers a second launch would stack). A renderer's own budgets belong to its page load (a reload or a navigation starts them over); main's last as long as the main process's client, so they bound what every window sends together, across reloads, until the app quits. Flood control bounds what one app run sends, not how many issues reports make: the same error in many app runs is kept to one issue by its stable grouping location (no per-load query, fragment or blob id in a frame's file), not by these budgets. An invalid value keeps flood control on and is reported through `onError`; an invalid field keeps that field's default.
+
+```ts
+launchMain('YOUR_APP_TOKEN', {
+  ipcMain,
+  app,
+  crashReporter,
+  limitDetectedReports: { perSignature: 10, perSignatureWindowMs: 60_000, maxReports: 500, maxReportsWindowMs: 3_600_000 },
+});
+launchRenderer('YOUR_APP_TOKEN', { limitDetectedReports: false }); // this renderer's detected reports are not limited by it
+```
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/electron

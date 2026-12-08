@@ -44,6 +44,7 @@ import {
   createServiceContainer,
   createSystemClock,
   createUploadPipeline,
+  type DetectedReportLimitOptions,
   type DiskPressureState,
   DiskPressureToken,
   defineService,
@@ -93,13 +94,19 @@ import {
 import type { ActiveSpanStore } from '@bugsee/performance';
 import { BugseeOption, DEFAULT_FILENAMES, type EnvironmentEnvelope } from '@bugsee/protocol';
 import { processTrackerFor } from '@bugsee/trackers/node';
-import { reportGuarded, reportOncePerMessage, withGuardedOnError } from '@bugsee/util';
+import {
+  readCallerOptions,
+  reportGuarded,
+  reportOncePerMessage,
+  withGuardedOnError,
+} from '@bugsee/util';
 import { createRequestScopedActiveSpanStore } from './active-span-store';
 import { createNodeAppIdentitySource } from './app-identity-source';
 import { type CpuProfiler, createCpuProfiler } from './cpu-profiler';
 import { type CapturedDataStore, ensureSecureDataRoot, resolveDataLocation } from './data-location';
 import { createStampedBundleVerifier } from './debug-id-verifier';
 import {
+  createFatalLatch,
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
   type ProcessEvents,
@@ -143,10 +150,11 @@ import {
   ProfilingOption,
 } from './options';
 import {
-  foreignListenerCount,
+  foreignListenersBeforeEmit,
   markOwnHandler,
   nodeTerminatesOnRejection,
   printFatal,
+  recordForeignListeners,
   releaseSignalToDefault,
   type UnhandledRejectionMode,
 } from './process-policy';
@@ -161,7 +169,7 @@ import type { TraceResponseConfig } from './server-instrument';
 import { createSourceContextEnricher, type SourceContextOptions } from './source-context';
 import { sweepAgedInstances } from './sweep-instances';
 import { createNodeSystemEventsSource } from './system-events';
-import { createNodeSystemTraceProducers } from './trace-producers';
+import { createNodeSystemTraceProducers, type NodeTraceProducerDeps } from './trace-producers';
 import { buildTracePropagationDecorator } from './trace-propagation';
 
 // @bugsee/node launch() — the Node composition root. It assembles the runtime-agnostic
@@ -370,6 +378,26 @@ export interface BugseeLaunchOptions {
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
   ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
+  /**
+   * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
+   * it: `logException` (and so a server/edge framework adapter's request errors, which go through `logException` and
+   * its own storm guard), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
+   * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting
+   * are limited like any other). An Electron renderer's detected errors are limited in the renderer and again in main,
+   * whose budgets are shared by every window and survive a reload. Default ON, two SLIDING windows: at most
+   * `perSignature` (5) reports of the same error (same type, and the same name, reason and first user frame of the error
+   * and of each link of its cause chain) in any `perSignatureWindowMs` (10 minutes): a burst of 5, then nothing until the
+   * oldest leaves the window, then a fresh burst; and at most `maxReports` (100) detected reports in any
+   * `maxReportsWindowMs` (1 hour). Detected reports do not share the 100-per-minute storm guard of `logException`, so
+   * neither can starve the other. Budgets are spent only by reports really sent (one your `before` handler vetoes costs
+   * nothing), and `relaunch()` starts them over. Dropped reports are counted, and so is a detected report the full report
+   * queue (100 waiting to be assembled) refuses: the first drop of each kind is reported through `onError` once, and the
+   * next detected report sent (a process-ending one included) says how many were not sent before it; its two lines
+   * overlap (a dropped repeat of that error is counted in both). Only a report that is never sent at all (the process
+   * ends first) goes unnoted. `false` turns flood control off (detected reports are then not limited at all); an invalid
+   * scalar keeps it ON and is reported; an invalid field of the object keeps that field's default and is reported.
+   */
+  limitDetectedReports?: boolean | DetectedReportLimitOptions;
   /** Detect main-thread/event-loop hangs and report them (Android BugseeDetectionHang). Default true. */
   detectHangs?: boolean;
   /**
@@ -654,19 +682,36 @@ const warnToConsole = (message: string): void => {
   );
 };
 
+/**
+ * What a runtime built on this composition (Bun) changes in it, beyond the options an application passes. Applied only by a launch
+ * that is ACCEPTED: building the default trace producers rebinds the process-wide tracker to the launch's `onError` and scheduler, so
+ * an ignored launch (a repeat, a missing token) must not build them.
+ * @internal
+ */
+export interface RuntimeLaunchDefaults {
+  /** The gates of the default system trace producers (`createNodeSystemTraceProducers`); this launch's `scheduler`/`onError` win. */
+  systemTraceDefaults?: Omit<NodeTraceProducerDeps, 'onError' | 'scheduler'>;
+}
+
 // The public composition root's lifecycle shell: it publishes Launched once a client was built (the Node
 // launch is synchronous, so Launching is never observable here) and records the arguments for relaunch().
-export function launchCore(appToken: string, rawOptions: BugseeLaunchOptions = {}): LaunchResult {
+export function launchCore(
+  appToken: string,
+  rawOptions: BugseeLaunchOptions = {},
+  runtime: RuntimeLaunchDefaults = {},
+): LaunchResult {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to (launch diagnostics, timers, IPC, interceptors)
   // then calls a sink whose throw or rejection is contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // Read ONCE, guarded (round 20, the round-19 fix of the other launches): `null`, a revoked Proxy or a throwing getter is ignored (what
+  // cannot be read is told to `onError`), never thrown out of the application's startup.
+  const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
   // A missing / empty / non-string token (`launch(process.env.BUGSEE_APP_TOKEN)` with the variable unset) must not
   // crash the host at startup: report once, hand back a disabled client, claim nothing.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {
     return { client: disabled, internals: undefined };
   }
-  const result = buildLaunch(appToken, options);
+  const result = buildLaunch(appToken, options, runtime);
   if (result.internals !== undefined) {
     setCarrierLastLaunch(appToken, options, options.carrier);
     setCarrierStatus(BugseeStatus.Launched, options.carrier);
@@ -674,7 +719,11 @@ export function launchCore(appToken: string, rawOptions: BugseeLaunchOptions = {
   return result;
 }
 
-function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): LaunchResult {
+function buildLaunch(
+  appToken: string,
+  options: BugseeLaunchOptions,
+  runtime: RuntimeLaunchDefaults,
+): LaunchResult {
   const proc = options.process ?? (process as unknown as NodeRuntime);
   // Tell core's frame scrubber where the application starts, so stack frames beneath it ship RELATIVE
   // (`./src/checkout.js`) instead of carrying the OS username, the home-directory layout and often an
@@ -987,7 +1036,11 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
   // ContextProvider (so capture entries are stamped + reports merge the active context) AND registered as
   // a container service so adapters resolve it for run()/setUser/setAttribute. A no-op until run() opens a
   // context, so non-adapter apps are unaffected.
-  const requestContextStore = options.requestContextStore ?? createNodeRequestContextStore();
+  const requestContextStore =
+    options.requestContextStore ??
+    createNodeRequestContextStore(undefined, {
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
   services.addService(defineService(RequestContextStoreToken, () => requestContextStore));
 
   // Local variables (opt-in). Built BEFORE the client so its lookup can be handed in as the frame
@@ -1052,6 +1105,7 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
       // stop() tears down what this tier armed (heartbeat, exit/signal handlers, server instrumentation, the
       // carrier slot), so a stopped client must not be restarted in place: see `markStopped` below.
       restartable: false,
+      detectedReportLimit: options.limitDetectedReports,
       ...(options.lifecycleEventsListener !== undefined
         ? { lifecycleEventsListener: options.lifecycleEventsListener }
         : {}),
@@ -1151,6 +1205,7 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
     const baseTraceProducers =
       options.systemTraceProducers ??
       createNodeSystemTraceProducers({
+        ...runtime.systemTraceDefaults,
         // the tracker's sampling timer honors an injected scheduler, and its poll errors are reported
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
@@ -1218,12 +1273,35 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
         stop: () => rejectionOrigins.stop(),
       });
     }
-    client.addDetectionProvider(createUncaughtExceptionProvider(proc, enrichFrames));
+    // Will this event END the process? Asked per report, as the process policy below decides it. Only the FIRST report that ends the
+    // process is exempt from flood control (the reason the process died): the exit waits out a flush window, and every uncaught
+    // exception thrown inside it would also answer "fatal", so the latch (shared by both providers) hands the exemption out once.
+    const firstFatal = createFatalLatch();
+    // Round 23: "does the HOST handle this?" is answered from the listeners present when the emit BEGAN, read by a first-in-line
+    // sentinel installed next to launch's own handlers below (released on stop): read inside our own listener, a host listener added
+    // with `once` / `prependOnceListener` had already run and removed itself, and the SDK exited 1 on an exception or a rejection the
+    // host had handled, and re-raised a SIGTERM the host was shutting down gracefully on.
+    const emitRecordReleases: Array<() => void> = [];
+    const exitsOnUncaught = (): boolean =>
+      (options.exitOnUncaught ?? true) &&
+      foreignListenersBeforeEmit(proc, 'uncaughtException') === 0;
+    const exitsOnRejection = (): boolean =>
+      (options.unhandledRejections ?? 'preserve') === 'preserve' &&
+      foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
+      nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] });
+    client.addDetectionProvider(
+      createUncaughtExceptionProvider(proc, enrichFrames, firstFatal(exitsOnUncaught)),
+    );
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
     if ((options.unhandledRejections ?? 'preserve') !== 'none') {
       client.addDetectionProvider(
-        createUnhandledRejectionProvider(proc, enrichFrames, originReporting),
+        createUnhandledRejectionProvider(
+          proc,
+          enrichFrames,
+          originReporting,
+          firstFatal(exitsOnRejection),
+        ),
       );
     }
     client.addDetectionProvider(
@@ -1378,7 +1456,6 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
     // Installed only when crash detection is enabled.
     const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
     const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
-    const exitOnUncaught = options.exitOnUncaught ?? true;
     const rejectionMode = options.unhandledRejections ?? 'preserve';
     // Write where Node's own default handler would have written. Installing a listener SUPPRESSES that
     // default, so without this the operator loses the stack from their stdout/stderr pipeline — the first
@@ -1392,7 +1469,8 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
     /** True when Bugsee is the ONLY handler for `event`, i.e. Node's default disposition would have applied.
      *  If the host installed its own handler it intends to survive (or to print/exit its own way), and acting
      *  here would change the outcome purely because the SDK is installed. */
-    const bugseeIsSoleHandler = (event: string): boolean => foreignListenerCount(proc, event) === 0;
+    const bugseeIsSoleHandler = (event: string): boolean =>
+      foreignListenersBeforeEmit(proc, event) === 0;
 
     const onUncaughtException = markOwnHandler((error: unknown): void => {
       // Synchronously flush the batched capture writer FIRST, so the crash report (assembled from capture)
@@ -1406,17 +1484,24 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
       if (sole) {
         printFatal('[bugsee] uncaught exception:', error, writeStderr);
       }
-      void client.flush(shutdownTimeoutMs).finally(() => {
-        // Exit only when Node would have exited anyway. A host that registered its own handler has taken
-        // responsibility for the outcome; killing its process because Bugsee happens to be installed is the
-        // same class of defect as the rejection suppression below, in the opposite direction.
-        if (exitOnUncaught && sole) {
+      // Decided NOW, by the same predicate that (behind the once-only latch) exempted the first such report from flood control.
+      // Exit only when Node would have exited anyway. A host that registered its own handler has taken
+      // responsibility for the outcome; killing its process because Bugsee happens to be installed is the
+      // same class of defect as the rejection suppression below, in the opposite direction.
+      // Round 24: the flush exists to deliver BEFORE that exit, and a flush holds the upload's retry back-offs for its caller: run
+      // without an exit, it kept a process the host had kept alive running for `shutdownTimeoutMs` for nothing. The report still
+      // uploads in the background: staged by the durable queue, its retries do not hold the process (the next launch redelivers it);
+      // with no durable copy (an in-memory launch, recover:false, a failed staging write) its own upload holds the process until it
+      // settles, or it would be lost (round 25, core's upload pipeline).
+      if (exitsOnUncaught()) {
+        void client.flush(shutdownTimeoutMs).finally(() => {
           proc.exit(1);
-        }
-      });
+        });
+      }
     });
     if (detectCrash) {
       proc.on('uncaughtException', onUncaughtException);
+      emitRecordReleases.push(recordForeignListeners(proc, 'uncaughtException'));
     }
 
     // Unhandled rejections. Registering ANY listener disables Node's default disposition —
@@ -1429,7 +1514,12 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
         return; // the host already handles rejections — Node's default was never in play
       }
       printFatal('[bugsee] unhandled promise rejection:', reason, writeStderr);
-      if (rejectionMode !== 'preserve') {
+      // Round 24: no exit, no flush (it would only hold a process node keeps alive): `warn`, and `preserve` under a host-set
+      // `--unhandled-rejections=warn|none|warn-with-error-code` (see below).
+      if (
+        rejectionMode !== 'preserve' ||
+        !nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] })
+      ) {
         return;
       }
       try {
@@ -1450,14 +1540,13 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
         // …but "Node's outcome" is not a constant. A host running `--unhandled-rejections=warn` (or `none`,
         // or via NODE_OPTIONS) keeps its process alive, and exiting here would kill a process Node would have
         // kept — the exact inversion of the bug this mode prevents, with the previous workaround
-        // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks.
-        if (nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] })) {
-          proc.exit(1);
-        }
+        // (`exitOnUncaught:false`) no longer gating this path. So `preserve` asks (above, before flushing).
+        proc.exit(1);
       });
     });
     if (detectCrash && rejectionMode !== 'none') {
       proc.on('unhandledRejection', onUnhandledRejection);
+      emitRecordReleases.push(recordForeignListeners(proc, 'unhandledRejection'));
     }
 
     // Flush-on-exit: node's `'exit'` event is the LAST synchronous hook before the process goes — it
@@ -1495,6 +1584,7 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
         });
         signalFlushHandlers.set(signal, handler);
         proc.on(signal, handler);
+        emitRecordReleases.push(recordForeignListeners(proc, signal));
       }
     }
 
@@ -1576,11 +1666,16 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
         return;
       }
       observingDrain = true;
-      stopCore().then(
-        (drained) => (drained ? recoveryDone.then(markStopped) : undefined),
-        /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
-        () => undefined,
-      );
+      // Round 24: observed through the internal `stopDrain()`, never a repeat `stop()`: a stop() caller holds the upload's retry
+      // back-offs (keeps the process alive) while it awaits, and this observer awaits nothing on the application's behalf; through
+      // stop() it held the process ~70 s after `stop(timeout)` had answered.
+      asInternalClient(client)
+        .stopDrain()
+        .then(
+          (drained) => (drained ? recoveryDone.then(markStopped) : undefined),
+          /* v8 ignore next -- defensive: the shared drain never rejects (every pipeline flush swallows its failures); the caller's own stop() promise would carry a rejection */
+          () => undefined,
+        );
     };
     /** Wait for the launch-time recovery, bounded by the caller's own deadline (a long recovery upload must
      *  not hold up a deadline-bound stop). */
@@ -1650,6 +1745,9 @@ function buildLaunch(appToken: string, options: BugseeLaunchOptions = {}): Launc
           }
           signalFlushHandlers.clear();
         }
+        for (const release of emitRecordReleases.splice(0)) {
+          release(); // remove the recording sentinels with the handlers they serve
+        }
         profilingController?.stop(); // clear the rolling timer + stop the profiler
         stopDiskFeed?.(); // release the shared StorageTracker's poll
         heartbeat?.stop(); // stop touching .live (this instance is shutting down cleanly)
@@ -1708,7 +1806,9 @@ export function getStatus(carrier?: object): BugseeStatus {
 
 /** Stop the running client (if any) and launch again with the same token; `options` replace the previous
  *  launch options when given. Uses the process carrier of `options.carrier` (default `globalThis`). */
-export function relaunch(options?: BugseeLaunchOptions): Promise<Bugsee> {
+export function relaunch(givenOptions?: BugseeLaunchOptions): Promise<Bugsee> {
+  // Read ONCE, guarded (round 20): `options?.carrier` was read RAW, so a revoked Proxy threw synchronously out of relaunch().
+  const options = readCallerOptions<BugseeLaunchOptions>('relaunch', givenOptions);
   return relaunchWith(launch, options, options?.carrier);
 }
 

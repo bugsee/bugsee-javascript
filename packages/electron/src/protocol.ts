@@ -160,11 +160,36 @@ export interface DecodedReport {
   report: Record<string, unknown>;
   /** Wall-clock ms when the renderer raised it. */
   timestamp: number;
+  /**
+   * How many drops the report's flood-control note reports, which the renderer counted noted when it sent it (core `floodNoteCount`).
+   * Main carries them (`carryFloodNote`) so that, should it drop the report, they are owed again. Absent when there is no note.
+   */
+  floodNoted?: number;
+  /**
+   * The renderer's filters SETTLED the report's email (round 15): it ran its own email fill and `before`, so an absent email was REMOVED,
+   * and main must not fill in its user identifier. Wire `es: 1`; absent from an older renderer, whose reports keep main's fill.
+   */
+  emailSettled?: true;
 }
 
-/** Encode a renderer incident for the main process. */
-export function encodeReport(source: unknown, report: unknown, timestamp: number): string {
-  return JSON.stringify({ k: 'report', p: { source, report }, ts: timestamp });
+/**
+ * Encode a renderer incident for the main process; `floodNoted` (when positive) is the count its flood-control note reports, and
+ * `emailSettled` says the renderer's filters already settled the email.
+ */
+export function encodeReport(
+  source: unknown,
+  report: unknown,
+  timestamp: number,
+  floodNoted = 0,
+  emailSettled = false,
+): string {
+  return JSON.stringify({
+    k: 'report',
+    p: { source, report },
+    ts: timestamp,
+    ...(floodNoted > 0 ? { fn: floodNoted } : {}),
+    ...(emailSettled ? { es: 1 } : {}),
+  });
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -178,7 +203,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  * dropped rather than submitted, since a malformed incident has no correct interpretation.
  */
 export function decodeReport(raw: string): DecodedReport | undefined {
-  let message: { k?: string; p?: unknown; ts?: unknown };
+  let message: { k?: string; p?: unknown; ts?: unknown; fn?: unknown; es?: unknown };
   try {
     message = JSON.parse(raw) as typeof message;
   } catch {
@@ -199,7 +224,17 @@ export function decodeReport(raw: string): DecodedReport | undefined {
   if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
     return undefined;
   }
-  return { source, report, timestamp };
+  // A count that is not a positive safe integer is ignored, never the incident (core bounds what it keeps of it too).
+  const noted = message.fn;
+  return {
+    source,
+    report,
+    timestamp,
+    ...(typeof noted === 'number' && Number.isSafeInteger(noted) && noted > 0
+      ? { floodNoted: noted }
+      : {}),
+    ...(message.es === 1 ? { emailSettled: true as const } : {}), // anything else: an older renderer's, main fills it
+  };
 }
 
 /** True iff `raw` is a report message (so the receiver can route it without decoding twice). */
@@ -306,6 +341,8 @@ export function decodeControl(raw: string): ControlMessage | undefined {
   } catch {
     return undefined;
   }
+  // `null` parses too (round 22): reading `.k` off it threw out of the renderer's control listener
+  if (message === null) return undefined;
   if (message.k !== 'control' || message.c === undefined || !CONTROL_COMMANDS.has(message.c)) {
     return undefined;
   }

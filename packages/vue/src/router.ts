@@ -2,6 +2,7 @@ import {
   guarded,
   neverThrow,
   type RouteNamingOptions,
+  readCallerOptions,
   setRouteName,
   setViewName,
 } from '@bugsee/web-adapter';
@@ -73,7 +74,13 @@ export function viewNameFromVueRoute(route: VueRouteLike): string | undefined {
 
 /** Instrument a vue-router instance: on each navigation, refine the active transaction to the matched route
  * PATTERN. Call once after `createRouter(...)`. A no-op for a navigation with no usable pattern. */
-export function instrumentVueRouter(router: VueRouterLike, options: RouteNamingOptions = {}): void {
+export function instrumentVueRouter(
+  router: VueRouterLike,
+  givenOptions: RouteNamingOptions = {},
+): void {
+  // Read ONCE, guarded (round 20): `options.onError` (the guards' own sink, below) was read RAW, so `null` or a revoked Proxy threw out
+  // of app setup.
+  const options = readCallerOptions<RouteNamingOptions>('instrumentVueRouter', givenOptions);
   // CONTAINED at BOTH boundaries. `router.afterEach` is host-supplied and runs during app setup, where a
   // throw takes the whole mount down rather than costing one report; the callback registered with it is
   // invoked by vue-router on EVERY navigation, long after this returned, where a throw would fail the app's

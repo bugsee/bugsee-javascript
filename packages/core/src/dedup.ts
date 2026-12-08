@@ -16,7 +16,16 @@
 /** How long one capture of an object claims later captures of the same object (ms). */
 export const INSTANCE_DEDUP_WINDOW_MS = 10_000;
 
-const caughtAt = new WeakMap<object, number>();
+/**
+ * One capture's claim of an object: when it was taken. Its IDENTITY is what an occurrence writes under (round 17: what a `before` that
+ * outlived the window left must not land on a newer claim). Shared by every client of the realm (round 18): a fresh claim another client
+ * takes ends this client's stale one too.
+ */
+interface Claim {
+  readonly at: number;
+}
+
+const caughtAt = new WeakMap<object, Claim>();
 
 /** Whether a thrown value has an identity to remember (an object or a function; a primitive has none). */
 export function identifiable(err: unknown): err is object {
@@ -24,9 +33,9 @@ export function identifiable(err: unknown): err is object {
 }
 
 function within(err: object, now: number): boolean {
-  const at = caughtAt.get(err);
+  const claim = caughtAt.get(err);
   // A clock that stepped back (negative age) is still the same propagation.
-  return at !== undefined && now - at <= INSTANCE_DEDUP_WINDOW_MS;
+  return claim !== undefined && now - claim.at <= INSTANCE_DEDUP_WINDOW_MS;
 }
 
 /**
@@ -40,8 +49,22 @@ export function checkOrSetAlreadyCaught(err: unknown, now: number = Date.now()):
   if (within(err, now)) {
     return true;
   }
-  caughtAt.set(err, now);
+  caughtAt.set(err, { at: now });
   return false;
+}
+
+/** The claim `err` is held under now, whichever client took it (undefined: none, or a primitive). @internal */
+export function currentClaim(err: unknown): object | undefined {
+  return caughtAt.get(err as object); // a WeakMap answers undefined for a primitive
+}
+
+/**
+ * Gives up `claim` of `err` (a capture that failed before it reported anything, round 18): a later capture of the object, a detector
+ * meeting the rethrow, reports it. Only while `claim` is still the current one: a newer claim is never released. @internal
+ */
+export function releaseClaim(err: unknown, claim: object | undefined): void {
+  // A WeakMap answers undefined for a primitive and deletes nothing; no claim (undefined) matches only an absent entry.
+  if (caughtAt.get(err as object) === claim) caughtAt.delete(err as object);
 }
 
 /** Whether `err` was already caught within the window, WITHOUT recording it (a primitive is never caught). */

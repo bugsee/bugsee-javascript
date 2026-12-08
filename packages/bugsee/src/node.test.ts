@@ -315,6 +315,27 @@ describe('bugsee node umbrella launch', () => {
     txn.finish();
   });
 
+  // Round 20 audit (item 14): the server launch read `options.appStartTimeMs` RAW after the platform launch had read its options
+  // guarded, so a throwing getter threw out of startup once a client was built. Read once, guarded: ignored and told once.
+  it('a throwing option getter: the launch completes, the option is ignored and told ONCE naming it', () => {
+    const onError = vi.fn();
+    const options = Object.defineProperty(base({ carrier: {}, onError }), 'appStartTimeMs', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile appStartTimeMs');
+      },
+    });
+    let client: Bugsee | undefined;
+    expect(() => {
+      client = track(launch('tok', options));
+    }).not.toThrow();
+    expect(client?.isLaunched()).toBe(true);
+    expect(typeof client?.startTransaction).toBe('function');
+    expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual([
+      'launch: ignoring options that cannot be read: `appStartTimeMs`',
+    ]);
+  });
+
   it('the calls are harmless no-ops when performanceMonitoring is off', () => {
     const client = track(
       launch('tok', base({ carrier: {}, appStartTimeMs: 1000, performanceMonitoring: false })),

@@ -8,6 +8,8 @@ import type { Clock } from './clock';
 export interface RateLimiter {
   /** Records and admits a capture if under the limit; returns false (refuse) when the window is full. */
   tryAcquire(): boolean;
+  /** Would {@link tryAcquire} admit now? Records nothing (a caller that decides first and spends later). */
+  canAcquire(): boolean;
 }
 
 export interface RateLimiterOptions {
@@ -29,19 +31,28 @@ export function createRateLimiter(clock: Clock, options?: RateLimiterOptions): R
 
   // Admission timestamps in increasing order; the window holds those in (now - windowMs, now].
   const hits: number[] = [];
+  /** Ages out the hits that left the window; returns the current monotonic time. */
+  const expire = (): number => {
+    const now = clock.monotonicNow();
+    const cutoff = now - windowMs;
+    while (hits.length > 0 && (hits[0] as number) <= cutoff) {
+      hits.shift();
+    }
+    return now;
+  };
 
   return {
     tryAcquire(): boolean {
-      const now = clock.monotonicNow();
-      const cutoff = now - windowMs;
-      while (hits.length > 0 && (hits[0] as number) <= cutoff) {
-        hits.shift();
-      }
+      const now = expire();
       if (hits.length >= limit) {
         return false;
       }
       hits.push(now);
       return true;
+    },
+    canAcquire(): boolean {
+      expire();
+      return hits.length < limit;
     },
   };
 }

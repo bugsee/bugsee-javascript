@@ -5,7 +5,7 @@ import {
   setCarrierLastLaunch,
   setCarrierPendingLaunch,
 } from './carrier';
-import { RELAUNCH_KEPT_OPTIONS, relaunchWith } from './relaunch';
+import { RELAUNCH_KEPT_OPTIONS, relaunchHost, relaunchWith } from './relaunch';
 
 describe('relaunchWith', () => {
   it('rejects when nothing was ever launched', async () => {
@@ -282,6 +282,345 @@ describe('relaunchWith — kept deployment identity and the remembered carrier h
     await relaunchWith(launch, undefined, x);
     expect(launch).toHaveBeenCalledWith('x-tok', { carrier: x });
     delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+  });
+});
+
+// Round 23 (item 3): a carrier host that cannot hold the SDK's state — a revoked Proxy (also handed back by an options class's getter),
+// or a FROZEN object without the registry — made `relaunch()` reject with the engine's TypeError ("Proxy has already been revoked",
+// "Attempting to define property on object that is not extensible") instead of its own answer, and tried to WRITE the registry into a
+// frozen object. Such a host is now ignored (the remembered host, else the real global, is used), never written, and the options'
+// onError is told once.
+describe('relaunchWith — a carrier host that cannot hold the SDK state (round 23)', () => {
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  const UNUSABLE: ReadonlyArray<readonly [string, () => object]> = [
+    ['a revoked Proxy', revoked],
+    ['a frozen object', () => Object.freeze({})],
+    ['a sealed object', () => Object.seal({})],
+    [
+      'a Proxy whose every trap throws',
+      () =>
+        new Proxy(
+          {},
+          {
+            get() {
+              throw new Error('get boom');
+            },
+            set() {
+              throw new Error('set boom');
+            },
+            defineProperty() {
+              throw new Error('define boom');
+            },
+          },
+        ),
+    ],
+  ];
+
+  it.each(
+    UNUSABLE,
+  )('with %s and nothing launched: rejects with its own "before launch", never the engine error', async (_n, make) => {
+    const launch = vi.fn();
+    await expect(relaunchWith(launch, undefined, make())).rejects.toThrow(/before launch/);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('a frozen host is never written to', async () => {
+    const host = Object.freeze({});
+    await expect(relaunchWith(vi.fn(), undefined, host)).rejects.toThrow(/before launch/);
+    expect(Reflect.ownKeys(host)).toEqual([]);
+    expect(Object.isFrozen(host)).toBe(true);
+  });
+
+  it.each(
+    UNUSABLE,
+  )('with %s after a launch on the remembered host: relaunches THAT client, on that host, and tells onError once', async (_n, make) => {
+    const x = {};
+    setCarrierLastLaunch('x-tok', { carrier: x, clock: 'c' }, x);
+    const previous = { stop: vi.fn(async () => {}) };
+    setCarrierClient(previous, x);
+    const next = { stop: vi.fn() };
+    const launch = vi.fn(() => next);
+    const onError = vi.fn();
+    try {
+      expect(await relaunchWith(launch, { onError }, make())).toBe(next);
+      expect(previous.stop).toHaveBeenCalledTimes(1);
+      expect(launch).toHaveBeenCalledWith('x-tok', { carrier: x, clock: 'c', onError });
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(String((onError.mock.calls[0]?.[0] as Error).message)).toMatch(
+        /^relaunch: ignoring a carrier that cannot hold the SDK state/,
+      );
+    } finally {
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
+  });
+
+  it('the ignored host is not handed on in the options either (the entries pass `options.carrier` as the host too)', async () => {
+    const x = {};
+    setCarrierLastLaunch('x-tok', { carrier: x }, x);
+    const launch = vi.fn(() => ({ stop: vi.fn() }));
+    const bad = revoked();
+    try {
+      await relaunchWith(launch, { carrier: bad }, bad);
+      expect((launch.mock.calls[0] as unknown[])[1]).toEqual({ carrier: x });
+      expect(((launch.mock.calls[0] as unknown[])[1] as { carrier: unknown }).carrier).toBe(x);
+    } finally {
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
+  });
+
+  it('a frozen host that ALREADY carries the registry is usable (frozen after a launch)', async () => {
+    const host = {};
+    setCarrierLastLaunch('h-tok', { carrier: host }, host);
+    Object.freeze(host);
+    const launch = vi.fn(() => ({ stop: vi.fn() }));
+    const onError = vi.fn();
+    await relaunchWith(launch, { onError }, host);
+    expect(launch).toHaveBeenCalledWith('h-tok', { carrier: host, onError });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('frozen OPTIONS are never written to (the relaunch builds its own object)', async () => {
+    const g = {};
+    setCarrierLastLaunch('tok', { clock: 'c' }, g);
+    const options = Object.freeze({ captureLogs: false });
+    const launch = vi.fn(() => ({ stop: vi.fn() }));
+    await relaunchWith(launch, options, g);
+    expect(launch).toHaveBeenCalledWith('tok', { clock: 'c', captureLogs: false });
+    expect((launch.mock.calls[0] as unknown[])[1]).not.toBe(options);
+  });
+
+  it('an unreadable onError is no reason to reject: the ignored host is then simply not told', async () => {
+    const options = Object.defineProperty({}, 'onError', {
+      get() {
+        throw new Error('hostile onError');
+      },
+    });
+    await expect(relaunchWith(vi.fn(), options, revoked())).rejects.toThrow(/before launch/);
+  });
+});
+
+// Round 24 (item 3): round 23 checked the TOLD host but fell back to `getCarrier().lastHost` unchecked. Launched on a carrier Proxy that
+// was revoked afterwards, `relaunch({ carrier: proxy })` told onError "using the remembered host", then rejected with the engine's
+// revoked-Proxy TypeError from that same host; a plain `relaunch()` rejected with it too. The remembered host now gets the same check,
+// and onError is told what is REALLY used. A dead remembered host held the token and the client: nothing can be relaunched, so the
+// relaunch rejects with its own answer, and never falls back to the real global (an older, different launch may live there).
+describe('relaunchWith — the remembered host is checked too (round 24)', () => {
+  const TOLD =
+    'relaunch: ignoring a carrier that cannot hold the SDK state (a revoked Proxy, a throwing trap, or a frozen object never launched on)';
+  const LOST =
+    /^Bugsee\.relaunch\(\): the carrier host the last launch used cannot hold the SDK state any more \(a revoked Proxy or a throwing trap\); its app token and client cannot be reached$/;
+  const reset = (): void => {
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+  };
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  /** Launched on a host that dies afterwards: a revoked Proxy, or one whose traps start to throw. */
+  const DYING: ReadonlyArray<readonly [string, () => { host: object; kill(): void }]> = [
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        return { host: proxy, kill: revoke };
+      },
+    ],
+    [
+      'a Proxy whose traps start to throw',
+      () => {
+        let dead = false;
+        const guard = (): void => {
+          if (dead) throw new Error('trap boom');
+        };
+        const host = new Proxy({} as Record<PropertyKey, unknown>, {
+          get(target, key) {
+            guard();
+            return target[key];
+          },
+          set(target, key, value) {
+            guard();
+            target[key] = value;
+            return true;
+          },
+        });
+        return {
+          host,
+          kill: () => {
+            dead = true;
+          },
+        };
+      },
+    ],
+  ];
+  const launchedOn = (host: object, stop = vi.fn(async () => {})) => {
+    setCarrierLastLaunch('x-tok', { carrier: host }, host);
+    setCarrierClient({ stop }, host);
+    return stop;
+  };
+
+  it.each(
+    DYING,
+  )('a plain relaunch() after %s died: its own rejection, onError told the remembered host is unusable', async (_n, make) => {
+    const { host, kill } = make();
+    launchedOn(host);
+    expect(getCarrier().lastHost).toBe(host);
+    kill();
+    const launch = vi.fn();
+    const onError = vi.fn();
+    try {
+      await expect(relaunchWith(launch, { onError })).rejects.toThrow(LOST);
+      expect(launch).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect((onError.mock.calls[0]?.[0] as Error).message).toBe(
+        'relaunch: the remembered carrier host (the last launch’s) cannot hold the SDK state any more (a revoked Proxy or a throwing trap)',
+      );
+    } finally {
+      reset();
+    }
+  });
+
+  it.each(
+    DYING,
+  )('told the dead host itself (%s): never "using the remembered host"; told it cannot hold it either', async (_n, make) => {
+    const { host, kill } = make();
+    launchedOn(host);
+    kill();
+    const launch = vi.fn();
+    const onError = vi.fn();
+    try {
+      await expect(relaunchWith(launch, { onError }, host)).rejects.toThrow(LOST);
+      expect(launch).not.toHaveBeenCalled();
+      expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+        `${TOLD}; the remembered host cannot hold it either`,
+      ]);
+    } finally {
+      reset();
+    }
+  });
+
+  it('a dead remembered host never falls back to an OLDER launch on the real global', async () => {
+    const older = { stop: vi.fn(async () => {}) };
+    setCarrierLastLaunch('g-tok', {});
+    setCarrierClient(older);
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    launchedOn(proxy);
+    revoke();
+    const launch = vi.fn();
+    try {
+      await expect(relaunchWith(launch, undefined)).rejects.toThrow(LOST);
+      await expect(relaunchWith(launch, undefined, revoked())).rejects.toThrow(LOST);
+      expect(launch).not.toHaveBeenCalled();
+      expect(older.stop).not.toHaveBeenCalled();
+    } finally {
+      reset();
+    }
+  });
+
+  it('a told host that cannot hold it, and NO remembered host: the global host is used, and onError told so', async () => {
+    setCarrierLastLaunch('g-tok', {});
+    expect(getCarrier().lastHost).toBeUndefined();
+    const next = { stop: vi.fn() };
+    const launch = vi.fn(() => next);
+    const onError = vi.fn();
+    try {
+      expect(await relaunchWith(launch, { onError }, revoked())).toBe(next);
+      expect(launch).toHaveBeenCalledWith('g-tok', { onError, carrier: globalThis });
+      expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+        `${TOLD}; using the global host`,
+      ]);
+    } finally {
+      reset();
+    }
+  });
+
+  it('a told host that cannot hold it, and a LIVE remembered host: that host is used, and onError told so', async () => {
+    const x = {};
+    const stop = launchedOn(x);
+    const next = { stop: vi.fn() };
+    const launch = vi.fn(() => next);
+    const onError = vi.fn();
+    try {
+      expect(await relaunchWith(launch, { onError }, revoked())).toBe(next);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(launch).toHaveBeenCalledWith('x-tok', { carrier: x, onError });
+      expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+        `${TOLD}; using the remembered host`,
+      ]);
+    } finally {
+      reset();
+    }
+  });
+
+  it('a usable told host is used as it is: the remembered host is not even looked at, onError not told', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    launchedOn(proxy);
+    revoke();
+    const y = {};
+    setCarrierLastLaunch('y-tok', {}, y);
+    const launch = vi.fn(() => ({ stop: vi.fn() }));
+    const onError = vi.fn();
+    try {
+      await relaunchWith(launch, { onError }, y);
+      expect(launch).toHaveBeenCalledWith('y-tok', { onError });
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      reset();
+    }
+  });
+
+  it('a dead remembered host with an unreadable onError still rejects with its own answer', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    launchedOn(proxy);
+    revoke();
+    const options = Object.defineProperty({}, 'onError', {
+      get() {
+        throw new Error('hostile onError');
+      },
+    });
+    try {
+      await expect(relaunchWith(vi.fn(), options)).rejects.toThrow(LOST);
+    } finally {
+      reset();
+    }
+  });
+});
+
+describe('relaunchHost — the host relaunchWith runs on (round 24)', () => {
+  const reset = (): void => {
+    delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+  };
+  it('told and usable: that host; told and unusable: the remembered host, else the global; dead remembered: undefined', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    const told = {};
+    try {
+      expect(relaunchHost(told)).toBe(told);
+      expect(relaunchHost(Object.freeze({}))).toBe(globalThis);
+      expect(relaunchHost()).toBe(globalThis);
+      setCarrierLastLaunch('p', { carrier: proxy }, proxy);
+      expect(relaunchHost()).toBe(proxy);
+      expect(relaunchHost(Object.freeze({}))).toBe(proxy);
+      revoke();
+      expect(relaunchHost()).toBeUndefined();
+      expect(relaunchHost(Object.freeze({}))).toBeUndefined();
+      expect(relaunchHost(told)).toBe(told);
+    } finally {
+      reset();
+    }
+  });
+
+  it('never writes a frozen told host, nor tells anyone', () => {
+    const host = Object.freeze({});
+    try {
+      expect(relaunchHost(host)).toBe(globalThis);
+      expect(Reflect.ownKeys(host)).toEqual([]);
+    } finally {
+      reset();
+    }
   });
 });
 

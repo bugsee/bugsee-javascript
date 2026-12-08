@@ -190,6 +190,82 @@ describe('recoverReports', () => {
     expect((pipe.bundles[0] as Bundle).request.email).toBe('who@x.com'); // userIdentifier → email
   });
 
+  // A marker is JSON read back from disk or IndexedDB: its fields OUTSIDE the request are anything a torn or foreign write left. They
+  // reach the wire as request.json `email` and manifest `attrs`, which the upload contract types a string and an object.
+  describe('corrupt marker fields outside the request', () => {
+    const recoverWith = async (attributes: unknown, userIdentifier: unknown) => {
+      const storage = createInMemoryChunkStorage();
+      seedGen(storage, 100, [logRecord(1, { m: 'x' })]);
+      const m = { ...marker('inc1', 100), attributes, userIdentifier } as unknown as ReportMarker;
+      const pipe = fakePipeline();
+      const onError = vi.fn();
+      await recoverReports({
+        backend: readBackend(storage),
+        currentGeneration: 999,
+        markers: fakeMarkers([m]),
+        context: baseContext,
+        uploadPipeline: pipe,
+        onError,
+      });
+      const bundle = pipe.bundles[0] as Bundle;
+      const files = unzipSync(bundle.body as Uint8Array);
+      return {
+        bundles: pipe.bundles.length,
+        attrs: JSON.parse(strFromU8(files['manifest.json'] as Uint8Array)).attrs,
+        request: JSON.parse(strFromU8(files['request.json'] as Uint8Array)),
+        told: onError.mock.calls.map(([e]) => String(e)),
+      };
+    };
+
+    it.each([
+      ['null', null],
+      ['a string', 'x'],
+      ['an array', [1]],
+      ['a number', 4],
+    ])('attributes that are %s: sent as {}, told once', async (_, attributes) => {
+      const { bundles, attrs, told } = await recoverWith(attributes, 'u@e.com');
+      expect(bundles).toBe(1);
+      expect(attrs).toEqual({});
+      expect(told).toEqual([
+        'Error: Bugsee: report marker inc1: its attributes are not an object: sent as {}',
+      ]);
+    });
+
+    it.each([
+      ['a number', 42],
+      ['an object', { e: 1 }],
+      ['a boolean', true],
+    ])('a user identifier that is %s: no email, told once', async (_, userIdentifier) => {
+      const { bundles, request, told } = await recoverWith({ plan: 'pro' }, userIdentifier);
+      expect(bundles).toBe(1);
+      expect('email' in request).toBe(false);
+      expect(told).toEqual([
+        'Error: Bugsee: report marker inc1: its user identifier is not a string: not sent',
+      ]);
+    });
+
+    it('both at once: one diagnostic naming both', async () => {
+      const { told, attrs, request } = await recoverWith('x', 42);
+      expect(attrs).toEqual({});
+      expect('email' in request).toBe(false);
+      expect(told).toEqual([
+        'Error: Bugsee: report marker inc1: its attributes are not an object: sent as {}; its user identifier is not a string: not sent',
+      ]);
+    });
+
+    it('absent attributes (an older marker) and a null or absent user identifier are not problems', async () => {
+      for (const [attributes, userIdentifier] of [
+        [undefined, null],
+        [undefined, undefined],
+      ]) {
+        const { attrs, request, told } = await recoverWith(attributes, userIdentifier);
+        expect(attrs).toEqual({});
+        expect('email' in request).toBe(false);
+        expect(told).toEqual([]);
+      }
+    });
+  });
+
   it('a torn record in the generation still yields the bundle and removes the marker; the options sink hears of it, not the context sink', async () => {
     const storage = createInMemoryChunkStorage();
     seedGen(storage, 100, [
@@ -456,6 +532,222 @@ describe('recoverReports', () => {
     });
     expect(onError).toHaveBeenCalledWith(boom);
     expect(await backend.listGenerations()).toContain(100); // not delivered → generation kept
+  });
+
+  // A marker whose request can never be assembled (written from a forwarded renderer report before main checked it: `signatures: null`,
+  // `report: null`) failed the same way on every launch, kept forever with its generation. It is dropped, told, and the next marker and
+  // the sweep go on. Only what assembly truly cannot build a contract-valid bundle from is dropped (unassemblableProblems): every
+  // problem class below goes through the REAL decoder and assembler.
+  describe('a marker is dropped only for a problem assembly cannot handle; every other one is recovered', () => {
+    type Change = (request: Record<string, unknown>, report: Record<string, unknown>) => void;
+    const at =
+      (key: string, value: unknown, onReport = true): Change =>
+      (request, report) => {
+        const owner = onReport ? report : request;
+        if (value === MISSING) delete owner[key];
+        else owner[key] = value;
+      };
+    const MISSING = Symbol('missing');
+    // The marker as a store hands it back: JSON, parsed.
+    const changed = (change: Change): ReportMarker => {
+      const m = JSON.parse(JSON.stringify(marker('bad', 100))) as ReportMarker;
+      const request = m.request as unknown as Record<string, unknown>;
+      change(request, request.report as Record<string, unknown>);
+      return JSON.parse(JSON.stringify(m)) as ReportMarker;
+    };
+    const run = async (bad: ReportMarker) => {
+      const storage = createInMemoryChunkStorage();
+      seedGen(storage, 100, [logRecord(1, { m: 'x' })]);
+      const backend = readBackend(storage);
+      const markers = fakeMarkers([bad, marker('good', 100)]);
+      const pipe = fakePipeline();
+      const onError = vi.fn();
+      const launch = () =>
+        recoverReports({
+          backend,
+          currentGeneration: 999,
+          markers,
+          context: baseContext,
+          uploadPipeline: pipe,
+          onError,
+        });
+      await launch();
+      expect(markers.list()).toEqual([]); // settled either way: recovered, or dropped
+      expect(await backend.listGenerations()).not.toContain(100); // freed by the sweep
+      await launch(); // the next launch finds nothing
+      return { pipe, errors: onError.mock.calls.map(([e]) => String(e)) };
+    };
+
+    const unassemblable: Array<[string, Change, string]> = [
+      ['no source', at('source', MISSING, false), 'its source is not an object'],
+      ['a null source', at('source', null, false), 'its source is not an object'],
+      ['a string source', at('source', 's', false), 'its source is not an object'],
+      ['a source without a type', at('source', {}, false), "its source's type is not a string"],
+      [
+        'a null source type',
+        at('source', { type: null }, false),
+        "its source's type is not a string",
+      ],
+      [
+        'a number source type',
+        at('source', { type: 1 }, false),
+        "its source's type is not a string",
+      ],
+      ['no report', at('report', MISSING, false), 'its report is not an object'],
+      ['a null report', at('report', null, false), 'its report is not an object'],
+      ['a string report', at('report', 's', false), 'its report is not an object'],
+    ];
+    it.each(
+      unassemblable,
+    )('%s: removed, told, the next marker still recovered', async (_, change, problem) => {
+      const { pipe, errors } = await run(changed(change));
+      expect(errors).toEqual([
+        `Error: Bugsee: dropped report marker bad, whose request cannot be assembled (${problem})`,
+      ]);
+      expect(pipe.bundles.map((b) => (b as { reportId?: string }).reportId)).toEqual(['good']);
+    });
+
+    // Recovered with a request.json the upload contract accepts: the field is ignored (ids, attributes), absent (null), its list
+    // dropped with a diagnostic (an attachment list that is not one), or a value the contract does not declare replaced by the nearest
+    // valid one and told (round 11: the collector REJECTS an unknown issue type, so the incident would be lost).
+    const source = (over: Record<string, unknown>): Change =>
+      at('source', { type: 'crash', mechanism: 'uncaught', ...over }, false);
+    const assemblable: Array<[string, Change, string[]]> = [
+      ...(
+        [
+          ['missing', MISSING, 'undefined'],
+          ['null', null, 'null'],
+          ['number', 1, '1'],
+          ['unknown', 'bogus', '"bogus"'],
+        ] as const
+      ).flatMap(
+        ([n, v, shown]): Array<[string, Change, string[]]> => [
+          [
+            `a ${n} severity`,
+            at('severity', v),
+            [`Error: Report severity ${shown} is not a severity name: sent as "blocker"`],
+          ],
+          [
+            `a ${n} type`,
+            at('type', v),
+            [`Error: Report type ${shown} is not an issue type: sent as "crash"`],
+          ],
+        ],
+      ),
+      ...(['labels', 'signatures'] as const).map((k): [string, Change, string[]] => [
+        `${k} holding a number`,
+        at(k, ['ok', 1]),
+        [`Error: Report ${k}: 1 of 2 entries are not strings: not sent`],
+      ]),
+      [
+        'a number mechanism',
+        source({ mechanism: 42 }),
+        ['Error: Report source mechanism 42 is not a mechanism: sent as "programmatic"'],
+      ],
+      ['a null origin', source({ origin: null }), []],
+      [
+        'a number origin',
+        source({ origin: 42 }),
+        ['Error: Report source origin is not a string: not sent'],
+      ],
+      ['a report id that is a number', at('id', 1), []],
+      ['a null report id', at('id', null), []],
+      ['no report id', at('id', MISSING), []],
+      ...(
+        [
+          ['missing', MISSING],
+          ['null', null],
+          ['string', 'ab'],
+          ['array', [1]],
+        ] as const
+      ).map(([n, v]): [string, Change, string[]] => [
+        `attributes ${n}`,
+        at('attributes', v),
+        v === null || v === MISSING ? [] : ['Error: Report attributes is not an object: not sent'],
+      ]),
+      ...(
+        ['summary', 'description', 'email', 'crash', 'attachments', 'userAttachments'] as const
+      ).map((k): [string, Change, string[]] => [`a null ${k}`, at(k, null), []]),
+      // Round 13: a content field of the wrong type is LEFT OUT and told (never put back), so the incident is recovered, not dropped.
+      ...(['labels', 'signatures'] as const).flatMap(
+        (k): Array<[string, Change, string[]]> =>
+          (
+            [
+              ['missing', MISSING],
+              ['null', null],
+              ['string', 'ab'],
+              ['number', 1],
+              ['object', {}],
+            ] as const
+          ).map(([n, v]) => [
+            `${k} ${n}`,
+            at(k, v),
+            [`Error: Report ${k} is not an array: not sent`],
+          ]),
+      ),
+      ...(['summary', 'description', 'email'] as const).flatMap(
+        (k): Array<[string, Change, string[]]> =>
+          (
+            [
+              ['number', 1],
+              ['object', {}],
+            ] as const
+          ).map(([n, v]) => [
+            `a ${n} ${k}`,
+            at(k, v),
+            [
+              `Error: Report ${k} is not a string: ${k === 'summary' ? 'sent as "Crash"' : 'not sent'}`,
+            ],
+          ]),
+      ),
+      ...(
+        [
+          ['number', 1],
+          ['string', 's'],
+          ['array', []],
+        ] as const
+      ).map(([n, v]): [string, Change, string[]] => [
+        `a ${n} crash`,
+        at('crash', v),
+        ['Error: Report crash is not an object: not sent'],
+      ]),
+      ...(['attachments', 'userAttachments'] as const).flatMap(
+        (k): Array<[string, Change, string[]]> =>
+          (
+            [
+              ['string', 's'],
+              ['object', {}],
+            ] as const
+          ).map(([n, v]) => [
+            `${k} a ${n}`,
+            at(k, v),
+            ['Error: Recovered attachments dropped: not a list'],
+          ]),
+      ),
+    ];
+    it.each(
+      assemblable,
+    )('%s: recovered, with a contract-valid request.json', async (_, change, told) => {
+      const { pipe, errors } = await run(changed(change));
+      expect(errors).toEqual(told);
+      expect(pipe.bundles.map((b) => (b as { reportId?: string }).reportId)).toEqual([
+        'bad',
+        'good',
+      ]);
+      const files = unzipSync((pipe.bundles[0] as Bundle).body as Uint8Array);
+      const json = JSON.parse(strFromU8(files['request.json'] as Uint8Array)) as Record<
+        string,
+        unknown
+      >;
+      expect(json).toMatchObject({
+        type: 'crash',
+        summary: expect.any(String),
+        severity: expect.any(Number),
+        source: { type: 'crash', mechanism: expect.any(String) },
+      });
+      expect(JSON.stringify(json)).not.toContain('null');
+      expect(Object.keys(files)).not.toContain('crash.json');
+    });
   });
 
   it('isolates a per-marker failure WITHIN a generation: a later marker still delivers', async () => {
@@ -733,6 +1025,164 @@ describe('createMarkerAwareBundleReplay', () => {
     await replay.pipeline.enqueue(staged('inc1 bundle', 'inc1'));
 
     expect(markers.list()).toEqual([]);
+  });
+
+  // Round 19, finding 1: the dead instance's markers could not all be read (IndexedDB silent, or failed). A blob whose incident is not
+  // listed may still have a marker the list is missing: uploaded now, that incident is uploaded AGAIN when a later load finds the marker.
+  describe('an INCOMPLETE marker list', () => {
+    it('defers a blob whose incident is not listed: not uploaded, kept (a retryable answer), nothing retired or skipped', async () => {
+      const markers = fakeMarkers([marker('inc1', 100)]);
+      const inner = innerPipeline();
+      const replay = createMarkerAwareBundleReplay({
+        markers,
+        pipeline: inner.pipeline,
+        complete: false,
+      });
+      const result = await replay.pipeline.enqueue(staged('unlisted', 'inc2'));
+      expect(result).toEqual({ ok: false });
+      expect(inner.seen).toEqual([]);
+      expect(markers.list().map((m) => m.request.id)).toEqual(['inc1']);
+      expect([...replay.skipReportIds]).toEqual([]);
+    });
+
+    it('still reconciles a blob whose incident IS listed, and replays one that carries no incident id', async () => {
+      const markers = fakeMarkers([marker('inc1', 100)]);
+      const inner = innerPipeline();
+      const replay = createMarkerAwareBundleReplay({
+        markers,
+        pipeline: inner.pipeline,
+        complete: false,
+      });
+      expect(await replay.pipeline.enqueue(staged('listed', 'inc1'))).toEqual({ ok: true });
+      expect(await replay.pipeline.enqueue(staged('no id'))).toEqual({ ok: true });
+      expect(inner.seen.map(([b]) => b.request.summary)).toEqual(['listed', 'no id']);
+      expect(markers.list()).toEqual([]);
+      expect([...replay.skipReportIds]).toEqual(['inc1']);
+    });
+
+    it('a COMPLETE list (the default, and said outright) replays an unlisted incident as ever', async () => {
+      for (const complete of [undefined, true]) {
+        const inner = innerPipeline();
+        const replay = createMarkerAwareBundleReplay({
+          markers: fakeMarkers([]),
+          pipeline: inner.pipeline,
+          ...(complete !== undefined ? { complete } : {}),
+        });
+        expect(await replay.pipeline.enqueue(staged('unlisted', 'inc2'))).toEqual({ ok: true });
+        expect(inner.seen).toHaveLength(1);
+      }
+    });
+  });
+
+  // An older SDK staged the blob under the id its marker was keyed by (`order:42`); the store has since RE-KEYED that marker (it lists it
+  // under a fresh key and keeps the old one as `supersedes`). The blob must still claim it, or the incident uploads twice.
+  describe('a re-keyed marker still claims the blob staged under its old key', () => {
+    const rekeyed = (): ReportMarker => ({ ...marker('legacy.k', 100), supersedes: 'order:42' });
+
+    it('settled: the marker is removed by its own key, and both keys are skipped', async () => {
+      const markers = fakeMarkers([rekeyed(), marker('inc2', 100)]);
+      const inner = innerPipeline();
+      const replay = createMarkerAwareBundleReplay({ markers, pipeline: inner.pipeline });
+      expect([...replay.pendingReportIds].sort()).toEqual(['inc2', 'legacy.k', 'order:42']);
+
+      await replay.pipeline.enqueue(staged('old bundle', 'order:42'));
+
+      expect(inner.seen).toHaveLength(1);
+      expect(markers.list().map((m) => m.request.id)).toEqual(['inc2']);
+      expect([...replay.skipReportIds].sort()).toEqual(['legacy.k', 'order:42']);
+    });
+
+    it('retryable: the marker is kept, and the marker leg still skips it this pass', async () => {
+      const markers = fakeMarkers([rekeyed()]);
+      const replay = createMarkerAwareBundleReplay({
+        markers,
+        pipeline: innerPipeline({ ok: false }).pipeline,
+      });
+
+      await replay.pipeline.enqueue(staged('old bundle', 'order:42'));
+
+      expect(markers.list().map((m) => m.request.id)).toEqual(['legacy.k']);
+      expect([...replay.skipReportIds].sort()).toEqual(['legacy.k', 'order:42']);
+    });
+
+    it('end to end with recoverReports: the incident is uploaded once, from the blob', async () => {
+      const storage = createInMemoryChunkStorage();
+      seedGen(storage, 100, [logRecord(1, { m: 'x' })]);
+      const markers = fakeMarkers([rekeyed()]);
+      const pipe = fakePipeline();
+      const replay = createMarkerAwareBundleReplay({
+        markers,
+        pipeline: { ...pipe, flush: () => Promise.resolve(true), drop: () => {} },
+      });
+      await replay.pipeline.enqueue(staged('old bundle', 'order:42'));
+      await recoverReports({
+        backend: readBackend(storage),
+        currentGeneration: 999,
+        markers,
+        context: baseContext,
+        uploadPipeline: pipe,
+        skipReportIds: replay.skipReportIds,
+      });
+      expect(pipe.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    // A marker file is JSON anyone could have written: its `supersedes` may name ANOTHER marker's real key. A real key always wins over
+    // an alias, whatever order the store lists them in, and an alias never takes a key another marker already answers to.
+    it.each([
+      ['listed before the real marker', true],
+      ['listed after the real marker', false],
+    ])('an alias that names another marker’s REAL key claims nothing (%s)', async (_name, hostileFirst) => {
+      const hostile = { ...marker('legacy.k', 100), supersedes: ['order:42', 'inc1'] };
+      const real = marker('inc1', 100);
+      const markers = fakeMarkers(hostileFirst ? [hostile, real] : [real, hostile]);
+      const inner = innerPipeline();
+      const replay = createMarkerAwareBundleReplay({ markers, pipeline: inner.pipeline });
+      await replay.pipeline.enqueue(staged('inc1 bundle', 'inc1'));
+      expect(inner.seen).toHaveLength(1);
+      // inc1's own marker is retired by its blob; the other marker is still owed (recovery uploads it)
+      expect(markers.list().map((m) => m.request.id)).toEqual(['legacy.k']);
+      expect([...replay.skipReportIds]).toEqual(['inc1']);
+    });
+
+    it('two markers claiming one old key: the first listed keeps it, the second never overwrites it', async () => {
+      const markers = fakeMarkers([
+        { ...marker('legacy.a', 100), supersedes: 'order:42' },
+        { ...marker('legacy.b', 100), supersedes: 'order:42' },
+      ]);
+      const replay = createMarkerAwareBundleReplay({
+        markers,
+        pipeline: innerPipeline().pipeline,
+      });
+      await replay.pipeline.enqueue(staged('old bundle', 'order:42'));
+      expect(markers.list().map((m) => m.request.id)).toEqual(['legacy.b']);
+    });
+
+    it('a `supersedes` that is not a string claims nothing', () => {
+      const odd = { ...marker('k', 100), supersedes: 42 } as unknown as ReportMarker;
+      const replay = createMarkerAwareBundleReplay({
+        markers: fakeMarkers([odd]),
+        pipeline: innerPipeline().pipeline,
+      });
+      expect([...replay.pendingReportIds]).toEqual(['k']);
+    });
+
+    // HFS+ stores file names in NFD: the old key the file is NAMED by and the id written INSIDE it can be two spellings of one id.
+    it('a LIST of old keys claims the blob under any of them; its non-strings claim nothing', async () => {
+      const nfc = 'commande-é:1';
+      const nfd = nfc.normalize('NFD');
+      const listed = {
+        ...marker('legacy.k', 100),
+        supersedes: [nfd, nfc, 7, null],
+      } as unknown as ReportMarker;
+      const markers = fakeMarkers([listed]);
+      const inner = innerPipeline();
+      const replay = createMarkerAwareBundleReplay({ markers, pipeline: inner.pipeline });
+      expect([...replay.pendingReportIds].sort()).toEqual(['legacy.k', nfc, nfd].sort());
+      await replay.pipeline.enqueue(staged('old bundle', nfc));
+      expect(inner.seen).toHaveLength(1);
+      expect(markers.list()).toEqual([]); // settled: removed by its own key
+      expect([...replay.skipReportIds].sort()).toEqual(['legacy.k', nfc].sort());
+    });
   });
 
   it('leaves an unrelated incident alone — the case the old set-emptiness key silently deleted', async () => {

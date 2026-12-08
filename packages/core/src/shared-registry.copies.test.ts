@@ -5,6 +5,8 @@ import { forgetSharedRegistries } from './shared-registry';
 // the other copy's client must see. Each test loads core's modules twice (`vi.resetModules` between the imports: two module instances)
 // and writes through the first, reads through the second.
 type Crash = typeof import('./crash');
+type Limiter = typeof import('./detected-report-limiter');
+type Reporting = typeof import('./reporting');
 
 async function twoCopies<T>(load: () => Promise<T>): Promise<[T, T]> {
   vi.resetModules();
@@ -50,5 +52,36 @@ describe('core registries are shared by every copy of core in the process', () =
     const link = reader.buildCrashJson(error).exception.cause;
     expect(link?.reason).toBe('React component stack:');
     expect(link?.display_only).toBe(true);
+  });
+
+  it('flood control: an exempt mark, a carried note and a note count set by one copy are read by the other', async () => {
+    const [writer, reader] = await twoCopies<Limiter>(() => import('./detected-report-limiter'));
+    const { createReportingRequest } = await import('./reporting');
+    const request = () =>
+      createReportingRequest({
+        source: { type: 'error', mechanism: 'unhandledrejection' },
+        summary: 's',
+      });
+    const marked = writer.exemptFromFloodControl(request());
+    expect(reader.floodControlExemption(marked)).toBe('marked');
+    const limiter = reader.createDetectedReportLimiter(
+      { wallNow: () => 0, monotonicNow: () => 0 },
+      { perSignature: 1, perSignatureWindowMs: 1000, maxReports: 100, maxReportsWindowMs: 1000 },
+    );
+    const sent = limiter.admit(request());
+    sent.commit();
+    expect(limiter.admit(writer.carryFloodNote(request(), 4)).admitted).toBe(false); // dropped: itself + the 4 it carried
+    const other = createReportingRequest({
+      source: { type: 'error', mechanism: 'unhandledrejection' },
+      summary: 'other',
+    });
+    expect(limiter.admit(other).note).toContain('5 detected reports');
+    expect(writer.floodNoteCount(other)).toBe(5);
+  });
+
+  it("a request's DERIVED severity, marked by the copy that built it, is known to the other copy's client", async () => {
+    const [writer, reader] = await twoCopies<Reporting>(() => import('./reporting'));
+    const request = writer.createReportingRequest({ source: { type: 'error' }, summary: 's' });
+    expect(reader.hasDefaultSeverity(request.report)).toBe(true);
   });
 });

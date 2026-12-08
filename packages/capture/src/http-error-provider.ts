@@ -6,6 +6,7 @@ import {
   type DetectionProvider,
   DetectionProviderBase,
   neverThrow,
+  type RateLimiter,
   type RateLimiterOptions,
 } from '@bugsee/core';
 import {
@@ -48,6 +49,10 @@ const DEFAULT_RATE_LIMIT: RateLimiterOptions = { limit: 20, windowMs: 60_000 };
 // Bounds the de-duplication set (memory). Templating keeps real apps far below this; once full, endpoints not
 // yet seen are dropped rather than the set growing without limit.
 const DEFAULT_MAX_ENDPOINTS = 1000;
+// An endpoint whose report the client's flood control DROPPED is held this long before a failure of it is submitted again. Without the
+// hold every retry (a poll, a retrying client) was resubmitted, and each one was counted as another drop. The client's windows are its
+// own (minutes to an hour), so this only paces the retries: at most one counted drop per endpoint per hold.
+const DROPPED_HOLD_MS = 60_000;
 
 export interface HttpErrorProviderOptions {
   /** Monotonic time source for the rate limiter; injectable. Default the system clock. */
@@ -66,19 +71,20 @@ class HttpErrorDetectionProvider extends DetectionProviderBase {
   readonly name = 'http-error';
   readonly controllingOption = BugseeOption.DetectHttpErrors;
   readonly #source: NetworkSource;
-  readonly #limiter: { tryAcquire(): boolean };
+  readonly #clock: Clock;
+  readonly #limiter: RateLimiter;
   readonly #maxEndpoints: number;
   readonly #reported = new Set<string>();
+  /** Endpoints the client dropped, with the monotonic time until which a failure of them is not submitted again. */
+  readonly #held = new Map<string, number>();
   #off: (() => void) | null = null;
 
   constructor(source: NetworkSource, options: HttpErrorProviderOptions) {
     super();
     this.#source = source;
     this.#maxEndpoints = options.maxEndpoints ?? DEFAULT_MAX_ENDPOINTS;
-    this.#limiter = createRateLimiter(
-      options.clock ?? createSystemClock(),
-      options.rateLimit ?? DEFAULT_RATE_LIMIT,
-    );
+    this.#clock = options.clock ?? createSystemClock();
+    this.#limiter = createRateLimiter(this.#clock, options.rateLimit ?? DEFAULT_RATE_LIMIT);
   }
 
   protected onStart(): void {
@@ -92,6 +98,7 @@ class HttpErrorDetectionProvider extends DetectionProviderBase {
     this.#off?.();
     this.#off = null;
     this.#reported.clear();
+    this.#held.clear();
   }
 
   #onNetwork(stage: string, event: NetworkEvent): void {
@@ -111,9 +118,14 @@ class HttpErrorDetectionProvider extends DetectionProviderBase {
     if (this.#reported.has(label) || this.#reported.size >= this.#maxEndpoints) {
       return;
     }
-    // Only after the cheap gates, and BEFORE consuming the slot: a failure the backstop drops stays
-    // reportable once the window reopens.
-    if (!this.#limiter.tryAcquire()) {
+    const now = this.#clock.monotonicNow();
+    const heldUntil = this.#held.get(label);
+    if (heldUntil !== undefined && now < heldUntil) {
+      return; // the client dropped it a moment ago: a retry is neither resubmitted nor counted again
+    }
+    // Only ASKED here: the slot is spent below, only by a report the client took. A failure the backstop (or the client) drops
+    // stays reportable once the window reopens.
+    if (!this.#limiter.canAcquire()) {
       return;
     }
     this.#reported.add(label);
@@ -150,7 +162,21 @@ class HttpErrorDetectionProvider extends DetectionProviderBase {
     if (statusText !== '') {
       attributes.http_status_text = statusText;
     }
-    this.handleReportingRequest(request);
+    // Marked reported above (before the client ran) so a re-entrant failure of the same endpoint is not reported twice. When the client
+    // DROPPED it (flood control, a full report queue), the endpoint was never reported: forget it and hold it for a while, so its next
+    // failure after the hold is reported, and spend no backstop slot. A report the application filtered out stays marked (its
+    // decision is final) and spends its slot.
+    if (this.handleReportingRequest(request)) {
+      // An expired hold of a label now reported is left to the bound below: it can only ever evict holds that are older, so expired too.
+      this.#limiter.tryAcquire();
+      return;
+    }
+    this.#reported.delete(label);
+    this.#held.delete(label); // a renewed hold is re-inserted last (the order is oldest-held first), and never evicts another
+    if (this.#held.size >= this.#maxEndpoints) {
+      this.#held.delete(this.#held.keys().next().value as string); // bounded like the de-dup set: the oldest hold goes first
+    }
+    this.#held.set(label, now + DROPPED_HOLD_MS);
   }
 }
 

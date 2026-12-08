@@ -167,6 +167,27 @@ describe('createHttpServerInterceptor', () => {
     expect(txn.finish).toHaveBeenCalledWith('CANCELLED');
   });
 
+  // Round 22: a response the SDK cannot subscribe to (no `once`: a mock handed to `server.emit('request', req, mockRes)`) threw after
+  // the request was opened — the handler never ran and the throw reached the emitter. Now: cancelled, the handler runs.
+  it('a response without `once`: the handler still runs, nothing throws, the txn is CANCELLED', () => {
+    const { txn, client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+    ic.install();
+    const server = new target.http.Server();
+    let ran = false;
+    server.requestHandler = () => {
+      ran = true;
+    };
+    const { once: _none, ...res } = makeRes();
+    expect(() =>
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res),
+    ).not.toThrow();
+    ic.uninstall();
+    expect(ran).toBe(true);
+    expect(txn.finish).toHaveBeenCalledWith('CANCELLED');
+  });
+
   it('does NOT cancel when the response closes AFTER finishing (writableFinished)', () => {
     const { txn, client } = launchedClient();
     const target = makeTarget();

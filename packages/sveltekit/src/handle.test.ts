@@ -25,6 +25,34 @@ describe('createHandle', () => {
     traceMetaTag.mockReturnValue('');
   });
 
+  // Round 22: the options were handed raw to the per-chunk read.
+  it('a revoked Proxy is no options: each chunk reads a plain empty copy, never the proxy', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const { resolve } = fakeResolve();
+    await createHandle(proxy as never)({ event: {}, resolve });
+    expect(resolve.mock.calls[0]?.[1]?.transformPageChunk?.({ html: PAGE, done: true })).toBe(PAGE);
+    const [read] = traceMetaTag.mock.lastCall ?? [];
+    expect(read === proxy).toBe(false); // (`toBe` would touch the revoked proxy to describe a failure)
+    expect(read).toEqual({});
+  });
+
+  it('an options CLASS: its #private-backed getClient is read once, as a plain value', async () => {
+    const getClient = () => undefined;
+    class Options {
+      readonly #getClient = getClient;
+      get getClient() {
+        return this.#getClient;
+      }
+    }
+    const { resolve } = fakeResolve();
+    await createHandle(new Options() as never)({ event: {}, resolve });
+    resolve.mock.calls[0]?.[1]?.transformPageChunk?.({ html: PAGE, done: true });
+    const [read] = traceMetaTag.mock.lastCall ?? [];
+    expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+    expect(read).toEqual({ getClient });
+  });
+
   it('calls resolve(event, { transformPageChunk }) and returns its result', async () => {
     const { resolve } = fakeResolve();
     const event = { id: 'evt' };

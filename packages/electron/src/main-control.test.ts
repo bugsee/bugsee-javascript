@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type ControlSenderLike,
@@ -1272,5 +1273,69 @@ describe('onRendererLeft', () => {
     } finally {
       process.off('unhandledRejection', listen);
     }
+  });
+});
+
+// Round 22: the hello listener runs inside the APP's `ipcMain.emit`, and rendererGone / hasRenderer read each
+// registered sender's id. An unreadable event / sender (a throwing getter, a destroyed webContents whose `id` throws)
+// threw out of `emit` (skipping the app's own listeners after this one) or out of the app's `render-process-gone`.
+describe('hostile hello events and senders never throw', () => {
+  const hostile = <T extends object>(target: T, key: string): T =>
+    Object.defineProperty(target, key, {
+      get() {
+        throw new Error(`${key} getter`);
+      },
+    });
+
+  it("a hello whose event or sender cannot be read is reported, never thrown out of the app's emit", () => {
+    const ipcMain = new EventEmitter();
+    const onError = vi.fn();
+    const control = createElectronMainControl({
+      ipcMain: ipcMain as never,
+      sessionId: 's',
+      onError,
+    });
+    control.start();
+    const after = vi.fn();
+    ipcMain.on(BUGSEE_HELLO_CHANNEL, after);
+    const throwingOnce = {
+      id: 3,
+      send: vi.fn(),
+      once: () => {
+        throw new Error('once');
+      },
+    };
+    expect(() =>
+      ipcMain.emit(BUGSEE_HELLO_CHANNEL, hostile({}, 'sender'), encodeHello()),
+    ).not.toThrow();
+    expect(() =>
+      ipcMain.emit(BUGSEE_HELLO_CHANNEL, { sender: throwingOnce }, encodeHello()),
+    ).not.toThrow();
+    expect(after).toHaveBeenCalledTimes(2);
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      'sender getter',
+      'once',
+    ]);
+  });
+
+  it('rendererGone / hasRenderer skip a sender whose id cannot be read, and still act on the others', () => {
+    const ipc = fakeIpcMain();
+    const onRendererLeft = vi.fn();
+    const control = createElectronMainControl({
+      ipcMain: ipc.ipcMain,
+      sessionId: 's',
+      onRendererLeft,
+    });
+    control.start();
+    const dead = hostile({ send: vi.fn() }, 'id');
+    const live = fakeSender(5);
+    ipc.emit(BUGSEE_HELLO_CHANNEL, { sender: dead as never }, encodeHello());
+    ipc.emit(BUGSEE_HELLO_CHANNEL, { sender: live.sender }, encodeHello());
+    expect(control.hasRenderer(5)).toBe(true);
+    expect(control.hasRenderer(6)).toBe(false);
+    expect(() => control.rendererGone(5)).not.toThrow();
+    expect(onRendererLeft).toHaveBeenCalledExactlyOnceWith(5);
+    expect(control.hasRenderer(5)).toBe(false);
+    expect(control.rendererCount).toBe(1); // the unreadable one stays until its `destroyed`
   });
 });

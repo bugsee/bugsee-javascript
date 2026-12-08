@@ -2,6 +2,7 @@ import {
   guarded,
   neverThrow,
   type RouteNamingOptions,
+  readCallerOptions,
   setRouteName,
   setViewName,
 } from '@bugsee/web-adapter';
@@ -119,8 +120,11 @@ export interface ReactDataRouterLike {
  *  the router's unsubscribe function for teardown. A no-op per navigation when there is no usable pattern. */
 export function instrumentReactRouter(
   router: ReactDataRouterLike,
-  options: RouteNamingOptions = {},
+  givenOptions: RouteNamingOptions = {},
 ): () => void {
+  // Read ONCE, guarded (round 20): `options.onError` (the guards' own sink, below) was read RAW, so `null` or a revoked Proxy threw out
+  // of app setup.
+  const options = readCallerOptions<RouteNamingOptions>('instrumentReactRouter', givenOptions);
   // CONTAINED. Everything this touches is HOST-supplied — `router.state` and `router.subscribe` — and it
   // runs during app setup, where a throw takes the whole mount down rather than costing one report.
   //

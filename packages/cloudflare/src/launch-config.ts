@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/util';
 import type { Bugsee, BugseeEdgeLaunchOptions } from '@bugsee/vercel-edge';
 import { getLaunchedClient, launch } from './launch';
 
@@ -29,8 +30,12 @@ export function resolveConfig<Env>(
   if (typeof value !== 'object' || value === null) {
     return { appToken: value as string, options: {} };
   }
-  const { appToken, ...options } = value;
-  return { appToken, options };
+  // Read ONCE, guarded (round 20): destructuring the application's object RAW threw on a revoked Proxy, out of the Worker's first
+  // request. What cannot be read is left out (and told to the config's own `onError`, when that can be read).
+  const { appToken, ...options } = readCallerOptions<
+    BugseeEdgeLaunchOptions & { appToken: string }
+  >('withBugsee', value);
+  return { appToken: appToken as string, options };
 }
 
 /** A lazy launcher: launches the Cloudflare client on the first call (from `env`) and caches it, so later

@@ -51,6 +51,12 @@ const EXEMPT: Record<string, readonly string[]> = {
   [join('packages', 'protocol', 'src', 'wire.test-d.ts')]: ['sendBeacon'],
   // A never-throw test passes an arbitrary value `as never`; it asserts the boundary, not the wire.
   [join('packages', 'web-adapter', 'src', 'never-throw-boundary.test.ts')]: ['vue'],
+  // A `before` that sets an undeclared mechanism: assembly must send `programmatic` instead, and tell.
+  [join('packages', 'core', 'src', 'client.test.ts')]: ['mine'],
+  // A `before` leaving a keys-throwing source with an undeclared mechanism: assembly must send `programmatic` instead, and tell.
+  [join('packages', 'core', 'src', 'client-hostile-fields.integration.test.ts')]: ['handled'],
+  // A hostile-options test passes the options through `as never`; it asserts they reach `logException`, not the wire.
+  [join('packages', 'web-adapter', 'src', 'hostile-arguments.test.ts')]: ['vue'],
 };
 
 // `mechanism: 'x'`, `mechanism?: "x"`, `mechanism === 'x'`, `mechanism !== \`x\``, and the JSON spelling `"mechanism":"x"`

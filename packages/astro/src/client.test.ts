@@ -22,6 +22,8 @@ const world = vi.hoisted(() => {
     gate: undefined as Promise<void> | undefined,
     failNext: undefined as Error | undefined,
     count: 0,
+    /** core's `relaunchHost` answers `undefined`: the last launch's carrier died (round 24). */
+    deadHost: false,
   };
   const KEPT = ['document', 'window', 'onError', 'carrier'];
   function coreLaunch(appToken: string, options: Record<string, unknown> = {}): Promise<unknown> {
@@ -86,10 +88,16 @@ const world = vi.hoisted(() => {
 });
 const { launch, relaunchUmbrella, listen, flush, stop, hold, update, order } = world;
 vi.mock('@bugsee/bugsee', () => ({ launch, relaunch: relaunchUmbrella }));
-vi.mock('@bugsee/core', () => ({
+vi.mock('@bugsee/core', async () => ({
+  // the REAL guarded read (round 22): the entries read their options through it before anything else
+  readCallerOptions: (await vi.importActual<typeof import('@bugsee/core')>('@bugsee/core'))
+    .readCallerOptions,
   getCarrier: (host: object = globalThis) => world.slot(host),
   getCarrierClient: (host: object = globalThis) => world.slot(host).client,
   getCarrierPendingLaunch: (host: object = globalThis) => world.slot(host).pendingLaunch,
+  // core's host rule over these fake slots (every host can hold one: the dead-carrier cases run on the real core, client.dead-carrier.test.ts)
+  relaunchHost: (carrier?: object) =>
+    world.state.deadHost ? undefined : (carrier ?? world.slot(globalThis).lastHost ?? globalThis),
 }));
 vi.mock('./hydration', () => ({
   listenForAstroHydrationErrors: world.listen,
@@ -118,6 +126,7 @@ describe('registerClient', () => {
     world.state.gate = undefined;
     world.state.failNext = undefined;
     world.state.count = 0;
+    world.state.deadHost = false;
     launch.mockClear();
     relaunchUmbrella.mockClear();
     listen.mockReset();
@@ -265,10 +274,50 @@ describe('registerClient', () => {
     expect(listen).toHaveBeenLastCalledWith({ target: doc('explicit') });
   });
 
-  it("only OWN option properties count, as in core's spread: an inherited document is not the launch's document", async () => {
+  // Round 22: the options are read through `readCallerOptions` (as the umbrella relaunch reads them), which sees an inherited option
+  // as a plain property read would: an options class's getter, or a prototype's document, is the relaunch's.
+  it('an inherited option counts, as the umbrella relaunch reads it: an inherited document is the relaunch document', async () => {
     await registerClient('tok', { document: doc('own') } as never);
     await relaunch(Object.create({ document: doc('inherited') }) as never);
-    expect(listen).toHaveBeenLastCalledWith({ target: doc('own') });
+    expect(listen).toHaveBeenLastCalledWith({ target: doc('inherited') });
+    expect(relaunchUmbrella).toHaveBeenLastCalledWith({ document: doc('inherited') });
+  });
+
+  it('a revoked Proxy is no options (registerClient and relaunch resolve, never reject)', async () => {
+    const revoked = () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    await expect(registerClient('tok', revoked() as never)).resolves.toBeDefined();
+    expect(launch).toHaveBeenLastCalledWith('tok', {});
+    await expect(relaunch(revoked() as never)).resolves.toBeDefined();
+    expect(relaunchUmbrella).toHaveBeenLastCalledWith({});
+  });
+
+  it('an options CLASS: its #private-backed getters reach the window AND the launch', async () => {
+    class Options {
+      readonly #carrier: object;
+      readonly #document: Document;
+      constructor(carrier: object, document: Document) {
+        this.#carrier = carrier;
+        this.#document = document;
+      }
+      get carrier(): object {
+        return this.#carrier;
+      }
+      get document(): Document {
+        return this.#document;
+      }
+    }
+    const carrier = {};
+    await registerClient('tok', new Options(carrier, doc('class')) as never);
+    expect(listen).toHaveBeenLastCalledWith({ target: doc('class'), carrier });
+    expect(launch).toHaveBeenLastCalledWith('tok', { carrier, document: doc('class') });
+    expect(world.slot(carrier).client).toBeDefined(); // launched on the getter's carrier
+    await relaunch(new Options(carrier, doc('class-2')) as never);
+    expect(listen).toHaveBeenLastCalledWith({ target: doc('class-2'), carrier });
+    expect(relaunchUmbrella).toHaveBeenLastCalledWith({ carrier, document: doc('class-2') });
   });
 
   it('a repeat registration (a client is live) merges only its DEFINED options onto the listener, wherever the client was launched', async () => {
@@ -348,6 +397,20 @@ describe('registerClient', () => {
     await world.coreLaunch('tok', { document: doc('on-other'), carrier: other });
     await relaunch({ carrier: other } as never); // an explicit carrier wins
     expect(lastListen().target).toEqual(doc('on-other'));
+  });
+
+  // Round 24: when core's host rule finds no host (the last launch's carrier died), no hydration window is opened on some other host
+  // (its listener would take this relaunch's carrier and sink): the relaunch goes straight to core, which rejects with its own answer.
+  it('no host can hold the state: no window opens, nothing is read off a host, the relaunch is core’s alone', async () => {
+    await registerClient('tok', { document: doc('page') } as never);
+    listen.mockClear();
+    flush.mockClear();
+    world.state.deadHost = true;
+    relaunchUmbrella.mockRejectedValueOnce(new Error('core: dead carrier'));
+    await expect(relaunch({ onError: vi.fn() } as never)).rejects.toThrow('core: dead carrier');
+    expect(relaunchUmbrella).toHaveBeenCalledTimes(1);
+    expect(listen).not.toHaveBeenCalled();
+    expect(flush).not.toHaveBeenCalled();
   });
 
   it('when the client moves to another document, the old document stops listening', async () => {

@@ -254,7 +254,10 @@ describe('setupElysia hooks', () => {
 
     cap.onRequest?.(c);
     cap.onError?.(c);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
     cap.mapResponse?.(c);
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
@@ -364,7 +367,10 @@ describe('setupElysia hooks', () => {
     const cap = wire({ getClient: () => client, shouldReport: () => true });
     const err = new Error('nf');
     cap.onError?.(errCtx({ code: 'NOT_FOUND', error: err }));
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('resolves the user and stamps it on the context', () => {
@@ -499,7 +505,10 @@ describe('refactor: mapResponse guard + re-entrancy', () => {
       },
     );
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });
 });

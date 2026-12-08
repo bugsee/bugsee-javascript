@@ -16,14 +16,21 @@ export function scheduledAttributes(
     'faas.trigger': 'timer',
     'cloudflare.handler': 'scheduled',
   };
-  if (typeof controller?.cron === 'string') {
-    attributes['faas.cron'] = controller.cron;
-  }
-  if (typeof controller?.scheduledTime === 'number') {
-    const time = new Date(controller.scheduledTime);
-    if (!Number.isNaN(time.getTime())) {
-      attributes['faas.time'] = time.toISOString(); // guard: an out-of-range epoch-ms → Invalid Date, omit
+  // Guarded (round 22): `?.` covers only null / undefined; a controller that cannot be read degrades to the markers.
+  try {
+    const cron = controller?.cron;
+    if (typeof cron === 'string') {
+      attributes['faas.cron'] = cron;
     }
+    const scheduledTime = controller?.scheduledTime;
+    if (typeof scheduledTime === 'number') {
+      const time = new Date(scheduledTime);
+      if (!Number.isNaN(time.getTime())) {
+        attributes['faas.time'] = time.toISOString(); // guard: an out-of-range epoch-ms → Invalid Date, omit
+      }
+    }
+  } catch {
+    // unreadable: the markers
   }
   return attributes;
 }
@@ -34,11 +41,18 @@ export function queueAttributes(batch: MessageBatch): Record<string, AttributeVa
     'faas.trigger': 'pubsub',
     'cloudflare.handler': 'queue',
   };
-  if (typeof batch?.queue === 'string') {
-    attributes['messaging.destination.name'] = batch.queue;
-  }
-  if (Array.isArray(batch?.messages)) {
-    attributes['messaging.batch.message_count'] = batch.messages.length;
+  // Guarded (round 22), as scheduledAttributes.
+  try {
+    const queue = batch?.queue;
+    if (typeof queue === 'string') {
+      attributes['messaging.destination.name'] = queue;
+    }
+    const messages = batch?.messages;
+    if (Array.isArray(messages)) {
+      attributes['messaging.batch.message_count'] = messages.length;
+    }
+  } catch {
+    // unreadable: the markers
   }
   return attributes;
 }

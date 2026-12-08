@@ -133,7 +133,10 @@ describe('reportServerThrown', () => {
     const client = fakeClient({ logException });
     const err = new Error('boom');
     reportServerThrown(client, err, reportServerThrown);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('gives a non-Error the stack above the adapter boundary, dropping the boundary and its callees', () => {
@@ -401,7 +404,10 @@ describe('openServerRequest', () => {
       getClient: () => client,
     }).captureError(err);
     expect(reported).toBe(true);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
   });
 
@@ -421,7 +427,10 @@ describe('openServerRequest', () => {
     expect(options.callSiteStack).toContain('frameworkCatch');
     expect(options.callSiteStack).not.toMatch(/at (?:\S+\.)?captureError /);
     span.captureError(new Error('real'));
-    expect(logException.mock.calls[1]?.[1]).toEqual({ mechanism: 'http-error' });
+    expect(logException.mock.calls[1]?.[1]).toEqual({
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('captureError skips (returns false) when shouldReport is false', () => {
@@ -474,6 +483,29 @@ describe('openServerRequest', () => {
     span.finish(500);
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/o/:id');
     expect(txn.setName).toHaveBeenCalledWith('GET /o/:id');
+  });
+
+  // Round 23: the SDK's own write of a 5,000-character path tripped the 1,024-character attribute refusal and told the APPLICATION's
+  // onError about a value the application never set. The SDK bounds what it writes.
+  it.each([
+    ['the url path', {}],
+    ['a set route', { route: `/${'r'.repeat(4999)}` }],
+  ])('bounds http.route from %s to 1,024 characters: written, and onError is not told', (_label, over) => {
+    const onError = vi.fn();
+    const store = createNodeRequestContextStore(undefined, { onError });
+    const client = fakeClient({ store });
+    let context: RequestContext | undefined;
+    store.run({ attributes: {} } as unknown as RequestContext, () => {
+      openServerRequest(info({ url: `/${'p'.repeat(4999)}?q=1`, ...over }), {
+        getClient: () => client,
+      }).captureError(new Error('x'));
+      context = store.getCurrent();
+    });
+    const route = (context?.attributes as Record<string, AttributeValue>)['http.route'] as string;
+    expect(route).toHaveLength(1024);
+    expect(route.startsWith(`/${'route' in over ? 'rrr' : 'ppp'}`)).toBe(true);
+    expect(route.endsWith('… [truncated]')).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('falls back to the url path (query stripped) for the span name + http.route when no route', () => {
@@ -768,7 +800,10 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
       },
     );
     expect(startTransaction).toHaveBeenCalledTimes(1); // ONE transaction for the request
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     // owner finished OK (200); the refiner's finish(500) did NOT flip it to ERROR
     expect(ownerTxn.finish).toHaveBeenCalledTimes(1);
     expect(ownerTxn.finish).toHaveBeenCalledWith('OK');
@@ -807,7 +842,10 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
     );
     expect(innerResult).toBe('inner-ran');
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     // the refiner's finish(503)/cancel() were true no-ops — the owner txn was never finished by it
     expect(ownerTxn.finish).not.toHaveBeenCalled();
   });
@@ -933,7 +971,10 @@ describe('getActiveServerSpan', () => {
       expect(store.getCurrent()?.attributes?.['http.route']).toBe('/o/:id');
       return null;
     });
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 });
 

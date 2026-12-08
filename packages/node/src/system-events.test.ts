@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import process from 'node:process';
 import type { SystemEvent } from '@bugsee/capture';
 import { EventName, eventParamProblems } from '@bugsee/protocol';
@@ -153,6 +154,56 @@ describe('signal disposition survives a SECOND Bugsee listener', () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
+  // Round 23: a host handler added with `once` before the source ran first and removed itself, so the source counted no listener left
+  // and re-raised a SIGTERM the host was shutting down gracefully on. The source records the listeners present before each emit.
+  it.each([
+    ['once', (ee: EventEmitter, l: () => void) => ee.once('SIGTERM', l)],
+    [
+      'prependOnceListener',
+      (ee: EventEmitter, l: () => void) => ee.prependOnceListener('SIGTERM', l),
+    ],
+  ])('does NOT re-raise a signal the host handled with %s, registered before the source', (_label, add) => {
+    const ee = new EventEmitter();
+    const kill = vi.fn();
+    Object.assign(ee, { kill, pid: 4242 });
+    const hostRan: string[] = [];
+    add(ee, () => hostRan.push('host'));
+    const source = createNodeSystemEventsSource(ee as unknown as ProcessEvents);
+    source.onAny(() => {});
+    source.start();
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(hostRan).toEqual(['host']);
+    expect(kill).not.toHaveBeenCalled();
+    source.removeAllListeners();
+    source.stop();
+    expect(ee.listenerCount('SIGTERM')).toBe(0); // the recording sentinel is released with the source
+    expect(ee.listenerCount('newListener')).toBe(0);
+  });
+
+  // Round 24: the source stood down after the host's once handler, and its recording sentinel stayed as the only listener, swallowing
+  // the next signal. It leaves with the source's handler now; a stop() after that is a no-op for it.
+  it.each([
+    'SIGTERM',
+    'SIGINT',
+  ])('%s twice after a host once handler: the second meets no listener', (signal) => {
+    const ee = new EventEmitter();
+    const kill = vi.fn();
+    Object.assign(ee, { kill, pid: 4242 });
+    ee.once(signal, () => {});
+    const source = createNodeSystemEventsSource(ee as unknown as ProcessEvents);
+    const events: string[] = [];
+    source.onAny((_k, e) => events.push((e as { name: string }).name));
+    source.start();
+    ee.emit(signal, signal);
+    expect(kill).not.toHaveBeenCalled();
+    expect(ee.listenerCount(signal)).toBe(0);
+    expect(ee.emit(signal, signal)).toBe(false);
+    expect(events.filter((n) => n === 'process_signal')).toHaveLength(1);
+    source.removeAllListeners();
+    source.stop();
+    expect(ee.listenerCount('newListener')).toBe(0);
+  });
+
   it('still emits the process_signal event either way — the canary', () => {
     const { proc, fire } = realisticProc();
     const { events } = activate(proc);
@@ -220,6 +271,44 @@ describe('createNodeSystemEventsSource', () => {
       { name: 'process_warning', params: { name: 'TypeError', message: 'deprecated API' } },
       { name: 'process_warning', params: { message: 'plain string warning' } },
     ]);
+  });
+
+  // Round 22: the 'warning' listener read the warning unguarded (`instanceof`, `name`, `message`, `String()`): on a real emitter a
+  // throwing getter or a revoked Proxy threw out of `emit('warning')` and the listeners after it never ran (via
+  // `process.emitWarning`, an uncaught exception). The message was copied whole.
+  it('a hostile warning on a REAL EventEmitter never throws: later listeners run, the text is guarded and bounded', async () => {
+    const { EventEmitter } = await import('node:events');
+    const emitter = new EventEmitter();
+    const { events, off } = activate(emitter as unknown as ProcessEvents);
+    const later: unknown[] = [];
+    emitter.on('warning', (w) => later.push(w));
+    const throwing = new Error('x');
+    for (const key of ['name', 'message']) {
+      Object.defineProperty(throwing, key, {
+        get() {
+          throw new Error(`${key} getter`);
+        },
+      });
+    }
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const noString = Object.create(null) as object;
+    const huge = new Error('w'.repeat(5_000_000));
+    huge.name = 'N'.repeat(5000);
+    const numericName = Object.assign(new Error('n'), { name: 42 });
+    for (const warning of [throwing, revocable.proxy, noString, huge, numericName]) {
+      expect(() => emitter.emit('warning', warning)).not.toThrow();
+    }
+    off();
+    expect(later).toHaveLength(5);
+    expect(events[5]?.params).toEqual({ message: 'n' }); // a name that is not a string is left out
+    const params = events.slice(1).map((e) => e.params as { name?: string; message: string });
+    expect(params[0]).toEqual({ message: '' });
+    expect(params[1]).toEqual({ message: '' });
+    expect(params[2]).toEqual({ message: '' });
+    expect(params[3]?.message).toHaveLength(1024);
+    expect(params[3]?.name).toHaveLength(1024);
+    expect(params[3]?.message.startsWith('www')).toBe(true);
   });
 
   it('captures a signal and RE-RAISES it when the SDK is the sole handler (restores default exit)', () => {

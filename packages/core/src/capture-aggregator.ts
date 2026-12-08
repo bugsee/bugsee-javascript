@@ -1,5 +1,10 @@
 import type { CaptureAggregator, CaptureDataEntry, CaptureStore } from './contracts';
-import type { RequestContext } from './request-context';
+import {
+  type RequestContext,
+  type RequestContextIds,
+  readContextIds,
+  readContextString,
+} from './request-context';
 
 // The single data adapter every provider feeds (Android BugseeCaptureAggregator parity).
 // Data flows ONE direction: accept an entry → (optionally stamp the active request context) → transform
@@ -33,33 +38,49 @@ export function createCaptureAggregator(
   // Stamp onto a COPY, never the caller's object: a provider may hand us the very object the source
   // emitter broadcast to all its subscribers (and that app code may still reference), and the correlation
   // ids are an internal concern that must not leak onto it (observe-only, per the principle that "interceptors must not alter app behavior"). We replace entry.data with the stamped copy.
-  const stamp = (entry: CaptureDataEntry): void => {
-    const context = options.getContext?.();
-    if (context === undefined) {
+  //
+  // Round 20: the context is the application's object, read ONCE per entry and guarded (readContextIds): a field it broke (a throwing
+  // accessor, a revoked trace, a contextId that is not a string) is left out of the stamp, never the cause of a lost entry. Untold here:
+  // this runs for every entry, and a report made in that context tells it once.
+  const stamp = (entry: CaptureDataEntry, ids: RequestContextIds | undefined): void => {
+    if (ids === undefined || (ids.contextId === undefined && ids.trace === undefined)) {
       return;
     }
     const data = entry.data;
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
       return;
     }
-    const stamped: Record<string, unknown> = {
-      ...(data as Record<string, unknown>),
-      context_id: context.contextId,
-    };
-    if (context.trace !== undefined) {
-      stamped.trace_id = context.trace.traceId;
-      stamped.span_id = context.trace.spanId;
+    const stamped: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+    if (ids.contextId !== undefined) stamped.context_id = ids.contextId;
+    if (ids.trace !== undefined) {
+      stamped.trace_id = ids.trace.traceId;
+      stamped.span_id = ids.trace.spanId;
     }
     entry.data = stamped;
   };
   const onError = options.onError ?? ((): void => {});
+  /** The active context, or `undefined` when there is none or the provider throws: a broken binding never costs an entry. It is told
+   *  ONCE (a custom binding that throws stays loud from launch, never a flood: this runs for every entry). */
+  let toldBrokenProvider = false;
+  const current = (): unknown => {
+    try {
+      return options.getContext?.();
+    } catch (error) {
+      if (!toldBrokenProvider) {
+        toldBrokenProvider = true;
+        onError(error);
+      }
+      return undefined;
+    }
+  };
   const route = (entry: CaptureDataEntry): void => {
     try {
-      stamp(entry);
+      const context = current();
+      stamp(entry, readContextIds(context));
       // The owner is resolved from the SAME context read as the stamp, and passed OUT-OF-BAND so a
       // partitioning store can route without deserializing (contracts.ts StoredEntry.owner). It is
       // deliberately not written into the payload — the wire is unchanged by tenant partitioning.
-      const owner = options.getContext?.()?.owner;
+      const owner = readContextString(context, 'owner');
       store.add({
         type: entry.type,
         timestamp: entry.timestamp,

@@ -1,5 +1,6 @@
 import {
   type AdapterClientOptions,
+  readCallerOptions,
   recordRenderSpan,
   resolveTimeOrigin,
 } from '@bugsee/web-adapter';
@@ -45,8 +46,14 @@ const defaultNow = (): number => {
 /** Create a render tracker for a component. Records ONE `ui.render` 'mount' span per start→end pair. */
 export function createBugseeRenderTracker(
   componentName: string,
-  options: AngularRenderTrackerOptions = {},
+  givenOptions: AngularRenderTrackerOptions = {},
 ): BugseeRenderTracker {
+  // Read ONCE, guarded (round 23): read raw, a revoked Proxy or a throwing getter threw out of the component's field initialiser.
+  const options = readCallerOptions<AngularRenderTrackerOptions>(
+    'createBugseeRenderTracker',
+    givenOptions,
+    ['now', 'getClient', 'onError'],
+  );
   const now = options.now ?? defaultNow;
   let startMs: number | undefined;
   return {
@@ -59,7 +66,7 @@ export function createBugseeRenderTracker(
       startMs = undefined; // consume the start (a second end() is a no-op)
       recordRenderSpan(
         { name: componentName, startTimestampMs: start, endTimestampMs: now(), phase: 'mount' },
-        { getClient: options.getClient },
+        { getClient: options.getClient, onError: options.onError },
       );
     },
   };

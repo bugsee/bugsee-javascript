@@ -4,6 +4,7 @@ import {
   type ContextProvider,
   type RequestContext,
   serviceToken,
+  settableAttribute,
 } from '@bugsee/core';
 
 // The Node request-context binding. It realizes the core
@@ -35,13 +36,60 @@ export const RequestContextStoreToken = serviceToken<RequestContextStore>(
   'node-request-context-store',
 );
 
+export interface NodeRequestContextStoreOptions {
+  /**
+   * Told ONCE per store when a `setAttribute` write is DROPPED because the context object itself refuses it
+   * (frozen / sealed / a hostile Proxy). Absent → the drop is silent. A throwing sink is contained.
+   */
+  onError?: (error: unknown) => void;
+}
+
+/** The entries of `attributes` that can still be read; nothing when it is not an object or cannot be read. */
+function readableEntries(attributes: unknown): Record<string, AttributeValue> {
+  if (typeof attributes !== 'object' || attributes === null) {
+    return {};
+  }
+  try {
+    return { ...(attributes as Record<string, AttributeValue>) };
+  } catch {
+    return {}; // a revoked Proxy, a throwing getter: nothing readable survives
+  }
+}
+
 export function createNodeRequestContextStore(
   storage: AsyncLocalStorage<RequestContext> = new AsyncLocalStorage<RequestContext>(),
+  options: NodeRequestContextStoreOptions = {},
 ): RequestContextStore {
+  // The context object belongs to the application, which may freeze it or replace `attributes` with anything.
+  // setAttribute is enrichment called on the error path (the adapters stamp `http.route` right before
+  // reporting), so it must NEVER throw: a refused write is dropped and surfaced once (active-span-store.ts
+  // precedent).
+  let warned = false;
+  const tell = (error: unknown): void => {
+    try {
+      options.onError?.(error);
+    } catch {
+      // A broken sink must never become the request's outcome.
+    }
+  };
+  const write = (mutate: () => void): void => {
+    try {
+      mutate();
+    } catch (error) {
+      if (warned) return;
+      warned = true;
+      tell(error);
+    }
+  };
+  // Round 22: a value the manifest would leave out (over 1,024 characters, not an attribute value) is refused when it is set, as the
+  // global setAttribute refuses it: written, it replaced the previous request value and the GLOBAL value showed through in the report.
+  let refusalTold = false;
   return {
     getCurrent: () => storage.getStore(),
     run: (context, fn) => storage.run(context, fn),
     enterWith: (context) => storage.enterWith(context),
+    // setUser / setTrace stay unguarded on purpose: their callers (server-instrument) guard them, and a frozen
+    // context's throw from setTrace is the signal that cancels a transaction the context cannot carry.
     setUser(user) {
       const current = storage.getStore();
       if (current !== undefined) {
@@ -53,10 +101,29 @@ export function createNodeRequestContextStore(
       if (current === undefined) {
         return;
       }
-      if (current.attributes === undefined) {
-        current.attributes = {};
+      const settable = settableAttribute(value);
+      if ('refused' in settable) {
+        if (!refusalTold) {
+          refusalTold = true;
+          tell(new Error(settable.refused));
+        }
+        return;
       }
-      current.attributes[key] = value;
+      const kept = settable.kept;
+      write(() => {
+        const attributes: unknown = current.attributes;
+        if (typeof attributes === 'object' && attributes !== null) {
+          try {
+            (attributes as Record<string, AttributeValue>)[key] = kept;
+            return;
+          } catch {
+            // frozen, a revoked Proxy, a refusing trap: the store takes over below
+          }
+        }
+        // Absent or unwritable (a primitive, frozen, revoked): the store installs its OWN map — the entries
+        // that can still be read, plus this one. Only a context that refuses the assignment drops the write.
+        current.attributes = { ...readableEntries(attributes), [key]: kept };
+      });
     },
     setTrace(trace) {
       const current = storage.getStore();

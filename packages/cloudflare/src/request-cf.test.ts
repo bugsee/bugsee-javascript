@@ -49,6 +49,32 @@ describe('cfAttributes', () => {
   });
 });
 
+// Round 22: read as an ARGUMENT before the application's fetch handler runs (outside any guard): a missing request (a direct
+// `obj.fetch()`), a revoked Proxy or a throwing `cf` getter threw out of the wrapper and the handler never ran.
+describe('cfAttributes on an unreadable request (round 22)', () => {
+  const revoked = (): object => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy;
+  };
+  it.each([
+    ['no request', undefined],
+    ['a revoked Proxy', revoked()],
+    [
+      'a throwing cf getter',
+      Object.defineProperty(new Request('https://x.test/'), 'cf', {
+        get() {
+          throw new Error('cf getter');
+        },
+      }),
+    ],
+    ['a cf with a throwing field', cfRequest('https://x.test/', revoked())],
+  ])('%s: no attributes, never a throw', (_label, request) => {
+    expect(cfAttributes(request as never)).toEqual({});
+    expect(() => cloudflareRequestAttributes(request as never)).not.toThrow();
+  });
+});
+
 describe('cloudflareRequestAttributes', () => {
   it('merges the http route attributes with the cf enrichment', () => {
     const request = cfRequest('https://x.test/orders/9?token=secret', {

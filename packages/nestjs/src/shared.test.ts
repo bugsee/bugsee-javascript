@@ -219,7 +219,10 @@ describe('reportErrorOnce', () => {
     const err = new Error('boom');
     const reported = reportErrorOnce(fakeClient({ logException }), err, { shouldReport: always });
     expect(reported).toBe(true);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
   it('gives a thrown non-Error a call site without the adapter frames', () => {
     const logException = vi.fn((_e: unknown, _o?: unknown) => Promise.resolve());

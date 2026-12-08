@@ -7,6 +7,7 @@ import {
 import {
   type AsyncBlobStore,
   type AsyncKeyedStore,
+  type BlobLoad,
   createIdbBlobStore,
   createIdbKeyedStore,
 } from './idb';
@@ -17,11 +18,18 @@ import {
   coexistenceDatabaseName,
   createPrefixedBlobStore,
   createPrefixedKeyedStore,
+  createReadOnlyKeyedStore,
   instanceLockName,
   makeInstanceId,
   markerDatabaseName,
   splitInstanceKey,
 } from './instance-coexistence';
+import {
+  createJournaledBlobStore,
+  type JournalOptions,
+  type JournalStorage,
+  pageLocalStorage,
+} from './marker-journal';
 import { recoverSiblingBundleQueue } from './recover-dead-instances';
 import { createWebLockLiveness, type LockManagerLike } from './web-lock-liveness';
 
@@ -52,6 +60,13 @@ export interface CoexistenceOptions {
   locks?: LockManagerLike;
   /** IDBFactory; injectable for tests. Default `globalThis.indexedDB` (via the stores). */
   indexedDB?: IDBFactory;
+  /**
+   * The synchronous storage the report markers are journaled in, so a marker written or retired just before the page leaves is not
+   * lost with its IndexedDB transaction (`marker-journal.ts`). Default the page's localStorage; none in a worker.
+   */
+  journalStorage?: JournalStorage;
+  /** The journal's deadline for IndexedDB, and its timer (`marker-journal.ts`); injectable for tests. Default 2 s, the global timer. */
+  journal?: Pick<JournalOptions, 'loadTimeoutMs' | 'setTimer' | 'clearTimer'>;
 }
 
 /** What a launch's per-sibling capture/marker recovery is handed (see {@link RecoverDeadSiblingsOptions}). */
@@ -59,7 +74,9 @@ export interface DeadSiblingRecovery {
   /** The dead sibling's prefixed capture-chunk view — wrap it in `createIdbChunkBackend`. */
   captureView: AsyncKeyedStore;
   /** Its report-marker store, ALREADY hydrated — and the same handle the bundle-queue leg reconciled
-   *  against, so the two legs cannot disagree about which incidents are still owed. */
+   *  against, so the two legs cannot disagree about which incidents are still owed. It may list only
+   *  PART of the sibling's markers (round 19: the marker database was silent, or failed); `captureView`
+   *  is then read-only, so the leg cannot sweep a generation a marker it was not given still needs. */
   markers: ReportMarkerStore;
   /** Incidents the bundle-queue leg already settled with; pass straight to `recoverReports`. */
   skipReportIds: ReadonlySet<string>;
@@ -80,6 +97,7 @@ export interface RecoverDeadSiblingsOptions {
    */
   reconcileOwnQueue?: (
     markers: Pick<ReportMarkerStore, 'list' | 'remove'>,
+    complete: boolean,
   ) => Promise<ReadonlySet<string>>;
   /** Launch-provided capture/marker recovery for ONE dead sibling. The launch builds the chunk backend over
    *  {@link DeadSiblingRecovery.captureView} and calls core `recoverReports` with its own context, passing
@@ -100,6 +118,13 @@ export interface Coexistence {
   /** After launch: recover every DEAD sibling (re-upload its bundles + run its capture/marker recovery), each
    *  under its own lock. A no-op when this instance has no coexisting durable data. Safe to fire-and-forget. */
   recoverDeadSiblings(options: RecoverDeadSiblingsOptions): Promise<void>;
+  /**
+   * Settles once the recovery a SILENT marker database deferred has run (round 19). When the marker database had not answered by the
+   * journal's deadline, `recoverDeadSiblings` recovered only what it could not upload twice; once the database answers (even after that
+   * promise settled), the dead siblings are recovered again, in full, ONCE, unless `release()` came first. Settles at once when nothing
+   * is deferred, and never while the database stays silent: nothing waits on it but a test.
+   */
+  lateRecovery(): Promise<void>;
   /** Clean shutdown (idempotent): release the instance liveness lock — so this instance reads as dead and
    *  its leftovers are recoverable by the next launch — and close the shared IndexedDB connections. Call it
    *  AFTER the capture store has flushed; a later use of a store lazily reopens its connection. */
@@ -150,11 +175,20 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       storeName: 'capture',
       ...idbOption,
     });
-    markerShared = createIdbBlobStore({
-      databaseName: markerDatabaseName(appToken),
-      storeName: 'markers',
-      ...idbOption,
-    });
+    // Journaled UNDER the instance prefix (it wraps the shared store), so a dead sibling's journal is read by its recovery too.
+    markerShared = createJournaledBlobStore(
+      createIdbBlobStore({
+        databaseName: markerDatabaseName(appToken),
+        storeName: 'markers',
+        ...idbOption,
+      }),
+      {
+        storage: options.journalStorage ?? pageLocalStorage(undefined, onError), // blocked: told
+        namespace: markerDatabaseName(appToken),
+        ...options.journal,
+        ...(onError !== undefined ? { onError } : {}),
+      },
+    );
     captureView = createPrefixedKeyedStore(captureShared, instanceId);
     markerView = createPrefixedBlobStore(markerShared, instanceId);
   }
@@ -170,126 +204,177 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     ? liveness.holdSelf(instanceLockName(appToken, instanceId))
     : () => {};
 
+  let released = false;
+  /** The recovery a silent marker database deferred, once it has answered; settled when there is none. */
+  let deferred: Promise<void> = Promise.resolve();
+
+  /**
+   * One recovery pass over every dead sibling. Resolves with `late`, when the marker database answers, if it was SILENT at the
+   * journal's deadline during this pass (some marker load was partial, and IndexedDB may yet answer in full).
+   */
+  const recoverPass = async ({
+    uploadPipeline,
+    recoverReportsForSibling,
+    reconcileOwnQueue,
+  }: RecoverDeadSiblingsOptions): Promise<{ late?: Promise<void> }> => {
+    let late = undefined as Promise<void> | undefined;
+    // Discover dead-sibling instanceIds from the union of every shared store we have: the bundle +
+    // marker blobs (cheap full loads) and the capture store (a keys-only scan — no values). A read failure
+    // on any source is isolated to onError and just contributes no ids.
+    const ids = new Set<string>();
+    const collect = async (loader: () => Promise<string[]>): Promise<void> => {
+      try {
+        for (const key of await loader()) {
+          const split = splitInstanceKey(key);
+          if (split !== undefined && split.instanceId !== instanceId) {
+            ids.add(split.instanceId);
+          }
+        }
+      } catch (error) {
+        onError?.(error);
+      }
+    };
+    const sources: Array<Promise<void>> = [];
+    if (bundleShared !== undefined) {
+      const blob = bundleShared;
+      sources.push(collect(() => blob.loadAll().then((es) => es.map(([k]) => k))));
+    }
+    if (markerShared !== undefined) {
+      const blob = markerShared;
+      // A partial marker load can hide a sibling whose only trace is a marker IndexedDB holds: it is found by the pass the late
+      // answer runs.
+      const load = (): Promise<BlobLoad> =>
+        blob.loadAllStatus?.() ?? blob.loadAll().then((entries) => ({ entries, complete: true }));
+      sources.push(
+        collect(() =>
+          load().then((status) => {
+            late ??= status.late;
+            return status.entries.map(([k]) => k);
+          }),
+        ),
+      );
+    }
+    if (captureShared !== undefined) {
+      const keyed = captureShared;
+      sources.push(collect(() => keyed.keys('')));
+    }
+    await Promise.all(sources);
+
+    // Recover each dead sibling under its lock (a live sibling holds it ⇒ skipped). Re-upload its bundles
+    // directly (no re-persist into our queue) + run its capture/marker recovery. Per-sibling failures are
+    // isolated so one bad sibling doesn't abort the others.
+    //
+    // Recovery double-upload: those two legs can both hold the SAME incident. `client.ts`'s
+    // submitReport writes an incident's report marker before assembly and clears it only once the upload
+    // SETTLES, while the durable queue stages the assembled bundle before that upload — a tab/worker
+    // killed inside that window leaves both. Core's `createMarkerAwareBundleReplay` reconciles them PER
+    // INCIDENT (on the report id the durable frame carries): the staged bundle is delivered and its
+    // now-redundant marker retired, and only that id is withheld from the marker leg. Everything else —
+    // a blob whose incident has no pending marker, or a frame too old to carry an id — replays exactly
+    // as before. This lives HERE, not in a tier above, so the browser and the (service) worker share one
+    // implementation; both drive their queue replay through the same wrapped pipeline.
+    //
+    // A PARTIAL marker list (round 19: the marker database was silent at the journal's deadline, or failed) is not every incident the
+    // sibling still owes. Each leg then does only what it can retire: the replay defers a blob whose incident is not listed (its marker
+    // may be one IndexedDB holds), the marker leg rebuilds what is listed but sweeps nothing, and an outside queue holds back what names
+    // an incident.
+    await Promise.all(
+      [...ids].map((deadId) =>
+        liveness
+          .recoverIfDead(instanceLockName(appToken, deadId), async () => {
+            // The sibling's markers, read ONCE and shared by both legs. Built only when the launch has a
+            // marker leg at all — with none, the queue is the only path and there is nothing to dedup.
+            let markers: ReportMarkerStore | undefined;
+            let complete = true;
+            if (
+              recoverReportsForSibling !== undefined &&
+              captureShared !== undefined &&
+              markerShared !== undefined
+            ) {
+              const store = createPersistentReportMarkerStore(
+                createPrefixedBlobStore(markerShared, deadId),
+                onError,
+              );
+              const hydration = await store.hydration; // list() must reflect what the dead instance actually left
+              complete = hydration.complete;
+              late ??= hydration.late;
+              markers = store;
+            }
+
+            const skipReportIds = new Set<string>();
+            if (bundleShared !== undefined) {
+              const replay =
+                markers !== undefined
+                  ? createMarkerAwareBundleReplay({
+                      markers,
+                      pipeline: uploadPipeline,
+                      onError,
+                      complete,
+                    })
+                  : undefined;
+              await recoverSiblingBundleQueue(
+                bundleShared,
+                deadId,
+                replay?.pipeline ?? uploadPipeline,
+                onError,
+              );
+              if (replay !== undefined) {
+                for (const id of replay.skipReportIds) {
+                  skipReportIds.add(id);
+                }
+              }
+            }
+            // …and the same reconciliation for a queue OUTSIDE coexistence (an explicit `bundleStore`),
+            // which is shared by every launch and so can hold this dead sibling's staged bundles.
+            if (markers !== undefined && reconcileOwnQueue !== undefined) {
+              for (const id of await reconcileOwnQueue(markers, complete)) {
+                skipReportIds.add(id);
+              }
+            }
+
+            if (markers !== undefined && captureShared !== undefined) {
+              const view = createPrefixedKeyedStore(captureShared, deadId);
+              await recoverReportsForSibling?.({
+                captureView: complete ? view : createReadOnlyKeyedStore(view),
+                markers,
+                skipReportIds,
+              });
+            }
+          })
+          .catch(onError),
+      ),
+    );
+    // Wrapped: an async function that returned the promise itself would adopt it, and wait for IndexedDB after all.
+    return late === undefined ? {} : { late };
+  };
+
   return {
     instanceId,
     bundleStore,
     captureView,
     markerView,
     release: () => {
+      released = true;
       releaseLock();
       bundleShared?.close?.();
       captureShared?.close?.();
       markerShared?.close?.();
     },
-    recoverDeadSiblings: async ({
-      uploadPipeline,
-      recoverReportsForSibling,
-      reconcileOwnQueue,
-    }) => {
+    recoverDeadSiblings: async (recoverOptions) => {
       if (!coexisting) {
         return;
       }
-      // Discover dead-sibling instanceIds from the union of every shared store we have: the bundle +
-      // marker blobs (cheap full loads) and the capture store (a keys-only scan — no values). A read failure
-      // on any source is isolated to onError and just contributes no ids.
-      const ids = new Set<string>();
-      const collect = async (loader: () => Promise<string[]>): Promise<void> => {
-        try {
-          for (const key of await loader()) {
-            const split = splitInstanceKey(key);
-            if (split !== undefined && split.instanceId !== instanceId) {
-              ids.add(split.instanceId);
-            }
-          }
-        } catch (error) {
-          onError?.(error);
-        }
-      };
-      const sources: Array<Promise<void>> = [];
-      if (bundleShared !== undefined) {
-        const blob = bundleShared;
-        sources.push(collect(() => blob.loadAll().then((es) => es.map(([k]) => k))));
+      const { late } = await recoverPass(recoverOptions);
+      if (late !== undefined) {
+        // The marker database answers at last: recover again, in full, ONCE (what this pass deferred, and a sibling it could not see).
+        // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.
+        deferred = late
+          .then(async () => {
+            if (!released) await recoverPass(recoverOptions);
+          })
+          .catch((error: unknown) => onError?.(error));
       }
-      if (markerShared !== undefined) {
-        const blob = markerShared;
-        sources.push(collect(() => blob.loadAll().then((es) => es.map(([k]) => k))));
-      }
-      if (captureShared !== undefined) {
-        const keyed = captureShared;
-        sources.push(collect(() => keyed.keys('')));
-      }
-      await Promise.all(sources);
-
-      // Recover each dead sibling under its lock (a live sibling holds it ⇒ skipped). Re-upload its bundles
-      // directly (no re-persist into our queue) + run its capture/marker recovery. Per-sibling failures are
-      // isolated so one bad sibling doesn't abort the others.
-      //
-      // Recovery double-upload: those two legs can both hold the SAME incident. `client.ts`'s
-      // submitReport writes an incident's report marker before assembly and clears it only once the upload
-      // SETTLES, while the durable queue stages the assembled bundle before that upload — a tab/worker
-      // killed inside that window leaves both. Core's `createMarkerAwareBundleReplay` reconciles them PER
-      // INCIDENT (on the report id the durable frame carries): the staged bundle is delivered and its
-      // now-redundant marker retired, and only that id is withheld from the marker leg. Everything else —
-      // a blob whose incident has no pending marker, or a frame too old to carry an id — replays exactly
-      // as before. This lives HERE, not in a tier above, so the browser and the (service) worker share one
-      // implementation; both drive their queue replay through the same wrapped pipeline.
-      await Promise.all(
-        [...ids].map((deadId) =>
-          liveness
-            .recoverIfDead(instanceLockName(appToken, deadId), async () => {
-              // The sibling's markers, read ONCE and shared by both legs. Built only when the launch has a
-              // marker leg at all — with none, the queue is the only path and there is nothing to dedup.
-              let markers: ReportMarkerStore | undefined;
-              if (
-                recoverReportsForSibling !== undefined &&
-                captureShared !== undefined &&
-                markerShared !== undefined
-              ) {
-                const store = createPersistentReportMarkerStore(
-                  createPrefixedBlobStore(markerShared, deadId),
-                  onError,
-                );
-                await store.whenReady; // list() must reflect what the dead instance actually left
-                markers = store;
-              }
-
-              const skipReportIds = new Set<string>();
-              if (bundleShared !== undefined) {
-                const replay =
-                  markers !== undefined
-                    ? createMarkerAwareBundleReplay({ markers, pipeline: uploadPipeline, onError })
-                    : undefined;
-                await recoverSiblingBundleQueue(
-                  bundleShared,
-                  deadId,
-                  replay?.pipeline ?? uploadPipeline,
-                  onError,
-                );
-                if (replay !== undefined) {
-                  for (const id of replay.skipReportIds) {
-                    skipReportIds.add(id);
-                  }
-                }
-              }
-              // …and the same reconciliation for a queue OUTSIDE coexistence (an explicit `bundleStore`),
-              // which is shared by every launch and so can hold this dead sibling's staged bundles.
-              if (markers !== undefined && reconcileOwnQueue !== undefined) {
-                for (const id of await reconcileOwnQueue(markers)) {
-                  skipReportIds.add(id);
-                }
-              }
-
-              if (markers !== undefined && captureShared !== undefined) {
-                await recoverReportsForSibling?.({
-                  captureView: createPrefixedKeyedStore(captureShared, deadId),
-                  markers,
-                  skipReportIds,
-                });
-              }
-            })
-            .catch(onError),
-        ),
-      );
     },
+    lateRecovery: () => deferred,
   };
 }

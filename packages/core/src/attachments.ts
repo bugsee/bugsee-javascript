@@ -1,5 +1,20 @@
-import { fromBase64, toBase64, utf8ByteLength } from '@bugsee/util';
-import type { Report, ReportAttachmentInput, ReportingRequest } from './reporting';
+import { fromBase64, toBase64 } from '@bugsee/util';
+import {
+  attachmentData,
+  byteView,
+  MAX_REPORT_ATTACHMENT_BYTES,
+  refusalText,
+} from './attachment-data';
+import { JsonBudget, jsonTree, LENIENT_DEPTH, lenientJsonTree, OMIT } from './bounded-json';
+import { wireCrash } from './crash-wire';
+import { isPlainRecord, NOT_A_LIST, snapshotList } from './list-snapshot';
+import {
+  MAX_REPORT_LIST,
+  type Report,
+  type ReportAttachmentInput,
+  type ReportingRequest,
+} from './reporting';
+import { bounded, MAX_TEXT_FIELD_LENGTH, messageText } from './text-bound';
 
 // Application-supplied report attachments (Android `Report.addAttachment`, iOS `BugseeAttachment`).
 // Limits: at most 3 attachments of 3 MB each (iOS `BugseeAttachment`; Android caps at 1000 attachments). An attachment that breaks a rule is
@@ -12,6 +27,8 @@ export const MAX_USER_ATTACHMENTS = 3;
 export const MAX_USER_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 
 const MAX_FILE_NAME_LENGTH = 128;
+/** The longest media type kept (RFC 6838: a type and a subtype of at most 127 characters each). */
+const MAX_MIME_TYPE_LENGTH = 255;
 const FALLBACK_FILE_NAME = 'attachment';
 const ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyz0123456789';
 // ASCII control characters (U+0000-U+001F, U+007F); built from code points so the source has no literal controls.
@@ -60,9 +77,14 @@ function randomBundleName(): string {
   return name;
 }
 
+/** A name as a told text quotes it: bounded, like the name that is sent (round 21: a 10 M-character name was quoted whole). */
+const quoted = (name: unknown): string =>
+  typeof name === 'string' && name !== ''
+    ? `"${bounded(name, MAX_TEXT_FIELD_LENGTH)}"`
+    : '(unnamed)';
+
 function label(input: unknown): string {
-  const name = (input as { name?: unknown } | null)?.name;
-  return typeof name === 'string' && name !== '' ? `"${name}"` : '(unnamed)';
+  return quoted((input as { name?: unknown } | null)?.name);
 }
 
 /**
@@ -83,16 +105,19 @@ export function resolveUserAttachments(
       // swallowed on purpose: the report matters more than the app's diagnostics
     }
   };
-  if (inputs === undefined) {
-    return [];
+  if (inputs == null) {
+    return []; // null is absent (requestProblems)
   }
-  if (!Array.isArray(inputs)) {
-    onError(new Error('Report attachments must be an array; none were attached'));
+  // Read ONCE, the length before any entry ({@link snapshotList}): round 16, a sparse list of length 2^32-1 was walked hole by hole;
+  // round 17, a Proxy answered the bound check 1 and the walk 2^32-1, and one that cannot be read threw out of the public `upload`.
+  const list = snapshotList(inputs, MAX_REPORT_LIST);
+  if (typeof list === 'string') {
+    onError(new Error(`Report attachments ${list}: none were attached`));
     return [];
   }
   const out: ResolvedUserAttachment[] = [];
   const used = new Set<string>();
-  for (const input of inputs as readonly unknown[]) {
+  for (const input of list) {
     // One bad attachment (a hostile getter, a wrong type) must never lose the report it rides on.
     try {
       const resolved = resolveOne(input, out.length, used, onError, generateName);
@@ -106,9 +131,8 @@ export function resolveUserAttachments(
   return out;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'unreadable';
-}
+// Guarded and bounded (round 21): an Error whose `message` getter threw escaped the catch that told about it, losing the report.
+const errorText = (error: unknown): string => messageText(error, 'unreadable');
 
 function safeLabel(input: unknown): string {
   try {
@@ -126,48 +150,61 @@ function resolveOne(
   generateName: () => string,
 ): ResolvedUserAttachment | undefined {
   const candidate = input as Partial<ReportAttachmentInput> | null;
-  if (
-    typeof candidate !== 'object' ||
-    candidate === null ||
-    typeof candidate.name !== 'string' ||
-    candidate.name === '' ||
-    (typeof candidate.data !== 'string' && !(candidate.data instanceof Uint8Array))
-  ) {
-    onError(
-      new Error(
-        `Report attachment ${label(input)} is malformed (needs a name and string or Uint8Array data); dropped`,
-      ),
-    );
+  // Each field read ONCE: what is checked is what is sent (a getter answering differently per read cannot slip past the check).
+  const raw: unknown =
+    typeof candidate === 'object' && candidate !== null ? candidate.name : undefined;
+  const shown = quoted(raw);
+  if (typeof raw !== 'string' || raw === '') {
+    onError(new Error(`Report attachment ${shown} is malformed (it needs a name); dropped`));
     return undefined;
   }
+  // A display label, cut like every other free text (round 21: a 10 M-character name reached manifest.json twice), silently.
+  const name = bounded(raw, MAX_TEXT_FIELD_LENGTH);
+  const entry = candidate as Partial<ReportAttachmentInput>;
   if (accepted >= MAX_USER_ATTACHMENTS) {
     onError(
       new Error(
-        `Report attachment ${label(input)} dropped: at most ${MAX_USER_ATTACHMENTS} attachments per report`,
+        `Report attachment ${shown} dropped: at most ${MAX_USER_ATTACHMENTS} attachments per report`,
       ),
     );
     return undefined;
   }
-  const { name, data } = candidate as ReportAttachmentInput;
-  const size = typeof data === 'string' ? utf8ByteLength(data) : data.byteLength;
-  if (size === 0) {
-    onError(new Error(`Report attachment ${label(input)} dropped: it has no data`));
-    return undefined;
-  }
-  if (size > MAX_USER_ATTACHMENT_BYTES) {
+  // Read through the intrinsic getters only and COPIED, under the 3 MB bound (round 20, {@link attachmentData}): a value that only
+  // claims to be a Uint8Array was walked by the length it claimed, and one that lied about its byteLength passed the bound.
+  const bytes = attachmentData(entry.data, MAX_USER_ATTACHMENT_BYTES);
+  if ('refused' in bytes) {
     onError(
-      new Error(`Report attachment ${label(input)} dropped: ${size} bytes exceeds the 3 MB limit`),
+      new Error(
+        `Report attachment ${shown} dropped: ${
+          bytes.refused === 'not bytes'
+            ? refusalText(bytes)
+            : `${bytes.size ?? `more than ${MAX_USER_ATTACHMENT_BYTES}`} bytes exceeds the 3 MB limit`
+        }`,
+      ),
     );
     return undefined;
   }
-  let mimeType = candidate.mimeType;
+  const { data, size } = bytes;
+  if (size === 0) {
+    onError(new Error(`Report attachment ${shown} dropped: it has no data`));
+    return undefined;
+  }
+  let mimeType = entry.mimeType;
   if (mimeType !== undefined && typeof mimeType !== 'string') {
-    onError(new Error(`Report attachment ${label(input)}: ignoring a non-string mimeType`));
+    onError(new Error(`Report attachment ${shown}: ignoring a non-string mimeType`));
+    mimeType = undefined;
+  } else if (mimeType !== undefined && mimeType.length > MAX_MIME_TYPE_LENGTH) {
+    // Not a media type (round 21: a 10 M-character one reached manifest.json); a cut one would not be one either.
+    onError(
+      new Error(
+        `Report attachment ${shown}: ignoring a mimeType longer than ${MAX_MIME_TYPE_LENGTH} characters`,
+      ),
+    );
     mimeType = undefined;
   }
-  let fileName = candidate.fileName;
+  let fileName = entry.fileName;
   if (fileName !== undefined && typeof fileName !== 'string') {
-    onError(new Error(`Report attachment ${label(input)}: ignoring a non-string fileName`));
+    onError(new Error(`Report attachment ${shown}: ignoring a non-string fileName`));
     fileName = undefined;
   }
   let bundleName = `${generateName()}.attachment.bgsfile`;
@@ -193,8 +230,8 @@ export function normalizeReportAttachments(
   report: Report,
   onError: (error: unknown) => void,
 ): void {
-  if (report.userAttachments === undefined) {
-    return;
+  if (report.userAttachments == null) {
+    return; // null is absent (requestProblems)
   }
   report.userAttachments = resolveUserAttachments(report.userAttachments, onError).map(
     ({ name, data, mimeType, fileName }) => ({ name, data, mimeType, fileName }),
@@ -215,8 +252,8 @@ export function limitAttachmentsForMarker(request: ReportingRequest): ReportingR
   } catch {
     readable = false; // a hostile getter: the marker carries no attachments rather than a guess
   }
-  if (readable && attachments === undefined) {
-    return request;
+  if (readable && attachments == null) {
+    return request; // null is absent (requestProblems)
   }
   const report = {} as Record<string, unknown>;
   for (const key of Object.keys(request.report)) {
@@ -237,52 +274,72 @@ export function limitAttachmentsForMarker(request: ReportingRequest): ReportingR
 // listing the fields that matter missed `exception.cause`, `exception.name` and `domain`, so scrubbing a cause
 // chain left the marker holding the unscrubbed one. Measured 0.05 ms for a 10-frame crash and 1.1 ms for a 1 MB one.
 function crashFingerprint(crash: Report['crash']): unknown {
-  return crash === undefined ? null : JSON.stringify(crash);
+  return crash === undefined ? null : crash;
 }
 
 // A 32-bit FNV-1a over the content plus its length: O(n), allocation-free, so a same-length rewrite (mask with
 // `*`, `fill(0)`) cannot hide behind an unchanged size. A collision needs an edit that keeps both the length
 // and the hash (about 1 in 4 billion); the cost of one is a marker that keeps the pre-edit attachment.
-function contentHash(data: Uint8Array | string): string {
+function contentHash(data: unknown): string {
+  // Only real bytes or text are hashed (round 18): a look-alike (a Proxy answering `byteLength` 2^53) is never walked. Round 20: the
+  // bytes are located by the intrinsic getters ({@link byteView}), so a real Uint8Array whose own `byteLength` lies is hashed by what
+  // it holds, and an ArrayBuffer, a DataView or any typed array is hashed as the bytes it is sent as.
+  const content = typeof data === 'string' ? data : byteView(data);
+  if (content === undefined) return 'not content';
   let hash = 0x811c9dc5;
-  const length = typeof data === 'string' ? data.length : data.byteLength;
+  // `content` is a string or the SDK's own view: its `length` is the real one.
+  const length = content.length;
   for (let i = 0; i < length; i += 1) {
-    const unit = typeof data === 'string' ? data.charCodeAt(i) : (data[i] as number);
+    const unit = typeof content === 'string' ? content.charCodeAt(i) : (content[i] as number);
     hash = Math.imul(hash ^ unit, 0x01000193);
   }
   return `${length}:${(hash >>> 0).toString(36)}`;
 }
 
 /**
- * A cheap signature of what a report-handler can change and the recovery marker carries: summary,
- * description, email, severity, labels, attributes, signatures, the whole crash, and every attachment's name,
- * type and CONTENT (a length plus two FNV-1a hashes: an edit that keeps the size, such as redacting with `*` or
- * zero-filling, is still a change). Covers both the application's `userAttachments` and the SDK's own
- * `attachments` (a `.dmp`), including their removal. `undefined` when the report cannot be read (a hostile
- * getter), which callers treat as "changed" so the marker is rewritten.
+ * A cheap signature of what a report-handler can change and the recovery marker carries: the source (its type, mechanism and origin),
+ * summary, description, email, severity, labels, attributes, signatures, the whole crash, and every attachment's name, type and
+ * CONTENT (a length plus a 32-bit FNV-1a hash: an edit that keeps the size, such as redacting with `*` or zero-filling, is still a
+ * change). Covers both the application's `userAttachments` and the SDK's own `attachments` (a `.dmp`), including their removal.
+ * `undefined` when the request cannot be read (a hostile getter, a value JSON cannot hold), which callers treat as "changed" so the
+ * marker is rewritten.
  */
-export function reportChangeSignature(report: Report): string | undefined {
+export function reportChangeSignature(request: ReportingRequest): string | undefined {
   try {
-    const attachments = (report.userAttachments ?? []).map((a) => [
+    const { report, source } = request;
+    // Each list read ONCE into a bounded copy (round 18): this runs BEFORE `after` and `settleLists`, on what a `before` that kept the
+    // request may have edited since (a Proxy of length 2^32-1 ran the host out of memory here). One that cannot be kept: "changed".
+    const listed = (value: unknown): Array<Partial<ReportAttachmentInput>> => {
+      if (value == null) return [];
+      const list = snapshotList(value, MAX_REPORT_LIST);
+      if (typeof list === 'string') throw new Error(list);
+      return list as Array<Partial<ReportAttachmentInput>>;
+    };
+    const attachments = listed(report.userAttachments).map((a) => [
       a.name,
       contentHash(a.data),
       a.mimeType,
       a.fileName,
     ]);
-    const sdkAttachments = (report.attachments ?? []).map((a) => [a.name, contentHash(a.data)]);
-    return JSON.stringify([
-      report.type,
-      report.severity,
-      report.summary,
-      report.description,
-      report.email,
-      report.labels,
-      report.attributes,
-      report.signatures,
-      attachments,
-      sdkAttachments,
-      crashFingerprint(report.crash),
-    ]);
+    const sdkAttachments = listed(report.attachments).map((a) => [a.name, contentHash(a.data)]);
+    // In bounded work (`jsonTree`, round 15): a shared part of a crash or an attribute bag is re-expanded by JSON at every reference.
+    // Over the budget throws: "changed", so the marker is rewritten (by `encodeRequestForMarker`, bounded too).
+    return JSON.stringify(
+      jsonTree([
+        source,
+        report.type,
+        report.severity,
+        report.summary,
+        report.description,
+        report.email,
+        report.labels,
+        report.attributes,
+        report.signatures,
+        attachments,
+        sdkAttachments,
+        crashFingerprint(report.crash),
+      ]),
+    );
   } catch {
     return undefined;
   }
@@ -291,10 +348,99 @@ export function reportChangeSignature(report: Report): string | undefined {
 // A marker is JSON on disk and in IndexedDB; `JSON.stringify(Uint8Array)` is `{"0":1,"1":2,...}` (~14 bytes
 // per byte, and not recoverable as bytes). Binary attachment data is therefore stored as base64 under
 // `dataBase64` (with `data: ''`), and decoded again when the incident is rebuilt.
-type MarkerAttachment = ReportAttachmentInput & { dataBase64?: string };
+type MarkerAttachment = ReportAttachmentInput & { dataBase64?: string; dataRefused?: unknown };
+/** The fields an encoded attachment carries its data in: only ever the encoder's own. */
+const DATA_FIELDS: readonly string[] = ['data', 'dataBase64', 'dataRefused'];
 
 /**
- * A copy of `request` that survives `JSON.stringify`; `request` itself is returned when it has no attachments.
+ * `value` as JSON holds it, built WITHOUT ever throwing and in BOUNDED work (`lenientJsonTree`; round 15: a part shared down a chain is
+ * re-expanded at every reference, so a marker of `suppressed: [e, e]` never ended): the part that cannot be held (a cycle, a BigInt, a
+ * function, a symbol, a throwing toJSON or getter, a value nested deeper than 64 levels) is left out where it sits, and once the
+ * marker's budget is spent (`budget`, shared by every field of one marker) the rest is too.
+ */
+type JsonSafe = (value: unknown) => unknown;
+
+const orNull = (value: unknown): unknown => (value === OMIT ? null : value);
+
+/**
+ * The own enumerable fields of a record, each through `field`; never its own toJSON (the SDK reads fields, so the marker holds them).
+ * A key in `skip` is never READ (round 22: the encoder reads an attachment's `data` itself, and a getter ran twice).
+ */
+function fieldsOf(
+  record: unknown,
+  field: (key: string, value: unknown) => unknown,
+  skip: readonly string[] = [],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  let keys: string[] = [];
+  try {
+    keys = Object.keys(record as object);
+  } catch {
+    // its fields cannot be listed: none
+  }
+  for (const key of keys) {
+    if (skip.includes(key)) continue;
+    let kept: unknown = OMIT;
+    try {
+      kept = field(key, (record as Record<string, unknown>)[key]);
+    } catch {
+      // unreadable: left out
+    }
+    if (kept !== OMIT && kept !== undefined) out[key] = kept;
+  }
+  return out;
+}
+
+const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null;
+
+/** A record as {@link fieldsOf} keeps it; anything else as {@link JsonSafe} does (`undefined`: left out). */
+const recordOrValue = (
+  value: unknown,
+  jsonSafe: JsonSafe,
+  field = (_key: string, v: unknown) => jsonSafe(v),
+): unknown =>
+  isPlainRecord(value) ? fieldsOf(value, field) : value === undefined ? OMIT : jsonSafe(value);
+
+/**
+ * An attachment list: binary data as base64 under `dataBase64` (`data: ''`); a list that is not one, as JSON holds it. Read ONCE (round
+ * 17): one that cannot be read, or is longer than MAX_REPORT_LIST, is left out (the report it rides on is not).
+ */
+function encodeAttachments(value: unknown, jsonSafe: JsonSafe): unknown {
+  const list = snapshotList(value, MAX_REPORT_LIST);
+  if (list === NOT_A_LIST) return jsonSafe(value);
+  if (typeof list === 'string') return OMIT;
+  return list.map((item) => {
+    if (!isObject(item)) return orNull(jsonSafe(item));
+    let data: unknown;
+    try {
+      data = (item as { data?: unknown }).data;
+    } catch {
+      // unreadable: no data, as when it is absent
+    }
+    // The data fields are the ENCODER's (round 21): the caller's own `dataRefused` dropped a legitimate attachment after a JSON hop, and
+    // its own `dataBase64` replaced the data. Only what is written below crosses under those names.
+    const encoded = fieldsOf(item, (_key, value) => jsonSafe(value), DATA_FIELDS);
+    if (data === undefined) return encoded;
+    // The SAME normalisation as assembly (round 20, {@link attachmentData}): binary data of any kind (an ArrayBuffer, a DataView, any
+    // typed array, one from another realm) crosses as the bytes the live report sends, and what assembly would refuse crosses as the
+    // refusal, which the far side tells (`decodeRequestFromMarker`): JSON of a DataView was `{}`, of a Uint16Array an index map.
+    const bytes = attachmentData(data, MAX_REPORT_ATTACHMENT_BYTES);
+    if ('refused' in bytes) return { ...encoded, dataRefused: bytes.refused };
+    return typeof bytes.data === 'string'
+      ? { ...encoded, data: bytes.data }
+      : { ...encoded, data: '', dataBase64: toBase64(bytes.data) };
+  });
+}
+
+/**
+ * The JSON form of `request`, for the recovery marker and every JSON hop (an Electron renderer's or a WebView's report): a NEW plain
+ * object that `JSON.stringify` always serialises, holding what assembly would send. Never throws, and never returns `request` itself.
+ * - Binary attachment data is stored as base64 under `dataBase64` (with `data: ''`), decoded again when the incident is rebuilt:
+ *   `JSON.stringify(Uint8Array)` is `{"0":1,...}`, ~14 bytes per byte and not recoverable as bytes.
+ * - The crash is what crash.json is written from ({@link wireCrash}): one that cannot be serialised is its stripped copy, so the
+ *   marker never holds content the live report would not send.
+ * - Any other value JSON cannot hold (a cycle, a BigInt, a throwing toJSON or getter) is left out where it sits. The request's, the
+ *   source's and the report's OWN toJSON are never run: their fields are kept, as the SDK reads them.
  *
  * Cost: base64 + JSON of the maximum (3 x 3 MB) is measured at ~279 ms of SYNCHRONOUS work on the thread that
  * reports. It is deliberately not chunked: the marker must be handed to the store in the same turn as the
@@ -302,26 +448,18 @@ type MarkerAttachment = ReportAttachmentInput & { dataBase64?: string };
  * application's own choice. Typical attachments (a few KB of state) cost microseconds.
  */
 export function encodeRequestForMarker(request: ReportingRequest): ReportingRequest {
-  const { userAttachments, attachments } = request.report;
-  if (userAttachments === undefined && attachments === undefined) {
-    return request;
-  }
-  const encode = <T extends { name: string; data: Uint8Array | string }>(
-    list: readonly T[],
-  ): MarkerAttachment[] =>
-    list.map(
-      (a): MarkerAttachment =>
-        typeof a.data === 'string' ? a : { ...a, data: '', dataBase64: toBase64(a.data) },
-    );
-  return {
-    ...request,
-    report: {
-      ...request.report,
-      // SDK-internal attachments (a harvested native-crash `.dmp`) are binary too and cross the same JSON hop.
-      ...(userAttachments !== undefined ? { userAttachments: encode(userAttachments) } : {}),
-      ...(attachments !== undefined ? { attachments: encode(attachments) } : {}),
-    },
-  };
+  const budget = new JsonBudget({ depth: LENIENT_DEPTH });
+  const jsonSafe: JsonSafe = (value) => lenientJsonTree(value, budget);
+  return fieldsOf(request, (key, value) => {
+    if (key === 'source') return recordOrValue(value, jsonSafe);
+    if (key !== 'report') return jsonSafe(value);
+    return recordOrValue(value, jsonSafe, (field, inner) => {
+      if (field === 'userAttachments' || field === 'attachments')
+        return encodeAttachments(inner, jsonSafe);
+      if (field === 'crash' && isPlainRecord(inner)) return wireCrash(inner);
+      return jsonSafe(inner);
+    });
+  }) as unknown as ReportingRequest;
 }
 
 /** Inverse of {@link encodeRequestForMarker}; an attachment whose payload cannot be decoded is dropped to `onError`. */
@@ -333,22 +471,38 @@ export function decodeRequestFromMarker(
     userAttachments?: unknown;
     attachments?: unknown;
   };
-  if (userAttachments === undefined && attachments === undefined) {
-    return request;
+  if (userAttachments == null && attachments == null) {
+    return request; // null is absent (requestProblems)
   }
-  const decode = (list: unknown): ReportAttachmentInput[] => {
-    if (!Array.isArray(list)) {
-      onError(new Error('Recovered attachments dropped: not a list'));
+  const decode = (value: unknown): ReportAttachmentInput[] => {
+    const list = snapshotList(value, MAX_REPORT_LIST); // read once (round 17)
+    if (typeof list === 'string') {
+      onError(
+        new Error(
+          `Recovered attachments dropped: ${list === NOT_A_LIST ? 'not a list' : `the list ${list}`}`,
+        ),
+      );
       return [];
     }
     const decoded: ReportAttachmentInput[] = [];
-    for (const item of list as unknown[]) {
+    for (const item of list) {
       // Marker and renderer input is untrusted: one bad element must not cost the whole incident.
       if (item === null || typeof item !== 'object') {
         onError(new Error('Recovered attachment dropped: not an object'));
         continue;
       }
-      const { dataBase64, ...rest } = item as MarkerAttachment;
+      const { dataBase64, dataRefused, ...rest } = item as MarkerAttachment;
+      if (dataRefused !== undefined) {
+        // Data the sending side refused (not bytes, over the bound): told HERE, as assembly would have told it, and dropped.
+        onError(
+          new Error(
+            `Recovered attachment ${safeLabel(rest)} dropped: ${refusalText({
+              refused: dataRefused === 'too large' ? 'too large' : 'not bytes',
+            })}`,
+          ),
+        );
+        continue;
+      }
       if (dataBase64 === undefined) {
         decoded.push(rest);
         continue;
@@ -372,8 +526,8 @@ export function decodeRequestFromMarker(
     ...request,
     report: {
       ...request.report,
-      ...(userAttachments !== undefined ? { userAttachments: decode(userAttachments) } : {}),
-      ...(attachments !== undefined ? { attachments: decode(attachments) as never } : {}),
+      ...(userAttachments != null ? { userAttachments: decode(userAttachments) } : {}),
+      ...(attachments != null ? { attachments: decode(attachments) as never } : {}),
     },
   };
 }

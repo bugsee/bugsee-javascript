@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@bugsee/browser": "workspace:*",
+    "@bugsee/browser-utils": "workspace:*",
     "@bugsee/bugsee": "workspace:*",
     "@bugsee/bun": "workspace:*",
     "@bugsee/bundler-plugin-core": "workspace:*",
@@ -21,6 +22,7 @@
     "@bugsee/core": "workspace:*",
     "@bugsee/e2e-kit": "workspace:*",
     "@bugsee/node": "workspace:*",
+    "@bugsee/node-utils": "workspace:*",
     "@bugsee/opentelemetry": "workspace:*",
     "@bugsee/performance": "workspace:*",
     "@bugsee/protocol": "workspace:*",

@@ -10,6 +10,7 @@
 // Compose it in `src/hooks.server.ts`: `export const handle = sequence(bugseeHandle, myHandle)` — SvelteKit's
 // `sequence()` merges each handle's `transformPageChunk`. RUNTIME-PORTABLE (adapter-kit only).
 import { type TraceDataOptions, traceMetaTag } from '@bugsee/adapter-kit';
+import { readCallerOptions } from '@bugsee/core';
 
 /** The `resolve` options subset we set (structural; no `@sveltejs/kit` import). */
 export interface SvelteKitResolveOptions {
@@ -41,7 +42,10 @@ export function injectTraceMeta(html: string, options: CreateHandleOptions): str
 }
 
 /** Build a SvelteKit `handle` hook that injects the trace `<meta>` into the SSR `<head>`. */
-export function createHandle(options: CreateHandleOptions = {}): SvelteKitHandle {
+export function createHandle(givenOptions: CreateHandleOptions = {}): SvelteKitHandle {
+  // Read ONCE, guarded (round 22): the options were read raw on every rendered chunk, so a revoked Proxy threw out of SvelteKit's
+  // render; an options class's getter is read with its instance.
+  const options = readCallerOptions<CreateHandleOptions>('createHandle', givenOptions);
   return ({ event, resolve }) =>
     resolve(event, {
       transformPageChunk: ({ html }) => injectTraceMeta(html, options),

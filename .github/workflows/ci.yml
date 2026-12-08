@@ -264,6 +264,11 @@ jobs:
             package: '@bugsee/astro-e2e'
             args: ''
             browsers: ''
+          # the real-Bun tests (`bun test ./bun-test`): Bun.serve, ignored launches, the tracker rebind
+          - shard: bun
+            package: '@bugsee/bun'
+            args: ''
+            browsers: ''
     steps:
       - uses: actions/checkout@v7
 

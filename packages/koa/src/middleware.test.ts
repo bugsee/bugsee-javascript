@@ -179,10 +179,59 @@ describe('bugseeKoa', () => {
     const err = new Error('handler boom');
     const c = ctx({ _matchedRoute: '/x/:id' });
     await expect(bugseeKoa({ getClient: () => client })(c, errNext(err))).rejects.toBe(err);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
+  });
+
+  // Round 22: the catch read the thrown error's `status` / `statusCode` and the finally read the route and `ctx.status` unguarded: a
+  // throwing getter replaced the application's error (upstream middleware and Koa's onerror got the SDK's TypeError), or failed a
+  // request that had succeeded.
+  it('an error whose status getter throws: the SAME error propagates, reported, finished ERROR (500)', async () => {
+    const txn = fakeTxn();
+    const logException = vi.fn(() => Promise.resolve());
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) }, logException });
+    const err = Object.defineProperty(new Error('hostile'), 'status', {
+      get() {
+        throw new Error('status getter');
+      },
+    });
+    await expect(bugseeKoa({ getClient: () => client })(ctx(), errNext(err))).rejects.toBe(err);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
+  });
+
+  it('a context whose route / status getters throw after the handler: the request still succeeds', async () => {
+    const txn = fakeTxn();
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
+    const c = ctx();
+    let hostile = false;
+    for (const key of ['_matchedRoute', 'path', 'status'] as const) {
+      const value = c[key];
+      Object.defineProperty(c, key, {
+        get() {
+          if (hostile) throw new Error(`${key} getter`);
+          return value;
+        },
+        set() {},
+      });
+    }
+    await expect(
+      bugseeKoa({ getClient: () => client })(c, async () => {
+        hostile = true;
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      bugseeKoa({ getClient: () => client })(c, async () => {
+        hostile = true;
+        throw new Error('handler');
+      }),
+    ).rejects.toThrow('handler');
+    expect(txn.finish).toHaveBeenCalled();
   });
 
   it('does NOT report a 4xx error, re-throws it, finishes OK (status 404)', async () => {
@@ -202,7 +251,10 @@ describe('bugseeKoa', () => {
     const client = fakeClient({ logException });
     const err = httpError(503);
     await expect(bugseeKoa({ getClient: () => client })(ctx(), errNext(err))).rejects.toBe(err);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('honors a custom shouldReport (report a 4xx)', async () => {
@@ -212,7 +264,10 @@ describe('bugseeKoa', () => {
     await expect(
       bugseeKoa({ getClient: () => client, shouldReport: () => true })(ctx(), errNext(err)),
     ).rejects.toBe(err);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('reports without the performance extension and without a store', async () => {
@@ -220,7 +275,10 @@ describe('bugseeKoa', () => {
     const client = fakeClient({ logException });
     const err = new Error('boom');
     await expect(bugseeKoa({ getClient: () => client })(ctx(), errNext(err))).rejects.toBe(err);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('resolves the user and stamps it on the context', async () => {
@@ -336,7 +394,10 @@ describe('refactor: route refinement + re-entrancy', () => {
       },
     );
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });
 });

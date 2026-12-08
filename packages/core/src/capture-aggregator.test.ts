@@ -151,18 +151,31 @@ describe('createCaptureAggregator context stamping', () => {
     const { store } = fakeStore();
     const ctx: RequestContext = {
       contextId: 'ctx-1',
-      trace: { traceId: 't1', spanId: 's1', sampled: true },
+      trace: {
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+        sampled: true,
+      },
     };
     const e = log(2, { url: 'u' });
     createCaptureAggregator(store, { getContext: () => ctx }).addEntry(e);
-    expect(e.data).toEqual({ url: 'u', context_id: 'ctx-1', trace_id: 't1', span_id: 's1' });
+    expect(e.data).toEqual({
+      url: 'u',
+      context_id: 'ctx-1',
+      trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+      span_id: '00f067aa0ba902b7',
+    });
   });
 
   it('stamps onto a COPY — never mutates the caller’s data object (no leak to a shared source event)', () => {
     const { store } = fakeStore();
     const ctx: RequestContext = {
       contextId: 'ctx-1',
-      trace: { traceId: 't1', spanId: 's1', sampled: true },
+      trace: {
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+        sampled: true,
+      },
     };
     const original = { message: 'hi' };
     const e = log(1, original);
@@ -171,7 +184,12 @@ describe('createCaptureAggregator context stamping', () => {
     // app code may still reference) stays clean — the correlation ids went onto a copy.
     expect(original).toEqual({ message: 'hi' });
     expect(e.data).not.toBe(original);
-    expect(e.data).toEqual({ message: 'hi', context_id: 'ctx-1', trace_id: 't1', span_id: 's1' });
+    expect(e.data).toEqual({
+      message: 'hi',
+      context_id: 'ctx-1',
+      trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+      span_id: '00f067aa0ba902b7',
+    });
   });
 
   it('does not stamp trace ids when the context has no active trace', () => {
@@ -213,6 +231,108 @@ describe('createCaptureAggregator context stamping', () => {
     expect(arr.data).toEqual([1, 2, 3]);
     expect(prim.data).toBe('raw');
     expect(nul.data).toBeNull();
+  });
+
+  // Round 20: the context is the application's object. A field it broke (a throwing accessor, a revoked trace, a contextId that is
+  // not a string) used to drop EVERY entry recorded in that request (route threw); now only the bad field is left out of the stamp.
+  it('a context whose trace getter throws: the entry is kept, stamped with the id alone, nothing told', () => {
+    const { store, added } = fakeStore();
+    const errors: unknown[] = [];
+    const ctx = Object.defineProperty({ contextId: 'ctx-1' }, 'trace', {
+      get() {
+        throw new Error('trace getter');
+      },
+    });
+    const e = log(1, { message: 'hi' });
+    createCaptureAggregator(store, {
+      getContext: () => ctx as RequestContext,
+      onError: (error) => errors.push(error),
+    }).addEntry(e);
+    expect(e.data).toEqual({ message: 'hi', context_id: 'ctx-1' });
+    expect(added).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  it('a revoked context: the entry is kept unstamped', () => {
+    const { store, added } = fakeStore();
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const original = { message: 'hi' };
+    const e = log(1, original);
+    createCaptureAggregator(store, { getContext: () => proxy as RequestContext }).addEntry(e);
+    expect(e.data).toBe(original); // nothing to stamp: not even copied
+    expect(added).toHaveLength(1);
+    expect(added[0]?.owner).toBeUndefined();
+  });
+
+  it('a contextId that is not a string is not stamped; a valid trace still is', () => {
+    const { store } = fakeStore();
+    const ctx = {
+      contextId: { id: 1 },
+      trace: {
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+        sampled: true,
+      },
+    };
+    const e = log(1, { message: 'hi' });
+    createCaptureAggregator(store, { getContext: () => ctx as never }).addEntry(e);
+    expect(e.data).toEqual({
+      message: 'hi',
+      trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+      span_id: '00f067aa0ba902b7',
+    });
+    expect(Object.keys(e.data as object)).toEqual(['message', 'trace_id', 'span_id']); // no `context_id: undefined`
+  });
+
+  it('an owner that is not a string, or cannot be read, routes nowhere', () => {
+    const { store, added } = fakeStore();
+    const owners = [
+      { contextId: 'c', owner: 42 },
+      Object.defineProperty({ contextId: 'c' }, 'owner', {
+        get() {
+          throw new Error('owner getter');
+        },
+      }),
+    ];
+    for (const ctx of owners) {
+      createCaptureAggregator(store, { getContext: () => ctx as never }).addEntry(log(1, {}));
+    }
+    expect(added.map((s) => s.owner)).toEqual([undefined, undefined]);
+    expect(added.every((s) => !('owner' in s))).toBe(true);
+  });
+
+  it('reads the context ONCE per entry (the stamp and the owner come from one read)', () => {
+    const { store, added } = fakeStore();
+    let calls = 0;
+    createCaptureAggregator(store, {
+      getContext: () => {
+        calls += 1;
+        return { contextId: `c${calls}`, owner: `o${calls}` } as RequestContext;
+      },
+    }).addEntry(log(1, { m: 1 }));
+    expect(calls).toBe(1);
+    expect(JSON.parse(added[0]?.serialized as string).data.context_id).toBe('c1');
+    expect(added[0]?.owner).toBe('o1');
+  });
+
+  it('a getContext that throws: every entry is kept unstamped, never lost; the breakage is told ONCE', () => {
+    // Told, not silent: a broken custom binding must be loud from launch (node launch.test pins it), and once: this runs per entry.
+    const { store, added } = fakeStore();
+    const errors: unknown[] = [];
+    const broken = new Error('provider broken');
+    const e = log(1, { message: 'hi' });
+    const aggregator = createCaptureAggregator(store, {
+      getContext: () => {
+        throw broken;
+      },
+      onError: (error) => errors.push(error),
+    });
+    aggregator.addEntry(e);
+    aggregator.addEntry(log(2, { message: 'again' }));
+    expect(e.data).toEqual({ message: 'hi' });
+    expect(added).toHaveLength(2);
+    expect(errors).toEqual([broken]);
   });
 
   it('stamps every entry of a batch', () => {
@@ -295,7 +415,11 @@ describe('createCaptureAggregator — owner (tenant partitioning key)', () => {
       getContext: () =>
         ctx({
           owner: 'tenant-A',
-          trace: { traceId: 't'.repeat(32), spanId: 's'.repeat(16), sampled: true },
+          trace: {
+            traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+            spanId: '00f067aa0ba902b7',
+            sampled: true,
+          },
         }),
     });
     aggregator.addEntry(new CaptureDataEntryBase('log', 1, { message: 'hi' }));

@@ -1,4 +1,4 @@
-import { getCarrierClient } from '@bugsee/core';
+import { getCarrierClient, readCallerOptions } from '@bugsee/core';
 import {
   type Bugsee,
   defaultShouldReport,
@@ -106,7 +106,9 @@ const toOptions = (options: FastifyAdapterOptions): ServerInstrumentOptions => (
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupFastify(app: FastifyInstance, options: FastifyAdapterOptions = {}): void {
+export function setupFastify(app: FastifyInstance, givenOptions: FastifyAdapterOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<FastifyAdapterOptions>('setupFastify', givenOptions);
   neverThrow(() => setupFastifyUnsafe(app, options), options.onError);
 }
 
@@ -153,7 +155,11 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
         const store = resolveStore(client);
         const route = routeOf(req);
         if (store !== undefined && route !== undefined) {
-          store.setAttribute('http.route', route);
+          try {
+            store.setAttribute('http.route', route);
+          } catch {
+            // The route stamp is enrichment, not the report: a context that refuses it must not cost the report.
+          }
         }
         reportServerThrown(client, error, onError);
       }

@@ -59,11 +59,27 @@ export interface RegisterBugseePreloadOptions {
  *   registerBugseePreload(require('electron'));
  */
 export function registerBugseePreload(options: RegisterBugseePreloadOptions): void {
-  const { contextBridge, ipcRenderer } = options;
-  const channel = options.channel ?? BUGSEE_STREAM_CHANNEL;
-  const helloChannel = options.helloChannel ?? BUGSEE_HELLO_CHANNEL;
-  const controlChannel = options.controlChannel ?? BUGSEE_CONTROL_CHANNEL;
-  const key = options.key ?? BUGSEE_BRIDGE_KEY;
+  // Each option read ONCE, guarded (review round 19, item 6): `null`, a revoked Proxy or a throwing getter must not throw out of the
+  // app's preload (the rest of it would never run). An override that cannot be read falls back to its default; without a usable
+  // `contextBridge` + `ipcRenderer` nothing is registered. A sandboxed preload has no sink to tell, and imports nothing to tell with.
+  const field = <K extends keyof RegisterBugseePreloadOptions>(
+    name: K,
+  ): RegisterBugseePreloadOptions[K] | undefined => {
+    try {
+      return options[name];
+    } catch {
+      return undefined;
+    }
+  };
+  const contextBridge = field('contextBridge');
+  const ipcRenderer = field('ipcRenderer');
+  const channel = field('channel') ?? BUGSEE_STREAM_CHANNEL;
+  const helloChannel = field('helloChannel') ?? BUGSEE_HELLO_CHANNEL;
+  const controlChannel = field('controlChannel') ?? BUGSEE_CONTROL_CHANNEL;
+  const key = field('key') ?? BUGSEE_BRIDGE_KEY;
+  if (!canSend(ipcRenderer)) {
+    return;
+  }
   const bridge: BugseeElectronBridge = {
     post(raw: string): void {
       ipcRenderer.send(channel, raw);
@@ -87,5 +103,18 @@ export function registerBugseePreload(options: RegisterBugseePreloadOptions): vo
       };
     },
   };
-  contextBridge.exposeInMainWorld(key, bridge);
+  try {
+    contextBridge?.exposeInMainWorld(key, bridge);
+  } catch {
+    // no bridge to expose through (a hostile `contextBridge`, or contextIsolation off): the renderer's sink stays a no-op
+  }
+}
+
+/** True for an `ipcRenderer` the bridge can send and listen on (`send` and `on` are functions, read guarded). */
+function canSend(ipcRenderer: IpcRendererLike | undefined): ipcRenderer is IpcRendererLike {
+  try {
+    return typeof ipcRenderer?.send === 'function' && typeof ipcRenderer.on === 'function';
+  } catch {
+    return false;
+  }
 }

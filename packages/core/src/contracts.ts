@@ -291,13 +291,22 @@ export interface SnapshotWindow {
   readonly end: number;
 }
 
-/** Decides when to assemble & upload a report. */
+/**
+ * Where a detector submits a report. It answers `false` only when the client DROPPED the report (flood control, or a full report
+ * queue): the same failure may be reported again later (a detector that reports each failure once must not count it as reported). Any
+ * other answer means the report was taken: sent, or filtered out by the application, which is final. The answer is decided
+ * SYNCHRONOUSLY: only the literal `false` is a drop, so a thenable (even one that resolves to `false`) counts as taken. Typed `unknown`
+ * so a sink that answers nothing (or whatever a one-line arrow returns, such as `Array.prototype.push`'s length) stays a valid sink.
+ * @internal
+ */
+export type DetectionReportSink = (request: ReportingRequest) => unknown;
+
 export interface DetectionProvider {
   name: string;
   /** The launch option that gates this detector; when its option is false, the detector is skipped. */
   controllingOption?: ControllingOption;
   /** On detection, build a ReportingRequest and submit it via `report` (Android parity). */
-  start(client: Client, report: (request: ReportingRequest) => void): void;
+  start(client: Client, report: DetectionReportSink): void;
   stop(): void;
 }
 

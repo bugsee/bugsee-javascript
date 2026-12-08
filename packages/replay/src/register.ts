@@ -4,7 +4,12 @@
 // `fileEncoders` map (read at each report's bundle assembly). The browser launch lazy-`import()`s this
 // module + calls `registerReplay` when the `replay` option is truthy. Returns the recorder so the
 // caller can wire `client.startBlackout` → its blackout controls (or pass `blackout`, and the recorder follows it).
-import type { BlackoutGate, CaptureProvider, FileStreamEncoder } from '@bugsee/core';
+import {
+  type BlackoutGate,
+  type CaptureProvider,
+  type FileStreamEncoder,
+  readCallerOptions,
+} from '@bugsee/core';
 import { record as rrwebRecord } from '@bugsee/rrweb';
 import { encodeReplay } from './encoder';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
@@ -56,7 +61,7 @@ export interface RegisterReplayOptions extends ReplayMaskingOptions {
 export function registerReplay(
   client: ReplayClientLike,
   fileEncoders: ReplayFileEncoders,
-  options: RegisterReplayOptions = {},
+  givenOptions: RegisterReplayOptions = {},
 ): ReplayRecorder | undefined {
   // Self-skip where the global this source depends on is absent — the same contract every cross-runtime
   // capture interceptor honours (@bugsee/capture's sse/web-socket interceptors return from onActivate when
@@ -78,6 +83,9 @@ export function registerReplay(
   if ((globalThis as unknown as { document?: unknown }).document === undefined) {
     return undefined;
   }
+  // Read ONCE, guarded (round 22): a consumer calling `registerReplay` directly handed its options raw to a dozen reads, so a revoked
+  // Proxy threw out of the call and an options class's getters were read as absent by the masking resolver's own-key walk.
+  const options = readCallerOptions<RegisterReplayOptions>('registerReplay', givenOptions);
   const provider = createReplayCaptureProvider({
     record: options.record ?? rrwebRecord,
     masking: resolveReplayMaskingOptions(options, { onError: options.onError }),

@@ -2,6 +2,7 @@ import {
   type AdapterMechanism,
   neverThrow,
   type ReportErrorOptions,
+  readCallerOptions,
   reportError,
 } from '@bugsee/web-adapter';
 
@@ -26,13 +27,18 @@ export type SolidErrorMechanism = AdapterMechanism;
 export type SolidErrorOptions = Omit<ReportErrorOptions, 'labels'>;
 
 /** Report a Solid error to the launched Bugsee client. A no-op when no SDK is launched. */
-export function reportSolidError(error: unknown, options: SolidErrorOptions = {}): void {
+export function reportSolidError(error: unknown, givenOptions: SolidErrorOptions = {}): void {
+  // Read ONCE, guarded (round 20): spreading the argument RAW threw on a revoked Proxy, out of the boundary that should contain it.
+  const options = readCallerOptions<SolidErrorOptions>('reportSolidError', givenOptions);
   reportError(error, { callSiteBoundary: reportSolidError, ...options }); // Solid's seams give just the error (no component context)
 }
 
 /** Build an error handler `(error) => void` to wire into Solid's `onError` / `catchError` / an
  *  `<ErrorBoundary>` fallback (Solid 2: an `<Errored>` fallback, called as `handler(err())`). */
-export function solidErrorHandler(options: SolidErrorOptions = {}): (error: unknown) => void {
+export function solidErrorHandler(givenOptions: SolidErrorOptions = {}): (error: unknown) => void {
+  // Read ONCE, at build, guarded (round 20): `options.onError` was read RAW on every error (outside the guard it feeds), so `null` or a
+  // revoked Proxy threw out of the `<ErrorBoundary>` / `catchError` that should contain the customer's error.
+  const options = readCallerOptions<SolidErrorOptions>('solidErrorHandler', givenOptions);
   // Contained: this is wired into `<ErrorBoundary>` / `catchError`, so a throw here escapes the
   // boundary that was supposed to contain the customer's error and takes the fallback UI down with it.
   // Today this guard is REDUNDANT — `reportSolidError` only forwards to the already-guarded `reportError`,

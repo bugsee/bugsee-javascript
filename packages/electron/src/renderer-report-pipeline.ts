@@ -1,4 +1,9 @@
-import { encodeRequestForMarker, type ReportingRequest, type UploadResult } from '@bugsee/core';
+import {
+  encodeRequestForMarker,
+  floodNoteCount,
+  type ReportingRequest,
+  type UploadResult,
+} from '@bugsee/core';
 import { encodeReport } from './protocol';
 
 // The renderer report path: a
@@ -48,6 +53,12 @@ export interface ElectronRendererReportPipelineOptions {
 export interface ElectronRendererReportPipeline {
   /** Forward an incident to main. Resolves once handed to the bridge — main owns delivery. */
   report(request: ReportingRequest): Promise<UploadResult>;
+  /**
+   * Would an incident submitted NOW be delivered or held, rather than fail as over the hold (`maxQueued`)? Core's detection sink asks it
+   * before it commits a detected report flood control limits: one it would refuse is not committed, but counted as a drop and noted on the
+   * next detected report sent (core `TriggerPipeline.accepts`).
+   */
+  accepts(): boolean;
   /** Deliver every incident held while the handshake was pending. Call once `canDeliver()` turns true. */
   flush(): void;
   /** Fail every held incident at once (`{ ok: false }`, no error): the owning client stopped, nothing will deliver. */
@@ -85,8 +96,17 @@ export function createElectronRendererReportPipeline(
       // `source` carries the mechanism (uncaught / unhandledrejection / programmatic), which main preserves
       // — that attribution is the whole point, and re-filing through `logException` on the main side would
       // destroy it.
-      // Binary user attachments do not survive JSON as typed arrays, so they cross as base64 (main decodes).
-      options.post(encodeReport(request.source, encodeRequestForMarker(request).report, wallNow()));
+      // Binary user attachments do not survive JSON as typed arrays, so they cross as base64 (main decodes). The flood-control note's
+      // count goes along: this renderer counted those drops noted, and main may still drop the report (its limiter bounds the session).
+      options.post(
+        encodeReport(
+          request.source,
+          encodeRequestForMarker(request).report,
+          wallNow(),
+          floodNoteCount(request),
+          true, // this renderer's filters (its email fill, its `before`) settled the email: main fills in none
+        ),
+      );
     } catch (error) {
       notify(error);
       return { ok: false };
@@ -95,6 +115,7 @@ export function createElectronRendererReportPipeline(
   };
 
   return {
+    accepts: () => options.canDeliver() || queue.length < maxQueued,
     report(request: ReportingRequest): Promise<UploadResult> {
       if (options.canDeliver()) {
         return Promise.resolve(send(request));

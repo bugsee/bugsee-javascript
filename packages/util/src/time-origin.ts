@@ -27,12 +27,25 @@
 export function resolveTimeOrigin(
   perf: { now?: () => unknown; timeOrigin?: unknown } | undefined,
 ): number {
-  const origin = perf?.timeOrigin;
+  // Each read guarded: `perf` is the host's (a render path passes `globalThis.performance`), and a throwing getter or a revoked
+  // Proxy there must not take the render down. What cannot be read is unusable, like any other bad value.
+  const origin = attempt(() => perf?.timeOrigin);
   if (Number.isFinite(origin) && origin !== 0) {
     return origin as number;
   }
-  const nowFn = perf?.now;
-  const relativeNow = typeof nowFn === 'function' ? nowFn.call(perf) : undefined;
+  const relativeNow = attempt(() => {
+    const nowFn = perf?.now;
+    return typeof nowFn === 'function' ? nowFn.call(perf) : undefined;
+  });
   const usableRelativeNow = typeof relativeNow === 'number' && Number.isFinite(relativeNow);
   return Date.now() - (usableRelativeNow ? relativeNow : 0);
+}
+
+/** `read()`, or undefined when it throws. */
+function attempt(read: () => unknown): unknown {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }

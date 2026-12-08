@@ -140,7 +140,10 @@ describe('withBugsee', () => {
     await expect(
       handler.scheduled?.({ cron: '* * * * *', scheduledTime: 1 }, {}, ctxStub()),
     ).rejects.toBe(boom);
-    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(boom, {
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('launches the client LAZILY and ONCE (per-isolate) across multiple invocations', async () => {

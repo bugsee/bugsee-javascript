@@ -15,6 +15,7 @@ import {
   fileShape,
   manifestEntryForType,
   randomBundleFileName,
+  readableRequest,
 } from './bundle-assembler';
 import type { BundleBody } from './bundle-body';
 import { type BundleSinkWriter, createMemorySink } from './bundle-sink';
@@ -184,6 +185,7 @@ async function buildInto(
   extra: ReadonlyMap<FileType, readonly CaptureDataEntry[]> | undefined,
   plan: TimeRange | undefined,
 ): Promise<Bundle & { body: BundleBody }> {
+  request = readableRequest(request); // read once, guarded (round 18)
   const now = context.clock.wallNow();
   const requestJson = buildRequestJson(request, context, now);
 
@@ -403,7 +405,10 @@ async function buildInto(
     addWhole(member.name, member.data);
   }
   files.push(...reportMembers.files);
-  addWhole(MANIFEST_JSON_FILENAME, JSON.stringify(buildManifest(context, start, end, files)));
+  addWhole(
+    MANIFEST_JSON_FILENAME,
+    JSON.stringify(buildManifest(context, start, end, files, request.report.attributes)),
+  );
   zip.end();
   await done.promise;
   await queue.settle();

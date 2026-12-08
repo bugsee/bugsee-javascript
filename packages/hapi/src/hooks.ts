@@ -9,7 +9,7 @@ import {
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
-import { randomId } from '@bugsee/util';
+import { randomId, readCallerOptions } from '@bugsee/util';
 
 // The Hapi adapter.
 // Hapi is a PEER (structural types only). setupHapi registers two request-lifecycle extensions over the
@@ -130,7 +130,9 @@ const toOptions = (options: HapiAdapterOptions): ServerInstrumentOptions => ({
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupHapi(server: HapiServerLike, options: HapiAdapterOptions = {}): void {
+export function setupHapi(server: HapiServerLike, givenOptions: HapiAdapterOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<HapiAdapterOptions>('setupHapi', givenOptions);
   neverThrow(() => setupHapiUnsafe(server, options), options.onError);
 }
 
@@ -184,14 +186,24 @@ function setupHapiUnsafe(server: HapiServerLike, options: HapiAdapterOptions = {
         shouldReport(response)
       ) {
         // Report the Boom directly against the active context (the owner's under re-entrancy).
-        resolveStore(client)?.setAttribute('http.route', request.route?.path ?? request.path);
+        try {
+          resolveStore(client)?.setAttribute('http.route', request.route?.path ?? request.path);
+        } catch {
+          // The route stamp is enrichment, not the report: a context that refuses it must not cost the report.
+        }
         reportServerThrown(client, response, bugseeHapiOnPreResponse);
       }
+    } catch {
+      // never break Hapi's response lifecycle
+    }
+    // Finishing is independent of reporting: a throw anywhere above (a user `shouldReport`, a broken client)
+    // must never leave the transaction open.
+    try {
       const span = spans.get(request);
       if (span !== undefined) {
         spans.delete(request);
         span.setRoute(nameRoute(request)); // route now parametrized; refines the txn name
-        span.finish(responseStatus(response));
+        span.finish(responseStatus(request.response));
       }
     } catch {
       // never break Hapi's response lifecycle

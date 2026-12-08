@@ -5,6 +5,7 @@
 // config-driven and belong to the report path, not this pure parser.
 
 import { sanitizeUrl } from '@bugsee/protocol';
+import { sharedRegistry } from './shared-registry';
 
 /** Source lines around a frame: the line itself, plus a bounded window either side. */
 export interface FrameContext {
@@ -65,8 +66,11 @@ export interface StackFrame {
 // among them — so the scrub has to happen at PARSE time to cover them all, and `parseV8Stack` is a pure
 // function with no options to thread this through. One process has one working directory, so a
 // per-client value would be a distinction without a difference. Core never reads it itself: it is
-// runtime-portable and cannot know a filesystem exists.
-let appRoot: string | undefined;
+// runtime-portable and cannot know a filesystem exists. Held in a shared registry, not a module `let`: the
+// platform sets it through ITS copy of core and every copy parses stacks (ESM and CJS builds, an inlined copy).
+const APP_ROOT = sharedRegistry('stackAppRoot', (): { root: string | undefined } => ({
+  root: undefined,
+}));
 
 /**
  * Tell the frame scrubber where the application root is, so frames beneath it ship RELATIVE.
@@ -80,12 +84,12 @@ let appRoot: string | undefined;
  */
 export function setStackAppRoot(root: string | undefined): void {
   if (root === undefined || root === '') {
-    appRoot = undefined;
+    APP_ROOT.root = undefined;
     return;
   }
   // Stored WITH a trailing separator so `/app` cannot match `/apples/x.js`.
   const separator = root.includes('\\') && !root.includes('/') ? '\\' : '/';
-  appRoot = root.endsWith(separator) ? root : `${root}${separator}`;
+  APP_ROOT.root = root.endsWith(separator) ? root : `${root}${separator}`;
 }
 
 // A page loads the same few script URLs for every frame of every stack (and `applyDebugIds` parses a chunk list per
@@ -169,7 +173,23 @@ function sanitizeFrameUrl(frame: string): string {
   return clipped ? `${out}…` : out;
 }
 
+// The LOCAL origin of a Node eval / new Function frame, `eval at fn (<origin>:l:c), <anonymous>`: a `file://` URL, an absolute POSIX path or a
+// Windows one, a drive letter or a UNC `\\server\share` (round 16) (a URL origin is the browser's, sanitized below as before). It starts at a `(` followed by one, so in a nested eval only the
+// innermost wrapper matches (the outer ones start with `eval at`); a directory's own balanced `( )` (`lib (old)`, `(group)`) is part of
+// it. Its optional position precedes the closing `)`. Linear: the two alternatives start with different characters.
+const EVAL_LOCAL_ORIGIN =
+  /\(((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)(?:[^()]|\([^()]*\))*?)((?::\d+:\d+)?)\)/g;
+
 function scrubFramePath(path: string): string {
+  // Round 15: the origin of an eval frame is a frame location of its own, scrubbed the same way (relative to the app root, a dependency
+  // from node_modules): left absolute, the crash trace, data.source and the description changed with the install directory.
+  if (path.startsWith('eval at ')) {
+    const local = path.replace(
+      EVAL_LOCAL_ORIGIN,
+      (_match, origin: string, position: string) => `(${scrubFramePath(origin)}${position})`,
+    );
+    return local.includes('://') ? sanitizeFrameUrl(local) : local;
+  }
   let scrubbed = path;
   if (scrubbed.startsWith('file://')) {
     scrubbed = scrubbed.slice('file://'.length);
@@ -187,6 +207,7 @@ function scrubFramePath(path: string): string {
   }
   // Application code: relative to the app root, which keeps everything a symbolicator or a reader needs
   // (the path WITHIN the project) and drops everything that identifies the machine it was built on.
+  const appRoot = APP_ROOT.root;
   if (appRoot !== undefined && scrubbed.startsWith(appRoot)) {
     return `./${scrubbed.slice(appRoot.length)}`;
   }
@@ -247,6 +268,64 @@ export function parseV8Stack(stack: string): StackFrame[] {
     frames.push(parseFrame(raw.trim().slice('at '.length)));
   }
   return frames;
+}
+
+/** A location with its position, scrubbed as a frame's ({@link parseLocation}) and written back. */
+function scrubLocation(location: string): string {
+  const frame = parseLocation(location);
+  return frame.line !== undefined ? `${frame.file}:${frame.line}:${frame.column}` : `${frame.file}`;
+}
+
+// A V8 frame line: `    at fn (location)`, `    at location`, `    at async location`.
+const V8_FRAME_LINE = /^(\s+at (?:async )?)(.*)$/;
+// A SpiderMonkey / JavaScriptCore frame line: `fn@location` (the function may contain spaces: `global code@...`), the location starting
+// with a scheme or a `/`. The FIRST `@` followed by one: a URL's own `user:pw@host` comes after it.
+const AT_FRAME_LINE = /^(\S[^@]*?|)@((?:[A-Za-z][A-Za-z0-9+.-]*:|\/).*)$/;
+
+/**
+ * A raw stack text (an error's `stack`, a description built from it) with every FRAME line scrubbed exactly as the crash frames are
+ * ({@link parseLocation}: a script URL through the URL sanitizer, `file://` stripped, a dependency path from `node_modules/`, an
+ * application path relative to the app root). Round 14: the description shipped the raw stack beside the scrubbed frames, so an
+ * access token in a script URL's query or the home directory in a Node path reached the wire there. Message lines are left as they are
+ * (the message is the summary's and the crash reason's too). Idempotent.
+ * @internal
+ */
+export function scrubStackText(text: string): string {
+  return text
+    .split('\n')
+    .map((line, index) => {
+      // Node's decorated header (round 15): the stack of an error thrown in code compiled from a named file (vm with a `filename`, a
+      // module's SyntaxError) starts with `<file>:<line>`, then the source line and a caret. A location, scrubbed as a frame's is.
+      const header = index === 0 ? NODE_DECORATED_HEADER.exec(line) : null;
+      if (header !== null) return `${scrubFramePath(header[1] as string)}:${header[2]}`;
+      // formatStack's ` debugId=<id>` suffix is set aside first (round 15): left on, the line no longer ends in `)`, so the whole site
+      // went through the URL sanitizer, whose redaction of a sensitive LAST query parameter swallowed the `:line:col)` after it.
+      const suffix = DEBUG_ID_SUFFIX.exec(line);
+      const body = suffix === null ? line : line.slice(0, suffix.index);
+      const scrubbed = scrubFrameLine(body);
+      return scrubbed === undefined ? line : `${scrubbed}${suffix?.[0] ?? ''}`;
+    })
+    .join('\n');
+}
+
+// Node's decorated header: a LOCAL file (a `file://` URL, an absolute POSIX or Windows path) and a line, alone on the line.
+const NODE_DECORATED_HEADER = /^((?:file:\/\/|\/|[A-Za-z]:[\\/])\S.*?):(\d+)$/;
+
+// What formatStack appends to a frame that has a debug-ID.
+const DEBUG_ID_SUFFIX = / debugId=\S+$/;
+
+/** One frame line scrubbed ({@link scrubStackText}); `undefined` when it is not a frame line (a message line, left alone). */
+function scrubFrameLine(line: string): string | undefined {
+  const v8 = V8_FRAME_LINE.exec(line);
+  if (v8 !== null) {
+    const site = v8[2] as string;
+    const open = site.indexOf(' (');
+    return open !== -1 && site.endsWith(')')
+      ? `${v8[1]}${site.slice(0, open)} (${scrubLocation(site.slice(open + 2, -1))})`
+      : `${v8[1]}${scrubLocation(site)}`;
+  }
+  const at = AT_FRAME_LINE.exec(line);
+  return at !== null ? `${at[1]}@${scrubLocation(at[2] as string)}` : undefined;
 }
 
 /** Render scrubbed frames back into a stack string (one `at fn (file:line:col)` line per frame). A frame

@@ -105,4 +105,25 @@ describe('createRateLimiter', () => {
     setMono(6001);
     expect(rl.tryAcquire()).toBe(true);
   });
+
+  it('canAcquire answers whether tryAcquire would admit, and records nothing', () => {
+    const { clock, setMono } = fakeClock();
+    const rl = createRateLimiter(clock, { limit: 2, windowMs: 1000 });
+    for (let i = 0; i < 5; i++) expect(rl.canAcquire()).toBe(true); // asking spends nothing
+    expect(rl.tryAcquire()).toBe(true);
+    expect(rl.canAcquire()).toBe(true);
+    expect(rl.tryAcquire()).toBe(true);
+    expect(rl.canAcquire()).toBe(false); // full
+    expect(rl.tryAcquire()).toBe(false);
+    setMono(999);
+    expect(rl.canAcquire()).toBe(false);
+    setMono(1000); // both hits (at 0) age out (half-open window), as for tryAcquire
+    expect(rl.canAcquire()).toBe(true);
+    expect(rl.tryAcquire()).toBe(true);
+    setMono(1500);
+    expect(rl.tryAcquire()).toBe(true);
+    expect(rl.canAcquire()).toBe(false);
+    setMono(2000); // only the hit at 1000 ages out
+    expect(rl.canAcquire()).toBe(true);
+  });
 });

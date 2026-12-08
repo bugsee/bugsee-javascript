@@ -442,7 +442,8 @@ export function createDurableUploadPipeline(
   // is a process-level event the host may be configured to treat as fatal. Recovery must never do that.
   // The blob is simply kept, exactly as for a retryable failure, and retried on the next launch.
   const replay = (id: string, bundle: Bundle, via?: UploadPipeline): void => {
-    void attempt(id, bundle, undefined, via).catch(onError);
+    // read back from the store: persisted, so its back-offs need not keep this process alive (round 25)
+    void attempt(id, bundle, { persisted: true }, via).catch(onError);
   };
 
   /** One recovery pass: apply the retention bounds to every staged blob, then hand the survivors over. */
@@ -601,8 +602,12 @@ export function createDurableUploadPipeline(
       } catch (error) {
         report(error); // best-effort persistence must never block the upload
       }
-      // The attempt does NOT wait on the durable write; only the `retained` VERDICT does.
-      const result = attempt(id, shared !== undefined ? { ...bundle, body: shared } : bundle, hint);
+      // The attempt does NOT wait on the durable write; only the `retained` VERDICT does. Round 25: the wrapped pipeline holds the
+      // process through this bundle's back-offs until the write is known to have landed (`persisted`): until then it exists only here.
+      const result = attempt(id, shared !== undefined ? { ...bundle, body: shared } : bundle, {
+        ...hint,
+        persisted: staged,
+      });
       if (staged === false) {
         return result;
       }
@@ -668,6 +673,11 @@ export function createDurableUploadPipeline(
       if (wasSuspended) {
         pump();
       }
+    },
+
+    // Round 24: the wrapped pipeline's back-offs are what a flush / stop caller holds the process for.
+    hold(): () => void {
+      return pipeline.hold?.() ?? (() => undefined);
     },
   };
 }

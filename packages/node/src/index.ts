@@ -104,6 +104,7 @@ export {
   launch,
   launchCore,
   type NodeRuntime,
+  type RuntimeLaunchDefaults,
   relaunch,
 } from './launch';
 export {
@@ -119,6 +120,7 @@ export {
 } from './profiling-controller';
 export {
   createNodeRequestContextStore,
+  type NodeRequestContextStoreOptions,
   type RequestContextStore,
   RequestContextStoreToken,
 } from './request-context-store';

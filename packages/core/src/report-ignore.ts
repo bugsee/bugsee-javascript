@@ -86,18 +86,27 @@ const compile = (rule: IgnoreErrorRule): Matcher | undefined => {
   }
 };
 
-/** The distinct texts a rule is matched against: the summary, the exception reason, and `Name: reason`. */
+/**
+ * The distinct texts a rule is matched against: the summary, the exception reason, and `Name: reason`. Only STRINGS: a forwarded or
+ * `before`-edited request can hold `null` (JSON's "absent") or anything else in these fields, and a throw here failed the filter open,
+ * sending a report the application asked to drop.
+ */
 const candidates = (request: ReportingRequest): Set<string> => {
-  const { summary, crash } = request.report;
+  const { summary, crash } = request.report as { summary?: unknown; crash?: unknown };
   const texts = new Set<string>();
-  if (summary !== undefined) {
+  if (typeof summary === 'string') {
     texts.add(summary);
   }
-  if (crash !== undefined && 'exception' in crash) {
-    const { name, reason } = crash.exception;
-    if (reason !== undefined) {
+  // Any value but null/undefined reads safely (a primitive just has no such property).
+  const exception: unknown =
+    crash != null ? (crash as { exception?: unknown }).exception : undefined;
+  if (exception != null) {
+    const { name, reason } = exception as { name?: unknown; reason?: unknown };
+    if (typeof reason === 'string') {
       texts.add(reason);
-      texts.add(`${name}: ${reason}`);
+      if (typeof name === 'string') {
+        texts.add(`${name}: ${reason}`);
+      }
     }
   }
   return texts;

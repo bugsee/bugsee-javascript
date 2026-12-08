@@ -168,6 +168,13 @@ export type DropReason = string;
 export interface UploadHint {
   /** Which outcome bucket this upload counts against. Defaults to 'issue'. */
   category?: OutcomeCategory;
+  /**
+   * Whether the bundle is written to a durable queue that redelivers it at a later launch: `true`, `false`, or the pending write's
+   * verdict. Set by the durable wrapper. Round 25: absent / false / until the write answers `true`, the bundle exists only in this
+   * process, so its retry back-offs keep the process alive until its upload settles (otherwise a report the host survived was lost when
+   * the process ended on its own); once persisted they do not (see {@link UploadPipeline.hold}).
+   */
+  persisted?: boolean | PromiseLike<boolean>;
 }
 
 /** Public upload result. */
@@ -347,6 +354,15 @@ export interface UploadPipeline {
    * suspension settled — a durable queue's staged copies go out at the next launch's recovery.
    */
   resume?(): void;
+  /**
+   * Round 24: let the pipeline's own waits (retry back-offs) hold the process alive until the returned release is called (once; a
+   * second call is a no-op). Without a hold they do not for a bundle the durable queue has persisted ({@link UploadHint.persisted}),
+   * so a report the application survived no longer keeps the process running through every back-off when the next launch redelivers
+   * it; a bundle that exists only in memory holds them itself until it settles (round 25). The client holds for as long as a
+   * `flush()` / `stop()` caller awaits its answer, and while the application's own `logException()` / `upload()` /
+   * `prepareUpload().send()` promise is unsettled. Optional: an injected pipeline without it is drained as before.
+   */
+  hold?(): () => void;
 }
 
 // Per-platform SERVICE tokens in the internal container: core owns the `HttpTransport`

@@ -19,7 +19,7 @@ import {
   type BugseeSpanProcessor,
   launch,
 } from '@bugsee/bugsee/node';
-import { relaunchWith } from '@bugsee/core';
+import { readCallerOptions, relaunchWith } from '@bugsee/core';
 import { attachBugseeOtelProvider } from './otel-provider';
 
 export type { Bugsee, BugseeSpanProcessor } from '@bugsee/bugsee/node';
@@ -98,8 +98,10 @@ function bindSpanProcessor(carrier: object, target: BugseeSpanProcessor): SpanPr
  * that no Node-only code is bundled into the edge or client graph. Returns the started client
  * (a per-process singleton — a repeat call under dev HMR returns the existing client).
  */
-export function registerServer(appToken: string, options: NextjsServerOptions = {}): Bugsee {
-  const { onSpanProcessor, setupOtelProvider, ...launchOptions } = options;
+export function registerServer(appToken: string, givenOptions: NextjsServerOptions = {}): Bugsee {
+  // Read ONCE, guarded (round 20): destructuring the argument RAW threw out of `register()` on `null` or a revoked Proxy.
+  const { onSpanProcessor, setupOtelProvider, ...launchOptions } =
+    readCallerOptions<NextjsServerOptions>('registerServer', givenOptions);
   return launch(appToken, {
     // Default-attach the OTel consume bridge; a caller may still override `otelConsume: false`.
     otelConsume: true,
@@ -143,5 +145,9 @@ export {
  * kept; `onSpanProcessor` / `setupOtelProvider` are Next options and are NOT remembered, pass them again if
  * you need them. Rejects when nothing was launched yet.
  */
-export const relaunch = (options?: NextjsServerOptions): Promise<Bugsee> =>
-  relaunchWith(registerServer, options, options?.carrier);
+export const relaunch = async (givenOptions?: NextjsServerOptions): Promise<Bugsee> => {
+  // Read ONCE, guarded (round 22): `options?.carrier` was read RAW, so a revoked Proxy or a throwing `carrier` getter threw
+  // SYNCHRONOUSLY out of relaunch(), and `relaunchWith`'s spread of the raw object dropped an options class's getters.
+  const options = readCallerOptions<NextjsServerOptions>('relaunch', givenOptions);
+  return relaunchWith(registerServer, options, options.carrier);
+};

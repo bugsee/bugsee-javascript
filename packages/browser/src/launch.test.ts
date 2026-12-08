@@ -16,6 +16,7 @@ import {
 } from '@bugsee/browser-utils';
 import { createTraceSuppression } from '@bugsee/capture';
 import {
+  attachDisplayOnlyContext,
   BlackoutToken,
   type BundleStore,
   BundleStoreToken,
@@ -29,7 +30,9 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   type HttpTransport,
+  isUserFrame,
   LifecycleEvents,
+  parseV8Stack,
   ReportMarkerStoreToken,
   type StoredEntry,
   screenTrackerFor,
@@ -62,7 +65,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type DeviceIdLocalStorage, resetBrowserDeviceIdCache } from './device-id';
 import { type BrowserProbe, BrowserProbeToken } from './environment';
-import { type Bugsee, type BugseeLaunchOptions, launch, launchCore } from './launch';
+import { type Bugsee, type BugseeLaunchOptions, launch, launchCore, relaunch } from './launch';
 
 const TEST_DEVICE_ID = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
 
@@ -2794,6 +2797,49 @@ describe('launch', () => {
     }
   });
 
+  // An application REUSES error instances (a module-level `offline`). The component stack a boundary attached was for ITS report: the
+  // same instance thrown later (window `error`, unhandled rejection) is an unrelated report and must not show that component.
+  // With PR #324 the rejection of the same instance is a dedup hit (one propagation): the boundary report and the window crash (filed
+  // beside it: the boundary report was already read, so it cannot be upgraded) are the two reports.
+  it('a reused error reported by a boundary, then thrown uncaught and rejected: only the boundary report shows the component stack', async () => {
+    const w = fakeWindow();
+    const transport = uploadTransport();
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        window: w.win,
+        transport,
+        captureStore: memStore(),
+        limitDetectedReports: false,
+      }),
+    );
+    const crashes = (): string[] =>
+      transport.mock.calls
+        .filter(([url]) => url === 'https://s3.test/put')
+        .map(([, options]) => {
+          const files = unzipSync((options as HttpRequestOptions).body as Uint8Array);
+          return strFromU8(files['crash.json'] as Uint8Array);
+        });
+    const reused = new Error('offline');
+    // what @bugsee/react's boundary does: attach the component stack, then report
+    attachDisplayOnlyContext(
+      reused,
+      Object.assign(new Error('React component stack:'), {
+        stack: 'React component stack:\n    in Checkout',
+      }),
+    );
+    await client.logException(reused);
+    w.emit('error', { message: 'offline', filename: '', lineno: 0, colno: 0, error: reused });
+    await vi.waitFor(() => expect(crashes()).toHaveLength(2));
+    w.emit('unhandledrejection', { reason: reused });
+    await client.flush();
+    expect(crashes()).toHaveLength(2); // the rejection is the same instance: no third report
+    expect(crashes().map((crash) => crash.includes('React component stack'))).toEqual([
+      true,
+      false,
+    ]);
+  });
+
   it('passes onError to the client (a throwing log filter routes its error to onError)', async () => {
     const store = memStore();
     const onError = vi.fn();
@@ -2811,6 +2857,63 @@ describe('launch', () => {
     await launchTracked('tok', baseOptions({ window: w.win, captureStore: memStore() }));
     expect(w.count('error')).toBe(1);
     expect(w.count('unhandledrejection')).toBe(1);
+  });
+
+  describe('flood control of detected errors (limitDetectedReports)', () => {
+    const flood = async (limitDetectedReports: unknown) => {
+      const w = fakeWindow();
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          window: w.win,
+          transport,
+          captureStore: memStore(),
+          ...(limitDetectedReports !== undefined
+            ? { limitDetectedReports: limitDetectedReports as boolean }
+            : {}),
+        }),
+      );
+      const thrown = 'NS_ERROR_NOT_INITIALIZED';
+      for (let i = 0; i < 8; i++) {
+        w.emit('error', { message: thrown, filename: '', lineno: 0, colno: 0, error: thrown });
+      }
+      await client.flush();
+      return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+    };
+
+    it('forwards the bag to the client: perSignature 2 sends 2 of 8 identical errors', async () => {
+      expect(await flood({ perSignature: 2 })).toBe(2);
+    });
+
+    it('is ON by default: 5 of 8', async () => {
+      expect(await flood(undefined)).toBe(5);
+    });
+
+    it('`false` sends all 8', async () => {
+      expect(await flood(false)).toBe(8);
+    });
+
+    // The budgets belong to the client: `relaunch()` builds a new one, so they start over (the README says so).
+    it('relaunch() starts every budget over: 5 of 8, then 5 of 8 again', async () => {
+      const w = fakeWindow();
+      const transport = uploadTransport();
+      const carrier = {};
+      const opts = () =>
+        baseOptions({ window: w.win, transport, carrier, captureStore: memStore() });
+      const burst = async (client: Bugsee) => {
+        const thrown = 'NS_ERROR_NOT_INITIALIZED';
+        for (let i = 0; i < 8; i++) {
+          w.emit('error', { message: thrown, filename: '', lineno: 0, colno: 0, error: thrown });
+        }
+        await client.flush();
+        return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+      };
+      expect(await burst(await launchTracked('tok', opts()))).toBe(5);
+      const next = await relaunch(opts());
+      clients.push(next);
+      expect(await burst(next)).toBe(10);
+    });
   });
 
   describe('window errors raised before launch() settles (issue #253)', () => {
@@ -2960,6 +3063,19 @@ describe('launch', () => {
       expect(p.win.Promise).not.toBe(Promise);
       await client.stop();
       expect(p.win.Promise).toBe(Promise);
+    });
+
+    it("registers the hook's own frames: a TypeError it raises for a non-callable executor is not the user's there", async () => {
+      const p = pageWindow();
+      const client = await launch('tok', baseOptions({ window: p.win, captureStore: memStore() }));
+      const caught = await new p.win.Promise(class NotCallable {} as unknown as () => void).catch(
+        (e: unknown) => e,
+      );
+      const frames = parseV8Stack(String((caught as Error).stack));
+      const hook = frames.filter((f) => f.function === 'instrumented');
+      expect(hook.length).toBeGreaterThan(0);
+      expect(hook.every((f) => !isUserFrame(f))).toBe(true);
+      await client.stop();
     });
 
     it('leaves the Promise untouched when captureRejectionOrigins is false', async () => {
@@ -3130,9 +3246,12 @@ describe('launch', () => {
       }
       const reason = (await startPlayback().catch((e: unknown) => e)) as Error;
       // what @bugsee/react's linkComponentStack does before it reports
-      (reason as { cause?: unknown }).cause = Object.assign(new Error('React component stack:'), {
-        stack: 'React component stack:\n    in Player',
-      });
+      attachDisplayOnlyContext(
+        reason,
+        Object.assign(new Error('React component stack:'), {
+          stack: 'React component stack:\n    in Player',
+        }),
+      );
       await client.logException(reason);
       const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
       const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
@@ -5230,6 +5349,36 @@ describe('flush on page hide', () => {
     const flush = vi.spyOn(client, 'flush').mockResolvedValue(true);
     win.emit('pagehide', {});
     expect(flush).toHaveBeenCalled();
+  });
+
+  // Round 15: a logged report waits one task before assembly (the crash of the same task may upgrade it). A page hide must not wait
+  // for that task (the page may be frozen before it runs): its flush ends the wait. Here the task NEVER comes (a MessageChannel that
+  // delivers nothing), so only the page hide can send the report.
+  it('a logged report still waiting for the next task is sent at a page hide', async () => {
+    const posted: string[] = [];
+    vi.stubGlobal(
+      'MessageChannel',
+      class {
+        port1 = { onmessage: null, close: () => {} };
+        port2 = { postMessage: () => posted.push('posted'), close: () => {} };
+      },
+    );
+    try {
+      const win = fakeWindow();
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ window: win.win, captureStore: memStore(), transport }),
+      );
+      const pending = client.logException(new Error('logged as the tab hides'));
+      await vi.waitFor(() => expect(posted).toEqual(['posted'])); // held: waiting for a task that never comes
+      expect(transport.mock.calls.some(([url]) => String(url).includes('/v2/issues'))).toBe(false);
+      win.emit('pagehide', {});
+      expect(await pending).toEqual({ ok: true });
+      expect(transport.mock.calls.some(([url]) => String(url).includes('/v2/issues'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not flush on a visibilitychange back to VISIBLE', async () => {

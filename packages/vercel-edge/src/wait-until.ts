@@ -22,8 +22,15 @@ type VercelRequestContextHolder = { get?: () => EdgeExecutionContext | undefined
  *  request-context global symbol, else a no-op. The returned fn keeps the isolate alive until its promise
  *  settles — pass it `client.flush()` so an incident upload completes before the isolate suspends. */
 export function resolveWaitUntil(ctx?: EdgeExecutionContext): WaitUntil {
-  if (typeof ctx?.waitUntil === 'function') {
-    return ctx.waitUntil.bind(ctx);
+  // Read ONCE, guarded (review round 19, item 6): a `ctx` that cannot be read (a revoked Proxy, a throwing getter) has no `waitUntil`.
+  let waitUntil: unknown;
+  try {
+    waitUntil = ctx?.waitUntil;
+  } catch {
+    waitUntil = undefined;
+  }
+  if (typeof waitUntil === 'function') {
+    return waitUntil.bind(ctx) as WaitUntil;
   }
   // Read the Vercel symbol only on Vercel Edge (gate on EdgeRuntime — the symbol is meaningless elsewhere).
   if (typeof (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime === 'string') {

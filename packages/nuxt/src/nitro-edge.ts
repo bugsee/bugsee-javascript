@@ -13,7 +13,7 @@ import {
   asInternalClient,
   captureCallSiteStack,
   getCarrierClient,
-  isErrorLike,
+  readCallerOptions,
   reportGuarded,
 } from '@bugsee/core';
 import {
@@ -62,8 +62,24 @@ export interface InstallBugseeNitroEdgeOptions extends BugseeEdgeLaunchOptions {
  *  crash worth reporting. (Edge-local copy — importing the node `nitro.ts` would pull `bugsee/node` into the
  *  edge bundle.) */
 function isExpectedClientError(error: unknown): boolean {
-  const statusCode = (error as { statusCode?: unknown } | null | undefined)?.statusCode;
-  return typeof statusCode === 'number' && statusCode < 500;
+  // Guarded (round 22): a throwing `statusCode` getter threw out of Nitro's `error` hook — unreadable means "report it".
+  try {
+    const statusCode = (error as { statusCode?: unknown } | null | undefined)?.statusCode;
+    return typeof statusCode === 'number' && statusCode < 500;
+  } catch {
+    return false;
+  }
+}
+
+/** The platform ExecutionContext, read guarded (round 22): an unreadable event means "none" (resolveWaitUntil's fallback). */
+function executionContextOf(
+  context: EdgeNitroErrorContext | undefined,
+): EdgeExecutionContext | undefined {
+  try {
+    return context?.event?.context?.cloudflare?.context;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -73,15 +89,16 @@ function isExpectedClientError(error: unknown): boolean {
  */
 export function installBugseeNitroEdge(
   nitroApp: EdgeNitroAppLike,
-  options: InstallBugseeNitroEdgeOptions,
+  givenOptions: InstallBugseeNitroEdgeOptions,
 ): Bugsee {
+  // Read ONCE, guarded (round 20): destructuring the argument RAW threw out of the Nitro plugin on `null` or a revoked Proxy.
   const {
     appToken,
     launch = launchEdge,
     flushTimeoutMs = DEFERRED_FLUSH_TIMEOUT_MS,
     ...launchOptions
-  } = options;
-  const client = launch(appToken, launchOptions);
+  } = readCallerOptions<InstallBugseeNitroEdgeOptions>('installBugseeNitroEdge', givenOptions);
+  const client = launch(appToken as string, launchOptions);
   rememberEdgeLaunch(launch, launchOptions.carrier); // the default for a plain relaunch()
   // The hook outlives this client: `relaunch()` stops it and starts another. Resolve the CURRENT client per
   // error (the carrier slot), keeping the launched one as the fallback while the slot is empty.
@@ -91,11 +108,11 @@ export function installBugseeNitroEdge(
     if (isExpectedClientError(error)) return;
     // The application's call site, taken NOW (synchronously, before the work is handed to waitUntil): a thrown string has no stack, and the
     // frames the backend would group on must not be the SDK's. Nitro's own frames stay as context behind the marker.
-    const callSiteStack = isErrorLike(error) ? undefined : captureCallSiteStack(onNitroError);
+    // For every value (round 17): an Error whose stack was stripped is located by it too.
+    const callSiteStack = captureCallSiteStack(onNitroError);
     // Cloudflare passes the ExecutionContext on the event; Vercel Edge has none (resolveWaitUntil reads its
     // global request-context symbol instead).
-    const ctx = context?.event?.context?.cloudflare?.context;
-    const waitUntil = resolveWaitUntil(ctx);
+    const waitUntil = resolveWaitUntil(executionContextOf(context));
     // Assemble + upload the incident, held past the Response by waitUntil. Best-effort — never break the edge
     // response.
     waitUntil(

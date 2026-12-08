@@ -60,8 +60,6 @@ export interface InstallAsyncOriginsOptions {
   rows?: readonly AsyncOriginRow[];
   /** Which modes to install. Default `['always', 'armed']`; `armed` rows install on `arm()`, `off` rows only when asked for. */
   modes?: readonly AsyncOriginMode[];
-  /** Per-method cap on captured call sites per minute; the call passes through untouched beyond it. Default 200. */
-  maxCapturesPerMinute?: number;
   /** A `then` known to be the engine's own. Default: the engine intrinsic, else the global one if still native, else a hidden iframe's. `null`: none. */
   cleanThen?: ThenFn | null;
   /**
@@ -73,15 +71,19 @@ export interface InstallAsyncOriginsOptions {
   intrinsicPromisePrototype?: () => unknown;
   /** `Error.captureStackTrace` where the engine has it (omits the wrapper frame, one capture). `null`: not available. */
   captureStackTrace?: CaptureStackTrace | null;
-  setInterval?: ((fn: () => void, ms: number) => unknown) | undefined;
-  clearInterval?: ((handle: unknown) => void) | undefined;
   onError?: (error: unknown) => void;
 }
 
 const MARK = Symbol.for('bugsee.asyncOrigin');
+/**
+ * Settled calls in a row with no stackless rejection after which a method stops recording (round 14: the CPU bound). A stack capture
+ * per call cost +2.6 us in Chromium and doubled Firefox's busy time in a 14k calls/s page, nearly all of it `scheduler.yield` and
+ * `postTask`, which never reject stackless there.
+ */
+const QUIET_AFTER = 1024;
+/** A quiet method still records one call in this many (a probe): a method that starts failing stackless is recorded again. */
+const PROBE_EVERY = 1024;
 const CAUSE_DEPTH = 3;
-const BUDGET_WINDOW_MS = 60_000;
-const DEFAULT_BUDGET = 200;
 const ZONE_THEN = '__zone_symbol__then';
 
 const isObjectLike = (value: unknown): value is object =>
@@ -225,6 +227,18 @@ function probeStackOf(ErrorCtor: unknown): string | undefined {
   return typeof stack === 'string' ? stack : undefined;
 }
 
+/**
+ * Whether one wrapped method records its calls (round 14 H). It stops after {@link QUIET_AFTER} quiet settles (fulfilled, or rejected
+ * WITH a stack); a stackless rejection while recording makes it `sticky` (recorded for good, so every later call of a failing site is
+ * located the same way and signs once); `arm()` records it again.
+ */
+interface Meter {
+  recording: boolean;
+  quiet: number;
+  sticky: boolean;
+  skipped: number;
+}
+
 interface Installed {
   key: string;
   owner: Record<string, unknown>;
@@ -232,13 +246,13 @@ interface Installed {
   original: unknown;
   wrapper: unknown;
   state: { active: boolean };
+  meter: Meter;
 }
 
 export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): AsyncOriginRecorder {
   const global = (options.global ?? globalThis) as Record<string, unknown>;
   const rows = options.rows ?? [...ASYNC_ORIGIN_TABLE, ...ASYNC_ORIGIN_EXTRAS];
   const modes = new Set<AsyncOriginMode>(options.modes ?? ['always', 'armed']);
-  const budget = options.maxCapturesPerMinute ?? DEFAULT_BUDGET;
   const onError = options.onError ?? (() => undefined);
   const cleanThen =
     options.cleanThen === undefined
@@ -250,14 +264,6 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
           global.Error as { captureStackTrace?: CaptureStackTrace } | undefined
         )?.captureStackTrace?.bind(global.Error)
       : (options.captureStackTrace ?? undefined);
-  const setTimer =
-    'setInterval' in options
-      ? options.setInterval
-      : (global.setInterval as typeof options.setInterval);
-  const clearTimer =
-    'clearInterval' in options
-      ? options.clearInterval
-      : (global.clearInterval as typeof options.clearInterval);
 
   const probeStack = probeStackOf(global.Error);
   const framesIn = options.hasFrames ?? defaultHasFrames;
@@ -273,28 +279,8 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
   };
   const byReason = new WeakMap<object, AsyncOrigin>();
   const byPromise = new WeakMap<object, AsyncOrigin>();
-  const counters: { used: number }[] = [];
   const installed: Installed[] = [];
-  let timer: unknown;
-  let timerStarted = false;
   let stopped = false;
-
-  const startTimer = (): void => {
-    if (timerStarted || setTimer === undefined) {
-      return;
-    }
-    timerStarted = true;
-    try {
-      timer = setTimer(() => {
-        for (const counter of counters) {
-          counter.used = 0;
-        }
-      }, BUDGET_WINDOW_MS);
-      (timer as { unref?: () => void } | undefined)?.unref?.();
-    } catch (error) {
-      onError(error); // no budget reset: the per-method cap then simply stays reached; the wrappers are installed and restorable
-    }
-  };
 
   const thenOf = (promise: object): ThenFn | undefined => {
     const stored = (promise as Record<string, unknown>)[ZONE_THEN];
@@ -312,13 +298,20 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
       return undefined;
     }
     const state = { active: true };
-    const counter = { used: 0 };
-
+    const meter: Meter = { recording: true, quiet: 0, sticky: false, skipped: 0 };
+    const quietly = (): void => {
+      if (!meter.sticky && ++meter.quiet >= QUIET_AFTER) meter.recording = false;
+    };
+    const fulfilled = (value: unknown): unknown => {
+      quietly();
+      return value;
+    };
+    // Every call is recorded while the method can still fail stackless (no per-minute budget, round 13: past one, a call passed
+    // through unrecorded and one site signed two ways). A method that has failed stackless is recorded for good; one that has not,
+    // after QUIET_AFTER quiet calls, records one call in PROBE_EVERY (round 14 H). The origin lives in a WeakMap keyed by its reason
+    // or promise, so memory stays flat; the cost is one stack capture per recorded call.
     const observe: Observe = (promise, target, self) => {
-      if (counter.used >= budget) {
-        return promise;
-      }
-      counter.used++;
+      if (!meter.recording && ++meter.skipped % PROBE_EVERY !== 0) return promise;
       const holder: { stack?: string } = {};
       let skip = 0;
       if (captureStackTrace !== undefined) {
@@ -331,13 +324,15 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
       const then = thenOf(promise);
       if (then !== undefined) {
         try {
-          const derived = then.call(promise, undefined, (reason: unknown) => {
+          const derived = then.call(promise, fulfilled, (reason: unknown) => {
             // Only a reason with no stack of its own is worth remembering, and the FIRST origin wins.
             try {
-              if (isObjectLike(reason) && !byReason.has(reason)) {
-                if (!reasonHasFrames(reason)) {
-                  byReason.set(reason, origin);
-                }
+              if (isObjectLike(reason) && !reasonHasFrames(reason)) {
+                meter.sticky = true; // it fails stackless: recorded for good
+                meter.recording = true;
+                if (!byReason.has(reason)) byReason.set(reason, origin);
+              } else {
+                quietly();
               }
             } catch {
               // remembering is best-effort: the caller must still see the platform's own reason
@@ -378,8 +373,7 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
     if (owner[name] !== wrapper) {
       return undefined; // a setter-less or otherwise ignored define
     }
-    counters.push(counter);
-    return { key: api, owner, name, original, wrapper, state };
+    return { key: api, owner, name, original, wrapper, state, meter };
   }
 
   const installRows = (wanted: (mode: AsyncOriginMode) => boolean): void => {
@@ -406,9 +400,6 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
           onError(error);
         }
       }
-    }
-    if (installed.length > 0) {
-      startTimer();
     }
   };
 
@@ -443,10 +434,17 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
       }
     },
     arm(): void {
-      if (stopped || !modes.has('armed')) {
-        return; // already-wrapped methods are skipped by their mark, so a second call is a no-op
+      if (stopped) {
+        return;
       }
-      installRows((mode) => mode === 'armed');
+      // An unlocated stackless rejection: a quiet method may be its source, so every one records again (until quiet once more).
+      for (const { meter } of installed) {
+        meter.recording = true;
+        meter.quiet = 0;
+      }
+      if (modes.has('armed')) {
+        installRows((mode) => mode === 'armed'); // already-wrapped methods are skipped by their mark: a second call adds none
+      }
     },
     probeStack,
     get installed(): readonly string[] {
@@ -471,9 +469,6 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
         } catch (error) {
           onError(error);
         }
-      }
-      if (timerStarted && timer !== undefined && clearTimer !== undefined) {
-        clearTimer(timer);
       }
     },
   };

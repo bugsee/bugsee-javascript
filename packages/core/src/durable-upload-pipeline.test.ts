@@ -1527,3 +1527,79 @@ describe('createDurableUploadPipeline — draining a burst the pipeline refused'
     expect(map.size).toBe(1);
   });
 });
+
+// Round 24 (item 7): the client holds the process for the wrapped pipeline's back-offs while a flush / stop caller awaits.
+describe('createDurableUploadPipeline — hold', () => {
+  it('forwards hold to the wrapped pipeline, and its release', () => {
+    const { store } = memStore();
+    const { pipeline } = fakePipeline();
+    const release = vi.fn();
+    const hold = vi.fn(() => release);
+    const durable = createDurableUploadPipeline({ store, pipeline: { ...pipeline, hold } });
+    const released = durable.hold?.();
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+    released?.();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  // Round 25 (item 1): the wrapped pipeline lets a bundle's back-offs go only once THIS queue holds it (the next launch redelivers it).
+  it('a bundle staged synchronously is handed over as persisted, with its own hint kept', async () => {
+    const { store } = memStore();
+    const { pipeline, enqueue } = fakePipeline();
+    const durable = createDurableUploadPipeline({ store, pipeline });
+    await durable.enqueue(bundle(), { category: 'performance' });
+    expect(enqueue.mock.calls[0]?.[1]).toEqual({ category: 'performance', persisted: true });
+  });
+
+  it('a bundle whose staging THREW is handed over as NOT persisted (it exists only in memory)', async () => {
+    const { store } = memStore();
+    store.put = () => {
+      throw new Error('disk full');
+    };
+    const { pipeline, enqueue } = fakePipeline();
+    const durable = createDurableUploadPipeline({ store, pipeline, onError: () => {} });
+    await durable.enqueue(bundle());
+    expect(enqueue.mock.calls[0]?.[1]).toEqual({ persisted: false });
+  });
+
+  for (const [label, put, expected] of [
+    ['lands', () => Promise.resolve(), true],
+    ['fails', () => Promise.reject(new Error('io')), false],
+  ] as const) {
+    it(`a bundle staged asynchronously is handed over with the write’s verdict (${label} ⇒ ${expected})`, async () => {
+      const { store } = memStore();
+      store.put = put;
+      const { pipeline, enqueue } = fakePipeline();
+      const durable = createDurableUploadPipeline({ store, pipeline, onError: () => {} });
+      await durable.enqueue(bundle());
+      const persisted = enqueue.mock.calls[0]?.[1]?.persisted;
+      expect(typeof (persisted as PromiseLike<boolean>).then).toBe('function');
+      expect(await persisted).toBe(expected);
+    });
+  }
+
+  it('a bundle replayed from the queue (recover, pump) is persisted: it is read back from the store', async () => {
+    const { store, map } = memStore();
+    map.set('old-1', serializeBundle(bundle(), Date.now()));
+    const { pipeline, enqueue } = fakePipeline({ ok: false, error: new BugseeError('down', 503) });
+    const durable = createDurableUploadPipeline({ store, pipeline });
+    durable.recover();
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect(enqueue.mock.calls[0]?.[1]).toEqual({ persisted: true });
+    // the pump: a live enqueue completes and hands the next staged blob over — read back, so persisted too
+    map.set('old-2', serializeBundle(bundle(), Date.now()));
+    await durable.enqueue(bundle());
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(3));
+    expect(enqueue.mock.calls[2]?.[1]).toEqual({ persisted: true });
+  });
+
+  it('a wrapped pipeline without hold gives a no-op release', () => {
+    const { store } = memStore();
+    const { pipeline } = fakePipeline();
+    const durable = createDurableUploadPipeline({ store, pipeline });
+    const released = durable.hold?.();
+    expect(typeof released).toBe('function');
+    expect(released?.()).toBeUndefined();
+  });
+});

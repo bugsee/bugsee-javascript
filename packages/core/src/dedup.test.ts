@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS, isAlreadyCaught } from './dedup';
+import {
+  checkOrSetAlreadyCaught,
+  currentClaim,
+  INSTANCE_DEDUP_WINDOW_MS,
+  isAlreadyCaught,
+  releaseClaim,
+} from './dedup';
 
 describe('checkOrSetAlreadyCaught', () => {
   it('reports false on first sight of an error and true thereafter', () => {
@@ -114,5 +120,56 @@ describe('the dedup window', () => {
 
   it('is ten seconds', () => {
     expect(INSTANCE_DEDUP_WINDOW_MS).toBe(10_000);
+  });
+});
+
+// Round 19, item 8 (c): the claim a capture holds, and giving it up only while it is still the current one.
+describe('currentClaim / releaseClaim', () => {
+  it('currentClaim: none before a capture, the claim object after, none for a primitive', () => {
+    const err = new Error('c');
+    expect(currentClaim(err)).toBeUndefined();
+    checkOrSetAlreadyCaught(err, 1_000);
+    expect(currentClaim(err)).toEqual({ at: 1_000 });
+    expect(currentClaim('a string')).toBeUndefined();
+  });
+
+  it('a fresh claim (after the window) is a NEW object', () => {
+    const err = new Error('c');
+    checkOrSetAlreadyCaught(err, 1_000);
+    const first = currentClaim(err);
+    checkOrSetAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS + 1);
+    const second = currentClaim(err);
+    expect(second).not.toBe(first);
+    expect(second).toEqual({ at: 1_000 + INSTANCE_DEDUP_WINDOW_MS + 1 });
+  });
+
+  it('releaseClaim gives up the current claim: the object can be captured again at once', () => {
+    const err = new Error('c');
+    checkOrSetAlreadyCaught(err, 1_000);
+    releaseClaim(err, currentClaim(err));
+    expect(currentClaim(err)).toBeUndefined();
+    expect(isAlreadyCaught(err, 1_001)).toBe(false);
+    expect(checkOrSetAlreadyCaught(err, 1_001)).toBe(false);
+  });
+
+  it('releaseClaim never releases a NEWER claim', () => {
+    const err = new Error('c');
+    checkOrSetAlreadyCaught(err, 1_000);
+    const stale = currentClaim(err);
+    checkOrSetAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS + 1);
+    const fresh = currentClaim(err);
+    releaseClaim(err, stale);
+    expect(currentClaim(err)).toBe(fresh);
+    expect(isAlreadyCaught(err, 1_000 + INSTANCE_DEDUP_WINDOW_MS + 2)).toBe(true);
+  });
+
+  it('releaseClaim with no claim, or of a primitive, changes nothing', () => {
+    const err = new Error('c');
+    checkOrSetAlreadyCaught(err, 1_000);
+    const held = currentClaim(err);
+    releaseClaim(err, undefined);
+    expect(currentClaim(err)).toBe(held);
+    expect(() => releaseClaim('a string', held)).not.toThrow();
+    expect(() => releaseClaim(null, held)).not.toThrow();
   });
 });

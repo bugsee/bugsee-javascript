@@ -81,7 +81,14 @@ export function listenForAstroHydrationErrors(options: AstroHydrationOptions = {
     queue: [],
     pending: 1,
     listener: (event) => {
-      const error = (event as CustomEvent<{ error?: unknown } | undefined>).detail?.error;
+      // Read guarded (round 22): this runs in the page's event dispatch, so an unreadable detail is told, never thrown.
+      let error: unknown;
+      try {
+        error = (event as CustomEvent<{ error?: unknown } | undefined>).detail?.error;
+      } catch (readError) {
+        reportGuarded(state.options.onError, readError);
+        return;
+      }
       if (error === undefined) {
         return;
       }

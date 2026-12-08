@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProcessTimers } from '../node/process-tracker';
 import {
@@ -734,6 +735,95 @@ describe('childProcessGone stage', () => {
     t.on('childProcessGone', seen);
     listeners[0]?.({}, details);
     expect(seen).not.toHaveBeenCalled();
+  });
+
+  // Round 22: the listener read `details` unguarded on the app's own emitter (a throwing getter threw out of the app's
+  // `emit('child-process-gone')` and skipped the listeners after it), and copied the strings unbounded.
+  it('unreadable details never throw out of the app emit (reported, the next listener still runs)', () => {
+    const app = new EventEmitter();
+    const onError = vi.fn();
+    const t = make(app as never, {}, onError);
+    const seen = vi.fn();
+    t.on('childProcessGone', seen);
+    const after = vi.fn();
+    app.on('child-process-gone', after);
+    const hostile = Object.defineProperty({ reason: 'crashed' }, 'type', {
+      enumerable: true,
+      get() {
+        throw new Error('type getter');
+      },
+    });
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(() => app.emit('child-process-gone', {}, hostile)).not.toThrow();
+    expect(() => app.emit('child-process-gone', {}, revocable.proxy)).not.toThrow();
+    expect(after).toHaveBeenCalledTimes(2);
+    expect(seen).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe('type getter');
+  });
+
+  it('bounds every copied string to 1,024 characters', () => {
+    const app = new EventEmitter();
+    const t = make(app as never);
+    const seen = vi.fn();
+    t.on('childProcessGone', seen);
+    const huge = 'x'.repeat(5_000_000);
+    app.emit(
+      'child-process-gone',
+      {},
+      {
+        type: huge,
+        reason: huge,
+        name: huge,
+        serviceName: huge,
+      },
+    );
+    const gone = seen.mock.calls[0]?.[0] as Record<string, string>;
+    for (const key of ['type', 'reason', 'name', 'serviceName']) {
+      expect(gone[key]).toHaveLength(1024);
+      expect(gone[key]).toBe('x'.repeat(1024));
+    }
+    app.emit('child-process-gone', {}, { type: 'y'.repeat(1024), reason: 'z'.repeat(1025) });
+    expect(seen.mock.calls[1]?.[0]).toEqual({ type: 'y'.repeat(1024), reason: 'z'.repeat(1024) });
+  });
+
+  it('never splits a surrogate pair at the 1,024 cut (round 23): an emoji straddling it is dropped whole', () => {
+    const app = new EventEmitter();
+    const t = make(app as never);
+    const seen = vi.fn();
+    t.on('childProcessGone', seen);
+    const emoji = '\u{1F600}'; // two UTF-16 units: high surrogate at index 1,023, low at 1,024
+    const straddling = `${'a'.repeat(1023)}${emoji}tail`;
+    const fitting = `${'b'.repeat(1022)}${emoji}tail`; // the pair ends exactly at 1,024: kept whole
+    app.emit(
+      'child-process-gone',
+      {},
+      {
+        type: straddling,
+        reason: fitting,
+        name: `${'a'.repeat(1023)}\u{10000}x`, // the lowest high surrogate (U+D800)
+        serviceName: `${'a'.repeat(1023)}\u{10FFFF}x`, // the highest high surrogate (U+DBFF)
+      },
+    );
+    const gone = seen.mock.calls[0]?.[0] as Record<string, string>;
+    for (const key of ['type', 'name', 'serviceName']) {
+      expect(gone[key]).toBe('a'.repeat(1023));
+      expect(gone[key]).toHaveLength(1023);
+    }
+    expect(gone.reason).toBe(`${'b'.repeat(1022)}${emoji}`);
+    expect(gone.reason).toHaveLength(1024);
+    // Just outside the high-surrogate range on each side: not half of a pair, so the cut stays at 1,024.
+    const below = `${'c'.repeat(1023)}퟿x`;
+    const lowSurrogate = `${'c'.repeat(1023)}\uDC00x`;
+    // A text that fits is never cut, whatever it ends in (here the application's own lone high surrogate).
+    const fits = `${'d'.repeat(1023)}\uD83D`;
+    app.emit('child-process-gone', {}, { type: below, reason: lowSurrogate, name: fits });
+    expect(seen.mock.calls[1]?.[0]).toEqual({
+      type: below.slice(0, 1024),
+      reason: lowSurrogate.slice(0, 1024),
+      name: fits,
+    });
   });
 
   it('falls back to app.off when there is no removeListener', () => {

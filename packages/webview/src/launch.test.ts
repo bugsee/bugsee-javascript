@@ -2070,6 +2070,42 @@ describe('launch (webview)', () => {
     ).toBe(true);
   });
 
+  describe('flood control of detected errors (limitDetectedReports)', () => {
+    const run = (limitDetectedReports: unknown): number => {
+      const fake = fakeGlobal();
+      const win = fakeEventTarget();
+      track(
+        'tok',
+        baseOptions({
+          global: fake.global,
+          window: win.target as unknown as WindowEvents,
+          ...(limitDetectedReports !== undefined
+            ? { limitDetectedReports: limitDetectedReports as boolean }
+            : {}),
+        }),
+      );
+      for (let i = 0; i < 8; i++) {
+        win.emit('unhandledrejection', {
+          reason: 'NS_ERROR_NOT_INITIALIZED',
+          promise: Promise.resolve(),
+        });
+      }
+      return entriesOfType(fake.msgs(), 'crash').length;
+    };
+
+    it('forwards the bag to the client: perSignature 2 streams 2 of 8 identical rejections', () => {
+      expect(run({ perSignature: 2 })).toBe(2);
+    });
+
+    it('is ON by default: 5 of 8', () => {
+      expect(run(undefined)).toBe(5);
+    });
+
+    it('`false` streams all 8', () => {
+      expect(run(false)).toBe(8);
+    });
+  });
+
   it('honors a native reportTrigger toggle via __bugsee_bridge.control (off→on), end to end', async () => {
     const fake = fakeGlobal();
     const client = track('tok', baseOptions({ global: fake.global })); // gate defaults OFF
@@ -3389,6 +3425,62 @@ describe('the control surface fails closed and cannot be reset by the page', () 
     expect(() => publicLaunch('tok', null as unknown as BugseeWebViewLaunchOptions)).not.toThrow();
     await client.stop();
     delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__; // this launch used the REAL globalThis carrier
+  });
+
+  // Round 20 audit (item 14): the page-reachable launch() listed and read its options RAW, so a revoked Proxy (or one in an own
+  // `__proto__`) or a throwing getter threw out of `BugseeWebView.launch`. A list that cannot be taken is no options; an option that
+  // cannot be read is left out, the rest still apply.
+  it.each([
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+    [
+      'an own `__proto__` that is a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return Object.defineProperty({}, '__proto__', { value: proxy, enumerable: true });
+      },
+    ],
+  ])('the page-reachable launch() with %s as options: never throws, launches with no options', async (_n, make) => {
+    let client: ReturnType<typeof publicLaunch> | undefined;
+    try {
+      expect(() => {
+        client = publicLaunch('tok', make() as BugseeWebViewLaunchOptions);
+      }).not.toThrow();
+      expect(client?.isLaunched()).toBe(true);
+    } finally {
+      await client?.stop();
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__; // this launch used the REAL globalThis carrier
+    }
+  });
+
+  it('the page-reachable launch() with a throwing getter: that option is left out, the readable ones still apply', async () => {
+    const events: string[] = [];
+    // The unreadable key comes FIRST: an option listed after it must still be read.
+    const options = Object.defineProperty({}, 'appVersion', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile appVersion');
+      },
+    }) as Record<string, unknown>;
+    options.lifecycleEventsListener = (type: string) => events.push(type);
+    let client: ReturnType<typeof publicLaunch> | undefined;
+    try {
+      expect(() => {
+        client = publicLaunch('tok', options as BugseeWebViewLaunchOptions);
+      }).not.toThrow();
+      expect(client?.isLaunched()).toBe(true);
+      expect(events.length).toBeGreaterThan(0); // the readable listener was installed
+    } finally {
+      await client?.stop();
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
   });
 
   it('a seam planted on Object.prototype cannot re-enter through the page-reachable launch()', async () => {

@@ -85,4 +85,61 @@ describe('resolveTimeOrigin', () => {
     vi.spyOn(Date, 'now').mockReturnValue(2_000);
     expect(resolveTimeOrigin(perf)).toBe(1_000); // 2000 - perf.base(1000), proves `this` was `perf`
   });
+  describe('a hostile `perf` never throws (re-exported by @bugsee/web-adapter for host render paths)', () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    it.each([
+      ['null', null],
+      ['a revoked Proxy', revoked()],
+      ['a Symbol', Symbol('perf')],
+      ['a number', 42],
+      [
+        'an object whose getters throw',
+        {
+          get timeOrigin(): never {
+            throw new Error('timeOrigin');
+          },
+          get now(): never {
+            throw new Error('now');
+          },
+        },
+      ],
+      [
+        'an object whose now() throws',
+        {
+          timeOrigin: Number.NaN,
+          now: () => {
+            throw new Error('now');
+          },
+        },
+      ],
+    ])('%s: Date.now() alone', (_name, perf) => {
+      vi.spyOn(Date, 'now').mockReturnValue(7_000);
+      expect(resolveTimeOrigin(perf as never)).toBe(7_000);
+    });
+
+    it('a usable timeOrigin is kept when only now() is hostile', () => {
+      const perf = {
+        timeOrigin: 5_000,
+        get now(): never {
+          throw new Error('now');
+        },
+      };
+      expect(resolveTimeOrigin(perf)).toBe(5_000);
+    });
+
+    it('a usable now() is kept when only timeOrigin is hostile', () => {
+      vi.spyOn(Date, 'now').mockReturnValue(7_000);
+      const perf = {
+        get timeOrigin(): never {
+          throw new Error('timeOrigin');
+        },
+        now: () => 2_000,
+      };
+      expect(resolveTimeOrigin(perf)).toBe(5_000);
+    });
+  });
 });

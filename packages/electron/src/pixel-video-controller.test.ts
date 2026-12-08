@@ -62,13 +62,16 @@ describe('createPixelVideoController - only MP4 leaves the SDK', () => {
     0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 1, 0x42, 0xf7, 0x81,
   ]);
 
-  it('passes MP4 bytes through untouched', async () => {
+  it('passes MP4 bytes through untouched: the same memory, never copied (round 20: as a plain view of it)', async () => {
     const bytes = mp4(5);
     const controller = createPixelVideoController({ source: fakeSource([bytes]) });
     await controller.start();
     const entries = await controller.snapshot(1);
     expect(entries).toHaveLength(1);
-    expect(entries[0]?.data).toBe(bytes);
+    const data = entries[0]?.data as Uint8Array;
+    expect(data.buffer).toBe(bytes.buffer);
+    expect([data.byteOffset, data.byteLength]).toEqual([bytes.byteOffset, bytes.byteLength]);
+    expect(data).toEqual(bytes);
   });
 
   it('drops WebM bytes and says so through onError, naming the container', async () => {

@@ -14,7 +14,12 @@
 //
 // SERVER-only (node OTel SDK) → reached only from `./server`; never the portable `.` graph.
 import type { BugseeSpanProcessor } from '@bugsee/bugsee/node';
-import { describeValue, reportGuarded, resolveFailClosedBoolean } from '@bugsee/core';
+import {
+  describeValue,
+  readCallerOptions,
+  reportGuarded,
+  resolveFailClosedBoolean,
+} from '@bugsee/core';
 
 /** The minimal OTel surface we use — resolved from the optional peers by {@link defaultLoad}, or injected. */
 export interface OtelTracerModules {
@@ -313,8 +318,14 @@ function defaultLoad(onError?: (error: unknown) => void): Promise<OtelTracerModu
  */
 export async function attachBugseeOtelProvider(
   processor: BugseeSpanProcessor,
-  options: AttachOtelProviderOptions = {},
+  givenOptions: AttachOtelProviderOptions = {},
 ): Promise<OtelProviderOutcome> {
+  // Read ONCE, guarded (round 23): read raw, a revoked Proxy or a throwing getter rejected this fire-and-forget call.
+  const options = readCallerOptions<AttachOtelProviderOptions>(
+    'attachBugseeOtelProvider',
+    givenOptions,
+    ['setupOtelProvider', 'onError', 'load'],
+  );
   // Zero-config OTel installs a process-wide provider that consumes every span, so only boolean `true` (or absent)
   // sets it up: `'false'`, `0`, `null`, `1` are OFF and reported, never read as "on".
   if (!resolveFailClosedBoolean(options.setupOtelProvider, true)) {

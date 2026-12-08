@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ElectronDisplayTracker,
@@ -201,6 +202,33 @@ describe('ElectronDisplayTracker', () => {
     s.fire('display-added', { id: 'x' });
     s.fire('display-added');
     expect(seen).not.toHaveBeenCalled();
+  });
+
+  // Round 22: on the real `screen` emitter, a display whose getter throws threw out of the app's `emit` and skipped
+  // the app's own listeners after the tracker's.
+  it("an unreadable display is reported, never thrown out of the screen's emit", () => {
+    const emitterScreen = Object.assign(new EventEmitter(), {
+      getAllDisplays: () => [display()],
+      getPrimaryDisplay: () => display(),
+    });
+    keys.push(emitterScreen);
+    const onError = vi.fn();
+    const t = electronDisplayTrackerFor({ screen: emitterScreen as never }, onError);
+    const seen = vi.fn();
+    t.on('displayAdded', seen);
+    const after = vi.fn();
+    emitterScreen.on('display-added', after);
+    const hostile = Object.defineProperty({}, 'id', {
+      get() {
+        throw new Error('id getter');
+      },
+    });
+    expect(() => emitterScreen.emit('display-added', {}, hostile)).not.toThrow();
+    expect(after).toHaveBeenCalledOnce();
+    expect(seen).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'id getter' }),
+    );
   });
 
   it('displays: re-reads the fresh list after each of the three changes', () => {

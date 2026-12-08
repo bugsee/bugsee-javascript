@@ -1,4 +1,5 @@
 import { neverThrow } from '@bugsee/node';
+import { readCallerOptions } from '@bugsee/util';
 import { bugseeKoa, type KoaAdapterOptions, type KoaMiddleware } from './middleware';
 
 // One-call setup over the Bugsee Koa middleware. Install it
@@ -19,7 +20,9 @@ export interface KoaApp {
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupKoa(app: KoaApp, options: KoaAdapterOptions = {}): void {
+export function setupKoa(app: KoaApp, givenOptions: KoaAdapterOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<KoaAdapterOptions>('setupKoa', givenOptions);
   neverThrow(() => setupKoaUnsafe(app, options), options.onError);
 }
 

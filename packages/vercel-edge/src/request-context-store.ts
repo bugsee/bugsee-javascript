@@ -1,4 +1,10 @@
-import type { AttributeValue, ContextProvider, RequestContext } from '@bugsee/core';
+import {
+  type AttributeValue,
+  type ContextProvider,
+  type RequestContext,
+  settableAttribute,
+} from '@bugsee/core';
+import { readCallerOptions } from '@bugsee/util';
 
 // The EDGE request-context binding — the portable, run()-ONLY counterpart to node's AsyncLocalStorage store
 // It realizes the core ContextProvider seam so each request's context
@@ -77,12 +83,58 @@ export interface EdgeRequestContextStoreOptions {
   logger?: EdgeContextStoreLogger;
   /** The run()-scoped backing store. Default: probe `globalThis.AsyncLocalStorage` / single-slot fallback. */
   storage?: RunScopedStore<RequestContext>;
+  /**
+   * Told ONCE per store when a `setAttribute` write is DROPPED because the context object itself refuses it (frozen / sealed / a
+   * hostile Proxy). Absent → the drop is silent. A throwing sink is contained. (The node store's, mirrored: round 20.)
+   */
+  onError?: (error: unknown) => void;
+}
+
+/** The entries of `attributes` that can still be read; nothing when it is not an object or cannot be read. */
+function readableEntries(attributes: unknown): Record<string, AttributeValue> {
+  if (typeof attributes !== 'object' || attributes === null) {
+    return {};
+  }
+  try {
+    return { ...(attributes as Record<string, AttributeValue>) };
+  } catch {
+    return {}; // a revoked Proxy, a throwing getter: nothing readable survives
+  }
 }
 
 export function createEdgeRequestContextStore(
-  options: EdgeRequestContextStoreOptions = {},
+  givenOptions: EdgeRequestContextStoreOptions = {},
 ): EdgeRequestContextStore {
+  // Read ONCE, guarded (review round 19, item 6): a hostile options argument is ignored (this store has no `onError` to tell).
+  const options = readCallerOptions<EdgeRequestContextStoreOptions>(
+    'createEdgeRequestContextStore',
+    givenOptions,
+    ['storage', 'logger', 'onError'],
+  );
   const storage = options.storage ?? probeRunScopedStore<RequestContext>(options.logger);
+  // The context object belongs to the application (`runInEdgeContext` installs the very `attributes` object it was given), which may
+  // freeze it or replace `attributes` with anything. setAttribute must NEVER throw into the app (round 20, the node store's round-19
+  // fix mirrored): a refused write is dropped and told once.
+  let warned = false;
+  const tell = (error: unknown): void => {
+    try {
+      options.onError?.(error);
+    } catch {
+      // A broken sink must never become the request's outcome.
+    }
+  };
+  const write = (mutate: () => void): void => {
+    try {
+      mutate();
+    } catch (error) {
+      if (warned) return;
+      warned = true;
+      tell(error);
+    }
+  };
+  // Round 22 (the node store's, mirrored): a value the manifest would leave out is refused when it is set, as the global setAttribute
+  // refuses it, and told once: written, it replaced the previous request value and the GLOBAL value showed through in the report.
+  let refusalTold = false;
   return {
     getCurrent: () => storage.getStore(),
     run: (context, fn) => storage.run(context, fn),
@@ -97,10 +149,29 @@ export function createEdgeRequestContextStore(
       if (current === undefined) {
         return;
       }
-      if (current.attributes === undefined) {
-        current.attributes = {};
+      const settable = settableAttribute(value);
+      if ('refused' in settable) {
+        if (!refusalTold) {
+          refusalTold = true;
+          tell(new Error(settable.refused));
+        }
+        return;
       }
-      current.attributes[key] = value;
+      const kept = settable.kept;
+      write(() => {
+        const attributes: unknown = current.attributes;
+        if (typeof attributes === 'object' && attributes !== null) {
+          try {
+            (attributes as Record<string, AttributeValue>)[key] = kept;
+            return;
+          } catch {
+            // frozen, a revoked Proxy, a refusing trap: the store takes over below
+          }
+        }
+        // Absent or unwritable (a primitive, frozen, revoked): the store installs its OWN map — the entries that can still be read,
+        // plus this one. Only a context that refuses the assignment drops the write.
+        current.attributes = { ...readableEntries(attributes), [key]: kept };
+      });
     },
     setTrace(trace) {
       const current = storage.getStore();

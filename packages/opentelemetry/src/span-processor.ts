@@ -1,4 +1,4 @@
-import { neverThrow } from '@bugsee/core';
+import { neverThrow, readCallerOptions } from '@bugsee/core';
 import { normalizeAttributes, type TransactionWire } from '@bugsee/performance';
 import type { ConsumedSpan } from './from-otlp';
 import { createTraceAssembler } from './trace-assembler';
@@ -102,10 +102,17 @@ function monotonicWallNow(): number {
 
 /** Build a Bugsee `SpanProcessor` — register it on your OTel `TracerProvider` to consume OTel spans. */
 export function createBugseeSpanProcessor(
-  options: BugseeSpanProcessorOptions,
+  givenOptions: BugseeSpanProcessorOptions,
 ): BugseeSpanProcessor {
+  // Read ONCE, guarded (round 23): read raw, a revoked Proxy or a throwing getter threw out of the app's OTel setup, and `onError` was
+  // read again on every span. An unreadable sink is absent: the assembled transaction's delivery fails inside `onEnd`'s guard.
+  const options = readCallerOptions<BugseeSpanProcessorOptions>(
+    'createBugseeSpanProcessor',
+    givenOptions,
+    ['onTransaction', 'clock', 'maxAgeMs', 'maxTraces', 'onError'],
+  );
   const assembler = createTraceAssembler({
-    onTransaction: options.onTransaction,
+    onTransaction: options.onTransaction as BugseeSpanProcessorOptions['onTransaction'],
     clock: options.clock ?? { wallNow: monotonicWallNow },
     ...(options.maxAgeMs !== undefined ? { maxAgeMs: options.maxAgeMs } : {}),
     ...(options.maxTraces !== undefined ? { maxTraces: options.maxTraces } : {}),

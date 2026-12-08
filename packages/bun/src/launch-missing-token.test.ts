@@ -26,6 +26,50 @@ describe('@bugsee/bun launch() with a missing app token', () => {
     await client.stop();
   });
 
+  // Round 20 audit: the options were read RAW (`withGuardedOnError(rawOptions)`, then spread), so `null` or a revoked Proxy threw out of
+  // the application's startup. They are now read ONCE, guarded: a hostile argument is ignored, what cannot be read is told once.
+  it.each([
+    ['null', () => null],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+    ['a Symbol', () => Symbol('options')],
+  ])('a hostile options argument (%s): never throws, ignored', async (_name, make) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let client: ReturnType<typeof launch> | undefined;
+      expect(() => {
+        client = launch('', make() as never);
+      }).not.toThrow();
+      expect(client?.isLaunched()).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      await client?.stop();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a throwing getter: ignored, told ONCE naming it, through the readable onError', async () => {
+    const onError = vi.fn();
+    const options = Object.defineProperty({ onError, carrier: {} }, 'appVersion', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile appVersion');
+      },
+    });
+    const client = launch('', options as never);
+    expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual([
+      'launch: ignoring options that cannot be read: `appVersion`',
+      expect.stringMatching(/app token is missing/),
+    ]);
+    await client.stop();
+  });
+
   it('falls back to console.warn when no onError is given', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

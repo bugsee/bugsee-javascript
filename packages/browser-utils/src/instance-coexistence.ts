@@ -52,17 +52,33 @@ export function createPrefixedBlobStore(
   instanceId: string,
 ): AsyncBlobStore {
   const prefix = `${instanceId}/`;
+  const own = (entries: Array<[string, Uint8Array]>): Array<[string, Uint8Array]> =>
+    entries
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, bytes]) => [key.slice(prefix.length), bytes] as [string, Uint8Array]);
+  const status = shared.loadAllStatus?.bind(shared);
   return {
-    loadAll: () =>
-      shared
-        .loadAll()
-        .then((entries) =>
-          entries
-            .filter(([key]) => key.startsWith(prefix))
-            .map(([key, bytes]) => [key.slice(prefix.length), bytes] as [string, Uint8Array]),
-        ),
+    loadAll: () => shared.loadAll().then(own),
+    // The shared store's status, for this instance's entries: whether the load was all there is (round 19).
+    ...(status !== undefined
+      ? { loadAllStatus: () => status().then((load) => ({ ...load, entries: own(load.entries) })) }
+      : {}),
     put: (id, bytes) => shared.put(prefix + id, bytes),
     remove: (id) => shared.remove(prefix + id),
+  };
+}
+
+/**
+ * A view of `shared` that reads through and writes NOTHING (a put or a delete resolves and does nothing). Recovery hands it to a marker
+ * leg that runs on an incomplete marker list (round 19): that leg's sweep frees every generation no LISTED marker needs, and would free
+ * the capture of a marker the list is missing.
+ */
+export function createReadOnlyKeyedStore(shared: AsyncKeyedStore): AsyncKeyedStore {
+  return {
+    put: () => Promise.resolve(),
+    readPrefix: (prefix) => shared.readPrefix(prefix),
+    keys: (prefix) => shared.keys(prefix),
+    deletePrefix: () => Promise.resolve(),
   };
 }
 

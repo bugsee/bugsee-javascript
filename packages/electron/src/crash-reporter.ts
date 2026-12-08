@@ -6,6 +6,8 @@
 // stackwalks. Session-correlation params (`session_id`/`app_token`) still ride inside the dump as `extra`.
 // `electron` is taken as an arg (no dependency; fully testable).
 
+import { readCallerOptions, reportGuarded } from '@bugsee/util';
+
 export interface CrashReporterStartOptions {
   submitURL?: string;
   uploadToServer?: boolean;
@@ -36,6 +38,8 @@ export interface InstallNativeCrashReporterOptions {
   extra?: Record<string, string>;
   /** Additional Electron `crashReporter.start` options (companyName, productName, compress, …). */
   startOptions?: Omit<CrashReporterStartOptions, 'uploadToServer' | 'extra'>;
+  /** Where a reporter that cannot be started (absent, throwing) is told. It is never thrown into the caller. */
+  onError?: (error: unknown) => void;
 }
 
 /**
@@ -43,19 +47,30 @@ export interface InstallNativeCrashReporterOptions {
  * locally but never uploads — the SDK harvests + bundles them), stamped with the session-correlation params.
  * Call once in the main process (covers all processes).
  */
-export function installNativeCrashReporter(options: InstallNativeCrashReporterOptions): void {
-  options.crashReporter.start({
-    ...options.startOptions,
-    // Crashpad writes the dump to its local database; the SDK harvests it on next launch (never a direct
-    // Crashpad upload — the backend ingests only bundle-embedded minidumps).
-    uploadToServer: false,
-    extra: {
-      // Caller extras first; the correlation params always win (never overridable).
-      ...options.extra,
-      session_id: options.sessionId,
-      app_token: options.appToken,
-    },
-  });
+export function installNativeCrashReporter(givenOptions: InstallNativeCrashReporterOptions): void {
+  // Read ONCE, guarded (review round 19, item 6): a hostile options argument is ignored (what cannot be read is told to `onError`), and
+  // a reporter that cannot be started is told there too: never thrown into the app's startup.
+  const options = readCallerOptions<InstallNativeCrashReporterOptions>(
+    'installNativeCrashReporter',
+    givenOptions,
+    ['crashReporter', 'appToken', 'sessionId', 'extra', 'startOptions', 'onError'],
+  );
+  try {
+    (options.crashReporter as CrashReporterLike).start({
+      ...options.startOptions,
+      // Crashpad writes the dump to its local database; the SDK harvests it on next launch (never a direct
+      // Crashpad upload — the backend ingests only bundle-embedded minidumps).
+      uploadToServer: false,
+      extra: {
+        // Caller extras first; the correlation params always win (never overridable).
+        ...options.extra,
+        session_id: options.sessionId as string,
+        app_token: options.appToken as string,
+      },
+    });
+  } catch (error) {
+    reportGuarded(options.onError, error);
+  }
 }
 
 /**

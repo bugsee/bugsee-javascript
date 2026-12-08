@@ -5,7 +5,7 @@ import {
   runServerRequest,
   type ServerInstrumentOptions,
 } from '@bugsee/node';
-import { randomId } from '@bugsee/util';
+import { randomId, readCallerOptions } from '@bugsee/util';
 
 // The Koa adapter.
 // Koa is a PEER (structural types only). A single middleware over the shared server-instrumentation core:
@@ -59,12 +59,17 @@ export const requestName = (ctx: KoaContextLike): string => `${ctx.method} ${mat
 
 /** The HTTP status carried by a Koa/http-errors error (`status` or `statusCode`), or undefined. */
 export const httpErrorStatus = (err: unknown): number | undefined => {
-  const e = err as { status?: unknown; statusCode?: unknown } | null | undefined;
-  if (typeof e?.status === 'number') {
-    return e.status;
-  }
-  if (typeof e?.statusCode === 'number') {
-    return e.statusCode;
+  // Guarded (round 22): read in the error path, a throwing getter or a revoked Proxy replaced the application's error with the SDK's.
+  try {
+    const e = err as { status?: unknown; statusCode?: unknown } | null | undefined;
+    if (typeof e?.status === 'number') {
+      return e.status;
+    }
+    if (typeof e?.statusCode === 'number') {
+      return e.statusCode;
+    }
+  } catch {
+    // unreadable: no status
   }
   return undefined;
 };
@@ -92,9 +97,12 @@ const toOptions = (options: KoaAdapterOptions): ServerInstrumentOptions => ({
  * Build the Bugsee Koa middleware. Pass the result to `app.use(...)` (done for you by setupKoa). Install it
  * FIRST so it wraps the whole chain. A transparent pass-through when no client is launched.
  */
-export function bugseeKoa(options: KoaAdapterOptions = {}): KoaMiddleware {
+export function bugseeKoa(givenOptions: KoaAdapterOptions = {}): KoaMiddleware {
+  // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw at build, and a throwing getter re-threw per request.
+  const options = readCallerOptions<KoaAdapterOptions>('bugseeKoa', givenOptions);
   const opts = toOptions(options);
-  return async (ctx, next) => {
+  // Named, so a report can drop its frames: it is the boundary of the call site (see `captureError` below).
+  const middleware: KoaMiddleware = async (ctx, next) => {
     // Built INSIDE a guard — see the note in @bugsee/express. Unguarded this 500'd the request on real koa 2.
     const info = neverThrow(() => {
       const traceparent = headerValue(ctx.headers, 'traceparent');
@@ -112,15 +120,21 @@ export function bugseeKoa(options: KoaAdapterOptions = {}): KoaMiddleware {
       try {
         await next();
       } catch (err) {
-        span.setRoute(matchedRoute(ctx)); // route is parametrized once routing has run
-        span.captureError(err); // reports per Koa's shouldReport; sets http.route
+        // Round 22: the reads of the application's context are guarded here and in `finally` — a throw from either replaced the
+        // application's error, or failed a request that had succeeded.
+        neverThrow(() => span.setRoute(matchedRoute(ctx))); // route is parametrized once routing has run
+        // Reports per Koa's shouldReport; sets http.route. The boundary is this middleware (round 22): a stripped Error or a thrown
+        // non-Error is located by its call site, and every frame up to this middleware's own (this callback, the middleware awaiting
+        // it) is the SDK's, never the application's. Without it both shipped as the report's frames.
+        span.captureError(err, { boundary: middleware });
         errorStatus = httpErrorStatus(err) ?? 500; // ctx.status is unreliable in the catch
         throw err; // re-throw untouched → Koa's onerror formats the response
       } finally {
-        span.setRoute(matchedRoute(ctx)); // refine the txn name (idempotent; covers the success path)
+        neverThrow(() => span.setRoute(matchedRoute(ctx))); // refine the txn name (idempotent; covers the success path)
         // On success use ctx.status (final); on error use the error's status (ctx.status is unreliable here).
-        span.finish(errorStatus ?? ctx.status);
+        span.finish(errorStatus ?? neverThrow(() => ctx.status) ?? 0);
       }
     });
   };
+  return middleware;
 }

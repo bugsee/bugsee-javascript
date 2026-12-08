@@ -1,3 +1,4 @@
+import { w3cId } from '@bugsee/core';
 import { describeValue, reportGuarded } from '@bugsee/util';
 import type { OutgoingRequest, RequestDecorator } from './request-decorator';
 import {
@@ -48,11 +49,7 @@ export interface TraceparentDecoratorOptions {
 
 const W3C_VERSION = '00';
 
-const TRACE_ID_RE = /^[0-9a-f]{32}$/;
-const SPAN_ID_RE = /^[0-9a-f]{16}$/;
 const HEX2_RE = /^[0-9a-f]{2}$/;
-const ZERO_TRACE_ID = '0'.repeat(32);
-const ZERO_SPAN_ID = '0'.repeat(16);
 
 /** A parsed inbound W3C `traceparent` (for server-side trace continuation). */
 export interface ParsedTraceparent {
@@ -86,10 +83,8 @@ export function parseTraceparent(header: string | undefined): ParsedTraceparent 
   if (version === '00' && fields.length !== 4) {
     return undefined;
   }
-  if (!TRACE_ID_RE.test(traceId) || traceId === ZERO_TRACE_ID) {
-    return undefined;
-  }
-  if (!SPAN_ID_RE.test(spanId) || spanId === ZERO_SPAN_ID) {
+  // The one W3C id rule (`w3cId`): hex of the exact length, never all zero. The same rule a trace the application wrote passes.
+  if (w3cId(traceId, 32) === undefined || w3cId(spanId, 16) === undefined) {
     return undefined;
   }
   if (!HEX2_RE.test(flags)) {

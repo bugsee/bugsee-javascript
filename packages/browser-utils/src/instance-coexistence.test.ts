@@ -4,6 +4,7 @@ import {
   coexistenceDatabaseName,
   createPrefixedBlobStore,
   createPrefixedKeyedStore,
+  createReadOnlyKeyedStore,
   hashToken,
   instanceLockName,
   makeInstanceId,
@@ -75,6 +76,53 @@ describe('createPrefixedBlobStore', () => {
     await a.remove('one');
     expect([...shared.map.keys()]).toEqual(['B/two']); // removing A's id only touched A's prefix
     expect(await a.loadAll()).toEqual([]);
+  });
+
+  // Round 19: a dead sibling's marker store reads through this view, and must learn whether the shared load was complete.
+  it("passes the shared store's load status through, prefix-filtered and stripped", async () => {
+    const late = Promise.resolve();
+    const shared: AsyncBlobStore = {
+      loadAll: () => Promise.resolve([]),
+      loadAllStatus: () =>
+        Promise.resolve({
+          entries: [
+            ['A/one', new Uint8Array([1])],
+            ['B/two', new Uint8Array([2])],
+          ],
+          complete: false,
+          late,
+        }),
+      put: () => Promise.resolve(),
+      remove: () => Promise.resolve(),
+    };
+    const status = await createPrefixedBlobStore(shared, 'A').loadAllStatus?.();
+    expect(status).toEqual({ entries: [['one', new Uint8Array([1])]], complete: false, late });
+    expect(status?.late).toBe(late);
+    const complete: AsyncBlobStore = {
+      ...shared,
+      loadAllStatus: () => Promise.resolve({ entries: [], complete: true }),
+    };
+    expect(await createPrefixedBlobStore(complete, 'A').loadAllStatus?.()).toEqual({
+      entries: [],
+      complete: true,
+    });
+  });
+
+  it('has no load status over a store without one', () => {
+    expect(createPrefixedBlobStore(memBlob().store, 'A').loadAllStatus).toBeUndefined();
+  });
+});
+
+describe('createReadOnlyKeyedStore', () => {
+  it('reads through, and neither writes nor deletes', async () => {
+    const shared = memKeyed();
+    await shared.store.put('m/1/0', new Uint8Array([1]));
+    const view = createReadOnlyKeyedStore(shared.store);
+    expect(await view.keys('m/')).toEqual(['m/1/0']);
+    expect(await view.readPrefix('m/')).toEqual([['m/1/0', new Uint8Array([1])]]);
+    await expect(view.put('m/2/0', new Uint8Array([2]))).resolves.toBeUndefined();
+    await expect(view.deletePrefix('m/')).resolves.toBeUndefined();
+    expect([...shared.map.keys()]).toEqual(['m/1/0']);
   });
 });
 

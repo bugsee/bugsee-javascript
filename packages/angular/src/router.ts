@@ -1,6 +1,7 @@
 import {
   neverThrow,
   type RouteNamingOptions,
+  readCallerOptions,
   setRouteName,
   setViewName,
 } from '@bugsee/web-adapter';
@@ -86,8 +87,11 @@ export function viewNameFromSnapshot(
  *  `NavigationEnd`. A no-op when the current route has no usable pattern. */
 export function setRouteNameFromRouter(
   router: AngularRouterLike,
-  options: RouteNamingOptions = {},
+  givenOptions: RouteNamingOptions = {},
 ): void {
+  // Read ONCE, guarded (round 20): `options.onError` (the guard's own sink, below) was read RAW, so `null` or a revoked Proxy threw out
+  // of the app's `NavigationEnd` subscriber.
+  const options = readCallerOptions<RouteNamingOptions>('setRouteNameFromRouter', givenOptions);
   // CONTAINED. `router` is Angular's own Router instance, handed in by the app, and reaching the snapshot
   // walks three host-controlled properties before any inner guard can help.
   neverThrow(() => {

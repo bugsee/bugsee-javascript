@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/core';
 import { neverThrow } from '@bugsee/node';
 import type { BaseExceptionFilter } from '@nestjs/core';
 import { BugseeExceptionFilter } from './filter';
@@ -45,7 +46,9 @@ export interface NestApp {
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupNest(app: NestApp, options: SetupNestOptions = {}): void {
+export function setupNest(app: NestApp, givenOptions: SetupNestOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<SetupNestOptions>('setupNest', givenOptions);
   neverThrow(() => setupNestUnsafe(app, options), options.onError);
 }
 

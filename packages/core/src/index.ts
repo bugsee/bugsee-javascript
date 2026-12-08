@@ -29,8 +29,9 @@ export {
 } from '@bugsee/trackers';
 export type { AttributeValue } from '@bugsee/types';
 // Diagnostics helpers for packages that read a host option themselves (framework adapters) and must warn about
-// an invalid value without ever breaking launch; they live in @bugsee/util.
-export { describeValue, reportGuarded } from '@bugsee/util';
+// an invalid value without ever breaking launch; they live in @bugsee/util. `readCallerOptions` is the one guarded read of an
+// application-supplied options argument (round 20), for the adapters that take no direct @bugsee/util dependency.
+export { describeValue, readCallerOptions, reportGuarded } from '@bugsee/util';
 export {
   type AppIdentity,
   type AppIdentitySource,
@@ -58,7 +59,12 @@ export {
   createBlackoutState,
 } from './blackout';
 export { type BugseeApiOptions, createBugseeApi } from './bugsee-api';
-export { assembleBundle, type BundleAssemblyContext } from './bundle-assembler';
+export {
+  assembleBundle,
+  type BundleAssemblyContext,
+  /** @internal The request-context stores apply the global `setAttribute` rule through it. */
+  settableAttribute,
+} from './bundle-assembler';
 export {
   asBody,
   type BundleBody,
@@ -155,6 +161,7 @@ export type {
   Client,
   ControllingOption,
   DetectionProvider,
+  DetectionReportSink,
   Extension,
   Interceptor,
   Operation,
@@ -166,6 +173,7 @@ export type {
 } from './contracts';
 export { CaptureStoreToken } from './contracts';
 export {
+  attachDisplayOnlyContext,
   type BuildCrashOptions,
   buildCrashJson,
   type CrashException,
@@ -175,6 +183,8 @@ export {
   composeFrameEnrichers,
   describeSuppressed,
   describeThrown,
+  detachDisplayOnlyContext,
+  displayOnlyContextOf,
   errorName,
   errorSummary,
   type FrameEnricher,
@@ -186,6 +196,7 @@ export {
   stackOf,
   stackWithHeader,
   stampCrashProvenance,
+  takeDisplayOnlyContext,
   withSuppressed,
 } from './crash';
 export {
@@ -198,6 +209,22 @@ export {
   setDebugIdRegistrationVerifier,
 } from './debug-id';
 export { checkOrSetAlreadyCaught } from './dedup';
+export {
+  carryFloodNote,
+  createDetectedReportLimiter,
+  DETECTED_REPORT_LIMIT_DEFAULTS,
+  type DetectedReportAdmission,
+  type DetectedReportLimiter,
+  type DetectedReportLimitOptions,
+  detectedReportSignature,
+  exemptFromFloodControl,
+  FLOOD_CONTROLLED_MECHANISMS,
+  type FloodControlExemption,
+  floodControlExemption,
+  floodNoteCount,
+  type ResolvedDetectedReportLimit,
+  resolveDetectedReportLimit,
+} from './detected-report-limiter';
 export {
   createDetectionCoordinator,
   type DetectionCoordinator,
@@ -298,6 +325,7 @@ export {
   BOOLEAN_OR_BAG_OPTION,
   COMMON_OPTION_DEFINITIONS,
   createOptionsContainer,
+  DETECTED_REPORT_LIMIT_OPTION_KEY,
   FAIL_CLOSED_BOOLEAN_OPTION,
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
@@ -326,16 +354,21 @@ export {
   rejectionOf,
   unlocatedRejectionLine,
 } from './rejection';
-export { RELAUNCH_KEPT_OPTIONS, relaunchWith } from './relaunch';
+export { RELAUNCH_KEPT_OPTIONS, relaunchHost, relaunchWith } from './relaunch';
 export type { IgnoreErrorRule } from './report-ignore';
 export {
+  legacyMarkerKey,
   type ReportMarker,
   type ReportMarkerStore,
   ReportMarkerStoreToken,
 } from './report-marker-store';
 export {
   createReportingRequest,
+  emailSettled,
+  generateReportId,
   hasDefaultSeverity,
+  isReportId,
+  neutralizeRequest,
   parseSeverityName,
   type Report,
   type ReportAttachment,
@@ -344,12 +377,21 @@ export {
   type ReportingRequestInit,
   type ReportingSource,
   type ReportingTriggerType,
+  type RequestSkeleton,
+  requestProblems,
+  requestSkeleton,
+  settleEmail,
   thrownValueOf,
+  unassemblableProblems,
 } from './reporting';
 export {
   type ContextProvider,
   ContextProviderToken,
   type RequestContext,
+  type RequestContextIds,
+  readContextIds,
+  readContextString,
+  w3cId,
 } from './request-context';
 export { createRingBuffer, type RingBuffer } from './ring-buffer';
 export { screenTrackerFor } from './screen-state';

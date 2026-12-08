@@ -11,6 +11,7 @@ import {
   type BugseeLaunchOptionsWithPerformance,
   launch as browserLaunch,
 } from '@bugsee/bugsee';
+import { readCallerOptions } from '@bugsee/core';
 import {
   installBugseeErrorHandler,
   instrumentVueRouter,
@@ -42,10 +43,16 @@ export interface InstallBugseeClientOptions extends BugseeLaunchOptionsWithPerfo
  */
 export async function installBugseeClient(
   nuxtApp: NuxtAppLike,
-  options: InstallBugseeClientOptions,
+  givenOptions: InstallBugseeClientOptions,
 ): Promise<Bugsee> {
-  const { appToken, launch = browserLaunch, ...launchOptions } = options;
-  const client = await launch(appToken, launchOptions);
+  // Read ONCE, guarded (round 22): the options were DESTRUCTURED raw, so `null` or a revoked Proxy rejected the Nuxt plugin, and an
+  // options class's getters were lost to the rest spread. A hostile argument is no options (the launch answers the missing token).
+  const {
+    appToken,
+    launch = browserLaunch,
+    ...launchOptions
+  } = readCallerOptions<InstallBugseeClientOptions>('installBugseeClient', givenOptions);
+  const client = await launch(appToken as string, launchOptions);
   installBugseeErrorHandler(nuxtApp.vueApp);
   // The `route` / `view` traces: Nuxt runs vue-router, so its committed navigations (a failure-carrying `afterEach` is
   // skipped) report the matched route pattern and the page component name. No router (a test double): nothing to feed.

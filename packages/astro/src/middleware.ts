@@ -8,8 +8,9 @@
 // middleware additionally opens the context.
 //
 // The Astro Integration wires this via `addMiddleware({ entrypoint: '@bugsee/astro/middleware', order:
-// 'pre' })`. RUNTIME-PORTABLE (adapter-kit only) + fully defensive — never breaks the response.
+// 'pre' })`. RUNTIME-PORTABLE (adapter-kit + core) + fully defensive — never breaks the response.
 import { reportServerError, type TraceDataOptions, traceMetaTag } from '@bugsee/adapter-kit';
+import { readCallerOptions } from '@bugsee/core';
 
 /** The subset of Astro's middleware `context` (`APIContext`) we read (structural; no `astro` import). */
 export interface AstroMiddlewareContext {
@@ -113,8 +114,14 @@ export async function injectTraceIntoResponse(
  * `<meta>` into the HTML response.
  */
 export function createBugseeMiddleware(
-  options: CreateBugseeMiddlewareOptions = {},
+  givenOptions: CreateBugseeMiddlewareOptions = {},
 ): AstroMiddleware {
+  // Read ONCE, guarded (round 22): `options.getClient` was read raw on EVERY request, so a revoked Proxy turned each route error into a
+  // TypeError and each HTML response into a throw out of the middleware; an options class's getter is read with its instance.
+  const options = readCallerOptions<CreateBugseeMiddlewareOptions>(
+    'createBugseeMiddleware',
+    givenOptions,
+  );
   return async function bugseeAstroMiddleware(context, next) {
     let response: Response;
     try {

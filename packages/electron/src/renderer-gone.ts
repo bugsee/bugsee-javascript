@@ -172,10 +172,12 @@ export function createRendererGoneHandler(
           return; // clean-exit and anything unrecognised: not a crash, do not manufacture one
         }
         const marker = options.marker();
+        const exitCode: unknown = details.exitCode;
         const base = {
           reason: details.reason,
           windowId,
-          ...(details.exitCode !== undefined ? { exitCode: details.exitCode } : {}),
+          // a finite number only (round 22): the details arrive through the app's own emitter
+          ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exitCode } : {}),
         };
         const source = options.source;
         if (marker === undefined || source === undefined || !DUMP_REASONS.has(details.reason)) {

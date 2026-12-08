@@ -111,12 +111,18 @@ export const tryGetPerf = (client: Bugsee): PerformanceApi | undefined => {
  * HttpException-vs-genuine-error distinction used by both the report policy and the transaction outcome.
  */
 export const httpExceptionStatus = (err: unknown): number | undefined => {
-  const getStatus = (err as { getStatus?: unknown } | null | undefined)?.getStatus;
-  if (typeof getStatus !== 'function') {
+  // Guarded (round 22): the thrown value is the application's, read inside the error path. A throwing `getStatus` (getter or call) or a
+  // revoked Proxy is not an HttpException; a throw here replaced the application's error with the SDK's.
+  try {
+    const getStatus = (err as { getStatus?: unknown } | null | undefined)?.getStatus;
+    if (typeof getStatus !== 'function') {
+      return undefined;
+    }
+    const status = (err as { getStatus: () => unknown }).getStatus();
+    return typeof status === 'number' ? status : undefined;
+  } catch {
     return undefined;
   }
-  const status = (err as { getStatus: () => unknown }).getStatus();
-  return typeof status === 'number' ? status : undefined;
 };
 
 /**
@@ -164,7 +170,12 @@ export function reportErrorOnce(
     options.reported.add(err);
   }
   if (options.route !== undefined) {
-    resolveStore(client)?.setAttribute('http.route', options.route);
+    try {
+      resolveStore(client)?.setAttribute('http.route', options.route);
+    } catch {
+      // The route stamp is enrichment, not the report. The error is already in `reported`, so a throw here
+      // would make BOTH seams skip it: it must never cost the report.
+    }
   }
   reportServerThrown(client, err, reportErrorOnce);
   return true;

@@ -2,6 +2,7 @@ import {
   type AdapterMechanism,
   neverThrow,
   type ReportErrorOptions,
+  readCallerOptions,
   reportError,
 } from '@bugsee/web-adapter';
 
@@ -46,7 +47,12 @@ export type HandleErrorHook = (input: HandleErrorInput) => unknown;
 
 /** Report a SvelteKit error to the launched Bugsee client, labeled with the route id. A no-op when no SDK
  *  is launched. */
-export function reportSvelteError(error: unknown, options: ReportSvelteErrorOptions = {}): void {
+export function reportSvelteError(
+  error: unknown,
+  givenOptions: ReportSvelteErrorOptions = {},
+): void {
+  // Read ONCE, guarded (round 20): `options.routeId` was read RAW first, so `null` or a revoked Proxy threw out of the error seam.
+  const options = readCallerOptions<ReportSvelteErrorOptions>('reportSvelteError', givenOptions);
   const labels = options.routeId !== undefined ? [`svelte.route:${options.routeId}`] : undefined;
   reportError(error, {
     callSiteBoundary: reportSvelteError,
@@ -60,8 +66,11 @@ export function reportSvelteError(error: unknown, options: ReportSvelteErrorOpti
  *  `export const handleError = handleErrorWithBugsee(myHandler?)`. */
 export function handleErrorWithBugsee(
   appHandler?: HandleErrorHook,
-  options: SvelteErrorOptions = {},
+  givenOptions: SvelteErrorOptions = {},
 ): HandleErrorHook {
+  // Read ONCE, at build, guarded (round 20): `options.onError` was read RAW on every error (outside the guards it feeds), so `null` or a
+  // revoked Proxy threw out of `handleError` and skipped the app's own handler.
+  const options = readCallerOptions<SvelteErrorOptions>('handleErrorWithBugsee', givenOptions);
   return function bugseeHandleError(input) {
     // Contained: route extraction reads a framework-supplied object and the report follows, and
     // a throw from either used to skip the app's own handleError — which is what SvelteKit renders from.

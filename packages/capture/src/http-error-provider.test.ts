@@ -1,6 +1,7 @@
 import {
   type Client,
   type Clock,
+  createClient,
   createMultiKeyEmitter,
   hasDefaultSeverity,
   type MultiKeyEmitter,
@@ -218,6 +219,137 @@ describe('createHttpErrorDetectionProvider (Android BugseeDetectionHttpError par
     expect(report).toHaveBeenCalledTimes(2);
   });
 
+  describe('an endpoint the client DROPPED is held before it is submitted again', () => {
+    // A sink that drops what `drop` names (the client answers `false`) and takes the rest.
+    const dropping = (
+      options: Parameters<typeof createHttpErrorDetectionProvider>[1],
+      drop: Set<string>,
+    ) => {
+      const source = mkSource();
+      const provider = createHttpErrorDetectionProvider(source, options);
+      const urls: string[] = [];
+      provider.start({} as Client, (request) => {
+        const url = String(request.report.attributes.http_url);
+        urls.push(url);
+        return !drop.has(url);
+      });
+      const fail = (path: string) =>
+        source.emit('complete', netEvent({ url: `https://a.test/${path}` }));
+      return { provider, urls, fail };
+    };
+
+    it('for 60 s; then it is submitted again', () => {
+      const monotonic = { now: 0 };
+      const { urls, fail } = dropping(
+        { clock: fixedClock(monotonic) },
+        new Set(['https://a.test/x']),
+      );
+      fail('x');
+      fail('x');
+      monotonic.now = 59_999;
+      fail('x');
+      expect(urls).toHaveLength(1);
+      monotonic.now = 60_000;
+      fail('x');
+      expect(urls).toHaveLength(2);
+    });
+
+    it('a held endpoint taken once its hold is over stays reported; the other holds are untouched', () => {
+      const monotonic = { now: 0 };
+      const drop = new Set(['https://a.test/a', 'https://a.test/b', 'https://a.test/c']);
+      const { urls, fail } = dropping({ clock: fixedClock(monotonic), maxEndpoints: 2 }, drop);
+      fail('b'); // held
+      fail('a'); // held
+      monotonic.now = 60_000;
+      drop.delete('https://a.test/a');
+      fail('a'); // taken: its hold is forgotten, so b is the only hold left
+      monotonic.now = 60_001;
+      fail('c'); // held: 2 holds, nothing evicted
+      fail('b'); // b's hold (from 0) is over: submitted again, dropped, held again (oldest is now c)
+      expect(urls).toEqual([
+        'https://a.test/b',
+        'https://a.test/a',
+        'https://a.test/a',
+        'https://a.test/c',
+        'https://a.test/b',
+      ]);
+      fail('c'); // still held
+      expect(urls).toHaveLength(5);
+    });
+
+    it('evicts the oldest hold when full', () => {
+      const monotonic = { now: 0 };
+      const drop = new Set(['https://a.test/a', 'https://a.test/b', 'https://a.test/c']);
+      const { urls, fail } = dropping({ clock: fixedClock(monotonic), maxEndpoints: 2 }, drop);
+      fail('a');
+      fail('b');
+      fail('c'); // evicts a's hold
+      fail('a'); // submitted again (and held again, evicting b's)
+      fail('c'); // still held
+      expect(urls).toEqual([
+        'https://a.test/a',
+        'https://a.test/b',
+        'https://a.test/c',
+        'https://a.test/a',
+      ]);
+    });
+
+    it('a renewed hold becomes the newest, and renewing it never evicts another hold', () => {
+      const monotonic = { now: 0 };
+      const drop = new Set(['x', 'a', 'b', 'c', 'd'].map((p) => `https://a.test/${p}`));
+      const { urls, fail } = dropping({ clock: fixedClock(monotonic), maxEndpoints: 3 }, drop);
+      fail('x'); // held until 60 000
+      monotonic.now = 10;
+      fail('a'); // held until 60 010
+      monotonic.now = 30_000;
+      fail('b'); // held until 90 000
+      monotonic.now = 60_010;
+      fail('a'); // submitted, dropped: held again as the newest; x is NOT evicted for it (3 holds: x, b, a)
+      fail('c'); // full: evicts the oldest, x
+      fail('d'); // full: evicts the oldest, b (not a, which was renewed)
+      fail('a'); // still held
+      expect(urls.map((u) => u.slice(-1))).toEqual(['x', 'a', 'b', 'a', 'c', 'd']);
+      fail('b'); // its hold was evicted: submitted again
+      expect(urls).toHaveLength(7);
+    });
+
+    it('stop forgets the holds (a new session submits again)', () => {
+      const monotonic = { now: 0 };
+      const { provider, urls, fail } = dropping(
+        { clock: fixedClock(monotonic) },
+        new Set(['https://a.test/x']),
+      );
+      fail('x');
+      provider.stop();
+      provider.start({} as Client, (request) => {
+        urls.push(String(request.report.attributes.http_url));
+        return false;
+      });
+      fail('x');
+      expect(urls).toHaveLength(2);
+    });
+
+    it('a dropped report spends no backstop slot; a taken one does', () => {
+      const monotonic = { now: 0 };
+      const drop = new Set(['https://a.test/d0', 'https://a.test/d1', 'https://a.test/d2']);
+      const { urls, fail } = dropping(
+        { clock: fixedClock(monotonic), rateLimit: { limit: 1, windowMs: 1000 } },
+        drop,
+      );
+      fail('d0');
+      fail('d1');
+      fail('d2');
+      fail('t1'); // taken: the only slot
+      fail('t2'); // out of slots: not submitted
+      expect(urls).toEqual([
+        'https://a.test/d0',
+        'https://a.test/d1',
+        'https://a.test/d2',
+        'https://a.test/t1',
+      ]);
+    });
+  });
+
   it('bounds the de-dup set: past the cap new endpoints are dropped, known ones stay quiet', () => {
     const { source, report } = setup({
       maxEndpoints: 2,
@@ -318,5 +450,100 @@ describe('createHttpErrorDetectionProvider (Android BugseeDetectionHttpError par
       source.emit('complete', netEvent({ url: 42 as unknown as string, status: 500 })),
     ).not.toThrow();
     expect(report).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('http-error detection and the client flood control (integration, a real client)', () => {
+  const launched = (monotonic: { now: number }, backstop = { limit: 100, windowMs: 1000 }) => {
+    const enqueue = vi.fn<(bundle: { request: { description?: string } }) => Promise<{ ok: true }>>(
+      async () => ({ ok: true }),
+    );
+    const client = createClient({
+      uploadPipeline: { enqueue, flush: async () => true, drop: vi.fn() },
+      appToken: 'tok',
+      clock: fixedClock(monotonic),
+      detectedReportLimit: { maxReports: 1, maxReportsWindowMs: 1500 },
+      getEnvironment: () => ({
+        platform: { type: 'web', version: '1' },
+        runtime: { type: 'web', version: '' },
+        sdk: { version: '0', type: 'javascript' },
+      }),
+    });
+    const source = mkSource();
+    client.addDetectionProvider(
+      createHttpErrorDetectionProvider(source, {
+        clock: fixedClock(monotonic),
+        rateLimit: backstop,
+      }),
+    );
+    client.launch();
+    return { client, source, enqueue };
+  };
+
+  it('an endpoint whose report flood control DROPPED stays reportable once the window reopens', async () => {
+    const monotonic = { now: 0 };
+    const { client, source, enqueue } = launched(monotonic);
+    source.emit('complete', netEvent({ url: 'https://a.test/fill' })); // spends the cap of 1
+    source.emit('complete', netEvent({ url: 'https://a.test/x' })); // dropped by the cap
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    monotonic.now = 60_000; // the cap's window rolled on, and the provider's hold on /x (60 s) has passed
+    source.emit('complete', netEvent({ url: 'https://a.test/x' }));
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(2); // /x was not marked reported by the dropped attempt
+    monotonic.now = 120_000;
+    source.emit('complete', netEvent({ url: 'https://a.test/x' })); // once reported, it stays quiet
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries of an endpoint while it is being dropped are not resubmitted: one drop counted, no backstop slot spent', async () => {
+    const monotonic = { now: 0 };
+    // A backstop of 3 that never reopens in this test: every slot a dropped attempt spent would be lost for good.
+    const { client, source, enqueue } = launched(monotonic, { limit: 3, windowMs: 10_000_000 });
+    source.emit('complete', netEvent({ url: 'https://a.test/fill' })); // sent: the cap of 1 is spent; backstop 1 of 3
+    for (let i = 0; i < 10; i++) source.emit('complete', netEvent({ url: 'https://a.test/x' })); // 1 drop, then held
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    monotonic.now = 59_999; // still held: not resubmitted, so not counted
+    source.emit('complete', netEvent({ url: 'https://a.test/x' }));
+    monotonic.now = 60_000; // the cap reopened long ago and the hold is over
+    source.emit('complete', netEvent({ url: 'https://a.test/x' })); // backstop 2 of 3
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue.mock.calls[1]?.[0].request.description).toBe(
+      'Not sent (flood control): 1 detected report since the previous detected report sent.',
+    );
+    monotonic.now = 120_000;
+    source.emit('complete', netEvent({ url: 'https://a.test/y' })); // backstop 3 of 3: still there
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(3);
+  });
+
+  it('a backstop slot is spent only by a report the client TOOK', async () => {
+    const monotonic = { now: 0 };
+    const { client, source, enqueue } = launched(monotonic, { limit: 2, windowMs: 10_000_000 });
+    source.emit('complete', netEvent({ url: 'https://a.test/fill' })); // taken: 1 of 2
+    for (let i = 0; i < 5; i++) source.emit('complete', netEvent({ url: `https://a.test/d${i}` })); // dropped: none spent
+    monotonic.now = 2000;
+    source.emit('complete', netEvent({ url: 'https://a.test/late' })); // taken: 2 of 2
+    source.emit('complete', netEvent({ url: 'https://a.test/over' })); // the backstop is out: not even submitted
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue.mock.calls[1]?.[0].request.description).toBe(
+      'Not sent (flood control): 5 detected reports since the previous detected report sent.',
+    );
+  });
+
+  it('an endpoint whose report the application VETOED stays reported (that decision is final)', async () => {
+    const monotonic = { now: 0 };
+    const { client, source, enqueue } = launched(monotonic);
+    client.setReportHandler({ before: () => null });
+    source.emit('complete', netEvent({ url: 'https://a.test/x' }));
+    client.setReportHandler({});
+    monotonic.now = 2000;
+    source.emit('complete', netEvent({ url: 'https://a.test/x' }));
+    await client.flush();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 });

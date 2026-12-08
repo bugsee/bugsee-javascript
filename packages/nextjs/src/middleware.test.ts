@@ -66,6 +66,30 @@ const req = (url = 'https://app.test/dash?secret=1') =>
 // --- tests -------------------------------------------------------------------------------------
 
 describe('withBugseeMiddleware', () => {
+  // Round 22: the options were read raw at wrap time (the middleware module's top level).
+  it('a revoked Proxy is no options: wrapping never throws, the middleware runs untouched (no carrier client)', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const mw = vi.fn(() => 'ran');
+    let wrapped: ReturnType<typeof withBugseeMiddleware> | undefined;
+    expect(() => {
+      wrapped = withBugseeMiddleware(mw as never, proxy as never);
+    }).not.toThrow();
+    expect(await wrapped?.(req(), fakeEvent() as never)).toBe('ran');
+  });
+
+  it('an options CLASS: its #private-backed getClient is read with the instance', async () => {
+    const client = edgeClient(recordingTransport().fn);
+    class Options {
+      readonly #client = client;
+      getClient() {
+        return this.#client;
+      }
+    }
+    const event = fakeEvent();
+    await withBugseeMiddleware(() => undefined, new Options() as never)(req(), event as never);
+    expect(event.waitUntil).toHaveBeenCalled(); // the class method found the client: the context wrapper ran
+  });
   it('runs the middleware inside an edge context, returns its result, defers the flush', async () => {
     const { fn } = recordingTransport();
     const client = edgeClient(fn);

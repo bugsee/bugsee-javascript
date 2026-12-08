@@ -1,5 +1,6 @@
 import {
   type AdapterClientOptions,
+  readCallerOptions,
   recordRenderSpan,
   resolveTimeOrigin,
 } from '@bugsee/web-adapter';
@@ -35,14 +36,21 @@ const defaultNow = (): number => {
  *  meant to be passed to `onMount`. */
 export function startSvelteRenderSpan(
   componentName: string,
-  options: SvelteRenderSpanOptions = {},
+  givenOptions: SvelteRenderSpanOptions = {},
 ): () => void {
+  // Read ONCE, guarded (round 23): this runs in every component's init, where a raw read of a revoked Proxy or a throwing getter threw
+  // out of the component's script.
+  const options = readCallerOptions<SvelteRenderSpanOptions>(
+    'startSvelteRenderSpan',
+    givenOptions,
+    ['now', 'getClient', 'onError'],
+  );
   const now = options.now ?? defaultNow;
   const startTimestampMs = now();
   return (): void => {
     recordRenderSpan(
       { name: componentName, startTimestampMs, endTimestampMs: now(), phase: 'mount' },
-      { getClient: options.getClient },
+      { getClient: options.getClient, onError: options.onError },
     );
   };
 }
