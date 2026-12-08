@@ -99,25 +99,35 @@ describe('@bugsee/rrweb wrapper', () => {
     host.innerHTML = html;
     document.body.appendChild(host);
     const events: unknown[] = [];
-    const stop = record({ emit: (e) => events.push(e), ...options });
-    await new Promise((r) => setTimeout(r, 30));
-    stop?.();
-    const snap = fullSnapshot(events);
-    host.remove();
-    return snap;
+    try {
+      const stop = record({ emit: (e) => events.push(e), ...options });
+      await new Promise((r) => setTimeout(r, 30));
+      stop?.();
+      return fullSnapshot(events);
+    } finally {
+      host.remove();
+    }
   }
 
   it('does not replay the server-rendered default of a cleared input (P5a)', async () => {
     const host = document.createElement('div');
-    host.innerHTML = '<input id="p5a" type="password" value="hunter2-default">';
+    host.innerHTML =
+      '<input id="p5a" type="password" value="hunter2-default">' +
+      '<input id="p5a-live" type="text" value="LIVE_DEFAULT">';
     document.body.appendChild(host);
-    (document.getElementById('p5a') as HTMLInputElement).value = '';
-    const events: unknown[] = [];
-    const stop = record({ emit: (e) => events.push(e) });
-    await new Promise((r) => setTimeout(r, 30));
-    stop?.();
-    host.remove();
-    expect(JSON.stringify(events)).not.toContain('hunter2-default');
+    try {
+      (document.getElementById('p5a') as HTMLInputElement).value = '';
+      const events: unknown[] = [];
+      const stop = record({ emit: (e) => events.push(e), maskAllInputs: false });
+      await new Promise((r) => setTimeout(r, 30));
+      stop?.();
+      // control: the snapshot WAS taken and the untouched input's value is in it (maskAllInputs is off for
+      // text), so a missing secret is the patch, not an empty recording
+      expect(JSON.stringify(events)).toContain('LIVE_DEFAULT');
+      expect(JSON.stringify(events)).not.toContain('hunter2-default');
+    } finally {
+      host.remove();
+    }
   });
 
   it('masks a hidden (CSRF) input under maskAllInputs (P5b)', async () => {
