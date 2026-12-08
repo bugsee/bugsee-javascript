@@ -10,11 +10,15 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-08 — Replay moves onto upstream rrweb 2.4.0
 
-`rrweb` / `@rrweb/types` bumped to `^2.4.0` (the vendored `@bugsee/rrweb-record` is now labelled 2.4.0). Fork
-`bugsee-port-2.4.0` (`2c269a465272d01f3ebc28c0c83d9faf9d4ed527`: upstream tag `rrweb@2.4.0` merged into
-`bugsee-port-2.2.2`). Two textual conflicts: `packages/rrweb/src/utils.ts` (keep P4 `_isBlockedInContext` import
-and 2.4.0's type-only `rrdom` import) and `packages/rrweb-snapshot/test/snapshot.test.ts` (take 2.4.0
-`beforeEach`/`afterEach` for #1965). P4 iframe-block and the `AUDIO`/`VIDEO` `nodeName` media guard are kept.
+`rrweb` / `@rrweb/types` bumped to `^2.4.0` (the vendored `@bugsee/rrweb-record` is now labelled 2.4.0). Local
+merge `bugsee-port-2.4.0` (`2c269a465272d01f3ebc28c0c83d9faf9d4ed527`: upstream tag `rrweb@2.4.0` merged into
+`bugsee-port-2.2.2`) — **not on `bugsee/rrweb`** (push 403, Cursor GitHub App is only on this repo). The
+record-path delta against `rrweb@2.4.0` is `vendor/rrweb-record/bugsee-port-2.4.0.record-path.patch`. Two textual
+conflicts: `packages/rrweb/src/utils.ts` (keep P4 `_isBlockedInContext` import and 2.4.0's type-only `rrdom`
+import) and `packages/rrweb-snapshot/test/snapshot.test.ts` (take 2.4.0 `beforeEach`/`afterEach` for #1965). P4
+iframe-block and the `AUDIO`/`VIDEO` `nodeName` media guard are kept. `@bugsee/rrweb` now pins both: the iframe
+`<video>` media case, and a blocked-iframe document that must not leak (plus an unblocked control so a harness
+gap cannot pass the block test).
 Record-only bundle rebuilt (vite `dist/rrweb-record.js` via `vite.config.entries.js`, then `esbuild --bundle --minify
 --format=esm`): 139432 B / 43956 B gzip (`gzip -9`); two clean rebuilds byte-identical (sha256 `e54d950e...29a6`).
 Smaller than the 2.3.1/2.2.2 bundle (198460 B) because #2024 stopped bundling rrdom into the recorder. Other

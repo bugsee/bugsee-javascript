@@ -46,4 +46,36 @@ describe('@bugsee/rrweb wrapper', () => {
     // realms and would drop this event.
     expect(events.some((e) => e.type === 3 && e.data.source === 7)).toBe(true);
   });
+
+  // P4: a blocked iframe is a placeholder only — its document is never serialized. The replay iframe-guard
+  // is defence in depth; this pins the vendored recorder itself. The unblocked control proves jsdom can
+  // record iframe content, so a missing secret is the block, not a harness gap.
+  async function recordIframeSecret(blockSelector: string | null): Promise<string> {
+    const iframe = document.createElement('iframe');
+    iframe.className = 'secret-frame';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument as Document;
+    const secret = 'IFRAME_SECRET_SHOULD_NOT_LEAK';
+    doc.body.textContent = secret;
+    const events: unknown[] = [];
+    const stop = record({
+      emit: (e) => events.push(e),
+      blockSelector,
+      recordCrossOriginIframes: false,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    stop?.();
+    iframe.remove();
+    return JSON.stringify(events);
+  }
+
+  it('serializes an unblocked iframe document (control for the P4 block test)', async () => {
+    expect(await recordIframeSecret(null)).toContain('IFRAME_SECRET_SHOULD_NOT_LEAK');
+  });
+
+  it('does not serialize a blocked iframe document (P4 iframe-block)', async () => {
+    expect(await recordIframeSecret('.secret-frame')).not.toContain(
+      'IFRAME_SECRET_SHOULD_NOT_LEAK',
+    );
+  });
 });
