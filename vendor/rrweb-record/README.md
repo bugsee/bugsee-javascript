@@ -4,7 +4,7 @@ Prebuilt record-only bundle of the Bugsee-hardened rrweb fork. `@bugsee/rrweb` i
 
 ## Provenance
 
-- Source of the CURRENT `record.js`: fork branch `bugsee-port-2.4.0` on `bugsee/rrweb` (`08e8efb6e495ba5cfc0e481c257349e9dc0e7a76`, pushed): the merge of upstream tag `rrweb@2.4.0` into `bugsee-port-2.2.2` (`173dacb0`) plus the P5a-c privacy patches (`BUGSEE_PORT.md` in the fork). The record-path delta against `rrweb@2.4.0` is `bugsee-port-2.4.0.record-path.patch` in this directory (regenerated at that SHA) so a later bump can re-apply the hardening without that checkout.
+- Source of the CURRENT `record.js`: fork branch `bugsee-port-2.4.0` on `bugsee/rrweb` (`08e8efb6e495ba5cfc0e481c257349e9dc0e7a76`, pushed): the merge of upstream tag `rrweb@2.4.0` into `bugsee-port-2.2.2` (`173dacb0`) plus the P5a-c privacy patches (`BUGSEE_PORT.md` in the fork). The record-path delta against `rrweb@2.4.0` is `bugsee-port-2.4.0.record-path.patch` in this directory (regenerated at that SHA; record sources, snapshot, utils, and `packages/rrweb/src/types.ts` so a later bump typechecks) so a later bump can re-apply the hardening without that checkout.
   - merge of upstream tag `rrweb@2.4.0` into `bugsee-port-2.2.2` (NOT `bugsee-port`: that branch is the older 2.1.7 line and lacks P4)
   - P5a: a cleared input drops its server-rendered default `value` attribute (it was neither the live value nor masked)
   - P5b: `<input type=hidden>` is masked by `maskAllInputs` (CSRF / anti-forgery tokens)

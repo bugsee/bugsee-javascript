@@ -1633,6 +1633,78 @@ index 8656c09c..34db59d1 100644
      if ('_cssText' in (childSn as elementNode).attributes)
        this.mutationCb({
          adds: [],
+diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
+index 0bd68c0..6f174c7 100644
+--- a/packages/rrweb/src/types.ts
++++ b/packages/rrweb/src/types.ts
+@@ -4,6 +4,7 @@ import type {
+   SlimDOMOptions,
+   MaskInputFn,
+   MaskTextFn,
++  MaskAttributeFn,
+ } from 'rrweb-snapshot';
+ import type { IframeManager } from './record/iframe-manager';
+ import type { ShadowDomManager } from './record/shadow-dom-manager';
+@@ -47,14 +48,20 @@ export type recordOptions<T> = {
+   checkoutEveryNms?: number;
+   blockClass?: blockClass;
+   blockSelector?: string;
++  unblockSelector?: string | null;
++  unmaskInputSelector?: string | null;
+   ignoreClass?: string;
+   ignoreSelector?: string;
+   maskTextClass?: maskTextClass;
+   maskTextSelector?: string;
++  unmaskTextClass?: maskTextClass | null;
++  unmaskTextSelector?: string | null;
++  maskAllText?: boolean;
+   maskAllInputs?: boolean;
+   maskInputOptions?: MaskInputOptions;
+   maskInputFn?: MaskInputFn;
+   maskTextFn?: MaskTextFn;
++  maskAttributeFn?: MaskAttributeFn;
+   slimDOMOptions?: SlimDOMOptions | 'all' | true;
+   ignoreCSSAttributes?: Set<string>;
+   /**
+@@ -95,13 +102,19 @@ export type observerParam = {
+   selectionCb: selectionCallback;
+   blockClass: blockClass;
+   blockSelector: string | null;
++  unblockSelector: string | null;
++  unmaskInputSelector: string | null;
+   ignoreClass: string;
+   ignoreSelector: string | null;
+   maskTextClass: maskTextClass;
+   maskTextSelector: string | null;
++  unmaskTextClass: maskTextClass | null;
++  unmaskTextSelector: string | null;
++  maskAllText: boolean;
+   maskInputOptions: MaskInputOptions;
+   maskInputFn?: MaskInputFn;
+   maskTextFn?: MaskTextFn;
++  maskAttributeFn?: MaskAttributeFn;
+   keepIframeSrcFn: KeepIframeSrcFn;
+   inlineStylesheet: boolean;
+   styleSheetRuleCb: styleSheetRuleCallback;
+@@ -141,12 +154,18 @@ export type MutationBufferParam = Pick<
+   | 'mutationCb'
+   | 'blockClass'
+   | 'blockSelector'
++  | 'unblockSelector'
++  | 'unmaskInputSelector'
+   | 'maskTextClass'
+   | 'maskTextSelector'
++  | 'unmaskTextClass'
++  | 'unmaskTextSelector'
++  | 'maskAllText'
+   | 'inlineStylesheet'
+   | 'maskInputOptions'
+   | 'maskTextFn'
+   | 'maskInputFn'
++  | 'maskAttributeFn'
+   | 'keepIframeSrcFn'
+   | 'recordCanvas'
+   | 'inlineImages'
 diff --git a/packages/rrweb/src/utils.ts b/packages/rrweb/src/utils.ts
 index bd1f7e02..59a49d1c 100644
 --- a/packages/rrweb/src/utils.ts

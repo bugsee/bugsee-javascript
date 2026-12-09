@@ -24,9 +24,9 @@ Record-only bundle rebuilt (vite `dist/rrweb-record.js` via `vite.config.entries
 Smaller than the 2.3.1/2.2.2 bundle (198460 B) because #2024 stopped bundling rrdom into the recorder. Other
 record-path 2.4.0 changes in this bundle: StyleSheetMirror WeakMap-only (#1987), `getUntaintedPrototype` iframe
 cleanup (#1770), skip inlining blocked images (#1965), CSSOM style-diff under `style-src-attr 'none'` (#2027).
-pnpm 11's default `minimumReleaseAge` blocks 2.4.0 until ~2026-12-08 15:17Z; a one-off `minimumReleaseAgeExclude`
-for exactly `rrweb`, `@rrweb/types`, `@rrweb/utils`, `rrweb-snapshot`, `rrdom` at `@2.4.0` is in
-`pnpm-workspace.yaml` until that cooldown elapses.
+pnpm 11's default `minimumReleaseAge` blocked 2.4.0 until ~2026-12-08 15:17Z; a one-off `minimumReleaseAgeExclude`
+for exactly `rrweb`, `@rrweb/types`, `@rrweb/utils`, `rrweb-snapshot`, `rrdom` at `@2.4.0` was in
+`pnpm-workspace.yaml` and was removed after the cooldown elapsed (a plain install then resolves 2.4.0).
 **P5a-c (fork BUGSEE_PORT, found by reviewing Sentry's fork; test-first, mutator loop 6/8 killed, the other two equivalent):** a cleared input no longer replays its server-rendered default `value`; `<input type=hidden>` is masked by `maskAllInputs` (`hidden` in `MaskInputOptions`, so CSRF tokens are covered) and `@bugsee/replay`'s `maskInputOptions` floor now names `hidden` too, so it holds with `maskAllInputs:false`; and mask marks (mask class/selector, and the `maskAllText` default) cross a shadow-host boundary. `@bugsee/rrweb` pins all three at the SDK boundary (index.test.ts). Only MASK marks cross the boundary; an unmask on the host or above it does not (fail-closed, review follow-up); known gaps left open: a cleared `<textarea>` still serializes its default child text (only text masking hides it), and `@bugsee/replay` attribute masking does not cross a shadow boundary. Fork tests (headless): the `rrweb` suite fails the same 38 environment-bound tests (WebGL, cross-origin iframes, remote stylesheets) on the 2.2.2 baseline and on 2.4.0+P5, no new failure.
 
 ## 2026-12-06 — load-sensitive timing tests made robust (#330)
