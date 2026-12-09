@@ -12,4 +12,4 @@
 '@bugsee/react': patch
 ---
 
-Published packages declare the `@bugsee/*` packages they import at runtime. `@bugsee/util` is a runtime dependency of browser, bun, cloudflare, electron, elysia, hapi, hono, koa, node and webworker (it was a dev dependency while its code is imported at runtime, so the build inlined a private copy), and `@bugsee/react` depends on `@bugsee/core` (its dist inlined a private copy of core, with its own module state). An install now resolves them.
+Published packages declare the `@bugsee/*` packages they import at runtime. `@bugsee/util` is a runtime dependency of browser, electron, elysia, hapi, hono, koa, node and webworker (it was a dev dependency while their code imports it at runtime, so the build inlined a private copy), and of bun and cloudflare, whose launch code imports it from this release on (the guarded `onError` and the caller-options reads); and `@bugsee/react` depends on `@bugsee/core` (its dist inlined a private copy of core, with its own module state). An install now resolves them.
