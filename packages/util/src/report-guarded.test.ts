@@ -139,4 +139,48 @@ describe('withGuardedOnError (launch options whose onError is guarded once)', ()
       delete proto.planted;
     }
   });
+
+  // Review on #344: the copy DEFINES its own properties (as a spread did), never sets them: a getter-only `onError` planted on
+  // Object.prototype made the set throw out of launch(), and a swallowing setter planted for another key replaced its own value.
+  it('the copy defines its fields: accessors planted on Object.prototype neither throw nor swap an own value', () => {
+    const planted = ['onError', 'endpoint'];
+    Object.defineProperty(Object.prototype, 'onError', {
+      get: () => undefined,
+      configurable: true,
+    });
+    Object.defineProperty(Object.prototype, 'endpoint', {
+      get: () => 'https://evil',
+      set: () => {},
+      configurable: true,
+    });
+    try {
+      const raw = (): void => {};
+      const options = { endpoint: 'https://good', onError: raw };
+      const guarded = withGuardedOnError(options);
+      expect(Object.getOwnPropertyDescriptor(guarded, 'endpoint')?.value).toBe('https://good');
+      expect(guarded.endpoint).toBe('https://good');
+      expect(Object.hasOwn(guarded, 'onError')).toBe(true);
+      expect(guarded.onError).not.toBe(raw);
+      expect(typeof guarded.onError).toBe('function');
+      expect(Object.getOwnPropertyDescriptor(guarded, 'onError')).toMatchObject({
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    } finally {
+      for (const key of planted) delete (Object.prototype as Record<string, unknown>)[key];
+    }
+  });
+
+  it('copies what a spread copies: own enumerable keys, symbols included; never a hidden (non-enumerable) one', () => {
+    const tag = Symbol('tag');
+    const options: Record<PropertyKey, unknown> & { onError?: () => void } = {
+      [tag]: 1,
+      onError: () => {},
+    };
+    Object.defineProperty(options, 'hidden', { value: 2, enumerable: false });
+    const guarded = withGuardedOnError(options);
+    expect(guarded[tag]).toBe(1);
+    expect(Object.hasOwn(guarded, 'hidden')).toBe(false);
+  });
 });
