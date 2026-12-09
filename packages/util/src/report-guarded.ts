@@ -54,7 +54,24 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
   if (guarded === onError) return options;
   // The copy keeps the original's prototype: a page-reachable launch hands a null-prototype bag so nothing planted on
   // `Object.prototype` is inherited into the launch, and a spread into `{}` would restore exactly that inheritance.
-  const copy = Object.assign(Object.create(Object.getPrototypeOf(options)) as O, options);
-  copy.onError = guarded as O['onError'];
+  // Its fields are DEFINED, as a spread defines them (review on #344): set, an accessor planted on Object.prototype threw (a getter-only
+  // `onError`) or swallowed an own value (a setter for another key) of an ordinary options object.
+  const copy = Object.create(Object.getPrototypeOf(options)) as O;
+  for (const key of Reflect.ownKeys(options)) {
+    if (Object.prototype.propertyIsEnumerable.call(options, key)) {
+      define(copy, key, (options as Record<PropertyKey, unknown>)[key]);
+    }
+  }
+  define(copy, 'onError', guarded);
   return copy;
+}
+
+/** `target[key] = value` as an own data property (what a spread or an object literal creates), never through a setter. */
+function define(target: object, key: PropertyKey, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
 }
