@@ -8,6 +8,7 @@
   "scripts": {
     "test:e2e": "vitest run",
     "test:unit": "vitest run --config vitest.unit.config.ts",
+    "test:dist": "vitest run --config vitest.dist.config.ts",
     "typecheck": "tsc --noEmit",
     "test:electron-smoke": "tsx harness/electron-smoke.mts",
     "test:invariants": "tsx harness/invariants.mts"
@@ -26,6 +27,7 @@
     "@bugsee/opentelemetry": "workspace:*",
     "@bugsee/performance": "workspace:*",
     "@bugsee/protocol": "workspace:*",
+    "@bugsee/react": "workspace:*",
     "@bugsee/replay": "workspace:*",
     "@bugsee/rrweb": "workspace:*",
     "@bugsee/util": "workspace:*",
@@ -36,7 +38,6 @@
     "@bugsee/webworker": "workspace:*"
   },
   "devDependencies": {
-    "@bugsee/react": "workspace:*",
     "@bugsee/vue": "workspace:*",
     "@edge-runtime/vm": "^5.0.0",
     "@opentelemetry/api": "^1.10.0",

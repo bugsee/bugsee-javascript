@@ -1,4 +1,5 @@
 import type { Bugsee } from '@bugsee/browser';
+import { buildCrashJson, parseV8Stack } from '@bugsee/core';
 import type { ComponentType, ErrorInfo, ReactElement, ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -6,6 +7,13 @@ import {
   type BugseeErrorBoundaryProps,
   withBugseeErrorBoundary,
 } from './error-boundary';
+
+/** The last link a report shows for `error` (the display-only component-stack link, when one was attached). */
+const lastShown = (error: unknown) => {
+  let link = buildCrashJson(error, { parseStack: parseV8Stack }).exception;
+  while (link.cause !== undefined) link = link.cause;
+  return link;
+};
 
 function fakeClient() {
   const logException = vi.fn(
@@ -63,7 +71,9 @@ describe('BugseeErrorBoundary', () => {
     boundary.componentDidCatch(err, errorInfo('\n    in Widget'));
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
-    expect((err.cause as Error).stack).toContain('in Widget'); // component stack linked through reportReactError
+    const last = lastShown(err); // built once: a context applies to one report
+    expect(last.reason).toContain('in Widget'); // component stack linked through reportReactError
+    expect(last.display_only).toBe(true);
     expect(onError).toHaveBeenCalledWith(err, '\n    in Widget');
   });
 
@@ -73,7 +83,7 @@ describe('BugseeErrorBoundary', () => {
     const err = new Error('boom');
     boundary.componentDidCatch(err, errorInfo(null));
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('programmatic');
-    expect(err.cause).toBeUndefined(); // null component stack → nothing linked
+    expect(lastShown(err).reason).not.toContain('React component stack'); // null component stack → nothing linked
   });
 
   it('still runs the app’s own onError when the SDK reporting fails outright', () => {

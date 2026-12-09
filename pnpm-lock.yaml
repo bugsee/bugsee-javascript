@@ -791,6 +791,9 @@ importers:
       '@bugsee/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@bugsee/react':
+        specifier: workspace:*
+        version: link:../react
       '@bugsee/replay':
         specifier: workspace:*
         version: link:../replay
@@ -816,9 +819,6 @@ importers:
         specifier: workspace:*
         version: link:../webworker
     devDependencies:
-      '@bugsee/react':
-        specifier: workspace:*
-        version: link:../react
       '@bugsee/vue':
         specifier: workspace:*
         version: link:../vue

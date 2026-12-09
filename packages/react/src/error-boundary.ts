@@ -10,7 +10,8 @@ import { type ReactErrorMechanism, reportReactError } from './report';
 
 // The @bugsee/react ERROR SEAM. `BugseeErrorBoundary` is a class component (only
 // class components can be React error boundaries): it catches a render error in its subtree, reports it
-// via `reportReactError` (component stack linked through `error.cause`), and renders a fallback. The
+// via `reportReactError` (the component stack shown as the last, display-only link of the error's `cause` chain, kept beside
+// the error and never written into it or its causes), and renders a fallback. The
 // `withBugseeErrorBoundary` HOC wraps any component. React itself is only imported HERE (the structural-peer
 // boundary); the reporting core (`./report`) stays React-free + injection-tested.
 
