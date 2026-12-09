@@ -270,6 +270,8 @@ class FetchInterceptor
   readonly #now: () => number;
   readonly #newId: () => string;
   readonly #isInternal: (url: string, headers: Record<string, string>) => boolean;
+  /** True while activation probes the wrapper (markSdkWrapper): its phantom request runs no decorator (review on #345). */
+  #probing = false;
   readonly #target: FetchTarget;
   readonly #captureBodies: boolean;
   readonly #maxBodyBytes: number;
@@ -351,9 +353,19 @@ class FetchInterceptor
     }
     this.#original = original;
     this.#target.set(this.#wrap(original));
-    // The wrapper's call of `original` is the top frame of a fetch that fails for the application: the SDK's, never the grouping location.
-    // Nothing to mute: the probe throws at that call, before the wrapper captures or emits anything.
-    markSdkWrapper((thrower) => this.#wrap(thrower as never)('about:blank', undefined));
+    // The wrapper's calls of `original` are the top frame of a fetch that fails for the application: the SDK's, never the grouping
+    // location. Both are probed: the decorated call, and the pass-through of the SDK's own traffic (or values it cannot read). The probe
+    // throws at that call, before the wrapper captures or emits anything; a registered decorator (a public seam that may count requests or
+    // open a span) is skipped while probing, so it never hears of the phantom request.
+    this.#probing = true;
+    try {
+      markSdkWrapper((thrower) => this.#wrap(thrower as never)('about:blank', undefined));
+      markSdkWrapper((thrower) =>
+        this.#wrap(thrower as never)('about:blank', { headers: { 'x-bugsee-internal': '1' } }),
+      );
+    } finally {
+      this.#probing = false;
+    }
   }
 
   protected override onDeactivate(): void {
@@ -385,7 +397,9 @@ class FetchInterceptor
           // registered (or none applicable), `run` returns undefined and `effectiveInit === init`, so the
           // call is byte-identical to the unwrapped fetch.
           let effectiveInit = init;
-          const additions = this.#decorators.run({ url, method, headers: reqHeaders });
+          const additions = this.#probing
+            ? undefined
+            : this.#decorators.run({ url, method, headers: reqHeaders });
           if (additions !== undefined) {
             Object.assign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
             effectiveInit = {

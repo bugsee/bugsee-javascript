@@ -1052,6 +1052,21 @@ describe('createFetchInterceptor — request decorators (the transformer seam)',
     expect(events[0]?.event.custom?.headers).toEqual({ a: '1' });
   });
 
+  // Review on #345: activation probes the wrapper (core's markSdkWrapper) with a phantom `GET about:blank`. A registered decorator is
+  // a public seam with side effects of its own (a metric, a span): it never hears of the probe, however often capture re-activates.
+  it("activation (and re-activation) never runs a decorator: only the application's requests do", async () => {
+    const { target, call } = recording();
+    const ic = createFetchInterceptor({ now: () => 1, newId: () => 'r1', target });
+    const decorator = vi.fn(() => undefined);
+    ic.addRequestDecorator(decorator);
+    const off = ic.onAny(() => {});
+    off();
+    ic.onAny(() => {});
+    expect(decorator).not.toHaveBeenCalled();
+    await call('https://api/x');
+    expect(decorator).toHaveBeenCalledTimes(1);
+  });
+
   it('passes the request url/method/headers to the decorator', async () => {
     const seen: unknown[] = [];
     const { target, call } = recording();
