@@ -6,6 +6,21 @@ import {
   type TraceContextSource,
 } from './traceparent';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
+/** A macrotask later, through the runtime's timer (no Node or DOM types here). */
+const later = (ms: number): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }).setTimeout(
+      resolve,
+      ms,
+    ),
+  );
+
 const TID = '0123456789abcdef0123456789abcdef'; // 32 hex (16-byte trace id)
 const SID = 'aaaaaaaaaaaaaaaa'; // 16 hex (8-byte span id)
 
@@ -25,6 +40,42 @@ const req = (url: string, headers: Record<string, string> = {}): OutgoingRequest
 afterEach(() => vi.unstubAllGlobals());
 
 describe('createTraceparentDecorator', () => {
+  it('an invalid allowlist told to an onError that throws, or that rejects: the decorator is still built, nothing left unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        expect(() =>
+          createTraceparentDecorator({
+            getActiveSpan: () => span(),
+            origin: 'https://app.test',
+            allowlist: [42 as never],
+            onError,
+          }),
+        ).not.toThrow();
+      }
+      await later(20);
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
+  });
+
   it('injects a W3C traceparent on a same-origin request (00-traceId-spanId-flags)', () => {
     const d = createTraceparentDecorator({
       getActiveSpan: () => span(),

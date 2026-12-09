@@ -18,6 +18,21 @@ import { createPerformanceExtension } from './extension';
 import type { TransactionWire } from './span';
 import { createTransactionStore } from './transaction-store';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
+/** A macrotask later, through the runtime's timer (no Node or DOM types here). */
+const later = (ms: number): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }).setTimeout(
+      resolve,
+      ms,
+    ),
+  );
+
 const externalWire = (over: Partial<TransactionWire> = {}): TransactionWire => ({
   traceId: 'ext',
   spanId: 's0',
@@ -500,6 +515,27 @@ describe('createPerformanceExtension — a statement CUT by a length cap still h
 // `sanitizeSpans?? true` let `0`, `''`, `'false'` (anything not nullish) DISABLE the built-in span
 // sanitizer. It PROTECTS, so an invalid value keeps it ON and is reported; only boolean `false` opts out.
 describe('createPerformanceExtension — sanitizeSpans is fail-on', () => {
+  it('the invalid-value report told to an onError that REJECTS leaves no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // a plain async function: a `vi.fn` would attach its own handlers to the promise it returns
+      const onError = async (): Promise<void> => {
+        told++;
+        throw new Error('sink rejects');
+      };
+      createPerformanceExtension({ sanitizeSpans: 'no' as never, onError });
+      await later(20);
+      expect(told).toBeGreaterThanOrEqual(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
+  });
+
   const SQL = "SELECT * FROM users WHERE email = 'a@b.com'";
   const run = (sanitizeSpans: unknown, onError = vi.fn()) => {
     const { client } = fakeClient(createFilterStore(() => {}));
@@ -536,6 +572,14 @@ describe('createPerformanceExtension — sanitizeSpans is fail-on', () => {
     expect(String(statement)).not.toContain('a@b.com');
     const messages = onError.mock.calls.map((c) => String((c[0] as Error).message));
     expect(messages.filter((m) => m.startsWith('sanitizeSpans must be a boolean'))).toHaveLength(1);
+  });
+
+  it('a value String() cannot format (a null-prototype object) keeps the sanitizer ON and is reported, never thrown', () => {
+    const { statement, onError } = run(Object.create(null));
+    expect(String(statement)).not.toContain('a@b.com');
+    expect(onError.mock.calls.map((c) => String((c[0] as Error).message))).toEqual([
+      'sanitizeSpans must be a boolean (got [object Object]); using true',
+    ]);
   });
 
   it('true and absent sanitize silently; boolean false opts out silently', () => {

@@ -1,6 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 import { guarded, neverThrow } from './never-throw';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
+/** A macrotask later, through the runtime's timer (no Node or DOM types here). */
+const later = (ms: number): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }).setTimeout(
+      resolve,
+      ms,
+    ),
+  );
+
 describe('neverThrow — synchronous containment', () => {
   it('returns the value when nothing goes wrong', () => {
     expect(neverThrow(() => 42)).toBe(42);
@@ -44,6 +59,30 @@ describe('neverThrow — synchronous containment', () => {
         },
       ),
     ).not.toThrow();
+  });
+
+  it('does not let a REJECTING sink leave a rejection unhandled either', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // a plain async function: a `vi.fn` would attach its own handlers to the promise it returns
+      const sink = async (): Promise<void> => {
+        told++;
+        throw new Error('the async sink rejects');
+      };
+      neverThrow(() => {
+        throw new Error('inner');
+      }, sink);
+      neverThrow(() => Promise.reject(new Error('async inner')), sink);
+      await later(20);
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 });
 

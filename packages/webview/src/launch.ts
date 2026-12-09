@@ -71,7 +71,7 @@ import {
   setCarrierStatus,
 } from '@bugsee/core';
 import { BugseeOption, TraceName } from '@bugsee/protocol';
-import { randomId } from '@bugsee/util';
+import { randomId, withGuardedOnError } from '@bugsee/util';
 import { mintControlToken } from './control-token';
 import { createHostBridge, type HostBridgeTransport } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
@@ -479,8 +479,11 @@ function producerOwnedNames(withUrl: boolean): ReadonlySet<string> {
 /** {@link launch} with the injectable seams honoured. NOT for page-reachable surfaces (see {@link launch}). */
 export function launchWithSeams(
   appToken: string,
-  options: BugseeWebViewLaunchOptions = {},
+  rawOptions: BugseeWebViewLaunchOptions = {},
 ): Bugsee {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const carrier = options.carrier;
   const global = (options.global ?? globalThis) as { __bugsee_bridge?: unknown };

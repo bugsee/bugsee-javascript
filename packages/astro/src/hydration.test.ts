@@ -9,6 +9,12 @@ import {
   updateAstroHydrationOptions,
 } from './hydration';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
 const clientWith = (logException = vi.fn(() => Promise.resolve(undefined))) =>
   ({ logException }) as unknown as Bugsee;
 const hydrationError = (error: unknown, cancelable = true): Event =>
@@ -305,6 +311,37 @@ describe('listenForAstroHydrationErrors', () => {
     target.dispatchEvent(hydrationError(new Error('x')));
     expect(onError).toHaveBeenCalledTimes(1);
     expect(getClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('that notice told to an onError that REJECTS leaves no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // a plain async function: a `vi.fn` would attach its own handlers to the promise it returns
+      const onError = async (): Promise<void> => {
+        told++;
+        throw new Error('sink rejects');
+      };
+      const target = new EventTarget();
+      const options = {
+        target,
+        getClient: () => {
+          throw new Error('carrier unavailable');
+        },
+        onError,
+      };
+      listenForAstroHydrationErrors(options);
+      flushQueuedAstroHydrationErrors(options); // the window is closed
+      target.dispatchEvent(hydrationError(new Error('x')));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBeGreaterThanOrEqual(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 });
 

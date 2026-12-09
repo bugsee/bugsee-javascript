@@ -124,6 +124,40 @@ describe('launchMain', () => {
     expect(ipc.has(BUGSEE_STREAM_CHANNEL)).toBe(false);
   });
 
+  it('hands node launch a GUARDED onError: a throwing or rejecting application sink is contained wherever it is called', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const ipc = fakeIpcMain();
+        const f = fakeLaunch();
+        launchMain('tok', { ipcMain: ipc.ipcMain, launch: f.launch, onError, carrier: {} });
+        const handed = f.received?.options.onError;
+        expect(handed).toBeTypeOf('function');
+        expect(handed).not.toBe(onError);
+        expect(() => handed?.(new Error('x'))).not.toThrow();
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
+
   it('runs node launch (options minus ipcMain/launch) and starts the receiver on the stream channel', () => {
     const ipc = fakeIpcMain();
     const f = fakeLaunch();
@@ -1226,7 +1260,13 @@ describe('launchMain — Electron process tracker composition (TR9, part 1)', ()
       scheduler,
       onError,
     });
-    expect(accessor).toHaveBeenCalledExactlyOnceWith({ app, scheduler }, onError);
+    // The launch's onError, guarded once: the same sink node launch is handed, forwarding to the application's.
+    const handed = f.received?.options.onError;
+    expect(handed).not.toBe(onError);
+    expect(accessor).toHaveBeenCalledExactlyOnceWith({ app, scheduler }, handed);
+    const probe = new Error('probe');
+    handed?.(probe);
+    expect(onError).toHaveBeenCalledWith(probe);
   });
 
   it('builds no tracker, no producers and no events wrapper without an app', () => {
@@ -1463,12 +1503,18 @@ describe('launchMain — Electron domain trackers: power, display, application w
       onError,
     });
     const a = accessors();
-    expect(a.power).toHaveBeenCalledExactlyOnceWith({ powerMonitor }, onError);
+    // The launch's onError, guarded once: the same sink node launch is handed, forwarding to the application's.
+    const handed = f.received?.options.onError;
+    expect(handed).not.toBe(onError);
+    expect(a.power).toHaveBeenCalledExactlyOnceWith({ powerMonitor }, handed);
     expect(a.display).toHaveBeenCalledExactlyOnceWith(
       { screen, keyWindowBounds: expect.any(Function) },
-      onError,
+      handed,
     );
-    expect(a.application).toHaveBeenCalledExactlyOnceWith({ app, BrowserWindow }, onError);
+    expect(a.application).toHaveBeenCalledExactlyOnceWith({ app, BrowserWindow }, handed);
+    const probe = new Error('probe');
+    handed?.(probe);
+    expect(onError).toHaveBeenCalledWith(probe);
   });
 
   it('the application tracker is built without a BrowserWindow key when none was injected', () => {

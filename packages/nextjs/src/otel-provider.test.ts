@@ -161,6 +161,51 @@ describe('attachBugseeOtelProvider', () => {
     ).resolves.toBe('unavailable');
   });
 
+  it('an onError that throws, or that rejects: every outcome it is told of still resolves as itself, no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const failing = async () => {
+          throw new Error('module resolution failed');
+        };
+        await expect(attachBugseeOtelProvider(processor, { load: failing, onError })).resolves.toBe(
+          'unavailable',
+        );
+        const taken = fakeMods({ setGlobalTracerProvider: vi.fn(() => false) });
+        await expect(
+          attachBugseeOtelProvider(processor, { load: async () => taken, onError }),
+        ).resolves.toBe('existing-provider');
+        const broken = fakeMods({
+          createProvider: vi.fn(() => {
+            throw new Error('bad provider');
+          }),
+        });
+        await expect(
+          attachBugseeOtelProvider(processor, { load: async () => broken, onError }),
+        ).resolves.toBe('error');
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(6);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
+
   it('skips gracefully (and reports) when loading the SDK throws', async () => {
     const onError = vi.fn();
     const outcome = await attachBugseeOtelProvider(processor, {

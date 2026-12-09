@@ -23,7 +23,7 @@ import type {
   NameExtensionMapping,
   SeverityName,
 } from '@bugsee/types';
-import { isThenable } from '@bugsee/util';
+import { isThenable, reportGuarded } from '@bugsee/util';
 import {
   encodeRequestForMarker,
   limitAttachmentsForMarker,
@@ -821,14 +821,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const onError = options.onError ?? (() => {});
   // `onError` is the raw user callback, and the sites below call it from PROMISE callbacks where a throw
   // would surface as an unhandled rejection in the host application. Reporting a failure must never
-  // become one.
-  const onErrorSafe = (error: unknown): void => {
-    try {
-      onError(error);
-    } catch {
-      // a throwing sink must not defeat the guard either
-    }
-  };
+  // become one. An `async` callback that rejects is absorbed the same way: an unhandled rejection in the host is a crash under
+  // `--unhandled-rejections=strict`.
+  const onErrorSafe = (error: unknown): void => reportGuarded(onError, error);
   // The internal service container (the "BugseeInternal" — the per-process DI registry). It starts out
   // empty; the hand-wired seams migrate into it as registered services.
   const services = options.services ?? createServiceContainer();

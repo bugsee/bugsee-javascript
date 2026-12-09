@@ -68,7 +68,7 @@ import {
   withTransportHeaders,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
-import { isServiceWorker } from '@bugsee/util';
+import { isServiceWorker, withGuardedOnError } from '@bugsee/util';
 import { WORKER_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import {
   buildWorkerEnvironment,
@@ -238,7 +238,10 @@ const internalTagged = (transport: HttpTransport): HttpTransport =>
   withTransportHeaders(transport, { 'x-bugsee-internal': '1' });
 
 /** Launch the Bugsee worker SDK. A per-worker singleton (a repeat call is ignored). Returns the started client. */
-export function launch(appToken: string, options: BugseeWorkerLaunchOptions = {}): Bugsee {
+export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions = {}): Bugsee {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   // A missing / empty / non-string token must not crash the host at startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {

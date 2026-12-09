@@ -5,6 +5,7 @@ import {
   type HarvestedDump,
   type ReportingRequest,
 } from '@bugsee/core';
+import { reportGuarded } from '@bugsee/util';
 import type { DecodedReport } from './protocol';
 
 // The main-side submit seam for renderer incidents.
@@ -52,7 +53,9 @@ export class RendererIncidentProvider extends DetectionProviderBase {
     super();
     this.#rateLimit = options.rateLimit ?? DEFAULT_RATE_LIMIT;
     this.#now = options.now ?? ((): number => Date.now());
-    this.#onError = options.onError ?? ((): void => {});
+    // The application's sink, called from IPC and `render-process-gone` handlers: a throw or a rejection from it is contained.
+    const onError = options.onError;
+    this.#onError = (error: unknown): void => reportGuarded(onError, error);
   }
 
   protected onStart(_client: Client): void {

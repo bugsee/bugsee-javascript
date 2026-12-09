@@ -25,6 +25,12 @@ import {
   relaunch,
 } from './launch';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
 // Lifecycle (launch -> stop -> launch) behaviour of the browser composition root: status, relaunch, the
 // introspectable launch options, and — the point — that a repeat cycle leaves nothing behind.
 
@@ -336,6 +342,39 @@ describe('status', () => {
     expect(c).toBe(b);
     expect(later[0]).not.toHaveBeenCalled();
     expect(later[1]).toHaveBeenCalledTimes(1);
+  });
+
+  it('a repeat launch told to an onError that throws, or that rejects: launch still resolves, nothing is left unhandled', async () => {
+    const first = await track('tok', opts());
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      const told: string[] = [];
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (e: unknown): void => {
+          told.push((e as Error).message);
+          throw new Error('sink throws');
+        },
+        async (e: unknown): Promise<void> => {
+          told.push((e as Error).message);
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        await expect(launch('tok', opts({ onError }))).resolves.toBe(first);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toEqual([
+        'Bugsee.launch() called more than once in this process; the repeat call is ignored',
+        'Bugsee.launch() called more than once in this process; the repeat call is ignored',
+      ]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('stopping a client that no longer owns the slot leaves the newer client and its status alone', async () => {

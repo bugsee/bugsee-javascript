@@ -5,6 +5,12 @@ import {
   type UserIdentifierStorage,
 } from './user-identifier-store';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
 function memoryStorage(initial: Record<string, string> = {}): UserIdentifierStorage & {
   data: Map<string, string>;
 } {
@@ -86,6 +92,45 @@ describe('createUserIdentifierStore', () => {
     expect(() => store.write('x')).not.toThrow();
     expect(() => store.clear()).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(3);
+  });
+
+  // The application's onError, called on the application's own `setUserIdentifier` path: its throw must neither escape nor skip the
+  // cleanup that keeps the previous user's identifier from coming back, and its rejection must not be left unhandled.
+  it('an onError that throws, or that rejects: never throws, still cleans up a failed write, no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const blocked = createUserIdentifierStore('t', { storage: throwingStorage, onError });
+        expect(blocked.read()).toBeNull();
+        expect(() => blocked.clear()).not.toThrow();
+        const storage = memoryStorage();
+        const store = createUserIdentifierStore('t', { storage, onError });
+        store.write('alice@');
+        storage.setItem = boom;
+        expect(() => store.write('bob@')).not.toThrow();
+        expect(storage.data.size).toBe(0); // the previous identifier is gone
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(6);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('tolerates failures with no onError configured', () => {

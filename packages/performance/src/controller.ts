@@ -1,5 +1,6 @@
 import type { Clock } from '@bugsee/core';
 import { NAME_SOURCE_ATTRIBUTE } from '@bugsee/protocol';
+import { reportGuarded } from '@bugsee/util';
 import { type ActiveSpanStore, createSingleSlotActiveSpanStore } from './active-span-store';
 import {
   createTransaction,
@@ -132,11 +133,8 @@ export function createPerformanceController(deps: PerformanceControllerDeps): Pe
   const degraded = (site: 'get' | 'set' | 'clear' | 'name', error: unknown): void => {
     if (reported.has(site)) return;
     reported.add(site);
-    try {
-      deps.onError?.(error);
-    } catch {
-      // A broken sink must never become the caller's outcome (node active-span-store precedent).
-    }
+    // A broken sink (a throw, or a rejection) must never become the caller's outcome (node active-span-store precedent).
+    reportGuarded(deps.onError, error);
   };
   const readActive = (): Span | undefined => {
     try {

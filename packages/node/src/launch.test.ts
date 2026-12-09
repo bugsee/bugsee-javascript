@@ -1937,7 +1937,7 @@ describe('launch — system trace producers', () => {
       const fs = fakeScheduler();
       vi.mocked(storageTrackerFor).mockClear();
       const paths: string[] = [];
-      const onError = () => {};
+      const onError = vi.fn();
       launchTracked(
         'tok',
         baseOptions({
@@ -1957,7 +1957,11 @@ describe('launch — system trace producers', () => {
       const calls = vi.mocked(storageTrackerFor).mock.calls;
       expect(calls).toHaveLength(1);
       expect(calls[0]?.[0]).toMatchObject({ dataDir: dir, scheduler: fs.scheduler });
-      expect(calls[0]?.[1]).toBe(onError);
+      // the launch's onError, guarded once at launch: a different function that forwards to the application's
+      expect(calls[0]?.[1]).not.toBe(onError);
+      const guardProbe = new Error('probe');
+      (calls[0]?.[1] as (error: unknown) => void)(guardProbe);
+      expect(onError).toHaveBeenLastCalledWith(guardProbe);
       // the launch's producer is subscribed to THE process singleton: its poll is armed (5 s, the launch's scheduler)
       expect(fs.calls.some((c) => c.ms === 5000)).toBe(true);
       expect(paths).toEqual([dir]);
@@ -3005,7 +3009,11 @@ describe('launchCore', () => {
     );
     clients.push(client);
     expect(internals?.baseUrl).toBe('https://eu.bugsee.test');
-    expect(internals?.onError).toBe(onError);
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect(internals?.onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (internals?.onError as (error: unknown) => void)(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
     // A package.json version is found for a launch with no explicit one, and no warning is printed.
     expect(internals?.appVersion).toMatch(/^\d+\.\d+\.\d+/);
   });

@@ -8,6 +8,7 @@
 //   import { launchRenderer } from '@bugsee/electron/renderer';
 //   await launchRenderer(appToken, {});           // replay is ON by default and rides the same stream;
 //                                                // pass `replay: false` to opt out
+
 import { type Bugsee, type BugseeLaunchOptions, launchCore } from '@bugsee/browser';
 import { createTraceSuppression } from '@bugsee/capture';
 import {
@@ -18,6 +19,7 @@ import {
   LifecycleEvents,
   resolveFailOnBoolean,
 } from '@bugsee/core';
+import { withGuardedOnError } from '@bugsee/util';
 import type { BugseeElectronBridge } from './preload-bridge';
 import { encodeHello } from './protocol';
 import { createElectronRendererCaptureStore } from './renderer-capture-store';
@@ -94,8 +96,11 @@ interface RendererSlot {
  */
 export function launchRenderer(
   appToken: string,
-  options: LaunchRendererOptions = {},
+  rawOptions: LaunchRendererOptions = {},
 ): Promise<Bugsee> {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   const page = globalThis as unknown as Record<symbol, RendererSlot | undefined>;
   const existing = page[RENDERER_SLOT];
   if (existing !== undefined && (existing.client === undefined || existing.client.isLaunched())) {

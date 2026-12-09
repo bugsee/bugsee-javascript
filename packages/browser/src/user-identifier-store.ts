@@ -9,6 +9,8 @@
 // Every access is wrapped. A blocked/throwing storage (private mode, quota, disabled cookies) reports
 // through `onError` and degrades to the in-memory Environment value, which is always authoritative.
 
+import { reportGuarded } from '@bugsee/util';
+
 export const USER_IDENTIFIER_KEY_PREFIX = 'bugsee.user_identifier.';
 
 /** The localStorage subset used. Injectable for tests. */
@@ -38,7 +40,8 @@ export function createUserIdentifierStore(
   options: UserIdentifierStoreOptions = {},
 ): UserIdentifierStore {
   const key = `${USER_IDENTIFIER_KEY_PREFIX}${appToken}`;
-  const report = (error: unknown): void => options.onError?.(error);
+  // The application's sink, on its own `setUserIdentifier` path: a throw from it must not escape nor skip the cleanup below.
+  const report = (error: unknown): void => reportGuarded(options.onError, error);
   // Resolved lazily and inside try: merely touching `globalThis.localStorage` throws SecurityError when
   // storage is blocked.
   const resolve = (): UserIdentifierStorage | null =>

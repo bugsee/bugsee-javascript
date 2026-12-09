@@ -4,7 +4,9 @@
 // makes per-request context work with ZERO user code; the
 // same choice @sentry/cloudflare makes, for the same reason. A project without the flag now fails at BUILD
 // with a resolver error instead of building fine and silently losing context isolation.
+
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { withGuardedOnError } from '@bugsee/util';
 import {
   type Bugsee,
   type BugseeEdgeLaunchOptions,
@@ -69,7 +71,10 @@ export function getLaunchedClient(carrier: object = globalThis): Bugsee | undefi
 /** Launch the Bugsee SDK on Cloudflare Workers. A per-isolate singleton; returns the started client.
  *  AsyncLocalStorage is wired automatically (see the import note) — a caller-supplied `asyncLocalStorage`
  *  still wins, since the caller's options spread AFTER the defaults. */
-export function launch(appToken: string, options: BugseeEdgeLaunchOptions = {}): Bugsee {
+export function launch(appToken: string, rawOptions: BugseeEdgeLaunchOptions = {}): Bugsee {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   warnOnceIfIsolationDisabled(options);
   const isolate: object = options.carrier ?? globalThis;
   // `Stopping` counts as nothing running: `stop()` empties the client slot at once but leaves the status at

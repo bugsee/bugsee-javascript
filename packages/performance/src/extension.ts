@@ -5,6 +5,7 @@ import {
   FiltersToken,
   resolveFailOnBoolean,
 } from '@bugsee/core';
+import { describeValue, reportGuarded } from '@bugsee/util';
 import type { ActiveSpanStore } from './active-span-store';
 import {
   createPerformanceCaptureProvider,
@@ -93,15 +94,13 @@ export function createPerformanceExtension(
   // The sanitizer PROTECTS: only boolean `false` opts out, any other value keeps it on and is reported.
   const sanitizeSpans = resolveFailOnBoolean(options.sanitizeSpans, true);
   if (options.sanitizeSpans !== undefined && typeof options.sanitizeSpans !== 'boolean') {
-    try {
-      options.onError?.(
-        new Error(
-          `sanitizeSpans must be a boolean (got ${String(options.sanitizeSpans)}); using true`,
-        ),
-      );
-    } catch {
-      /* a throwing onError must not break launch */
-    }
+    // a throwing or rejecting onError must not break launch
+    reportGuarded(
+      options.onError,
+      new Error(
+        `sanitizeSpans must be a boolean (got ${describeValue(options.sanitizeSpans)}); using true`,
+      ),
+    );
   }
   const store =
     options.store ?? createTransactionStore({ maxTransactions: options.maxTransactions });

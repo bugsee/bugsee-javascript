@@ -139,6 +139,40 @@ describe('launchRenderer', () => {
     expect(again).toBe(live);
   });
 
+  it('hands the browser launch a GUARDED onError: a throwing or rejecting application sink is contained wherever it is called', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const f = fakeLaunch();
+        await launchRenderer('tok', { launch: f.launch, post: () => {}, onError });
+        const handed = f.received?.options.onError;
+        expect(handed).toBeTypeOf('function');
+        expect(handed).not.toBe(onError);
+        expect(() => handed?.(new Error('x'))).not.toThrow();
+        delete (globalThis as unknown as Record<symbol, unknown>)[RENDERER_SLOT]; // a fresh page for the next sink
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
+
   it('runs the browser launch with a streaming captureStore injected + forwards options', async () => {
     const f = fakeLaunch();
     const client = await launchRenderer('tok', { launch: f.launch, post: () => {}, replay: true });

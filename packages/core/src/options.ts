@@ -1,4 +1,5 @@
 import { BugseeOption } from '@bugsee/protocol';
+import { reportGuarded } from '@bugsee/util';
 import type { OptionGate } from './capture-coordinator';
 import type { OptionsContainer } from './contracts';
 import { parseLogLevelName } from './log-level';
@@ -175,15 +176,13 @@ function reportInvalid(
   supplied: unknown,
   effective: unknown,
 ): void {
-  try {
-    onError?.(
-      new Error(
-        `${def.friendly} must be ${def.expected ?? 'valid'} (got ${describe(supplied)}); using ${describe(effective)}`,
-      ),
-    );
-  } catch {
-    /* a throwing onError must not break launch */
-  }
+  // a throwing or rejecting onError must not break launch
+  reportGuarded(
+    onError,
+    new Error(
+      `${def.friendly} must be ${def.expected ?? 'valid'} (got ${describe(supplied)}); using ${describe(effective)}`,
+    ),
+  );
 }
 
 /** Resolve a friendly launch-options bag against `definitions` into canonical form + gate. */

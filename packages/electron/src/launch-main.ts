@@ -110,7 +110,7 @@ export interface ElectronAppLike {
 import type { CrashpadSessionMarker } from '@bugsee/core';
 import { TraceName } from '@bugsee/protocol';
 import { createReplayStreamEncoder } from '@bugsee/replay/stream-encoder';
-import { reportGuarded, reportOncePerMessage } from '@bugsee/util';
+import { reportGuarded, reportOncePerMessage, withGuardedOnError } from '@bugsee/util';
 import {
   type ControlSenderLike,
   createElectronMainControl,
@@ -268,7 +268,10 @@ function ownerResolver(
 }
 
 /** Launch Bugsee in the Electron main process: it owns the session and merges all renderers' capture. */
-export function launchMain(appToken: string, options: LaunchMainOptions): Bugsee {
+export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bugsee {
+  // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
+  // contained, never a raw one.
+  const options = withGuardedOnError(rawOptions);
   // A missing / empty / non-string token: report once and hand back a disabled client BEFORE any Electron wiring is built
   // (trackers, receiver, crash reporter), so nothing is armed for a session that cannot exist. With a client already
   // on the carrier this is a no-op and the repeat-launch path below handles it.

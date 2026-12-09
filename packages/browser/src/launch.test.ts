@@ -4750,7 +4750,11 @@ describe('launchCore', () => {
     );
     clients.push(client);
     expect(internals?.baseUrl).toBe('https://eu.bugsee.test');
-    expect(internals?.onError).toBe(onError);
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect(internals?.onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (internals?.onError as (error: unknown) => void)(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
     expect(internals?.appVersion).toBeUndefined();
     expect(internals?.appBuild).toBeUndefined();
   });
@@ -4894,7 +4898,15 @@ describe('launch — session replay (lazy)', () => {
     const onError = vi.fn();
     await launchTracked('tok', domReplayOptions({ replay: { blockSelector: 'div[' }, onError }));
     await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
-    expect((registerReplay.mock.calls[0]?.[2] as { onError?: unknown }).onError).toBe(onError);
+    // the launch's onError, guarded once at launch: a different function that forwards to the application's
+    expect((registerReplay.mock.calls[0]?.[2] as { onError?: unknown }).onError).not.toBe(onError);
+    const guardProbe = new Error('probe');
+    (
+      (registerReplay.mock.calls[0]?.[2] as { onError?: unknown }).onError as (
+        error: unknown,
+      ) => void
+    )(guardProbe);
+    expect(onError).toHaveBeenLastCalledWith(guardProbe);
   });
 
   it('enables replay with default options when replay is `true`', async () => {

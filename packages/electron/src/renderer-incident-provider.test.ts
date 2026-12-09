@@ -165,6 +165,39 @@ describe('RendererIncidentProvider — error containment', () => {
     expect(errors).toHaveLength(2);
   });
 
+  it('an onError that throws, or that rejects, never escapes either path nor leaves a rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('onError throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('onError rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        const provider = new RendererIncidentProvider({ onError });
+        provider.start({} as Client, () => {
+          throw new Error('sink boom');
+        });
+        expect(() => provider.submitForwarded(decoded() as never, 1)).not.toThrow();
+        expect(() => provider.submitGone({ reason: 'oom', windowId: 1 })).not.toThrow();
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toBe(4);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+  });
+
   it('swallows a sink failure silently when no onError is supplied', () => {
     const provider = new RendererIncidentProvider();
     provider.start({} as Client, () => {

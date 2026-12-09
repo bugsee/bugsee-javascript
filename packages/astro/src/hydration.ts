@@ -7,7 +7,7 @@
 // dispatched in that window is QUEUED (bounded) and reported by `flushQueuedAstroHydrationErrors` once the client exists. A repeated
 // registration (a `relaunch()`) replaces the options the listener uses, so a later `onError` wins over the first one.
 
-import { getCarrierClient } from '@bugsee/core';
+import { getCarrierClient, reportGuarded } from '@bugsee/core';
 import { type AdapterClientOptions, reportError } from '@bugsee/web-adapter';
 
 export interface AstroHydrationOptions extends AdapterClientOptions {
@@ -91,11 +91,8 @@ export function listenForAstroHydrationErrors(options: AstroHydrationOptions = {
       } catch (clientError) {
         // The lookup itself failed: tell onError ONCE, and queue only inside the launch window. Never fall through to `report`, whose own
         // lookup would throw again and notify a second time.
-        try {
-          state.options.onError?.(clientError);
-        } catch {
-          // a failing sink must not escape into Astro's event dispatch
-        }
+        // a failing sink (a throw, or a rejection) must not escape into Astro's event dispatch
+        reportGuarded(state.options.onError, clientError);
         queue(state, error);
         return;
       }

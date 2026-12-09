@@ -13,6 +13,21 @@ import {
   resolveLaunchOptions,
 } from './options';
 
+/** The runtime's process, structurally: only what a test listening for an unhandled rejection needs (no Node types here). */
+type UnhandledHost = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+};
+
+/** A macrotask later, through the runtime's timer (no Node or DOM types here). */
+const later = (ms: number): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => unknown }).setTimeout(
+      resolve,
+      ms,
+    ),
+  );
+
 describe('createOptionsContainer', () => {
   it('get returns the configured value when the key is present', () => {
     const c = createOptionsContainer({ captureNetworkBodySizeLimit: 4096 });
@@ -271,6 +286,38 @@ describe('resolveLaunchOptions: undefined, validation and normalization', () => 
     const { r, errors } = resolve({ reportDefaultErrorPriority: 'urgent' });
     expect(r.canonical[BugseeOption.ReportingDefaultErrorPriority]).toBe('high');
     expect(errors[0]?.message).toContain('reportDefaultErrorPriority');
+  });
+
+  it('an invalid value told to an onError that REJECTS leaves no rejection unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      let told = 0;
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (): void => {
+          told++;
+          throw new Error('sink throws');
+        },
+        async (): Promise<void> => {
+          told++;
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        expect(
+          resolveLaunchOptions({ detectHttpErrors: 'x' }, COMMON_OPTION_DEFINITIONS, onError)
+            .canonical[BugseeOption.DetectHttpErrors],
+        ).toBe(false);
+      }
+      await later(20);
+      expect(told).toBe(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   it('works without onError (silent fallback) and survives an onError that throws', () => {
