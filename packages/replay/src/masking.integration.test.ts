@@ -28,8 +28,11 @@ async function drive(
   html: string,
   options: ReplayMaskingOptions = {},
   act?: () => void,
+  /** Runs after the markup is in place and BEFORE recording starts (so the full snapshot sees it). */
+  prepare?: () => void,
 ): Promise<Driven> {
   document.body.innerHTML = html;
+  prepare?.();
   const events: Array<{ type: number }> = [];
   const stop = record({
     ...resolveReplayMaskingOptions(options),
@@ -107,6 +110,54 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
     // control: the same mark on a text input IS honoured, so the absence is the sensitive guard
     expect(json).toContain('VISIBLE_TEXT');
     expect(json).not.toContain('CSRFSECRET');
+  });
+
+  // A cleared <textarea> serializes its CHILD text: the server-rendered default, never what the page shows
+  // (rrweb skips the children whenever it records a live `value`). The vendored recorder drops a stale
+  // `value` attribute on a cleared field (P5a), which also un-suppressed the children of a
+  // `<textarea value="...">`; without the attribute they were always serialized. Either way the default
+  // leaked whenever text masking was off, so replay masks textarea text unconditionally.
+  it.each([
+    [
+      'with a `value` attribute',
+      '<textarea id="ta" value="ATTR_DEFAULT">TEXTAREA_SECRET</textarea>',
+      {},
+    ],
+    ['without a `value` attribute', '<textarea id="ta">TEXTAREA_SECRET</textarea>', {}],
+    [
+      'marked `.bugsee-unmask`',
+      '<textarea id="ta" class="bugsee-unmask">TEXTAREA_SECRET</textarea>',
+      {},
+    ],
+    [
+      'under maskAllInputs:false',
+      '<textarea id="ta">TEXTAREA_SECRET</textarea>',
+      { maskAllInputs: false },
+    ],
+  ])('does not replay the default text of a cleared textarea %s (maskAllText:false)', async (_l, html, extra) => {
+    const { json } = await drive(
+      `${html}<p>VISIBLE_P</p>`,
+      { maskAllText: false, ...extra },
+      undefined,
+      () => {
+        (document.getElementById('ta') as HTMLTextAreaElement).value = '';
+      },
+    );
+    // control: text masking IS off (the paragraph is recorded), so the absence is the textarea rule
+    expect(json).toContain('VISIBLE_P');
+    expect(json).not.toContain('TEXTAREA_SECRET');
+  });
+
+  it("still records a textarea's live value when inputs are not masked (control)", async () => {
+    const { json } = await drive(
+      '<textarea id="ta">OLD_DEFAULT</textarea>',
+      { maskAllText: false, maskAllInputs: false },
+      undefined,
+      () => {
+        (document.getElementById('ta') as HTMLTextAreaElement).value = 'TYPED_VALUE';
+      },
+    );
+    expect(json).toContain('TYPED_VALUE');
   });
 
   it('masks a password input marked `.bugsee-unmask`', async () => {

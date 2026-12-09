@@ -56,6 +56,15 @@ const BUGSEE_BLOCK = '.bugsee-block,[data-bugsee-block]';
 const BUGSEE_IGNORE = '.bugsee-ignore,[data-bugsee-ignore]';
 
 /**
+ * A `<textarea>`'s CHILD text is its server-rendered default. rrweb serializes it only when it records no
+ * `value` for the field, i.e. when the live value is EMPTY (a cleared field), so what it would replay is
+ * never what the page shows: a stale default that may be a secret. The vendored recorder drops a cleared
+ * field's stale `value` attribute (P5a), which also stopped that attribute from suppressing the children
+ * of a `<textarea value="…">`. Masking this text unconditionally closes both, whatever `maskAllText` says.
+ */
+const TEXTAREA_DEFAULT_TEXT = 'textarea';
+
+/**
  * MARK SCOPING — not uniform, and worth knowing before marking a container.
  *
  * Measured against the real rrweb fork, 4 of 6 consumers walk the subtree and 2 test the element
@@ -556,7 +565,7 @@ export function resolveReplayMaskingOptions(
     // `maskAllText` masks every text node with a per-element opt-out (a nearer `.bugsee-unmask` wins).
     maskAllText,
     // Additive explicit mask marks (also mask when maskAllText is off).
-    maskTextSelector: joinSelectors(BUGSEE_MASK, maskText.value),
+    maskTextSelector: joinSelectors(BUGSEE_MASK, TEXTAREA_DEFAULT_TEXT, maskText.value),
     // Per-element opt-OUT: `.bugsee-unmask` un-masks text; `.bugsee-show` un-blocks media.
     unmaskTextSelector: joinSelectors(BUGSEE_UNMASK, unmaskText.value),
     // Inputs take Bugsee's marks ONLY, and only where the sensitive guard admits them.
