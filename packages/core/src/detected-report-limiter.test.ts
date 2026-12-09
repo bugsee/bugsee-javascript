@@ -1500,6 +1500,62 @@ describe('createDetectedReportLimiter', () => {
       expect(floodControlExemption(copy)).toBeUndefined(); // limited, as the original
     });
 
+    // Review on #346: an `after` that edits a list or a nested value of one submission (labels.push, a crash frame) must not reach the
+    // other submission of the same object: every nested value the handler can edit is a copy of its own.
+    it('shares no nested value with the original: lists, records, the crash, attachment entries, the source', () => {
+      const original = request(crashOf('B', 'b', [frame('at b (app.js:2:2)')]));
+      Object.assign(original.report, {
+        labels: ['a'],
+        signatures: ['s'],
+        attributes: { nested: { level: 1 } },
+        attachments: [{ name: 'x', data: 'd' }],
+      });
+      const copy = resubmissionOf(original);
+      expect(copy).toEqual(original);
+      // biome-ignore lint/suspicious/noExplicitAny: walks nested values the report type does not declare
+      const r = copy.report as unknown as Record<string, any>;
+      r.labels.push('b');
+      r.signatures.push('t');
+      r.attributes.nested.level = 2;
+      r.attachments[0].name = 'y';
+      r.crash.exception.frames[0].trace = 'edited';
+      (copy.source as unknown as Record<string, unknown>).mechanism = 'edited';
+      // biome-ignore lint/suspicious/noExplicitAny: as above
+      const o = original.report as unknown as Record<string, any>;
+      expect(o.labels).toEqual(['a']);
+      expect(o.signatures).toEqual(['s']);
+      expect(o.attributes).toEqual({ nested: { level: 1 } });
+      expect(o.attachments[0].name).toBe('x');
+      expect(o.crash.exception.frames[0].trace).toBe('at b (app.js:2:2)');
+      expect(original.source).toMatchObject({ mechanism: 'uncaught' });
+    });
+
+    it('keeps what is not a plain list or record as it is (bytes, a class instance)', () => {
+      const bytes = new Uint8Array([1, 2]);
+      class Box {}
+      const box = new Box();
+      const original = request(crashOf('B', 'b', []));
+      Object.assign(original.report, { attachments: [{ name: 'x', data: bytes }], extra: box });
+      const copy = resubmissionOf(original) as unknown as {
+        report: { attachments: Array<{ data: unknown }>; extra: unknown };
+      };
+      expect(copy.report.attachments[0]?.data).toBe(bytes);
+      expect(copy.report.extra).toBe(box);
+    });
+
+    it('a report that is a class instance is still a report of its own (one level)', () => {
+      class Report {
+        summary = 'kept';
+      }
+      const original = {
+        ...request(crashOf('B', 'b', [])),
+        report: new Report(),
+      } as unknown as ReturnType<typeof request>;
+      const copy = resubmissionOf(original);
+      expect(copy.report).not.toBe(original.report);
+      expect(copy.report.summary).toBe('kept');
+    });
+
     it('keeps the exemption mark (what the report IS), and only a marked one gets it', () => {
       const marked = exemptFromFloodControl(request(crashOf('B', 'b', [])));
       expect(floodControlExemption(resubmissionOf(marked))).toBe('marked');
@@ -1526,5 +1582,42 @@ describe('createDetectedReportLimiter', () => {
     expect(send(limiter, request(crashOf('E', 'late', []))).admitted).toBe(false);
     set(3_600_000); // the first five (at 0) age out of the hour
     expect(send(limiter, request(crashOf('E', 'later', []))).admitted).toBe(true);
+  });
+});
+
+// Review on #346: Node's fatal latch hands its ONE exemption to the first process-ending report SENT. A first fatal report that the
+// application filters (ignoreErrors, `before` -> null) is never committed, so the exemption must stay for the next one.
+describe('exemptFromFloodControl(request, onSent): told when the exempt report is COMMITTED, only then', () => {
+  const limits = DETECTED_REPORT_LIMIT_DEFAULTS;
+
+  it('admitting the marked report tells nothing; its commit tells once; a repeated commit nothing more', () => {
+    const { clock } = fakeClock();
+    const limiter = createDetectedReportLimiter(clock, limits);
+    const onSent = vi.fn();
+    const admission = limiter.admit(exemptFromFloodControl(same(), onSent));
+    expect(admission.exemption).toBe('marked');
+    expect(onSent).not.toHaveBeenCalled(); // decided, not sent: the application's filters may still drop it
+    admission.commit();
+    admission.commit();
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('with flood control OFF the commit still tells (the exemption is spent by a report sent either way)', () => {
+    const { clock } = fakeClock();
+    const onSent = vi.fn();
+    createDetectedReportLimiter(clock, false)
+      .admit(exemptFromFloodControl(same(), onSent))
+      .commit();
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('a resubmission keeps it; a mark without one commits silently', () => {
+    const { clock } = fakeClock();
+    const limiter = createDetectedReportLimiter(clock, limits);
+    const onSent = vi.fn();
+    const copy = resubmissionOf(exemptFromFloodControl(same(), onSent));
+    limiter.admit(copy).commit();
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(() => limiter.admit(exemptFromFloodControl(same())).commit()).not.toThrow();
   });
 });

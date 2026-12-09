@@ -119,6 +119,13 @@ describe('RendererIncidentProvider — forwarded incidents', () => {
         (r) => expect(r.labels).toEqual([]),
       ],
       [
+        // review on #346: a list longer than the bound is left out, never a dropped report
+        'labels longer than the bound',
+        { labels: Array.from({ length: 1_001 }, () => 'x') },
+        "its report's labels is longer than 1000 entries",
+        (r) => expect(r.labels).toEqual([]),
+      ],
+      [
         'no report id',
         { id: undefined },
         "its report's id is not a string",

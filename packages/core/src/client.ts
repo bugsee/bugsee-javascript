@@ -2010,12 +2010,29 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (after === undefined) return request;
     const arrived = unassemblableProblems(request);
     const skeleton = requestSkeleton(request);
-    neverThrow(() => after(request), onErrorSafe);
+    let returned: unknown;
+    try {
+      returned = after(request);
+    } catch (error) {
+      onErrorSafe(error);
+    }
+    // An async `after` (review on #346) keeps editing the request after it returned: as for an async `before`, it is not awaited and what
+    // is sent is DETACHED from the object it keeps editing, told once. A rejection is the handler's own error: told too, never unhandled.
+    const thenable = isThenable(returned);
+    if (thenable) Promise.resolve(returned).then(undefined, onErrorSafe);
     try {
       // Every list it left, read ONCE before any check (round 17), as for `before`: a copy of the snapshots when the report refuses the
       // write.
       const settled = settleLists(request, onErrorSafe) as ReportingRequest;
       const broken = unassemblableProblems(settled).find((problem) => !arrived.includes(problem));
+      if (thenable) {
+        onErrorSafe(
+          new Error(
+            `ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned${broken === undefined ? '' : `, what fails the check left out or emptied (${broken})`}`,
+          ),
+        );
+        return neutralizeRequest(settled, skeleton, true);
+      }
       if (broken === undefined) return settled;
       onErrorSafe(
         new Error(
@@ -2410,11 +2427,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const heldBy = (thrown: unknown, held: object | undefined): thrown is object =>
     identifiable(thrown) && currentClaim(thrown) === held;
   // A claim that ended in NO report (flood control dropped it, the queue refused it, the submit threw): nothing stands for the object,
-  // so a repeat detection within the window files its own report instead of reading an earlier occurrence's entry (or a veto).
+  // so a repeat detection within the window files its own report instead of reading an earlier occurrence's entry (or a veto), and the
+  // claim itself is let go: the application's own logException of the object (not flood-controlled) files it (review on #346).
   const forget = (thrown: unknown, held: object | undefined): void => {
     if (heldBy(thrown, held)) {
       takenReports.delete(thrown);
     }
+    releaseClaim(thrown, held);
   };
   // `type`: the type of the report `before` dropped (what it was handed), added to what an earlier veto of the object holds.
   const takeVeto = (thrown: unknown, held: object | undefined, type: unknown): void => {
@@ -2447,7 +2466,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     // ONE object submitted again (a provider firing it twice, a `before` returning a fixed object) is a second submission: it goes on
     // as a copy, so it has a key, a marker, a frozen capture and a settle of its own.
     const handled = submittedRequests.has(submitted)
-      ? inheritFloodNote(submitted, { ...submitted })
+      ? inheritFloodNote(submitted, resubmissionOf(submitted)) // nothing nested shared either (review on #346)
       : submitted;
     submittedRequests.add(handled);
     const key = reportIdOf(handled); // never submitted before: a fresh key
@@ -2934,7 +2953,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } catch (failure) {
         onErrorSafe(failure);
         forget(error, held);
-        releaseClaim(error, held);
         return Promise.resolve({ ok: false });
       }
       function fileClaimed(): Promise<UploadResult> {

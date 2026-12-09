@@ -650,6 +650,15 @@ describe('recoverReports', () => {
         source({ origin: 42 }),
         ['Error: Report source origin is not a string: not sent'],
       ],
+      // Review on #346: a list longer than the bound is sent as none, told (one length read, nothing walked): never a lost incident.
+      [
+        'labels longer than the bound',
+        at(
+          'labels',
+          Array.from({ length: 1_001 }, () => 'x'),
+        ),
+        ['Error: Report labels is longer than 1000 entries: not sent'],
+      ],
       ['a report id that is a number', at('id', 1), []],
       ['a null report id', at('id', null), []],
       ['no report id', at('id', MISSING), []],

@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -50,6 +51,20 @@ const marker = (id: string, generation = 5): ReportMarker => ({
 });
 
 describe('createNodeReportMarkerStore', () => {
+  // Review on #346: a rewrite (a crash upgrade, `after`) replaces a COMPLETE marker. Written in place, a process killed mid-write left a torn
+  // file that the next list() purges, and the incident with it. It is a new file renamed over the old one: a second link to the old file
+  // still reads the old marker whole (truncated in place, it would read the new bytes), and no temp file is left.
+  it('put replaces a marker by rename (never truncating the old file in place), leaving no temp file', () => {
+    const store = createNodeReportMarkerStore(root);
+    store.put(marker('r1', 5));
+    const old = join(root, 'old-link');
+    linkSync(join(root, 'r1.marker'), old);
+    store.put(marker('r1', 6));
+    expect((JSON.parse(readFileSync(old, 'utf8')) as ReportMarker).generation).toBe(5);
+    expect(store.list().map((m) => m.generation)).toEqual([6]);
+    expect(readdirSync(root).sort()).toEqual(['old-link', 'r1.marker']);
+  });
+
   it('creates the directory on construction', () => {
     const dir = join(root, 'nested', 'incidents');
     createNodeReportMarkerStore(dir);

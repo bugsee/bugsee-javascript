@@ -300,6 +300,23 @@ describe('describeNonRequest: what a value that is not a reporting request is, i
     ["its report's crash", withReport('crash', 1), []],
     ["its report's attachments", withReport('attachments', 's'), []],
     ["its report's userAttachments", withReport('userAttachments', {}), []],
+    // Review on #346: assembly reads a too-long list's length ONCE and sends none of it, told: the incident is still recovered.
+    [
+      "its report's labels, too long",
+      withReport(
+        'labels',
+        Array.from({ length: MAX_REPORT_LIST + 1 }, () => 'x'),
+      ),
+      [],
+    ],
+    [
+      "its report's userAttachments, too long",
+      withReport(
+        'userAttachments',
+        Array.from({ length: MAX_REPORT_LIST + 1 }, () => ({})),
+      ),
+      [],
+    ],
     ['a value that is not an object', 5, ['a number']],
   ])('unassemblableProblems: %s', (_, value, expected) => {
     expect(unassemblableProblems(value)).toEqual(expected);
