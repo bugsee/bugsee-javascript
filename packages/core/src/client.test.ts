@@ -5215,6 +5215,26 @@ describe('createClient — prepareUpload (capture frozen at preparation)', () =>
     expect([logsOf(0), logsOf(1)]).toEqual([['A-window'], ['A-window', 'B-window']]);
   });
 
+  // Review on #346: the second submission of a fixed object is a copy that shares NO nested value with the first: an `after` that edits
+  // the attributes (or a list, the crash) of one never reaches the other, whenever the first is assembled.
+  it('two uploads through a `before` returning one fixed object: an `after` editing a nested value edits only its own submission', async () => {
+    const { client, enqueue } = setup();
+    const fixed = createReportingRequest({ source: { type: 'code_dialog' } });
+    fixed.report.attributes = { k: 0 };
+    let n = 0;
+    client.setReportHandler({
+      before: () => fixed,
+      after: (r) => {
+        (r.report.attributes as Record<string, unknown>).k = ++n;
+      },
+    });
+    await client.prepareUpload()?.send();
+    await client.prepareUpload()?.send();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    // The first submission IS the fixed object: the second one's edit never reached it.
+    expect(fixed.report.attributes).toEqual({ k: 1 });
+  });
+
   it('runs the report handler at send time, and a veto still vetoes', async () => {
     const { client, enqueue } = setup();
     client.setReportHandler({ before: () => null });
@@ -7773,6 +7793,62 @@ describe('createClient — round 14: handlers never lose a report nor bring back
       expect(JSON.stringify(sent)).not.toContain(SECRET);
       expect(messages(onError)).toEqual([
         'ReportHandler.after left the request unsendable (its report is not an object): it was sent with what fails the check left out or emptied',
+      ]);
+    });
+
+    // Review on #346: an async `after` keeps editing the request after it returned. Like an async `before`, it is told once, its settling
+    // ignored, and what is sent is DETACHED from the object it keeps editing (nested values included).
+    const sentWithAsyncAfter = async (after: (r: ReportingRequest) => unknown) => {
+      const report = vi.fn(async (_r: ReportingRequest) => ({ ok: true }));
+      const onError = vi.fn();
+      const client = createClient({ triggerPipeline: { report } as TriggerPipeline, onError });
+      client.setReportHandler({ after: after as (r: ReportingRequest) => void });
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      fire(createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, id: 'r3' }));
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 20; i++) await Promise.resolve(); // the async after's later edits have run
+      return { sent: report.mock.calls[0]?.[0] as ReportingRequest, told: messages(onError) };
+    };
+
+    it('an async after: sent as the request stood when it returned, detached from its later edits, told once', async () => {
+      const { sent, told } = await sentWithAsyncAfter(async (r) => {
+        r.report.summary = 'kept';
+        r.report.attributes = { level: 1 };
+        await Promise.resolve();
+        r.report.summary = 'late';
+        (r.report.attributes as Record<string, unknown>).level = 2;
+      });
+      expect(sent.report.summary).toBe('kept');
+      expect(sent.report.attributes).toEqual({ level: 1 });
+      expect(told).toEqual([
+        'ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned',
+      ]);
+    });
+
+    it('an async after that also broke the request: sent neutralized, the problem in the one message', async () => {
+      const { sent, told } = await sentWithAsyncAfter(async (r) => {
+        delete (r as unknown as Record<string, unknown>).report;
+        await Promise.resolve();
+      });
+      expect(typeof sent.report).toBe('object');
+      expect(sent.source).toMatchObject({ type: 'crash', mechanism: 'uncaught' });
+      expect(told).toEqual([
+        'ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned, what fails the check left out or emptied (its report is not an object)',
+      ]);
+    });
+
+    it('an async after that rejects: its rejection is told after the note, never unhandled', async () => {
+      const { sent, told } = await sentWithAsyncAfter(async (r) => {
+        r.report.summary = 'kept';
+        await Promise.resolve();
+        throw new Error('late');
+      });
+      expect(sent.report.summary).toBe('kept');
+      expect(told).toEqual([
+        'ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned',
+        'late',
       ]);
     });
 

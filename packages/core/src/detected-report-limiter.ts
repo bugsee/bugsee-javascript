@@ -208,14 +208,22 @@ export function detectedReportSignature(request: ReportingRequest): string | und
 export type FloodControlExemption = 'marked' | 'bug' | 'native' | 'not-detected' | 'unreadable';
 
 const EXEMPT = sharedRegistry('floodExempt', () => new WeakSet<object>());
+/** What a marked request's mark asked to be told once the report is SENT (committed): see {@link exemptFromFloodControl}. */
+const EXEMPT_SENT = sharedRegistry('floodExemptSent', () => new WeakMap<object, () => void>());
 
 /**
  * Exempt this request from flood control: the first report that ends the process (the reason it died; mark only ONE, see Node's
  * `createFatalLatch`), or a process crash that is not an in-page flood (an Electron renderer that is gone). Returns the request.
+ * `onSent` is told once the report is COMMITTED (sent), never when it is only decided: the application's filters (`ignoreErrors`,
+ * `before` returning null) may still drop it, and a one-per-process exemption must not be spent on a report that never left.
  * @internal
  */
-export function exemptFromFloodControl<T extends ReportingRequest>(request: T): T {
+export function exemptFromFloodControl<T extends ReportingRequest>(
+  request: T,
+  onSent?: () => void,
+): T {
   EXEMPT.add(request);
+  if (onSent !== undefined) EXEMPT_SENT.set(request, onSent);
   return request;
 }
 
@@ -272,14 +280,45 @@ export function inheritFloodNote<T extends ReportingRequest>(
   return copy;
 }
 
+/** Deep enough for a crash frame's data (request.report.crash.exception.frames[i].data.member); below it values are shared. */
+const OWN_COPY_DEPTH = 8;
+
+/** `value` with every plain list and record down to `depth` levels copied; anything else (bytes, a class instance) as it is. May throw. */
+function ownCopy(value: unknown, depth: number): unknown {
+  if (depth === 0 || typeof value !== 'object' || value === null) return value;
+  if (Array.isArray(value)) return value.map((entry) => ownCopy(entry, depth - 1));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const copy: Record<string, unknown> = proto === null ? Object.create(null) : {};
+  for (const [key, entry] of Object.entries(value)) {
+    // Defined, never set (an own `__proto__` key stays a key, as the spread kept it).
+    Object.defineProperty(copy, key, {
+      value: ownCopy(entry, depth - 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return copy;
+}
+
 /**
  * A copy of `request` with a report of its own, for a SUBMISSION of its own (one object submitted again): what flood control then writes
  * into it (the note, its count) never reaches the submission still waiting to send. It keeps the exemption mark, which says what the
  * report IS; not the counts, which belong to the earlier submission. May throw (a getter), as reading the request does.
  */
 export function resubmissionOf<T extends ReportingRequest>(request: T): T {
-  const copy = { ...request, report: { ...request.report } };
+  // Every nested value a handler can edit in place is a copy of its own (review on #346: an `after` that pushed a label onto one submission
+  // reached the other): plain lists and records, the crash's frames included. Bytes and class instances are kept as they are.
+  const fields = Object.fromEntries(
+    Object.entries(request).map(([key, value]) => [key, ownCopy(value, OWN_COPY_DEPTH)]),
+  );
+  // A report that is no plain record (a class instance) is still a report of its own, one level deep, as it always was.
+  if (fields.report === request.report) fields.report = { ...request.report };
+  const copy = fields as unknown as T;
   if (EXEMPT.has(request)) EXEMPT.add(copy);
+  const onSent = EXEMPT_SENT.get(request);
+  if (onSent !== undefined) EXEMPT_SENT.set(copy, onSent);
   return copy;
 }
 
@@ -525,7 +564,7 @@ export function createDetectedReportLimiter(
             admitted(
               request,
               bySignature.get(rememberedSignatureKey(detectedReportSignature(request) as string)),
-              noop,
+              EXEMPT_SENT.get(request) ?? noop,
               exemption,
             ),
           );

@@ -162,11 +162,12 @@ describe('enqueueOwningBody', () => {
   it('returns the pipeline result and leaves disposal to the pipeline', async () => {
     const dispose = vi.fn();
     const result = { ok: true } as never;
-    const out = await enqueueOwningBody(
-      { enqueue: () => Promise.resolve(result) },
-      bundleWith(dispose),
-    );
+    const enqueue = vi.fn(() => Promise.resolve(result));
+    const bundle = bundleWith(dispose);
+    const out = await enqueueOwningBody({ enqueue }, bundle);
     expect(out).toBe(result);
+    // A recovered bundle is already on disk (its marker / dump stays until the upload settles): its back-offs never hold the process.
+    expect(enqueue).toHaveBeenCalledWith(bundle, { persisted: true });
     expect(dispose).not.toHaveBeenCalled();
   });
 

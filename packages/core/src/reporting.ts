@@ -191,8 +191,9 @@ function requestShapeProblems(request: Record<string, unknown>): RequestProblem[
       // A phrase names the problem itself ("cannot be serialised"); false is "not <kind>".
       problems.push({
         text: `${label} ${verdict === false ? `is not ${kind}` : verdict}`,
-        // Too long is never assembled as it is: every reader would walk it (an `after` that leaves one is neutralized).
-        assemblable: assemblable && verdict !== TOO_LONG,
+        // Too long is assemblable too (review on #346): assembly reads its length ONCE and sends none of it, told. A live `before` /
+        // `after` empties one first (settleLists), so only a recovered marker or a forwarded renderer report meets it here.
+        assemblable,
       });
       return false;
     }

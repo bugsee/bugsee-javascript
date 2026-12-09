@@ -56,7 +56,7 @@ const context = () => ({ appToken: 'tok', environment: env, clock, fileName: () 
 
 function fakePipeline(result: UploadResult = { ok: true }) {
   const bundles: Bundle[] = [];
-  const enqueue = vi.fn((bundle: Bundle): Promise<UploadResult> => {
+  const enqueue = vi.fn((bundle: Bundle, _hint?: unknown): Promise<UploadResult> => {
     bundles.push(bundle);
     return Promise.resolve(result);
   });
@@ -210,6 +210,8 @@ describe('recoverInstances', () => {
 
     expect(pipe.enqueue).toHaveBeenCalledTimes(1);
     expect(pipe.bundles[0]?.request.summary).toBe('prior crash');
+    // the sibling's blob stays on disk until the upload settles: its back-offs never hold this process
+    expect(pipe.enqueue.mock.calls[0]?.[1]).toEqual({ persisted: true });
     expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // fully delivered → subtree removed
   });
 

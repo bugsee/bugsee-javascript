@@ -55,6 +55,7 @@ describe('recoverSiblingBundleQueue', () => {
     await recoverSiblingBundleQueue(shared.store, 'dead', pipeline);
     expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
     expect((pipeline.enqueue.mock.calls[0]?.[0] as Bundle).request.summary).toBe('a prior crash');
+    expect(pipeline.enqueue.mock.calls[0]?.[1]).toEqual({ persisted: true }); // its durable copy stays until settled
     expect(shared.map.has('dead/b1')).toBe(false); // delivered → durable copy dropped
   });
 

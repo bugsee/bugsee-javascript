@@ -918,6 +918,50 @@ describe('createUploadPipeline — the default back-off holds the process only w
     expect((await waiting).ok).toBe(true);
   });
 
+  it('a memory-only bundle WAITING for a slot holds the process: the persisted upload ahead of it is not let go', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValue({ ok: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 37,
+      bufferSize: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    const first = pipeline.enqueue(bundle, persisted); // on disk: its own back-off would be let go
+    const waiting = pipeline.enqueue(bundle); // memory-only, never attempted yet: only this process has it
+    await until(() => timers(37).length > 0);
+    expect(timers(37)[0]?.hasRef()).toBe(true);
+    expect((await first).ok).toBe(true);
+    expect((await waiting).ok).toBe(true);
+  });
+
+  it('a waiter settled by suspend() leaves no hold behind', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValue({ ok: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 38,
+      bufferSize: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    const first = pipeline.enqueue(bundle, persisted);
+    const waiting = pipeline.enqueue(bundle);
+    await until(() => timers(38).length > 0);
+    pipeline.suspend?.(); // the waiter settles now, and its hold goes with it
+    expect((await waiting).ok).toBe(false);
+    expect((await first).ok).toBe(false); // ended at its retry point by the suspension
+    pipeline.resume?.();
+    const again = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(38).length > 1);
+    expect(timers(38)[1]?.hasRef()).toBe(false); // nothing left holding
+    expect((await again).ok).toBe(true);
+  });
+
   it('a persisted bundle that waited for a slot stays unheld', async () => {
     const timers = trackTimers();
     const put = vi.fn<BundleUploader['putBundle']>();

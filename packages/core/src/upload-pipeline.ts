@@ -154,7 +154,8 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
   const waiting: Array<{
     bundle: Bundle;
     category: OutcomeCategory;
-    persisted: UploadHint['persisted'];
+    /** The hold it took while waiting ({@link holdUnlessPersisted}); its attempt keeps it, or `suspend()` releases it. */
+    release: () => void;
     resolve: (result: UploadResult | Promise<UploadResult>) => void;
   }> = [];
   const maxRetries = options.maxRetries ?? 3;
@@ -463,9 +464,8 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
   const start = (
     bundle: Bundle,
     category: OutcomeCategory,
-    persisted: UploadHint['persisted'],
+    release: () => void,
   ): Promise<UploadResult> => {
-    const release = holdUnlessPersisted(persisted);
     const operation = runOperation(bundle, category).finally(() => {
       release();
       disposeBody(bundle);
@@ -475,7 +475,7 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
       inFlight.delete(operation);
       const next = waiting.shift();
       if (next !== undefined) {
-        next.resolve(start(next.bundle, next.category, next.persisted));
+        next.resolve(start(next.bundle, next.category, next.release));
       }
     });
     return operation;
@@ -498,11 +498,14 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
         // requests at once uploaded a handful and left the rest for the next restart. `bufferSize` is
         // a CONCURRENCY limit, not an admission limit; the storm guards are the Client's rate limiter
         // and the trigger pipeline's queue, both of which run before anything reaches here.
+        // A bundle that exists only here holds the process while it WAITS too (a waiter has not even been attempted): the uploads
+        // ahead of it may all be persisted, their back-offs let go, and the process would end with this one never sent.
+        const release = holdUnlessPersisted(hint?.persisted);
         return new Promise<UploadResult>((resolve) => {
-          waiting.push({ bundle, category, persisted: hint?.persisted, resolve });
+          waiting.push({ bundle, category, release, resolve });
         });
       }
-      return start(bundle, category, hint?.persisted);
+      return start(bundle, category, holdUnlessPersisted(hint?.persisted));
     },
 
     async flush(timeout?: number): Promise<boolean> {
@@ -532,6 +535,7 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
         wake(); // clears the back-off's timer and lets its operation see the suspension
       }
       for (const next of waiting.splice(0)) {
+        next.release();
         disposeBody(next.bundle);
         const error = suspendedError();
         try {

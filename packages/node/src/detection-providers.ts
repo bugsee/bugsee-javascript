@@ -79,22 +79,26 @@ function crashOf(value: unknown, enrichFrames?: FrameEnricher): CrashJson | unde
   });
 }
 
-/** Asked per report: will THIS event end the process? (The policy launch installs: the host's handlers, the exit options, Node's flags.) */
-export type FatalPredicate = () => boolean;
+/**
+ * Asked per report: will THIS event end the process? (The policy launch installs: the host's handlers, the exit options, Node's flags.)
+ * `spend`, when present, is called once a report marked fatal is SENT (see {@link createFatalLatch}).
+ */
+export type FatalPredicate = (() => boolean) & { spend?: () => void };
 
 /**
- * A once-per-process latch over {@link FatalPredicate}s: only the FIRST report that ends the process answers fatal. The process exits
- * only after a flush window (`shutdownTimeoutMs`), and every uncaught exception thrown inside it (an interval that keeps throwing) would
+ * A once-per-process latch over {@link FatalPredicate}s: only the first process-ending report SENT is exempt. The process exits only
+ * after a flush window (`shutdownTimeoutMs`), and every uncaught exception thrown inside it (an interval that keeps throwing) would
  * otherwise answer fatal too and bypass flood control. Share ONE latch between the uncaught-exception and the rejection provider: both
- * end the same process. A predicate that throws spends nothing (the provider reads the throw as "not fatal").
+ * end the same process. The latch is spent when the exempt report is COMMITTED (review on #346), not when it is asked: a first fatal
+ * report the application filters (`ignoreErrors`, `before` returning null) never left, so the next one in the window is still exempt.
+ * A predicate that throws spends nothing (the provider reads the throw as "not fatal").
  */
-export function createFatalLatch(): (isFatal: FatalPredicate) => FatalPredicate {
+export function createFatalLatch(): (isFatal: () => boolean) => FatalPredicate {
   let spent = false;
-  return (isFatal) => () => {
-    if (spent || !isFatal()) return false;
+  const spend = (): void => {
     spent = true;
-    return true;
   };
+  return (isFatal) => Object.assign(() => !spent && isFatal(), { spend });
 }
 
 abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
@@ -118,7 +122,7 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
 
   /**
    * Submit a report; the one that ENDS the process is the reason it died, so flood control never drops it. launch passes a predicate
-   * behind {@link createFatalLatch}, so only the first such report is exempt (later ones in the flush window are limited). A predicate
+   * behind {@link createFatalLatch}, so only the first such report SENT is exempt (later ones in the flush window are limited). A predicate
    * that throws answers "not fatal": the report is still sent, only limited.
    */
   protected submit(request: ReportingRequest): void {
@@ -128,7 +132,9 @@ abstract class NodeProcessDetectionProvider extends DetectionProviderBase {
     } catch {
       fatal = false;
     }
-    this.handleReportingRequest(fatal ? exemptFromFloodControl(request) : request);
+    this.handleReportingRequest(
+      fatal ? exemptFromFloodControl(request, this.#isFatal?.spend) : request,
+    );
   }
 
   protected onStart(): void {

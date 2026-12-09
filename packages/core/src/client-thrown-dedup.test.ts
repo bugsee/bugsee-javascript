@@ -5,6 +5,7 @@ import { asInternalClient, createClient } from './client';
 import type { CaptureStore, DetectionProvider } from './contracts';
 import type { CrashJson } from './crash';
 import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS } from './dedup';
+import { exemptFromFloodControl } from './detected-report-limiter';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
@@ -23,6 +24,7 @@ function setup(
     onReportSite?: (error: unknown) => void;
     onError?: (error: unknown) => void;
     isEnabled?: (option: string) => boolean;
+    limitDetectedReports?: boolean;
   } = {},
 ) {
   let now = 0;
@@ -353,6 +355,18 @@ describe('createClient — one thrown object is one report across logException a
     expect(await client.logException(error)).toEqual({ ok: false });
     detect(error);
     expect(types()).toEqual(['error', 'crash']);
+  });
+
+  // Review on #346: a detection FLOOD CONTROL dropped ends in no report, so the object is let go entirely (its claim too): the app's own
+  // logException of that object (an error listener, a catch that logs and rethrows) is not flood-controlled and files it.
+  it('an error whose detection flood control DROPPED is reported by a logException of it', async () => {
+    const { client, detect, types } = setup({ limitDetectedReports: true });
+    for (let i = 0; i < 5; i += 1) detect(new Error('the same fault'));
+    const error = new Error('the same fault');
+    expect(detect(error)).toBe(false); // the sixth of one signature: dropped
+    expect(types()).toHaveLength(5);
+    expect(await client.logException(error)).toEqual({ ok: true });
+    expect(types()).toEqual(['crash', 'crash', 'crash', 'crash', 'crash', 'error']);
   });
 
   // Round 15 (K20): the storm drop does not mark the error either, so the SAME error logged again once a token is back is reported (a
@@ -1856,5 +1870,59 @@ describe('createClient — round 15: the upgrade and the forgotten claim, throug
       expect(await Promise.all([a, b])).toEqual([{ ok: true }, { ok: true }]);
       expect(sent()).toHaveLength(2);
     });
+  });
+});
+
+// Review on #346: a process-ending report's exemption is spent only by a report SENT. Through the real client, `onSent` of a marked
+// report is told after the application's filters let it go, never for one they drop (ignoreErrors, `before` -> null).
+describe('createClient — a marked detected report tells its onSent only when it is sent', () => {
+  const marked = (summary: string, onSent: () => void): ReportingRequest =>
+    exemptFromFloodControl(
+      createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught' },
+        summary,
+        thrown: new Error(summary),
+      }),
+      onSent,
+    );
+  const sinkOf = (options: Parameters<typeof createClient>[0] = {}) => {
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    const client = createClient({
+      triggerPipeline: { report: vi.fn(async () => ({ ok: true })) } as unknown as TriggerPipeline,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      ...options,
+    });
+    client.addDetectionProvider({
+      name: 'global-error',
+      start: (_client, submit) => {
+        sink = submit;
+      },
+      stop: () => {},
+    });
+    client.launch();
+    return { client, submit: (request: ReportingRequest) => sink?.(request) };
+  };
+
+  it('sent: told once', () => {
+    const { submit } = sinkOf();
+    const onSent = vi.fn();
+    submit(marked('sent', onSent));
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('vetoed by before (null): not told', () => {
+    const { client, submit } = sinkOf();
+    client.setReportHandler({ before: () => null });
+    const onSent = vi.fn();
+    submit(marked('vetoed', onSent));
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  it('ignored (ReportHandler.ignore): not told', () => {
+    const { client, submit } = sinkOf();
+    client.setReportHandler({ ignore: () => true });
+    const onSent = vi.fn();
+    submit(marked('ignored', onSent));
+    expect(onSent).not.toHaveBeenCalled();
   });
 });

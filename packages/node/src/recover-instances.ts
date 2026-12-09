@@ -147,7 +147,8 @@ async function drainBundles(
     const bundle: IdentifiedBundle =
       firstSeenMs !== undefined ? { ...frame.bundle, firstSeenMs } : frame.bundle;
     try {
-      const result = await uploadPipeline.enqueue(bundle);
+      // The sibling's blob stays on disk until this settles: its back-offs never hold the process (round 25's hold is for memory-only).
+      const result = await uploadPipeline.enqueue(bundle, { persisted: true });
       // Delivered, or REFUSED — the same rule the live durable pipeline applies. Keeping a refused bundle means
       // re-uploading it at every launch forever; a retryable failure leaves it in place — UNLESS this launch's
       // durable queue `retained` its own copy, which then owns delivery. Keeping this one as well made every

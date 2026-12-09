@@ -5,14 +5,7 @@ import {
   type ReportMarker,
   type ReportMarkerStore,
 } from '@bugsee/core';
-import {
-  ensureDir,
-  listFiles,
-  readFileBytes,
-  remove,
-  writeFileAtomic,
-  writeFileSecure,
-} from './fs-storage';
+import { ensureDir, listFiles, readFileBytes, remove, writeFileAtomic } from './fs-storage';
 
 // Node implementation of core's ReportMarkerStore (capture recovery, the detected-incident gap) — one
 // owner-only (0o600) JSON file per pending incident under `dir`, named `<reportId>.marker`. The
@@ -21,7 +14,7 @@ import {
 // durable bundle queue's recover()). @bugsee/node points capture recovery at this; bun/electron reuse it.
 
 const SUFFIX = '.marker';
-/** The temp file `writeFileAtomic` writes a marker through: `<key>.marker.<pid>.tmp`. */
+/** The temp file `writeFileAtomic` writes a marker through (a put, a re-store): `<key>.marker.<pid>.tmp`. */
 const STALE_TEMP = /\.marker\.\d+\.tmp$/;
 
 /** Test seams of {@link createNodeReportMarkerStore}. @internal */
@@ -56,7 +49,9 @@ export function createNodeReportMarkerStore(
           `Bugsee: a report marker needs an id that is a plain token, not ${JSON.stringify(id) ?? 'undefined'}`,
         );
       }
-      writeFileSecure(pathFor(id), new TextEncoder().encode(JSON.stringify(marker)));
+      // ATOMIC (review on #346): a rewrite (a crash upgrade, `after`) replaces a complete marker, and one truncated in place by a killed
+      // process was torn, then purged by the next list(), the incident with it. The temp file it leaves when killed is removed by list().
+      writeFileAtomic(pathFor(id), new TextEncoder().encode(JSON.stringify(marker)));
     },
 
     list(): ReportMarker[] {
@@ -65,7 +60,7 @@ export function createNodeReportMarkerStore(
       aliases.clear();
       for (const name of listFiles(dir)) {
         if (STALE_TEMP.test(name)) {
-          // A re-store killed inside its atomic write (`writeFileAtomic`'s temp): never a marker, and nothing else ever removes it.
+          // A put or re-store killed inside its atomic write (`writeFileAtomic`'s temp): never a marker, and nothing else removes it.
           removeTold(join(dir, name));
           continue;
         }
