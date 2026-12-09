@@ -51,5 +51,10 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
 ): O {
   const onError = options.onError as ((error: unknown) => unknown) | undefined;
   const guarded = guardedSink(onError);
-  return guarded === onError ? options : { ...options, onError: guarded };
+  if (guarded === onError) return options;
+  // The copy keeps the original's prototype: a page-reachable launch hands a null-prototype bag so nothing planted on
+  // `Object.prototype` is inherited into the launch, and a spread into `{}` would restore exactly that inheritance.
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(options)) as O, options);
+  copy.onError = guarded as O['onError'];
+  return copy;
 }

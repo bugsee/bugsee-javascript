@@ -115,4 +115,28 @@ describe('withGuardedOnError (launch options whose onError is guarded once)', ()
     expect(() => guarded.onError?.(new Error('x'))).not.toThrow();
     expect(withGuardedOnError(guarded)).toBe(guarded); // already guarded: as it is
   });
+
+  it("the copy keeps the original's prototype: a null-prototype bag inherits nothing planted on Object.prototype", () => {
+    const proto = Object.prototype as unknown as Record<string, unknown>;
+    proto.planted = 'from the page';
+    try {
+      const bare = Object.assign(Object.create(null) as { a?: number; onError?: () => void }, {
+        a: 1,
+        onError: () => {},
+      });
+      const guarded = withGuardedOnError(bare);
+      expect(guarded).not.toBe(bare);
+      expect(Object.getPrototypeOf(guarded)).toBeNull();
+      expect((guarded as Record<string, unknown>).planted).toBeUndefined();
+      expect(guarded.a).toBe(1);
+      class Options {
+        a = 2;
+        onError = (): void => {};
+      }
+      const instance = new Options();
+      expect(Object.getPrototypeOf(withGuardedOnError(instance))).toBe(Options.prototype);
+    } finally {
+      delete proto.planted;
+    }
+  });
 });

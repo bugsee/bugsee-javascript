@@ -166,6 +166,27 @@ describe('check-dist-inlining: no built dist carries a copy of another workspace
       /esm.index\.mjs\.map: inlines packages\/util/,
     );
   });
+
+  it('skips a `"private": true` package (an e2e app is never published); a public one and one with no manifest are scanned', () => {
+    dir = mkdtempSync(join(tmpdir(), 'dist-inlining-'));
+    const pkg = (name: string, manifest: object | undefined): void => {
+      mkdirSync(join(dir as string, name, 'dist'), { recursive: true });
+      writeFileSync(
+        join(dir as string, name, 'dist', 'index.js.map'),
+        JSON.stringify({ sources: ['../../core/src/crash.ts'] }),
+      );
+      if (manifest !== undefined)
+        writeFileSync(join(dir as string, name, 'package.json'), JSON.stringify(manifest));
+    };
+    pkg('astro-e2e', { name: '@bugsee/astro-e2e', private: true });
+    pkg('react', { name: '@bugsee/react' });
+    pkg('no-manifest', undefined);
+    const { errors, scanned } = checkInlining(dir);
+    expect(scanned).toBe(2);
+    const owner = (error: string) =>
+      ['astro-e2e', 'react', 'no-manifest'].find((name) => error.includes(join(name, 'dist')));
+    expect(errors.map(owner).sort()).toEqual(['no-manifest', 'react']);
+  });
 });
 
 /** An `io` for a check's `report` that records what it prints. */
