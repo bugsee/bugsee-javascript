@@ -54,6 +54,16 @@ describe('the SDK wrappers register their frames: the caller is the first user f
     expect(firstUserMember(thrownBy(appFetches))).toBe('appFetches');
   });
 
+  // Review on #345: the SDK's own traffic (and a call whose values cannot be read) is passed through at a call site of its own.
+  it('fetch, passed through (the internal header)', () => {
+    const target = slot<Fn | undefined>(NATIVE_THROWER);
+    createFetchInterceptor({ target: target as never }).onAny(() => {});
+    function appFetchesInternally(): unknown {
+      return (target.get() as Fn)('{', { headers: { 'X-Bugsee-Internal': '1' } });
+    }
+    expect(firstUserMember(thrownBy(appFetchesInternally))).toBe('appFetchesInternally');
+  });
+
   describe('XMLHttpRequest', () => {
     const xhr = () => {
       class Xhr {
