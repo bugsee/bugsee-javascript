@@ -419,7 +419,7 @@ describe('relaunch', () => {
   });
 
   it('the process carrier retains the integration seams and deployment identity but no host Bugsee option', () => {
-    launch('tok-1', opts({ captureLogs: false, endpoint: 'https://x.test' }));
+    track('tok-1', opts({ captureLogs: false, endpoint: 'https://x.test' })); // stopped after: a live client keeps its patches
     const retained = getCarrier().lastLaunch?.options as Record<string, unknown>;
     expect(Object.keys(retained)).not.toContain('captureLogs');
     expect(retained.endpoint).toBe('https://x.test'); // deployment identity is kept

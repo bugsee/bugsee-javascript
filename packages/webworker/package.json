@@ -32,7 +32,8 @@
     "@bugsee/browser-utils": "workspace:*",
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",
-    "@bugsee/protocol": "workspace:*"
+    "@bugsee/protocol": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",
@@ -53,7 +54,6 @@
     "access": "public"
   },
   "devDependencies": {
-    "@bugsee/util": "workspace:*",
     "fake-indexeddb": "^6.2.8"
   }
 }

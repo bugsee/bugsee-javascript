@@ -74,6 +74,11 @@ jobs:
       - name: Publishable packages
         run: pnpm check:publishable
 
+      # A runtime import of an @bugsee/* package that is only a devDependency is INLINED into the importer's dist, with a private copy
+      # of its module state (the published @bugsee/react lost every React component stack to a private copy of core's registry).
+      - name: Runtime @bugsee imports are declared dependencies
+        run: pnpm check:runtime-deps
+
   typecheck:
     name: Build · Typecheck · Consumer types · Dist
     runs-on: ubuntu-latest
@@ -106,6 +111,11 @@ jobs:
       # package's, from the build step above.
       - name: Dist survives source-map-comment stripping
         run: pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps
+
+      # The BUILT packages: no dist carries a copy of another workspace package (read from the source maps). The dists are the ones
+      # the `Build (turbo)` step above produced.
+      - name: No dist inlines another workspace package
+        run: pnpm check:dist-inlining
 
   # Per-package coverage gate (turbo runs each package's own test:coverage,
   # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged

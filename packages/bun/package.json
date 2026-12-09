@@ -31,10 +31,10 @@
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",
     "@bugsee/node": "workspace:*",
-    "@bugsee/node-utils": "workspace:*"
+    "@bugsee/node-utils": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
-    "@bugsee/util": "workspace:*",
     "@types/node": "^22.20.7"
   },
   "publishConfig": {

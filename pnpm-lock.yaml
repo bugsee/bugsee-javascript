@@ -371,10 +371,10 @@ importers:
       '@bugsee/trackers':
         specifier: workspace:*
         version: link:../trackers
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       fake-indexeddb:
         specifier: ^6.2.8
         version: 6.2.8
@@ -448,10 +448,10 @@ importers:
       '@bugsee/node-utils':
         specifier: workspace:*
         version: link:../node-utils
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -516,6 +516,9 @@ importers:
 
   packages/cloudflare:
     dependencies:
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
       '@bugsee/vercel-edge':
         specifier: workspace:*
         version: link:../vercel-edge
@@ -584,10 +587,10 @@ importers:
       '@bugsee/trackers':
         specifier: workspace:*
         version: link:../trackers
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -609,10 +612,10 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -696,10 +699,10 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@hapi/hapi':
         specifier: ^21.4.14
         version: 21.4.14
@@ -724,10 +727,10 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -915,10 +918,10 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/koa':
         specifier: ^3.0.3
         version: 3.0.3
@@ -1071,10 +1074,10 @@ importers:
       '@bugsee/trackers':
         specifier: workspace:*
         version: link:../trackers
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -1193,13 +1196,13 @@ importers:
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
+      '@bugsee/core':
+        specifier: workspace:*
+        version: link:../core
       '@bugsee/web-adapter':
         specifier: workspace:*
         version: link:../web-adapter
     devDependencies:
-      '@bugsee/core':
-        specifier: workspace:*
-        version: link:../core
       '@types/react':
         specifier: ^18.3.0
         version: 18.3.31
@@ -1540,10 +1543,10 @@ importers:
       '@bugsee/protocol':
         specifier: workspace:*
         version: link:../protocol
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       fake-indexeddb:
         specifier: ^6.2.8
         version: 6.2.8

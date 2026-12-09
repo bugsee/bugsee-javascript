@@ -34,10 +34,10 @@
     "@bugsee/protocol": "workspace:*",
     "@bugsee/replay": "workspace:*",
     "@bugsee/replay-canvas": "workspace:*",
-    "@bugsee/trackers": "workspace:*"
+    "@bugsee/trackers": "workspace:*",
+    "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
-    "@bugsee/util": "workspace:*",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "^25.0.1"
   },
