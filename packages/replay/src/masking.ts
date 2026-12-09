@@ -56,6 +56,15 @@ const BUGSEE_BLOCK = '.bugsee-block,[data-bugsee-block]';
 const BUGSEE_IGNORE = '.bugsee-ignore,[data-bugsee-ignore]';
 
 /**
+ * A `<textarea>`'s CHILD text is its server-rendered default. rrweb serializes it only when it records no
+ * `value` for the field, i.e. when the live value is EMPTY (a cleared field), so what it would replay is
+ * never what the page shows: a stale default that may be a secret. The vendored recorder drops a cleared
+ * field's stale `value` attribute (P5a), which also stopped that attribute from suppressing the children
+ * of a `<textarea value="…">`. Masking this text unconditionally closes both, whatever `maskAllText` says.
+ */
+const TEXTAREA_DEFAULT_TEXT = 'textarea';
+
+/**
  * MARK SCOPING — not uniform, and worth knowing before marking a container.
  *
  * Measured against the real rrweb fork, 4 of 6 consumers walk the subtree and 2 test the element
@@ -433,8 +442,10 @@ export interface ReplayMaskingContext {
 /** The rrweb `record()` masking/blocking fields we resolve. Selectors are always populated (fail-closed). */
 export type ResolvedReplayMasking = Pick<
   recordOptions<unknown>,
-  'maskAllInputs' | 'maskInputOptions' | 'maskAttributeFn' | 'maskAllText'
+  'maskAllInputs' | 'maskAttributeFn' | 'maskAllText'
 > & {
+  // The vendored recorder (Bugsee port P5b) also understands `hidden`, which upstream's typings omit.
+  maskInputOptions: NonNullable<recordOptions<unknown>['maskInputOptions']> & { hidden?: boolean };
   maskTextSelector: string;
   unmaskTextSelector: string;
   unmaskInputSelector: string;
@@ -540,7 +551,11 @@ export function resolveReplayMaskingOptions(
     maskAllInputs,
     // The floor rrweb applies when it DOES consult masking — the live input observer gates on this map
     // alone and never re-derives the sensitive rules, so every sensitive type has to be named here.
-    maskInputOptions: { password: true, tel: true },
+    // `hidden` carries CSRF / anti-forgery tokens and server state: invisible to the user, so replaying them
+    // buys nothing and leaks a session-bound secret when an app opts out of `maskAllInputs`. It is also in
+    // core's `SENSITIVE_INPUT_MATCHERS`, so the input un-mask guard excludes it (rrweb reads the un-mask
+    // selector BEFORE this map, so the map alone did not hold against a `.bugsee-unmask` on the field).
+    maskInputOptions: { password: true, tel: true, hidden: true },
     // When masking all text, also redact attribute values, which rrweb serializes separately from text
     // nodes. Consistent with text: skipped when maskAllText is off.
     // With maskAllText off, attribute masking still applies to elements the app EXPLICITLY marked — the
@@ -550,7 +565,7 @@ export function resolveReplayMaskingOptions(
     // `maskAllText` masks every text node with a per-element opt-out (a nearer `.bugsee-unmask` wins).
     maskAllText,
     // Additive explicit mask marks (also mask when maskAllText is off).
-    maskTextSelector: joinSelectors(BUGSEE_MASK, maskText.value),
+    maskTextSelector: joinSelectors(BUGSEE_MASK, TEXTAREA_DEFAULT_TEXT, maskText.value),
     // Per-element opt-OUT: `.bugsee-unmask` un-masks text; `.bugsee-show` un-blocks media.
     unmaskTextSelector: joinSelectors(BUGSEE_UNMASK, unmaskText.value),
     // Inputs take Bugsee's marks ONLY, and only where the sensitive guard admits them.

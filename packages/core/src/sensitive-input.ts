@@ -28,6 +28,9 @@
 export const SENSITIVE_INPUT_MATCHERS: readonly string[] = Object.freeze([
   '[type="password" i]',
   '[type="tel" i]',
+  // CSRF / anti-forgery tokens and server state: never shown to the user, so nothing is lost by withholding
+  // them, and an explicit un-mark (a stray copied `.bugsee-unmask`) must not expose a session-bound secret.
+  '[type="hidden" i]',
   '[autocomplete*="password" i]',
   '[autocomplete*="cc-" i]',
   '[autocomplete~="one-time-code" i]',

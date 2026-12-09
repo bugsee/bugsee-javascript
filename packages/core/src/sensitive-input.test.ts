@@ -36,6 +36,7 @@ describe('the shared sensitive-input definition', () => {
     expect([...SENSITIVE_INPUT_MATCHERS]).toStrictEqual([
       '[type="password" i]',
       '[type="tel" i]',
+      '[type="hidden" i]',
       '[autocomplete*="password" i]',
       '[autocomplete*="cc-" i]',
       '[autocomplete~="one-time-code" i]',
@@ -51,6 +52,8 @@ describe('the shared sensitive-input definition', () => {
     ['password field', { type: 'password' }],
     ['UPPERCASE password field', { type: 'PASSWORD' }],
     ['phone field', { type: 'tel' }],
+    ['hidden (CSRF / anti-forgery token) field', { type: 'hidden' }],
+    ['UPPERCASE hidden field', { type: 'HIDDEN' }],
     ['new-password autocomplete', { autocomplete: 'new-password' }],
     ['uppercase card number', { autocomplete: 'CC-NUMBER' }],
     ['token-list one-time-code', { autocomplete: 'webauthn one-time-code' }],
@@ -80,6 +83,7 @@ describe('the shared sensitive-input definition', () => {
     ['password', { type: 'password' }],
     ['PASSWORD (case-insensitive)', { type: 'PASSWORD' }],
     ['tel', { type: 'tel' }],
+    ['hidden', { type: 'hidden' }],
   ])('classifies a %s field with NO matches() method as sensitive', (_label, node) => {
     expect(isSensitiveInput(node)).toBe(true);
   });
