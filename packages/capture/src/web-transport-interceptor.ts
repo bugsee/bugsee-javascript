@@ -1,5 +1,6 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { throwingBase } from './wrapper-probe';
 
 // WebTransport capture SOURCE. WebTransport is browser + Deno, so the wrap installs
 // only when it exists. Each session is instrumented at creation by replacing the constructor with a
@@ -65,14 +66,23 @@ class WebTransportInterceptor extends InterceptorBase<Record<NetworkStage, Netwo
       return;
     }
     this.#original = original;
+    this.#target.set(this.#subclass(original));
+    // The constructor's `super(...)` (a URL the browser refuses): the SDK's frame, never the grouping location.
+    this.silently(() =>
+      markSdkWrapper(
+        (thrower) => new (this.#subclass(throwingBase<WTConstructor>(thrower)))('about:blank'),
+      ),
+    );
+  }
+
+  #subclass(original: WTConstructor): WTConstructor {
     const self = this;
-    const wrapped = class extends original {
+    return class extends original {
       constructor(url: string, options?: unknown) {
         super(url, options);
         self.#instrument(this, String(url));
       }
     };
-    this.#target.set(wrapped);
   }
 
   protected override onDeactivate(): void {

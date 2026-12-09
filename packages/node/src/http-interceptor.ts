@@ -1,7 +1,13 @@
 import { Buffer } from 'node:buffer';
 import http from 'node:http';
 import https from 'node:https';
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import {
+  byteView,
+  type Interceptor,
+  InterceptorBase,
+  markSdkWrapper,
+  messageText,
+} from '@bugsee/core';
 import type { NetworkEvent, NetworkStage, NoBodyReason } from '@bugsee/protocol';
 
 // Node-native HTTP capture SOURCE (mechanism 'http'). Wraps node:http and node:https
@@ -13,11 +19,10 @@ import type { NetworkEvent, NetworkStage, NoBodyReason } from '@bugsee/protocol'
 // lexically-scoped `request`, not the patched `exports.request`. This is a @bugsee/node source folded
 // into capture's NetworkInterceptor umbrella via installNetworkCapture({ additionalSources }).
 
-/** A node:http-like ClientRequest: the `response`/`error` events we observe + the body-writing methods
- * (`write`/`end`) we wrap per-instance to capture the OUTGOING request body. */
+/** A node:http-like ClientRequest: the `emit` we wrap per-instance to observe its `response`/`error` events + the body-writing
+ * methods (`write`/`end`) we wrap per-instance to capture the OUTGOING request body. */
 interface ClientRequest {
-  on(event: string, listener: (arg: unknown) => void): unknown;
-  listenerCount(event: string): number;
+  emit(event: unknown, ...args: unknown[]): unknown;
   write(...args: unknown[]): unknown;
   end(...args: unknown[]): unknown;
 }
@@ -130,49 +135,59 @@ const headerValueCI = (headers: Record<string, string>, name: string): string | 
 // A body chunk from node:http write/end/push is a string, a Buffer, or any ArrayBufferView (Uint8Array,
 // etc.). Copy a view's RAW bytes (don't String() it — that would capture "104,105" instead of the
 // bytes); a string is encoded with its declared encoding (default utf8). Never mutates the input.
-const chunkToBuffer = (chunk: unknown, encoding: unknown): Buffer => {
-  if (Buffer.isBuffer(chunk)) {
-    return chunk;
+// Round 20: the bytes are located through the INTRINSIC getters (`byteView`), never the chunk's own `buffer`/`byteOffset`/
+// `byteLength`/`length` (a subclass that lies threw a RangeError out of the application's `req.write`; a Buffer whose own `length`
+// said 0 slipped past the cap), and copied only when they fit in `room` (`undefined`: they do not). Throws on a chunk that is neither
+// a string nor bytes (node refuses one too; an object with the Buffer prototype has no bytes, and is never read).
+const chunkToBuffer = (chunk: unknown, encoding: unknown, room: number): Buffer | undefined => {
+  let bytes: Uint8Array | undefined = byteView(chunk);
+  if (bytes === undefined) {
+    if (typeof chunk !== 'string') throw new TypeError('not a body chunk');
+    bytes = Buffer.from(
+      chunk,
+      typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8',
+    );
   }
-  if (ArrayBuffer.isView(chunk)) {
-    return Buffer.from(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-  }
-  return Buffer.from(
-    String(chunk),
-    typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8',
-  );
+  return bytes.length > room ? undefined : Buffer.from(bytes);
 };
 
 interface BodyAccumulator {
-  /** Observe a body chunk (null/undefined and anything after the cap is ignored). */
+  /** Observe a body chunk (null/undefined and anything after the cap is ignored). Never throws: it runs inside the app's call. */
   add(chunk: unknown, encoding: unknown): void;
-  /** size_too_large if over cap; undefined if there was no body; else the decoded `{ body }`. */
+  /** size_too_large if over cap, cant_read_data if a chunk could not be read; undefined if there was no body; else the `{ body }`. */
   result(): { body?: string; reason?: NoBodyReason } | undefined;
 }
 
-// Accumulate body chunks up to a byte cap; over-cap drops the whole body (size_too_large). Shared by
-// the request (write/end) and response (push) observers.
+// Accumulate body chunks up to a byte cap; over-cap drops the whole body (size_too_large), and so does a chunk that cannot be read
+// (cant_read_data: the rest would be a body with a hole in it). Shared by the request (write/end) and response (push) observers.
 const createBodyAccumulator = (maxBytes: number): BodyAccumulator => {
   const chunks: Buffer[] = [];
   let total = 0;
-  let overCap = false;
+  let dropped: NoBodyReason | undefined;
   return {
     add(chunk, encoding) {
-      if (overCap || chunk === null || chunk === undefined) {
+      if (dropped !== undefined || chunk === null || chunk === undefined) {
         return;
       }
-      const buf = chunkToBuffer(chunk, encoding);
-      total += buf.length;
-      if (total > maxBytes) {
-        overCap = true;
+      let buf: Buffer | undefined;
+      try {
+        buf = chunkToBuffer(chunk, encoding, maxBytes - total);
+      } catch {
+        dropped = 'cant_read_data';
+        chunks.length = 0;
+        return;
+      }
+      if (buf === undefined) {
+        dropped = 'size_too_large';
         chunks.length = 0; // the whole body is over-cap
         return;
       }
+      total += buf.length;
       chunks.push(buf);
     },
     result() {
-      if (overCap) {
-        return { reason: 'size_too_large' };
+      if (dropped !== undefined) {
+        return { reason: dropped };
       }
       if (chunks.length === 0) {
         return undefined;
@@ -203,12 +218,20 @@ interface Patch {
   original: RequestFn;
 }
 
-/** node's `AbortSignal`-driven cancellation: `AbortError`, code `ABORT_ERR`. */
-const isAbortError = (error: unknown): boolean =>
-  typeof error === 'object' &&
-  error !== null &&
-  ((error as { name?: unknown }).name === 'AbortError' ||
-    (error as { code?: unknown }).code === 'ABORT_ERR');
+/** node's `AbortSignal`-driven cancellation: `AbortError`, code `ABORT_ERR`. Never throws (round 22: it reads the application's value
+ * inside the SDK's 'error' listener, which runs before the application's own; a throwing `name`/`code` getter or a revoked Proxy is
+ * not an abort). */
+const isAbortError = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) return false;
+  try {
+    return (
+      (error as { name?: unknown }).name === 'AbortError' ||
+      (error as { code?: unknown }).code === 'ABORT_ERR'
+    );
+  } catch {
+    return false;
+  }
+};
 
 class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEvent>> {
   readonly name = 'node-http';
@@ -249,6 +272,26 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
         module[key] = this.#wrap(original, secure);
       }
     }
+    // Each wrapper's call of node's own function is the top frame of what node throws for the application's arguments (an invalid
+    // URL, a chunk of the wrong type): the SDK's, never the grouping location, even bundled with the application. Probed over a
+    // thrower, which throws before the wrapper reads or emits anything.
+    markSdkWrapper((thrower) => this.#wrap(thrower as unknown as RequestFn, false)());
+    markSdkWrapper((thrower) => this.#probeBody(thrower).write());
+    markSdkWrapper((thrower) => this.#probeBody(thrower).end());
+    // The emit wrapper is on the stack of what node's own emit throws (an error nobody handles, a throwing application listener).
+    markSdkWrapper((thrower) => {
+      const req = { emit: thrower } as unknown as ClientRequest;
+      const ignoreEvent = (): void => {};
+      this.#observeEmit(req, { response: ignoreEvent, error: ignoreEvent });
+      return req.emit('error');
+    });
+  }
+
+  /** A throwaway request whose write/end are `thrower`, with the body wrappers on: no chunk, so nothing is ever captured. */
+  #probeBody(thrower: unknown): ClientRequest {
+    const req = { write: thrower, end: thrower } as unknown as ClientRequest;
+    this.#captureRequestBody(req, '', '', '', {});
+    return req;
   }
 
   protected override onDeactivate(): void {
@@ -261,7 +304,16 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
   #wrap(original: RequestFn, secure: boolean): RequestFn {
     return (...args: unknown[]) => {
       const req = original(...args); // always call through, unchanged
-      const { url, method, headers } = resolveRequest(args, secure);
+      // Round 22: the arguments are the application's, read a second time here (node read them first). One that cannot be read now (a
+      // getter that throws, a header value whose toString throws) leaves the request uncaptured: never a throw out of `http.request`
+      // for a request that is already on its way.
+      let resolved: ReturnType<typeof resolveRequest>;
+      try {
+        resolved = resolveRequest(args, secure);
+      } catch {
+        return req;
+      }
+      const { url, method, headers } = resolved;
       if (this.#isInternal(url, headers)) {
         return req; // the SDK's own traffic — pass through without capturing
       }
@@ -280,52 +332,87 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
       if (this.#captureBodies) {
         this.#captureRequestBody(req as ClientRequest, id, url, method, headers);
       }
-      (req as ClientRequest).on('response', (response) => {
-        const res = response as IncomingMessage;
-        const resHeaders = normalizeHeaders(res.headers);
-        this.emit('complete', {
-          timestamp: this.#now(),
-          id,
-          sequence: id,
-          mechanism: 'http',
-          url,
-          method,
-          type: 'complete',
-          status: res.statusCode,
-          statusText: res.statusMessage,
-          custom: {
-            headers: resHeaders,
-            timings: { duration: this.#now() - startedAt },
-          },
-        });
-        if (this.#captureBodies) {
-          this.#captureResponseBody(res, id, url, method, resHeaders);
-        }
-      });
-      (req as ClientRequest).on('error', (error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        // A request the caller cancelled (`signal`/AbortController) is an ABORT, not a failure.
-        const stage = isAbortError(error) ? 'abort' : 'error';
-        this.emit(stage, {
-          timestamp: this.#now(),
-          id,
-          sequence: id,
-          mechanism: 'http',
-          url,
-          method,
-          type: stage,
-          customError: message,
-          custom: { error: message },
-        });
-        // Transparency: a ClientRequest that emits 'error' with no listener THROWS (→
-        // uncaughtException). Capturing must not change that — if ours is the only 'error' listener
-        // (the app installed none), re-raise so the request still fails exactly as uninstrumented.
-        if ((req as ClientRequest).listenerCount('error') <= 1) {
-          throw error;
-        }
+      this.#observeEmit(req as ClientRequest, {
+        response: (response) => {
+          const res = response as IncomingMessage;
+          const resHeaders = normalizeHeaders(res.headers);
+          this.emit('complete', {
+            timestamp: this.#now(),
+            id,
+            sequence: id,
+            mechanism: 'http',
+            url,
+            method,
+            type: 'complete',
+            status: res.statusCode,
+            statusText: res.statusMessage,
+            custom: {
+              headers: resHeaders,
+              timings: { duration: this.#now() - startedAt },
+            },
+          });
+          if (this.#captureBodies) {
+            this.#captureResponseBody(res, id, url, method, resHeaders);
+          }
+        },
+        error: (error) => {
+          // `messageText` reads the value guarded (a throwing getter, a revoked Proxy: its fallback) and bounds it (a 50 MB message
+          // was copied whole into the event).
+          const message = messageText(error);
+          // A request the caller cancelled (`signal`/AbortController) is an ABORT, not a failure.
+          const stage = isAbortError(error) ? 'abort' : 'error';
+          this.emit(stage, {
+            timestamp: this.#now(),
+            id,
+            sequence: id,
+            mechanism: 'http',
+            url,
+            method,
+            type: stage,
+            customError: message,
+            custom: { error: message },
+          });
+        },
       });
       return req;
     };
+  }
+
+  /**
+   * Observes the request's `response` / `error` events through its OWN `emit` (wrapped per instance), adding NO listener. Round 23:
+   * the SDK's listeners decided "does the application listen?" from a count read INSIDE the listener, and an application listener
+   * added with `prependOnceListener` had already run and removed itself — the SDK drained a response the application was reading and
+   * re-raised an error it had handled. With no listener of ours, node itself decides both exactly as uninstrumented: it drains a
+   * response nobody listens for (`if (!req.emit('response', res)) res._dump()`), throws an error nobody handles, and `emit` returns
+   * what it returns without the SDK. The observers run BEFORE the application's listeners and never throw into the emit (an
+   * unreadable value is left uncaptured). A request whose `emit` cannot be wrapped (not a function, frozen) is left uncaptured.
+   */
+  #observeEmit(
+    req: ClientRequest,
+    observers: { response: (arg: unknown) => void; error: (arg: unknown) => void },
+  ): void {
+    try {
+      const original = req.emit;
+      if (typeof original !== 'function') return;
+      // `original` is read now: a prototype `emit` patched AFTER this request exists (a later APM agent) is shadowed on it by this
+      // own wrapper, which calls the emit the request had when it was made. The receiver is the caller's (`this`), not `req`.
+      setOwnMethod(
+        req,
+        'emit',
+        function emit(this: unknown, event: unknown, ...args: unknown[]): unknown {
+          if (event === 'response' || event === 'error') {
+            try {
+              observers[event](args[0]);
+            } catch {
+              // uncaptured
+            }
+          }
+          return Reflect.apply(original, this, [event, ...args]);
+        },
+      );
+    } catch {
+      // the request refuses the wrap: uncaptured
+    }
   }
 
   // Emit a body OVERRIDE amendment (same id) carrying the headers (so F.1's Content-Type gate works)
@@ -379,21 +466,27 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
         this.#emitBodyAmendment('before', id, url, method, headers, result);
       }
     };
-    const originalWrite = req.write.bind(req);
-    const originalEnd = req.end.bind(req);
-    req.write = (...args: unknown[]): unknown => {
-      acc.add(args[0], args[1]);
-      return originalWrite(...args);
-    };
-    req.end = (...args: unknown[]): unknown => {
-      // end() may be called as end(), end(cb), end(chunk[, encoding][, cb]) — only a non-function first
-      // arg is a body chunk.
-      if (typeof args[0] !== 'function') {
+    // A request that refuses the wrap (cannot take a new property, a read-only write/end) keeps its body uncaptured: never a throw
+    // out of `http.request` for a request that is already on its way.
+    try {
+      const originalWrite = req.write.bind(req);
+      const originalEnd = req.end.bind(req);
+      setOwnMethod(req, 'write', (...args: unknown[]): unknown => {
         acc.add(args[0], args[1]);
-      }
-      finalize();
-      return originalEnd(...args);
-    };
+        return originalWrite(...args);
+      });
+      setOwnMethod(req, 'end', (...args: unknown[]): unknown => {
+        // end() may be called as end(), end(cb), end(chunk[, encoding][, cb]) — only a non-function first
+        // arg is a body chunk.
+        if (typeof args[0] !== 'function') {
+          acc.add(args[0], args[1]);
+        }
+        finalize();
+        return originalEnd(...args);
+      });
+    } catch {
+      // the request refuses the wrap: its body is uncaptured
+    }
   }
 
   // Capture the RESPONSE body by PASSIVELY wrapping the IncomingMessage's own `push` (the producer hook
@@ -418,7 +511,7 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
     const acc = createBodyAccumulator(this.#maxBodyBytes);
     let finalized = false;
     const originalPush = res.push.bind(res);
-    res.push = (chunk: unknown, enc?: unknown): boolean => {
+    setOwnMethod(res, 'push', (chunk: unknown, enc?: unknown): boolean => {
       if (chunk === null) {
         if (!finalized) {
           finalized = true;
@@ -431,8 +524,28 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
         acc.add(chunk, enc);
       }
       return originalPush(chunk, enc);
-    };
+    });
   }
+}
+
+/**
+ * Put the SDK's per-instance wrapper of a method on `owner` without it showing: an object that inherits the method gets an own
+ * NON-enumerable, writable, configurable property, so `Object.keys`, a spread, `JSON.stringify` and `util.inspect` list exactly what
+ * they list uninstrumented, and the application can still replace or delete it. An OWN property already there (an application's
+ * own wrap) is assigned, keeping its attributes (an enumerable one stays listed, as it was). Throws where an assignment would: a
+ * read-only property, an object that cannot take a new one; every caller leaves that object uncaptured.
+ */
+function setOwnMethod(owner: object, key: string, method: unknown): void {
+  if (Object.getOwnPropertyDescriptor(owner, key) !== undefined) {
+    (owner as Record<string, unknown>)[key] = method;
+    return;
+  }
+  Object.defineProperty(owner, key, {
+    value: method,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
 }
 
 export function createNodeHttpInterceptor(

@@ -19,7 +19,39 @@ class TestInterceptor extends InterceptorBase<Stages> {
   fireTick(n: number): void {
     this.emit('tick', n);
   }
+  fireSilently(run: () => void): void {
+    this.silently(run);
+  }
+  get isSilent(): boolean {
+    return this.silent;
+  }
 }
+
+describe('InterceptorBase — silently (a probe through its own wrapper reaches no listener)', () => {
+  it('mutes emit for the duration of the run, nested too, and restores it after (also after a throw)', () => {
+    const ic = new TestInterceptor();
+    const seen: number[] = [];
+    ic.on('tick', (n) => seen.push(n));
+    ic.fireTick(1);
+    ic.fireSilently(() => {
+      ic.fireTick(2);
+      ic.fireSilently(() => ic.fireTick(3));
+      ic.fireTick(4); // still muted: the outer run has not ended
+    });
+    ic.fireTick(5);
+    expect(() =>
+      ic.fireSilently(() => {
+        throw new Error('probe');
+      }),
+    ).toThrow('probe');
+    ic.fireTick(6);
+    expect(seen).toEqual([1, 5, 6]);
+    const states: boolean[] = [ic.isSilent];
+    ic.fireSilently(() => states.push(ic.isSilent));
+    states.push(ic.isSilent);
+    expect(states).toEqual([false, true, false]);
+  });
+});
 
 describe('InterceptorBase — explicit start/stop activation', () => {
   it('activates on start() and deactivates on stop()', () => {

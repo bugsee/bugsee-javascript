@@ -1,4 +1,10 @@
-import { type Interceptor, InterceptorBase, isErrorLike, stringField } from '@bugsee/core';
+import {
+  type Interceptor,
+  InterceptorBase,
+  isErrorLike,
+  markSdkWrapper,
+  stringField,
+} from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
 import { readSyncRequestBody } from './network-body';
 
@@ -118,6 +124,10 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
     }
     this.#original = original;
     this.#target.set(this.#wrap(original));
+    // The wrapper's call of the native sendBeacon (a URL it refuses): the SDK's frame, never the grouping location.
+    this.silently(() =>
+      markSdkWrapper((thrower) => this.#wrap(thrower as never).call(undefined, 'about:blank')),
+    );
   }
 
   protected override onDeactivate(): void {
@@ -165,6 +175,7 @@ class SendBeaconInterceptor extends InterceptorBase<Record<NetworkStage, Network
   }
 
   #emitBefore(url: unknown, data: unknown): BeaconState | undefined {
+    if (this.silent) return undefined; // the probe of this wrapper (see onActivate): no id, no clock read, nothing captured
     const href = String(url);
     // The body reader never consumes the payload: a string is taken verbatim and URLSearchParams is
     // serialized (each with the Content-Type the runtime implies on the wire); anything else — Blob,

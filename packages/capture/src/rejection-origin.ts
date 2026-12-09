@@ -9,6 +9,7 @@
 // every failure of our own degrades to the native behaviour.
 //
 // Runtime-portable: runtime globals are reached only through the injected `global`; no DOM or `node:*` types.
+import { markSdkWrapper } from '@bugsee/core';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
 
 type CaptureStackTrace = (target: object, constructorOpt: (...args: never[]) => unknown) => void;
@@ -21,8 +22,6 @@ export interface RejectionOriginOptions {
   hasFrames?: (stack: string) => boolean;
   /** `Error.captureStackTrace` where the engine has it. `null`: not available. Default: the realm's own. */
   captureStackTrace?: CaptureStackTrace | null;
-  /** Cap on captured call sites per minute; the rejection passes through untouched beyond it. Default 200. */
-  maxCapturesPerMinute?: number;
   /** How many primitive reasons are remembered. Default 64. */
   ringSize?: number;
   /** How long a primitive reason is remembered. Default 30 000 ms. */
@@ -78,7 +77,6 @@ export function installRejectionOrigins(
           : null
         : options.captureStackTrace;
     const now = options.now ?? Date.now;
-    const maxPerMinute = options.maxCapturesPerMinute ?? 200;
     const ringSize = Math.max(1, options.ringSize ?? 64);
     const ringTtl = options.ringTtlMs ?? 30_000;
 
@@ -86,8 +84,6 @@ export function installRejectionOrigins(
     const byPromise = new WeakMap<object, AsyncOrigin>();
     const ring = new Map<string, { origin: AsyncOrigin; at: number }>();
     let active = true;
-    let windowStart = now();
-    let used = 0;
 
     const keyOf = (reason: unknown): string =>
       `${typeof reason}:${String(reason).slice(0, KEY_LIMIT)}`;
@@ -128,13 +124,12 @@ export function installRejectionOrigins(
       if (!active) return undefined;
       try {
         if (!recordable(reason)) return undefined;
-        const t = now();
-        if (t - windowStart >= 60_000) {
-          windowStart = t;
-          used = 0;
-        }
-        if (used >= maxPerMinute) return undefined;
-        used++;
+        // EVERY stackless rejection is recorded, with no per-minute budget: past one, the rest were located by a marker frame, so one
+        // site signed two ways (two issues, and a flood-control burst of each). Measured on Node 22 (round 14): +2.4 µs (a shallow
+        // stack) to +4.6 µs (40 frames) per stackless rejection in a tight loop; sustained at ~4,350/s for 20 s, 2.0% of a core
+        // (shallow) and 3.3% (40 frames), against 0.8% / 0.9% with the old cap and 0.6% / 0.7% with no hook. An origin lives in a WeakMap tied to its reason or promise (a primitive's in the bounded ring), so memory stays flat, EXCEPT
+        // with DevTools/CDP attached (developer mode), where each retained reason keeps its call site: about 360 B per rejection
+        // (72 MB per 200,000, against 8.7 MB with the cap).
         const holder: { stack?: string } = {};
         let skip = 0;
         if (capture !== null) capture(holder, boundary);
@@ -155,41 +150,50 @@ export function installRejectionOrigins(
     const nativeWithResolvers = (Native as unknown as { withResolvers?: Fn }).withResolvers;
     const receiver = (self: unknown): unknown => (self === proxy ? Native : self);
 
-    const reject: Fn = function rejectWithOrigin(this: unknown, reason: unknown): unknown {
-      const origin = record('Promise.reject', reason, rejectWithOrigin);
-      const promise = Reflect.apply(nativeReject, receiver(this), [reason]);
-      if (origin !== undefined && isObject(promise)) byPromise.set(promise, origin);
-      return promise;
-    };
+    // Each wrapper below calls the native function from ONE place, where the native refusal of a bad argument is raised
+    // (`Promise.all(undefined)`, `p.catch(Promise.reject)`): built by a factory over the function it calls, so the probe at the end
+    // runs the very same code over a thrower and registers that place as the SDK's own.
+    const makeReject = (impl: Fn): Fn =>
+      function rejectWithOrigin(this: unknown, reason: unknown): unknown {
+        const origin = record('Promise.reject', reason, rejectWithOrigin);
+        const promise = Reflect.apply(impl, receiver(this), [reason]);
+        if (origin !== undefined && isObject(promise)) byPromise.set(promise, origin);
+        return promise;
+      };
+    const reject = makeReject(nativeReject);
 
     Object.defineProperty(reject, 'name', { value: 'reject', configurable: true });
     Object.defineProperty(reject, 'length', { value: 1, configurable: true });
 
+    const makeRejectResolver = (impl: (reason: unknown) => void, promise: unknown) =>
+      function rejectResolver(reason: unknown): void {
+        const origin = record('Promise.withResolvers', reason, rejectResolver);
+        if (origin !== undefined && isObject(promise)) byPromise.set(promise, origin);
+        impl(reason);
+      };
+    const makeWithResolvers = (impl: Fn): Fn =>
+      function withResolversWithOrigin(this: unknown): unknown {
+        const resolvers = Reflect.apply(impl, receiver(this), []) as {
+          promise: unknown;
+          reject: (reason: unknown) => void;
+        };
+        resolvers.reject = makeRejectResolver(resolvers.reject, resolvers.promise);
+        return resolvers;
+      };
     const withResolvers: Fn | undefined =
       typeof nativeWithResolvers === 'function'
-        ? function withResolversWithOrigin(this: unknown): unknown {
-            const resolvers = Reflect.apply(nativeWithResolvers, receiver(this), []) as {
-              promise: unknown;
-              reject: (reason: unknown) => void;
-            };
-            const nativeRejectFn = resolvers.reject;
-            resolvers.reject = function rejectResolver(reason: unknown): void {
-              const origin = record('Promise.withResolvers', reason, rejectResolver);
-              if (origin !== undefined && isObject(resolvers.promise))
-                byPromise.set(resolvers.promise, origin);
-              nativeRejectFn(reason);
-            };
-            return resolvers;
-          }
+        ? makeWithResolvers(nativeWithResolvers)
         : undefined;
 
+    const makeForwarder = (value: Fn): Fn =>
+      function (this: unknown, ...args: unknown[]): unknown {
+        return Reflect.apply(value, receiver(this), args);
+      };
     const wrapped = new Map<PropertyKey, unknown>();
     const forward = (key: PropertyKey, value: Fn): Fn => {
       let f = wrapped.get(key) as Fn | undefined;
       if (f === undefined || (f as unknown as { target: Fn }).target !== value) {
-        f = function (this: unknown, ...args: unknown[]): unknown {
-          return Reflect.apply(value, receiver(this), args);
-        };
+        f = makeForwarder(value);
         Object.defineProperty(f, 'target', { value, enumerable: false });
         // Look like the native static: `all.name === 'all'`, same arity.
         Object.defineProperty(f, 'name', { value: String(key), configurable: true });
@@ -202,12 +206,11 @@ export function installRejectionOrigins(
     const proxy: PromiseConstructor = new Proxy(Native, {
       construct(target, args, newTarget) {
         const executor = args[0];
-        if (typeof executor !== 'function') return Reflect.construct(target, args, newTarget);
-        // The ENGINE constructs subclass promises itself (`then` on a subclass, `Subclass.reject/withResolvers`) with a native executor of its
-        // own: its `reject` is the engine's, not the application's, so it is not instrumented (and would record a frameless call site).
-        if (newTarget !== proxy && isNativeFunction(executor)) {
-          return Reflect.construct(target, args, newTarget);
-        }
+        // Not a function: the native constructor refuses it. The ENGINE constructs subclass promises itself (`then` on a subclass,
+        // `Subclass.reject/withResolvers`) with a native executor of its own: its `reject` is the engine's, not the application's, so it
+        // is not instrumented (and would record a frameless call site). Neither is wrapped.
+        const instrument =
+          typeof executor === 'function' && (newTarget === proxy || !isNativeFunction(executor));
         let recorded: AsyncOrigin | undefined;
         let promise: object | undefined;
         const instrumented = (
@@ -222,7 +225,13 @@ export function installRejectionOrigins(
             }
             rejectNative(reason);
           });
-        promise = Reflect.construct(target, [instrumented, ...args.slice(1)], newTarget) as object;
+        // ONE construction site for every executor, so the probe below (which goes through it) registers it: the native constructor's
+        // refusal of a non-function executor is raised right here too, and must not be the application's frame either.
+        promise = Reflect.construct(
+          target,
+          instrument ? [instrumented, ...args.slice(1)] : args,
+          newTarget,
+        ) as object;
         if (recorded !== undefined) byPromise.set(promise, recorded);
         return promise;
       },
@@ -246,6 +255,28 @@ export function installRejectionOrigins(
 
     global.Promise = proxy;
     if (global.Promise !== proxy) return undefined;
+    // Its construct trap and executor wrapper sit on the stack of whatever an application does inside `new Promise(...)`: registered
+    // as the SDK's own (core's one wrapper-probe API), so a crash frame there is never the user's, even bundled with the application.
+    markSdkWrapper((thrower) => {
+      // The probe's promise rejects (the thrower throws in its executor): handled here, so it never reaches `unhandledrejection`.
+      Reflect.apply(Native.prototype.then, new proxy(thrower as never), [
+        undefined,
+        () => undefined,
+      ]);
+    });
+    // The statics' wrappers, each over a thrower. The reason is an Error of this realm, which `record` turns away before the capture
+    // budget or the reason ring is touched: the probe leaves no trace.
+    const probeReason = new Error('bugsee wrapper probe');
+    markSdkWrapper((thrower) =>
+      Reflect.apply(makeReject(thrower as unknown as Fn), Native, [probeReason]),
+    );
+    markSdkWrapper((thrower) =>
+      makeRejectResolver(thrower as unknown as Fn, undefined)(probeReason),
+    );
+    markSdkWrapper((thrower) =>
+      Reflect.apply(makeWithResolvers(thrower as unknown as Fn), Native, []),
+    );
+    markSdkWrapper((thrower) => Reflect.apply(makeForwarder(thrower as unknown as Fn), Native, []));
 
     const lookup = (reason: unknown): AsyncOrigin | undefined => {
       if (isObject(reason)) return byReason.get(reason);
@@ -266,6 +297,10 @@ export function installRejectionOrigins(
             const found = lookup(current);
             if (found !== undefined || !isObject(current)) return found;
             current = (current as { cause?: unknown }).cause;
+            // Only an OBJECT cause is followed: it is found by identity. A primitive (or absent) cause is looked up by its TEXT, which
+            // would hand any value whose cause is `'timeout'` / `0` / `undefined` the call site of an unrelated `reject('timeout')` /
+            // `reject(0)` / `reject(undefined)` (a primitive REASON is still found at depth 0, by its own key).
+            if (!isObject(current)) return undefined;
           }
         } catch {
           // a hostile or revoked reason: no origin

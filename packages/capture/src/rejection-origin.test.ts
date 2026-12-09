@@ -1,3 +1,4 @@
+import { buildCrashJson, type CrashJson, parseV8Stack } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
 import {
@@ -226,6 +227,15 @@ describe('installRejectionOrigins — recording', () => {
     expect(recorder?.originOfPromise(p)).toBe(recorder?.originOf('later reason'));
   });
 
+  it("a native executor the APPLICATION passes (a bound function) is instrumented: only the engine's own constructions are skipped", () => {
+    const { recorder, global } = install();
+    function appRejects(_resolve: unknown, reject: (r: unknown) => void): void {
+      reject('bound reason');
+    }
+    swallow(new global.Promise(appRejects.bind(null) as never));
+    expect(recorder?.originOf('bound reason')).toBeDefined();
+  });
+
   it('withResolvers().reject records too', () => {
     const { recorder, global } = install();
     const withResolvers = (
@@ -389,16 +399,17 @@ describe('installRejectionOrigins — adoptPromise and budget', () => {
     expect(() => recorder?.adoptPromise(derived, {})).not.toThrow();
   });
 
-  it('records at most `maxCapturesPerMinute` per minute, then resumes', () => {
-    let t = 0;
-    const { recorder, global } = install({ maxCapturesPerMinute: 2, now: () => t });
-    for (const reason of ['a', 'b', 'c']) swallow(global.Promise.reject(reason));
-    expect(recorder?.originOf('a')).toBeDefined();
-    expect(recorder?.originOf('b')).toBeDefined();
-    expect(recorder?.originOf('c')).toBeUndefined(); // over budget: the rejection still happened
-    t = 60_000;
-    swallow(global.Promise.reject('d'));
-    expect(recorder?.originOf('d')).toBeDefined();
+  // No per-minute budget: past one, a site's rejections were located by a marker frame instead, so one bug signed two ways and flood
+  // control let a burst of each through. An origin lives in a WeakMap tied to its reason or promise, so a flood holds no extra memory.
+  it('records EVERY rejection however many arrive in a minute: one site always signs one way', () => {
+    const { recorder, global } = install({ now: () => 0 });
+    const reasons = Array.from({ length: 1000 }, (_, i) => ({ i }));
+    for (const reason of reasons) swallow(global.Promise.reject(reason));
+    expect(reasons.every((reason) => recorder?.originOf(reason) !== undefined)).toBe(true);
+    const sites = new Set(
+      reasons.map((reason) => stackOfOrigin(recorder?.originOf(reason)).split('\n')[1]),
+    );
+    expect(sites.size).toBe(1);
   });
 
   it('arm() and probeStack exist for the recorder contract and do nothing', () => {
@@ -678,13 +689,64 @@ describe('installRejectionOrigins — review hardening', () => {
 });
 
 describe('installRejectionOrigins — cause chain and statics cache', () => {
-  it('walks the cause chain three levels, through a primitive end', () => {
+  it('walks the cause chain three levels to an OBJECT cause that was recorded', () => {
     const { recorder, global } = install();
-    swallow(global.Promise.reject('deep'));
-    const origin = recorder?.originOf('deep');
+    const deep = { code: 'DEEP' };
+    swallow(global.Promise.reject(deep));
+    const origin = recorder?.originOf(deep);
     expect(origin).toBeDefined();
-    expect(recorder?.originOf({ cause: { cause: { cause: 'deep' } } })).toBe(origin);
-    expect(recorder?.originOf({ cause: { cause: { cause: { cause: 'deep' } } } })).toBeUndefined();
+    expect(recorder?.originOf({ cause: deep })).toBe(origin);
+    expect(recorder?.originOf({ cause: { cause: { cause: deep } } })).toBe(origin);
+    expect(recorder?.originOf({ cause: { cause: { cause: { cause: deep } } } })).toBeUndefined();
+  });
+
+  it('a PRIMITIVE cause ends the walk: equal text is not the same rejection (it would borrow an unrelated call site)', () => {
+    const { recorder, global } = install();
+    swallow(global.Promise.reject('timeout'));
+    swallow(global.Promise.reject(0));
+    swallow(global.Promise.reject(false));
+    // The rejections themselves are still located by their own reason.
+    expect(recorder?.originOf('timeout')).toBeDefined();
+    expect(recorder?.originOf(0)).toBeDefined();
+    const stripped = new Error('x', { cause: 'timeout' });
+    stripped.stack = '';
+    for (const value of [
+      { message: 'x', cause: 'timeout' },
+      stripped,
+      { cause: 0 },
+      { cause: false },
+      { cause: { cause: 'timeout' } },
+    ]) {
+      expect(recorder?.originOf(value)).toBeUndefined();
+    }
+  });
+
+  it('a value with NO cause never borrows the origin of a recorded `reject(undefined)` / `reject(null)`', () => {
+    const { recorder, global } = install();
+    swallow(global.Promise.reject(undefined));
+    swallow(global.Promise.reject(null));
+    // The rejection whose reason IS undefined / null is still located (its own key).
+    expect(recorder?.originOf(undefined)).toBeDefined();
+    expect(recorder?.originOf(null)).toBeDefined();
+    // Unrelated stackless values: an object without a cause, a TimeoutError-like, an Error, a function, a chain that ends without a cause.
+    expect(recorder?.originOf({})).toBeUndefined();
+    expect(recorder?.originOf({ name: 'TimeoutError', message: 'timed out' })).toBeUndefined();
+    expect(recorder?.originOf(new Error('x'))).toBeUndefined();
+    expect(recorder?.originOf(() => undefined)).toBeUndefined();
+    expect(recorder?.originOf({ cause: {} })).toBeUndefined();
+    // An explicit nullish cause is "no cause" (`new Error(m, { cause: undefined })`), not a reference to the recorded value.
+    expect(recorder?.originOf({ cause: undefined })).toBeUndefined();
+    expect(recorder?.originOf({ cause: null })).toBeUndefined();
+    expect(recorder?.originOf(new Error('x', { cause: undefined }))).toBeUndefined();
+  });
+
+  it('a wrapper whose cause IS a recorded OBJECT reason resolves to it', () => {
+    const { recorder, global } = install();
+    const inner = { code: 'E' };
+    swallow(global.Promise.reject(inner));
+    expect(recorder?.originOf(new Error('wrapped', { cause: inner }))).toBe(
+      recorder?.originOf(inner),
+    );
   });
 
   it('hands out the same forwarded static every time', () => {
@@ -750,5 +812,209 @@ describe('installRejectionOrigins — subclasses and engine-made promises', () =
     expect(global.Promise.all.name).toBe('all');
     expect(global.Promise.all.length).toBe(Native.all.length);
     expect(global.Promise.reject.name).toBe('reject');
+  });
+});
+
+// The hook's construct trap and its executor wrapper sit on the stack of everything an application does inside `new Promise(...)`.
+// Bundled into one file with the application, no path tells them apart, so the hook registers its own frame LOCATIONS at install
+// (a probe through its own proxy) and a crash frame there is never the user's, never the grouping location.
+describe("installRejectionOrigins — the hook's own frames are never the user's", () => {
+  const firstUserOf = (error: unknown): string | undefined =>
+    (buildCrashJson(error, { parseStack: parseV8Stack }) as CrashJson).exception.frames.find(
+      (f) => f.user,
+    )?.data?.member;
+
+  const memberUser = (error: unknown) =>
+    (buildCrashJson(error, { parseStack: parseV8Stack }) as CrashJson).exception.frames.map((f) => [
+      f.data?.member,
+      f.user,
+    ]);
+
+  it('an executor the engine cannot call (a class): the TypeError is raised in the hook, the first user frame is the caller', () => {
+    const { global } = install();
+    class NotCallable {}
+    let caught: unknown;
+    function appPassesAClass(): void {
+      const p = new global.Promise(NotCallable as unknown as () => void);
+      p.catch((e: unknown) => {
+        caught = e;
+      });
+    }
+    appPassesAClass();
+    return Promise.resolve().then(() => {
+      expect(caught).toBeInstanceOf(TypeError);
+      expect(firstUserOf(caught)).toBe('appPassesAClass');
+      const hook = memberUser(caught).filter(
+        ([m]) => m === 'instrumented' || m === 'Object.construct',
+      );
+      expect(hook.length).toBeGreaterThan(0);
+      expect(hook.every(([, user]) => user === false)).toBe(true);
+    });
+  });
+
+  it('an executor that is not a function (new Promise(5)): the native constructor refuses it through the trap, never the user frame', () => {
+    const { global } = install();
+    let caught: unknown;
+    function appPassesANumber(): void {
+      try {
+        new global.Promise(5 as unknown as () => void);
+      } catch (error) {
+        caught = error;
+      }
+    }
+    appPassesANumber();
+    expect(caught).toBeInstanceOf(TypeError);
+    // Never vacuous: the trap's own frame IS on the stack, between the engine's constructor and the application.
+    const trap = memberUser(caught).filter(([m]) => m === 'Object.construct');
+    expect(trap.length).toBe(1);
+    expect(trap.every(([, user]) => user === false)).toBe(true);
+    expect(firstUserOf(caught)).toBe('appPassesANumber');
+  });
+
+  // The statics the hook forwards (all / allSettled / any / race / resolve / try) and its own `reject` call the native one from one
+  // place each: the native refusal of a bad argument is raised right there, above the application's call.
+  describe('the forwarded statics and reject', () => {
+    function appCallsAll(P: PromiseConstructor): Promise<unknown> {
+      return P.all(undefined as never);
+    }
+    function appCallsRace(P: PromiseConstructor): Promise<unknown> {
+      return P.race(5 as never);
+    }
+    function appCallsAllSettled(P: PromiseConstructor): Promise<unknown> {
+      return P.allSettled(null as never);
+    }
+    function appCallsAny(P: PromiseConstructor): Promise<unknown> {
+      return P.any(7 as never);
+    }
+
+    it.each([
+      ['Promise.all(undefined)', appCallsAll],
+      ['Promise.race(5)', appCallsRace],
+      ['Promise.allSettled(null)', appCallsAllSettled],
+      ['Promise.any(7)', appCallsAny],
+    ])('%s: the first user frame is the application call, never the forwarding wrapper', async (_label, call) => {
+      const { global } = install();
+      const error = await call(global.Promise).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(memberUser(error)).toContainEqual([expect.stringMatching(/all|race|any/i), false]); // the wrapper IS on the stack
+      expect(firstUserOf(error)).toBe(call.name);
+    });
+
+    it('Promise.reject called without a receiver: the TypeError is raised in the wrapper, the first user frame is the caller', () => {
+      const { global } = install();
+      let caught: unknown;
+      function appCallsRejectUnbound(): void {
+        try {
+          Reflect.apply(global.Promise.reject, undefined, [new Error('x')]);
+        } catch (error) {
+          caught = error;
+        }
+      }
+      appCallsRejectUnbound();
+      expect(caught).toBeInstanceOf(TypeError);
+      expect(firstUserOf(caught)).toBe('appCallsRejectUnbound');
+    });
+
+    it('Promise.withResolvers called on a non-constructor: the TypeError is raised in the wrapper, the first user frame is the caller', () => {
+      const { global } = install();
+      let caught: unknown;
+      function appCallsWithResolversUnbound(): void {
+        try {
+          Reflect.apply(
+            (global.Promise as unknown as { withResolvers: () => unknown }).withResolvers,
+            5,
+            [],
+          );
+        } catch (error) {
+          caught = error;
+        }
+      }
+      appCallsWithResolversUnbound();
+      expect(caught).toBeInstanceOf(TypeError);
+      expect(firstUserOf(caught)).toBe('appCallsWithResolversUnbound');
+    });
+
+    it("a withResolvers reject whose native function throws: the resolver wrapper is never the user's frame", () => {
+      // The engine's own resolver never throws; one that does (an exhausted stack, an engine quirk) is raised in the wrapper.
+      function withResolvers(this: PromiseConstructor) {
+        const resolvers = (
+          Native as unknown as {
+            withResolvers(this: unknown): { promise: Promise<unknown>; resolve(v: unknown): void };
+          }
+        ).withResolvers.call(this);
+        return {
+          promise: resolvers.promise,
+          resolve: resolvers.resolve,
+          reject: () => {
+            throw new RangeError('resolver refused');
+          },
+        };
+      }
+      const throwing = new Proxy(Native, {
+        get: (t, k, r) => (k === 'withResolvers' ? withResolvers : Reflect.get(t, k, r)),
+      });
+      const { global } = install({}, { Promise: throwing, Error });
+      const r = (
+        global.Promise as unknown as { withResolvers: () => { reject(e: unknown): void } }
+      ).withResolvers();
+      let caught: unknown;
+      function appRejectsAResolver(): void {
+        try {
+          r.reject(new Error('x'));
+        } catch (error) {
+          caught = error;
+        }
+      }
+      appRejectsAResolver();
+      expect(caught).toBeInstanceOf(RangeError);
+      const members = memberUser(caught);
+      expect(members).toContainEqual([expect.stringMatching(/rejectResolver/), false]);
+      expect(members).toContainEqual(['appRejectsAResolver', true]);
+    });
+
+    it("p.catch(Promise.reject): the engine calls the wrapper; no frame of the hook is the user's", async () => {
+      const { global } = install();
+      const error = await global.Promise.reject(new Error('first'))
+        .catch(global.Promise.reject)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TypeError);
+      const frames = (buildCrashJson(error, { parseStack: parseV8Stack }) as CrashJson).exception
+        .frames;
+      const hook = frames.filter((f) => /rejection-origin\.ts/.test(f.trace));
+      expect(hook.length, JSON.stringify(frames)).toBeGreaterThan(0); // never vacuous: the wrapper IS on the stack
+      expect(
+        hook.every((f) => f.user === false),
+        JSON.stringify(frames),
+      ).toBe(true);
+    });
+  });
+
+  it('an error thrown in the application executor: the executor stays the first user frame', () => {
+    const { global } = install();
+    let caught: unknown;
+    function appExecutor(): void {
+      throw new Error('in executor');
+    }
+    new global.Promise(appExecutor).catch((e: unknown) => {
+      caught = e;
+    });
+    return Promise.resolve().then(() => {
+      expect(firstUserOf(caught)).toBe('appExecutor');
+    });
+  });
+
+  it("an Error made in an ordinary executor of the GLOBAL Promise is the user's all the way: only the hook's locations are registered", () => {
+    install();
+    let made: unknown;
+    function appMakes(): void {
+      new Promise<void>((resolve) => {
+        made = new Error('x');
+        resolve();
+      });
+    }
+    appMakes();
+    const frames = memberUser(made);
+    expect(frames[0]?.[1]).toBe(true); // the executor itself
+    expect(frames).toContainEqual(['appMakes', true]);
   });
 });

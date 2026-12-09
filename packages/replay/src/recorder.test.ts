@@ -811,3 +811,145 @@ describe('createReplayCaptureProvider — blocked-iframe guard on the emit path'
     expect(f.stop).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('createReplayCaptureProvider: probing the rrweb patches once the recorder runs', () => {
+  const setup = (blackout?: BlackoutGate) => {
+    const f = fakeRecord();
+    const { init } = fakeInit();
+    const order: string[] = [];
+    (f.record as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      order.push('record');
+      return f.stop;
+    });
+    // Probes at once (a loaded document), and says so.
+    const probePatches = vi.fn((done: () => void): (() => void) => {
+      order.push('probe');
+      done();
+      return () => order.push('cancel');
+    });
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+      probePatches,
+      ...(blackout !== undefined ? { blackout } : {}),
+    });
+    provider.init(init);
+    return { f, provider, probePatches, order };
+  };
+
+  it('probes once, right after the first recording started (its patches are in place), never again on a restart', () => {
+    const { provider, probePatches, order } = setup();
+    expect(probePatches).not.toHaveBeenCalled();
+    provider.start(options());
+    expect(order).toEqual(['record', 'probe']);
+    provider.checkout();
+    provider.startBlackout();
+    provider.stopBlackout();
+    provider.stop();
+    expect(probePatches).toHaveBeenCalledTimes(1);
+    expect(order).not.toContain('cancel'); // a probe that ran at once is never cancelled after
+  });
+
+  it('a recording ended while it was starting (a blackout begun from its opening events) is not probed; the next one is', () => {
+    const { f, provider, probePatches, order } = setup();
+    (f.record as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+      order.push('record');
+      provider.startBlackout();
+      return f.stop;
+    });
+    provider.start(options());
+    expect(f.stop).toHaveBeenCalledTimes(1); // the ended session's handle is stopped at once
+    expect(probePatches).not.toHaveBeenCalled();
+    provider.stopBlackout();
+    expect(order).toEqual(['record', 'record', 'probe']);
+  });
+
+  it('waits for a recording: blacked out at start, it probes when the blackout ends', () => {
+    const gate = createBlackoutState();
+    gate.start();
+    const { provider, probePatches, order } = setup(gate);
+    provider.start(options());
+    expect(probePatches).not.toHaveBeenCalled();
+    gate.end();
+    expect(order).toEqual(['record', 'probe']);
+  });
+
+  it('a recorder that did not start (no stop handle) is not probed; a throwing probe never stops the recording, nor is retried', () => {
+    const { f, provider, probePatches } = setup();
+    (f.record as ReturnType<typeof vi.fn>).mockImplementationOnce(() => undefined);
+    provider.start(options());
+    expect(probePatches).not.toHaveBeenCalled();
+    probePatches.mockImplementationOnce(() => {
+      throw new Error('probe');
+    });
+    expect(() => provider.checkout()).not.toThrow();
+    expect(f.record).toHaveBeenCalledTimes(2);
+    expect(probePatches).toHaveBeenCalledTimes(1);
+    provider.checkout();
+    expect(probePatches).toHaveBeenCalledTimes(1);
+  });
+
+  // A page still loading: the probe waits for `load` (and rrweb's own `load` work). A recording that ends first takes its patches with
+  // it, so the waiting probe is cancelled and the NEXT recording is probed instead; only a probe that RAN is final.
+  describe('a probe still waiting when its recording ends', () => {
+    const deferred = (blackout?: BlackoutGate) => {
+      const s = setup(blackout);
+      const pending: Array<{ done: () => void; cancel: ReturnType<typeof vi.fn> }> = [];
+      s.probePatches.mockImplementation((done) => {
+        s.order.push('probe');
+        const cancel = vi.fn(() => s.order.push('cancel'));
+        pending.push({ done, cancel });
+        return cancel;
+      });
+      return { ...s, pending };
+    };
+
+    it('a blackout begun and ended before it ran: cancelled, and the restarted recording is probed', () => {
+      const { provider, probePatches, order, pending } = deferred();
+      provider.start(options());
+      provider.startBlackout();
+      provider.stopBlackout();
+      expect(order).toEqual(['record', 'probe', 'cancel', 'record', 'probe']);
+      expect(pending[0]?.cancel).toHaveBeenCalledTimes(1);
+      pending[1]?.done(); // the restarted recording's probe ran
+      provider.checkout();
+      expect(probePatches).toHaveBeenCalledTimes(2); // never again
+      expect(pending[1]?.cancel).not.toHaveBeenCalled(); // a probe that ran is not cancelled by the checkout
+    });
+
+    it("stop() cancels it; a checkout re-arms it; a done from a cancelled probe's own past does not stop the next one", () => {
+      const { provider, probePatches, pending } = deferred();
+      provider.start(options());
+      provider.checkout();
+      expect(pending[0]?.cancel).toHaveBeenCalledTimes(1);
+      expect(probePatches).toHaveBeenCalledTimes(2);
+      provider.stop();
+      expect(pending[1]?.cancel).toHaveBeenCalledTimes(1);
+      provider.start(options());
+      expect(probePatches).toHaveBeenCalledTimes(3);
+      pending[2]?.done();
+      provider.stop();
+      expect(pending[2]?.cancel).not.toHaveBeenCalled();
+      provider.start(options());
+      expect(probePatches).toHaveBeenCalledTimes(3);
+    });
+
+    it('a recording that keeps running is probed once, however long its probe waits', () => {
+      const { provider, probePatches } = deferred();
+      provider.start(options());
+      expect(probePatches).toHaveBeenCalledTimes(1);
+      provider.start(options()); // a repeat start of a running provider
+      expect(probePatches).toHaveBeenCalledTimes(1);
+    });
+
+    it('a cancel that throws never stops the recorder', () => {
+      const { f, provider, pending } = deferred();
+      provider.start(options());
+      pending[0]?.cancel.mockImplementation(() => {
+        throw new Error('cancel');
+      });
+      expect(() => provider.checkout()).not.toThrow();
+      expect(f.record).toHaveBeenCalledTimes(2);
+    });
+  });
+});

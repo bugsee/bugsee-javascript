@@ -8,6 +8,7 @@ import type { BlackoutGate, CaptureProvider, FileStreamEncoder } from '@bugsee/c
 import { record as rrwebRecord } from '@bugsee/rrweb';
 import { encodeReplay } from './encoder';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
+import { probeRecorderPatches } from './patch-probe';
 import {
   type CanvasRecordConfig,
   createReplayCaptureProvider,
@@ -86,6 +87,8 @@ export function registerReplay(
     ...(options.canvas !== undefined ? { canvas: options.canvas } : {}),
     ...(options.blackout !== undefined ? { blackout: options.blackout } : {}),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    // rrweb's patches on methods the application calls are on its stack: registered as the SDK's own once recording runs.
+    probePatches: (done) => probeRecorderPatches(undefined, undefined, done),
   });
   client.addCaptureProvider(provider);
   // Register the encoder into the SHARED map the client reads at assembly time — so the next report's

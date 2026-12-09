@@ -1,5 +1,5 @@
 import type { FrameEnricher, StackFrame } from '@bugsee/core';
-import { composeFrameEnrichers, parseLocation } from '@bugsee/core';
+import { composeFrameEnrichers, isGenuineError, parseLocation } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 
 // Context for an error the browser reports WITHOUT a stack, so the report is more than "TypeError at Unknown location".
@@ -184,19 +184,61 @@ export function detectModuleLoadFailure(
     : { failedUrl: scrub(failed.name), source: 'timing', recentScripts };
 }
 
-/** JavaScriptCore's own location for an error that has no stack: `sourceURL`, `line`, `column`. */
+/**
+ * The engine's own location for an error that has no stack: JavaScriptCore's `sourceURL` / `line` / `column`, else Firefox's
+ * `fileName` (an Error) or `filename` (an XPCOM `Exception`, whose fields are prototype accessors) with `lineNumber` /
+ * `columnNumber`. Firefox answers `''` / 0 for an exception raised by native code: that names nothing and is no location.
+ *
+ * Read ONLY off an engine error ({@link isEngineError}): an application object that merely has fields of those names (a rejected
+ * `{ message, fileName: 'customers.csv', lineNumber }`, a record carried as a `cause`) is the application's data. As a frame it would
+ * both group on it and ship it, past the rule that a cause object's contents are never sent.
+ */
 export function engineLocationFrame(value: unknown): StackFrame | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { sourceURL, line, column } = value as {
-    sourceURL?: unknown;
-    line?: unknown;
-    column?: unknown;
-  };
-  if (typeof sourceURL !== 'string' || sourceURL === '' || typeof line !== 'number')
+  if (!isEngineError(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  const { sourceURL, line, column } = v;
+  if (typeof sourceURL === 'string' && sourceURL !== '' && isLine(line)) {
+    return located(sourceURL, line, column);
+  }
+  const file = typeof v.fileName === 'string' && v.fileName !== '' ? v.fileName : v.filename;
+  const lineNumber = v.lineNumber;
+  if (typeof file !== 'string' || file === '' || !isLine(lineNumber)) {
     return undefined;
-  const frame = parseLocation(sourceURL);
+  }
+  return located(file, lineNumber, v.columnNumber);
+}
+
+/** The WebIDL tags of the errors the engine raises besides an Error: a DOMException, a Firefox XPCOM `Exception`. */
+const WEBIDL_ERROR_TAGS: ReadonlySet<string> = new Set([
+  '[object DOMException]',
+  '[object Exception]',
+]);
+
+/**
+ * Is `value` an error the ENGINE made, as opposed to an object that is merely error-shaped? A native Error of any realm or subclass
+ * ({@link isGenuineError}: one that only SAYS `Error` through its own `Symbol.toStringTag` is a plain object), or a DOMException /
+ * XPCOM `Exception`, whose tag WebIDL puts on the prototype: a tag the value holds itself is the application's. (A class that
+ * declares that tag on its own prototype still passes: no engine check tells it apart.)
+ */
+function isEngineError(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    const tag = Object.prototype.toString.call(value);
+    if (tag === '[object Error]') return isGenuineError(value);
+    return WEBIDL_ERROR_TAGS.has(tag) && !Object.hasOwn(value, Symbol.toStringTag);
+  } catch {
+    return false; // a revoked proxy
+  }
+}
+
+/** A line an engine names: a positive finite number (native code answers `0`). */
+const isLine = (line: unknown): line is number =>
+  typeof line === 'number' && Number.isFinite(line) && line > 0;
+
+function located(file: string, line: number, column: unknown): StackFrame {
+  const frame = parseLocation(file);
   frame.line = line;
-  if (typeof column === 'number') frame.column = column;
+  if (typeof column === 'number' && Number.isFinite(column) && column >= 0) frame.column = column;
   return frame;
 }
 

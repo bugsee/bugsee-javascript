@@ -1,3 +1,4 @@
+import { markSdkWrapper } from '@bugsee/core';
 import {
   type FetchHandler,
   type ServerInstallable,
@@ -31,7 +32,8 @@ export interface BunServeInterceptorOptions extends ServerInstrumentOptions {
 export function createBunServeInterceptor(
   options: BunServeInterceptorOptions = {},
 ): ServerInstallable {
-  const host = options.target ?? (globalThis as BunHost);
+  // Through `unknown`, as every runtime global is reached: with Bun's own types loaded (bun-test) `Bun.serve` is not this narrow shape.
+  const host = options.target ?? (globalThis as unknown as BunHost);
   const instrumentOptions: ServerInstrumentOptions = {
     ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
     ...(options.newContextId !== undefined ? { newContextId: options.newContextId } : {}),
@@ -41,6 +43,23 @@ export function createBunServeInterceptor(
   let installed = false;
   let bun: BunLike | undefined;
   let original: BunLike['serve'] | undefined;
+
+  // The patched serve calls the original from one place per branch: what Bun throws for the application (a port in use, options it
+  // refuses) is raised there. Built by this one factory so a probe over a thrower registers both places as the SDK's own.
+  const patch = (orig: BunLike['serve']): BunLike['serve'] =>
+    function patchedServe(this: unknown, serveOptions) {
+      if (
+        serveOptions !== null &&
+        typeof serveOptions === 'object' &&
+        typeof serveOptions.fetch === 'function'
+      ) {
+        return orig.call(this, {
+          ...serveOptions,
+          fetch: wrapFetchHandler(serveOptions.fetch, instrumentOptions),
+        });
+      }
+      return orig.call(this, serveOptions);
+    };
 
   return {
     install() {
@@ -54,20 +73,10 @@ export function createBunServeInterceptor(
       installed = true;
       bun = target;
       original = target.serve;
-      const orig = original;
-      target.serve = function patchedServe(serveOptions) {
-        if (
-          serveOptions !== null &&
-          typeof serveOptions === 'object' &&
-          typeof serveOptions.fetch === 'function'
-        ) {
-          return orig.call(this, {
-            ...serveOptions,
-            fetch: wrapFetchHandler(serveOptions.fetch, instrumentOptions),
-          });
-        }
-        return orig.call(this, serveOptions);
-      };
+      target.serve = patch(original);
+      const probe = (thrower: unknown) => patch(thrower as BunLike['serve']);
+      markSdkWrapper((thrower) => probe(thrower)({ fetch: thrower as unknown as FetchHandler }));
+      markSdkWrapper((thrower) => probe(thrower)({}));
     },
     uninstall() {
       if (!installed || bun === undefined || original === undefined) {

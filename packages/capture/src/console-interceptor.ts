@@ -4,6 +4,7 @@ import {
   InterceptorBase,
   isErrorLike,
   type LogEvent,
+  markSdkWrapper,
   parseV8Stack,
   type StackFrame,
   stackOf,
@@ -26,7 +27,8 @@ import { jsonSafeStringify } from '@bugsee/util';
 // fidelity injects its own `format` (e.g. node's util.format).
 
 // `console` is a DOM/Node lib global; this package carries no such lib types, so reach it via a cast.
-type ConsoleLike = Record<string, ((...args: unknown[]) => void) | undefined>;
+type ConsoleMethod = (...args: unknown[]) => void;
+type ConsoleLike = Record<string, ConsoleMethod | undefined>;
 const getConsole = (): ConsoleLike | undefined =>
   (globalThis as unknown as { console?: ConsoleLike }).console;
 
@@ -159,40 +161,55 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
         continue; // method not present in this runtime's console
       }
       this.#originals.set(method, original);
-      const isTrace = method === 'trace';
-      // Self-referenced below (as the `boundary` passed to appendCallStack, so captureStackTrace can
-      // drop this wrapper's own frame). A `const` arrow function CAN reference itself: the binding is
-      // only read the first time the function is CALLED, by which point the `const wrapped = ...`
-      // initializer has long finished — so `wrapped` inside the body always resolves to the same
-      // function object it is bound to. `let` is neither required nor reassigned here.
-      const wrapped = (...args: unknown[]): void => {
-        if (!this.#capturing) {
-          this.#capturing = true;
-          try {
-            const message = this.#format(args);
-            this.emit('log', {
-              timestamp: this.#now(),
-              level,
-              source: 'console',
-              message: isTrace ? appendCallStack(message, wrapped, this.#stackParser) : message,
-            });
-          } catch {
-            // Swallowed on purpose. This runs INSIDE the application's own `console.log` call, so
-            // anything escaping here crashes code that was merely logging — and, because the passthrough
-            // below sits after this block, the application also loses the line it was printing. Capture
-            // is worth losing to avoid that; the reverse is not true.
-            //
-            // `format` is the reachable source: it is a public option a platform replaces (node passes
-            // `util.format`), so it is arbitrary code. Subscriber callbacks are already isolated by the
-            // emitter, and the default stringifier is total, but neither covers an injected formatter.
-          } finally {
-            this.#capturing = false;
-          }
-        }
-        original.apply(con, args);
-      };
-      con[method] = wrapped;
+      con[method] = this.#wrap(con, original, level, method === 'trace');
     }
+    // The wrapper's call of the original is the top frame of what that method throws for the application (node's `util.inspect`
+    // refusing a hostile argument): the SDK's, never the grouping location. Probed silently (no listener hears it) over a thrower.
+    this.silently(() =>
+      markSdkWrapper((thrower) =>
+        this.#wrap(con, thrower as unknown as ConsoleMethod, 'info', false)(),
+      ),
+    );
+  }
+
+  #wrap(
+    con: ConsoleLike,
+    original: ConsoleMethod,
+    level: LogLevelName,
+    isTrace: boolean,
+  ): ConsoleMethod {
+    // Self-referenced below (as the `boundary` passed to appendCallStack, so captureStackTrace can
+    // drop this wrapper's own frame). A `const` arrow function CAN reference itself: the binding is
+    // only read the first time the function is CALLED, by which point the `const wrapped = ...`
+    // initializer has long finished — so `wrapped` inside the body always resolves to the same
+    // function object it is bound to. `let` is neither required nor reassigned here.
+    const wrapped = (...args: unknown[]): void => {
+      if (!this.#capturing && !this.silent) {
+        this.#capturing = true;
+        try {
+          const message = this.#format(args);
+          this.emit('log', {
+            timestamp: this.#now(),
+            level,
+            source: 'console',
+            message: isTrace ? appendCallStack(message, wrapped, this.#stackParser) : message,
+          });
+        } catch {
+          // Swallowed on purpose. This runs INSIDE the application's own `console.log` call, so
+          // anything escaping here crashes code that was merely logging — and, because the passthrough
+          // below sits after this block, the application also loses the line it was printing. Capture
+          // is worth losing to avoid that; the reverse is not true.
+          //
+          // `format` is the reachable source: it is a public option a platform replaces (node passes
+          // `util.format`), so it is arbitrary code. Subscriber callbacks are already isolated by the
+          // emitter, and the default stringifier is total, but neither covers an injected formatter.
+        } finally {
+          this.#capturing = false;
+        }
+      }
+      original.apply(con, args);
+    };
+    return wrapped;
   }
 
   protected override onDeactivate(): void {

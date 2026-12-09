@@ -1,5 +1,11 @@
-import { type LogEvent, parseV8Stack, type StackFrame } from '@bugsee/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import {
+  buildCrashJson,
+  type CrashJson,
+  type LogEvent,
+  parseV8Stack,
+  type StackFrame,
+} from '@bugsee/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type ConsoleInterceptorOptions,
   createConsoleInterceptor,
@@ -587,5 +593,41 @@ describe('createConsoleInterceptor — no console in the runtime', () => {
     } finally {
       slot.console = real;
     }
+  });
+});
+
+// The wrapper calls the original console method from ONE place: what it throws for the application (node's `util.inspect` refusing a
+// hostile argument) is raised right there, above the application's call. That place is the SDK's, never the grouping location.
+describe('createConsoleInterceptor: the wrapper is never the user frame', () => {
+  it("a console method that throws: the wrapper's frame is not the user's, the application call right under it is; the probe logs nothing", () => {
+    const { calls } = fake();
+    con().warn = function nativeWarn(): never {
+      throw new TypeError('Cannot convert a Symbol value to a string');
+    };
+    const format = vi.fn((args: readonly unknown[]) => args.join(' '));
+    const ic = createConsoleInterceptor({ now: () => 1, format });
+    const logs: LogEvent[] = [];
+    ic.on('log', (e) => logs.push(e));
+    expect(logs).toEqual([]); // the probe taken on activation is never heard,
+    expect(format).not.toHaveBeenCalled(); // nor formatted (an injected formatter is the application's code)
+    let caught: unknown;
+    function appLogs(): void {
+      try {
+        con().warn('hostile');
+      } catch (error) {
+        caught = error;
+      }
+    }
+    appLogs();
+    expect(caught).toBeInstanceOf(TypeError);
+    expect(logs.map((l) => l.message)).toEqual(['hostile']); // the application's call is captured as ever
+    expect(calls).toEqual([]);
+    const frames = (buildCrashJson(caught, { parseStack: parseV8Stack }) as CrashJson).exception
+      .frames;
+    const shown = JSON.stringify(frames);
+    const wrapper = frames.findIndex((f) => /console-interceptor\.ts/.test(f.trace));
+    expect(wrapper, shown).toBeGreaterThan(0); // never vacuous: the wrapper IS on the stack, under the original
+    expect(frames[wrapper]?.user, shown).toBe(false);
+    expect(frames.slice(wrapper).find((f) => f.user === true)?.data?.member, shown).toBe('appLogs');
   });
 });

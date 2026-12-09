@@ -1,5 +1,6 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { throwingBase } from './wrapper-probe';
 
 // WebSocket capture SOURCE. global WebSocket is broadly available (browser/workers/
 // Deno/Bun; Node ≥ 22), so the wrap installs only when it exists (availability-detected). Because each
@@ -68,14 +69,25 @@ class WebSocketInterceptor extends InterceptorBase<Record<NetworkStage, NetworkE
       return; // no WebSocket in this runtime / target
     }
     this.#original = original;
+    this.#target.set(this.#subclass(original));
+    // The `super(...)` of the constructor (a URL the browser refuses) and the send wrapper's call (a send before the socket is
+    // open) are the top frames of what they throw for the application: the SDK's, never the grouping location.
+    this.silently(() => {
+      markSdkWrapper(
+        (thrower) => new (this.#subclass(throwingBase<WSConstructor>(thrower)))('about:blank'),
+      );
+      markSdkWrapper((thrower) => this.#wrapSend({ id: '', url: '' }, thrower as never)(undefined));
+    });
+  }
+
+  #subclass(original: WSConstructor): WSConstructor {
     const self = this;
-    const wrapped = class extends original {
+    return class extends original {
       constructor(url: string, protocols?: unknown) {
         super(url, protocols);
         self.#instrument(this, String(url));
       }
     };
-    this.#target.set(wrapped);
   }
 
   protected override onDeactivate(): void {
@@ -128,8 +140,11 @@ class WebSocketInterceptor extends InterceptorBase<Record<NetworkStage, NetworkE
     // Wrap outbound send on this instance (no prototype mutation): emit a 'message' frame, tagged
     // `event: 'send'` — Android's vocabulary, and the field the viewer reads to tell an outbound frame
     // from an inbound one. Without it every outbound frame rendered as incoming.
-    const originalSend = socket.send.bind(socket);
-    socket.send = (data: unknown): void => {
+    socket.send = this.#wrapSend(state, socket.send.bind(socket));
+  }
+
+  #wrapSend(state: WsState, originalSend: (data: unknown) => void): (data: unknown) => void {
+    return (data: unknown): void => {
       this.emit('message', { ...this.#event(state, 'message'), direction: 'out', event: 'send' });
       originalSend(data);
     };

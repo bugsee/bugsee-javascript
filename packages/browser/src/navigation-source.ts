@@ -1,4 +1,4 @@
-import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 
 // The browser NAVIGATION SOURCE — an EXTENSIBLE, listenable source of
 // SPA navigations. Built-in detection (a route change the browser itself performs): PREFER the new
@@ -135,6 +135,39 @@ interface HistoryHook {
 }
 const hooks = new WeakMap<(...args: unknown[]) => unknown, HistoryHook>();
 
+type HistoryMethod = 'pushState' | 'replaceState';
+
+/**
+ * The History wrapper: calls the original FIRST (never blocks the app's navigation), then, as the OUTERMOST of a source's
+ * wrappers, emits. One construction site, so the probe in `onActivate` runs this very code over a thrower: what the original
+ * throws for the application (a state that cannot be cloned, a URL of another origin) is raised at its call below, which is
+ * registered as the SDK's own frame and never the grouping location.
+ */
+function historyWrapper(
+  orig: HistoryHook['orig'],
+  inFlight: Record<HistoryMethod, boolean>,
+  method: HistoryMethod,
+  readHref: () => string | undefined,
+  emit: (before: string | undefined) => void,
+): (...args: unknown[]) => unknown {
+  return function (this: unknown, ...args: unknown[]): unknown {
+    const outermost = !inFlight[method];
+    inFlight[method] = true;
+    const before = outermost ? readHref() : undefined;
+    let completed = false;
+    try {
+      const result = orig.apply(this, args); // the app's navigation happens FIRST (never blocked)
+      completed = true;
+      return result;
+    } finally {
+      if (outermost) {
+        inFlight[method] = false;
+        if (completed) emit(before); // a navigation that threw did not happen
+      }
+    }
+  };
+}
+
 class BrowserNavigationSource extends InterceptorBase<{ navigate: NavigationDetail }> {
   readonly name = 'browser-navigation';
   readonly #history: HistoryLike | undefined;
@@ -236,22 +269,7 @@ class BrowserNavigationSource extends InterceptorBase<{ navigate: NavigationDeta
       }
       if (this.#live) this.#emitFromLocation(type);
     };
-    const installed = function (this: unknown, ...args: unknown[]): unknown {
-      const outermost = !inFlight[method];
-      inFlight[method] = true;
-      const before = outermost ? readHref() : undefined;
-      let completed = false;
-      try {
-        const result = hook.orig.apply(this, args); // the app's navigation happens FIRST (never blocked)
-        completed = true;
-        return result;
-      } finally {
-        if (outermost) {
-          inFlight[method] = false;
-          if (completed) emit(before); // a navigation that threw did not happen
-        }
-      }
-    };
+    const installed = historyWrapper(current, inFlight, method, readHref, emit);
     this.#installed[method] += 1;
     hooks.set(installed, hook);
     history[method] = installed;
@@ -286,6 +304,18 @@ class BrowserNavigationSource extends InterceptorBase<{ navigate: NavigationDeta
     if (this.#history !== undefined) {
       this.#wrap(this.#history, 'pushState', 'push');
       this.#wrap(this.#history, 'replaceState', 'replace');
+      // A throwaway in-flight record and a no-op read: the probe touches no state of this source, and (its original throwing) it
+      // never reaches the emit, so the same no-op stands in for it.
+      const nothing = (): undefined => undefined;
+      markSdkWrapper((thrower) =>
+        historyWrapper(
+          thrower as unknown as HistoryHook['orig'],
+          { pushState: false, replaceState: false },
+          'pushState',
+          nothing,
+          nothing,
+        ).call(undefined),
+      );
     }
     this.#target?.addEventListener('popstate', this.#onPopstate);
     this.#target?.addEventListener('hashchange', this.#onHashchange);

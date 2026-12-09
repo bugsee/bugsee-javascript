@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyDebugIds,
   attachDebugIds,
@@ -293,6 +293,36 @@ describe('applyDebugIds under runtime source-map support (#185)', () => {
       expect(f.map((x) => x.debugId)).toEqual(['mapped-id', 'other-id']);
       expect(probed).toBe(0);
     } finally {
+      g.process = real;
+      if (prev === undefined) delete g._bugseeDebugIds;
+      else g._bugseeDebugIds = prev;
+    }
+  });
+
+  // `@bugsee/node` installs it, and the copy of core that applies debug ids may be another (ESM and CJS builds, an inlined copy).
+  it('one verifier for every copy of core: installed through one module copy, used (and removed) through another', async () => {
+    const g = globalThis as unknown as {
+      process?: { sourceMapsEnabled?: boolean };
+      _bugseeDebugIds?: Record<string, string>;
+    };
+    const real = g.process;
+    const prev = g._bugseeDebugIds;
+    g._bugseeDebugIds = registry;
+    g.process = { sourceMapsEnabled: true };
+    vi.resetModules();
+    const copy = await import('./debug-id');
+    expect(copy.setDebugIdRegistrationVerifier).not.toBe(setDebugIdRegistrationVerifier);
+    try {
+      copy.setDebugIdRegistrationVerifier(verify);
+      const mapped = frames();
+      applyDebugIds(mapped);
+      expect(mapped.map((x) => x.debugId)).toEqual([undefined, 'other-id']);
+      setDebugIdRegistrationVerifier(undefined);
+      const plain = frames();
+      copy.applyDebugIds(plain);
+      expect(plain.map((x) => x.debugId)).toEqual(['mapped-id', 'other-id']);
+    } finally {
+      setDebugIdRegistrationVerifier(undefined);
       g.process = real;
       if (prev === undefined) delete g._bugseeDebugIds;
       else g._bugseeDebugIds = prev;

@@ -1,3 +1,4 @@
+import { buildCrashJson, type CrashJson, parseV8Stack } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createBrowserNavigationSource,
@@ -691,5 +692,55 @@ describe('createBrowserNavigationSource', () => {
       expect(history.pushState).toBe(orig.push); // ours was on top: restored
       expect(history.replaceState).toBe(tpReplace); // the third party's stays
     });
+  });
+});
+
+// The History wrapper calls the original from ONE place: what the original throws for the application (a state that cannot be
+// cloned, a URL of another origin) is raised right there, above the application's call. That place is the SDK's, never the
+// grouping location (the first user frame).
+describe('createBrowserNavigationSource: the History wrapper is never the user frame', () => {
+  it.each([
+    [
+      'pushState',
+      'DataCloneError',
+      "Failed to execute 'pushState' on 'History': () => 0 could not be cloned.",
+    ],
+    [
+      'replaceState',
+      'SecurityError',
+      "Failed to execute 'replaceState' on 'History': cannot be created in a document with origin",
+    ],
+  ] as const)("history.%s throwing a %s: the wrapper frame is not the user's, the application call right under it is", (method, name, message) => {
+    const { env, history } = fakeEnv();
+    history[method] = vi.fn(function nativeHistoryMethod(): never {
+      throw new DOMException(message, name);
+    });
+    const { events, off } = collect(createBrowserNavigationSource(env));
+    let caught: unknown;
+    function appNavigates(): void {
+      try {
+        (env.history as Record<typeof method, (...a: unknown[]) => unknown>)[method](
+          { fn: () => 0 },
+          '',
+          '/next',
+        );
+      } catch (error) {
+        caught = error;
+      }
+    }
+    appNavigates();
+    off();
+    expect(history[method]).toHaveBeenCalledTimes(1);
+    expect((history[method] as ReturnType<typeof vi.fn>).mock.contexts[0]).toBe(env.history); // called ON the History
+    expect((caught as DOMException).name).toBe(name);
+    expect(events).toEqual([]); // a navigation that threw did not happen
+    const frames = (buildCrashJson(caught, { parseStack: parseV8Stack }) as CrashJson).exception
+      .frames;
+    const shown = JSON.stringify(frames);
+    const wrapper = frames.findIndex((f) => /navigation-source\.ts/.test(f.trace));
+    expect(wrapper, shown).toBeGreaterThan(0); // never vacuous: the wrapper IS on the stack, under the original
+    expect(frames[wrapper]?.user, shown).toBe(false);
+    const nextUser = frames.slice(wrapper).find((f) => f.user === true);
+    expect(nextUser?.data?.member, shown).toBe('appNavigates');
   });
 });
