@@ -1,4 +1,4 @@
-import { computeBackoff, sha256Hex } from '@bugsee/util';
+import { computeBackoff, isThenable, sha256Hex } from '@bugsee/util';
 import { asBody, type BundleBody, isBundleBody } from './bundle-body';
 import { BugseeError } from './errors';
 import {
@@ -62,11 +62,9 @@ export interface UploadPipelineTimers {
   clearTimeout(handle: unknown): void;
 }
 
-// Read at call time, not bound at import, so a host (or a test) that swaps the global timers is honoured.
-// Deliberately NOT unref'd: a live client retrying a failed upload is real work, exactly like the request
-// socket it retries, and an unref'd back-off would let `await client.flush()` return into a process that has
-// already exited (Node ends an unsettled top-level await with code 13) and lose an in-memory report. What ended
-// the "stopped SDK keeps the process alive" bug is that stop() now CLEARS these timers (`suspend`).
+// Read at call time, not bound at import, so a host (or a test) that swaps the global timers is honoured. Whether a timer
+// holds the process is decided by `createHeldTimers` below (#327 + round 24/25): a retry back-off is CLEARED by stop()
+// (`suspend`), and between those it holds the process only while someone awaits delivery or the bundle exists only here.
 const globalTimers: UploadPipelineTimers = {
   setTimeout: (callback, ms) =>
     (globalThis as unknown as { setTimeout(cb: () => void, ms: number): unknown }).setTimeout(
@@ -80,6 +78,62 @@ const globalTimers: UploadPipelineTimers = {
 /** The error a bundle still waiting for a slot settles with when `suspend()` ends it before it was attempted. */
 const suspendedError = (): BugseeError =>
   new BugseeError('upload suspended before it was attempted (the client was stopped)', 0);
+
+/** A runtime timer handle: node and Bun can (un)ref it, a browser's number cannot. */
+type TimerHandle = { ref?: () => unknown; unref?: () => unknown } | number;
+
+/**
+ * The pipeline's timers (retry back-offs and the flush deadline), made hold-aware. Round 24: a ref'd back-off kept a process the
+ * host had survived alive for every back-off against an unreachable endpoint (~70 s; uninstrumented it exits at once). A timer now
+ * holds the process only while a {@link UploadPipeline.hold} is taken (the client takes one for as long as a `flush()` / `stop()`
+ * caller awaits its answer, or the application's own report promise is unsettled); otherwise it is unref'd and the process exits as
+ * it would have, the durable queue keeping the bundle for the next launch. Round 25: that last part is true only of a bundle the
+ * durable queue has persisted, so every upload of a bundle that exists only in memory takes a hold itself until it settles (see
+ * `holdUnlessPersisted`). Independently, `suspend()` (#327, stop gave up) CLEARS the back-off timers, which also drops them here.
+ */
+function createHeldTimers(timers: UploadPipelineTimers): {
+  timers: UploadPipelineTimers;
+  /** Hold every timer, pending and future, until the returned release is called (once; holds are counted across callers). */
+  hold: () => () => void;
+} {
+  const pending = new Set<unknown>();
+  let holders = 0;
+  const apply = (handle: unknown): void => {
+    const timer = handle as Exclude<TimerHandle, number> | undefined; // a browser number has neither method: both calls are no-ops
+    if (holders > 0) timer?.ref?.();
+    else timer?.unref?.();
+  };
+  return {
+    timers: {
+      setTimeout: (callback, ms) => {
+        const handle = timers.setTimeout(() => {
+          pending.delete(handle);
+          callback();
+        }, ms);
+        pending.add(handle);
+        apply(handle);
+        return handle;
+      },
+      clearTimeout: (handle) => {
+        pending.delete(handle);
+        timers.clearTimeout(handle);
+      },
+    },
+    // Every hold and release re-applies to every pending timer (ref / unref are idempotent): no "first / last holder" test whose
+    // boundary a mutant could move without an observable change.
+    hold: () => {
+      holders += 1;
+      pending.forEach(apply);
+      let released = false;
+      return () => {
+        if (released) return; // spent: a second call must not end another holder's hold
+        released = true;
+        holders -= 1;
+        pending.forEach(apply);
+      };
+    },
+  };
+}
 
 /**
  * The code on the error returned when a bundle is refused for CAPACITY rather than rejected.
@@ -100,11 +154,15 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
   const waiting: Array<{
     bundle: Bundle;
     category: OutcomeCategory;
+    /** The hold it took while waiting ({@link holdUnlessPersisted}); its attempt keeps it, or `suspend()` releases it. */
+    release: () => void;
     resolve: (result: UploadResult | Promise<UploadResult>) => void;
   }> = [];
   const maxRetries = options.maxRetries ?? 3;
   const sha256 = options.sha256 ?? sha256Hex;
-  const timers = options.timers ?? globalTimers;
+  // #327's clearable timers, made hold-aware (round 24/25): see `createHeldTimers`.
+  const held = createHeldTimers(options.timers ?? globalTimers);
+  const timers = held.timers;
   const computeDelay = options.computeDelay ?? computeBackoff;
 
   const inFlight = new Set<Promise<UploadResult>>();
@@ -378,16 +436,46 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
     );
   };
 
+  /**
+   * Round 25: hold the waits for an upload whose bundle exists ONLY in this process — no durable queue, or its write failed — until the
+   * returned release (called when the upload settles), or until a pending durable write answers `true`. Round 24 let every back-off
+   * go, which was right only for a persisted bundle (the next launch redelivers it): a report the host survived, with no durable copy,
+   * was lost when its first attempt failed and the process then ended on its own, where it used to be delivered a back-off later.
+   */
+  const holdUnlessPersisted = (persisted: UploadHint['persisted']): (() => void) => {
+    if (persisted === true) {
+      return () => {};
+    }
+    const release = held.hold();
+    if (isThenable(persisted)) {
+      // a write that answers false or fails leaves the bundle memory-only: held until the upload settles
+      Promise.resolve(persisted).then(
+        (ok) => {
+          if (ok === true) release();
+        },
+        () => {},
+      );
+    }
+    return release;
+  };
+
   /** Begin an upload, holding a concurrency slot until it settles, then release the slot to whoever
    *  is waiting. */
-  const start = (bundle: Bundle, category: OutcomeCategory): Promise<UploadResult> => {
-    const operation = runOperation(bundle, category).finally(() => disposeBody(bundle));
+  const start = (
+    bundle: Bundle,
+    category: OutcomeCategory,
+    release: () => void,
+  ): Promise<UploadResult> => {
+    const operation = runOperation(bundle, category).finally(() => {
+      release();
+      disposeBody(bundle);
+    });
     inFlight.add(operation);
     void operation.finally(() => {
       inFlight.delete(operation);
       const next = waiting.shift();
       if (next !== undefined) {
-        next.resolve(start(next.bundle, next.category));
+        next.resolve(start(next.bundle, next.category, next.release));
       }
     });
     return operation;
@@ -410,11 +498,14 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
         // requests at once uploaded a handful and left the rest for the next restart. `bufferSize` is
         // a CONCURRENCY limit, not an admission limit; the storm guards are the Client's rate limiter
         // and the trigger pipeline's queue, both of which run before anything reaches here.
+        // A bundle that exists only here holds the process while it WAITS too (a waiter has not even been attempted): the uploads
+        // ahead of it may all be persisted, their back-offs let go, and the process would end with this one never sent.
+        const release = holdUnlessPersisted(hint?.persisted);
         return new Promise<UploadResult>((resolve) => {
-          waiting.push({ bundle, category, resolve });
+          waiting.push({ bundle, category, release, resolve });
         });
       }
-      return start(bundle, category);
+      return start(bundle, category, holdUnlessPersisted(hint?.persisted));
     },
 
     async flush(timeout?: number): Promise<boolean> {
@@ -444,6 +535,7 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
         wake(); // clears the back-off's timer and lets its operation see the suspension
       }
       for (const next of waiting.splice(0)) {
+        next.release();
         disposeBody(next.bundle);
         const error = suspendedError();
         try {
@@ -457,5 +549,6 @@ export function createUploadPipeline(options: UploadPipelineOptions): UploadPipe
     resume(): void {
       suspended = false;
     },
+    hold: held.hold,
   };
 }

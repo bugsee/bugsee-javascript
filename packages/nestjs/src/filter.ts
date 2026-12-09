@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/core';
 import type { Bugsee } from '@bugsee/node';
 import { type ArgumentsHost, Catch } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
@@ -33,8 +34,10 @@ class BugseeExceptionFilter extends BaseExceptionFilter {
     applicationRef?: ConstructorParameters<typeof BaseExceptionFilter>[0],
   ) {
     super(applicationRef);
-    this.getClient = options.getClient ?? defaultGetClient;
-    this.shouldReport = options.shouldReport ?? defaultShouldReport;
+    // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw out of the DI container building the filter.
+    const read = readCallerOptions<NestAdapterOptions>('BugseeExceptionFilter', options);
+    this.getClient = read.getClient ?? defaultGetClient;
+    this.shouldReport = read.shouldReport ?? defaultShouldReport;
     this.reported = reported;
   }
 
@@ -64,7 +67,9 @@ export { BugseeExceptionFilter };
  * would collide). Apply it to your filter's `catch` method: it reports the exception to Bugsee, then runs
  * your original `catch` unchanged. This is the escape hatch instead of registering {@link BugseeExceptionFilter}.
  */
-export function BugseeExceptionCaptured(options: NestAdapterOptions = {}): MethodDecorator {
+export function BugseeExceptionCaptured(givenOptions: NestAdapterOptions = {}): MethodDecorator {
+  // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw out of the class definition.
+  const options = readCallerOptions<NestAdapterOptions>('BugseeExceptionCaptured', givenOptions);
   const getClient = options.getClient ?? defaultGetClient;
   const shouldReport = options.shouldReport ?? defaultShouldReport;
   const decorator = (

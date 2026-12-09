@@ -1,6 +1,6 @@
 import { getCarrierClient, neverThrow } from '@bugsee/core';
 import { type Bugsee, runServerRequest, type ServerInstrumentOptions } from '@bugsee/node';
-import { randomId } from '@bugsee/util';
+import { randomId, readCallerOptions } from '@bugsee/util';
 
 // The Hono adapter.
 // Hono is a PEER (structural types only). A single middleware over the shared server-instrumentation core:
@@ -78,7 +78,9 @@ const toOptions = (options: HonoAdapterOptions): ServerInstrumentOptions => ({
  * Build the Bugsee Hono middleware. Pass the result to `app.use(...)` (done for you by setupHono). A
  * transparent pass-through when no client is launched.
  */
-export function bugseeHono(options: HonoAdapterOptions = {}): HonoMiddleware {
+export function bugseeHono(givenOptions: HonoAdapterOptions = {}): HonoMiddleware {
+  // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw at build, and a throwing getter re-threw per request.
+  const options = readCallerOptions<HonoAdapterOptions>('bugseeHono', givenOptions);
   const opts = toOptions(options);
   return async (c, next) => {
     // The request path is inert. Hono's `compose` catches whatever a middleware throws,

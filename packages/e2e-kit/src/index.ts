@@ -21,6 +21,7 @@ export {
 export {
   type CapturedUpload,
   type ContractViolation,
+  contractErrors,
   type MockCollector,
   startMockCollector,
 } from './collector';

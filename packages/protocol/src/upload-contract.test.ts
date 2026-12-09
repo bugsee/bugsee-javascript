@@ -11,7 +11,12 @@
 // collector "validates nothing — it is a byte sink, not a contract", which is how wire defects such as the never-called logLevelToWire survived e2e.
 import { describe, expect, it } from 'vitest';
 import schema from '../upload-contract.schema.json' with { type: 'json' };
-import { DEFAULT_FILENAMES, NETWORK_MECHANISMS, REPORT_MECHANISMS } from './constants';
+import {
+  DEFAULT_FILENAMES,
+  NETWORK_MECHANISMS,
+  REPORT_MECHANISMS,
+  REPORTING_TRIGGER_TYPES,
+} from './constants';
 import { Severity } from './levels';
 
 /** Enum values declared at a JSON-pointer-ish path in the schema. */
@@ -106,6 +111,14 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
         'electron-renderer',
       ].sort(),
     );
+  });
+
+  it('declares exactly the report triggers the SDK can emit (REPORTING_TRIGGER_TYPES)', () => {
+    // `ReportingTriggerType` is DERIVED from REPORTING_TRIGGER_TYPES; assembly sends any other `source.type` as one of these.
+    expect([...enumAt(['definitions', 'reportingTriggerType'])].sort()).toEqual(
+      [...REPORTING_TRIGGER_TYPES].sort(),
+    );
+    expect(REPORTING_TRIGGER_TYPES).toContain('unknown');
   });
 
   it('declares exactly the report mechanisms the SDK can emit (REPORT_MECHANISMS)', () => {

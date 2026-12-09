@@ -42,6 +42,36 @@ function input(over: Partial<SvelteKitServerErrorInput> = {}): SvelteKitServerEr
 describe('createHandleServerError', () => {
   afterEach(() => setCarrierClient(undefined));
 
+  // Round 22: `options.getClient` was read raw on every error.
+  it.each([
+    ['createHandleServerError', (o: never) => createHandleServerError(o)],
+    ['handleErrorWithBugsee', (o: never) => handleErrorWithBugsee(undefined, o)],
+  ] as const)('%s with a revoked Proxy: no options, the error still reaches the carrier client', (_n, build) => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const client = fakeClient();
+    setCarrierClient(client);
+    const error = new Error('sk boom');
+    build(proxy as never)(input({ error }));
+    expect(client.logException).toHaveBeenCalledWith(error, expect.anything());
+  });
+
+  it.each([
+    ['createHandleServerError', (o: never) => createHandleServerError(o)],
+    ['handleErrorWithBugsee', (o: never) => handleErrorWithBugsee(undefined, o)],
+  ] as const)('%s with an options CLASS: its #private-backed getClient method is read bound', (_n, build) => {
+    const client = fakeClient();
+    class Options {
+      readonly #client = client;
+      getClient() {
+        return this.#client;
+      }
+    }
+    const error = new Error('sk boom');
+    build(new Options() as never)(input({ error }));
+    expect(client.logException).toHaveBeenCalledWith(error, expect.anything());
+  });
+
   it('reports a 5xx server error with route/method/path attribution + http-error mechanism', () => {
     const client = fakeClient();
     const err = new Error('loader blew up');

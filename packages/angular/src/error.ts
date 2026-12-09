@@ -2,6 +2,7 @@ import {
   type AdapterMechanism,
   neverThrow,
   type ReportErrorOptions,
+  readCallerOptions,
   reportError,
 } from '@bugsee/web-adapter';
 
@@ -34,7 +35,10 @@ function originalError(error: unknown): unknown {
 
 /** Report an Angular error to the launched Bugsee client (unwrapping `ngOriginalError`). A no-op when no SDK
  *  is launched. */
-export function reportAngularError(error: unknown, options: AngularErrorOptions = {}): void {
+export function reportAngularError(error: unknown, givenOptions: AngularErrorOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` (the guard's own sink, below) was read RAW, so `null` or a revoked Proxy threw out
+  // of this export into Angular's error pipeline.
+  const options = readCallerOptions<AngularErrorOptions>('reportAngularError', givenOptions);
   // The unwrap is contained SEPARATELY from the report, and falls back to the raw error. `originalError`
   // probes a value the HOST threw — `'ngOriginalError' in error` fires a proxy's `has` trap and the read
   // fires a getter, either of which can throw. Unguarded and outside `reportError`'s own guard, that threw
@@ -55,9 +59,15 @@ export interface AngularErrorHandlerOptions extends AngularErrorOptions {
 
 /** Build an `ErrorHandler`-shaped object (`{ handleError }`) that reports the error then delegates. For the
  *  configurable wiring: `{ provide: ErrorHandler, useFactory: () => createAngularErrorHandler({ delegate }) }`. */
-export function createAngularErrorHandler(options: AngularErrorHandlerOptions = {}): {
+export function createAngularErrorHandler(givenOptions: AngularErrorHandlerOptions = {}): {
   handleError(error: unknown): void;
 } {
+  // Read ONCE, at build, guarded (round 20): `options.onError` / `delegate` were read RAW on every error, so `null` or a revoked Proxy
+  // threw into Angular's error pipeline and skipped the delegate.
+  const options = readCallerOptions<AngularErrorHandlerOptions>(
+    'createAngularErrorHandler',
+    givenOptions,
+  );
   return {
     handleError: function bugseeHandleError(error: unknown) {
       // Contained: unguarded, an SDK failure escaped into Angular's error pipeline AND skipped

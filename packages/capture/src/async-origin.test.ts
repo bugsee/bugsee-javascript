@@ -10,6 +10,14 @@ const stackless = (name = 'NotSupportedError'): { name: string; message: string 
 
 type Fake = Record<string, unknown>;
 const callSite = (fn: () => unknown): unknown => fn(); // a named frame the captured stack must contain
+// The timer of the runtime the tests run in (the package lib has no timer globals).
+const nextTask = (): Promise<void> =>
+  new Promise((resolve) =>
+    (globalThis as unknown as { setTimeout(fn: () => void, ms: number): unknown }).setTimeout(
+      resolve,
+      0,
+    ),
+  );
 
 const row = (over: Partial<AsyncOriginRow> = {}): AsyncOriginRow => ({
   iface: 'Media',
@@ -95,17 +103,25 @@ describe('installAsyncOrigins — what is wrapped', () => {
           return 1;
         }
       },
+      D: class {
+        d() {
+          return 1;
+        }
+      },
     };
+    const armedOriginal = g.D.prototype.d;
     const r = install(g, {
       modes: ['off'],
       rows: [
         row({ iface: 'A', methods: ['a'], mode: 'always' }),
         row({ iface: 'B', methods: ['b'], mode: 'off' }),
+        row({ iface: 'D', methods: ['d'], mode: 'armed' }),
       ],
     });
     expect(r.installed).toEqual(['B.b']);
-    r.arm();
+    r.arm(); // `armed` was not asked for (round 15, O5): arm() installs none of its rows
     expect(r.installed).toEqual(['B.b']);
+    expect(g.D.prototype.d).toBe(armedOriginal);
   });
 
   it('wraps every target of a mixin row and the global object itself', () => {
@@ -440,69 +456,188 @@ describe('installAsyncOrigins — a pristine then, never the global one', () => 
   });
 });
 
-describe('installAsyncOrigins — cost bounds', () => {
-  it('stops capturing a method after its budget and resumes when the shared timer resets it', async () => {
-    let reset: (() => void) | undefined;
-    const setIntervalStub = vi.fn((fn: () => void, _ms: number) => {
-      reset = fn;
-      return 7;
-    });
-    const clearIntervalStub = vi.fn();
-    const g = fakeGlobal(() => Promise.reject(stackless()));
-    const r = install(g, {
-      maxCapturesPerMinute: 2,
-      setInterval: setIntervalStub as never,
-      clearInterval: clearIntervalStub as never,
-    });
+// Round 13: no per-minute budget. Past one, a call was passed through unrecorded, so its rejection was located by a marker frame and one
+// site signed two ways (two issues, two flood-control bursts). An origin lives in a WeakMap keyed by its reason or promise, so memory
+// stays flat; the cost is one stack capture per call that returns a promise (measured in async-origin-capture.md §15 ROUND 13).
+describe('installAsyncOrigins — every call is recorded (no per-minute cap)', () => {
+  it('records the call site of EVERY call, however many there are, and starts no timer', async () => {
+    const setInterval = vi.fn();
+    const g: Fake = { ...fakeGlobal(() => Promise.reject(stackless())), setInterval };
+    const r = install(g);
     const el = new (g.Media as new () => { play(): Promise<unknown> })();
     const reasons: unknown[] = [];
-    for (let i = 0; i < 3; i++) {
-      reasons.push(await el.play().catch((e: unknown) => e));
-    }
-    expect(r.originOf(reasons[0])).toBeDefined();
-    expect(r.originOf(reasons[1])).toBeDefined();
-    expect(r.originOf(reasons[2])).toBeUndefined(); // over budget: untouched pass-through
-    expect(setIntervalStub).toHaveBeenCalledTimes(1);
-    expect(setIntervalStub.mock.calls[0]?.[1]).toBe(60_000);
-    reset?.();
-    const later = await el.play().catch((e: unknown) => e);
-    expect(r.originOf(later)).toBeDefined();
-    r.stop();
-    expect(clearIntervalStub).toHaveBeenCalledWith(7);
+    for (let i = 0; i < 400; i++) reasons.push(await el.play().catch((e: unknown) => e));
+    expect(reasons.filter((reason) => r.originOf(reason) === undefined)).toEqual([]);
+    expect(setInterval).not.toHaveBeenCalled();
   });
 
-  it('unrefs the reset timer so it never keeps a process alive, and tolerates a timer without unref', () => {
-    const unref = vi.fn();
-    install(
-      fakeGlobal(() => 1),
-      { setInterval: (() => ({ unref })) as never, clearInterval: (() => undefined) as never },
-    );
-    expect(unref).toHaveBeenCalledTimes(1);
-    recorder?.stop();
-    install(
-      fakeGlobal(() => 1),
-      { setInterval: (() => 5) as never, clearInterval: (() => undefined) as never },
-    );
-  });
-
-  it('does not start a timer when nothing was installed', () => {
-    const setIntervalStub = vi.fn();
-    install({}, { setInterval: setIntervalStub as never });
-    expect(setIntervalStub).not.toHaveBeenCalled();
-  });
-
-  it('works without any timer API (a restricted realm): the budget then never resets', async () => {
+  it('the cap options are gone: an unknown option changes nothing', async () => {
     const g = fakeGlobal(() => Promise.reject(stackless()));
-    const r = install(g, {
-      maxCapturesPerMinute: 1,
-      setInterval: undefined,
-      clearInterval: undefined,
-    });
+    const r = install(g, { maxCapturesPerMinute: 1 } as never);
     const el = new (g.Media as new () => { play(): Promise<unknown> })();
     const first = await el.play().catch((e: unknown) => e);
+    const second = await el.play().catch((e: unknown) => e);
     expect(r.originOf(first)).toBeDefined();
+    expect(r.originOf(second)).toBeDefined();
+  });
+});
+
+// Round 14 (H): the CPU cost is bounded by recording only methods that can still fail stackless. A method whose last 1024 settled calls
+// all succeeded (or failed WITH a stack) stops recording: a scheduler.yield loop costs nothing. One that rejects stackless even once is
+// recorded for good (`sticky`): its every later call is located the same way, so one site signs once. A quiet method records one call in
+// 1024 (a probe), so a change in its behaviour is noticed; `arm()` (an unlocated stackless rejection) records them all again.
+describe('installAsyncOrigins — recording stops for a method that never fails stackless (round 14 H)', () => {
+  const QUIET = 1024;
+  type El = { play(): Promise<unknown> };
+  const setup = (outcome: () => Promise<unknown>) => {
+    const platform: Array<Promise<unknown>> = [];
+    const g = fakeGlobal(() => {
+      const p = outcome();
+      platform.push(p);
+      return p;
+    });
+    const r = install(g);
+    const el = new (g.Media as new () => El)();
+    return { r, el, platform };
+  };
+  /** `n` calls, each awaited (so each one settles before the next). */
+  const settle = async (el: El, n: number) => {
+    for (let i = 0; i < n; i++) await el.play().catch(() => undefined);
+  };
+
+  it(`stops after ${QUIET} quiet settled calls: the next call returns the platform's own promise`, async () => {
+    const { el, platform } = setup(() => Promise.resolve(1));
+    await settle(el, QUIET - 1);
+    expect(el.play()).not.toBe(platform.at(-1)); // still recording: call 1024 is derived
+    await Promise.resolve();
+    await nextTask();
+    const next = el.play();
+    expect(next).toBe(platform.at(-1)); // quiet: passed straight through
   });
 
+  it('a rejection WITH a stack counts as quiet too', async () => {
+    const { el, platform } = setup(() => Promise.reject(new Error('has frames')));
+    await settle(el, QUIET);
+    expect(el.play()).toBe(platform.at(-1));
+    platform.at(-1)?.catch(() => undefined);
+  });
+
+  it('a burst of 400 calls that all reject stackless is recorded whole, and the method stays recorded', async () => {
+    const { r, el } = setup(() => Promise.reject(stackless()));
+    // A synchronous burst: none has settled when the last is made.
+    const burst = Array.from({ length: 400 }, () => el.play().catch((e: unknown) => e));
+    const reasons = await Promise.all(burst);
+    expect(reasons.filter((reason) => r.originOf(reason) === undefined)).toEqual([]);
+    // Sticky: however many quiet calls follow, a later stackless one is still located.
+    await settle(el, QUIET + 10);
+    const late = await el.play().catch((e: unknown) => e);
+    expect(r.originOf(late)).toBeDefined();
+  });
+
+  it('a quiet method records one call in 1024 (a probe); a stackless failure there makes it recorded again, for good', async () => {
+    let fail = false;
+    const { r, el, platform } = setup(() =>
+      fail ? Promise.reject(stackless()) : Promise.resolve(1),
+    );
+    await settle(el, QUIET);
+    fail = true;
+    // Unrecorded calls pass through; the probe is the 1024th unrecorded call.
+    const unrecorded: unknown[] = [];
+    for (let i = 1; i < QUIET; i++) {
+      const p = el.play();
+      expect(p).toBe(platform.at(-1));
+      unrecorded.push(await p.catch((e: unknown) => e));
+    }
+    expect(unrecorded.every((reason) => r.originOf(reason) === undefined)).toBe(true);
+    const probe = el.play();
+    expect(probe).not.toBe(platform.at(-1));
+    expect(r.originOf(await probe.catch((e: unknown) => e))).toBeDefined();
+    // Recorded for good from here.
+    fail = false;
+    await settle(el, QUIET + 1);
+    fail = true;
+    expect(r.originOf(await el.play().catch((e: unknown) => e))).toBeDefined();
+  });
+
+  it('arm() records every quiet method again, until it has been quiet once more', async () => {
+    let fail = false;
+    const { r, el, platform } = setup(() =>
+      fail ? Promise.reject(stackless()) : Promise.resolve(1),
+    );
+    await settle(el, QUIET);
+    expect(el.play()).toBe(platform.at(-1));
+    r.arm();
+    fail = true;
+    expect(r.originOf(await el.play().catch((e: unknown) => e))).toBeDefined();
+    fail = false;
+    // Sticky now (it failed stackless while recorded): quiet calls never stop it again.
+    await settle(el, QUIET + 1);
+    expect(el.play()).not.toBe(platform.at(-1));
+  });
+
+  it('arm() on a quiet method that stays quiet stops recording it again after another 1024 quiet calls', async () => {
+    const { r, el, platform } = setup(() => Promise.resolve(1));
+    await settle(el, QUIET);
+    r.arm();
+    await settle(el, QUIET - 1);
+    expect(el.play()).not.toBe(platform.at(-1));
+    await nextTask();
+    expect(el.play()).toBe(platform.at(-1));
+  });
+
+  it('arm() after stop() installs nothing and records nothing', () => {
+    const g = {
+      B: class {
+        b() {
+          return Promise.resolve(1);
+        }
+      },
+    };
+    const original = g.B.prototype.b;
+    const r = install(g, { rows: [row({ iface: 'B', methods: ['b'], mode: 'armed' })] });
+    r.stop();
+    r.arm();
+    expect(g.B.prototype.b).toBe(original);
+    expect(r.installed).toEqual([]);
+  });
+
+  it('the fallback mode (no pristine then) cannot see a call settle, so it records every call', async () => {
+    const g = fakeGlobal(() => Promise.resolve(1));
+    const r = install(g, { cleanThen: null });
+    const el = new (g.Media as new () => El)();
+    for (let i = 0; i < QUIET + 5; i++) await el.play();
+    const last = el.play();
+    expect(r.originOfPromise(last)).toBeDefined();
+  });
+
+  it('each method is judged on its own: a quiet one stops, a failing one in the same realm stays recorded', async () => {
+    let last: Promise<unknown> | undefined;
+    class Media {
+      play(): Promise<unknown> {
+        last = Promise.resolve(1);
+        return last;
+      }
+      pause(): Promise<unknown> {
+        last = Promise.reject(stackless());
+        return last;
+      }
+    }
+    const g: Fake = { Media, Promise, Error };
+    const r = install(g, { rows: [row({ methods: ['play', 'pause'] })] });
+    const el = new Media();
+    for (let i = 0; i < QUIET; i++) {
+      await el.play();
+      await el.pause().catch(() => undefined);
+    }
+    expect(el.play()).toBe(last); // quiet: straight through
+    const failing = el.pause();
+    expect(failing).not.toBe(last); // still recorded
+    expect(r.originOf(await failing.catch((e: unknown) => e))).toBeDefined();
+    expect(r.installed).toEqual(['Media.play', 'Media.pause']); // both still installed
+  });
+});
+
+describe('installAsyncOrigins — how the call site is captured', () => {
   it('uses the engine stack-capture where it exists (no frame to skip) and new Error() elsewhere (skip the wrapper frame)', async () => {
     const g1 = fakeGlobal(() => Promise.reject(stackless()));
     const r1 = install(g1);
@@ -911,22 +1046,6 @@ describe('installAsyncOrigins - hostile environments', () => {
     expect(removed).toHaveBeenCalledTimes(1);
   });
 
-  it('does not throw out of install when the timer cannot be created; the wrappers still restore', () => {
-    const onError = vi.fn();
-    const g = fakeGlobal(() => Promise.resolve());
-    const original = media(g).prototype.play;
-    const r = install(g, {
-      onError,
-      setInterval: () => {
-        throw new Error('no timers');
-      },
-    });
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(media(g).prototype.play).not.toBe(original);
-    r.stop();
-    expect(media(g).prototype.play).toBe(original);
-  });
-
   it('returns the platform result untouched when reading its then throws', () => {
     const result = {
       // biome-ignore lint/suspicious/noThenProperty: a platform result whose `then` getter throws is exactly what is under test
@@ -940,8 +1059,7 @@ describe('installAsyncOrigins - hostile environments', () => {
     expect(el.play()).toBe(result);
   });
 
-  it('keeps restoring and clears the timer when one wrapped method was replaced by a throwing accessor', () => {
-    const clearInterval = vi.fn();
+  it('keeps restoring when one wrapped method was replaced by a throwing accessor', () => {
     class A {
       a(): unknown {
         return 1;
@@ -957,8 +1075,6 @@ describe('installAsyncOrigins - hostile environments', () => {
     const r = installAsyncOrigins({
       global: g,
       rows: [row({ iface: 'A', methods: ['a'] }), row({ iface: 'B', methods: ['b'] })],
-      setInterval: () => 1,
-      clearInterval,
     });
     // another patcher replaced A.a with an accessor whose getter throws
     Object.defineProperty(A.prototype, 'a', {
@@ -969,7 +1085,6 @@ describe('installAsyncOrigins - hostile environments', () => {
     });
     expect(() => r.stop()).not.toThrow();
     expect(B.prototype.b).toBe(originalB); // the later entry was still restored
-    expect(clearInterval).toHaveBeenCalledTimes(1);
   });
 });
 

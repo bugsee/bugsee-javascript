@@ -21,10 +21,22 @@
 // proves still is — perfectly self-contained. `edge-bundle.ts` had already learned the same lesson for node
 // imports, for the same reason, and this now uses the same mechanism.
 // The full handshake/entry/control protocol round-trips against a mock native receiver are slice 7.
+//
+// The SIZE is measured on the SHIPPED artifact (round 15): `dist/bugsee-webview.iife.js` as the package's own tsup config builds it
+// (the IIFE target of `packages/webview/tsup.config.ts`, run through tsup's API into a temporary directory). The independent esbuild
+// re-bundle above came out about 2.3 KB smaller than what ships (tsup's own transforms), so the budget held a file nobody ships: the
+// shipped one was already over it. The self-containment and loadability checks run on the shipped artifact too; the re-bundle is kept
+// only for its source inputs (the Electron exclusion).
 
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { gzipSync } from 'node:zlib';
+import { build, type Options } from 'tsup';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import webviewTsupConfig from '../../webview/tsup.config';
 import { bundleEdgeEntry } from './edge-bundle';
 
 const KB = 1024;
@@ -55,37 +67,178 @@ const KB = 1024;
 // shared-core pieces every runtime needs into the WebView too: any-realm `isErrorLike`, the message-named marker frame and cause
 // handling in `crash.ts`, the rejection structure label / `Rejected at:` description, and the call-site stack capture. The bundle
 // measured 224,710 bytes raw (219.4 KiB) / 76,116 bytes gzip (74.3 KiB) against 219,292 raw / under 73 KiB.
-// Raised again, on purpose (2026-12-05), to 222 KiB raw and 76 KiB gzip: one thrown object is one report (PR #324)
-// puts the shared-core instance dedup across logException and the detectors, its propagation window and the crash
-// upgrade of a still-unread logException report into every runtime, the WebView included (its window error provider
-// meets the same rethrown objects). Measured 225,483 bytes raw (220.2 KiB) / 74.6 KiB gzip against 224,710 raw; the review
-// rounds (the upgrade filtering a detached candidate, adopting it field by field with per-write revert, the re-entrancy
-// guard and the non-enumerable fields) took it to 226,630 raw / 76,830 gzip, 30 bytes over the old 75 KiB gzip budget.
-// Raised again, on purpose (2026-12-09), to 233 KiB raw and 80 KiB gzip for part 3 of the stackless follow-up (#345): the grouping
-// and attribution core every runtime's client carries (the SDK wrapper / patch frame registries shared through `globalThis`, the
-// never-empty summary and class labels, the grouping-stable trace file, the engine-location frame) is in the WebView too. Measured
-// 236,959 bytes raw (231.4 KiB) / 78.7 KiB gzip. Part 4 (#346) replaces this measure with the shipped tsup artifact and its own budget.
+// Raised again, on purpose (2026-12-05), to 225 KiB raw and 77 KiB gzip: the stackless follow-up puts more shared core into every
+// runtime's client, the WebView's included: flood control of detected reports (`detected-report-limiter`, its option and its
+// diagnostics), the never-empty summary / class labels (`errorName` / `errorSummary`, nsresult) and the grouping-stable trace file.
+// A page inside a WebView floods exactly like any other, so the limiter is kept. The bundle measured 228,725 bytes raw (223.4 KiB) /
+// 75.7 KiB gzip against 224,710 / 74.3 KiB when that budget was set; by the end of that round (the engine-error gate, the extension and
+// SDK-frame rules) a review measured 224.8 KiB raw / 76.2 KiB gzip: 0.2 KiB of raw headroom.
+// Raised again, on purpose (2026-12-05), to 230 KiB raw and 78 KiB gzip: the follow-up's review round adds the cause chain to the
+// flood-control signature, the exempt-report note and its release, the sink's drop answer, the class-only naming of non-Error objects
+// and the Vite / webpack SDK file forms, all shared core. Measured 231,074 bytes raw (225.7 KiB) / 78,362 bytes gzip (76.5 KiB): the
+// new budgets leave 4.4 KiB raw and 1.5 KiB gzip of headroom, enough for a fix, not for a new feature.
+// Raised again, on purpose (2026-12-05), to 235 KiB raw and 81 KiB gzip: rounds 4 to 6 of the follow-up add the wrapper and patch
+// probes (`markSdkWrapper` / `markSdkPatch`, their placement and repeat key), the display-only context beside an error, flood
+// accounting on every path (carried notes, the off gate), the `before` result check and the `globalThis`-keyed core registries (the
+// webview IIFE is itself a copy of core, so it must share them), all shared core; and main's sendBeacon mechanism change (#323).
+// Measured on main + the follow-up: 236,504 bytes raw (231.0 KiB) / 78.6 KiB gzip.
+// Raised again, on purpose, to 237 KiB raw (gzip stays 81 KiB), approved by the owner on 2026-12-06: round 12 of the follow-up adds
+// the fail-open `before` repair (`snapshotRequest` / `repairRequest`), the configured default severities and the one-diagnostic
+// assembly with its retry dedupe, all shared core. Measured 239,789 bytes raw (234.2 KiB) at the end of round 11; 241,466 bytes raw
+// (235.8 KiB) / 80.5 KiB gzip after round 12.
+// Raised again, on purpose (2026-12-06, under the owner's standing decision to raise it), to 239 KiB raw and 82 KiB gzip: round 13
+// replaces that repair with `neutralizeRequest` / `requestSkeleton` (a broken `before` result is sent from what the handler
+// produced, never restored: a privacy fix) and has assembly leave out a content field of the wrong type, all shared core. The three
+// measurements so far: 239,789 bytes raw (234.2 KiB) after round 11 -> 241,466 (235.8 KiB) / 80.5 KiB gzip after round 12 (the
+// repair, default severities, one-diagnostic assembly) -> 242,920 (237.2 KiB) / 81.0 KiB gzip after round 13 (neutralisation and
+// assembly coercion). About 1 KiB of headroom on each, no more.
+// Raised again, on purpose (2026-12-06, owner decision), to 245 KiB raw and 84.5 KiB gzip. The four measurements: 241,466 bytes raw
+// (235.8 KiB) after round 12 -> 242,920 (237.2 KiB) after round 13 -> 242,920 (237.2 KiB) at the start of round 14 -> 249,734
+// (243.9 KiB) after round 14's fixes: the new `crash-wire.ts` (+3.3 KB: the serialisable, worker-shaped crash.json and the
+// content-stripped crash) and growth in `reporting.ts` (+0.9 KB: the crash check, deep detach), `attachments.ts` (+0.9 KB: the
+// tolerant marker encoding), `client.ts` (+0.6 KB: the email before `before`, the `after` neutralisation, the marker
+// retire), `stack.ts` (+0.5 KB: the description scrub), the assembler (+0.3 KB: the trigger enum) and protocol (+0.1 KB). The
+// owner set 244 KiB for that; the report-attributes fix the owner asked for in the same round (`report.attributes` written into
+// the manifest, sanitised) adds 0.5 KB more: 250,215 bytes raw (244.4 KiB) / 83.4 KiB gzip, so 245 KiB. The WebView carries
+// assembly code it never runs (it forwards reports to the native host); making `client.ts` take the assembler from its caller
+// is the known way to win about 4-5 KB back (a follow-up option, not done).
+// Main, in parallel (2026-12-05, PR #324): raised there, on purpose, to 222 KiB raw and 76 KiB gzip for one thrown object is one
+// report: the shared-core instance dedup across logException and the detectors, its propagation window and the crash upgrade of a
+// still-unread logException report, in every runtime, the WebView included (its window error provider meets the same rethrown
+// objects). Measured there 225,483 bytes raw (220.2 KiB) / 74.6 KiB gzip against 224,710 raw; its review rounds (the upgrade filtering a
+// detached candidate, adopting it field by field with per-write revert, the re-entrancy guard and the non-enumerable fields) took it
+// to 226,630 raw / 76,830 gzip: about +1.9 KB raw / +0.7 KB gzip on that base.
+// Raised again, on purpose (2026-12-06), to 247 KiB raw and 85 KiB gzip when main (#324, #325) was merged into the follow-up: the
+// merge carries #324's dedup and crash upgrade on top of round 14, plus the reconciliation (the upgrade's email rule, the shared marker
+// rewrite with its retire, `forget` for a claim that ends in no report). Measured 252,185 bytes raw (246.3 KiB) / 84.1 KiB gzip against
+// 250,215 (244.4 KiB) / 83.4 KiB before the merge: +1.9 KB raw, matching #324's own growth. Reported to the coordinator.
+// Raised again, on purpose, to 253 KiB raw and 87 KiB gzip, approved by the owner on 2026-12-07, and now measured on the SHIPPED tsup
+// artifact (round 15, finding 7; see the header). Round 15's fixes (bounded crash and JSON walks, the type-gated veto, the settled
+// email, the eval-origin / decorated-header / debugId scrub, the one-task hold of a logged report) took the shipped file to 257,891
+// bytes raw (251.8 KiB) / 87,637 bytes gzip (85.6 KiB); the esbuild re-bundle the old budget measured was about 2.3 KB smaller. About
+// 1 KiB of headroom on raw, about 1.4 KiB on gzip. Round 16 took it to 258,629 raw / 87,877 gzip (443 B of raw headroom left).
+// Raised again, on purpose, to 256 KiB raw and 88 KiB gzip, approved by the owner on 2026-12-07 (round 17). Measured on the shipped
+// artifact, commit by commit, from 258,629 raw / 87,877 gzip:
+// - item 1, a minimal crash for one a handler left unusable: +119 raw / +40 gzip;
+// - item 2, the stripped-Error call site: +163 / +29;
+// - items 3, 4 and 8, each report list read once into a bounded snapshot (`list-snapshot.ts`, `settleLists`), fail-soft drops told
+//   once, and the claim-keyed dedup writes: +2,347 / +1,020;
+// - item 5, the marker journal: 0 (browser-utils is not in the WebView).
+// Now 261,258 bytes raw (255.1 KiB) / 88,966 bytes gzip (86.9 KiB): about 0.9 KiB of headroom on raw, 1.1 KiB on gzip.
+// Raised again, on purpose, to 260 KiB raw and 90 KiB gzip under the owner's standing approval (2026-12-07, round 18). Measured on the
+// shipped artifact from 261,258 raw / 88,966 gzip:
+// - items 1, 2, 4, 5, 6 and 13: +3,041 raw / +1,074 gzip. These are the hostile-value hardening (non-throwing predicates, the
+//   guarded single read of the request, bounded snapshots in the change signature and the crash upgrade), options read once with
+//   the claim released on failure, realm-wide claims, and `setAttribute` / manifest attribute checks;
+// - item 3, the minimal crash's constant marker frame: +82 / +29;
+// - items 7 and 8, the journal: 0 (browser-utils is not in the WebView).
+// Now 264,381 bytes raw (258.2 KiB) / 90,069 bytes gzip (88.0 KiB): about 1.8 KiB of headroom on raw, 2.0 KiB on gzip.
+// Raised again, on purpose, to 264 KiB raw and 91 KiB gzip under the owner's standing approval (2026-12-07, round 19). Measured on
+// the shipped artifact, commit by commit, from 264,381 raw / 90,069 gzip:
+// - item 2, report attachment data and names checked once, an unreadable source type told once: +791 raw / +346 gzip;
+// - items 4, 7, 8, 9 and 10, every public Client method failing soft (argument checks, guarded report-handler hooks, filter
+//   results checked) and the keys-throwing-Proxy-safe async detach: +2,668 / +724;
+// - items 1, 3, 5 and 6, the journal, node / server adapters, and the web-adapter / webworker / vercel-edge / electron argument
+//   guards: 0 (none of them is in the WebView).
+// Now 267,840 bytes raw (261.6 KiB) / 91,139 bytes gzip (89.0 KiB): about 2.4 KiB of headroom on raw, 2.0 KiB on gzip.
+// Raised again, on purpose, to 267 KiB raw and 92 KiB gzip under the owner's standing approval (2026-12-07, round 20). Measured on
+// the shipped artifact from 267,840 raw / 91,139 gzip:
+// - items 1, 2, 9, 10 and 13, attachment bytes read through the intrinsic getters and copied once, strings bounded on UTF-8 bytes,
+//   request.json free text bounded: +1,179 / +509;
+// - items 3 and 5 (and the item 14 sweep), the request context and every caller's options read once, guarded: +1,433 / +418;
+// - items 6, 7 and 8, the journal and the departed-page transport: 0 (browser-utils is not in the WebView).
+// Now 270,452 bytes raw (264.1 KiB) / 92,066 bytes gzip (89.9 KiB): about 2.9 KiB of headroom on raw, 2.1 KiB on gzip.
+// Round 21, no raise: 271,440 raw / 92,414 gzip (+988 / +348; items 1 and 6 cost 0, the rest is the shared option and text bounds).
+// Round 22, no raise: 272,532 raw (266.1 KiB) / 92,873 gzip (90.7 KiB), +1,092 / +459: the options reader binding only class
+// methods and finding Object.prototype by identity, the guarded listeners, the bounded store attributes, `data` read once and the
+// collision-safe retry dedupe key. The departed-page transport costs 0 (browser-utils is not in the WebView). About 0.9 KiB of
+// headroom left on raw, 1.3 KiB on gzip. Linux WebKit was checked in Docker (Playwright 1.65.1 noble image, arm64): 8 of 8.
+// Round 23, no raise: 272,534 / 92,874 (+2 / +1). Round 24, no raise: 272,740 raw (266.3 KiB) / 92,959 gzip (90.8 KiB), +206 / +85
+// for the upload pipeline's unref'd back-offs and `hold()`. Round 25, no raise: 272,740 / 92,959 (0). About 0.65 KiB of headroom
+// left on raw (273,408 allowed), 1.2 KiB on gzip (94,208 allowed).
+// Raised again, on purpose, to 270 KiB raw (gzip stays 92 KiB) under the owner's standing approval (2026-12-09, the #345 / #346
+// review fixes): 274,349 raw (267.9 KiB) / 93,404 gzip (91.2 KiB), +1,609 / +445 on round 25. The fetch probe that runs no decorator
+// and probes the pass-through call (capture), resubmissions that share no nested value, the async `after` detached and told, the
+// fatal exemption spent on send and the waiter's process hold (all shared core). About 2.1 KiB of headroom on raw, 0.8 KiB on gzip.
 // The artifact size stays logged by the test below.
-const GZIP_BUDGET = 80 * KB;
-const RAW_BUDGET = 233 * KB;
+const GZIP_BUDGET = 92 * KB;
+const RAW_BUDGET = 270 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
+const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
+const SHIPPED_FILE = 'bugsee-webview.iife.js';
+
+interface Shipped {
+  code: string;
+  bytes: number;
+  gzipBytes: number;
+  /** Every module the shipped file still imports, from esbuild's metafile (see `edge-bundle.ts` for why not from the source). */
+  externalImports: string[];
+}
+
+/** The package's OWN IIFE target, unchanged but for where it writes and the metafile it keeps: what `pnpm build` ships. */
+async function buildShipped(outDir: string): Promise<Shipped> {
+  const configs = (
+    Array.isArray(webviewTsupConfig) ? webviewTsupConfig : [webviewTsupConfig]
+  ) as Options[];
+  const iife = configs.filter((config) => [config.format].flat().includes('iife'));
+  expect(iife).toHaveLength(1); // the shipped target is found, never guessed
+  const target = iife[0] as Options;
+  const entry = target.entry as Record<string, string>;
+  await build({
+    ...target,
+    // tsup resolves the entry and the tsconfig from the working directory: the package's own
+    entry: Object.fromEntries(
+      Object.entries(entry).map(([name, file]) => [name, join(WEBVIEW_DIR, file)]),
+    ),
+    tsconfig: join(WEBVIEW_DIR, 'tsconfig.json'),
+    outDir,
+    metafile: true,
+    silent: true,
+    config: false,
+  });
+  const code = readFileSync(join(outDir, SHIPPED_FILE), 'utf8');
+  const metafile = JSON.parse(readFileSync(join(outDir, 'metafile-iife.json'), 'utf8')) as {
+    outputs: Record<string, { imports?: Array<{ path: string }> }>;
+  };
+  const externalImports = [
+    ...new Set(
+      Object.values(metafile.outputs).flatMap((output) =>
+        (output.imports ?? []).map((i) => i.path),
+      ),
+    ),
+  ].sort();
+  return {
+    code,
+    bytes: Buffer.byteLength(code, 'utf8'),
+    gzipBytes: gzipSync(Buffer.from(code, 'utf8')).length,
+    externalImports,
+  };
+}
 
 describe('@bugsee/webview injectable IIFE bundle guard', () => {
-  it('bundles self-contained, node-free, and within the size budget', async () => {
-    const bundle = await bundleEdgeEntry(IIFE_ENTRY, 'iife', 'BugseeWebView');
+  let outDir = '';
+  let shipped: Shipped;
+  beforeAll(async () => {
+    outDir = mkdtempSync(join(tmpdir(), 'bugsee-webview-iife-'));
+    shipped = await buildShipped(outDir);
+  }, 120_000);
+  afterAll(() => {
+    if (outDir) rmSync(outDir, { recursive: true, force: true });
+  });
 
+  it('the SHIPPED artifact is self-contained, node-free, and within the size budget', () => {
     // Self-contained AND node-free in one property: the artifact is a single string injected into a WebView
     // that has no module loader and no node builtins, so ANY surviving import of any kind — a workspace
     // package left external, a `node:*` builtin, a bare dependency — means it cannot run. The metafile lists
     // exactly those and nothing else, so this asserts the real property rather than a proxy for it.
-    expect(bundle.externalImports).toEqual([]);
+    expect(shipped.externalImports).toEqual([]);
 
     console.info(
-      `[webview iife] ${(bundle.bytes / KB).toFixed(1)} KB raw / ${(bundle.gzipBytes / KB).toFixed(1)} KB gzip`,
+      `[webview iife, shipped] ${shipped.bytes} B (${(shipped.bytes / KB).toFixed(1)} KiB) raw / ${shipped.gzipBytes} B (${(shipped.gzipBytes / KB).toFixed(1)} KiB) gzip`,
     );
-    expect(bundle.bytes).toBeLessThan(RAW_BUDGET);
-    expect(bundle.gzipBytes).toBeLessThan(GZIP_BUDGET);
+    expect(shipped.bytes).toBeLessThan(RAW_BUDGET);
+    expect(shipped.gzipBytes).toBeLessThan(GZIP_BUDGET);
   });
 
   it('does not bundle @bugsee/electron at all (the Electron trace tables live there, not in the WebView bundle)', async () => {
@@ -96,8 +249,8 @@ describe('@bugsee/webview injectable IIFE bundle guard', () => {
     ).toEqual([]);
   });
 
-  it('evaluates in a fresh isolate and exposes BugseeWebView.launch (loadable artifact)', async () => {
-    const { code } = await bundleEdgeEntry(IIFE_ENTRY, 'iife', 'BugseeWebView');
+  it('evaluates in a fresh isolate and exposes BugseeWebView.launch (loadable artifact)', () => {
+    const { code } = shipped;
     // A minimal browser-ish sandbox: the SDK is runtime-portable (reaches globals lazily via globalThis casts),
     // so module-init only needs console + a self-referential globalThis. Booting launch() against a mock native
     // receiver is slice 7; here we only prove the bundle LOADS and publishes its global API.

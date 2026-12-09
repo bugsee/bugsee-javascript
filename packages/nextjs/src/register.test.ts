@@ -34,6 +34,28 @@ describe('register (NEXT_RUNTIME dispatcher)', () => {
     expect(registerServer).not.toHaveBeenCalled();
   });
 
+  // Round 22: the application's object is read once, guarded, before the hand-off.
+  it('a revoked Proxy is no options: the composition gets an empty object, nothing throws', async () => {
+    process.env.NEXT_RUNTIME = 'nodejs';
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    await expect(register('my-token', proxy as never)).resolves.toBeUndefined();
+    expect(registerServer).toHaveBeenCalledWith('my-token', {});
+  });
+
+  it('an options CLASS: its #private-backed getter reaches the composition as a plain value', async () => {
+    process.env.NEXT_RUNTIME = 'edge';
+    class Options {
+      readonly #version = '9.9.9';
+      get appVersion(): string {
+        return this.#version;
+      }
+    }
+    await register('my-token', new Options() as never);
+    expect(registerEdge).toHaveBeenCalledWith('my-token', { appVersion: '9.9.9' });
+    expect(Object.getPrototypeOf(registerEdge.mock.calls[0]?.[1])).toBe(Object.prototype);
+  });
+
   it('does not launch anything when NEXT_RUNTIME is unset', async () => {
     delete process.env.NEXT_RUNTIME;
     await register('my-token');

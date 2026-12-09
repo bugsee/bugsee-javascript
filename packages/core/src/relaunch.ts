@@ -1,3 +1,4 @@
+import { reportGuarded } from '@bugsee/util';
 import {
   bumpCarrierRelaunchEpoch,
   getCarrier,
@@ -38,6 +39,69 @@ function keptOptions(previous: unknown): Record<string, unknown> {
 }
 
 /**
+ * `host`, when it can hold the SDK's state (its carrier registry can be read, or created on it); `undefined` when it cannot (round 23):
+ * a revoked Proxy (an options class's `carrier` getter can hand one back), a trap that throws, a non-object, or a frozen / sealed
+ * object no launch ever wrote the registry into. Such a host is ignored, never written: the probe's write is the one `getCarrier`
+ * makes on any first use, and it is exactly what fails on a non-extensible object.
+ */
+function usableHost(host: unknown): object | undefined {
+  try {
+    getCarrier(host as object);
+    return host as object;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The host a relaunch runs on ({@link relaunchHost}), and what the options' `onError` is told about how it was chosen. */
+interface ChosenHost {
+  readonly host: object | undefined;
+  readonly notice: string | undefined;
+}
+
+/**
+ * Round 24: the REMEMBERED host gets the same check as a told one. Launched on a carrier Proxy that is revoked afterwards, the relaunch
+ * said "using the remembered host" and then rejected with the engine's TypeError from that very host. A dead remembered host held the
+ * last launch's token and client, so there is nothing to relaunch: `host` is `undefined`, never the real global (an OLDER, different
+ * launch may live there).
+ */
+function chooseHost(carrierHost: object | undefined): ChosenHost {
+  const told = carrierHost === undefined ? undefined : usableHost(carrierHost);
+  if (told !== undefined) return { host: told, notice: undefined };
+  const remembered = getCarrier().lastHost;
+  const host = remembered === undefined ? globalThis : usableHost(remembered);
+  if (carrierHost !== undefined) {
+    const what =
+      remembered === undefined
+        ? 'using the global host'
+        : host === undefined
+          ? 'the remembered host cannot hold it either'
+          : 'using the remembered host';
+    return {
+      host,
+      notice: `relaunch: ignoring a carrier that cannot hold the SDK state (a revoked Proxy, a throwing trap, or a frozen object never launched on); ${what}`,
+    };
+  }
+  return {
+    host,
+    notice:
+      host === undefined
+        ? 'relaunch: the remembered carrier host (the last launch’s) cannot hold the SDK state any more (a revoked Proxy or a throwing trap)'
+        : undefined,
+  };
+}
+
+/**
+ * The carrier host {@link relaunchWith} runs on, told `carrierHost` (round 24, shared with `@bugsee/vercel-edge`'s `relaunchEdge`, which
+ * reads its remembered launch seam off the same host): `carrierHost` when it can hold the SDK's state; else the host the last launch
+ * remembered, when IT can; else, with no remembered host, `globalThis`. `undefined` when the remembered host can no longer hold it (a
+ * revoked Proxy, a trap that throws): the relaunch then rejects. Never writes a host that cannot hold the state, and tells nobody.
+ */
+export function relaunchHost(carrierHost?: object): object | undefined {
+  return chooseHost(carrierHost).host;
+}
+
+/**
  * Stop the running client (if any) and launch again with the same app token (Android/iOS `relaunch`).
  *
  * `launch` is the PLATFORM's launch function (so the umbrella's extensions are re-wired too). Like the
@@ -51,9 +115,12 @@ function keptOptions(previous: unknown): Record<string, unknown> {
  * old client. The previous client is then stopped and drained, bounded by `stopTimeoutMs` (default 5 s) so a
  * stuck upload cannot hang the relaunch.
  *
- * `carrierHost` is the carrier host the launch used (injectable for tests). Omitted: the host remembered from
- * the last launch (`launch(token, { carrier })`), else `globalThis`.
- * Rejects when nothing has been launched yet — there is no token to reuse.
+ * `carrierHost` is the carrier host the launch used (injectable for tests). Omitted, or unable to hold the SDK's state (ignored, and
+ * the options' `onError` told which host is used instead): the host remembered from the last launch (`launch(token, { carrier })`),
+ * else `globalThis` ({@link relaunchHost}).
+ * Rejects when nothing has been launched yet — there is no token to reuse — and when the remembered host can no longer hold the SDK's
+ * state (a revoked Proxy, a trap that throws: the token and the client lived there; `onError` is told first). It then never falls back
+ * to `globalThis`, where an older, different launch may live.
  */
 export async function relaunchWith<
   Options,
@@ -65,9 +132,26 @@ export async function relaunchWith<
   config: { stopTimeoutMs?: number } = {},
 ): Promise<Client> {
   const timeout = config.stopTimeoutMs ?? DEFAULT_RELAUNCH_STOP_TIMEOUT_MS;
-  // Told which host? Use it. Otherwise the host the last launch remembered (`launch(t, { carrier: X })`
-  // followed by a plain `relaunch()`), else the real global.
-  const globalObj = carrierHost ?? getCarrier().lastHost ?? globalThis;
+  // Told which host? Use it, when it can hold the SDK's state (round 23: a revoked Proxy or a frozen object made the relaunch reject
+  // with the engine's TypeError). Otherwise the host the last launch remembered (`launch(t, { carrier: X })` followed by a plain
+  // `relaunch()`), when IT still can (round 24), else, with none remembered, the real global.
+  const { host, notice } = chooseHost(carrierHost);
+  const ignored = carrierHost !== undefined && host !== carrierHost;
+  if (notice !== undefined) {
+    let onError: unknown;
+    try {
+      onError = (options as { onError?: unknown } | undefined)?.onError;
+    } catch {
+      // an unreadable sink: nobody to tell
+    }
+    reportGuarded(onError as ((error: unknown) => unknown) | undefined, new Error(notice));
+  }
+  if (host === undefined) {
+    throw new Error(
+      'Bugsee.relaunch(): the carrier host the last launch used cannot hold the SDK state any more (a revoked Proxy or a throwing trap); its app token and client cannot be reached',
+    );
+  }
+  const globalObj = host;
   const pending = getCarrierPendingLaunch(globalObj);
   if (pending !== undefined) {
     // Wait for the launch in flight for as long as it takes: the bound is for the OLD client's
@@ -85,7 +169,12 @@ export async function relaunchWith<
     if (running !== undefined) {
       await bounded(running.stop(timeout), timeout);
     }
-    return await launch(last.appToken, { ...keptOptions(last.options), ...options } as Options);
+    return await launch(last.appToken, {
+      ...keptOptions(last.options),
+      ...options,
+      // the ignored host is not handed on: the launch runs on the host this relaunch found
+      ...(ignored ? { carrier: globalObj } : {}),
+    } as Options);
   } catch (error) {
     // The new client never came up, so nothing will adopt what the old one handed over: do not leave user-identifying
     // notifications parked on `globalThis` until some later, unrelated launch.

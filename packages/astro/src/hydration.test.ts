@@ -51,6 +51,33 @@ describe('listenForAstroHydrationErrors', () => {
     expect(() => noClient.dispatchEvent(hydrationError(new Error('x')))).not.toThrow();
   });
 
+  // Round 22: `event.detail.error` was read unguarded inside the page's event dispatch: an unreadable detail (a throwing
+  // getter, a revoked Proxy) threw out of the listener (into the page's error handler). It is told to onError, nothing reported.
+  it('an event whose detail cannot be read is told to onError, never thrown', () => {
+    let listener: ((event: Event) => void) | undefined;
+    const target = {
+      addEventListener: (_type: string, l: (event: Event) => void) => {
+        listener = l;
+      },
+      removeEventListener: () => undefined,
+    } as unknown as EventTarget;
+    const logException = vi.fn(() => Promise.resolve(undefined));
+    const onError = vi.fn();
+    listenForAstroHydrationErrors({ target, getClient: () => clientWith(logException), onError });
+    const throwingDetail = Object.defineProperty({}, 'detail', {
+      get() {
+        throw new Error('detail getter');
+      },
+    });
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(() => listener?.(throwingDetail as Event)).not.toThrow();
+    expect(() => listener?.({ detail: revocable.proxy } as unknown as Event)).not.toThrow();
+    expect(logException).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect((onError.mock.calls[0] as unknown as [Error])[0].message).toBe('detail getter');
+  });
+
   it('never throws into the page when reporting fails, and tells onError', () => {
     const target = new EventTarget();
     const onError = vi.fn();

@@ -29,6 +29,7 @@ import { gunzipSync } from 'fflate';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BROWSER_BODY_TEXT, BROWSER_SECRET, BROWSER_VISIBLE_TEXT } from '../app/browser-constants';
+import { bridgeSettled } from './support/browser-harness';
 
 const scenarioPath = fileURLToPath(new URL('../app/browser-scenario.ts', import.meta.url));
 
@@ -123,11 +124,7 @@ async function runScenario(
   );
   await page.addScriptTag({ url: `${pageUrl}/scenario.js` });
 
-  await page.waitForFunction(
-    () => (window as unknown as { __E2E__?: BridgeState }).__E2E__?.state !== 'running',
-    undefined,
-    { timeout: 45_000 },
-  );
+  await page.waitForFunction(bridgeSettled, undefined, { timeout: 45_000 });
   const bridge = (await page.evaluate(
     () => (window as unknown as { __E2E__: BridgeState }).__E2E__,
   )) as BridgeState;

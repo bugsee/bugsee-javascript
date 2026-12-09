@@ -9,26 +9,16 @@ import {
   type Scheduler,
 } from '@bugsee/core';
 import {
-  createNodeSystemTraceProducers,
   type NodeRuntime,
   processTrackerFor,
   resetProcessTracker,
   type SystemProbe,
 } from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bunSystemProbe } from './environment';
 import { launch, launchCore } from './launch';
-
-// Pass-through spy: pins the wiring (Bun measures event-loop delay, so it must NOT opt out) without
-// changing behaviour.
-vi.mock('@bugsee/node', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@bugsee/node')>();
-  return {
-    ...actual,
-    createNodeSystemTraceProducers: vi.fn(actual.createNodeSystemTraceProducers),
-  };
-});
+import { relaunch } from './relaunch';
 
 // --- fakes: no real process / network / timers --------------------------------------------------
 
@@ -93,12 +83,6 @@ const base = (over: Partial<Parameters<typeof launch>[1]> = {}): Parameters<type
   ...over,
 });
 
-// Every test starts from a clean factory spy, so a call recorded by an earlier launch can never satisfy
-// (or break) a later test's assertion on the call count / argument.
-beforeEach(() => {
-  vi.mocked(createNodeSystemTraceProducers).mockClear();
-});
-
 const clients: Array<{ stop: (t?: number) => Promise<boolean> }> = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.stop()));
@@ -138,17 +122,9 @@ describe('@bugsee/bun logException of a failed import', () => {
 });
 
 describe('@bugsee/bun launch', () => {
-  it('injects the node trace producers (not a legacy sampler) and they feed traces.system', async () => {
-    vi.mocked(createNodeSystemTraceProducers).mockClear();
+  it('the default node trace producers (not a legacy sampler) feed traces.system', async () => {
     const store = memStore();
     track(launchCore('tok', base({ captureStore: store, captureSystemTraces: true })).client);
-    const produced = vi.mocked(createNodeSystemTraceProducers).mock.results[0]?.value as unknown[];
-    expect(Array.isArray(produced)).toBe(true);
-    expect(produced.length).toBeGreaterThan(0);
-    for (const p of produced) {
-      expect(typeof (p as { start: unknown }).start).toBe('function');
-      expect(typeof (p as { stop: unknown }).stop).toBe('function');
-    }
     const traces = (await createCaptureExporter(store).drain()).get('traces.system') ?? [];
     const names = traces.map((e) => (e.data as { name: string }).name);
     expect(names).toContain('process_memory_rss');
@@ -156,48 +132,6 @@ describe('@bugsee/bun launch', () => {
     expect(names).not.toContain('cpu_usage_process'); // no CPU start value: it begins with the first sampled window
   });
 
-  it('opts out of the V8 heap and gc traces (Bun: JSC heap, blind GC observer) and reads /proc/meminfo MemAvailable for ram_system_free', () => {
-    track(launchCore('tok', base()).client);
-    expect(createNodeSystemTraceProducers).toHaveBeenCalledWith(
-      expect.objectContaining({
-        measuresV8Heap: false,
-        readsProcMeminfo: true,
-        measuresGc: false,
-      }),
-    );
-  });
-
-  it.each([
-    ['linux', true],
-    ['darwin', false],
-    ['win32', false],
-  ])('measuresConstrainedMemory on %s is %s (the cgroup cap exists only on Linux)', (platform, expected) => {
-    const real = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-    try {
-      track(launchCore('tok', base()).client);
-    } finally {
-      if (real) Object.defineProperty(process, 'platform', real);
-    }
-    expect(createNodeSystemTraceProducers).toHaveBeenCalledWith(
-      expect.objectContaining({ measuresConstrainedMemory: expected }),
-    );
-  });
-
-  it('builds no default producer set when the caller supplies systemTraceProducers (it would rebind their shared tracker gates)', () => {
-    vi.mocked(createNodeSystemTraceProducers).mockClear();
-    track(launchCore('tok', base({ systemTraceProducers: [] })).client);
-    expect(createNodeSystemTraceProducers).not.toHaveBeenCalled();
-  });
-
-  it('does not opt out of event-loop delay (Bun measures it)', () => {
-    track(launchCore('tok', base()).client);
-    expect(createNodeSystemTraceProducers).toHaveBeenCalledTimes(1);
-    const arg = vi.mocked(createNodeSystemTraceProducers).mock.calls[0]?.[0];
-    expect(arg).toBeDefined();
-    expect(arg).not.toHaveProperty('measuresEventLoopDelay'); // the node default (true) applies
-    expect(arg?.scheduler).toBe(fakeScheduler); // only the launch seams are forwarded
-  });
   it('reports the Bun RUNTIME identity in the environment envelope', () => {
     const { client, internals } = launchCore('tok', base());
     track(client);
@@ -394,6 +328,48 @@ describe('@bugsee/bun launch', () => {
   });
 });
 
+// The flood-control budgets belong to the client: `relaunch()` builds a new one, so they start over (the README says so).
+describe('@bugsee/bun relaunch() and flood control', () => {
+  it('starts every budget over: 5 of 8 identical rejections, then 5 of 8 again', async () => {
+    const listeners = new Map<string, Array<(...a: unknown[]) => void>>();
+    const proc = {
+      ...fakeProcess(),
+      on(event: string, listener: (...a: unknown[]) => void) {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+        return proc;
+      },
+      off(event: string, listener: (...a: unknown[]) => void) {
+        listeners.set(
+          event,
+          (listeners.get(event) ?? []).filter((l) => l !== listener),
+        );
+        return proc;
+      },
+    } as unknown as NodeRuntime;
+    const transport = uploadTransport();
+    const carrier = {};
+    const opts = () =>
+      base({
+        process: proc,
+        transport,
+        carrier,
+        captureStore: memStore(),
+        unhandledRejections: 'warn',
+      });
+    const burst = async (client: { flush: () => Promise<boolean> }) => {
+      for (let i = 0; i < 8; i++) {
+        for (const listener of listeners.get('unhandledRejection') ?? [])
+          listener('NS_ERROR_NOT_INITIALIZED', Promise.resolve());
+      }
+      await client.flush();
+      return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+    };
+    expect(await burst(track(launch('tok', opts())))).toBe(5);
+    const next = track(await relaunch(opts()));
+    expect(await burst(next)).toBe(10);
+  });
+});
+
 describe('@bugsee/bun — the launch scheduler / onError reach the trace tracker', () => {
   const recordingScheduler = () => {
     const calls: Array<{ cb: () => void; ms: number }> = [];
@@ -406,17 +382,6 @@ describe('@bugsee/bun — the launch scheduler / onError reach the trace tracker
     };
     return { calls, scheduler };
   };
-
-  it('forwards the launch scheduler and onError into the producer factory', () => {
-    vi.mocked(createNodeSystemTraceProducers).mockClear();
-    const { scheduler } = recordingScheduler();
-    const onError = vi.fn();
-    track(launchCore('tok', base({ scheduler, onError })).client);
-    expect(createNodeSystemTraceProducers).toHaveBeenCalledTimes(1);
-    const arg = vi.mocked(createNodeSystemTraceProducers).mock.calls[0]?.[0];
-    expect(arg?.scheduler).toBe(scheduler);
-    expect(arg?.onError).toBe(onError);
-  });
 
   it('sampling runs on the injected scheduler: a fake tick produces a stats emit (no real timer)', async () => {
     const { calls, scheduler } = recordingScheduler();

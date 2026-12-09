@@ -45,6 +45,48 @@ describe('getTraceparent', () => {
     expect(getTraceparent({ getClient: () => undefined })).toBeUndefined();
   });
 
+  // Round 23 (item 3): the options are read through `readCallerOptions`, the one guarded read every public helper uses, and this is the
+  // shared root of `getBugseeTraceData` / `getBugseeTraceMetaTags` / `traceMetaTag`. Its observable difference from the raw read it
+  // replaced: an options CLASS whose `getClient` is a method over a #private field works (read raw, it ran unbound and threw, and the
+  // catch answered "no trace").
+  it('an options class whose getClient is a method over a #private field resolves the client', () => {
+    const client = clientWith(ctxProvider({ traceId: TRACE_ID, spanId: SPAN_ID, sampled: true }));
+    class Options {
+      readonly #client = client;
+      getClient() {
+        return this.#client;
+      }
+    }
+    expect(getTraceparent(new Options())).toBe(`00-${TRACE_ID}-${SPAN_ID}-01`);
+  });
+
+  it.each([
+    ['null', () => null],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+    [
+      'a throwing getClient getter',
+      () =>
+        Object.defineProperty({}, 'getClient', {
+          enumerable: true,
+          get() {
+            throw new Error('hostile');
+          },
+        }),
+    ],
+  ])('with %s as the options: falls back to the carrier client, never throws', (_n, make) => {
+    setCarrierClient(
+      clientWith(ctxProvider({ traceId: TRACE_ID, spanId: SPAN_ID, sampled: true })),
+    );
+    expect(getTraceparent(make() as never)).toBe(`00-${TRACE_ID}-${SPAN_ID}-01`);
+  });
+
   it('never throws — a hostile client yields undefined', () => {
     const hostile = {
       getServiceProvider: () => {
@@ -105,6 +147,77 @@ describe('traceMetaTag', () => {
   it('renders an empty string when no trace is active (nothing injected)', () => {
     expect(traceMetaTag({ getClient: () => clientWith(ctxProvider(undefined)) })).toBe('');
     expect(traceMetaTag({ getClient: () => undefined })).toBe('');
+  });
+
+  // Round 20 audit: the tag is written into the SSR HTML unescaped, on the promise that a traceparent is `version-hex-hex-hex`. The
+  // trace ids are read from the request context, which the APPLICATION can write (`setTrace`, or the context object itself): a value
+  // that is not a W3C id (markup, a number, a getter that throws) put whatever it was into the page. Only a valid id pair is rendered.
+  it.each([
+    [
+      'markup in the trace id',
+      { traceId: '"><script>alert(1)</script>', spanId: SPAN_ID, sampled: true },
+    ],
+    [
+      'markup in the span id',
+      { traceId: TRACE_ID, spanId: '"><img src=x onerror=1>', sampled: true },
+    ],
+    ['a short trace id', { traceId: TRACE_ID.slice(1), spanId: SPAN_ID, sampled: true }],
+    ['an all-zero trace id', { traceId: '0'.repeat(32), spanId: SPAN_ID, sampled: true }],
+    ['an all-zero span id', { traceId: TRACE_ID, spanId: '0'.repeat(16), sampled: true }],
+    [
+      'markup after a valid trace id',
+      { traceId: `${TRACE_ID}"><b>`, spanId: SPAN_ID, sampled: true },
+    ],
+    [
+      'markup before a valid span id',
+      { traceId: TRACE_ID, spanId: `"><b>${SPAN_ID}`, sampled: true },
+    ],
+    ['a number', { traceId: 7, spanId: SPAN_ID, sampled: true }],
+    [
+      'a throwing getter',
+      Object.defineProperty({ spanId: SPAN_ID, sampled: true }, 'traceId', {
+        get() {
+          throw new Error('traceId getter');
+        },
+      }),
+    ],
+  ])('%s: nothing is rendered (never injected into the page)', (_name, trace) => {
+    const client = clientWith(ctxProvider(trace as never));
+    expect(traceMetaTag({ getClient: () => client })).toBe('');
+    expect(getTraceparent({ getClient: () => client })).toBeUndefined();
+    expect(traceMetaEntries({ getClient: () => client })).toStrictEqual({});
+  });
+
+  // Round 21: the ONE W3C rule (`w3cId`, through `readContextIds`), as request.json and outgoing propagation apply it: an upper-case
+  // id is the same id, rendered lower-cased (what `traceparent` carries), never refused here and sent elsewhere.
+  it('renders an upper-case id pair lower-cased', () => {
+    const client = clientWith(
+      ctxProvider({
+        traceId: TRACE_ID.toUpperCase(),
+        spanId: SPAN_ID.toUpperCase(),
+        sampled: true,
+      }),
+    );
+    expect(getTraceparent({ getClient: () => client })).toBe(`00-${TRACE_ID}-${SPAN_ID}-01`);
+    expect(traceMetaTag({ getClient: () => client })).toBe(
+      `<meta name="traceparent" content="00-${TRACE_ID}-${SPAN_ID}-01">`,
+    );
+  });
+
+  it('reads each id ONCE: a getter that answers a valid id first and markup after is never rendered as markup', () => {
+    let reads = 0;
+    const trace = Object.defineProperty({ spanId: SPAN_ID, sampled: true }, 'traceId', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return reads === 1 ? TRACE_ID : '"><script>alert(1)</script>';
+      },
+    });
+    const client = clientWith(ctxProvider(trace as never));
+    expect(traceMetaTag({ getClient: () => client })).toBe(
+      `<meta name="traceparent" content="00-${TRACE_ID}-${SPAN_ID}-01">`,
+    );
+    expect(reads).toBe(1);
   });
 
   it('defaults to the carrier client', () => {

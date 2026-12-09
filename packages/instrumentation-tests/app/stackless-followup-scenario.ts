@@ -16,7 +16,9 @@
 //  - `origin-flood`: 300 identical stackless rejections from one site: one signature, at most its burst of reports.
 //  - `audio-close-flood` / `audio-decode-flood`: 400 `AudioContext.close()` calls on a closed context, or 400 `decodeAudioData` of bytes
 //    that are not audio, from one site, then one from another site: one signature for the 400, another for the other site.
+//  - `before`: `ReportHandler.before` fails open (`app/before-fail-open.ts`): every misbehaving handler's report is sent, null vetoes.
 import { launch } from '@bugsee/browser';
+import { fireBeforeCases } from './before-fail-open';
 
 interface E2EWindow extends Window {
   __E2E__: {
@@ -425,6 +427,7 @@ async function main(): Promise<void> {
   else if (which === 'origin-flood') await originFlood();
   else if (which === 'audio-close-flood') await audioFlood('close');
   else if (which === 'audio-decode-flood') await audioFlood('decode');
+  else if (which === 'before') await fireBeforeCases(client);
   else throw new Error(`unknown case ${String(which)}`);
   const settle = async (): Promise<void> => {
     await sleep(800); // let every `error` / `unhandledrejection` fire and the reports be built

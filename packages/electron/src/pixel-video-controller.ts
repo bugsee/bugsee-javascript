@@ -3,7 +3,7 @@
 // "capturePage + MediaRecorder" combination is composed INTO one source by the adapter (capturePage frames
 // → canvas → MediaRecorder → mp4), so the controller stays source-agnostic. `snapshot` is the
 // ReportSnapshotSource contract: given the report's wall-clock time, return the buffered `video` entries.
-import type { BlackoutGate, CaptureDataEntry } from '@bugsee/core';
+import { type BlackoutGate, byteView, type CaptureDataEntry } from '@bugsee/core';
 import type { VideoCaptureSource } from './video-capture';
 
 export interface PixelVideoControllerOptions {
@@ -46,8 +46,8 @@ const startsWith = (bytes: Uint8Array, at: number, magic: readonly number[]): bo
  * from the file TYPE alone and the worker skips its transcode for an MP4, so bytes that are really WebM must not get through: they
  * would be served as `video/mp4` and not play, with no error anywhere.
  */
-function notMp4(data: unknown): string | undefined {
-  if (!(data instanceof Uint8Array)) {
+function notMp4(data: Uint8Array | undefined): string | undefined {
+  if (data === undefined) {
     return 'the payload is not bytes';
   }
   if (startsWith(data, 4, FTYP)) {
@@ -149,13 +149,31 @@ export function createPixelVideoController(
         const produced = await options.source.snapshot(now);
         // Only MP4 leaves: a `video` entry that is anything else (a host `encode` or MediaRecorder that still yields WebM) is dropped and
         // reported, so the bundle still builds and is never mislabelled. Checked here, not in the encoder, which the assembler does not guard.
-        const entries = produced.filter((entry) => {
-          const why = entry.type === 'video' ? notMp4(entry.data) : undefined;
+        // The bytes are the HOST encoder's (round 20): taken through the intrinsic getters (`byteView`, a plain view of the same memory,
+        // no copy), never the payload's own `length`; a payload that only claims to be a Uint8Array is not bytes.
+        const entries: CaptureDataEntry[] = [];
+        for (const entry of produced) {
+          if (entry.type !== 'video') {
+            entries.push(entry);
+            continue;
+          }
+          const bytes = byteView(entry.data);
+          const why = notMp4(bytes);
           if (why !== undefined) {
             report(new Error(`pixel video dropped: ${why}; the SDK ships video.mp4 (H.264) only`));
+            continue;
           }
-          return why === undefined;
-        });
+          // A copy of the entry (its lane, the display it was read from, kept) holding the view; the source's own entry is untouched.
+          entries.push(
+            Object.assign(
+              Object.create(Object.getPrototypeOf(entry) as object) as CaptureDataEntry,
+              entry,
+              {
+                data: bytes,
+              },
+            ),
+          );
+        }
         // A blackout began while the source was encoding: its result may hold pre-blackout frames.
         return epoch === blackoutEpoch && options.blackout?.isActive() !== true ? entries : [];
       } catch (error) {

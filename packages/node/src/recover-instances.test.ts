@@ -56,7 +56,7 @@ const context = () => ({ appToken: 'tok', environment: env, clock, fileName: () 
 
 function fakePipeline(result: UploadResult = { ok: true }) {
   const bundles: Bundle[] = [];
-  const enqueue = vi.fn((bundle: Bundle): Promise<UploadResult> => {
+  const enqueue = vi.fn((bundle: Bundle, _hint?: unknown): Promise<UploadResult> => {
     bundles.push(bundle);
     return Promise.resolve(result);
   });
@@ -210,6 +210,8 @@ describe('recoverInstances', () => {
 
     expect(pipe.enqueue).toHaveBeenCalledTimes(1);
     expect(pipe.bundles[0]?.request.summary).toBe('prior crash');
+    // the sibling's blob stays on disk until the upload settles: its back-offs never hold this process
+    expect(pipe.enqueue.mock.calls[0]?.[1]).toEqual({ persisted: true });
     expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // fully delivered → subtree removed
   });
 
@@ -280,6 +282,75 @@ describe('recoverInstances', () => {
     expect(pipe.enqueue).toHaveBeenCalledTimes(1); // NOT twice
     expect(pipe.bundles.map((b) => b.request.summary)).toEqual(['inc-1 (pre-crash assembly)']);
     expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // fully drained → subtree removed
+  });
+
+  // origin/main staged the bundle under whatever id a `before` returned (`order:42`) and named the marker file after it. The marker
+  // store re-keys that marker when it is listed, BEFORE the replay reads it: the old key rides along as `supersedes`, so the staged
+  // bundle still finds its marker and the incident is uploaded once, not by both legs.
+  it('uploads an incident exactly ONCE when the sibling staged it under a legacy id its marker is re-keyed from', async () => {
+    const dir = mkDir();
+    seedIncident(dir, '9-9-dead', 500, 'inc-1');
+    const incidents = join(dir, '9-9-dead', 'incidents');
+    rmSync(join(incidents, 'inc-1.marker'));
+    writeFileSync(
+      join(incidents, 'order:42.marker'),
+      JSON.stringify({
+        generation: 500,
+        request: createReportingRequest({ source: { type: 'crash' }, id: 'order:42' }),
+        attributes: {},
+        userIdentifier: null,
+      }),
+    );
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'already-staged',
+      serializeBundle(aBundle('order 42 (pre-crash assembly)', 'order:42')),
+    );
+    const pipe = fakePipeline();
+    const errors: unknown[] = [];
+
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+      onError: (e) => errors.push(e),
+    });
+
+    expect(pipe.bundles.map((b) => b.request.summary)).toEqual(['order 42 (pre-crash assembly)']); // NOT twice
+    expect(errors).toEqual([]);
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false); // the marker, its old file and the blob all settled
+  });
+
+  // HFS+ stores file names in NFD: the marker file of an NFC id is listed under its NFD spelling, while the staged bundle carries the NFC
+  // id. The id inside the file is an old key too, so the bundle still finds its marker.
+  it('uploads an incident exactly ONCE when the legacy marker file name was normalised to NFD and the bundle carries the NFC id', async () => {
+    const dir = mkDir();
+    const nfc = 'commande-é:1';
+    seedIncident(dir, '9-9-dead', 500, 'inc-1');
+    const incidents = join(dir, '9-9-dead', 'incidents');
+    rmSync(join(incidents, 'inc-1.marker'));
+    writeFileSync(
+      join(incidents, `${nfc.normalize('NFD')}.marker`),
+      JSON.stringify({
+        generation: 500,
+        request: createReportingRequest({ source: { type: 'crash' }, id: nfc }),
+        attributes: {},
+        userIdentifier: null,
+      }),
+    );
+    createNodeBundleStore(join(dir, '9-9-dead', 'pending')).put(
+      'already-staged',
+      serializeBundle(aBundle('commande (pre-crash assembly)', nfc)),
+    );
+    const pipe = fakePipeline();
+    await recoverInstances({
+      dataDir: dir,
+      ownInstanceId: '1-0-live',
+      uploadPipeline: pipe,
+      context,
+    });
+    expect(pipe.bundles.map((b) => b.request.summary)).toEqual(['commande (pre-crash assembly)']);
+    expect(existsSync(join(dir, '9-9-dead'))).toBe(false);
   });
 
   // The case NEITHER suite had, and the one the `hadMarkers` proxy key silently lost: the staged bundle

@@ -50,6 +50,7 @@ const DIRECTIONS: Record<string, Direction> = {
   detectHttpErrors: 'default', // default OFF
   detectCrashes: 'default', // default ON, a non-privacy safety net
   captureNetworkDefaultSanitizer: 'default', // default ON: the redaction stays on
+  limitDetectedReports: 'default', // default ON (flood control, protective): an invalid scalar keeps it ON; only boolean false turns it off
   // browser
   captureInteractions: 'off',
   captureEnvironmentHints: 'off', // private-mode heuristic, default ON: an invalid value turns it OFF (fail closed)

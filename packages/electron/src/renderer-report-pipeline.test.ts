@@ -1,4 +1,13 @@
-import { decodeRequestFromMarker, type ReportingRequest } from '@bugsee/core';
+import {
+  type Client,
+  createClient,
+  createDetectedReportLimiter,
+  createReportingRequest,
+  DetectionProviderBase,
+  decodeRequestFromMarker,
+  type ReportingRequest,
+  type TriggerPipeline,
+} from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import { decodeReport } from './protocol';
 import { createElectronRendererReportPipeline } from './renderer-report-pipeline';
@@ -37,6 +46,33 @@ describe('createElectronRendererReportPipeline', () => {
     expect(decoded?.timestamp).toBe(1234);
   });
 
+  // Round 14: a value JSON cannot hold (a handler's cycle or BigInt) made the encoding throw: `{ ok: false }`, the incident never reached
+  // main. The encoding is tolerant: the incident is delivered, its crash stripped of its content, the rest as JSON holds it.
+  it('delivers a report holding values JSON cannot hold: an unserialisable crash stripped, the rest kept', async () => {
+    const { p, posted, errors } = pipeline();
+    const crash: Record<string, unknown> = {
+      exception_type: 'error',
+      ndkCrash: false,
+      handled: false,
+      exception: { name: 'E', reason: 'SECRET', frames: [{ trace: 'at f', user: true }] },
+    };
+    crash.fiber = crash;
+    const report = { type: 'crash', summary: 'renderer boom', crash, extra: BigInt(1) };
+    expect(await p.report(request({ report } as unknown as Partial<ReportingRequest>))).toEqual({
+      ok: true,
+    });
+    expect(errors).toEqual([]);
+    const decoded = decodeReport(posted[0] as string);
+    expect(decoded?.report.summary).toBe('renderer boom');
+    expect(decoded?.report.crash).toEqual({
+      exception_type: 'error',
+      ndkCrash: false,
+      handled: false,
+      exception: { name: 'E', frames: [{ trace: 'at f', user: true }] },
+    });
+    expect(posted[0]).not.toContain('SECRET');
+  });
+
   it('carries binary user attachments across the JSON hop (base64), restorable on the main side', async () => {
     const { p, posted } = pipeline();
     const bytes = new Uint8Array([1, 2, 3, 250]);
@@ -51,6 +87,29 @@ describe('createElectronRendererReportPipeline', () => {
       () => undefined,
     );
     expect(restored.report.userAttachments?.[0]?.data).toEqual(bytes);
+  });
+
+  it("sends how many drops the report's flood-control note reports, so main can keep them owed if it drops the report", () => {
+    const limiter = createDetectedReportLimiter(
+      { wallNow: () => 0, monotonicNow: () => 0 },
+      { perSignature: 1, perSignatureWindowMs: 1000, maxReports: 100, maxReportsWindowMs: 1000 },
+    );
+    const make = (summary: string) =>
+      createReportingRequest({
+        source: { type: 'error', mechanism: 'unhandledrejection' },
+        summary,
+      });
+    for (let i = 0; i < 4; i++) {
+      const decision = limiter.admit(make('same'));
+      if (decision.admitted) decision.commit();
+    } // 1 sent, 3 dropped
+    const carrier = make('carrier');
+    limiter.admit(carrier).commit();
+    const { p, posted } = pipeline();
+    void p.report(carrier);
+    void p.report(make('no note'));
+    expect(decodeReport(posted[0] as string)?.floodNoted).toBe(3);
+    expect(decodeReport(posted[1] as string)?.floodNoted).toBeUndefined();
   });
 
   it('PRESERVES the mechanism — the attribution main must not re-file away', () => {
@@ -154,6 +213,124 @@ describe('createElectronRendererReportPipeline', () => {
       expect(await d.p.report(request())).toEqual({ ok: false });
       d.p.flush();
       expect((await Promise.all(results)).every((r) => r.ok)).toBe(true);
+    });
+
+    it('accepts() says whether an incident submitted NOW would be held or delivered, not failed as over the hold', () => {
+      let ready = false;
+      const { p } = pipeline({ canDeliver: () => ready, maxQueued: 2, ...timers() });
+      expect(p.accepts()).toBe(true);
+      void p.report(request());
+      expect(p.accepts()).toBe(true);
+      void p.report(request());
+      expect(p.accepts()).toBe(false); // the hold is full: the next one would fail at once
+      ready = true;
+      expect(p.accepts()).toBe(true); // delivered at once, whatever is held
+      p.flush();
+      ready = false;
+      expect(p.accepts()).toBe(true); // flushed: the hold is empty again
+    });
+
+    it('through a real renderer client: a detected incident over the full hold is not committed but counted, and noted on the next one sent', async () => {
+      class Detector extends DetectionProviderBase {
+        readonly name = 'test-detector';
+        protected onStart(_client: Client): void {}
+        fire(summary: string): boolean {
+          return this.handleReportingRequest(
+            createReportingRequest({
+              source: { type: 'error', mechanism: 'unhandledrejection' },
+              summary,
+            }),
+          );
+        }
+      }
+      let ready = false;
+      const { p, posted } = pipeline({ canDeliver: () => ready, maxQueued: 2, ...timers() });
+      const client = createClient({
+        uploadPipeline: {
+          enqueue: async () => ({ ok: true }),
+          flush: async () => true,
+          drop: () => {},
+        },
+        appToken: 'tok',
+        getEnvironment: () => ({
+          platform: { type: 'web', version: '1' },
+          runtime: { type: 'electron-renderer', version: '' },
+          sdk: { version: '0', type: 'javascript' },
+        }),
+        triggerPipeline: p as unknown as TriggerPipeline,
+      });
+      const detector = new Detector();
+      client.addDetectionProvider(detector);
+      client.launch();
+      expect(detector.fire('a')).toBe(true);
+      expect(detector.fire('b')).toBe(true);
+      expect(detector.fire('c')).toBe(false); // the hold is full: refused, counted
+      ready = true;
+      p.flush();
+      expect(detector.fire('d')).toBe(true);
+      expect(posted.map((raw) => decodeReport(raw)?.report.description)).toEqual([
+        undefined,
+        undefined,
+        'Not sent (flood control): 1 detected report since the previous detected report sent.',
+      ]);
+      await client.stop();
+    });
+
+    // The hold reads the count when it finally posts: a detector firing ONE object twice before the handshake must not have the second
+    // admission overwrite the first's count (or append its note to the first's description).
+    it('through a real renderer client: one object fired twice and held posts each submission with its own note and count', async () => {
+      const same = createReportingRequest({
+        source: { type: 'error', mechanism: 'unhandledrejection' },
+        summary: 'twice',
+      });
+      class Detector extends DetectionProviderBase {
+        readonly name = 'test-detector';
+        protected onStart(_client: Client): void {}
+        fire(request: ReportingRequest): boolean {
+          return this.handleReportingRequest(request);
+        }
+      }
+      const other = (summary: string) =>
+        createReportingRequest({
+          source: { type: 'error', mechanism: 'unhandledrejection' },
+          summary,
+        });
+      let ready = false;
+      const { p, posted } = pipeline({ canDeliver: () => ready, maxQueued: 10, ...timers() });
+      const client = createClient({
+        uploadPipeline: {
+          enqueue: async () => ({ ok: true }),
+          flush: async () => true,
+          drop: () => {},
+        },
+        appToken: 'tok',
+        getEnvironment: () => ({
+          platform: { type: 'web', version: '1' },
+          runtime: { type: 'electron-renderer', version: '' },
+          sdk: { version: '0', type: 'javascript' },
+        }),
+        triggerPipeline: p as unknown as TriggerPipeline,
+        detectedReportLimit: { perSignature: 2 },
+      });
+      const detector = new Detector();
+      client.addDetectionProvider(detector);
+      client.launch();
+      for (let i = 0; i < 3; i++) detector.fire(other('flood')); // the third is dropped: 1 owed
+      detector.fire(same);
+      detector.fire(other('flood'));
+      detector.fire(other('flood')); // 2 owed
+      detector.fire(same);
+      ready = true;
+      p.flush();
+      const mine = posted
+        .map((raw) => decodeReport(raw))
+        .filter((d) => d?.report.summary === 'twice');
+      expect(mine.map((d) => d?.floodNoted)).toEqual([1, 2]);
+      expect(mine.map((d) => d?.report.description)).toEqual([
+        'Not sent (flood control): 1 detected report since the previous detected report sent.',
+        'Not sent (flood control): 2 detected reports since the previous detected report sent.',
+      ]);
+      await client.stop();
     });
 
     it('reports an over-cap drop through onError immediately, even if the handshake then succeeds', async () => {

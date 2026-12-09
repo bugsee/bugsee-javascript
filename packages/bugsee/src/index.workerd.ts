@@ -24,7 +24,7 @@ import {
   type Bugsee as CloudflareBugsee,
   launch as launchCloudflare,
 } from '@bugsee/cloudflare';
-import { relaunchWith } from '@bugsee/core';
+import { readCallerOptions, relaunchWith } from '@bugsee/core';
 import type { PerformanceFacade } from '@bugsee/performance';
 import { withPerformanceFacade } from './performance-facade';
 
@@ -60,5 +60,9 @@ export { BugseeStatus, getStatus } from './status';
 
 /** Stop the running client (if any) and launch again with the same token; `options` replace the previous
  *  launch options when given. */
-export const relaunch = (options?: BugseeEdgeLaunchOptions): Promise<Bugsee> =>
-  relaunchWith(launch, options, options?.carrier);
+export const relaunch = async (givenOptions?: BugseeEdgeLaunchOptions): Promise<Bugsee> => {
+  // Read ONCE, guarded (round 22): `options?.carrier` was read RAW, so a revoked Proxy or a throwing `carrier` getter threw
+  // SYNCHRONOUSLY out of relaunch(), and `relaunchWith`'s spread of the raw object dropped an options class's getters.
+  const options = readCallerOptions<BugseeEdgeLaunchOptions>('relaunch', givenOptions);
+  return relaunchWith(launch, options, options.carrier);
+};

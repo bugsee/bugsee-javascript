@@ -13,7 +13,7 @@
 // hook. (Server INIT — `@bugsee/node`/edge launch — lives behind the `@bugsee/sveltekit/server`|`/edge`
 // entries.)
 import { reportServerError } from '@bugsee/adapter-kit';
-import type { BugseeClient } from '@bugsee/core';
+import { type BugseeClient, readCallerOptions } from '@bugsee/core';
 
 /** The subset of SvelteKit's `HandleServerError` input we read (structural; no `@sveltejs/kit` import). */
 export interface SvelteKitServerErrorInput {
@@ -85,8 +85,13 @@ function reportSvelteKitServerError(
 /** Build a SvelteKit `handleError` handler that reports the error (with attribution) and returns `undefined`
  *  (SvelteKit then renders the default error). No-ops when Bugsee is not launched. */
 export function createHandleServerError(
-  options: CreateHandleServerErrorOptions = {},
+  givenOptions: CreateHandleServerErrorOptions = {},
 ): SvelteKitHandleServerError {
+  // Read ONCE, guarded (round 22): `options.getClient` was read raw on every error, so a revoked Proxy silently dropped every report.
+  const options = readCallerOptions<CreateHandleServerErrorOptions>(
+    'createHandleServerError',
+    givenOptions,
+  );
   return function bugseeHandleServerError(input) {
     reportSvelteKitServerError(input, options, bugseeHandleServerError);
     return undefined;
@@ -98,8 +103,13 @@ export function createHandleServerError(
  *  `export const handleError = handleErrorWithBugsee(myHandler?)`. */
 export function handleErrorWithBugsee(
   appHandler?: SvelteKitHandleServerError,
-  options: CreateHandleServerErrorOptions = {},
+  givenOptions: CreateHandleServerErrorOptions = {},
 ): SvelteKitHandleServerError {
+  // Read ONCE, guarded (round 22), as `createHandleServerError`.
+  const options = readCallerOptions<CreateHandleServerErrorOptions>(
+    'handleErrorWithBugsee',
+    givenOptions,
+  );
   return function bugseeHandleErrorWithBugsee(input) {
     reportSvelteKitServerError(input, options, bugseeHandleErrorWithBugsee);
     return appHandler?.(input); // the app keeps its own handleError (and its App.Error return)

@@ -6,6 +6,7 @@
 // stitches to a failing request.
 
 import { type Bugsee, type BugseeLaunchOptionsWithPerformance, launch } from '@bugsee/bugsee';
+import { readCallerOptions } from '@bugsee/core';
 import { type ReactErrorInfo, reportReactError } from '@bugsee/react';
 
 export type { Bugsee } from '@bugsee/bugsee';
@@ -65,13 +66,17 @@ export function bugseeOnError(error: unknown, info?: RouterOnErrorInfo): void {
 /** A Remix/RR `useRouteError()` route-error-response (thrown `Response`/`data()` → `{ status, statusText,
  *  data }`) — expected control flow (404/redirect), NOT a crash. Structural (no `react-router` dep). */
 function isRouteErrorResponse(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'status' in error &&
-    'statusText' in error &&
-    'data' in error
-  );
+  try {
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'status' in error &&
+      'statusText' in error &&
+      'data' in error
+    );
+  } catch {
+    return false; // a value that cannot be probed (a revoked Proxy, round 23) is a real thrown value: reported, never a throw here
+  }
 }
 
 /**
@@ -82,10 +87,16 @@ function isRouteErrorResponse(error: unknown): boolean {
  */
 export function captureRemixErrorBoundaryError(
   error: unknown,
-  options: { getClient?: () => Bugsee | undefined } = {},
+  givenOptions: { getClient?: () => Bugsee | undefined } = {},
 ): void {
   if (isRouteErrorResponse(error)) return;
-  reportReactError(error, options.getClient !== undefined ? { getClient: options.getClient } : {});
+  // Read ONCE, guarded (round 23): read raw, a revoked Proxy or a throwing getter threw in the root ErrorBoundary's render.
+  const { getClient } = readCallerOptions<{ getClient?: () => Bugsee | undefined }>(
+    'captureRemixErrorBoundaryError',
+    givenOptions,
+    ['getClient'],
+  );
+  reportReactError(error, getClient !== undefined ? { getClient } : {});
 }
 
 // API parity with the umbrella entries: the same VALUE surface, thin re-exports of the same functions.

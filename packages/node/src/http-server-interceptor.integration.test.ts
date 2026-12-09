@@ -103,6 +103,96 @@ const get = (
     req.on('error', reject);
   });
 
+// Round 22: the patched emit read the request (`headers`, `method`, `url`) and, on 'close', the response (`writableFinished`,
+// `statusCode`) unguarded. A server built with its own IncomingMessage / ServerResponse classes (`createServer({ IncomingMessage })`)
+// whose getter throws made `server.emit('request')` throw — the application's handler never ran — or threw out of `res.emit('close')`.
+describe('http-server-interceptor (real node:http): hostile request / response classes', () => {
+  const serveWith = async (
+    options: http.ServerOptions,
+    handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+  ): Promise<number> => {
+    const server = http.createServer(options, handler);
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return (server.address() as AddressInfo).port;
+  };
+
+  // (`method` is not among them: node itself reads it, building the ServerResponse, before any 'request' emit.)
+  it.each([
+    'url',
+    'headers',
+  ] as const)('a request whose %s getter throws is served UNinstrumented: the handler runs, no throw', async (field) => {
+    class Hostile extends http.IncomingMessage {}
+    const values = new WeakMap<object, unknown>();
+    // Node 22 serves `headers` from a lazy accessor of its own (parsed from rawHeaders on first read): keep it as the
+    // source of the real value, where there is one.
+    const native = Object.getOwnPropertyDescriptor(http.IncomingMessage.prototype, field);
+    const real = (self: object): unknown =>
+      native?.get !== undefined ? native.get.call(self) : values.get(self);
+    Object.defineProperty(Hostile.prototype, field, {
+      configurable: true,
+      set(this: object, value: unknown) {
+        if (native?.set !== undefined) native.set.call(this, value);
+        else values.set(this, value); // node assigns it while parsing
+      },
+      get(this: object): unknown {
+        if (handled) return real(this); // the handler may read it
+        // node's OWN read is answered (Node 22's parserOnIncoming reads `headers` before any 'request' emit): the
+        // hostility is aimed at the reads above it, the SDK's emit patch included. The caller is frame 2 of the stack.
+        if (/\bparserOnIncoming\b/.test(new Error().stack?.split('\n')[2] ?? '')) {
+          return real(this);
+        }
+        throw new Error(`${field} getter`);
+      },
+    });
+    let handled = false;
+    const port = await serveWith({ IncomingMessage: Hostile }, (_req, res) => {
+      handled = true;
+      res.end('served');
+    });
+    const r = await get(port, '/x');
+    expect(r.body).toBe('served');
+    expect(txns).toHaveLength(0); // not instrumented: the SDK could not read the request
+  });
+
+  it("a response whose statusCode getter throws on 'close': no throw out of the emit, the txn is cancelled", async () => {
+    let throwing = false;
+    class Hostile extends http.ServerResponse {}
+    const statuses = new WeakMap<object, number>();
+    Object.defineProperty(Hostile.prototype, 'statusCode', {
+      configurable: true,
+      get(this: object): number {
+        if (throwing) throw new Error('statusCode getter');
+        return statuses.get(this) ?? 200;
+      },
+      set(this: object, value: number) {
+        statuses.set(this, value); // node assigns it in the constructor
+      },
+    });
+    const closeSeen: boolean[] = [];
+    const port = await serveWith({ ServerResponse: Hostile as never }, (_req, res) => {
+      res.on('close', () => closeSeen.push(true)); // the application's, after the SDK's
+      res.end('served');
+      throwing = true;
+    });
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown): void => {
+      uncaught.push(error);
+    };
+    process.on('uncaughtException', onUncaught);
+    try {
+      const r = await get(port, '/x');
+      expect(r.body).toBe('served');
+      await until(() => closeSeen.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+    expect(uncaught).toEqual([]);
+    expect(txns[0]?.finish).toHaveBeenCalledWith('CANCELLED');
+  });
+});
+
 describe('http-server-interceptor (real node:http)', () => {
   it('instruments a real request: context active in the handler, txn finishes OK', async () => {
     let ctxId: string | undefined;

@@ -7,6 +7,7 @@ import {
   isObtainableViewName,
   reportError,
   resolveClient,
+  runWithClient,
   setRouteName,
   setViewName,
 } from './adapter';
@@ -20,6 +21,7 @@ function fakeClient() {
         labels?: string[];
         callSiteStack?: string;
         extraDescription?: string;
+        displayContext?: Error;
       },
     ): Promise<{ ok: true }> => Promise.resolve({ ok: true }),
   );
@@ -420,10 +422,15 @@ describe('reportError: the call site of a value that has no stack of its own', (
     expect(stack).not.toMatch(/at reportError /);
   });
 
-  it('does not capture one for an Error (it has its own stack)', () => {
+  it('captures one for an Error too (round 17: a stripped one is located by it, never by this SDK function)', () => {
     const { client, logException } = fakeClient();
-    reportError(new Error('x'), { getClient: () => client });
-    expect('callSiteStack' in (logException.mock.calls[0]?.[1] ?? {})).toBe(false);
+    function applicationCode(): void {
+      reportError(new Error('x'), { getClient: () => client });
+    }
+    applicationCode();
+    const stack = logException.mock.calls[0]?.[1]?.callSiteStack ?? '';
+    expect(stack).toContain('applicationCode');
+    expect(stack).not.toMatch(/at reportError /);
   });
 
   it('drops the frames of an adapter entry that names itself as the boundary', () => {
@@ -473,6 +480,15 @@ describe('reportError: the call site of a value that has no stack of its own', (
     reportError('y', { getClient: () => client });
     expect('extraDescription' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false);
   });
+
+  it("threads this report's display-only context through (the same object), and nothing when none is given", () => {
+    const { client, logException } = fakeClient();
+    const context = new Error('React component stack:\n    in App');
+    reportError(new Error('x'), { getClient: () => client, displayContext: context });
+    expect(logException.mock.calls[0]?.[1]?.displayContext).toBe(context);
+    reportError(new Error('y'), { getClient: () => client });
+    expect('displayContext' in (logException.mock.calls[1]?.[1] ?? {})).toBe(false);
+  });
 });
 
 describe('pre-launch buffering (issue #253)', () => {
@@ -502,7 +518,11 @@ describe('pre-launch buffering (issue #253)', () => {
     await drainDeliveries();
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
-    expect(logException.mock.calls[0]?.[1]).toEqual({ mechanism: 'uncaught', labels: ['App'] });
+    expect(logException.mock.calls[0]?.[1]).toEqual({
+      mechanism: 'uncaught',
+      labels: ['App'],
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('keeps order and drops what the launch never produced a client for', async () => {
@@ -703,6 +723,87 @@ describe('pre-launch buffering (issue #253)', () => {
     setRouteName('/new');
     await drainDeliveries();
     expect(setRoute.mock.calls).toEqual([['/new']]);
+  });
+
+  // A caller that did pre-work for the task at CALL time (React links a component stack to the error) must be able to undo it when
+  // the task will never run: `onDropped` is told exactly then, once, and never when the task runs.
+  describe('runWithClient tells `onDropped` when the task will never run', () => {
+    const run = (
+      options: { getClient?: () => Bugsee | undefined; onError?: (e: unknown) => void },
+      key?: string,
+    ) => {
+      const task = vi.fn();
+      const onDropped = vi.fn();
+      runWithClient(options, task, key, onDropped);
+      return { task, onDropped };
+    };
+
+    it('not when it runs now, nor when it is held and delivered', async () => {
+      const { client } = fakeClient();
+      const now = run({ getClient: () => client });
+      expect(now.task).toHaveBeenCalledWith(client);
+      expect(now.onDropped).not.toHaveBeenCalled();
+      const finish = launching();
+      const held = run({});
+      finish(client);
+      await drainDeliveries();
+      expect(held.task).toHaveBeenCalledWith(client);
+      expect(held.onDropped).not.toHaveBeenCalled();
+    });
+
+    it('the backlog is full: told at once', async () => {
+      const finish = launching();
+      for (let i = 0; i < 50; i++) reportError(i);
+      const dropped = run({});
+      expect(dropped.onDropped).toHaveBeenCalledTimes(1);
+      finish(fakeClient().client);
+      await drainDeliveries();
+      expect(dropped.task).not.toHaveBeenCalled();
+      expect(dropped.onDropped).toHaveBeenCalledTimes(1);
+    });
+
+    it('the launch settles without a client: told when it settles', async () => {
+      const finish = launching();
+      const held = run({});
+      expect(held.onDropped).not.toHaveBeenCalled();
+      finish();
+      await drainDeliveries();
+      expect(held.task).not.toHaveBeenCalled();
+      expect(held.onDropped).toHaveBeenCalledTimes(1);
+    });
+
+    it('no client and no launch in flight, or an injected resolver without a client: told at once', () => {
+      const none = run({});
+      launching();
+      const injected = run({ getClient: () => undefined });
+      for (const { task, onDropped } of [none, injected]) {
+        expect(task).not.toHaveBeenCalled();
+        expect(onDropped).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('a held "latest wins" call superseded by a newer one: told when it would have run', async () => {
+      const finish = launching();
+      const old = run({}, 'feed');
+      const newer = run({}, 'feed');
+      finish(fakeClient().client);
+      await drainDeliveries();
+      expect(old.task).not.toHaveBeenCalled();
+      expect(old.onDropped).toHaveBeenCalledTimes(1);
+      expect(newer.task).toHaveBeenCalledTimes(1);
+      expect(newer.onDropped).not.toHaveBeenCalled();
+    });
+
+    it('a throwing `onDropped` is contained and told to onError', () => {
+      const onError = vi.fn();
+      const boom = new Error('undo');
+      expect(() =>
+        runWithClient({ onError }, vi.fn(), undefined, () => {
+          throw boom;
+        }),
+      ).not.toThrow();
+      expect(onError).toHaveBeenCalledWith(boom);
+    });
   });
 
   it('hasClientOrPendingLaunch: client, or a launch in flight on the default resolver only', () => {

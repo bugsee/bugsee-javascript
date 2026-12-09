@@ -1,4 +1,9 @@
-import { setCarrierClient, setCarrierPendingLaunch } from '@bugsee/core';
+import {
+  createClient,
+  type ReportingRequest,
+  setCarrierClient,
+  setCarrierPendingLaunch,
+} from '@bugsee/core';
 import {
   BugseeErrorBoundary as RealBugseeErrorBoundary,
   BugseeProfiler as RealBugseeProfiler,
@@ -336,6 +341,30 @@ describe('reportNextError (error.tsx / global-error.tsx / pages/_error boundarie
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
     expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('uncaught');
+  });
+
+  // Round 18 (a surviving mutant: `error instanceof Error ? undefined : ...` passed, every call-site test reported a string). A stack-
+  // stripped Error, through a REAL client: the call site taken BEFORE the launch is awaited follows the marker in its crash.
+  it('a stack-stripped Error, through a real client, is located by the call site taken before the await', async () => {
+    setCarrierPendingLaunch(Promise.resolve());
+    const report = vi.fn(async (_request: ReportingRequest) => ({ ok: true as const }));
+    const client = createClient({
+      triggerPipeline: { report } as never,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+    });
+    const error = new Error('stripped boundary error');
+    error.stack = 'Error: stripped boundary error';
+    function useEffectInErrorTsxStripped(): Promise<void> {
+      return reportNextError(error, { getClient: () => client as never });
+    }
+    await useEffectInErrorTsxStripped();
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    const crash = report.mock.calls[0]?.[0].report.crash as {
+      exception: { frames: Array<{ trace: string; data?: { member?: string } }> };
+    };
+    const [marker, caller] = crash.exception.frames;
+    expect(marker?.trace).toBe('at stripped boundary error (<unknown>)');
+    expect(caller?.data?.member).toBe('useEffectInErrorTsxStripped');
   });
 
   it('reports an Error from another realm, and still ignores a plain object', async () => {

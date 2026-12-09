@@ -1,10 +1,5 @@
-import {
-  asInternalClient,
-  captureCallSiteStack,
-  getCarrierClient,
-  isErrorLike,
-  neverThrow,
-} from '@bugsee/core';
+import { asInternalClient, captureCallSiteStack, getCarrierClient, neverThrow } from '@bugsee/core';
+import { readCallerOptions } from '@bugsee/util';
 import type { Bugsee } from './launch';
 
 /** Options for {@link captureEdgeError}. */
@@ -25,13 +20,25 @@ export interface CaptureEdgeErrorOptions {
  * framework's own error hook calls this instead. It is a silent no-op when no client is launched and never
  * throws, because the caller is the app's error path.
  */
-export function captureEdgeError(error: unknown, options: CaptureEdgeErrorOptions = {}): void {
-  const client = options.client ?? getCarrierClient<Bugsee>(options.carrier);
+export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorOptions = {}): void {
+  // Read ONCE, guarded (review round 19, item 6): a hostile options argument is ignored (what cannot be read is told to `onError`),
+  // and the error is still reported through the isolate singleton.
+  const options = readCallerOptions<CaptureEdgeErrorOptions>('captureEdgeError', givenOptions, [
+    'client',
+    'carrier',
+    'onError',
+  ]);
+  // A carrier that cannot be read from (a revoked Proxy) is contained like any other SDK-side failure here.
+  const client = neverThrow(
+    () => options.client ?? getCarrierClient<Bugsee>(options.carrier),
+    options.onError,
+  );
   if (client === undefined) {
     return;
   }
   // The application's call site (a framework error hook), for a value with no stack of its own: the SDK frames must not be what groups it.
-  const callSiteStack = isErrorLike(error) ? undefined : captureCallSiteStack(captureEdgeError);
+  // For every value (round 17): an Error whose stack was stripped is located by it too.
+  const callSiteStack = captureCallSiteStack(captureEdgeError);
   neverThrow(
     () =>
       asInternalClient(client).logException(error, {

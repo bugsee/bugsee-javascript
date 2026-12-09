@@ -4,6 +4,7 @@ import {
   BOOLEAN_OR_BAG_OPTION,
   COMMON_OPTION_DEFINITIONS,
   createOptionsContainer,
+  DETECTED_REPORT_LIMIT_OPTION_KEY,
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
   FAIL_ON_BOOLEAN_OPTION,
   IGNORE_ERRORS_OPTION_KEY,
@@ -194,6 +195,7 @@ describe('COMMON_OPTION_DEFINITIONS', () => {
       [BugseeOption.ReportingDefaultCrashPriority]: 'blocker',
       [BugseeOption.ReportingDefaultErrorPriority]: 'high',
       [BugseeOption.ReportingDefaultBugPriority]: 'high',
+      [DETECTED_REPORT_LIMIT_OPTION_KEY]: true,
       [BugseeOption.NotifyFlushDelay]: 0,
     });
   });
@@ -350,7 +352,11 @@ describe('every boolean launch option: undefined / null / 0 / "" / "false" / "tr
     'captureSystemEvents',
     'captureBreadcrumbs',
   ] as const;
-  const keepDefaultOn = ['detectCrashes', 'captureNetworkDefaultSanitizer'] as const;
+  const keepDefaultOn = [
+    'detectCrashes',
+    'captureNetworkDefaultSanitizer',
+    'limitDetectedReports', // flood control: protective, invalid keeps it ON
+  ] as const;
   const defaultOff = ['captureNetworkBodyWithoutType', 'detectHttpErrors'] as const;
   const invalids: unknown[] = [null, 0, '', 'false', 'true', 1];
 

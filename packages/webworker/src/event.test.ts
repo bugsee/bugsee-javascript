@@ -39,7 +39,11 @@ describe('withBugseeEvent', () => {
         throw boom;
       })(event),
     ).toThrow('sw boom');
-    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught', uncaught: true }); // rethrown: a crash
+    expect(logException).toHaveBeenCalledWith(boom, {
+      mechanism: 'uncaught',
+      uncaught: true,
+      callSiteStack: expect.any(String),
+    }); // rethrown: a crash
     await settle();
     expect(flush).toHaveBeenCalledTimes(1);
   });
@@ -53,8 +57,36 @@ describe('withBugseeEvent', () => {
     })(event);
     expect(logException).not.toHaveBeenCalled(); // not yet — the rejection settles async
     await settle();
-    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught' }); // swallowed: not a crash
+    expect(logException).toHaveBeenCalledWith(boom, {
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    }); // swallowed: not a crash
     expect(flush).toHaveBeenCalledTimes(1); // flushed AFTER capturing the rejection
+  });
+
+  // Round 22: the handler's RESULT was inspected inside the same try that rethrows a handler throw. A result that cannot
+  // be inspected (a revoked Proxy fails `instanceof`; a Promise whose `catch` throws) made the wrapper capture and THROW
+  // the SDK's own TypeError into the worker's event dispatch. It is reported to onError; the flush is still kept alive.
+  it('a returned value that cannot be inspected is reported, never thrown, and the flush is still kept alive', async () => {
+    const { client, flush, logException } = fakeClient();
+    const onError = vi.fn();
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const badCatch = Promise.resolve(1);
+    Object.defineProperty(badCatch, 'catch', {
+      value: () => {
+        throw new Error('catch');
+      },
+    });
+    for (const result of [revocable.proxy, badCatch]) {
+      const { event, settle } = fakeEvent();
+      expect(() => withBugseeEvent(client, () => result, { onError })(event)).not.toThrow();
+      await settle();
+    }
+    expect(logException).not.toHaveBeenCalled(); // the handler did not fail: nothing to report as the app's
+    expect(flush).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect((onError.mock.calls[1]?.[0] as Error).message).toBe('catch');
   });
 
   it('flushes after a clean async handler resolves (no capture)', async () => {

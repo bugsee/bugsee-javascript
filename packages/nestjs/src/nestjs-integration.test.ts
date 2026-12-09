@@ -1,5 +1,12 @@
 import 'reflect-metadata';
-import { type Bugsee, launch, type NodeRuntime } from '@bugsee/node';
+import {
+  type Bugsee,
+  createNodeRequestContextStore,
+  launch,
+  type NodeRuntime,
+  type RequestContextStore,
+  RequestContextStoreToken,
+} from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import type { CanActivate, INestApplication } from '@nestjs/common';
 import {
@@ -114,6 +121,10 @@ const parseBundle = (zip: Uint8Array): ParsedBundle => {
 
 // The active launched client, referenced by the controller (defined before any client exists).
 let activeClient: Bugsee | undefined;
+// What `/poisoned/:id` leaves in the context's `attributes` (round 19).
+let activePoison: (() => unknown) | undefined;
+// What `/poisoned/:id` does to the context object itself (round 20).
+let activeContextPoison: ((context: object) => void) | undefined;
 
 // ── Throwers in each NestJS lifecycle phase ──
 @Injectable()
@@ -165,6 +176,17 @@ class AppController {
   ok(): string {
     return 'ok';
   }
+  @Get('/poisoned/:id')
+  poisoned(): string {
+    // Round 19: the app leaves a hostile `attributes` value on its own request context, then throws.
+    const context = activeClient?.getService(RequestContextStoreToken).getCurrent();
+    if (context !== undefined && activePoison !== undefined) {
+      (context as { attributes?: unknown }).attributes = activePoison();
+    }
+    // Round 20: or turns one of its fields into a throwing accessor / a contextId that is not a string.
+    if (context !== undefined) activeContextPoison?.(context);
+    throw new Error('poisoned boom');
+  }
   @Get('/work')
   async work(): Promise<string> {
     // logged INSIDE the request → must carry this request's contextId
@@ -190,11 +212,15 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((a) => a.close()));
   await Promise.all(clients.splice(0).map((c) => c.stop()));
   activeClient = undefined;
+  activePoison = undefined;
+  activeContextPoison = undefined;
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
 });
 
 async function boot(
   setup: SetupNestOptions,
+  requestContextStore?: RequestContextStore,
+  onError?: (error: unknown) => void,
 ): Promise<{ url: string; bundles: Uint8Array[]; client: Bugsee }> {
   const { transport, bundles } = recordingTransport();
   const client = launch('tok', {
@@ -205,6 +231,8 @@ async function boot(
     captureNetwork: false,
     capturedDataStore: 'memory',
     recover: false,
+    ...(requestContextStore !== undefined ? { requestContextStore } : {}),
+    ...(onError !== undefined ? { onError } : {}),
   });
   clients.push(client);
   activeClient = client;
@@ -370,5 +398,106 @@ describe('@bugsee/nestjs — real Nest app on the FASTIFY platform (e2e)', () =>
       const own = p.logs.find((l) => l.context_id === p.request.context_id);
       expect(own?.message).toBe('processing post');
     }
+  });
+});
+
+// Round 19 (item 3): the `http.route` decoration in reportErrorOnce used to throw on a hostile `attributes`
+// value AFTER the error was added to the `both`-seam dedup set, so neither seam reported it. The error must be
+// reported exactly once in every capture mode, whatever `attributes` holds and even when the store's own
+// write throws.
+describe('@bugsee/nestjs — a broken context never costs the report (round 19)', () => {
+  const revoked = (): unknown => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy;
+  };
+  const hostile: Array<[string, () => unknown]> = [
+    ['frozen', () => Object.freeze({ tenant: 'acme' })],
+    ['a number', () => 42],
+    ['a revoked Proxy', revoked],
+    ['a BigInt', () => 10n],
+    ['a Symbol', () => Symbol('s')],
+  ];
+  const modes = ['interceptor', 'filter', 'both'] as const;
+  const cases = modes.flatMap((mode) =>
+    hostile.map(([name, poison]) => [mode, name, poison] as const),
+  );
+
+  const expectOneReport = async (url: string, bundles: Uint8Array[], client: Bugsee) => {
+    expect((await fetchWithDeadline(`${url}/poisoned/7`)).status).toBe(500);
+    expect(await client.flush(5000)).toBe(true);
+    await waitForBundles(bundles, 1);
+    expect(bundles).toHaveLength(1);
+    expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+  };
+
+  it.each(
+    cases,
+  )('%s, attributes %s: the error is reported exactly once', async (mode, _n, poison) => {
+    activePoison = poison;
+    const { url, bundles, client } = await boot({ errorCapture: mode });
+    await expectOneReport(url, bundles, client);
+  });
+
+  it.each(
+    modes,
+  )('%s, a store whose setAttribute throws: the error is reported exactly once', async (mode) => {
+    const throwing: RequestContextStore = {
+      ...createNodeRequestContextStore(),
+      setAttribute: () => {
+        throw new Error('store write refused');
+      },
+    };
+    const { url, bundles, client } = await boot({ errorCapture: mode }, throwing);
+    await expectOneReport(url, bundles, client);
+  });
+});
+
+// Round 20 (item 3): a context field the app turned into a throwing ACCESSOR (attributes, user, trace) or a contextId that is not a
+// string LOST the report (`logException` resolved `{ok:false}`, nothing told). Core now reads the context once, guarded: in every
+// capture mode the error is reported exactly once, without only the broken field, and onError is told.
+describe('@bugsee/nestjs — a context field the app broke with an accessor never costs the report (round 20)', () => {
+  const accessor =
+    (name: string) =>
+    (context: object): void => {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`${name} getter`);
+        },
+      });
+    };
+  const poisons: Array<[string, (context: object) => void, string, boolean]> = [
+    ['attributes', accessor('attributes'), 'Request context attributes cannot be read', true],
+    ['user', accessor('user'), 'Request context user cannot be read', true],
+    ['trace', accessor('trace'), 'Request context trace cannot be read', true],
+    [
+      'contextId (not a string)',
+      (context) => Object.assign(context, { contextId: { id: 1 } }),
+      'Request context contextId is not a string',
+      false,
+    ],
+  ];
+  const cases = (['interceptor', 'filter', 'both'] as const).flatMap((mode) =>
+    poisons.map(([name, poison, text, hasId]) => [mode, name, poison, text, hasId] as const),
+  );
+
+  it.each(
+    cases,
+  )('%s, %s: the error is reported exactly once, told', async (mode, _name, poison, text, hasId) => {
+    activeContextPoison = poison;
+    const told: string[] = [];
+    const { url, bundles, client } = await boot({ errorCapture: mode }, undefined, (error) =>
+      told.push(String((error as Error)?.message ?? error)),
+    );
+    expect((await fetchWithDeadline(`${url}/poisoned/7`)).status).toBe(500);
+    expect(await client.flush(5000)).toBe(true);
+    await waitForBundles(bundles, 1);
+    expect(bundles).toHaveLength(1);
+    const { request } = parseBundle(bundles[0] as Uint8Array);
+    expect(request.source.mechanism).toBe('http-error');
+    expect(typeof request.context_id === 'string').toBe(hasId);
+    expect(told.filter((t) => t.includes(text))).toHaveLength(1);
   });
 });

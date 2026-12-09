@@ -7,7 +7,12 @@ export {
   createCoexistence,
   type RecoverDeadSiblingsOptions,
 } from './coexistence';
-export { createFetchTransport, type FetchLike, fetchTransport } from './fetch-transport';
+export {
+  createFetchTransport,
+  type FetchLike,
+  type FetchTransportOptions,
+  fetchTransport,
+} from './fetch-transport';
 export {
   type AsyncBlobStore,
   type AsyncKeyedStore,

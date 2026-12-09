@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { bindAll, ElectronStageTracker, isReleasable, reportTo } from './stage-tracker';
 
@@ -107,6 +108,31 @@ describe('bindAll', () => {
     release?.();
     expect(a.count('x')).toBe(0);
     expect(b.count('y')).toBe(0);
+  });
+
+  // Round 22: the wrapper runs inside the APP's emit (powerMonitor / screen / app / BrowserWindow): a listener that
+  // throws on an unreadable app value threw out of `emit` and skipped the app's own listeners after it.
+  it("a throwing listener is reported, never thrown out of the app's emit; the app's next listener still runs", () => {
+    const src = new EventEmitter();
+    const report = vi.fn();
+    const boom = new Error('listener');
+    bindAll(
+      [
+        {
+          src,
+          event: 'x',
+          listener: () => {
+            throw boom;
+          },
+        },
+      ],
+      report,
+    );
+    const after = vi.fn();
+    src.on('x', after);
+    expect(() => src.emit('x', 1)).not.toThrow();
+    expect(after).toHaveBeenCalledExactlyOnceWith(1);
+    expect(report).toHaveBeenCalledExactlyOnceWith(boom);
   });
 
   it('uses `off` when there is no removeListener', () => {

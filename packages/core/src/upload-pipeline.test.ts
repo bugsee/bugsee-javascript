@@ -656,6 +656,355 @@ describe('createUploadPipeline — retries', () => {
   });
 });
 
+// Round 24 (item 7): the retry back-off held the event loop. A report the host survived, against an unreachable endpoint, kept the
+// process alive ~70 s (3 back-offs of ~10, 20, 38 s) where uninstrumented it exits at once. A back-off now holds the process only while
+// a hold is taken (the client takes one while a flush() / stop() caller awaits); otherwise its timer is unref'd (the durable queue
+// keeps the bundle for the next launch). The pipeline's own flush takes none: stop(timeout) drains through an UNBOUNDED flush, which
+// would keep the process alive after stop answered. Real timers: `hasRef()` is the property under test.
+// Round 25: that holds only for a bundle the durable queue has PERSISTED (`hint.persisted`, set by the durable wrapper). One that
+// exists only in this process's memory keeps its back-offs ref'd until it settles, as before round 24: unref'd, a report the host
+// survived was lost when the first attempt failed and the process ended on its own.
+describe('createUploadPipeline — the default back-off holds the process only while held (round 24)', () => {
+  type Handle = { hasRef(): boolean };
+  const persisted = { persisted: true } as const;
+  // core is typed without node / DOM globals: reach the timer through a cast, as the implementation does
+  const timerHost = globalThis as unknown as {
+    setTimeout: (cb: () => void, ms?: number) => unknown;
+  };
+  const realSetTimeout = timerHost.setTimeout.bind(globalThis);
+  const trackTimers = () => {
+    const made: Array<{ ms: number; handle: Handle }> = [];
+    vi.spyOn(timerHost, 'setTimeout').mockImplementation((cb: () => void, ms?: number) => {
+      const handle = realSetTimeout(cb, ms);
+      made.push({ ms: ms ?? 0, handle: handle as Handle });
+      return handle;
+    });
+    return (ms: number) => made.filter((t) => t.ms === ms).map((t) => t.handle);
+  };
+  const failingThenOk = (failures: number) => {
+    const put = vi.fn<BundleUploader['putBundle']>();
+    for (let i = 0; i < failures; i += 1) {
+      put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    }
+    put.mockResolvedValue({ ok: true });
+    return put;
+  };
+  const pipelineWith = (put: BundleUploader['putBundle'], delay: number) => {
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => delay,
+    });
+    return createUploadPipeline(rest);
+  };
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 200 && !check(); i += 1) {
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 1));
+    }
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('a persisted bundle’s back-off nobody awaits does not hold the process (unref), and still retries', async () => {
+    const timers = trackTimers();
+    const put = failingThenOk(1);
+    const result = pipelineWith(put, 40).enqueue(bundle, persisted);
+    await until(() => timers(40).length > 0);
+    expect(timers(40)).toHaveLength(1);
+    expect(timers(40)[0]?.hasRef()).toBe(false);
+    expect((await result).ok).toBe(true); // an unref'd timer still fires while the process lives
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+
+  it('a held pipeline: a pending back-off is held from the hold on, one started under it is born held, both let go on release', async () => {
+    const timers = trackTimers();
+    const put = failingThenOk(2);
+    const pipeline = pipelineWith(put, 60);
+    const result = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(60).length > 0);
+    const first = timers(60)[0] as Handle;
+    expect(first.hasRef()).toBe(false);
+    const release = pipeline.hold?.() as () => void;
+    expect(first.hasRef()).toBe(true);
+    await until(() => timers(60).length > 1);
+    const second = timers(60)[1] as Handle;
+    expect(second.hasRef()).toBe(true);
+    release();
+    expect(second.hasRef()).toBe(false);
+    expect((await result).ok).toBe(true);
+    expect(put).toHaveBeenCalledTimes(3);
+  });
+
+  it('the pipeline’s own flush holds nothing (bounded or not): the back-off stays unref’d', async () => {
+    const timers = trackTimers();
+    const pipeline = pipelineWith(failingThenOk(1), 300);
+    const result = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(300).length > 0);
+    const backoff = timers(300)[0] as Handle;
+    const unbounded = pipeline.flush();
+    expect(backoff.hasRef()).toBe(false);
+    expect(await pipeline.flush(20)).toBe(false);
+    expect(backoff.hasRef()).toBe(false);
+    expect(await unbounded).toBe(true);
+    expect((await result).ok).toBe(true);
+  });
+
+  it('a bounded flush whose drain wins leaves its deadline timer unref’d (it never holds the process to its end)', async () => {
+    const timers = trackTimers();
+    const pipeline = pipelineWith(failingThenOk(1), 10);
+    void pipeline.enqueue(bundle, persisted);
+    expect(await pipeline.flush(5_000)).toBe(true);
+    expect(timers(5_000)).toHaveLength(1);
+    expect(timers(5_000)[0]?.hasRef()).toBe(false);
+  });
+
+  it('hold(): the caller’s hold refs a pending back-off; its release lets it go (the client holds for a flush / stop caller)', async () => {
+    const timers = trackTimers();
+    const pipeline = pipelineWith(failingThenOk(1), 300);
+    const result = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(300).length > 0);
+    const backoff = timers(300)[0] as Handle;
+    const release = pipeline.hold?.() as () => void;
+    expect(backoff.hasRef()).toBe(true);
+    const second = pipeline.hold?.() as () => void;
+    release();
+    expect(backoff.hasRef()).toBe(true); // counted: the second holder still holds
+    second();
+    expect(backoff.hasRef()).toBe(false);
+    expect((await result).ok).toBe(true);
+    const later = pipeline.hold?.() as () => void; // a back-off that has fired is forgotten: a later hold touches it no more
+    expect(backoff.hasRef()).toBe(false);
+    later();
+  });
+
+  it('a release is spent once: calling it again does not let go of another holder’s hold', async () => {
+    const timers = trackTimers();
+    const pipeline = pipelineWith(failingThenOk(1), 300);
+    const result = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(300).length > 0);
+    const backoff = timers(300)[0] as Handle;
+    const mine = pipeline.hold?.() as () => void;
+    const theirs = pipeline.hold?.() as () => void;
+    mine();
+    mine(); // spent: without the guard this would end `theirs` too
+    expect(backoff.hasRef()).toBe(true);
+    theirs();
+    expect(backoff.hasRef()).toBe(false);
+    expect((await result).ok).toBe(true);
+  });
+
+  // Round 25 (item 1): the report exists ONLY here — nothing redelivers it at a later launch.
+  for (const [label, hint] of [
+    ['no hint (no durable queue)', undefined],
+    ['persisted: false (the durable write failed)', { persisted: false }],
+  ] as const) {
+    it(`a bundle with no durable copy — ${label} — holds the process through its back-offs until it settles`, async () => {
+      const timers = trackTimers();
+      const put = failingThenOk(2);
+      const pipeline = pipelineWith(put, 50);
+      const result = pipeline.enqueue(bundle, hint);
+      await until(() => timers(50).length > 0);
+      expect(timers(50)[0]?.hasRef()).toBe(true);
+      await until(() => timers(50).length > 1);
+      expect(timers(50)[1]?.hasRef()).toBe(true); // every back-off, not just the first
+      expect((await result).ok).toBe(true);
+      expect(put).toHaveBeenCalledTimes(3);
+      // settled ⇒ its hold is gone: a persisted bundle's back-off afterwards holds nothing
+      put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+      const later = pipeline.enqueue(bundle, persisted);
+      await until(() => timers(50).length > 2);
+      expect(timers(50)[2]?.hasRef()).toBe(false);
+      expect((await later).ok).toBe(true);
+    });
+  }
+
+  it('a memory-only bundle that FAILS for good also lets go of its hold once it settles', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    put.mockResolvedValue({ ok: false, status: 503, retryable: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 15,
+      maxRetries: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    expect((await pipeline.enqueue(bundle)).ok).toBe(false);
+    expect(timers(15)[0]?.hasRef()).toBe(true);
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValueOnce({ ok: true });
+    const later = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(15).length > 1);
+    expect(timers(15)[1]?.hasRef()).toBe(false);
+    expect((await later).ok).toBe(true);
+  });
+
+  it('a persisted bundle’s back-off is held while another bundle exists only in memory (one process, one hold)', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    put.mockResolvedValue({ ok: false, status: 503, retryable: true });
+    const pipeline = pipelineWith(put, 80);
+    const durable = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(80).length > 0);
+    expect(timers(80)[0]?.hasRef()).toBe(false);
+    const memoryOnly = pipeline.enqueue(bundle);
+    await until(() => timers(80).length > 1);
+    expect(timers(80)[0]?.hasRef()).toBe(true); // the pending one is held from then on
+    put.mockResolvedValue({ ok: true });
+    expect((await memoryOnly).ok).toBe(true);
+    expect((await durable).ok).toBe(true);
+  });
+
+  it('a bundle whose durable write is still running is held until the write lands (true), then let go', async () => {
+    const timers = trackTimers();
+    let land: (ok: boolean) => void = () => {};
+    const writing = new Promise<boolean>((resolve) => {
+      land = resolve;
+    });
+    const pipeline = pipelineWith(failingThenOk(1), 300);
+    const result = pipeline.enqueue(bundle, { persisted: writing });
+    await until(() => timers(300).length > 0);
+    const backoff = timers(300)[0] as Handle;
+    expect(backoff.hasRef()).toBe(true);
+    land(true);
+    await until(() => !backoff.hasRef());
+    expect(backoff.hasRef()).toBe(false);
+    expect((await result).ok).toBe(true);
+  });
+
+  for (const [label, outcome] of [
+    ['answers false', (resolve: (ok: boolean) => void) => resolve(false)],
+    ['rejects', (_: unknown, reject: (e: unknown) => void) => reject(new Error('disk'))],
+  ] as const) {
+    it(`a bundle whose durable write ${label} stays held until it settles`, async () => {
+      const timers = trackTimers();
+      let settle: () => void = () => {};
+      const writing = new Promise<boolean>((resolve, reject) => {
+        settle = () => (outcome as (a: typeof resolve, b: typeof reject) => void)(resolve, reject);
+      });
+      const pipeline = pipelineWith(failingThenOk(2), 40);
+      const result = pipeline.enqueue(bundle, { persisted: writing });
+      await until(() => timers(40).length > 0);
+      settle();
+      await until(() => timers(40).length > 1);
+      expect(timers(40)[0]?.hasRef()).toBe(true);
+      expect(timers(40)[1]?.hasRef()).toBe(true);
+      expect((await result).ok).toBe(true);
+    });
+  }
+
+  it('a bundle that waited for a slot carries its durable state to the attempt (memory-only ⇒ held)', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    let open: () => void = () => {};
+    put.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          open = () => resolve({ ok: true });
+        }),
+    );
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValue({ ok: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 35,
+      bufferSize: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    const first = pipeline.enqueue(bundle, persisted);
+    const waiting = pipeline.enqueue(bundle); // no slot: waits, then runs memory-only
+    await until(() => put.mock.calls.length > 0);
+    open();
+    await until(() => timers(35).length > 0);
+    expect(timers(35)[0]?.hasRef()).toBe(true);
+    expect((await first).ok).toBe(true);
+    expect((await waiting).ok).toBe(true);
+  });
+
+  it('a memory-only bundle WAITING for a slot holds the process: the persisted upload ahead of it is not let go', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValue({ ok: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 37,
+      bufferSize: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    const first = pipeline.enqueue(bundle, persisted); // on disk: its own back-off would be let go
+    const waiting = pipeline.enqueue(bundle); // memory-only, never attempted yet: only this process has it
+    await until(() => timers(37).length > 0);
+    expect(timers(37)[0]?.hasRef()).toBe(true);
+    expect((await first).ok).toBe(true);
+    expect((await waiting).ok).toBe(true);
+  });
+
+  it('a waiter settled by suspend() leaves no hold behind', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValue({ ok: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 38,
+      bufferSize: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    const first = pipeline.enqueue(bundle, persisted);
+    const waiting = pipeline.enqueue(bundle);
+    await until(() => timers(38).length > 0);
+    pipeline.suspend?.(); // the waiter settles now, and its hold goes with it
+    expect((await waiting).ok).toBe(false);
+    expect((await first).ok).toBe(false); // ended at its retry point by the suspension
+    pipeline.resume?.();
+    const again = pipeline.enqueue(bundle, persisted);
+    await until(() => timers(38).length > 1);
+    expect(timers(38)[1]?.hasRef()).toBe(false); // nothing left holding
+    expect((await again).ok).toBe(true);
+  });
+
+  it('a persisted bundle that waited for a slot stays unheld', async () => {
+    const timers = trackTimers();
+    const put = vi.fn<BundleUploader['putBundle']>();
+    let open: () => void = () => {};
+    put.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          open = () => resolve({ ok: true });
+        }),
+    );
+    put.mockResolvedValueOnce({ ok: false, status: 503, retryable: true });
+    put.mockResolvedValue({ ok: true });
+    const { sleep: _omit, ...rest } = deps({
+      uploader: fakeUploader(put),
+      computeDelay: () => 36,
+      bufferSize: 1,
+    });
+    const pipeline = createUploadPipeline(rest);
+    const first = pipeline.enqueue(bundle, persisted);
+    const waiting = pipeline.enqueue(bundle, persisted);
+    await until(() => put.mock.calls.length > 0);
+    open();
+    await until(() => timers(36).length > 0);
+    expect(timers(36)[0]?.hasRef()).toBe(false);
+    expect((await first).ok).toBe(true);
+    expect((await waiting).ok).toBe(true);
+  });
+
+  it('a runtime whose timers cannot be ref’d / unref’d (a browser number handle) still retries', async () => {
+    vi.spyOn(timerHost, 'setTimeout').mockImplementation((cb: () => void, ms?: number) => {
+      realSetTimeout(cb, ms);
+      return 7;
+    });
+    const pipeline = pipelineWith(failingThenOk(1), 30);
+    const result = pipeline.enqueue(bundle);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 5)); // the back-off is waiting
+    const release = pipeline.hold?.() as () => void; // (un)ref of a number: no-ops, never a throw
+    expect(await pipeline.flush()).toBe(true);
+    release();
+    expect((await result).ok).toBe(true);
+  });
+});
+
 describe('createUploadPipeline — failure outcomes', () => {
   it('reports a drop outcome with reason "upload_failed" on failure', async () => {
     const outcomes: PipelineOutcome[] = [];

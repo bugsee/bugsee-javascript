@@ -4,9 +4,23 @@
 // here. The IDBFactory is injectable so tests run against fake-indexeddb (or a real browser).
 
 /** The minimal async key→bytes durable store the in-memory mirrors write through to. */
+/** A load that says whether it is ALL a store holds (see {@link AsyncBlobStore.loadAllStatus}). */
+export interface BlobLoad {
+  entries: Array<[string, Uint8Array]>;
+  /** False: the store did not answer in time, or failed; it may hold more than `entries`. */
+  complete: boolean;
+  /** A load that was partial because the store was only SILENT: settles once it has answered (never, if it never does). */
+  late?: Promise<void>;
+}
+
 export interface AsyncBlobStore {
   /** Read every [id, bytes] pair currently persisted (for hydrating the mirror on open). */
   loadAll(): Promise<Array<[string, Uint8Array]>>;
+  /**
+   * {@link loadAll}, telling a complete answer from a partial one. Only a store that can answer partially has it (the marker journal,
+   * which does not wait on IndexedDB for ever); without it a load that resolves is complete and one that rejects is not.
+   */
+  loadAllStatus?(): Promise<BlobLoad>;
   /** Persist `bytes` under `id`, replacing any existing value. */
   put(id: string, bytes: Uint8Array): Promise<void>;
   /** Remove the value under `id`; a no-op if absent. */

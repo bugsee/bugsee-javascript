@@ -70,6 +70,17 @@ Bugsee can also pick them up at build time. The Bugsee Vite and webpack plugins 
 
 If no version can be found, Bugsee logs a single warning to the console and reports the version as `0.0.0` and the build as `0`.
 
+## Flood control (`limitDetectedReports`)
+
+Detected reports are the ones the SDK detects itself in the worker: uncaught errors, unhandled rejections and HTTP errors (with `detectHttpErrors`). Detected reports are flood-controlled by default; `logException`, a bug report and `upload()` never are. At most 5 reports of one signature (same report type, exception name, reason and first application frame, through the cause chain) in any 10 minutes, and at most 100 detected reports in any hour (both sliding windows). A budget is spent only by a report that is really sent (one your `before` handler vetoes costs nothing). Drops are counted: the first drop of each kind is reported once through `onError`, and the next detected report that is sent carries `Not sent (flood control): N ...` lines in its description. `relaunch()` starts every budget over. The budgets belong to the worker's own client: a new worker (a page that loads again starts its workers again) starts them over. Flood control bounds what one worker sends, not how many issues reports make: the same error in many workers is kept to one issue by its stable grouping location (no per-load query, fragment or blob id in a frame's file), not by these budgets. An invalid value keeps flood control on and is reported through `onError`; an invalid field keeps that field's default.
+
+```ts
+launch(appToken, {
+  limitDetectedReports: { perSignature: 10, perSignatureWindowMs: 60_000, maxReports: 500, maxReportsWindowMs: 3_600_000 },
+});
+launch(appToken, { limitDetectedReports: false }); // detected reports are not limited at all
+```
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/webworker

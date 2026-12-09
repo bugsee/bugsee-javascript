@@ -32,6 +32,10 @@ class TestDetector extends DetectionProviderBase {
   detectError(): void {
     this.handleReportingRequest(this.createErrorReport());
   }
+  /** The sink's answer, as the base turns it into a boolean. */
+  answer(): boolean {
+    return this.handleReportingRequest(this.createErrorReport());
+  }
 }
 
 describe('DetectionProviderBase', () => {
@@ -76,6 +80,41 @@ describe('DetectionProviderBase', () => {
   it('handleReportingRequest is a no-op before start', () => {
     const d = new TestDetector();
     expect(() => d.detectCrash()).not.toThrow();
+    expect(d.answer()).toBe(true); // nothing dropped it
+  });
+
+  it('handleReportingRequest answers false ONLY when the sink says flood control dropped it (`false`), true for any other answer', () => {
+    for (const [sinkAnswer, expected] of [
+      [false, false],
+      [true, true],
+      [undefined, true],
+    ] as const) {
+      const d = new TestDetector();
+      d.start(client, () => sinkAnswer);
+      expect(d.answer()).toBe(expected);
+    }
+  });
+
+  it('a THENABLE answer is taken, even one that resolves to false: the verdict is synchronous', () => {
+    // biome-ignore lint/suspicious/noThenProperty: a hand-made thenable is the point of the test
+    const thenable = { then: () => undefined };
+    for (const sinkAnswer of [Promise.resolve(false), thenable, 0, '', null]) {
+      const d = new TestDetector();
+      d.start(client, () => sinkAnswer);
+      expect(d.answer()).toBe(true);
+    }
+  });
+
+  it("the coordinator hands the client sink's answer to the provider as is", () => {
+    const coordinator = createDetectionCoordinator();
+    const detector = new TestDetector();
+    coordinator.addProvider(detector);
+    coordinator.start(
+      client,
+      () => true,
+      () => false,
+    );
+    expect(detector.answer()).toBe(false);
   });
 
   it('detaches the sink on stop (subsequent requests are not routed) and calls onStop', () => {

@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/util';
 import { type Bugsee, type CaptureEdgeErrorOptions, captureEdgeError } from '@bugsee/vercel-edge';
 
 // Hono integration for Workers. `withBugsee` only observes errors that PROPAGATE out of the handler; Hono's
@@ -28,8 +29,14 @@ export interface HonoOnErrorOptions<C extends HonoErrorContextLike = HonoErrorCo
 }
 
 // Duck-typed like `@bugsee/hono`: an HTTPException is deliberate control flow, not a failure.
-const isHttpException = (err: unknown): err is { getResponse(): Response } =>
-  typeof (err as { getResponse?: unknown } | null | undefined)?.getResponse === 'function';
+// Guarded (round 22): a thrown value whose `getResponse` cannot be read is an ordinary error, never a throw out of onError.
+const isHttpException = (err: unknown): err is { getResponse(): Response } => {
+  try {
+    return typeof (err as { getResponse?: unknown } | null | undefined)?.getResponse === 'function';
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Build a Hono `app.onError` handler that reports the error to Bugsee, then responds.
@@ -46,8 +53,16 @@ const isHttpException = (err: unknown): err is { getResponse(): Response } =>
  * returned with the headers middleware set.
  */
 export function honoOnError<C extends HonoErrorContextLike = HonoErrorContextLike>(
-  options: HonoOnErrorOptions<C> = {},
+  givenOptions: HonoOnErrorOptions<C> = {},
 ): (error: Error, c: C) => Response | Promise<Response> {
+  // Read ONCE, guarded, at creation (round 23): read raw on every error, a revoked Proxy or a throwing getter threw out of Hono's own
+  // error path in place of the app's 500.
+  const options = readCallerOptions<HonoOnErrorOptions<C>>('honoOnError', givenOptions, [
+    'client',
+    'carrier',
+    'onError',
+    'handler',
+  ]);
   return (error, c) => {
     // An HTTPException is deliberate control flow: not reported, but still routed to the app's handler.
     // The report is sent BEFORE the handler runs. If the handler rethrows, `withBugsee` captures the same

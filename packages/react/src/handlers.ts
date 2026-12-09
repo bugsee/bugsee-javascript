@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/web-adapter';
 import { type ReportReactErrorOptions, reportReactError } from './report';
 
 // React-19 root-level error handlers. React 19's `createRoot`/`hydrateRoot`
@@ -21,8 +22,14 @@ export interface ReactRootErrorHandlers {
 /** Build the React-19 root error handlers that report to the launched Bugsee client (component stack linked).
  *  Pass the result to `createRoot(container, …)` / `hydrateRoot`. */
 export function createBugseeErrorHandlers(
-  options: Omit<ReportReactErrorOptions, 'componentStack'> = {},
+  givenOptions: Omit<ReportReactErrorOptions, 'componentStack'> = {},
 ): ReactRootErrorHandlers {
+  // Read ONCE, guarded, at creation (round 23): the handlers spread the argument RAW on every error, outside `reportReactError`'s guard,
+  // so a revoked Proxy threw into React's root error handler.
+  const options = readCallerOptions<Omit<ReportReactErrorOptions, 'componentStack'>>(
+    'createBugseeErrorHandlers',
+    givenOptions,
+  );
   const handle = (error: unknown, errorInfo: ReactErrorInfo): void => {
     const componentStack = errorInfo?.componentStack ?? undefined;
     reportReactError(error, {

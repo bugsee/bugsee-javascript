@@ -99,6 +99,74 @@ describe('bugseeOnError (RR7 <HydratedRouter onError>)', () => {
 describe('captureRemixErrorBoundaryError (Remix v2 root ErrorBoundary)', () => {
   afterEach(() => reportReactError.mockReset());
 
+  // Round 23 (item 3): the options were read raw (`options.getClient`) in the root ErrorBoundary's render, so a revoked Proxy or a
+  // throwing getter threw there. Read once, guarded now: a hostile argument counts as no options; the error is still reported.
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  const allTrapsThrow = (): object =>
+    new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('getter boom');
+        },
+        ownKeys() {
+          throw new Error('keys boom');
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error('desc boom');
+        },
+      },
+    );
+  it.each([
+    ['null', () => null],
+    ['a revoked Proxy', revoked],
+    ['a Proxy whose every trap throws', allTrapsThrow],
+    [
+      'a throwing getClient getter',
+      () =>
+        Object.defineProperty({}, 'getClient', {
+          enumerable: true,
+          get() {
+            throw new Error('hostile getClient');
+          },
+        }),
+    ],
+  ])('with %s as the options: never throws, still reports the error with no options', (_n, make) => {
+    const err = new Error('render crash');
+    expect(() => captureRemixErrorBoundaryError(err, make() as never)).not.toThrow();
+    expect(reportReactError).toHaveBeenCalledWith(err, {});
+    // no `getClient` key at all (an own `undefined` would be read downstream as "the caller said none")
+    expect(reportReactError.mock.calls[0]?.[1]).toStrictEqual({});
+  });
+
+  it('reads getClient ONCE', () => {
+    let reads = 0;
+    const getClient = () => undefined;
+    captureRemixErrorBoundaryError(new Error('x'), {
+      get getClient() {
+        reads++;
+        return getClient;
+      },
+    });
+    expect(reads).toBe(1);
+    expect(reportReactError).toHaveBeenCalledWith(expect.any(Error), { getClient });
+  });
+
+  it.each([
+    ['a revoked Proxy', revoked],
+    ['a Proxy whose every trap throws', allTrapsThrow],
+  ])('with %s as the thrown value: never throws, reports it (not taken for a route-error-response)', (_n, make) => {
+    const thrown = make();
+    expect(() => captureRemixErrorBoundaryError(thrown)).not.toThrow();
+    // identity only: an equality matcher would read the hostile value itself
+    expect(reportReactError).toHaveBeenCalledTimes(1);
+    expect(reportReactError.mock.calls[0]?.[0] === thrown).toBe(true);
+  });
+
   it('reports a real Error (a render crash) thrown to the boundary', () => {
     const err = new Error('render crash');
     captureRemixErrorBoundaryError(err);

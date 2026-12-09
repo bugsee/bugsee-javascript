@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/core';
 import type { BugseeLaunchOptions, LaunchResult, Bugsee as NodeBugsee } from '@bugsee/node';
 import type { PerformanceFacade } from '@bugsee/performance';
 import { withPerformanceFacade } from './performance-facade';
@@ -28,7 +29,10 @@ export interface BugseeServerLaunchOptions extends BugseeLaunchOptions, Umbrella
 export function createServerLaunch(
   launchCore: (appToken: string, options: BugseeLaunchOptions) => LaunchResult,
 ): (appToken: string, options?: BugseeServerLaunchOptions) => Bugsee {
-  return (appToken: string, options: BugseeServerLaunchOptions = {}): Bugsee => {
+  return (appToken: string, givenOptions: BugseeServerLaunchOptions = {}): Bugsee => {
+    // Read ONCE, guarded (round 20): `options.appStartTimeMs` was read RAW below, so `null`, a revoked Proxy or a throwing getter
+    // threw out of startup once a client was built. Ignored now, and what cannot be read is told to `onError`.
+    const options = readCallerOptions<BugseeServerLaunchOptions>('launch', givenOptions);
     const { client, internals } = launchCore(appToken, options);
     // No internals → a prior launch already owns the process singleton (and already wired the extensions).
     if (internals === undefined) return withPerformanceFacade(client);

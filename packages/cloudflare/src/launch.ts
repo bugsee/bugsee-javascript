@@ -6,7 +6,7 @@
 // with a resolver error instead of building fine and silently losing context isolation.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { withGuardedOnError } from '@bugsee/util';
+import { readCallerOptions, withGuardedOnError } from '@bugsee/util';
 import {
   type Bugsee,
   type BugseeEdgeLaunchOptions,
@@ -74,7 +74,11 @@ export function getLaunchedClient(carrier: object = globalThis): Bugsee | undefi
 export function launch(appToken: string, rawOptions: BugseeEdgeLaunchOptions = {}): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // Read ONCE, guarded (round 20): `null`, a revoked Proxy or a throwing getter is ignored (what cannot be read is told to `onError`),
+  // never thrown out of the Worker's startup.
+  const options = withGuardedOnError(
+    readCallerOptions<BugseeEdgeLaunchOptions>('launch', rawOptions),
+  );
   warnOnceIfIsolationDisabled(options);
   const isolate: object = options.carrier ?? globalThis;
   // `Stopping` counts as nothing running: `stop()` empties the client slot at once but leaves the status at

@@ -93,6 +93,42 @@ describe('createTriggerPipeline', () => {
     gate.resolve(bundle());
   });
 
+  it('accepts() answers whether a report submitted now would be taken: idle, queued, full, and drained again', async () => {
+    const { uploadPipeline } = fakeUpload();
+    const gate = createDeferred<Bundle>();
+    const pipeline = createTriggerPipeline({
+      assemble: vi.fn(() => gate.promise),
+      uploadPipeline,
+      maxQueueDepth: 2,
+    });
+    expect(pipeline.accepts?.()).toBe(true); // idle
+    const first = pipeline.report(request('1')); // in-flight
+    expect(pipeline.accepts?.()).toBe(true); // assembling, queue empty
+    pipeline.report(request('2'));
+    expect(pipeline.accepts?.()).toBe(true); // 1 of 2 queued
+    pipeline.report(request('3'));
+    expect(pipeline.accepts?.()).toBe(false); // full: the next would overflow
+    gate.resolve(bundle());
+    await first;
+    await vi.waitFor(() => expect(pipeline.accepts?.()).toBe(true));
+  });
+
+  it('accepts() with no queue at all (depth 0): only while idle, exactly as report() takes it', async () => {
+    const { uploadPipeline } = fakeUpload();
+    const gate = createDeferred<Bundle>();
+    const pipeline = createTriggerPipeline({
+      assemble: vi.fn(() => gate.promise),
+      uploadPipeline,
+      maxQueueDepth: 0,
+    });
+    expect(pipeline.accepts?.()).toBe(true);
+    const first = pipeline.report(request('1'));
+    expect(pipeline.accepts?.()).toBe(false);
+    expect((await pipeline.report(request('2'))).ok).toBe(false);
+    gate.resolve(bundle());
+    await first;
+  });
+
   it('processes queued requests in FIFO order after the current one', async () => {
     const { uploadPipeline } = fakeUpload();
     const order: string[] = [];

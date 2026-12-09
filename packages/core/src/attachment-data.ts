@@ -68,6 +68,13 @@ export interface AttachmentBytes {
 /** Why data was refused: `not bytes` (not a string or binary data), or `too large` (`size`: its bytes, absent when only a bound is known). */
 export type AttachmentRefusal = { refused: 'not bytes' } | { refused: 'too large'; size?: number };
 
+/** What a report attachment's refused data is told as, against {@link MAX_REPORT_ATTACHMENT_BYTES}. */
+export function refusalText(refusal: AttachmentRefusal): string {
+  return refusal.refused === 'not bytes'
+    ? 'its data is not a string, an ArrayBuffer, a typed array or a DataView'
+    : `its data is over ${MAX_REPORT_ATTACHMENT_BYTES} bytes`;
+}
+
 /**
  * `value` as an attachment carries it: a string as it is, or binary data (an ArrayBuffer, any typed array, a DataView, from any realm)
  * as a COPY of its bytes; refused when it is anything else, or over `max` BYTES (a string: its UTF-8 bytes, refused unscanned when it

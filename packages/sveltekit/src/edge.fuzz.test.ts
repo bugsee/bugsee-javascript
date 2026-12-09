@@ -18,7 +18,9 @@ vi.mock('@bugsee/vercel-edge/relaunch-edge', () => ({
   rememberEdgeLaunch: vi.fn(),
 }));
 const { getCarrierClient } = vi.hoisted(() => ({ getCarrierClient: vi.fn() }));
-vi.mock('@bugsee/core', () => ({
+// The real module beneath (round 20): the guarded option / context readers (`readCallerOptions`, `readContextIds`) are real code.
+vi.mock('@bugsee/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@bugsee/core')>()),
   getCarrierClient,
   ContextProviderToken: Symbol.for('bugsee.context-provider'),
 }));

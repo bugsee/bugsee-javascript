@@ -1,0 +1,9 @@
+{
+  // The REAL-Bun tests (`bun test`, the package's test:e2e) import `bun:test`, which only @types/bun declares; the package's own
+  // tsconfig stays on node types so Bun's globals never leak into src. `pnpm typecheck` runs both.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["."]
+}

@@ -46,7 +46,10 @@ describe('honoOnError', () => {
     expect(await res.text()).toBe('Internal Server Error');
     expect(logException).toHaveBeenCalledTimes(1);
     expect((logException.mock.calls[0]?.[0] as Error).message).toBe('route failed');
-    expect(logException.mock.calls[0]?.[1]).toEqual({ mechanism: 'uncaught' });
+    expect(logException.mock.calls[0]?.[1]).toEqual({
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    });
     expect(typeof contextId).toBe('string');
   });
 
@@ -105,6 +108,98 @@ describe('honoOnError', () => {
     app.onError(honoOnError());
     const res = await app.request('/boom');
     expect(res.status).toBe(500);
+  });
+});
+
+// Round 23 (item 3): the options were read raw on EVERY error (`options.client`, `.carrier`, `.onError`, `.handler`), inside Hono's own
+// error path, so a revoked Proxy or a throwing getter replaced the app's 500 with a throw out of `app.onError`. Read once, guarded, at
+// creation now: a hostile argument counts as no options, a throwing getter loses only its own key.
+describe('honoOnError with a hostile options argument (round 23)', () => {
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  const allTrapsThrow = (): object =>
+    new Proxy(
+      {},
+      {
+        get(_t, key) {
+          if (key === 'then') return undefined;
+          throw new Error(`getter boom ${String(key)}`);
+        },
+        ownKeys() {
+          throw new Error('keys boom');
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error('desc boom');
+        },
+      },
+    );
+  it.each([
+    ['null', () => null],
+    ['a revoked Proxy', revoked],
+    ['a Proxy whose every trap throws', allTrapsThrow],
+  ])('with %s: builds the handler, which answers the default 500 and never throws', async (_n, make) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = new Hono();
+    app.get('/boom', () => {
+      throw new Error('route failed');
+    });
+    let handler: ReturnType<typeof honoOnError> | undefined;
+    expect(() => {
+      handler = honoOnError(make() as never);
+    }).not.toThrow();
+    app.onError(handler as never);
+    const res = await app.request('/boom');
+    expect(res.status).toBe(500);
+    expect(await res.text()).toBe('Internal Server Error');
+  });
+
+  it('a throwing getter loses only its own key: the client and the app handler it CAN read still run, onError told once', async () => {
+    const { client, logException } = fakeClient();
+    const onError = vi.fn();
+    const appHandler = vi.fn((_e: Error, c: { text(t: string, s: 500): Response }) =>
+      c.text('custom', 500),
+    );
+    const options = Object.defineProperty({ client, handler: appHandler, onError }, 'carrier', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile carrier');
+      },
+    });
+    const app = new Hono();
+    app.get('/boom', () => {
+      throw new Error('route failed');
+    });
+    app.onError(honoOnError(options as never));
+    const res = await app.request('/boom');
+    expect(await res.text()).toBe('custom');
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(appHandler).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String((onError.mock.calls[0]?.[0] as Error).message)).toBe(
+      'honoOnError: ignoring options that cannot be read: `carrier`',
+    );
+  });
+
+  it('reads its options ONCE, at creation (not again per error)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let reads = 0;
+    const options = {
+      get handler() {
+        reads++;
+        return undefined;
+      },
+    };
+    const app = new Hono();
+    app.get('/boom', () => {
+      throw new Error('route failed');
+    });
+    app.onError(honoOnError(options));
+    await app.request('/boom');
+    await app.request('/boom');
+    expect(reads).toBe(1);
   });
 });
 
@@ -241,7 +336,34 @@ describe('honoOnError HTTPException detection', () => {
     app.onError(honoOnError({ client }));
     const res = await app.request('/odd');
     expect(res.status).toBe(500);
-    expect(logException).toHaveBeenCalledWith(error, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(error, {
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    });
+  });
+});
+
+// Round 22: `getResponse` was read unguarded: an error with a throwing getter made Hono's onError throw (the app's handler skipped).
+describe('honoOnError on an unreadable error (round 22)', () => {
+  it('an error whose getResponse getter throws is an ordinary error: reported, 500, the handler runs', async () => {
+    const { client, logException } = fakeClient();
+    const app = new Hono();
+    const error = Object.defineProperty(new Error('odd'), 'getResponse', {
+      get() {
+        throw new Error('getResponse getter');
+      },
+    });
+    app.get('/odd', () => {
+      throw error;
+    });
+    const handler = vi.fn((_e: unknown, c: { text: (t: string, s: number) => Response }) =>
+      c.text('mine', 503),
+    );
+    app.onError(honoOnError({ client, handler: handler as never }));
+    const res = await app.request('/odd');
+    expect(res.status).toBe(503);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(logException).toHaveBeenCalledTimes(1);
   });
 });
 

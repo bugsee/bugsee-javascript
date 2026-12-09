@@ -161,6 +161,85 @@ describe('runLaunchRecovery', () => {
     expect(store.map.size).toBe(0); // both delivered → both freed
   });
 
+  // Round 19, finding 1: a dead sibling whose markers could not all be read. A blob of the shared queue whose incident they do not list
+  // may belong to a marker that was not read: released now, it is uploaded again when a later launch finds that marker. The release pass
+  // then holds back every blob that names an incident, for a launch that reads the markers in full; one with no incident id goes.
+  it('after an INCOMPLETE marker list, the release pass holds back every blob that names an incident', async () => {
+    const store = memStore();
+    store.put('listed', serializeBundle(bundle('listed-blob', 'inc1')));
+    store.put('unlisted', serializeBundle(bundle('unlisted-blob', 'inc9')));
+    store.put('anonymous', serializeBundle(bundle('anonymous-blob')));
+    const { seen, pipeline } = recorder();
+    const queue = createDurableUploadPipeline({ store, pipeline });
+
+    await runLaunchRecovery({
+      queue,
+      shared: true,
+      pipeline,
+      scan: async (reconcile) => {
+        await reconcile?.(markerStore([]), true); // a complete sibling: nothing is held back for it
+        await reconcile?.(markerStore(['inc1']), false);
+      },
+    });
+    await settle();
+
+    expect(seen.sort()).toEqual(['anonymous-blob', 'listed-blob']);
+    expect([...store.map.keys()]).toEqual(['unlisted']); // still staged, for the next launch
+  });
+
+  it('a reconciler told nothing about completeness takes the list as complete', async () => {
+    const store = memStore();
+    store.put('unlisted', serializeBundle(bundle('unlisted-blob', 'inc9')));
+    const { seen, pipeline } = recorder();
+    const queue = createDurableUploadPipeline({ store, pipeline });
+    await runLaunchRecovery({
+      queue,
+      shared: true,
+      pipeline,
+      scan: async (reconcile) => {
+        await reconcile?.(markerStore([]));
+      },
+    });
+    await settle();
+    expect(seen).toEqual(['unlisted-blob']);
+  });
+
+  // An older SDK staged the blob under the id a `before` returned (`order:42`); the sibling's marker store re-keyed its marker and
+  // kept the old key as `supersedes`. The selective pass must claim that blob during the scan, under either key.
+  it('claims a SHARED-queue blob staged under the old key of a re-keyed marker during the scan', async () => {
+    const store = memStore();
+    store.put('mine', serializeBundle(bundle('legacy-blob', 'order:42')));
+    const { seen, pipeline } = recorder();
+    const queue = createDurableUploadPipeline({ store, pipeline });
+    let live: ReportMarker[] = [{ ...marker('legacy.k'), supersedes: 'order:42' }];
+    const removed: string[] = [];
+    const markers = {
+      list: () => live,
+      remove: (id: string) => {
+        removed.push(id);
+        live = live.filter((m) => m.request.id !== id);
+      },
+    };
+    let duringScan: string[] = [];
+
+    await runLaunchRecovery({
+      queue,
+      shared: true,
+      pipeline,
+      scan: async (reconcile) => {
+        const skip = await reconcile?.(markers);
+        duringScan = [...seen];
+        expect([...(skip ?? [])].sort()).toEqual(['legacy.k', 'order:42']);
+      },
+    });
+    await settle();
+
+    expect(duringScan).toEqual(['legacy-blob']); // claimed by the scan, not left for the release
+    expect(seen).toEqual(['legacy-blob']); // once
+    expect(removed).toEqual(['legacy.k']); // retired by the key it is stored under
+    expect(store.map.size).toBe(0);
+  });
+
   it('delivers recovered blobs through the BASE pipeline, NEVER back through the durable queue', async () => {
     // Routing a blob read out of this very store back through it re-stages a SECOND copy of the same
     // incident (`durable-upload-pipeline.ts` puts before it attempts), so a retryable failure leaves

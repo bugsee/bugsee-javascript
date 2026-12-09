@@ -75,7 +75,10 @@ describe('installBugseeNitroEdge', () => {
     const err = new Error('after relaunch');
     fireError(err);
     await wu.drain();
-    expect(second.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(second.logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(second.flush).toHaveBeenCalledTimes(1);
     expect(first.logException).not.toHaveBeenCalled();
     expect(first.flush).not.toHaveBeenCalled();
@@ -91,6 +94,28 @@ describe('installBugseeNitroEdge', () => {
       launch: () => client as never,
     });
     fireError(new Error('x'));
+    await wu.drain();
+    expect(client.logException).toHaveBeenCalledTimes(1);
+  });
+
+  // Round 22: `error.statusCode` and the context's event were read unguarded: a throwing getter threw out of Nitro's `error` hook.
+  it('an unreadable error / context never throws out of the hook: the error is reported', async () => {
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    const wu = captureWaitUntil();
+    installBugseeNitroEdge(nitroApp, {
+      appToken: 'tok',
+      carrier: {},
+      launch: () => client as never,
+    });
+    const err = Object.defineProperty(new Error('hostile'), 'statusCode', {
+      get() {
+        throw new Error('statusCode getter');
+      },
+    });
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(() => fireError(err, { event: revocable.proxy } as never)).not.toThrow();
     await wu.drain();
     expect(client.logException).toHaveBeenCalledTimes(1);
   });
@@ -134,7 +159,10 @@ describe('installBugseeNitroEdge', () => {
 
     expect(wu.waitUntil).toHaveBeenCalledTimes(1);
     await wu.drain(); // run the incident work the isolate was kept alive for
-    expect(client.logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(client.logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(client.flush).toHaveBeenCalledTimes(1);
   });
 

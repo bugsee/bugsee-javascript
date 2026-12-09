@@ -19,7 +19,7 @@ import {
   LifecycleEvents,
   resolveFailOnBoolean,
 } from '@bugsee/core';
-import { withGuardedOnError } from '@bugsee/util';
+import { readCallerOptions, withGuardedOnError } from '@bugsee/util';
 import type { BugseeElectronBridge } from './preload-bridge';
 import { encodeHello } from './protocol';
 import { createElectronRendererCaptureStore } from './renderer-capture-store';
@@ -100,7 +100,11 @@ export function launchRenderer(
 ): Promise<Bugsee> {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // Read ONCE, guarded (review round 19, item 6): `null`, a revoked Proxy or a throwing getter is ignored (what cannot be read is told
+  // to `onError`), never thrown out of launchRenderer.
+  const options = withGuardedOnError(
+    readCallerOptions<LaunchRendererOptions>('launchRenderer', rawOptions),
+  );
   const page = globalThis as unknown as Record<symbol, RendererSlot | undefined>;
   const existing = page[RENDERER_SLOT];
   if (existing !== undefined && (existing.client === undefined || existing.client.isLaunched())) {

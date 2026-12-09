@@ -25,7 +25,9 @@ import {
   takeDisplayOnlyContext,
   withSuppressed,
 } from './crash';
+import { detectedReportSignature } from './detected-report-limiter';
 import { runInNewContext } from './foreign-realm.test-helper';
+import { createReportingRequest } from './reporting';
 import { forgetSharedRegistries } from './shared-registry';
 import { parseV8Stack, type StackFrame } from './stack';
 
@@ -2549,6 +2551,52 @@ describe('buildCrashJson — error recognition and chains (batch 1)', () => {
       const crash = buildCrashJson(outer, { parseStack: parseV8Stack });
       expect(crash.exception.cause?.name).toBe('TypeError');
       expect(crash.exception.cause?.frames.map((f) => f.data?.member)).toEqual(['g']);
+    });
+  });
+
+  describe('a display-only context (attachDisplayOnlyContext): shown, never a signature input', () => {
+    const signatureOf = (error: Error) =>
+      detectedReportSignature(
+        createReportingRequest({
+          source: { type: 'crash', mechanism: 'uncaught' },
+          crash: buildCrashJson(error, { parseStack: parseV8Stack }) as CrashJson,
+        }),
+      );
+
+    it('is shipped as a display_only link (its frames and reason shown), and the signature is the same as without it', () => {
+      const plain = errorWith('Error', 'boom', 'Error: boom\n    at render (/app/App.js:3:4)');
+      const linked = errorWith('Error', 'boom', 'Error: boom\n    at render (/app/App.js:3:4)');
+      const context = errorWith(
+        'Error',
+        'context v1',
+        'context\n    at Widget (https://a.test/x-1.js?v=1:1:2)',
+      );
+      attachDisplayOnlyContext(linked, context);
+      const crash = buildCrashJson(linked, { parseStack: parseV8Stack }) as CrashJson;
+      expect(crash.exception.cause?.display_only).toBe(true);
+      expect(crash.exception.cause?.reason).toBe('context v1');
+      expect(crash.exception.cause?.frames[0]?.trace).toContain('Widget');
+      expect(signatureOf(linked)).toBe(signatureOf(plain));
+    });
+
+    it('an Error REPORTED itself is never display-only, though it is the context of another', () => {
+      const own = errorWith('Error', 'own', 'Error: own\n    at f (/a.js:1:1)');
+      attachDisplayOnlyContext(
+        errorWith('Error', 'other', 'Error: other\n    at g (/a.js:2:2)'),
+        own,
+      );
+      expect(
+        (buildCrashJson(own, { parseStack: parseV8Stack }) as CrashJson).exception.display_only,
+      ).toBeUndefined();
+    });
+
+    it('an unmarked Error link stays signed', () => {
+      const outer = errorWith('Error', 'outer', 'Error: outer\n    at f (/a.js:1:1)');
+      outer.cause = errorWith('Error', 'inner', 'Error: inner\n    at g (/a.js:2:2)');
+      expect(
+        (buildCrashJson(outer, { parseStack: parseV8Stack }) as CrashJson).exception.cause
+          ?.display_only,
+      ).toBeUndefined();
     });
   });
 

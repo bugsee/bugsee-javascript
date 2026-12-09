@@ -6,6 +6,7 @@ import type { CaptureEntryFactory } from './contracts';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { assembleFromSnapshot, enqueueOwningBody } from './recovered-bundle';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
+import { unassemblableProblems } from './reporting';
 import {
   type Bundle,
   isUploadSettled,
@@ -73,30 +74,59 @@ export interface MarkerAwareBundleReplayOptions {
   pipeline: UploadPipeline;
   /** Failure sink for a marker-store write. Default no-op. */
   onError?: (error: unknown) => void;
+  /**
+   * Whether `markers` lists EVERY pending marker of the dead instance. Default true. False (round 19: its markers could not all be read,
+   * an IndexedDB that was silent or failed) DEFERS a blob whose incident is not listed: it may have a marker the list is missing, and
+   * uploading it now uploads that incident again when a later load finds the marker. It is answered as a retryable failure, so the
+   * blob stays staged for that load. A listed incident is reconciled as ever, and a blob that names no incident is replayed.
+   */
+  complete?: boolean;
 }
+
+/** The answer to a deferred blob: not attempted, and retryable, so the caller keeps it staged. */
+const DEFERRED: UploadResult = { ok: false };
 
 export function createMarkerAwareBundleReplay(
   options: MarkerAwareBundleReplayOptions,
 ): MarkerAwareBundleReplay {
   const { markers, pipeline } = options;
+  const complete = options.complete ?? true;
   const onError = options.onError ?? ((): void => {});
-  // Snapshotted BEFORE any replay: the ids whose incident the marker leg would otherwise ALSO rebuild.
-  const pending = new Set(markers.list().map((marker) => marker.request.id));
+  // Snapshotted BEFORE any replay: the ids whose incident the marker leg would otherwise ALSO rebuild, each to the key its marker is
+  // stored (and removed) by. A RE-KEYED marker answers to its old key too: an older SDK staged the incident's blob under it.
+  // A marker is JSON anyone could have written, so its `supersedes` may name ANOTHER marker's key: every REAL key is registered first and
+  // always answers for itself, and an alias never takes a key something already answers to (the first marker listed keeps it).
+  const pending = new Map<string, string>();
+  const listed = markers.list();
+  for (const marker of listed) pending.set(marker.request.id, marker.request.id);
+  for (const marker of listed) {
+    const { supersedes } = marker; // JSON read back: anything
+    const aliases: readonly unknown[] = Array.isArray(supersedes) ? supersedes : [supersedes];
+    for (const alias of aliases) {
+      if (typeof alias === 'string' && !pending.has(alias)) pending.set(alias, marker.request.id);
+    }
+  }
   const skipReportIds = new Set<string>();
 
   return {
     skipReportIds,
-    pendingReportIds: pending,
+    pendingReportIds: new Set(pending.keys()),
     pipeline: {
       async enqueue(bundle: Bundle, hint?: UploadHint): Promise<UploadResult> {
         const reportId = (bundle as IdentifiedBundle).reportId;
-        const shadowsMarker = reportId !== undefined && pending.has(reportId);
+        const markerKey = reportId === undefined ? undefined : pending.get(reportId);
+        const shadowsMarker = markerKey !== undefined;
+        if (!shadowsMarker && reportId !== undefined && !complete) {
+          return { ...DEFERRED }; // its marker may be one the list is missing: for a load that reads them all
+        }
         if (shadowsMarker) {
           // Recorded BEFORE the attempt, never after. This incident is now owned by the blob whatever
           // happens next — delivered, refused, or a THROW out of the pipeline (both callers catch one and
           // keep the blob). An id recorded only on the way back is lost to that throw, and the marker leg
           // then rebuilds and delivers the incident the blob still holds: the duplicate, one launch early.
-          skipReportIds.add(reportId);
+          // Both keys: the marker leg skips by the marker's own.
+          skipReportIds.add(reportId as string);
+          skipReportIds.add(markerKey);
         }
         const result = await pipeline.enqueue(bundle, hint);
         // …or `retained`: the durable queue of THIS launch staged its own copy (the caller then frees the blob it
@@ -107,7 +137,7 @@ export function createMarkerAwareBundleReplay(
           // same incident on every later launch and pin its capture generation for good. A RETRYABLE
           // failure leaves both traces in place, so the next launch retries from the blob.
           try {
-            markers.remove(reportId);
+            markers.remove(markerKey as string); // by the key it is stored under, not the old one
           } catch (error) {
             onError(error);
           }
@@ -150,6 +180,36 @@ export interface RecoverReportsOptions {
   skipReportIds?: ReadonlySet<string>;
 }
 
+/**
+ * The incident-time scope a marker carries OUTSIDE its request, as assembly may send it. The marker is JSON read back (a torn or foreign
+ * write): attributes that are not an object would reach the manifest `attrs`, and a user identifier that is not a string request.json
+ * `email`, both against the upload contract. Sent as `{}` and not at all instead, in ONE diagnostic; absent (an older marker) or a null
+ * identifier are not problems.
+ */
+function markerScope(
+  marker: ReportMarker,
+  onError: (error: unknown) => void,
+): Pick<BundleAssemblyContext, 'attributes' | 'userIdentifier'> {
+  const fixed: string[] = [];
+  const attributes: unknown = marker.attributes;
+  const isRecord =
+    typeof attributes === 'object' && attributes !== null && !Array.isArray(attributes);
+  if (!isRecord && attributes !== undefined)
+    fixed.push('its attributes are not an object: sent as {}');
+  const userIdentifier: unknown = marker.userIdentifier;
+  const isString = typeof userIdentifier === 'string';
+  if (!isString && userIdentifier != null) {
+    fixed.push('its user identifier is not a string: not sent');
+  }
+  if (fixed.length > 0) {
+    onError(new Error(`Bugsee: report marker ${marker.request.id}: ${fixed.join('; ')}`));
+  }
+  return {
+    attributes: isRecord ? (attributes as BundleAssemblyContext['attributes']) : {},
+    userIdentifier: isString ? userIdentifier : null,
+  };
+}
+
 export async function recoverReports(options: RecoverReportsOptions): Promise<void> {
   const { backend, currentGeneration, markers, uploadPipeline } = options;
   const onError = options.onError ?? ((): void => {});
@@ -185,17 +245,26 @@ export async function recoverReports(options: RecoverReportsOptions): Promise<vo
         // that was cap-sized costs one live export's memory, not the whole window parsed.
         for (const marker of group) {
           try {
+            // A marker whose request cannot be assembled fails the same way on every launch: it is dropped and told, not retried
+            // forever (pinning its generation). Judged as it was STORED, before decoding, which reads its report. Only a problem
+            // assembly cannot handle drops it: one it ignores or drops with a diagnostic is still an incident worth recovering.
+            const problems = unassemblableProblems(marker.request);
+            if (problems.length > 0) {
+              markers.remove(marker.request.id);
+              onError(
+                new Error(
+                  `Bugsee: dropped report marker ${marker.request.id}, whose request cannot be assembled (${problems.join('; ')})`,
+                ),
+              );
+              continue;
+            }
+            const { attributes, userIdentifier } = markerScope(marker, onError);
             const bundle: IdentifiedBundle = {
               ...(await assembleFromSnapshot(
                 decodeRequestFromMarker(marker.request, onError),
                 backend.snapshot(frozen),
                 entryFactory,
-                {
-                  ...base,
-                  onError: base.onError ?? onError,
-                  attributes: marker.attributes,
-                  userIdentifier: marker.userIdentifier,
-                },
+                { ...base, onError: base.onError ?? onError, attributes, userIdentifier },
                 onError,
               )),
               // Keep the incident id on the rebuilt bundle: a durable pipeline re-stages it, and only the

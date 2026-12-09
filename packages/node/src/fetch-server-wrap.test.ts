@@ -81,6 +81,75 @@ describe('wrapFetchHandler', () => {
     expect(txn.finish).toHaveBeenCalledWith('OK');
   });
 
+  // Round 23 (item 3): the options were handed RAW to `runServerRequest` on every request. Read ONCE, guarded, at wrap time now: a
+  // hostile argument counts as no options, and a throwing getter loses only its own key (told once to the onError that can be read).
+  describe('a hostile options argument (round 23)', () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const allTrapsThrow = (): object =>
+      new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('getter boom');
+          },
+          ownKeys() {
+            throw new Error('keys boom');
+          },
+          getOwnPropertyDescriptor() {
+            throw new Error('desc boom');
+          },
+        },
+      );
+    it.each([
+      ['null', () => null],
+      ['a revoked Proxy', revoked],
+      ['a Proxy whose every trap throws', allTrapsThrow],
+    ])('with %s: wraps, and every request runs the handler and returns its Response', async (_n, make) => {
+      let handler: ReturnType<typeof wrapFetchHandler> | undefined;
+      expect(() => {
+        handler = wrapFetchHandler(async () => ({ status: 201 }), make() as never);
+      }).not.toThrow();
+      await expect(handler?.(makeReq('GET', '/x'))).resolves.toEqual({ status: 201 });
+    });
+
+    it('a throwing getter loses only its own key: still instrumented through the client it CAN read, told ONCE at wrap time', async () => {
+      const txn = fakeTxn();
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
+      const onError = vi.fn();
+      const options = Object.defineProperty({ getClient: () => client, onError }, 'shouldReport', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile shouldReport');
+        },
+      });
+      const handler = wrapFetchHandler(async () => ({ status: 202 }), options as never);
+      await handler(makeReq('GET', '/x'));
+      await handler(makeReq('GET', '/y'));
+      expect(txn.finish).toHaveBeenCalledTimes(2);
+      expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+        'wrapFetchHandler: ignoring options that cannot be read: `shouldReport`',
+      ]);
+    });
+
+    it('reads its options ONCE, at wrap time (not again per request)', async () => {
+      let reads = 0;
+      const options = {
+        get getClient() {
+          reads++;
+          return () => undefined;
+        },
+      };
+      const handler = wrapFetchHandler(async () => ({ status: 200 }), options);
+      await handler(makeReq('GET', '/a'));
+      await handler(makeReq('GET', '/b'));
+      expect(reads).toBe(1);
+    });
+  });
+
   it('finishes ERROR from a returned 5xx Response status (no throw)', async () => {
     const txn = fakeTxn();
     const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
@@ -258,7 +327,10 @@ describe('wrapFetchHandler', () => {
       { getClient: () => client },
     );
     await expect(handler(makeReq('GET', '/x'))).rejects.toBe(err);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
   });
@@ -275,7 +347,10 @@ describe('wrapFetchHandler', () => {
       { getClient: () => client },
     );
     expect(() => handler(makeReq('GET', '/x'))).toThrow('sync-boom');
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
   });
 
@@ -322,6 +397,49 @@ describe('wrapFetchHandler', () => {
     });
     await handler(makeReq('GET', '/x'));
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 200);
+    expect(txn.finish).toHaveBeenCalledWith('OK');
+  });
+
+  // Round 22: the request fields were read as arguments OUTSIDE runServerRequest's guard, and the returned Response's `status` inside
+  // the success path unguarded: a request without `headers` (a direct caller) threw before the handler ran, and a Response whose status
+  // getter throws turned the application's success into a rejection.
+  it.each([
+    ['without headers', { method: 'GET', url: '/x' }],
+    [
+      'whose url getter throws',
+      Object.defineProperty({ method: 'GET', headers: { get: () => null } }, 'url', {
+        get() {
+          throw new Error('url getter');
+        },
+      }),
+    ],
+  ])('a request %s is handled UNinstrumented: the handler runs with it, nothing throws', async (_l, req) => {
+    const startTransaction = vi.fn(() => fakeTxn());
+    const client = fakeClient({ perf: { startTransaction } });
+    const seen: unknown[] = [];
+    const handler = wrapFetchHandler(
+      (r) => {
+        seen.push(r);
+        return { status: 201 };
+      },
+      { getClient: () => client },
+    );
+    const res = await handler(req as never);
+    expect(res).toEqual({ status: 201 });
+    expect(seen).toEqual([req]);
+    expect(startTransaction).not.toHaveBeenCalled();
+  });
+
+  it('a Response whose status getter throws is returned as it is, finished as 200', async () => {
+    const txn = fakeTxn();
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
+    const response = Object.defineProperty({}, 'status', {
+      get() {
+        throw new Error('status getter');
+      },
+    }) as { status: number };
+    const handler = wrapFetchHandler(async () => response, { getClient: () => client });
+    expect(await handler(makeReq('GET', '/x'))).toBe(response);
     expect(txn.finish).toHaveBeenCalledWith('OK');
   });
 

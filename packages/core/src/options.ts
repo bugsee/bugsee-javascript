@@ -135,6 +135,14 @@ export function resolveFailClosedBoolean(value: unknown, fallback: boolean): boo
  */
 export const IGNORE_ERRORS_OPTION_KEY = 'com.bugsee.option.js.ignore-errors';
 
+/**
+ * Canonical identifier of the (JS-only, every runtime) `limitDetectedReports` option: flood control of detected reports
+ * (`detected-report-limiter.ts`). Held in the resolved record as a boolean; the bag's fields are read by the client from the
+ * host's raw value.
+ * @internal
+ */
+export const DETECTED_REPORT_LIMIT_OPTION_KEY = 'com.bugsee.option.js.limit-detected-reports';
+
 const boolean = BOOLEAN_OPTION;
 const failClosed = FAIL_CLOSED_BOOLEAN_OPTION;
 const flushDelay = {
@@ -320,6 +328,16 @@ export const COMMON_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     normalize: normalizeIgnoreErrors,
     expected:
       'an array of non-empty strings, RegExps and { source, flags } objects with a valid pattern',
+  },
+  // Flood control of DETECTED reports (a per-signature budget + a long-window cap, both sliding windows). Default ON; only boolean `false`
+  // turns it off, and an invalid scalar keeps it ON (the safe side). A bag tunes it (`{ perSignature, perSignatureWindowMs,
+  // maxReports, maxReportsWindowMs }`, all sliding windows); the bag is recorded as `true` and its fields are read by the client
+  // from the host's raw value.
+  {
+    friendly: 'limitDetectedReports',
+    key: DETECTED_REPORT_LIMIT_OPTION_KEY,
+    default: true,
+    ...BOOLEAN_OR_BAG_OPTION,
   },
   // `notify()` batching window in ms (Android `NotifyFlushDelay`); 0 = send as soon as the tick ends.
   {

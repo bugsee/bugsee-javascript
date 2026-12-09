@@ -144,6 +144,45 @@ describe('BugseeInterceptor', () => {
     expect(result).toBe(stream);
   });
 
+  // Round 22: `switchToHttp().getRequest()` does NOT throw in a non-HTTP context (GraphQL / WS / RPC): it returns the handler's first
+  // argument (a GraphQL resolver's parent, often undefined; a socket; a payload). Reading its route / headers threw out of
+  // `intercept()`, and the global interceptor failed every resolver / message handler.
+  it.each([
+    ['undefined (a GraphQL root resolver)', undefined],
+    ['a payload without headers (RPC / WS)', { data: 1 }],
+  ])('a request that is %s: the handler stream is returned untouched, nothing throws', (_l, arg) => {
+    const stream = of('resolved');
+    const startTransaction = vi.fn(() => fakeTxn());
+    let result: unknown;
+    expect(() => {
+      result = new BugseeInterceptor({
+        getClient: () => fakeClient({ perf: { startTransaction } }),
+      }).intercept(ctx(arg as never, {}), handlerOf(stream));
+    }).not.toThrow();
+    expect(result).toBe(stream);
+    expect(startTransaction).not.toHaveBeenCalled();
+  });
+
+  it('an error whose getStatus throws: the SAME error propagates, reported, the txn ERROR', () => {
+    const logException = vi.fn(() => Promise.resolve());
+    const txn = fakeTxn();
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) }, logException });
+    const err = Object.defineProperty(new Error('hostile'), 'getStatus', {
+      get() {
+        throw new Error('getStatus getter');
+      },
+    });
+    const out = drain(
+      new BugseeInterceptor({ getClient: () => client }).intercept(
+        ctx(req(), {}),
+        handlerOf(throwError(() => err)),
+      ),
+    );
+    expect(out.error).toBe(err);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(txn.finish).toHaveBeenCalledWith('ERROR');
+  });
+
   it('starts an http.server transaction (name + operation), publishes its trace, finishes OK on success', () => {
     const store = fakeStore();
     const txn = fakeTxn();
@@ -235,7 +274,10 @@ describe('BugseeInterceptor', () => {
       ),
     );
 
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(out.error).toBe(err); // the SAME error propagates downstream
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
   });
@@ -298,7 +340,10 @@ describe('BugseeInterceptor', () => {
         handlerOf(throwError(() => err)),
       ),
     );
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(out.error).toBe(err);
   });
 
@@ -480,7 +525,10 @@ describe('BugseeInterceptor', () => {
       ),
     );
 
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' }); // reported directly
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    }); // reported directly
     expect(ownerSpan.captureError).not.toHaveBeenCalled(); // NOT via the span (keeps the both-mode dedup seam)
     expect(ownerSpan.finish).not.toHaveBeenCalled(); // refiner finish is a no-op → the node:http owner finishes
     expect(ownerSpan.cancel).not.toHaveBeenCalled();

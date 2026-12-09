@@ -148,6 +148,15 @@ export function createElectronMainControl(
     }
   };
 
+  /** A sender's id, or undefined when it cannot be read (a destroyed webContents' `id` can throw). Round 22. */
+  const idOf = (sender: ControlSenderLike): number | undefined => {
+    try {
+      return sender.id;
+    } catch {
+      return undefined;
+    }
+  };
+
   /** Drop a renderer that is gone. Idempotent — `destroyed` and a later `isDestroyed()` both land here. */
   const forget = (sender: ControlSenderLike): void => {
     renderers.delete(sender);
@@ -277,8 +286,17 @@ export function createElectronMainControl(
     }
   };
 
+  // Runs inside the APP's `ipcMain.emit`: an unreadable event / sender is reported, never thrown out of `emit` (that
+  // skipped the app's own listeners after this one). Round 22.
   const onHello = (event: IpcMainControlEventLike, ...args: unknown[]): void => {
-    const raw = args[0];
+    try {
+      handleHello(event, args[0]);
+    } catch (error) {
+      reportGuarded(options.onError, error);
+    }
+  };
+
+  const handleHello = (event: IpcMainControlEventLike, raw: unknown): void => {
     if (typeof raw !== 'string' || !isHello(raw)) {
       return;
     }
@@ -385,7 +403,7 @@ export function createElectronMainControl(
     },
     hasRenderer(windowId: number): boolean {
       for (const sender of renderers) {
-        if (sender.id === windowId && sender.isDestroyed?.() !== true) {
+        if (idOf(sender) === windowId && sender.isDestroyed?.() !== true) {
           return true;
         }
       }
@@ -394,7 +412,7 @@ export function createElectronMainControl(
     keyWindowChanged: rediffKey,
     rendererGone(id: number): void {
       for (const sender of [...renderers]) {
-        if (sender.id === id) {
+        if (idOf(sender) === id) {
           forget(sender);
         }
       }

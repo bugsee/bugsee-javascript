@@ -8,6 +8,7 @@
 // dynamic import is inlined (with its top-level `require('@bugsee/bugsee/node')` hoisted) into the CJS build,
 // leaking node into the portable `.` entry (#172). The TYPE imports below are erased, so `./server` /
 // `./edge` there are fine. Options resolve via the package `exports` map (dev src / published dist alike).
+import { readCallerOptions } from '@bugsee/core';
 import type { NextjsEdgeOptions } from './edge';
 import type { NextjsServerOptions } from './server';
 
@@ -28,8 +29,14 @@ export type NextjsRegisterOptions = NextjsServerOptions | NextjsEdgeOptions;
  */
 export async function register(
   appToken: string,
-  options: NextjsRegisterOptions = {},
+  givenOptions: NextjsRegisterOptions = {},
 ): Promise<void> {
+  // Read ONCE, guarded (round 22), before the hand-off: every public entry reads the application's object through `readCallerOptions`
+  // (the repo guard `caller-options.guard.test.ts` holds it), and the runtime composition then reads this plain copy.
+  const options = readCallerOptions<NextjsServerOptions & NextjsEdgeOptions>(
+    'register',
+    givenOptions,
+  );
   // The branch is written INLINE against the literal `process.env.NEXT_RUNTIME` on purpose.
   //
   // Next replaces that exact expression with a string constant in EACH compilation, and webpack folds the

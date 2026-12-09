@@ -8,7 +8,7 @@
 // edge middleware does NOT also run the node middleware's try/catch (avoids a double report).
 //
 // Edge subpath (composes @bugsee/vercel-edge) → never the portable `.`/`./middleware`/`./server` entries.
-import { type AttributeValue, getCarrierClient } from '@bugsee/core';
+import { type AttributeValue, getCarrierClient, readCallerOptions } from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
 import {
   type Bugsee,
@@ -27,8 +27,12 @@ export interface AstroEdgeOptions extends BugseeEdgeLaunchOptions {
 }
 
 /** Start Bugsee for the Astro EDGE runtime. Returns the started client (pass it to `createEdgeMiddleware`). */
-export function registerServerEdge(appToken: string, options: AstroEdgeOptions = {}): Bugsee {
-  const { launch = launchEdge, ...launchOptions } = options;
+export function registerServerEdge(appToken: string, givenOptions: AstroEdgeOptions = {}): Bugsee {
+  // Read ONCE, guarded (round 20): destructuring the argument RAW threw out of startup on `null` or a revoked Proxy.
+  const { launch = launchEdge, ...launchOptions } = readCallerOptions<AstroEdgeOptions>(
+    'registerServerEdge',
+    givenOptions,
+  );
   const client = launch(appToken, launchOptions);
   rememberEdgeLaunch(launch, launchOptions.carrier); // the default for a plain relaunch()
   return client;
@@ -66,7 +70,14 @@ function edgeAttributes(context: AstroMiddlewareContext): Record<string, Attribu
  * (correlated capture + incident flush via `waitUntil`) and inject the trace `<meta>` on success. Degrades
  * to a plain `next()` when no client is launched.
  */
-export function createEdgeMiddleware(options: CreateEdgeMiddlewareOptions = {}): AstroMiddleware {
+export function createEdgeMiddleware(
+  givenOptions: CreateEdgeMiddlewareOptions = {},
+): AstroMiddleware {
+  // Read ONCE, guarded (round 20): `options.getClient` was read RAW, so `null` or a revoked Proxy threw out of building the middleware.
+  const options = readCallerOptions<CreateEdgeMiddlewareOptions>(
+    'createEdgeMiddleware',
+    givenOptions,
+  );
   const resolveClient = options.getClient ?? (() => getCarrierClient<Bugsee>());
   return (context, next) => {
     const client = resolveClient();

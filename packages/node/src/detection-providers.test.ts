@@ -1,6 +1,16 @@
-import type { Client, CrashJson, ReportingRequest, StackFrame } from '@bugsee/core';
+import {
+  type Client,
+  type CrashJson,
+  createDetectedReportLimiter,
+  DETECTED_REPORT_LIMIT_DEFAULTS,
+  type DetectionProvider,
+  floodControlExemption,
+  type ReportingRequest,
+  type StackFrame,
+} from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createFatalLatch,
   createUncaughtExceptionProvider,
   createUnhandledRejectionProvider,
   type ProcessEvents,
@@ -208,7 +218,7 @@ describe('createUncaughtExceptionProvider', () => {
     const requests = started(create(p.proc));
     p.emit(event, hostileError());
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.report.summary).toBe('');
+    expect(requests[0]?.report.summary).toBe('Error'); // its class: a summary is never empty;
   });
 
   it('lists the members of an unhandled AggregateError as `Suppressed:` lines (Promise.any)', () => {
@@ -266,6 +276,16 @@ describe('createUnhandledRejectionProvider', () => {
     expect((req.report.crash as CrashJson | undefined)?.exception.frames[0]?.trace).toBe(
       'at f (/a.js:1:2)',
     ); // SC3 crash.json attached
+  });
+
+  it('an Error with an empty message AND name is summarised by its class, never as empty', () => {
+    const p = fakeProcess();
+    const requests = started(createUnhandledRejectionProvider(p.proc));
+    const reason = new RangeError('');
+    reason.name = '';
+    p.emit('unhandledRejection', reason);
+    expect(requests[0]?.report.summary).toBe('RangeError');
+    expect((requests[0]?.report.crash as CrashJson | undefined)?.exception.name).toBe('RangeError');
   });
 
   it('handles a non-Error rejection reason (no crash.json)', () => {
@@ -506,5 +526,143 @@ describe('a failed module load', () => {
     expect(
       (requests[0]?.report as unknown as { crash: CrashJson }).crash.exception.frames,
     ).toHaveLength(2);
+  });
+});
+
+describe('a report that ends the process is exempt from flood control', () => {
+  type Create = (proc: ProcessEvents, isFatal?: () => boolean) => DetectionProvider;
+  const cases: Array<readonly [string, Create]> = [
+    [
+      'uncaughtException',
+      (proc, isFatal) => createUncaughtExceptionProvider(proc, undefined, isFatal),
+    ],
+    [
+      'unhandledRejection',
+      (proc, isFatal) => createUnhandledRejectionProvider(proc, undefined, undefined, isFatal),
+    ],
+  ];
+
+  for (const [event, create] of cases) {
+    it(`${event}: marked exempt while the process WILL exit, limited while it will not (asked per report)`, () => {
+      const p = fakeProcess();
+      let fatal = true;
+      const requests = started(create(p.proc, () => fatal));
+      p.emit(event, new Error('a'));
+      fatal = false;
+      p.emit(event, new Error('b'));
+      expect(requests.map(floodControlExemption)).toEqual(['marked', undefined]);
+    });
+
+    it(`${event}: without the predicate (or with one that throws) the report is limited, and still reported`, () => {
+      const p = fakeProcess();
+      const plain = started(create(p.proc));
+      const hostile = started(
+        create(p.proc, () => {
+          throw new Error('predicate');
+        }),
+      );
+      p.emit(event, new Error('a'));
+      expect(plain.map(floodControlExemption)).toEqual([undefined]);
+      expect(hostile.map(floodControlExemption)).toEqual([undefined]);
+    });
+  }
+});
+
+describe('createFatalLatch: only the first process-ending report SENT is exempt', () => {
+  it('answers true until a report it marked is sent (spend), then false, while the predicate keeps answering true', () => {
+    const latch = createFatalLatch();
+    const fatal = latch(() => true);
+    expect([fatal(), fatal()]).toEqual([true, true]); // asked, not yet sent
+    fatal.spend?.();
+    expect([fatal(), fatal()]).toEqual([false, false]);
+  });
+
+  it('answers false for a report that is not fatal (and that spends nothing)', () => {
+    const latch = createFatalLatch();
+    let isFatal = false;
+    const fatal = latch(() => isFatal);
+    expect(fatal()).toBe(false);
+    isFatal = true;
+    expect(fatal()).toBe(true);
+  });
+
+  it('is shared by every predicate it wraps (an uncaught exception and a rejection end the SAME process)', () => {
+    const latch = createFatalLatch();
+    const uncaught = latch(() => true);
+    const rejection = latch(() => true);
+    rejection.spend?.();
+    expect([uncaught(), rejection()]).toEqual([false, false]);
+  });
+
+  it('a predicate that throws spends nothing (the provider treats the throw as not fatal)', () => {
+    const latch = createFatalLatch();
+    let throws = true;
+    const fatal = latch(() => {
+      if (throws) throw new Error('predicate');
+      return true;
+    });
+    expect(() => fatal()).toThrow('predicate');
+    throws = false;
+    expect(fatal()).toBe(true);
+  });
+
+  /** A sink that runs each request through a real flood limiter; `sent(request)` decides whether the application's filters let it go. */
+  const limitedSink = (sent: (request: ReportingRequest) => boolean = () => true) => {
+    const limiter = createDetectedReportLimiter(
+      { wallNow: () => 0, monotonicNow: () => 0 },
+      DETECTED_REPORT_LIMIT_DEFAULTS,
+    );
+    const requests: ReportingRequest[] = [];
+    const sink = (request: ReportingRequest): boolean => {
+      requests.push(request);
+      const admission = limiter.admit(request);
+      if (admission.admitted && sent(request)) admission.commit();
+      return true;
+    };
+    return { requests, sink };
+  };
+
+  it('a storm of uncaught exceptions in the flush window: one exempt report, the rest limited', () => {
+    const p = fakeProcess();
+    const latch = createFatalLatch();
+    const { requests, sink } = limitedSink();
+    createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      latch(() => true),
+    ).start(dummyClient, sink);
+    createUnhandledRejectionProvider(
+      p.proc,
+      undefined,
+      undefined,
+      latch(() => true),
+    ).start(dummyClient, sink);
+    for (let i = 0; i < 5; i++) p.emit('uncaughtException', new Error(`x${i}`));
+    p.emit('unhandledRejection', new Error('late'));
+    expect(requests.map(floodControlExemption)).toEqual([
+      'marked',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  // Review on #346: the first fatal event the application FILTERS (ignoreErrors, `before` -> null) is never sent, so it must not take
+  // the one exemption: the next process-ending report in the flush window is the reason the process died.
+  it('a first fatal report the application filters out does not spend the exemption: the next one is marked', () => {
+    const p = fakeProcess();
+    const latch = createFatalLatch();
+    const { requests, sink } = limitedSink((request) => request.report.summary !== 'ignored');
+    createUncaughtExceptionProvider(
+      p.proc,
+      undefined,
+      latch(() => true),
+    ).start(dummyClient, sink);
+    p.emit('uncaughtException', new Error('ignored'));
+    p.emit('uncaughtException', new Error('the real one'));
+    p.emit('uncaughtException', new Error('after it'));
+    expect(requests.map(floodControlExemption)).toEqual(['marked', 'marked', undefined]);
   });
 });

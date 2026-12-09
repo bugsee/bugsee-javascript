@@ -40,6 +40,44 @@ describe('attachBugseeOtelProvider', () => {
     expect(mods.setGlobalTracerProvider).toHaveBeenCalledWith(built); // registered globally
   });
 
+  // Round 23 (item 3): documented "never throws", but the options were read raw (`options.setupOtelProvider` first), so a revoked Proxy
+  // or a throwing getter REJECTED the fire-and-forget call `registerServer` makes. Read once, guarded now.
+  it.each([
+    ['null', () => null],
+    [
+      'a revoked Proxy',
+      () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ])('with %s as the options: never rejects (the defaults apply)', async (_n, make) => {
+    await expect(attachBugseeOtelProvider(processor, make() as never)).resolves.toEqual(
+      expect.any(String),
+    );
+  });
+
+  it('with a throwing getter: loses only that key, the loader it CAN read still runs, onError told once', async () => {
+    const mods = fakeMods();
+    const onError = vi.fn();
+    const options = Object.defineProperty(
+      { load: async () => mods, onError },
+      'setupOtelProvider',
+      {
+        enumerable: true,
+        get() {
+          throw new Error('hostile setupOtelProvider');
+        },
+      },
+    );
+    const outcome = await attachBugseeOtelProvider(processor, options as never);
+    expect(outcome).toBe('registered');
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      'attachBugseeOtelProvider: ignoring options that cannot be read: `setupOtelProvider`',
+    ]);
+  });
+
   it('does NOT clobber an existing provider (first-wins) and surfaces guidance via onError', async () => {
     const mods = fakeMods({ setGlobalTracerProvider: vi.fn(() => false) }); // slot already taken
     const onError = vi.fn();

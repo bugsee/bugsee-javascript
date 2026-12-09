@@ -168,6 +168,17 @@ describe('encodeControl / decodeControl', () => {
     expect(decodeControl(raw)).toEqual({ command: 'session', sessionId: 's' });
   });
 
+  // Round 22: valid JSON that is not an object (`null` above all) threw a TypeError out of the renderer's control listener.
+  it.each([
+    'null',
+    '5',
+    '"control"',
+    'true',
+  ])('a non-object JSON control (%s) is not a control, never a throw', (raw) => {
+    expect(() => decodeControl(raw)).not.toThrow();
+    expect(decodeControl(raw)).toBeUndefined();
+  });
+
   it('ignores a non-string `sid` on the wire (untrusted-shaped input)', () => {
     for (const sid of [5, null, true, {}, ['s']]) {
       const raw = JSON.stringify({ k: 'control', c: 'session', sid });
@@ -350,5 +361,19 @@ describe('decodeReport — hostile / malformed input', () => {
     expect(isReport(raw)).toBe(true);
     expect(isReport('nope')).toBe(false);
     expect(isReport(JSON.stringify({ k: 'entry' }))).toBe(false);
+  });
+
+  it('carries the flood-control note count the renderer already counted noted (only a positive whole number)', () => {
+    const raw = encodeReport({ type: 'crash', mechanism: 'uncaught' }, { summary: 's' }, 5, 4);
+    expect(decodeReport(raw)?.floodNoted).toBe(4);
+    // None to carry: the field is not sent at all.
+    expect(JSON.parse(encodeReport({}, {}, 5, 0)) as object).not.toHaveProperty('fn');
+    for (const fn of [-1, 0, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 2]) {
+      const decoded = decodeReport(
+        JSON.stringify({ k: 'report', p: { source: {}, report: {} }, fn }),
+      );
+      expect(decoded, String(fn)).toBeDefined(); // a bad count never costs the incident
+      expect(decoded?.floodNoted, String(fn)).toBeUndefined();
+    }
   });
 });

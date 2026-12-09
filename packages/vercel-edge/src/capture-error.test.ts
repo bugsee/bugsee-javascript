@@ -23,7 +23,10 @@ describe('captureEdgeError', () => {
     const error = new Error('boom');
     captureEdgeError(error, { client: clientWith(logException) });
     expect(logException).toHaveBeenCalledTimes(1);
-    expect(logException).toHaveBeenCalledWith(error, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(error, {
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('falls back to the isolate singleton client (carrier) when none is given', () => {
@@ -32,7 +35,10 @@ describe('captureEdgeError', () => {
     setCarrierClient(clientWith(logException), carrier);
     const error = new Error('x');
     captureEdgeError(error, { carrier });
-    expect(logException).toHaveBeenCalledWith(error, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(error, {
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('is a no-op (and does not throw) when no client is launched', () => {

@@ -32,6 +32,7 @@ export {
 } from './fflate';
 export { jsonSafeStringify } from './json-safe-stringify';
 export { randomId } from './random-id';
+export { readCallerOptions } from './read-options';
 export { guardedSink, reportGuarded, withGuardedOnError } from './report-guarded';
 export { reportOncePerMessage } from './report-once';
 export { sha256Hex } from './sha256';

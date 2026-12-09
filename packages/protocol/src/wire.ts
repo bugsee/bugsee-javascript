@@ -2,7 +2,12 @@
 // The runtime structures that populate these live in @bugsee/core; this is the wire contract.
 
 import type { AttributeValue, IssueType } from '@bugsee/types';
-import type { FileType, NETWORK_MECHANISMS, REPORT_MECHANISMS } from './constants';
+import type {
+  FileType,
+  NETWORK_MECHANISMS,
+  REPORT_MECHANISMS,
+  REPORTING_TRIGGER_TYPES,
+} from './constants';
 import type { Severity } from './levels';
 
 /**
@@ -38,17 +43,7 @@ export type RuntimeType =
  * (appserver `code/constants/issue.js`). Distinct from the issue `type` (bug/crash/error), which is
  * DERIVED from this, and from the capture {@link Mechanism}.
  */
-export type ReportingTriggerType =
-  | 'unknown'
-  | 'crash'
-  | 'error'
-  | 'assert'
-  | 'shake'
-  | 'broadcast'
-  | 'screenshot'
-  | 'notification'
-  | 'code_dialog'
-  | 'code_upload';
+export type ReportingTriggerType = (typeof REPORTING_TRIGGER_TYPES)[number];
 
 /** environment envelope. Metadata bags carry an index signature for optional fields. */
 export interface EnvironmentEnvelope {

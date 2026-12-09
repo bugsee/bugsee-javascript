@@ -1,4 +1,5 @@
-import { asInternalClient, neverThrow } from '@bugsee/core';
+import { asInternalClient, captureCallSiteStack, neverThrow } from '@bugsee/core';
+import { readCallerOptions } from '@bugsee/util';
 import type { Bugsee } from './launch';
 
 // Service Worker event flush (the SW analog of the edge ctx.waitUntil). A Service Worker is
@@ -68,19 +69,30 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
 ): (event: E) => void {
   // A bare function is the original third argument and still works; the object form is what the edge
   // siblings take, so a second setting does not become a fourth positional parameter.
+  // The object form is read ONCE, guarded (review round 19, item 6): a hostile one is ignored (what cannot be read is told to its
+  // `onError`), never thrown into the worker's event registration.
   const resolved: BugseeEventOptions =
-    typeof options === 'function' ? { onError: options } : (options ?? {});
+    typeof options === 'function'
+      ? { onError: options }
+      : readCallerOptions<BugseeEventOptions>('withBugseeEvent', options, [
+          'onError',
+          'flushTimeoutMs',
+        ]);
   const onError = resolved.onError;
   const flushTimeoutMs = resolved.flushTimeoutMs ?? SW_FLUSH_TIMEOUT_MS;
   // `rethrown`: the error goes on to the host uncaught, so it is reported as the crash it is (what the global
   // `error` detector would file, which then skips the same object). A swallowed async rejection is not.
   const capture = (error: unknown, rethrown = false): void => {
+    // The call site above this wrapper (round 17): what locates a value with no stack of its own, a stripped Error included, behind its
+    // marker. Without it the frames of this SDK wrapper were its location, so every handler's report collapsed onto it.
+    const callSiteStack = captureCallSiteStack(wrapped);
     neverThrow(
       () =>
-        asInternalClient(client).logException(
-          error,
-          rethrown ? { mechanism: 'uncaught', uncaught: true } : { mechanism: 'uncaught' },
-        ),
+        asInternalClient(client).logException(error, {
+          mechanism: 'uncaught',
+          ...(rethrown ? { uncaught: true } : {}),
+          ...(callSiteStack !== undefined ? { callSiteStack } : {}),
+        }),
       onError,
     );
   };
@@ -110,16 +122,10 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
   const keepAlive = (event: E, promise: Promise<unknown>): void => {
     neverThrow(() => event.waitUntil(promise), onError);
   };
-  return (event: E): void => {
+  const wrapped = (event: E): void => {
+    let result: unknown;
     try {
-      const result = handler(event);
-      if (result instanceof Promise) {
-        // Async handler: capture a rejection (it would otherwise be an unhandledrejection), THEN flush — all
-        // inside one waitUntil so the worker stays alive through both the handler's work and the upload.
-        keepAlive(event, result.catch(capture).then(flushed));
-      } else {
-        keepAlive(event, flushed());
-      }
+      result = handler(event);
     } catch (error) {
       // A synchronous throw: capture + flush (kept alive) + rethrow so the platform still sees the failure. The
       // rethrow reaches the scope's global `error` detector with this same object; the client's instance dedup
@@ -129,5 +135,19 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
       keepAlive(event, flushed());
       throw error;
     }
+    // The result is inspected OUTSIDE the rethrowing guard (round 22): a value that cannot be inspected (a revoked Proxy
+    // fails `instanceof`, a Promise whose `catch` throws) is the SDK's problem — reported, never thrown into the dispatch.
+    let chained: Promise<unknown> | undefined;
+    try {
+      if (result instanceof Promise) {
+        // Async handler: capture a rejection (it would otherwise be an unhandledrejection), THEN flush — all
+        // inside one waitUntil so the worker stays alive through both the handler's work and the upload.
+        chained = result.catch(capture).then(flushed);
+      }
+    } catch (error) {
+      neverThrow(() => onError?.(error));
+    }
+    keepAlive(event, chained ?? flushed());
   };
+  return wrapped;
 }

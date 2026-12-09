@@ -1,4 +1,4 @@
-import { getCarrierClient } from '@bugsee/core';
+import { getCarrierClient, readCallerOptions } from '@bugsee/core';
 import {
   type Bugsee,
   defaultShouldReport,
@@ -111,7 +111,10 @@ const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
  * Express middleware that opens a per-request Bugsee context (+ an `http.server` APM transaction when the
  * performance extension is wired) for the duration of the request.
  */
-export function requestHandler(options: ExpressAdapterOptions = {}): RequestMiddleware {
+export function requestHandler(givenOptions: ExpressAdapterOptions = {}): RequestMiddleware {
+  // Read ONCE, guarded (round 20): a hostile options argument (`null`, a revoked Proxy, a throwing getter) is ignored and told, never
+  // thrown out of the app's bootstrap.
+  const options = readCallerOptions<ExpressAdapterOptions>('requestHandler', givenOptions);
   const opts = toOptions(options);
   return (req, res, next) => {
     // Built INSIDE a guard: the engine cannot see this work, and `options.user` is an application-supplied
@@ -131,15 +134,19 @@ export function requestHandler(options: ExpressAdapterOptions = {}): RequestMidd
       };
     }, options.onError) ?? { method: 'GET', url: '' };
     runServerRequest(info, opts, (span) => {
+      // Round 22: a listener on the application's response — its reads of `req` / `res` (a non-string `baseUrl`, a throwing getter)
+      // threw out of `res.emit('finish')` (an uncaught exception), and a response without `once` threw before `next()`. Guarded.
       const finalize = (): void => {
-        const finalRoute = routeOf(req); // the parametrized route is known once routing has run
+        const finalRoute = neverThrow(() => routeOf(req)); // the parametrized route is known once routing has run
         if (finalRoute !== undefined) {
           span.setRoute(finalRoute);
         }
-        span.finish(res.statusCode ?? 0);
+        span.finish(neverThrow(() => res.statusCode) ?? 0);
       };
-      res.once('finish', finalize);
-      res.once('close', finalize);
+      neverThrow(() => {
+        res.once('finish', finalize);
+        res.once('close', finalize);
+      });
       next();
     });
   };
@@ -150,7 +157,8 @@ export function requestHandler(options: ExpressAdapterOptions = {}): RequestMidd
  * matched route), then forward it via next(err). The 4-arg signature is what express uses to recognize an
  * error handler.
  */
-export function errorHandler(options: ExpressAdapterOptions = {}): ErrorMiddleware {
+export function errorHandler(givenOptions: ExpressAdapterOptions = {}): ErrorMiddleware {
+  const options = readCallerOptions<ExpressAdapterOptions>('errorHandler', givenOptions); // read ONCE, guarded (round 20)
   const getClient = options.getClient ?? defaultGetClient;
   const shouldReport = options.shouldReport ?? defaultShouldReport;
   return function bugseeExpressErrorHandler(err, req, _res, next) {
@@ -162,7 +170,11 @@ export function errorHandler(options: ExpressAdapterOptions = {}): ErrorMiddlewa
         // with the matched route, then report.
         const route = routeOf(req);
         if (store !== undefined && route !== undefined) {
-          store.setAttribute('http.route', route);
+          try {
+            store.setAttribute('http.route', route);
+          } catch {
+            // The route stamp is enrichment, not the report: a context that refuses it must not cost the report.
+          }
         }
         reportServerThrown(client, err, bugseeExpressErrorHandler);
       }

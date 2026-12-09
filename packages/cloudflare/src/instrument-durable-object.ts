@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/util';
 import type { AttributeValue } from '@bugsee/vercel-edge';
 import { instrumentEdgeClass } from './instrument-class';
 import { type BugseeWorkerConfig, createLazyLauncher } from './launch-config';
@@ -57,8 +58,14 @@ type DurableObjectClass = new (...args: any[]) => object;
 export function instrumentDurableObject<C extends DurableObjectClass, Env = any>(
   config: BugseeWorkerConfig<Env>,
   durableObjectClass: C,
-  options: DurableObjectInstrumentOptions = {},
+  givenOptions: DurableObjectInstrumentOptions = {},
 ): C {
+  // Read ONCE, guarded (round 22): a revoked Proxy threw out of the module's top level (the export is built at import), and an options
+  // class's getters are read with the instance as receiver.
+  const options = readCallerOptions<DurableObjectInstrumentOptions>(
+    'instrumentDurableObject',
+    givenOptions,
+  );
   // The runtime hands the constructor `env`, whatever the app declared it as.
   const ensureClient = createLazyLauncher(config as BugseeWorkerConfig<unknown>);
   return instrumentEdgeClass(

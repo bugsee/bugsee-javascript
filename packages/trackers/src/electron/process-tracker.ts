@@ -204,15 +204,27 @@ function mapChildGone(details: unknown): ChildProcessGone | undefined {
     return undefined;
   }
   return {
-    type,
-    reason,
+    type: capped(type),
+    reason: capped(reason),
     ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exitCode } : {}),
-    ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
+    ...(typeof name === 'string' && name.trim() !== '' ? { name: capped(name.trim()) } : {}),
     ...(typeof serviceName === 'string' && serviceName.trim() !== ''
-      ? { serviceName: serviceName.trim() }
+      ? { serviceName: capped(serviceName.trim()) }
       : {}),
   };
 }
+
+/** The longest copied `details` string (round 22): the core's text-field bound; trackers sit below core, so it is restated. */
+const MAX_GONE_TEXT = 1024;
+/**
+ * `text` in at most {@link MAX_GONE_TEXT} UTF-16 units, backing off one when the cut would leave half of a surrogate pair (round 23: a
+ * lone surrogate is not valid UTF-8). The rule of `@bugsee/core`'s `cutAt` (text-bound.ts), restated: trackers sit below core.
+ */
+const capped = (text: string): string => {
+  if (text.length <= MAX_GONE_TEXT) return text;
+  const last = text.charCodeAt(MAX_GONE_TEXT - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? MAX_GONE_TEXT - 1 : MAX_GONE_TEXT);
+};
 
 type GoneListener = (event: unknown, details: unknown) => void;
 
@@ -430,7 +442,15 @@ export class ElectronProcessTracker extends InterceptorBase<ElectronProcessEvent
     // A listener that cannot be removed again would outlive `client.stop()`: only attach when it can be released.
     if (typeof app.removeListener !== 'function' && typeof app.off !== 'function') return;
     const listener: GoneListener = (_event, details) => {
-      const gone = mapChildGone(details);
+      // Runs inside the APP's emit: an unreadable `details` (a throwing getter, a revoked Proxy) is reported, never
+      // thrown out of `emit` (that skipped the app's own listeners after this one). Round 22.
+      let gone: ChildProcessGone | undefined;
+      try {
+        gone = mapChildGone(details);
+      } catch (error) {
+        this.#onError(error);
+        return;
+      }
       if (gone !== undefined) this.emit('childProcessGone', gone);
     };
     try {

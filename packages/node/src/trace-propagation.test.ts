@@ -91,4 +91,63 @@ describe('buildTracePropagationDecorator', () => {
     }).not.toThrow();
     expect(headers).toBeUndefined();
   });
+
+  // Round 20 audit: the trace is read from the request context, which the APPLICATION can write. A trace whose ids are not W3C ids (a
+  // number, markup, upper-case hex), or whose fields cannot be read (a throwing getter, a revoked Proxy), must send NO traceparent:
+  // a malformed one reached the allowlisted downstream service, and a getter was read again for every id it was asked for.
+  it.each([
+    ['a number trace id', { traceId: 7, spanId: SID, sampled: true }],
+    ['an all-zero trace id', { traceId: '0'.repeat(32), spanId: SID, sampled: true }],
+    ['an all-zero span id', { traceId: TID, spanId: '0'.repeat(16), sampled: true }],
+    ['a trailing extra field', { traceId: `${TID}-00`, spanId: SID, sampled: true }],
+    ['a short span id', { traceId: TID, spanId: SID.slice(1), sampled: true }],
+    ['a span id with a prefix', { traceId: TID, spanId: `x-${SID}`, sampled: true }],
+    ['a span id with a suffix', { traceId: TID, spanId: `${SID}0`, sampled: true }],
+    [
+      'a throwing span getter',
+      Object.defineProperty({ traceId: TID, sampled: true }, 'spanId', {
+        get() {
+          throw new Error('spanId getter');
+        },
+      }),
+    ],
+  ])('%s: no traceparent is sent, nothing thrown', (_name, trace) => {
+    const d = buildTracePropagationDecorator(
+      { getCurrent: () => ({ contextId: 'c', trace }) as never },
+      api(),
+      { tracePropagationTargets: ['svc'] },
+    );
+    let headers: unknown;
+    expect(() => {
+      headers = d?.(req('https://svc.internal/'));
+    }).not.toThrow();
+    expect(headers).toBeUndefined();
+  });
+
+  // Round 21: the ONE W3C rule (`w3cId`, through `readContextIds`), as request.json and the SSR traceparent apply it: an upper-case
+  // id is the same id, propagated lower-cased.
+  it('propagates an upper-case id pair lower-cased', () => {
+    const trace = { traceId: TID.toUpperCase(), spanId: SID.toUpperCase(), sampled: true };
+    const d = buildTracePropagationDecorator(
+      { getCurrent: () => ({ contextId: 'c', trace }) },
+      api('s'),
+      { tracePropagationTargets: ['svc'] },
+    );
+    expect(d?.(req('https://svc.internal/'))).toMatchObject({ traceparent: `00-${TID}-${SID}-01` });
+  });
+
+  it('reads the trace ONCE per request (a getter is not asked again for each id)', () => {
+    let reads = 0;
+    const context = Object.defineProperty({ contextId: 'c' }, 'trace', {
+      get() {
+        reads += 1;
+        return { traceId: TID, spanId: SID, sampled: true };
+      },
+    });
+    const d = buildTracePropagationDecorator({ getCurrent: () => context as never }, api('s'), {
+      tracePropagationTargets: ['svc'],
+    });
+    expect(d?.(req('https://svc.internal/'))).toMatchObject({ traceparent: `00-${TID}-${SID}-01` });
+    expect(reads).toBe(1);
+  });
 });

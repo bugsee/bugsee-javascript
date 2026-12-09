@@ -26,6 +26,17 @@ Reports show which version of your app produced them. You normally do not have t
 
 Detection runs once, at launch. If no version is found, reports show `0.0.0` and a single warning is printed; set `appVersion` or `BUGSEE_APP_VERSION`, or give your `package.json` a version, to fix it.
 
+## Flood control (`limitDetectedReports`)
+
+Detected reports are the ones the SDK detects itself: uncaught exceptions, unhandled rejections and HTTP errors (with `detectHttpErrors`). The first report that ends the process and a hang are never limited. Detected reports are flood-controlled by default; `logException`, a bug report and `upload()` never are. At most 5 reports of one signature (same report type, exception name, reason and first application frame, through the cause chain) in any 10 minutes, and at most 100 detected reports in any hour (both sliding windows). A budget is spent only by a report that is really sent (one your `before` handler vetoes costs nothing). Drops are counted: the first drop of each kind is reported once through `onError`, and the next detected report that is sent carries `Not sent (flood control): N ...` lines in its description. `relaunch()` starts every budget over. The budgets belong to one client: they last as long as it does in its process (a restarted process starts them over), and a worker thread or process that launches its own client has its own. Flood control bounds what one process sends, not how many issues reports make: the same error in many processes is kept to one issue by its stable grouping location (no per-load query, fragment or blob id in a frame's file), not by these budgets. An invalid value keeps flood control on and is reported through `onError`; an invalid field keeps that field's default.
+
+```ts
+launch(appToken, {
+  limitDetectedReports: { perSignature: 10, perSignatureWindowMs: 60_000, maxReports: 500, maxReportsWindowMs: 3_600_000 },
+});
+launch(appToken, { limitDetectedReports: false }); // detected reports are not limited at all
+```
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/node

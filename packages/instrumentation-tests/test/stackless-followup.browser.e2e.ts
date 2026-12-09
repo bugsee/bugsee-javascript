@@ -1,6 +1,7 @@
 // REAL-BROWSER e2e for the stackless follow-up (headless Chromium, Firefox, WebKit), asserted on the bundles that reached the collector:
 //  - a value with no `cause`, or a primitive one, never borrows the call site of an earlier `reject(undefined)` / `reject('timeout')`;
 //  - a Firefox-XPCOM-like NS_ERROR value is named and located by its own fields, with a query-free, load-stable trace;
+//  - flood control: the same uncaught error in a tight loop and across timers sends only the budgeted reports, and the drop is counted.
 import { fileURLToPath } from 'node:url';
 import {
   assertNoContractViolations,
@@ -12,6 +13,7 @@ import {
 } from '@bugsee/e2e-kit';
 import { type Browser, chromium, firefox, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { BEFORE_CASE_UPLOADS, judgeBeforeCases } from './support/before-cases-oracle';
 import {
   type BridgeState,
   bundleEntry,
@@ -565,6 +567,147 @@ describe.each(ENGINES)('stackless follow-up - real $name', (engine) => {
       if (engine.name !== 'WebKit' || webKitShowsPatch)
         expect(patch.length, shown).toBeGreaterThan(0);
       expect(frames[firstUser]?.data?.member, shown).toBe(appFunction);
+    });
+  });
+
+  // `late`: two of the flood's timer throws dispatched late (after the 600 ms the scenario once waited), as a loaded machine does.
+  describe.each([
+    { label: 'flood control', query: '' },
+    { label: 'flood control, with events dispatched late', query: '&late=2' },
+  ])('$label', ({ query }) => {
+    let collector: MockCollector;
+    let bundles: ParsedBundle[];
+    let sdkErrors: string[];
+    // 5 of the tight-loop rejections + 5 of the timer throws + the different error after the flood.
+    const BUDGETED = 11;
+    beforeAll(async () => {
+      ({ collector, bundles, sdkErrors } = await run(browser, 'flood', BUDGETED, query));
+    }, 120_000);
+    afterAll(async () => {
+      await collector?.close();
+    });
+
+    it('only the budgeted reports reach the collector: 5 per identical error, then the next different one', () => {
+      assertNoContractViolations(collector);
+      const summaries = bundles.map((b) => (b.request as Request).summary);
+      expect(summaries.filter((s) => s === 'E2E flood tight')).toHaveLength(5);
+      expect(summaries.filter((s) => s === 'E2E flood timers')).toHaveLength(5);
+      expect(summaries.filter((s) => s === 'E2E after the flood')).toHaveLength(1);
+      expect(bundles).toHaveLength(BUDGETED);
+      expect(collector.issues.length).toBe(BUDGETED);
+    });
+
+    it('the drop is counted: reported once through onError, and every dropped report is noted on a later report', () => {
+      expect(sdkErrors.filter((e) => /flood control/i.test(e))).toHaveLength(1);
+      expect(sdkErrors.filter((e) => !/flood control/i.test(e))).toEqual([]);
+      const noted = bundles
+        .map((b) => (b.request as Request).description ?? '')
+        .flatMap((d) => [
+          ...d.matchAll(
+            /Not sent \(flood control\): (\d+) detected reports? since the previous detected report sent/g,
+          ),
+        ])
+        .reduce((sum, m) => sum + Number(m[1]), 0);
+      expect(noted).toBe(2 * (60 - 5));
+      const after = bundles.find((b) => (b.request as Request).summary === 'E2E after the flood');
+      expect((after?.request as Request | undefined)?.description ?? '').toMatch(
+        /Not sent \(flood control\): \d+ detected reports? since the previous detected report sent/,
+      );
+    });
+  });
+
+  // The rejection hook once recorded a call site for only the first 200 rejections a minute: the rest were located by a marker frame,
+  // so one bug signed two ways and flood control let through a burst of each (10 reports, 2 issues).
+  describe('300 identical stackless rejections from one site', () => {
+    let collector: MockCollector;
+    let bundles: ParsedBundle[];
+    beforeAll(async () => {
+      ({ collector, bundles } = await run(browser, 'origin-flood', 5));
+    }, 120_000);
+    afterAll(async () => {
+      await collector?.close();
+    });
+
+    it('sign ONE way, so flood control sends at most its burst of 5', () => {
+      assertNoContractViolations(collector);
+      const flood = bundles.map(reportOf).filter(({ crash }) => {
+        return crash.exception.reason === 'E2E stackless flood';
+      });
+      const signatures = new Set(
+        flood.map(({ crash }) => {
+          const { name, reason, frames } = crash.exception;
+          return JSON.stringify([name, reason, (frames.find((f) => f.user) ?? frames[0])?.trace]);
+        }),
+      );
+      expect([...signatures], JSON.stringify([...signatures])).toHaveLength(1);
+      expect([...signatures][0]).toContain('rejectsStacklessFromOneSite');
+      expect(flood).toHaveLength(5);
+      expect(bundles).toHaveLength(5);
+    });
+  });
+
+  // The async-origin wrapper once recorded only 200 calls a minute per method: the 201st and later rejections of one site were located
+  // another way and signed as a second issue. Round 13 removed the cap; round 14 bounds the cost by recording only methods that can still
+  // fail stackless (these fail from their first call). Chromium rejects both with a STACKLESS DOMException, so the call site comes only
+  // from the wrapper; Firefox and WebKit give the reason a stack of its own. Every engine: one signature for the 400, another for the
+  // one call from a different site.
+  describe.each([
+    [
+      '400 AudioContext.close() calls on a closed context',
+      'audio-close-flood',
+      'closesTheClosedContext',
+      'closesFromAnotherSite',
+    ],
+    [
+      '400 decodeAudioData() calls of bytes that are not audio',
+      'audio-decode-flood',
+      'decodesNotAudio',
+      'decodesFromAnotherSite',
+    ],
+  ] as const)('%s from one site, then one from another', (_label, which, site, other) => {
+    let collector: MockCollector;
+    let bundles: ParsedBundle[];
+    beforeAll(async () => {
+      ({ collector, bundles } = await run(browser, which, 6));
+    }, 120_000);
+    afterAll(async () => {
+      await collector?.close();
+    });
+
+    it("sign ONE way, at the application's call site, so flood control sends its burst of 5; the other site signs apart", () => {
+      assertNoContractViolations(collector);
+      const signatureOf = ({ crash }: { crash: Crash }): string => {
+        const { name, reason, frames } = crash.exception;
+        return JSON.stringify([name, reason, (frames.find((f) => f.user) ?? frames[0])?.trace]);
+      };
+      const signed = bundles.map(reportOf).map(signatureOf);
+      const counts = new Map<string, number>();
+      for (const signature of signed) counts.set(signature, (counts.get(signature) ?? 0) + 1);
+      expect([...counts.keys()], JSON.stringify([...counts])).toHaveLength(2);
+      const flood = [...counts].find(([signature]) => signature.includes(site));
+      const apart = [...counts].find(([signature]) => signature.includes(other));
+      expect(flood?.[1], JSON.stringify([...counts])).toBe(5);
+      expect(apart?.[1], JSON.stringify([...counts])).toBe(1);
+      expect(bundles).toHaveLength(6);
+    });
+  });
+
+  // `ReportHandler.before` FAILS OPEN (owner decision 2026-12-06, Android-canonical): only an explicit null vetoes. Round 13: a scrubbing
+  // `before` that returns something broken never sends what it scrubbed (`judgeBeforeCases`, the leak oracle).
+  describe('a `before` that throws, is async, returns undefined / {} / an array, deletes the report, or scrubs and breaks a field', () => {
+    let collector: MockCollector;
+    let bundles: ParsedBundle[];
+    let sdkErrors: string[];
+    beforeAll(async () => {
+      ({ collector, bundles, sdkErrors } = await run(browser, 'before', BEFORE_CASE_UPLOADS));
+    }, 120_000);
+    afterAll(async () => {
+      await collector?.close();
+    });
+
+    it('sends each report once, contract-valid, nothing scrubbed in any file, told once per misbehaving handler; null still vetoes', () => {
+      assertNoContractViolations(collector);
+      judgeBeforeCases(bundles, sdkErrors);
     });
   });
 });

@@ -16,7 +16,11 @@ function fakeClient() {
       getImmediate: () => ({
         getCurrent: () => ({
           contextId: 'c1',
-          trace: { traceId: 't', spanId: 's', sampled: true },
+          trace: {
+            traceId: '0af7651916cd43dd8448eb211c80319c',
+            spanId: 'b7ad6b7169203331',
+            sampled: true,
+          },
         }),
       }),
     })),
@@ -45,6 +49,41 @@ const htmlResponse = (body: string) =>
 
 describe('createBugseeMiddleware — error capture', () => {
   afterEach(() => setCarrierClient(undefined));
+
+  // Round 22: the options were read raw on every request.
+  it('a revoked Proxy is no options: the error is reported to the carrier client and rethrown, an HTML response passes', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const client = fakeClient();
+    setCarrierClient(client);
+    const mw = createBugseeMiddleware(proxy as never);
+    const err = new Error('route');
+    await expect(
+      mw(ctx(), async () => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
+    expect(client.logException).toHaveBeenCalledWith(err, expect.anything());
+    const response = await mw(ctx(), async () => htmlResponse('<head></head>'));
+    expect(await response.text()).toContain('traceparent');
+  });
+
+  it('an options CLASS: its #private-backed getClient getter is read with the instance', async () => {
+    const client = fakeClient();
+    class Options {
+      readonly #client = client;
+      get getClient() {
+        return () => this.#client;
+      }
+    }
+    const err = new Error('route');
+    await expect(
+      createBugseeMiddleware(new Options() as never)(ctx(), async () => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
+    expect(client.logException).toHaveBeenCalledWith(err, expect.anything());
+  });
 
   it('reports a thrown route error (method + query-stripped path), then RETHROWS', async () => {
     const client = fakeClient();
@@ -135,7 +174,7 @@ describe('createBugseeMiddleware — trace injection', () => {
 
     const body = await res.text();
     expect(body).toBe(
-      '<html><head><title>x</title><meta name="traceparent" content="00-t-s-01"></head><body>hi</body></html>',
+      '<html><head><title>x</title><meta name="traceparent" content="00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"></head><body>hi</body></html>',
     );
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
@@ -212,7 +251,9 @@ describe('createBugseeMiddleware — trace injection', () => {
     setCarrierClient(client);
     const next = vi.fn(async () => htmlResponse('<head></head>'));
     const res = await createBugseeMiddleware()(ctx(), next);
-    expect(await res.text()).toBe('<head><meta name="traceparent" content="00-t-s-01"></head>');
+    expect(await res.text()).toBe(
+      '<head><meta name="traceparent" content="00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"></head>',
+    );
   });
 });
 

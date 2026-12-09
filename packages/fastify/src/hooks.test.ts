@@ -233,7 +233,10 @@ describe('onError hook', () => {
     store?.run({ contextId: 'c', attributes: {} as Record<string, AttributeValue> }, () => {
       app.onError(fakeReq({ routeOptions: { url: '/users/:id' } }), fakeReply(500), err, done);
     });
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(done).toHaveBeenCalledTimes(1);
   });
 
@@ -470,7 +473,10 @@ describe('review-driven coverage', () => {
       new Error('e'),
       vi.fn(),
     );
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('reports an error with no route (routeOptions absent) — no http.route written', () => {
@@ -480,7 +486,10 @@ describe('review-driven coverage', () => {
     store?.run(ctx, () => {
       app.onError(fakeReq(), fakeReply(500), new Error('e'), vi.fn()); // no routeOptions
     });
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect('http.route' in ctx.attributes).toBe(false);
   });
 

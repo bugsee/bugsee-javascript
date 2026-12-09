@@ -85,8 +85,15 @@ export function bindAll(bindings: readonly Binding[], report: Report): (() => vo
   };
   for (const { src, event, listener } of bindings) {
     const raw = src as RawEmitter;
+    // Runs inside the APP's emit: a listener failing on an unreadable app value is reported, never thrown out of `emit`
+    // (that skipped the app's own listeners after this one). Round 22.
     const wrapper: Listener = (...args) => {
-      if (live) listener(...args);
+      if (!live) return;
+      try {
+        listener(...args);
+      } catch (error) {
+        report(error);
+      }
     };
     try {
       raw.on(event, wrapper);

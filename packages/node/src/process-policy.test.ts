@@ -1,10 +1,13 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
   foreignListenerCount,
+  foreignListenersBeforeEmit,
   type ListenerSource,
   markOwnHandler,
   nodeTerminatesOnRejection,
   printFatal,
+  recordForeignListeners,
   releaseSignalToDefault,
 } from './process-policy';
 
@@ -260,5 +263,434 @@ describe('releaseSignalToDefault', () => {
   it('tolerates a process-like with no off at all', () => {
     const proc = withListeners({ off: undefined });
     expect(() => releaseSignalToDefault(proc, 'SIGTERM', () => {})).not.toThrow();
+  });
+});
+
+// Round 23: "does the HOST handle this?" was read from the listeners left INSIDE Bugsee's own handler. A host listener added with
+// `once` / `prependOnceListener` (before launch) has already run and removed itself by then, so Bugsee counted none: it re-raised a
+// SIGTERM the host was shutting down gracefully on (exit 143 mid-shutdown), and exited 1 on an exception / rejection the host had
+// handled. The decision is now taken from a record of the listeners present just BEFORE the emit.
+describe('recordForeignListeners / foreignListenersBeforeEmit', () => {
+  const ownNoop = () => markOwnHandler(() => {});
+
+  it.each([
+    ['once', (ee: EventEmitter, l: () => void) => ee.once('evt', l)],
+    ['prependOnceListener', (ee: EventEmitter, l: () => void) => ee.prependOnceListener('evt', l)],
+    ['on', (ee: EventEmitter, l: () => void) => ee.on('evt', l)],
+    ['prependListener', (ee: EventEmitter, l: () => void) => ee.prependListener('evt', l)],
+  ])('a host listener added with %s counts for the emit it ran in, even after it removed itself', (_label, add) => {
+    const ee = new EventEmitter();
+    add(ee, () => {});
+    const seen: number[] = [];
+    ee.on(
+      'evt',
+      markOwnHandler(() => seen.push(foreignListenersBeforeEmit(ee, 'evt'))),
+    );
+    const release = recordForeignListeners(ee, 'evt');
+    ee.emit('evt');
+    expect(seen).toEqual([1]);
+    release();
+  });
+
+  it('counts only foreign listeners, and none when the host has none', () => {
+    const ee = new EventEmitter();
+    const seen: number[] = [];
+    ee.on('evt', ownNoop());
+    ee.on(
+      'evt',
+      markOwnHandler(() => seen.push(foreignListenersBeforeEmit(ee, 'evt'))),
+    );
+    const release = recordForeignListeners(ee, 'evt');
+    ee.emit('evt');
+    expect(seen).toEqual([0]);
+    release();
+  });
+
+  it('a host listener PREPENDED after recording began is put behind the sentinel a microtask later, and still counts', async () => {
+    const ee = new EventEmitter();
+    const seen: number[] = [];
+    ee.on(
+      'evt',
+      markOwnHandler(() => seen.push(foreignListenersBeforeEmit(ee, 'evt'))),
+    );
+    const release = recordForeignListeners(ee, 'evt');
+    const host = () => {};
+    ee.prependOnceListener('evt', host);
+    await Promise.resolve();
+    expect(ee.listeners('evt')[1]).toBe(host); // the sentinel is first again
+    ee.emit('evt');
+    expect(seen).toEqual([1]);
+    ee.prependListener('evt', host);
+    await Promise.resolve();
+    expect(ee.listeners('evt')[1]).toBe(host);
+    const moved: unknown[] = [];
+    ee.on('removeListener', (_event, listener) => moved.push(listener));
+    ee.on('evt', () => {}); // an append leaves the sentinel first: it is not moved
+    await Promise.resolve();
+    expect(moved).toEqual([]);
+    release();
+  });
+
+  it('answers the live count with no record (not recorded, no emit yet, released), and records only the events asked for', () => {
+    const ee = new EventEmitter();
+    const host = () => {};
+    ee.on('other', () => {});
+    ee.on('evt', host);
+    expect(foreignListenersBeforeEmit(ee, 'evt')).toBe(1);
+    const release = recordForeignListeners(ee, 'evt');
+    ee.off('evt', host);
+    expect(foreignListenersBeforeEmit(ee, 'evt')).toBe(0); // no emit yet: live (the sentinel is own)
+    ee.on('evt', host);
+    ee.emit('evt');
+    ee.emit('other');
+    ee.removeAllListeners('other');
+    expect(foreignListenersBeforeEmit(ee, 'other')).toBe(0); // never recorded: live
+    ee.off('evt', host);
+    expect(foreignListenersBeforeEmit(ee, 'evt')).toBe(1); // the record of the emit
+    release();
+    expect(foreignListenersBeforeEmit(ee, 'evt')).toBe(0); // released: live again
+  });
+
+  it('one sentinel per event, shared by its holders; the last release removes it, and the newListener watch with the last event', () => {
+    const ee = new EventEmitter();
+    const first = recordForeignListeners(ee, 'evt');
+    const second = recordForeignListeners(ee, 'evt');
+    const other = recordForeignListeners(ee, 'other');
+    expect(ee.listenerCount('evt')).toBe(1);
+    expect(ee.listenerCount('newListener')).toBe(1);
+    first();
+    first(); // idempotent: the second holder still records
+    expect(ee.listenerCount('evt')).toBe(1);
+    second();
+    expect(ee.listenerCount('evt')).toBe(0);
+    expect(ee.listenerCount('newListener')).toBe(1); // still watching for 'other'
+    other();
+    expect(ee.listenerCount('other')).toBe(0);
+    expect(ee.listenerCount('newListener')).toBe(0);
+    const again = recordForeignListeners(ee, 'evt'); // a fresh record after a full release
+    expect(ee.listenerCount('evt')).toBe(1);
+    again();
+  });
+
+  it('a listener added for a symbol event moves no sentinel', async () => {
+    const ee = new EventEmitter();
+    const release = recordForeignListeners(ee, 'evt');
+    const moved: unknown[] = [];
+    ee.on('removeListener', (_event, listener) => moved.push(listener));
+    const sym = Symbol('evt');
+    ee.prependListener(sym, () => {});
+    await Promise.resolve();
+    expect(moved).toEqual([]);
+    expect(ee.listenerCount('evt')).toBe(1);
+    release();
+  });
+
+  it('a sentinel released before its microtask is not put back', async () => {
+    const ee = new EventEmitter();
+    const release = recordForeignListeners(ee, 'evt');
+    ee.prependListener('evt', () => {});
+    release();
+    await Promise.resolve();
+    expect(ee.listenerCount('evt')).toBe(1); // the host's alone
+  });
+
+  it('records nothing (and never throws) on a process-like that cannot carry a sentinel', () => {
+    const noPrepend = { on() {}, off() {}, listeners: () => [() => {}] };
+    expect(() => recordForeignListeners(noPrepend, 'evt')()).not.toThrow();
+    expect(foreignListenersBeforeEmit(noPrepend, 'evt')).toBe(1); // live
+    const refusing = Object.assign(new EventEmitter(), {
+      prependListener() {
+        throw new Error('refused');
+      },
+    });
+    const release = recordForeignListeners(refusing, 'evt');
+    expect(() => release()).not.toThrow();
+    expect(refusing.listenerCount('evt')).toBe(0);
+  });
+
+  it('a process whose listeners cannot be read records 0, and its sentinel is never moved', async () => {
+    const ee = new EventEmitter();
+    const recorded: number[] = [];
+    const release = recordForeignListeners(ee, 'evt');
+    ee.on(
+      'evt',
+      markOwnHandler(() => recorded.push(foreignListenersBeforeEmit(ee, 'evt'))),
+    );
+    Object.defineProperty(ee, 'listeners', {
+      value: () => {
+        throw new Error('hostile');
+      },
+    });
+    ee.prependListener('evt', () => {});
+    await Promise.resolve(); // keepFirst cannot read the order: no throw out of the microtask
+    expect(ee.emit('evt')).toBe(true);
+    expect(recorded).toEqual([0]);
+    const refusingOff = Object.assign(new EventEmitter(), {
+      off() {
+        throw new Error('refused');
+      },
+    });
+    const r2 = recordForeignListeners(refusingOff, 'evt');
+    expect(() => r2()).not.toThrow();
+    release();
+  });
+});
+
+describe('releaseSignalToDefault — decided from the listeners present BEFORE the emit (round 23)', () => {
+  const procOn = () => {
+    const ee = new EventEmitter() as EventEmitter & {
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+    };
+    ee.kill = vi.fn();
+    ee.pid = 42;
+    return ee;
+  };
+
+  it.each([
+    ['once', (ee: EventEmitter, l: () => void) => ee.once('SIGTERM', l)],
+    [
+      'prependOnceListener',
+      (ee: EventEmitter, l: () => void) => ee.prependOnceListener('SIGTERM', l),
+    ],
+  ])('stands down when the host handled the signal with %s (registered before Bugsee)', (_label, add) => {
+    const ee = procOn();
+    const hostRan: string[] = [];
+    add(ee, () => hostRan.push('host'));
+    const handler = markOwnHandler(() => releaseSignalToDefault(ee, 'SIGTERM', handler));
+    ee.on('SIGTERM', handler);
+    const release = recordForeignListeners(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(hostRan).toEqual(['host']);
+    expect(ee.kill).not.toHaveBeenCalled();
+    // Round 24: ours removed itself and the sentinel went with it (no Bugsee handler is left to record for). It stayed as the ONLY
+    // listener before, so it swallowed the NEXT signal: "Ctrl-C again to force quit" no longer killed the process.
+    expect(ee.listenerCount('SIGTERM')).toBe(0);
+    expect(ee.emit('SIGTERM', 'SIGTERM')).toBe(false); // nobody listens: a real process meets node's default
+    release();
+    expect(ee.listenerCount('SIGTERM')).toBe(0);
+  });
+
+  it('does not count the sentinel as a remaining handler, and drops it before re-raising (it would swallow the signal)', () => {
+    const ee = procOn();
+    const handler = markOwnHandler(() => releaseSignalToDefault(ee, 'SIGTERM', handler));
+    ee.on('SIGTERM', handler);
+    const release = recordForeignListeners(ee, 'SIGTERM');
+    ee.kill.mockImplementation(() => {
+      expect(ee.listenerCount('SIGTERM')).toBe(0); // nothing listening when the signal is re-raised
+    });
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.kill).toHaveBeenCalledTimes(1);
+    expect(foreignListenersBeforeEmit(ee, 'SIGTERM')).toBe(0); // dropped: the live count answers
+    expect(() => release()).not.toThrow(); // releasing a dropped sentinel is a no-op
+    expect(ee.listenerCount('newListener')).toBe(0);
+  });
+
+  it('a host listener that remains still makes it stand down, with the sentinel in the list', () => {
+    const ee = procOn();
+    const handler = markOwnHandler(() => releaseSignalToDefault(ee, 'SIGTERM', handler));
+    ee.on('SIGTERM', handler);
+    const release = recordForeignListeners(ee, 'SIGTERM');
+    ee.on('SIGTERM', () => {});
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.kill).not.toHaveBeenCalled();
+    release();
+  });
+
+  it('still re-raises when Bugsee alone handled it, exactly once across two Bugsee handlers', () => {
+    const ee = procOn();
+    const first = markOwnHandler(() => releaseSignalToDefault(ee, 'SIGTERM', first));
+    const second = markOwnHandler(() => releaseSignalToDefault(ee, 'SIGTERM', second));
+    ee.on('SIGTERM', first);
+    ee.on('SIGTERM', second);
+    const release = recordForeignListeners(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.kill).toHaveBeenCalledTimes(1);
+    expect(ee.kill).toHaveBeenCalledWith(42, 'SIGTERM');
+    release();
+  });
+});
+
+// Round 24: after the host handled the first signal with `process.once`, every Bugsee handler stood down and the sentinel stayed as the
+// ONLY listener: the next SIGTERM / SIGINT / SIGHUP was swallowed ("Ctrl-C again to force quit" and an orchestrator's repeated SIGTERM
+// no longer ended the process; measured exit 0 after `graceful done` where uninstrumented it is 143 / 130 / 129). The sentinel now
+// leaves with the last Bugsee handler of its signal.
+describe('releaseSignalToDefault — the sentinel leaves with the last Bugsee handler (round 24)', () => {
+  const procOn = () => {
+    const ee = new EventEmitter() as EventEmitter & {
+      kill: ReturnType<typeof vi.fn>;
+      pid: number;
+    };
+    ee.kill = vi.fn();
+    ee.pid = 42;
+    return ee;
+  };
+  const bugseeHandler = (ee: EventEmitter, signal: string) => {
+    const handler = markOwnHandler(() => releaseSignalToDefault(ee, signal, handler));
+    ee.on(signal, handler);
+    return recordForeignListeners(ee, signal);
+  };
+
+  it.each([
+    'SIGTERM',
+    'SIGINT',
+    'SIGHUP',
+  ])('%s: a second signal after a host once handler meets no listener (two Bugsee handlers, as launch installs)', (signal) => {
+    const ee = procOn();
+    const hostRan: string[] = [];
+    ee.once(signal, () => hostRan.push('host'));
+    const releases = [bugseeHandler(ee, signal), bugseeHandler(ee, signal)];
+    expect(ee.listenerCount(signal)).toBe(4); // sentinel, host, two Bugsee handlers
+    expect(ee.emit(signal, signal)).toBe(true);
+    expect(hostRan).toEqual(['host']);
+    expect(ee.kill).not.toHaveBeenCalled(); // the first Bugsee handler to stand down must not take the record from the second
+    expect(ee.listenerCount(signal)).toBe(0);
+    expect(ee.emit(signal, signal)).toBe(false); // the second signal: node's default disposition
+    for (const release of releases) release();
+    expect(ee.listenerCount('newListener')).toBe(0);
+  });
+
+  it('a host listener that stays is left alone, and is the only one left once Bugsee stood down', () => {
+    const ee = procOn();
+    const host = () => {};
+    ee.on('SIGTERM', host);
+    const release = bugseeHandler(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.kill).not.toHaveBeenCalled();
+    expect(ee.listeners('SIGTERM')).toEqual([host]);
+    release();
+    expect(ee.listeners('SIGTERM')).toEqual([host]);
+  });
+
+  it('a Bugsee handler that stays keeps the sentinel (it still records for it)', () => {
+    const ee = procOn();
+    const release = bugseeHandler(ee, 'SIGTERM');
+    const staying = markOwnHandler(() => {});
+    ee.on('SIGTERM', staying);
+    ee.once('SIGTERM', () => {});
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.kill).not.toHaveBeenCalled();
+    expect(ee.listenerCount('SIGTERM')).toBe(2); // the sentinel and the staying handler
+    expect(ee.listeners('SIGTERM')[1]).toBe(staying);
+    release();
+  });
+
+  it('drops the sentinel when it stands down on a process that cannot re-raise (no kill)', () => {
+    const ee = new EventEmitter();
+    const release = bugseeHandler(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.listenerCount('SIGTERM')).toBe(0);
+    release();
+  });
+
+  it('the next register records again: a new sentinel in front, and a host once handler counts', () => {
+    const ee = procOn();
+    ee.once('SIGTERM', () => {});
+    const first = bugseeHandler(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.listenerCount('SIGTERM')).toBe(0);
+    ee.once('SIGTERM', () => {});
+    const second = bugseeHandler(ee, 'SIGTERM');
+    expect(ee.listenerCount('SIGTERM')).toBe(3);
+    ee.emit('SIGTERM', 'SIGTERM');
+    expect(ee.kill).not.toHaveBeenCalled(); // the host's once handler of the second emit was recorded
+    expect(ee.listenerCount('SIGTERM')).toBe(0);
+    ee.emit('SIGTERM', 'SIGTERM'); // nothing is left to re-raise from either
+    first();
+    second();
+    expect(ee.listenerCount('newListener')).toBe(0);
+  });
+
+  it('the newListener watch leaves with the last sentinel, and a stale release never retires a newer record', async () => {
+    const ee = procOn();
+    ee.once('SIGTERM', () => {});
+    const stale = bugseeHandler(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM'); // the only sentinel dropped at stand-down
+    expect(ee.listenerCount('newListener')).toBe(0);
+    const fresh = recordForeignListeners(ee, 'evt');
+    expect(ee.listenerCount('newListener')).toBe(1);
+    stale(); // the stale holder's release must not retire the fresh recorder
+    expect(ee.listenerCount('newListener')).toBe(1);
+    const another = recordForeignListeners(ee, 'another'); // still the fresh recorder: no second watch
+    expect(ee.listenerCount('newListener')).toBe(1);
+    another();
+    const host = () => {};
+    ee.prependListener('evt', host);
+    await Promise.resolve();
+    expect(ee.listeners('evt')[1]).toBe(host); // the fresh sentinel is still kept first
+    fresh();
+    expect(ee.listenerCount('newListener')).toBe(0);
+    expect(ee.listeners('evt')).toEqual([host]);
+  });
+
+  it('the sentinel stays while another event still records (the watch is shared)', () => {
+    const ee = procOn();
+    const other = recordForeignListeners(ee, 'uncaughtException');
+    const release = bugseeHandler(ee, 'SIGTERM');
+    ee.emit('SIGTERM', 'SIGTERM'); // re-raised: SIGTERM's sentinel is dropped, uncaughtException's stays
+    expect(ee.kill).toHaveBeenCalledTimes(1);
+    expect(ee.listenerCount('newListener')).toBe(1);
+    expect(ee.listenerCount('uncaughtException')).toBe(1);
+    release();
+    expect(ee.listenerCount('newListener')).toBe(1);
+    other();
+    expect(ee.listenerCount('newListener')).toBe(0);
+  });
+});
+
+// Round 24 (6a): the sentinel records EVERY emit. A host once handler handles the first uncaught exception; on the second one it is
+// gone, and the record must say so (an `??=` kept the first emit's count, and the SDK let the second, unhandled exception live).
+describe('foreignListenersBeforeEmit — each emit is recorded anew (round 24)', () => {
+  it('two emits with different foreign counts: 1, then 0', () => {
+    const ee = new EventEmitter();
+    ee.once('uncaughtException', () => {});
+    const seen: number[] = [];
+    ee.on(
+      'uncaughtException',
+      markOwnHandler(() => seen.push(foreignListenersBeforeEmit(ee, 'uncaughtException'))),
+    );
+    const release = recordForeignListeners(ee, 'uncaughtException');
+    ee.emit('uncaughtException', new Error('one'));
+    ee.emit('uncaughtException', new Error('two'));
+    expect(seen).toEqual([1, 0]);
+    release();
+  });
+});
+
+// Round 24 (item 2) — a RECORDED LIMIT, asserted so a change is deliberate. The sentinel returns to the front a microtask after a
+// prepend. An exception thrown, or an emit made, in the SAME synchronous turn as `prependOnceListener` reaches the prepended listener
+// FIRST: it runs and removes itself before the sentinel reads, so the sentinel records none. Keeping the sentinel first synchronously
+// would mean wrapping `process.prependListener`, which is not transparent (an own property on process; the method no longer the
+// EventEmitter one; `EventEmitter.prototype.prependListener.call(process, …)` bypasses it on node).
+describe('recordForeignListeners — a prepend in the same synchronous turn as the emit (round 24, recorded limit)', () => {
+  it('the prepended once listener runs before the sentinel and is not counted', () => {
+    const ee = new EventEmitter();
+    const seen: number[] = [];
+    ee.on(
+      'evt',
+      markOwnHandler(() => seen.push(foreignListenersBeforeEmit(ee, 'evt'))),
+    );
+    const release = recordForeignListeners(ee, 'evt');
+    const order: string[] = [];
+    ee.prependOnceListener('evt', () => order.push('host'));
+    ee.emit('evt');
+    expect(order).toEqual(['host']);
+    expect(seen).toEqual([0]); // the limit
+    release();
+  });
+
+  it('one microtask later the order is restored and it counts', async () => {
+    const ee = new EventEmitter();
+    const seen: number[] = [];
+    ee.on(
+      'evt',
+      markOwnHandler(() => seen.push(foreignListenersBeforeEmit(ee, 'evt'))),
+    );
+    const release = recordForeignListeners(ee, 'evt');
+    ee.prependOnceListener('evt', () => {});
+    await Promise.resolve();
+    ee.emit('evt');
+    expect(seen).toEqual([1]);
+    release();
   });
 });

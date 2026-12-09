@@ -17,10 +17,13 @@ import type { UploadPipeline } from './transport';
  * Reconcile a bundle queue that lives OUTSIDE a dead instance's own layout against ONE dead instance's
  * pending report markers, returning the incident ids that instance's marker leg must therefore skip.
  *
- * The platform passes this straight to its dead-sibling scan; it never builds one.
+ * The platform passes this straight to its dead-sibling scan; it never builds one. `complete` (default true) says whether `markers`
+ * lists every pending marker of that instance; false (round 19: they could not all be read) holds back, in the release pass, every blob
+ * that names an incident, since one of them may belong to a marker that was not read.
  */
 export type ReconcileOwnQueue = (
   markers: Pick<ReportMarkerStore, 'list' | 'remove'>,
+  complete?: boolean,
 ) => Promise<ReadonlySet<string>>;
 
 export interface LaunchRecoveryOptions {
@@ -121,10 +124,13 @@ export async function runLaunchRecovery(options: LaunchRecoveryOptions): Promise
 
   // (2) The scan. A shared queue gets a per-sibling reconciler; a per-instance one has nothing to
   // reconcile, so the scan is told so explicitly.
+  /** A sibling's markers could not all be read: the release pass must not hand over a blob that names an incident. */
+  let partial = false;
   const reconcileOwnQueue: ReconcileOwnQueue | undefined =
     sharedQueue === undefined
       ? undefined
-      : async (markers) => {
+      : async (markers, complete = true) => {
+          if (!complete) partial = true;
           const replay = createMarkerAwareBundleReplay({ markers, pipeline, onError });
           await ready();
           recover(sharedQueue, {
@@ -142,9 +148,13 @@ export async function runLaunchRecovery(options: LaunchRecoveryOptions): Promise
     onError(error);
   }
 
-  // (3) The release pass — whatever no dead sibling's markers claimed. Unconditional.
+  // (3) The release pass — whatever no dead sibling's markers claimed. Unconditional. After a sibling whose markers could not all be
+  // read, only what names no incident: the rest stays staged (held back from the pump) for a launch that reads them in full.
   if (sharedQueue !== undefined) {
     await ready();
-    recover(sharedQueue);
+    recover(
+      sharedQueue,
+      partial ? { select: (bundle) => bundle.reportId === undefined } : undefined,
+    );
   }
 }

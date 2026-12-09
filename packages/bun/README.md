@@ -39,6 +39,17 @@ const bugsee = launch('YOUR_APP_TOKEN', { appVersion: '1.0.0' });
 
 Local-variable capture (`captureLocalVariables`) is always off on Bun, because the runtime does not provide the debugger API it needs.
 
+## Flood control (`limitDetectedReports`)
+
+As in `@bugsee/node`: uncaught exceptions, unhandled rejections and HTTP errors (with `detectHttpErrors`) are detected reports; the first report that ends the process is never limited. Detected reports are flood-controlled by default; `logException`, a bug report and `upload()` never are. At most 5 reports of one signature (same report type, exception name, reason and first application frame, through the cause chain) in any 10 minutes, and at most 100 detected reports in any hour (both sliding windows). A budget is spent only by a report that is really sent (one your `before` handler vetoes costs nothing). Drops are counted: the first drop of each kind is reported once through `onError`, and the next detected report that is sent carries `Not sent (flood control): N ...` lines in its description. `relaunch()` starts every budget over. As in `@bugsee/node`, the budgets belong to one client in one process. Flood control bounds what one process sends, not how many issues reports make: the same error in many processes is kept to one issue by its stable grouping location (no per-load query, fragment or blob id in a frame's file), not by these budgets. An invalid value keeps flood control on and is reported through `onError`; an invalid field keeps that field's default.
+
+```ts
+launch(appToken, {
+  limitDetectedReports: { perSignature: 10, perSignatureWindowMs: 60_000, maxReports: 500, maxReportsWindowMs: 3_600_000 },
+});
+launch(appToken, { limitDetectedReports: false }); // detected reports are not limited at all
+```
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/bun

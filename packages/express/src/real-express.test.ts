@@ -27,7 +27,7 @@ const fetchWithDeadline = (
 // Driven against the REAL framework, because the previous round's claim of "measured against real express"
 // rested on the reviewer's probe rather than on any committed test.
 const listen = async (app: express.Express) => {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1'); // bind where the test connects: on :: another process may hold the same port on 127.0.0.1
   await new Promise((r) => server.once('listening', r));
   const { port } = server.address() as AddressInfo;
   return { port, close: () => new Promise((r) => server.close(() => r(undefined))) };

@@ -26,6 +26,25 @@ describe('runFilter', () => {
     expect(runFilter(() => null, 5, onError)).toBeNull();
   });
 
+  // Callers run on the application's own paths (a fetch, a console call, a report): a throwing sink must not throw there.
+  it('a throwing filter AND a throwing onError: still dropped, and nothing throws', () => {
+    const sink = vi.fn(() => {
+      throw new Error('sink');
+    });
+    let out: number | null = 1;
+    expect(() => {
+      out = runFilter(
+        () => {
+          throw new Error('filter');
+        },
+        5,
+        sink,
+      );
+    }).not.toThrow();
+    expect(out).toBeNull();
+    expect(sink).toHaveBeenCalledTimes(1);
+  });
+
   it('drops the value and routes to onError once when the filter throws', () => {
     const sink = vi.fn();
     const err = new Error('bad');

@@ -2,10 +2,10 @@ import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
   type BugseeLaunchOptions,
-  createNodeSystemTraceProducers,
   type LaunchResult,
   launchCore as nodeLaunchCore,
 } from '@bugsee/node';
+import { readCallerOptions, withGuardedOnError } from '@bugsee/util';
 import { createBunServeInterceptor } from './bun-serve-interceptor';
 import { bunSystemProbe } from './environment';
 
@@ -13,15 +13,44 @@ import { bunSystemProbe } from './environment';
 // node:fs, process, timers), so this reuses the ENTIRE @bugsee/node composition (transport, fs storage,
 // node:http capture, crash detection, durable queue + capture recovery) and only swaps the two
 // Bun-specific defaults: the system probe (reports platform.type 'bun' + the Bun version) and the
-// system trace producers (guarded perf_hooks). Both remain overridable — a caller-supplied option wins
-// (it spreads AFTER the Bun defaults).
+// gates of the default system trace producers (guarded perf_hooks). Both remain overridable — a
+// caller-supplied `systemProbe` spreads AFTER the Bun default, and `systemTraceProducers` replaces the set.
 
-export function launchCore(appToken: string, options: BugseeLaunchOptions = {}): LaunchResult {
-  return nodeLaunchCore(appToken, {
-    systemProbe: bunSystemProbe,
-    systemTraceProducers:
-      options.systemTraceProducers ??
-      createNodeSystemTraceProducers({
+export function launchCore(appToken: string, rawOptions: BugseeLaunchOptions = {}): LaunchResult {
+  // The application's onError, made safe ONCE, before anything here is handed it (node's own wrap then returns it as it is).
+  // Read ONCE, guarded (round 20): a hostile argument (`null`, a revoked Proxy, a throwing getter) is ignored and told, never thrown out
+  // of the application's startup. Node reads this plain copy again, harmlessly.
+  const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
+  return nodeLaunchCore(
+    appToken,
+    {
+      systemProbe: bunSystemProbe,
+      ...options,
+      // LOCAL VARIABLES ARE OFF HERE, after `...options` so a caller cannot switch them on. Measured on
+      // Bun 1.4.0: `Debugger.enable` is REFUSED — `Inspector method "Debugger.enable" requires an active
+      // inspector (call inspector.open() first)` — so no pause ever arrives and the capture is inert.
+      // Nothing freezes, but an option that is accepted and silently does nothing is still a lie to whoever set it.
+      //
+      // Reversible the moment Bun implements the Debugger domain without `inspector.open()`; opening one
+      // ourselves is not an option, since that exposes a debugger port in a production process.
+      captureLocalVariables: false,
+      // Bun's native serve wrap (instruments idiomatic Bun.serve({fetch}) apps that bypass node:http),
+      // CONCATENATED before any caller-supplied server instrumentations — never spread-replaced, so a user
+      // array does not drop it. node still installs its own node:http interceptor first when the flag is on;
+      // all of it activates only when `instrumentIncomingRequests` is set. getClient binds to the carrier.
+      serverInstrumentations: [
+        createBunServeInterceptor({
+          getClient: () => getCarrierClient<Bugsee>(options.carrier),
+          ...(options.traceResponse !== undefined ? { traceResponse: options.traceResponse } : {}),
+        }),
+        ...(options.serverInstrumentations ?? []),
+      ],
+    },
+    // Bun's gates for the DEFAULT trace producers. Node builds them only for a launch it accepts, wired to that launch's scheduler and
+    // guarded onError: built here, before node decided, an ignored launch (a repeat, a missing token) rebound the process-wide tracker
+    // to its own raw sink and scheduler. A caller's `systemTraceProducers` replaces the set, gates included.
+    {
+      systemTraceDefaults: {
         // JSC's heap statistics are not a V8 ceiling (`limit - used` is meaningless; ~1000x Node's cost per call),
         // so the V8 heap traces are omitted here.
         measuresV8Heap: false,
@@ -36,31 +65,9 @@ export function launchCore(appToken: string, options: BugseeLaunchOptions = {}):
         // `PerformanceObserver('gc')` is BLIND on Bun (0 entries after heavy churn — measured): a quiet-looking
         // zero would be a lie, so no observer is constructed and the `gc` system event is never emitted.
         measuresGc: false,
-        // the shared tracker's sampling timer honors an injected scheduler, and its poll errors are reported
-        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-        ...(options.onError !== undefined ? { onError: options.onError } : {}),
-      }),
-    ...options,
-    // LOCAL VARIABLES ARE OFF HERE, after `...options` so a caller cannot switch them on. Measured on
-    // Bun 1.4.0: `Debugger.enable` is REFUSED — `Inspector method "Debugger.enable" requires an active
-    // inspector (call inspector.open() first)` — so no pause ever arrives and the capture is inert.
-    // Nothing freezes, but an option that is accepted and silently does nothing is still a lie to whoever set it.
-    //
-    // Reversible the moment Bun implements the Debugger domain without `inspector.open()`; opening one
-    // ourselves is not an option, since that exposes a debugger port in a production process.
-    captureLocalVariables: false,
-    // Bun's native serve wrap (instruments idiomatic Bun.serve({fetch}) apps that bypass node:http),
-    // CONCATENATED before any caller-supplied server instrumentations — never spread-replaced, so a user
-    // array does not drop it. node still installs its own node:http interceptor first when the flag is on;
-    // all of it activates only when `instrumentIncomingRequests` is set. getClient binds to the carrier.
-    serverInstrumentations: [
-      createBunServeInterceptor({
-        getClient: () => getCarrierClient<Bugsee>(options.carrier),
-        ...(options.traceResponse !== undefined ? { traceResponse: options.traceResponse } : {}),
-      }),
-      ...(options.serverInstrumentations ?? []),
-    ],
-  });
+      },
+    },
+  );
 }
 
 /** The public Bun composition root: the launched client. Equivalent to `launchCore(...).client`. */

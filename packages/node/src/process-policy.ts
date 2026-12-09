@@ -56,6 +56,166 @@ export function foreignListenerCount(proc: ListenerSource, event: string): numbe
   return foreign;
 }
 
+/** The live foreign count, 0 when the listeners cannot be read (a hostile `listeners`): never a throw inside an emit. */
+function foreignCountGuarded(proc: ListenerSource, event: string): number {
+  try {
+    return foreignListenerCount(proc, event);
+  } catch {
+    return 0;
+  }
+}
+
+type Listener = (...args: unknown[]) => void;
+interface ListenerApi {
+  on(event: string, listener: Listener): unknown;
+  off(event: string, listener: Listener): unknown;
+  prependListener(event: string, listener: Listener): unknown;
+  listeners(event: string): unknown[];
+}
+interface Sentinel {
+  readonly listener: Listener;
+  holders: number;
+  /** The foreign count the sentinel read at the start of the latest emit (it runs FIRST); unset before the first emit. */
+  before: number | undefined;
+}
+interface Recorder {
+  readonly sentinels: Map<string, Sentinel>;
+  readonly onNewListener: Listener;
+}
+const RECORDERS = new WeakMap<object, Recorder>();
+
+/** Put `sentinel` back at the front of `event`'s listeners when something was prepended before it. Never throws. */
+function keepFirst(api: ListenerApi, event: string, sentinel: Sentinel): void {
+  try {
+    const list = api.listeners(event);
+    // already first, or released / dropped meanwhile (no longer listening): nothing to move
+    if (list[0] === sentinel.listener || !list.includes(sentinel.listener)) return;
+    api.off(event, sentinel.listener);
+    api.prependListener(event, sentinel.listener);
+  } catch {
+    // a hostile process: the sentinel stays where it is
+  }
+}
+
+/**
+ * Start recording, for each emit of `event` on `proc`, how many FOREIGN listeners (the host's, not Bugsee's) existed when the emit
+ * began. Round 23: the policy read that count INSIDE Bugsee's own handler, and a host listener added with `once` / `prependOnceListener`
+ * has run and removed itself by then — Bugsee counted none, re-raised a SIGTERM the host was shutting down gracefully on, and exited 1
+ * on an exception or a rejection the host had handled. Wrapping `process.emit` cannot see it: node binds a signal's emit when the
+ * signal's first listener is added (before launch, the host's), and Bun dispatches its process events natively. So a Bugsee-owned
+ * SENTINEL listener is kept FIRST in line (prepended; put back in front, a microtask later, of a listener prepended after it): it reads
+ * the foreign count before any other listener runs (except one prepended in the same synchronous turn as the emit: see the limit
+ * below). Install it only next to a Bugsee handler of the same event — a listener suppresses node's default for the event, which the
+ * Bugsee handler reproduces (and {@link releaseSignalToDefault} drops the sentinel when the last Bugsee handler of a signal leaves,
+ * before re-raising or on standing down). One sentinel per event and process, shared by every holder; the returned release
+ * (idempotent) removes it with the last.
+ * Never throws: a process-like that cannot prepend records nothing, and {@link foreignListenersBeforeEmit} then answers the live count.
+ */
+export function recordForeignListeners(proc: ListenerSource, event: string): () => void {
+  const api = proc as Partial<ListenerApi>;
+  if (
+    typeof api.on !== 'function' ||
+    typeof api.off !== 'function' ||
+    typeof api.prependListener !== 'function' ||
+    typeof api.listeners !== 'function'
+  ) {
+    return () => undefined;
+  }
+  const full = api as ListenerApi;
+  let recorder = RECORDERS.get(proc);
+  let sentinel = recorder?.sentinels.get(event);
+  try {
+    if (recorder === undefined) {
+      const sentinels = new Map<string, Sentinel>();
+      const created: Recorder = {
+        sentinels,
+        onNewListener: markOwnHandler((name: unknown) => {
+          const entry = typeof name === 'string' ? sentinels.get(name) : undefined;
+          if (entry === undefined) return; // (the sentinel's own re-add finds itself first: keepFirst then does nothing)
+          // `newListener` fires BEFORE the add, so the sentinel can only be put back once the listener is in: a microtask later. A
+          // real SIGNAL is never delivered in between (node and Bun dispatch it from the event loop). But an exception thrown, or a
+          // `process.emit` made, in the SAME synchronous turn as a `prependOnceListener` reaches that listener first: it runs and
+          // removes itself before the sentinel reads, the record says "no host handler", and the SDK keeps node's outcome (exit 1, the
+          // re-raised signal). A RECORDED LIMIT (round 24): keeping the sentinel first synchronously means wrapping
+          // `process.prependListener`, which an app can see (an own property on process, no longer the EventEmitter method, and
+          // `EventEmitter.prototype.prependListener.call(process, …)` bypasses it on node).
+          queueMicrotask(() => keepFirst(full, name as string, entry));
+        }),
+      };
+      full.on('newListener', created.onNewListener);
+      recorder = created;
+      RECORDERS.set(proc, recorder);
+    }
+    if (sentinel === undefined) {
+      const entry: Sentinel = {
+        holders: 0,
+        before: undefined,
+        listener: markOwnHandler(() => {
+          entry.before = foreignCountGuarded(proc, event);
+        }),
+      };
+      recorder.sentinels.set(event, entry);
+      full.prependListener(event, entry.listener);
+      sentinel = entry;
+    }
+  } catch {
+    return () => undefined; // the process refuses the listener: nothing recorded
+  }
+  sentinel.holders += 1;
+  const held = { recorder, sentinel };
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    held.sentinel.holders -= 1;
+    if (held.sentinel.holders > 0) return;
+    try {
+      if (held.recorder.sentinels.get(event) === held.sentinel)
+        held.recorder.sentinels.delete(event);
+      full.off(event, held.sentinel.listener);
+      retireIfEmpty(proc, held.recorder);
+    } catch {
+      // a process that refuses the removal keeps a sentinel that only records
+    }
+  };
+}
+
+/**
+ * Stop watching `newListener` once `recorder` records no event. Only the CURRENT recorder of `proc`: a sentinel dropped earlier
+ * (re-raise, stand-down) can be released by its holders after a newer record began, and must not retire that one. May throw (`off`).
+ */
+function retireIfEmpty(proc: ListenerSource, recorder: Recorder): void {
+  if (recorder.sentinels.size > 0 || RECORDERS.get(proc) !== recorder) return;
+  RECORDERS.delete(proc);
+  (proc as ListenerApi).off('newListener', recorder.onNewListener);
+}
+
+/**
+ * Drop `event`'s sentinel NOW (every holder's). Called by {@link releaseSignalToDefault} when the last Bugsee handler of the signal
+ * leaves: right before a re-raise (a sentinel still listening would swallow it), and — round 24 — when it stands down, since a sentinel
+ * left as the only listener swallowed the NEXT signal. A later record installs a fresh one.
+ */
+function dropSentinel(proc: ListenerSource, event: string): void {
+  const recorder = RECORDERS.get(proc);
+  const sentinel = recorder?.sentinels.get(event);
+  if (recorder === undefined || sentinel === undefined) return;
+  recorder.sentinels.delete(event);
+  try {
+    (proc as ListenerApi).off(event, sentinel.listener);
+    retireIfEmpty(proc, recorder);
+  } catch {
+    // nothing more to do
+  }
+}
+
+/**
+ * The FOREIGN listeners for `event` that existed when the latest emit of it began (read by its first-in-line sentinel); with no record
+ * (not recorded, no emit yet, or the process cannot carry a sentinel), the live count.
+ */
+export function foreignListenersBeforeEmit(proc: ListenerSource, event: string): number {
+  return RECORDERS.get(proc)?.sentinels.get(event)?.before ?? foreignCountGuarded(proc, event);
+}
+
 /**
  * How an unhandled promise rejection is disposed of.
  *
@@ -161,7 +321,23 @@ export function releaseSignalToDefault(
   p.off?.(signal, handler);
   // No `listeners` to consult (an injected double, or a non-Node process-like) → stand down. Re-raising
   // blind could kill a process whose host handler we simply cannot see.
-  if (typeof p.listeners !== 'function' || p.listeners.call(p, signal).length > 0) {
+  if (typeof p.listeners !== 'function') {
+    return false;
+  }
+  // The recording sentinel (round 23) is not a handler: it never counts as one that remains.
+  const sentinel = RECORDERS.get(proc)?.sentinels.get(signal)?.listener;
+  const remaining = p.listeners.call(p, signal).filter((listener) => listener !== sentinel);
+  // Round 23: a host listener that ran in THIS emit and removed itself (`once`, `prependOnceListener`) is gone from the list above, but
+  // the host handled the signal: decided from the listeners present when the emit began, never re-raised. Read BEFORE the sentinel can
+  // be dropped below: its record is the only witness of that listener.
+  const hostHandles = remaining.length > 0 || foreignListenersBeforeEmit(proc, signal) > 0;
+  // Round 24: the last Bugsee handler of this signal is leaving, so the sentinel leaves with it, re-raise or not. Left behind as the
+  // only listener, it swallowed the NEXT signal: an app's "Ctrl-C again to force quit" or an orchestrator's repeated SIGTERM no longer
+  // ended a process whose once handler had handled the first.
+  if (!remaining.some((listener) => OWN_HANDLERS.has(listener as object))) {
+    dropSentinel(proc, signal);
+  }
+  if (hostHandles) {
     return false;
   }
   // Both are required, and neither is defaulted: `kill(0, sig)` signals the whole PROCESS GROUP on POSIX,

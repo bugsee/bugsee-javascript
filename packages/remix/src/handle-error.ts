@@ -10,7 +10,7 @@
 // `@bugsee/adapter-kit` bridge — never node/edge-specific code. Fully defensive — never throws out of the
 // hook. (Server INIT — `@bugsee/node` launch — lives behind the node-only `@bugsee/remix/server` entry.)
 import { reportServerError } from '@bugsee/adapter-kit';
-import type { BugseeClient } from '@bugsee/core';
+import { type BugseeClient, readCallerOptions } from '@bugsee/core';
 
 /** The subset of the Remix/RR7 `handleError` args we read (structural; no `react-router` dep). */
 export interface RemixHandleErrorArgs {
@@ -44,7 +44,9 @@ function safePath(url: string | undefined): string | undefined {
  * Build the Remix / React Router v7 `handleError` handler. Fully defensive — never throws out of the hook
  * and no-ops when Bugsee is not launched.
  */
-export function createHandleError(options: CreateHandleErrorOptions = {}): RemixHandleError {
+export function createHandleError(givenOptions: CreateHandleErrorOptions = {}): RemixHandleError {
+  // Read ONCE, guarded (round 22): `options.getClient` was read raw on every error, so a revoked Proxy silently dropped every report.
+  const options = readCallerOptions<CreateHandleErrorOptions>('createHandleError', givenOptions);
   return function bugseeHandleError(error, args) {
     try {
       // Cancelled request → RR aborts loaders/actions and surfaces the AbortError here; that's noise.

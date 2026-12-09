@@ -5,11 +5,12 @@ import { asInternalClient, createClient } from './client';
 import type { CaptureStore, DetectionProvider } from './contracts';
 import type { CrashJson } from './crash';
 import { checkOrSetAlreadyCaught, INSTANCE_DEDUP_WINDOW_MS } from './dedup';
+import { exemptFromFloodControl } from './detected-report-limiter';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createMemoryCaptureStore } from './memory-capture-store';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
-import { createReportingRequest, type ReportingRequest } from './reporting';
-import type { UploadPipeline } from './transport';
+import { createReportingRequest, type ReportingRequest, settleEmail } from './reporting';
+import type { Bundle, UploadPipeline } from './transport';
 import type { TriggerPipeline } from './trigger-pipeline';
 
 // One thrown object is ONE report, whichever path takes it first. A wrapper that captures an error with
@@ -23,6 +24,7 @@ function setup(
     onReportSite?: (error: unknown) => void;
     onError?: (error: unknown) => void;
     isEnabled?: (option: string) => boolean;
+    limitDetectedReports?: boolean;
   } = {},
 ) {
   let now = 0;
@@ -44,7 +46,7 @@ function setup(
   client.addDetectionProvider(provider);
   client.launch();
   expect(sink).toBeTypeOf('function'); // a never-wired sink would make every "not reported" below vacuous
-  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): void =>
+  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): unknown =>
     sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
   const types = (): string[] =>
     report.mock.calls.map((call) => (call[0] as ReportingRequest).source.type);
@@ -56,12 +58,196 @@ function setup(
 }
 
 describe('createClient — one thrown object is one report across logException and detection', () => {
+  // Round 16: a veto belongs to ITS occurrence. An earlier occurrence's veto of the object (an expired dedup window) used to be MERGED
+  // into the new occurrence's, so the error the app logs for its vetoed crash was silenced without asking `before`.
+  it('a veto from an EXPIRED window does not merge into a new occurrence: the error logged for its vetoed crash is asked and sent', async () => {
+    const { client, detect, types, advance } = setup();
+    const seen: string[] = [];
+    let veto = true;
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        return veto ? null : request;
+      },
+    });
+    const error = new Error('reused across occurrences');
+    expect(await client.logException(error)).toEqual({ ok: false }); // occurrence 1: its error vetoed
+    advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+    detect(error); // occurrence 2: its crash vetoed
+    veto = false;
+    expect(await client.logException(error)).toEqual({ ok: true }); // the error the app logs for the vetoed crash
+    expect(seen).toEqual(['error', 'crash', 'error']);
+    expect(types()).toEqual(['error']);
+  });
+
+  it('within ONE window the vetoes of an object still merge: its vetoed error and crash both stay quiet', async () => {
+    const { client, detect, types } = setup();
+    const seen: string[] = [];
+    let veto = true;
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        return veto ? null : request;
+      },
+    });
+    const error = new Error('vetoed twice in one occurrence');
+    expect(await client.logException(error)).toEqual({ ok: false });
+    detect(error); // its crash: a type not vetoed yet, asked and vetoed
+    veto = false;
+    expect(await client.logException(error)).toEqual({ ok: false }); // its error: vetoed in this occurrence
+    detect(error);
+    expect(seen).toEqual(['error', 'crash']);
+    expect(types()).toEqual([]);
+  });
+
   it('the detector skips an error logException already took (the withBugseeEvent rethrow)', async () => {
     const { client, detect, types } = setup();
     const error = new Error('sw fetch handler boom');
     await asInternalClient(client).logException(error, { mechanism: 'uncaught', uncaught: true });
     detect(error);
     expect(types()).toEqual(['crash']);
+  });
+
+  // Merged with the stackless follow-up's sink answer (`false` = DROPPED, may be reported again): a dedup hit is FINAL, whether it
+  // upgraded the report, stood behind a veto or was a repeat; only a flood-control drop answers `false`.
+  it('a dedup hit answers the detector `true` (accounted for), never `false` (dropped, report again)', async () => {
+    const { client, detect } = setup();
+    const logged = new Error('logged, then rethrown');
+    await client.logException(logged);
+    expect(detect(logged, 'error')).toBe(true); // a rejection of it: the error already stands for it
+    expect(detect(logged)).toBe(true); // its crash: upgraded or filed, either way accounted for
+    const detected = new Error('detected twice');
+    expect(detect(detected, 'error')).toBe(true);
+    expect(detect(detected, 'error')).toBe(true); // a repeat within the window
+  });
+
+  // Merged with the stackless follow-up: a claim that ends in NO report (the queue refused it, the submit threw, flood control dropped
+  // it) is forgotten, so a crash of the same object is filed instead of standing behind an earlier occurrence's veto. Round 15: the old veto
+  // is of a CRASH (a veto silences only its own type, so only an old crash veto could hide the new crash).
+  describe.each([
+    ['the report queue refuses it', 'refuse'],
+    ['the pipeline hand-off throws', 'throw'],
+    ['flood control drops it', 'flood'],
+  ] as const)('a detection that ends in no report because %s is forgotten', (_name, how) => {
+    it('a crash of the same object is filed, not lost behind the veto of an earlier occurrence', () => {
+      let now = 0;
+      let mode: 'ok' | 'refuse' | 'throw' | 'flood' = 'ok';
+      const report = vi.fn<TriggerPipeline['report']>(async () => ({ ok: true }));
+      let sink: ((request: ReportingRequest) => unknown) | undefined;
+      const client = createClient({
+        triggerPipeline: {
+          report: (request) => {
+            if (mode === 'throw') throw new Error('hand-off failed');
+            return report(request);
+          },
+          accepts: () => mode !== 'refuse',
+        } as TriggerPipeline,
+        scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+        clock: { wallNow: () => now, monotonicNow: () => now },
+        onError: () => {},
+        detectedReportLimit: {
+          perSignature: 1,
+          perSignatureWindowMs: 1e9,
+          maxReports: 1000,
+          maxReportsWindowMs: 1e9,
+        },
+      });
+      client.addDetectionProvider({
+        name: 'global-error',
+        start: (_c, submit) => {
+          sink = submit;
+        },
+        stop: () => {},
+      });
+      client.launch();
+      const detect = (thrown: unknown, type: 'crash' | 'error', summary?: string): unknown =>
+        sink?.(
+          createReportingRequest({
+            source: { type, mechanism: 'uncaught' },
+            thrown,
+            ...(summary !== undefined ? { summary } : {}),
+          }),
+        );
+      const reused = new Error('a reused object');
+      client.setReportHandler({ before: () => null });
+      detect(reused, 'crash'); // occurrence 1: its crash vetoed, this client stays quiet behind it
+      client.setReportHandler({});
+      now += INSTANCE_DEDUP_WINDOW_MS + 1; // occurrence 2 is a new claim
+      if (how === 'flood') {
+        expect(detect(new Error('another'), 'error', 'same')).toBe(true); // spends the signature's budget
+        expect(detect(reused, 'error', 'same')).toBe(false); // occurrence 2: flood-dropped
+        report.mockClear();
+        detect(reused, 'crash'); // the crash of occurrence 2, within its window
+        expect(report.mock.calls.map(([request]) => request.source.type)).toEqual(['crash']);
+        return;
+      }
+      mode = how;
+      if (how === 'throw') {
+        expect(() => detect(reused, 'error')).toThrow('hand-off failed');
+      } else {
+        expect(detect(reused, 'error')).toBe(false); // dropped: no report stands for it
+      }
+      mode = 'ok';
+      detect(reused, 'crash'); // the crash of occurrence 2, within its window
+      expect(report.mock.calls.map(([request]) => request.source.type)).toEqual(['crash']);
+    });
+
+    // Round 17: the forget is of THAT claim. Its `before` outlived the window and took the object again (a NEW claim, whose crash it
+    // vetoed); the drop forgot the newer claim's veto too, so a repeat of the vetoed crash in ITS window was filed, unasked by the veto.
+    it.skipIf(how === 'flood')(
+      'forgets only its OWN claim, never a newer one taken while its handler ran',
+      () => {
+        let now = 0;
+        let mode: 'ok' | 'refuse' | 'throw' = 'ok';
+        const report = vi.fn<TriggerPipeline['report']>(async () => ({ ok: true }));
+        let sink: ((request: ReportingRequest) => unknown) | undefined;
+        const client = createClient({
+          triggerPipeline: {
+            report: (request) => {
+              if (mode === 'throw') throw new Error('hand-off failed');
+              return report(request);
+            },
+            accepts: () => mode !== 'refuse',
+          } as TriggerPipeline,
+          scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+          clock: { wallNow: () => now, monotonicNow: () => now },
+          onError: () => {},
+        });
+        client.addDetectionProvider({
+          name: 'global-error',
+          start: (_c, submit) => {
+            sink = submit;
+          },
+          stop: () => {},
+        });
+        client.launch();
+        const detect = (thrown: unknown, type: 'crash' | 'error'): unknown =>
+          sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
+        const reused = new Error('a reused object');
+        const seen: string[] = [];
+        client.setReportHandler({
+          before: (request) => {
+            seen.push(request.report.type);
+            if (seen.length === 1) {
+              now += INSTANCE_DEDUP_WINDOW_MS + 1; // occurrence 1's handler outlives the window
+              detect(reused, 'crash'); // occurrence 2, a new claim: its crash is vetoed (below)
+              mode = how as 'refuse' | 'throw'; // occurrence 1 then ends in no report
+              return request;
+            }
+            return null;
+          },
+        });
+        if (how === 'throw') {
+          expect(() => detect(reused, 'error')).toThrow('hand-off failed');
+        } else {
+          expect(detect(reused, 'error')).toBe(false);
+        }
+        mode = 'ok';
+        expect(detect(reused, 'crash')).toBe(true); // occurrence 2's crash again, in its window: quiet behind its veto, not asked
+        expect(seen).toEqual(['error', 'crash']);
+        expect(report).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('logException({ uncaught: true }) files the report a crash detector would: crash, unhandled, crash severity', async () => {
@@ -171,15 +357,96 @@ describe('createClient — one thrown object is one report across logException a
     expect(types()).toEqual(['error', 'crash']);
   });
 
-  it('a vetoed logException still took the error: the detector does not report it behind the veto', async () => {
+  // Review on #346: a detection FLOOD CONTROL dropped ends in no report, so the object is let go entirely (its claim too): the app's own
+  // logException of that object (an error listener, a catch that logs and rethrows) is not flood-controlled and files it.
+  it('an error whose detection flood control DROPPED is reported by a logException of it', async () => {
+    const { client, detect, types } = setup({ limitDetectedReports: true });
+    for (let i = 0; i < 5; i += 1) detect(new Error('the same fault'));
+    const error = new Error('the same fault');
+    expect(detect(error)).toBe(false); // the sixth of one signature: dropped
+    expect(types()).toHaveLength(5);
+    expect(await client.logException(error)).toEqual({ ok: true });
+    expect(types()).toEqual(['crash', 'crash', 'crash', 'crash', 'crash', 'error']);
+  });
+
+  // Round 15 (K20): the storm drop does not mark the error either, so the SAME error logged again once a token is back is reported (a
+  // mark would make the repeat a dedup hit: the error never reported at all).
+  it('an error logException DROPPED by the rate limit is reported when logged again after the window', async () => {
+    // A 1 s window: the token is back long before the 10 s instance-dedup window would have let a mark expire.
+    const { client, types, advance } = setup({ captureRateLimit: { limit: 1, windowMs: 1_000 } });
+    await client.logException(new Error('spends the only token'));
+    const error = new Error('dropped, then logged again');
+    expect(await client.logException(error)).toEqual({ ok: false });
+    advance(1_001);
+    expect(1_001).toBeLessThan(INSTANCE_DEDUP_WINDOW_MS);
+    expect(await client.logException(error)).toEqual({ ok: true });
+    expect(types()).toEqual(['error', 'error']);
+  });
+
+  // Round 15 (owner rule: only an explicit null from `before` vetoes THAT report): a veto is remembered WITH the type of the report it
+  // dropped. A report of the same type stays quiet behind it; a report of another type (the crash the logged error turned out to be,
+  // the rejection after a vetoed crash) is a detected report of its own, through its own filters.
+  it('a vetoed logException still took the error: a repeat of the same type stays quiet behind the veto', async () => {
     const { client, detect, types } = setup();
     client.setReportHandler({ before: () => null });
     const error = new Error('vetoed');
     expect(await client.logException(error)).toEqual({ ok: false });
     client.setReportHandler(null);
-    detect(error);
+    expect(detect(error, 'error')).toBe(true); // accounted for: the veto stands for it
+    expect(await client.logException(error)).toEqual({ ok: false });
     expect(checkOrSetAlreadyCaught(error, 0)).toBe(true);
     expect(types()).toEqual([]);
+  });
+
+  it('a type-gated veto of the logged error does not drop the crash: it runs its own filters (catch { logException(e); throw e })', async () => {
+    const { client, detect, types, last } = setup();
+    const seen: string[] = [];
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        return request.report.type === 'error' ? null : request;
+      },
+    });
+    const error = new Error('logged, vetoed as an error, then escapes');
+    expect(await client.logException(error)).toEqual({ ok: false });
+    expect(detect(error)).toBe(true);
+    expect(seen).toEqual(['error', 'crash']);
+    expect(types()).toEqual(['crash']);
+    expect(last().report.type).toBe('crash');
+    expect(last().source).toEqual({ type: 'crash', mechanism: 'uncaught' }); // the detector's own report, not an upgrade
+    detect(error); // the crash now stands for the object: a repeat stays quiet
+    expect(types()).toEqual(['crash']);
+  });
+
+  it('the crash after a vetoed error is vetoed in turn by a `before` that drops crashes too: nothing filed, nothing thrown', async () => {
+    const { client, detect, types } = setup();
+    client.setReportHandler({ before: () => null });
+    const error = new Error('dropped twice');
+    await client.logException(error);
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'crash' ? null : request),
+    });
+    expect(detect(error)).toBe(true);
+    expect(types()).toEqual([]);
+    expect(detect(error, 'error')).toBe(true); // vetoed as an error first: the same type stays quiet
+    expect(types()).toEqual([]);
+  });
+
+  it('a vetoed crash does not silence a later report of another type (the rejection, the logged error)', async () => {
+    const { client, detect, types } = setup();
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'crash' ? null : request),
+    });
+    const rejected = new Error('crash vetoed, rejection reported');
+    expect(detect(rejected)).toBe(true);
+    expect(detect(rejected, 'error')).toBe(true);
+    expect(types()).toEqual(['error']);
+    const logged = new Error('crash vetoed, then logged');
+    detect(logged);
+    await client.logException(logged);
+    expect(types()).toEqual(['error', 'error']);
+    detect(logged); // its crash: the logged error stands for it now; the UPGRADE candidate is a crash, which this `before` drops
+    expect(types()).toEqual(['error', 'error']); // the error stays the one report, unchanged
   });
 
   it('the detector reads the thrown value off the ORIGINAL request, before a report handler replaces it', async () => {
@@ -194,14 +461,35 @@ describe('createClient — one thrown object is one report across logException a
     expect(await client.logException(error)).toEqual({ ok: false });
   });
 
-  it('a vetoed detection report still took the object: a later logException of it is a no-op', async () => {
+  it('a vetoed detection report still took the object: a later report of the SAME type is a no-op', async () => {
     const { client, detect, report } = setup();
+    client.setReportHandler({ before: () => null });
+    const error = new Error('vetoed rejection');
+    detect(error, 'error');
+    client.setReportHandler(null);
+    expect(await client.logException(error)).toEqual({ ok: false });
+    expect(detect(error, 'error')).toBe(true);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('a vetoed CRASH detection does not make a later logException of the object a no-op (another type)', async () => {
+    const { client, detect, types } = setup();
     client.setReportHandler({ before: () => null });
     const error = new Error('vetoed crash');
     detect(error);
     client.setReportHandler(null);
-    expect(await client.logException(error)).toEqual({ ok: false });
-    expect(report).not.toHaveBeenCalled();
+    expect(await client.logException(error)).toEqual({ ok: true });
+    expect(types()).toEqual(['error']);
+    expect(await client.logException(error)).toEqual({ ok: false }); // now the error stands for it
+    // ...and logException({ uncaught: true }) of a vetoed crash is the same type: quiet
+    client.setReportHandler({ before: () => null });
+    const again = new Error('vetoed crash, logged as uncaught');
+    detect(again);
+    client.setReportHandler(null);
+    expect(await asInternalClient(client).logException(again, { uncaught: true })).toEqual({
+      ok: false,
+    });
+    expect(types()).toEqual(['error']);
   });
 
   it('a throwing onReportSite AND a throwing onError still cost nothing: logException reports, never throws', async () => {
@@ -278,8 +566,11 @@ function built(
     onError?: (error: unknown) => void;
     putThrows?: boolean;
     gate?: Promise<void>;
+    /** Flood control of detected reports (the stackless follow-up): on by default, as in production. */
+    detectedReportLimit?: false;
   } = {},
 ) {
+  let now = 0;
   const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => {
     await options.gate;
     return { ok: true };
@@ -303,8 +594,12 @@ function built(
     }),
     reportMarkers: { store, generation: 1 },
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+    clock: { wallNow: () => now, monotonicNow: () => now },
     ...(options.captureStore !== undefined ? { captureStore: options.captureStore } : {}),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    ...(options.detectedReportLimit !== undefined
+      ? { detectedReportLimit: options.detectedReportLimit }
+      : {}),
   });
   if (options.before !== undefined) {
     client.setReportHandler({ before: options.before });
@@ -317,7 +612,7 @@ function built(
     stop: () => {},
   });
   client.launch();
-  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): void =>
+  const detect = (thrown: unknown, type: 'crash' | 'error' = 'crash'): unknown =>
     sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
   interface Uploaded {
     type?: string;
@@ -331,8 +626,206 @@ function built(
     const files = unzipSync(bundle.body as Uint8Array);
     return JSON.parse(strFromU8(files['crash.json'] as Uint8Array)) as CrashJson;
   };
-  return { client, detect, enqueue, put, markerTypes, uploaded, crashJsonOf };
+  const advance = (ms: number): void => {
+    now += ms;
+  };
+  return { client, detect, enqueue, put, markerTypes, uploaded, crashJsonOf, advance };
 }
+
+// Round 17: what an occurrence leaves for the object (its report, its veto, or nothing) is keyed by ITS claim. A `before` that outlived
+// the dedup window and, meanwhile, saw the object taken again (a NEW claim, its own occurrence) used to write onto that newer claim.
+// The reports are unread here (a real trigger pipeline), so a crash detector meeting the object may still upgrade the one that
+// stands for it: which one does is what tells the claims apart.
+describe('createClient — an occurrence writes only under its own claim', () => {
+  type Built = ReturnType<typeof built>;
+  const again = [
+    ['logException', (c: Built, e: Error) => c.client.logException(e)],
+    ['a detector', (c: Built, e: Error) => c.detect(e, 'error')],
+  ] as const;
+
+  it.each(
+    again,
+  )('an earlier occurrence never writes its REPORT over a newer claim (taken again by %s)', async (_name, take) => {
+    const ctx = built();
+    const { client, detect, uploaded, advance } = ctx;
+    const error = new Error('taken again while its handler ran');
+    const seen: string[] = [];
+    let inner: unknown;
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        if (seen.length === 1) {
+          advance(INSTANCE_DEDUP_WINDOW_MS + 1); // occurrence 1's handler outlives the window...
+          inner = take(ctx, error); // ...and the object is taken again: occurrence 2, a NEW claim
+          return request; // occurrence 1 is sent
+        }
+        return seen.length === 2 ? null : request; // occurrence 2's error: vetoed
+      },
+    });
+    const outer = client.logException(error);
+    // Occurrence 2's crash, in ITS window while occurrence 1's error is still unread: its veto does not cover a crash, so the crash is
+    // asked and sent as its OWN report. It never upgrades occurrence 1's error (that report stood for the object in occurrence 1 only).
+    detect(error);
+    expect(await outer).toEqual({ ok: true });
+    await inner;
+    await client.flush();
+    expect(seen).toEqual(['error', 'error', 'crash']);
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+
+  it.each(
+    again,
+  )('an earlier occurrence never writes its VETO over a newer claim (taken again by %s)', async (_name, take) => {
+    const ctx = built();
+    const { client, detect, uploaded, advance } = ctx;
+    const error = new Error('vetoed after it was taken again');
+    const seen: string[] = [];
+    let inner: unknown;
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        if (seen.length === 1) {
+          advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+          inner = take(ctx, error); // occurrence 2: its error is sent
+          return null; // occurrence 1 is vetoed
+        }
+        return request;
+      },
+    });
+    const outer = client.logException(error);
+    // Occurrence 2's crash: its unread error stands for the object, so the crash UPGRADES it (asked again, as a crash): one report.
+    // Behind occurrence 1's veto it was a second report.
+    detect(error);
+    expect(await outer).toEqual({ ok: false });
+    await inner;
+    await client.flush();
+    expect(seen).toEqual(['error', 'error', 'crash']);
+    expect(uploaded().map((request) => request.type)).toEqual(['crash']);
+  });
+
+  // Round 18: the same for an occurrence a DETECTOR files (a rejection: an error a crash may upgrade later). Its report and its veto are
+  // written under the claim it took, never under the one in force when its `before` returns.
+  it.each(
+    again,
+  )('a DETECTED occurrence never writes its REPORT over a newer claim (taken again by %s)', async (_name, take) => {
+    const ctx = built();
+    const { client, detect, uploaded, advance } = ctx;
+    const error = new Error('detected, then taken again while its handler ran');
+    const seen: string[] = [];
+    let inner: unknown;
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        if (seen.length === 1) {
+          advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+          inner = take(ctx, error); // occurrence 2: a NEW claim
+          return request; // occurrence 1 (the detected rejection) is sent
+        }
+        return seen.length === 2 ? null : request; // occurrence 2's error: vetoed
+      },
+    });
+    expect(detect(error, 'error')).toBe(true);
+    detect(error); // occurrence 2's crash: its veto does not cover a crash, and occurrence 1's report is not its own to upgrade
+    await inner;
+    await client.flush();
+    expect(seen).toEqual(['error', 'error', 'crash']);
+    expect(uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+  });
+
+  it.each(
+    again,
+  )('a DETECTED occurrence never writes its VETO over a newer claim (taken again by %s)', async (_name, take) => {
+    const ctx = built();
+    const { client, detect, uploaded, advance } = ctx;
+    const error = new Error('detected, vetoed after it was taken again');
+    const seen: string[] = [];
+    let inner: unknown;
+    client.setReportHandler({
+      before: (request) => {
+        seen.push(request.report.type);
+        if (seen.length === 1) {
+          advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+          inner = take(ctx, error); // occurrence 2: its error is sent
+          return null; // occurrence 1 (the detected rejection) is vetoed
+        }
+        return request;
+      },
+    });
+    expect(detect(error, 'error')).toBe(true); // a filtered report is final for the detector
+    detect(error); // occurrence 2's crash upgrades occurrence 2's unread error: one report
+    await inner;
+    await client.flush();
+    expect(seen).toEqual(['error', 'error', 'crash']);
+    expect(uploaded().map((request) => request.type)).toEqual(['crash']);
+  });
+
+  // Round 18: a claim is the REALM's, not one client's. Another client taking the object afresh (a new occurrence) ends this client's
+  // claim as well, so what this client's late `before` decides is not written: in the other client's window, this client meeting the
+  // object again files its own report instead of reading a stale one (a veto that would silence it, or a report it would upgrade).
+  describe('another client taking the object afresh ends this client’s claim', () => {
+    const twoClients = () => {
+      const a = built();
+      const b = built();
+      b.client.setReportHandler({ before: (request) => request });
+      const advance = (ms: number): void => {
+        a.advance(ms);
+        b.advance(ms);
+      };
+      return { a, b, advance };
+    };
+
+    it('a late VETO is not written: the object met again in the other client’s window is filed', async () => {
+      const { a, b, advance } = twoClients();
+      const error = new Error('vetoed by A after B took it');
+      const seen: string[] = [];
+      let inner: Promise<unknown> | undefined;
+      a.client.setReportHandler({
+        before: (request) => {
+          seen.push(request.report.type);
+          if (seen.length === 1) {
+            advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+            inner = b.client.logException(error); // occurrence 2, in client B
+            return null;
+          }
+          return request;
+        },
+      });
+      expect(await a.client.logException(error)).toEqual({ ok: false });
+      await expect(inner).resolves.toEqual({ ok: true });
+      expect(a.detect(error, 'error')).toBe(true);
+      await a.client.flush();
+      await b.client.flush();
+      expect(seen).toEqual(['error', 'error']);
+      expect(a.uploaded().map((request) => request.type)).toEqual(['error']);
+      expect(b.uploaded().map((request) => request.type)).toEqual(['error']);
+    });
+
+    it('a late REPORT is not written: a crash in the other client’s window is filed, not an upgrade of the stale report', async () => {
+      const { a, b, advance } = twoClients();
+      const error = new Error('sent by A after B took it');
+      const seen: string[] = [];
+      let inner: Promise<unknown> | undefined;
+      a.client.setReportHandler({
+        before: (request) => {
+          seen.push(request.report.type);
+          if (seen.length === 1) {
+            advance(INSTANCE_DEDUP_WINDOW_MS + 1);
+            inner = b.client.logException(error);
+          }
+          return request;
+        },
+      });
+      const outer = a.client.logException(error);
+      a.detect(error); // occurrence 2's crash, met by A while its occurrence-1 error is unread
+      expect(await outer).toEqual({ ok: true });
+      await inner;
+      await a.client.flush();
+      await b.client.flush();
+      expect(seen).toEqual(['error', 'crash']);
+      expect(a.uploaded().map((request) => request.type)).toEqual(['error', 'crash']);
+    });
+  });
+});
 
 describe('createClient — a crash detector upgrades the unread logException report of the same object', () => {
   it('in the same turn: one report, now a crash (source, crash severity), and its marker rewritten', async () => {
@@ -487,7 +980,8 @@ describe('createClient — a crash detector upgrades the unread logException rep
     const gate = new Promise<void>((resolve) => {
       open = resolve;
     });
-    const { client, detect, uploaded } = built({ gate });
+    // Flood control off: 101 detected errors of one signature would otherwise be limited long before the queue fills.
+    const { client, detect, uploaded } = built({ gate, detectedReportLimit: false });
     for (let i = 0; i < 101; i += 1) {
       detect(new Error(`filling the queue ${i}`), 'error'); // one assembling (held at the gate) + 100 queued
     }
@@ -569,7 +1063,8 @@ describe('createClient — a crash detector upgrades the unread logException rep
   });
 
   it('a refused upgrade removes a field the accepted copy ADDED (not left behind as undefined)', async () => {
-    const { client, detect } = built();
+    const onError = vi.fn();
+    const { client, detect } = built({ onError });
     let keys: string[] | undefined;
     client.setReportHandler({
       before: (request) =>
@@ -589,6 +1084,10 @@ describe('createClient — a crash detector upgrades the unread logException rep
     await client.flush();
     expect(keys).toBeDefined();
     expect(keys).not.toContain('email');
+    // The report was read whole and refused the upgrade only when it was written: THAT is told (round 18: an unreadable one is not, its
+    // own assembly tells), once.
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(TypeError);
   });
 
   it('a refused upgrade restores a field the accepted copy DROPPED', async () => {
@@ -686,7 +1185,10 @@ describe('createClient — a crash detector upgrades the unread logException rep
     expect(uploaded()[0]).not.toHaveProperty('description');
   });
 
-  it('a NON-ENUMERABLE field the crash-time handler keeps still ships with the crash', async () => {
+  // Merged with the stackless follow-up: a field the SDK reads must be the report's OWN ENUMERABLE one (the recovery marker is JSON, so
+  // a hidden field would upload live and vanish on recovery). The error's `before` that hides `description` is neutralized right there
+  // (told once): the hidden description ships with neither the error nor the crash it becomes.
+  it('a NON-ENUMERABLE field a handler leaves ships with neither the error nor the crash it becomes', async () => {
     const { client, detect, uploaded } = built({
       before: (request) => {
         if (request.report.type === 'error') {
@@ -704,9 +1206,8 @@ describe('createClient — a crash detector upgrades the unread logException rep
     const result = client.logException(error);
     detect(error);
     await result;
-    expect(uploaded()).toEqual([
-      expect.objectContaining({ type: 'crash', description: 'kept details' }),
-    ]);
+    expect(uploaded()).toEqual([expect.objectContaining({ type: 'crash' })]);
+    expect(uploaded()[0]).not.toHaveProperty('description');
   });
 
   it('a crash handler that freezes the report it was given and vetoes: the error still ships as the error', async () => {
@@ -1060,8 +1561,8 @@ describe('createClient — an injected pipeline: the report is read at hand-off'
 });
 
 describe('createClient — the instance dedup is bounded to one propagation window', () => {
-  it('a vetoed logException of a reused object does not let an OLD occurrence report file a crash behind the veto', async () => {
-    const { client, detect, types, advance } = setup();
+  it('a vetoed logException of a reused object does not let an OLD occurrence report be upgraded behind the veto', async () => {
+    const { client, detect, types, advance, report } = setup();
     const error = new Error('reused singleton');
     await client.logException(error); // occurrence 1: filed (and read at hand-off)
     advance(INSTANCE_DEDUP_WINDOW_MS + 1);
@@ -1069,12 +1570,15 @@ describe('createClient — the instance dedup is bounded to one propagation wind
       before: (request) => (request.report.type === 'error' ? null : request),
     });
     await client.logException(error); // occurrence 2: vetoed, but still takes the object
-    detect(error); // its rethrow
-    expect(types()).toEqual(['error']);
+    const old = report.mock.calls[0]?.[0] as ReportingRequest;
+    detect(error); // its rethrow: a crash of its own (the veto was of the error), never an upgrade of occurrence 1's report
+    expect(types()).toEqual(['error', 'crash']);
+    expect(old.report.type).toBe('error');
+    expect((old.report.crash as CrashJson).handled).toBe(true);
   });
 
-  it('a vetoed detection of a reused object does not let an OLD occurrence report file a crash behind the veto', () => {
-    const { client, detect, types, advance } = setup();
+  it('a vetoed detection of a reused object does not let an OLD occurrence report be upgraded behind the veto', () => {
+    const { client, detect, types, advance, report } = setup();
     const error = new Error('reused rejection reason');
     detect(error, 'error'); // occurrence 1: filed
     advance(INSTANCE_DEDUP_WINDOW_MS + 1);
@@ -1082,8 +1586,12 @@ describe('createClient — the instance dedup is bounded to one propagation wind
       before: (request) => (request.report.type === 'error' ? null : request),
     });
     detect(error, 'error'); // occurrence 2: vetoed, but still takes the object
-    detect(error); // a crash of occurrence 2
-    expect(types()).toEqual(['error']);
+    const old = report.mock.calls[0]?.[0] as ReportingRequest;
+    detect(error); // a crash of occurrence 2: its own report (the veto was of the rejection), never occurrence 1's upgraded
+    expect(types()).toEqual(['error', 'crash']);
+    expect(old.report.type).toBe('error');
+    detect(error, 'error'); // a repeat rejection: the same type as the veto, quiet
+    expect(types()).toEqual(['error', 'crash']);
   });
 
   it('the SAME object thrown again after the window is a new occurrence, reported again', async () => {
@@ -1104,5 +1612,317 @@ describe('createClient — the instance dedup is bounded to one propagation wind
     advance(INSTANCE_DEDUP_WINDOW_MS + 1);
     expect(await client.logException(singleton)).toEqual({ ok: true });
     expect(types()).toEqual(['error', 'error']);
+  });
+});
+
+// Round 15 (item 8): the mutants the reviewers proved undetected, each now caught.
+describe('createClient — round 15: the upgrade and the forgotten claim, through the real pipeline', () => {
+  const realClient = (
+    onEnqueue?: () => Promise<void>,
+    extra: { holdLoggedReport?: () => Promise<void> } = {},
+  ) => {
+    const bundles: Bundle[] = [];
+    const enqueue = vi.fn<UploadPipeline['enqueue']>(async (bundle) => {
+      bundles.push(bundle);
+      await onEnqueue?.();
+      return { ok: true };
+    });
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    const client = createClient({
+      uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment: () => ({
+        platform: { type: 'web', version: '1' },
+        runtime: { type: 'web', version: '' },
+        sdk: { version: '0', type: 'javascript' },
+      }),
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      onError: () => {},
+      ...extra,
+    });
+    client.addDetectionProvider({
+      name: 'global-error',
+      start: (_c, submit) => {
+        sink = submit;
+      },
+      stop: () => {},
+    });
+    client.launch();
+    const crashOf = (thrown: unknown, type: 'crash' | 'error' = 'crash'): unknown =>
+      sink?.(createReportingRequest({ source: { type, mechanism: 'uncaught' }, thrown }));
+    const submit = (request: ReportingRequest): unknown => sink?.(request);
+    const sent = (): Array<[string, unknown]> =>
+      bundles.map((bundle) => {
+        const json = JSON.parse(
+          strFromU8(unzipSync(bundle.body as Uint8Array)['request.json'] as Uint8Array),
+        );
+        return [json.type, json.email];
+      });
+    return { client, crashOf, submit, sent, bundles };
+  };
+
+  it('a detected request whose email another client settled (an Electron renderer) gets no email filled in; an unsettled one does', async () => {
+    const { client, submit, sent } = realClient();
+    client.setUserIdentifier('alice@example.com');
+    submit(
+      settleEmail(
+        createReportingRequest({
+          source: { type: 'crash', mechanism: 'uncaught' },
+          thrown: new Error('settled'),
+        }),
+      ),
+    );
+    submit(
+      createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught' },
+        thrown: new Error('open'),
+      }),
+    );
+    await client.flush();
+    expect(sent()).toEqual([
+      ['crash', undefined],
+      ['crash', 'alice@example.com'],
+    ]);
+  });
+
+  it("a vetoed logged CRASH (`uncaught`) silences that object's crash detection, not a rejection of it", async () => {
+    const { client, crashOf, sent } = realClient();
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'crash' ? null : request),
+    });
+    const error = new Error('logged as uncaught, crash vetoed');
+    await asInternalClient(client).logException(error, { mechanism: 'uncaught', uncaught: true });
+    crashOf(error); // the vetoed type: stays quiet behind the veto
+    crashOf(error, 'error'); // another type: its own report
+    await client.flush();
+    expect(sent().map(([type]) => type)).toEqual(['error']);
+  });
+
+  it("an email the error's `before` removed stays removed on the crash upgrade (no second fill)", async () => {
+    const { client, crashOf, sent } = realClient();
+    client.setUserIdentifier('alice@example.com');
+    client.setReportHandler({
+      before: (request) => {
+        if (request.report.type === 'error') delete request.report.email; // scrub only the error
+        return request;
+      },
+    });
+    const error = new Error('logged then rethrown');
+    const pending = client.logException(error);
+    crashOf(error);
+    await pending;
+    await client.flush();
+    expect(sent()).toEqual([['crash', undefined]]);
+  });
+
+  it('a crash detected while the error bundle is being enqueued (assembled, not settled) is filed, never lost', async () => {
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let entered: () => void = () => {};
+    const inEnqueue = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const { client, crashOf, sent } = realClient(async () => {
+      entered();
+      await gate;
+    });
+    const error = new Error('logged, rethrown while its bundle is being enqueued');
+    const pending = client.logException(error);
+    await inEnqueue; // assembled: the error bundle exists, its enqueue not settled
+    crashOf(error);
+    open();
+    await pending;
+    await client.flush();
+    expect(sent().map(([type]) => type)).toEqual(['error', 'crash']);
+  });
+  // Round 15 (WebKit, finding 5): the application's `catch (e) { logException(e); throw e }` hands the SAME object to the window `error`
+  // detector in the same task; WebKit runs the queued microtasks first, so the logged report reached assembly and could no longer be made
+  // the crash: two reports (handled + crash), two issues. A platform may HOLD a logged report before assembly (the browser: one task),
+  // so the crash of that task upgrades it; flush() and stop() release every hold at once (a page hide flushes).
+  describe('a logged report held before assembly (`holdLoggedReport`)', () => {
+    const deferred = () => {
+      let release: () => void = () => {};
+      let fail: (reason: unknown) => void = () => {};
+      const promise = new Promise<void>((resolve, reject) => {
+        release = resolve;
+        fail = reject;
+      });
+      return { promise, release, fail };
+    };
+    // WebKit's order: every queued microtask runs (the report's path to assembly), THEN the window `error` event.
+    const drainMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 200; i += 1) await Promise.resolve();
+    };
+
+    it('the crash of the same task upgrades the held report: ONE report, the crash', async () => {
+      const hold = deferred();
+      const { client, crashOf, sent, bundles } = realClient(undefined, {
+        holdLoggedReport: () => hold.promise,
+      });
+      const error = new Error('caught, logged, rethrown');
+      const pending = client.logException(error);
+      await drainMicrotasks();
+      expect(bundles).toHaveLength(0); // held: not assembled
+      crashOf(error);
+      hold.release();
+      await pending;
+      await client.flush();
+      expect(sent().map(([type]) => type)).toEqual(['crash']);
+      const crash = JSON.parse(
+        strFromU8(unzipSync(bundles[0]?.body as Uint8Array)['crash.json'] as Uint8Array),
+      );
+      expect(crash.handled).toBe(false);
+    });
+
+    it('without a hold the same order files TWO reports (what WebKit did): the test discriminates', async () => {
+      const { client, crashOf, sent } = realClient();
+      const error = new Error('caught, logged, rethrown');
+      const pending = client.logException(error);
+      await drainMicrotasks();
+      crashOf(error);
+      await pending;
+      await client.flush();
+      expect(sent().map(([type]) => type)).toEqual(['error', 'crash']);
+    });
+
+    it('a report never rethrown is sent as the error once the hold ends; logException resolves with it', async () => {
+      const hold = deferred();
+      const { client, sent } = realClient(undefined, { holdLoggedReport: () => hold.promise });
+      let settled = false;
+      const pending = client.logException(new Error('handled for good')).then((result) => {
+        settled = true;
+        return result;
+      });
+      await drainMicrotasks();
+      expect(settled).toBe(false); // held
+      hold.release();
+      expect(await pending).toEqual({ ok: true });
+      expect(sent().map(([type]) => type)).toEqual(['error']);
+    });
+
+    it.each([
+      ['flush()', (client: ReturnType<typeof realClient>['client']) => client.flush()],
+      ['stop()', (client: ReturnType<typeof realClient>['client']) => client.stop()],
+    ] as const)('%s releases a hold that never ends: the report is sent', async (_name, release) => {
+      const { client, sent } = realClient(undefined, {
+        holdLoggedReport: () => new Promise<void>(() => {}),
+      });
+      const pending = client.logException(new Error('held at a page hide'));
+      await drainMicrotasks();
+      expect(await release(client)).toBe(true);
+      expect(await pending).toEqual({ ok: true });
+      expect(sent().map(([type]) => type)).toEqual(['error']);
+    });
+
+    it('a hold that rejects, or throws, or answers a non-promise, ends at once', async () => {
+      for (const holdLoggedReport of [
+        () => Promise.reject(new Error('no')),
+        () => {
+          throw new Error('no');
+        },
+        () => undefined as never,
+      ]) {
+        const { client, sent } = realClient(undefined, { holdLoggedReport });
+        await client.logException(new Error('held'));
+        expect(sent().map(([type]) => type)).toEqual(['error']);
+      }
+    });
+
+    it('held: only a logged OBJECT that could still be rethrown (not a logged crash, a primitive, or a detector report)', async () => {
+      const holds: string[] = [];
+      const { client, crashOf, submit, sent } = realClient(undefined, {
+        holdLoggedReport: () => {
+          holds.push('hold');
+          return new Promise<void>(() => {}); // never ends: what is held is never sent below
+        },
+      });
+      await asInternalClient(client).logException(new Error('already the crash'), {
+        mechanism: 'uncaught',
+        uncaught: true,
+      });
+      await client.logException('a string');
+      crashOf(new Error('detected'));
+      submit(
+        createReportingRequest({
+          source: { type: 'error', mechanism: 'programmatic' },
+          thrown: new Error('x'),
+        }),
+      );
+      await drainMicrotasks();
+      expect(holds).toEqual([]);
+      expect(sent()).toHaveLength(4);
+      void client.logException(new Error('held'));
+      await drainMicrotasks();
+      expect(holds).toEqual(['hold']);
+      expect(sent()).toHaveLength(4);
+    });
+
+    it('two held reports, released together by one flush', async () => {
+      const { client, sent } = realClient(undefined, {
+        holdLoggedReport: () => new Promise<void>(() => {}),
+      });
+      const a = client.logException(new Error('a'));
+      const b = client.logException(new Error('b'));
+      await drainMicrotasks();
+      await client.flush();
+      expect(await Promise.all([a, b])).toEqual([{ ok: true }, { ok: true }]);
+      expect(sent()).toHaveLength(2);
+    });
+  });
+});
+
+// Review on #346: a process-ending report's exemption is spent only by a report SENT. Through the real client, `onSent` of a marked
+// report is told after the application's filters let it go, never for one they drop (ignoreErrors, `before` -> null).
+describe('createClient — a marked detected report tells its onSent only when it is sent', () => {
+  const marked = (summary: string, onSent: () => void): ReportingRequest =>
+    exemptFromFloodControl(
+      createReportingRequest({
+        source: { type: 'crash', mechanism: 'uncaught' },
+        summary,
+        thrown: new Error(summary),
+      }),
+      onSent,
+    );
+  const sinkOf = (options: Parameters<typeof createClient>[0] = {}) => {
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    const client = createClient({
+      triggerPipeline: { report: vi.fn(async () => ({ ok: true })) } as unknown as TriggerPipeline,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      ...options,
+    });
+    client.addDetectionProvider({
+      name: 'global-error',
+      start: (_client, submit) => {
+        sink = submit;
+      },
+      stop: () => {},
+    });
+    client.launch();
+    return { client, submit: (request: ReportingRequest) => sink?.(request) };
+  };
+
+  it('sent: told once', () => {
+    const { submit } = sinkOf();
+    const onSent = vi.fn();
+    submit(marked('sent', onSent));
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it('vetoed by before (null): not told', () => {
+    const { client, submit } = sinkOf();
+    client.setReportHandler({ before: () => null });
+    const onSent = vi.fn();
+    submit(marked('vetoed', onSent));
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  it('ignored (ReportHandler.ignore): not told', () => {
+    const { client, submit } = sinkOf();
+    client.setReportHandler({ ignore: () => true });
+    const onSent = vi.fn();
+    submit(marked('ignored', onSent));
+    expect(onSent).not.toHaveBeenCalled();
   });
 });

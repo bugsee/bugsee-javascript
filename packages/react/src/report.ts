@@ -5,6 +5,7 @@ import {
   isErrorLike,
   neverThrow,
   type ReportErrorOptions,
+  readCallerOptions,
   reportError,
   runWithClient,
 } from '@bugsee/web-adapter';
@@ -79,7 +80,9 @@ export function linkComponentStack(error: unknown, componentStack: string | unde
  * element reports nothing further. Takes no react-router import — the app passes the error in, which
  * is what keeps react-router a peer rather than a dependency.
  */
-export function reportRouteError(error: unknown, options: ReportReactErrorOptions = {}): void {
+export function reportRouteError(error: unknown, givenOptions: ReportReactErrorOptions = {}): void {
+  // Read ONCE, guarded (round 20): spreading the argument RAW threw into React's error path on a revoked Proxy.
+  const options = readCallerOptions<ReportReactErrorOptions>('reportRouteError', givenOptions);
   reportReactError(error, {
     mechanism: 'uncaught',
     callSiteBoundary: reportRouteError,
@@ -87,7 +90,10 @@ export function reportRouteError(error: unknown, options: ReportReactErrorOption
   });
 }
 
-export function reportReactError(error: unknown, options: ReportReactErrorOptions = {}): void {
+export function reportReactError(error: unknown, givenOptions: ReportReactErrorOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` (the guard's own sink, below) was read RAW, so `null` or a revoked Proxy threw
+  // straight into React's error path. Ignored now, and what cannot be read is told to the readable onError.
+  const options = readCallerOptions<ReportReactErrorOptions>('reportReactError', givenOptions);
   // CONTAINED, including the pre-work. `reportError` guards its own body, but `resolveClient` and
   // `linkComponentStack` ran OUTSIDE that guard — and `getClient` is an APPLICATION-supplied callback that
   // needs no SDK bug to throw. This runs inside React's error path, the one place whose purpose is to make
@@ -109,10 +115,9 @@ export function reportReactError(error: unknown, options: ReportReactErrorOption
         : undefined;
     const extraDescription = !isErrorLike(error) ? stackText : undefined;
     // Captured NOW: a report held for a launch in flight is delivered from a timer, long after the application's frames are gone.
-    const callSiteStack = isErrorLike(error)
-      ? undefined
-      : (options.callSiteStack ??
-        captureCallSiteStack(options.callSiteBoundary ?? reportReactError));
+    // For every value (round 17): an Error whose stack was stripped is located by it too.
+    const callSiteStack =
+      options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportReactError);
     runWithClient(options, (client) => {
       reportError(error, {
         ...options,

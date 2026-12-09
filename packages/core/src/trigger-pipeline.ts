@@ -11,9 +11,16 @@ import type { Bundle, UploadPipeline, UploadResult } from './transport';
 // The QUEUE BOUND used to default to 2, which meant a server failing twenty requests at once
 // assembled one report, queued two, and silently dropped the other seventeen — they never became
 // bundles, so they never reached the durable store and were not recoverable at the next launch
-// either. Those incidents simply never existed. The storm guard is the Client's rate limiter (100 per
-// 60s, applied BEFORE anything reaches here); this was a second, far tighter bound nobody chose, and
-// it is now aligned with that budget so the rate limiter is the single place a storm is capped.
+// either. Those incidents simply never existed. It is now 100, the budget of the Client's capture-storm
+// limiter (100 per 60s), which guards `logException` before anything reaches here. DETECTED reports are
+// not under that limiter: flood control (detected-report-limiter.ts) bounds them, per signature and with a
+// long-window cap that can admit more than fit here at once. So the detection sink asks `accepts()` BEFORE
+// it commits a report flood control LIMITS: one the full queue would refuse is never committed (no budget
+// spent, no marker written) and is counted as a drop of its own kind, noted on the next detected report
+// sent. Every other report (exempt from flood control, or with flood control off) is submitted as before:
+// its recovery marker is written first and an overflow here keeps it for the next launch. A report
+// `logException` submits learns of a refusal from its result. An explicit `upload()` (a bug report a
+// person asked for) is not rate-limited.
 //
 // The assembly step (drain the CaptureExporter → build request.json + manifest → serialize → zip →
 // Bundle) is injected, since it depends on environment/options owned by the Client.
@@ -36,6 +43,11 @@ export interface TriggerPipelineOptions {
 export interface TriggerPipeline {
   /** Assemble and upload a bundle for `request`; serialized behind any in-flight assembly. */
   report(request: ReportingRequest): Promise<UploadResult>;
+  /**
+   * Would `report` take a request submitted NOW (in this turn), rather than refuse it as a queue overflow? Optional: a pipeline without
+   * it (an injected one: an Electron renderer, a WebView) is taken to accept everything.
+   */
+  accepts?(): boolean;
 }
 
 export function createTriggerPipeline(options: TriggerPipelineOptions): TriggerPipeline {
@@ -84,6 +96,7 @@ export function createTriggerPipeline(options: TriggerPipelineOptions): TriggerP
   };
 
   return {
+    accepts: () => !assembling || queue.length < maxQueueDepth,
     report(request: ReportingRequest): Promise<UploadResult> {
       return new Promise<UploadResult>((resolve) => {
         if (assembling) {

@@ -1,4 +1,5 @@
 import { createTraceparentDecorator, type RequestDecorator } from '@bugsee/capture';
+import { readContextIds } from '@bugsee/core';
 
 // Native trace-context propagation. Builds the
 // outgoing-request decorator that injects `traceparent` + the `bugsee=` tracestate from the ACTIVE per-request
@@ -45,10 +46,13 @@ export function buildTracePropagationDecorator(
       // Degrade to "no active trace" instead — the headers are enrichment, never the request.
       let trace: { traceId: string; spanId: string; sampled: boolean } | undefined;
       try {
-        trace = store.getCurrent()?.trace;
+        // Read ONCE, guarded, into plain values (round 20): the context is the application's to write.
+        trace = readContextIds(store.getCurrent())?.trace;
       } catch {
         return undefined;
       }
+      // Only a W3C id pair is propagated: anything else is a malformed `traceparent` for the downstream service. `readContextIds`
+      // applies the one W3C rule (`w3cId`, round 21; an upper-case id lower-cased), as request.json and the SSR traceparent do.
       return trace === undefined
         ? undefined
         : {

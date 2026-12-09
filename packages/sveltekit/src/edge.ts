@@ -14,7 +14,7 @@
 //
 // Edge subpath (composes @bugsee/vercel-edge) → never the portable `.`/`./server` entries. The trace `<meta>`
 // injection is reused from the node handle (a no-op on edge until per-invocation traces are minted — v2).
-import { type AttributeValue, getCarrierClient } from '@bugsee/core';
+import { type AttributeValue, getCarrierClient, readCallerOptions } from '@bugsee/core';
 import {
   type Bugsee,
   type BugseeEdgeLaunchOptions,
@@ -32,8 +32,15 @@ export interface SvelteKitEdgeOptions extends BugseeEdgeLaunchOptions {
 }
 
 /** Start Bugsee for the SvelteKit EDGE runtime. Returns the started client (pass it to `createEdgeHandle`). */
-export function registerServerEdge(appToken: string, options: SvelteKitEdgeOptions = {}): Bugsee {
-  const { launch = launchEdge, ...launchOptions } = options;
+export function registerServerEdge(
+  appToken: string,
+  givenOptions: SvelteKitEdgeOptions = {},
+): Bugsee {
+  // Read ONCE, guarded (round 20): destructuring the argument RAW threw out of startup on `null` or a revoked Proxy.
+  const { launch = launchEdge, ...launchOptions } = readCallerOptions<SvelteKitEdgeOptions>(
+    'registerServerEdge',
+    givenOptions,
+  );
   const client = launch(appToken, launchOptions);
   rememberEdgeLaunch(launch, launchOptions.carrier); // the default for a plain relaunch()
   return client;
@@ -113,7 +120,9 @@ function edgeAttributes(event: unknown): Record<string, AttributeValue> {
  * (correlated capture + incident flush via `waitUntil`) and inject the trace `<meta>`. When no client is
  * launched it degrades to a plain `resolve` (no context).
  */
-export function createEdgeHandle(options: CreateEdgeHandleOptions = {}): SvelteKitHandle {
+export function createEdgeHandle(givenOptions: CreateEdgeHandleOptions = {}): SvelteKitHandle {
+  // Read ONCE, guarded (round 20): `options.getClient` was read RAW, so `null` or a revoked Proxy threw out of building the hook.
+  const options = readCallerOptions<CreateEdgeHandleOptions>('createEdgeHandle', givenOptions);
   const getClient = options.getClient ?? (() => getCarrierClient<Bugsee>());
   // `getClient` is APPLICATION-supplied and needs no SDK bug to throw (a TDZ'd module binding, a lazy
   // import, a throwing getter). This handle wraps EVERY SSR request, so an unguarded throw here would turn

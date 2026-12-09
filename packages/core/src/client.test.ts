@@ -1,13 +1,14 @@
 import { BugseeOption, type EnvironmentEnvelope, type FileType } from '@bugsee/protocol';
 import { createServiceContainer, defineService, serviceToken } from '@bugsee/service';
 import { strFromU8, unzipSync } from '@bugsee/util';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addReportAttachment, decodeRequestFromMarker } from './attachments';
 import { BlackoutToken } from './blackout';
 import { createMemoryBody } from './bundle-body';
 import { createMemorySink } from './bundle-sink';
 import { CaptureDataEntryBase } from './capture-data-entry';
 import { createCaptureExporter } from './capture-exporter';
+import { recoverReports } from './capture-recovery';
 import {
   asInternalClient,
   type BugseeClient,
@@ -22,20 +23,26 @@ import {
   type CaptureStore,
   CaptureStoreToken,
   type DetectionProvider,
+  type DetectionReportSink,
 } from './contracts';
+import { attachDisplayOnlyContext, buildCrashJson, type CrashJson } from './crash';
+import { carryFloodNote, exemptFromFloodControl, floodNoteCount } from './detected-report-limiter';
 import {
   type BundleStore,
   createDurableUploadPipeline,
   type IdentifiedBundle,
 } from './durable-upload-pipeline';
 import { BugseeError } from './errors';
-import { type FilterableSpan, FiltersToken } from './filters';
+import { type FilterableSpan, FiltersToken, type ReportHandler } from './filters';
 import { runInNewContext } from './foreign-realm.test-helper';
 import { BugseeStatus } from './launch-status';
+import { LifecycleEvents } from './lifecycle-events';
 import { createMemoryCaptureStore } from './memory-capture-store';
+import { createMemoryChunkBackend } from './memory-chunk-backend';
 import {
   COMMON_OPTION_DEFINITIONS,
   createOptionsContainer,
+  DETECTED_REPORT_LIMIT_OPTION_KEY,
   IGNORE_ERRORS_OPTION_KEY,
   resolveLaunchOptions,
 } from './options';
@@ -48,7 +55,7 @@ import {
   type ReportingRequest,
 } from './reporting';
 import { ContextProviderToken, type RequestContext } from './request-context';
-import type { StackFrame } from './stack';
+import { parseV8Stack, type StackFrame, setStackAppRoot } from './stack';
 import {
   type Bundle,
   type UploadPipeline,
@@ -128,7 +135,11 @@ describe('createClient — request context', () => {
     const store = createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY });
     const ctx: RequestContext = {
       contextId: 'ctx-1',
-      trace: { traceId: 't1', spanId: 's1', sampled: true },
+      trace: {
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+        sampled: true,
+      },
     };
     const client = createClient({
       captureStore: store,
@@ -138,8 +149,8 @@ describe('createClient — request context', () => {
     expect((await firstEntry(store, 'log'))?.data).toEqual({
       msg: 'hi',
       context_id: 'ctx-1',
-      trace_id: 't1',
-      span_id: 's1',
+      trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+      span_id: '00f067aa0ba902b7',
     });
   });
 
@@ -180,16 +191,17 @@ describe('createClient — request context', () => {
 
   it('captures the context at SUBMIT time, not assembly time (survives ALS detachment)', async () => {
     const { uploadPipeline, enqueue } = fakeUpload();
-    const contexts: RequestContext[] = [{ contextId: 'submit-ctx' }, { contextId: 'later-ctx' }];
-    let calls = 0;
+    let phase = 'submit';
     const client = createClient({
       uploadPipeline,
       appToken: 'tok',
       getEnvironment,
-      // The submit reads the context once; a (wrong) assembly-time read would advance to 'later-ctx'.
-      contextProvider: { getCurrent: () => contexts[Math.min(calls++, 1)] },
+      // The submit reads the context in the turn logException is called; a (wrong) assembly-time read would see 'later-ctx'.
+      contextProvider: { getCurrent: () => ({ contextId: `${phase}-ctx` }) },
     });
-    await client.logException(new Error('boom'));
+    const pending = client.logException(new Error('boom'));
+    phase = 'later';
+    await pending;
     expect((enqueue.mock.calls[0]?.[0] as Bundle).request.context_id).toBe('submit-ctx');
   });
 
@@ -221,6 +233,160 @@ describe('createClient — request context', () => {
     });
     await client.logException(new Error('boom')); // must not throw…
     expect((enqueue.mock.calls[0]?.[0] as Bundle).request.context_id).toBeUndefined(); // …and reports clean
+  });
+
+  // Round 20 item 3: the request context is the application's object. A throwing accessor (attributes, user, trace), a revoked trace
+  // or a contextId that is not a string LOST the report (`{ok:false}`, no onError): the submit read it raw and assembly spread it.
+  // It is now read ONCE at submit into a plain snapshot; only the broken field is left out, told once, and the report is sent.
+  describe('a request context the application broke (round 20)', () => {
+    const throwingGetter = (target: object, name: string): object =>
+      Object.defineProperty(target, name, {
+        enumerable: true,
+        get() {
+          throw new Error(`${name} getter`);
+        },
+      });
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const send = async (context: unknown) => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        contextProvider: { getCurrent: () => context as RequestContext },
+      });
+      client.setUserIdentifier('global@x.com');
+      const result = await client.logException(new Error('in a request'));
+      const bundle = enqueue.mock.calls[0]?.[0] as Bundle | undefined;
+      const files = bundle === undefined ? {} : unzipSync(bundle.body as Uint8Array);
+      const manifest = files['manifest.json']
+        ? JSON.parse(strFromU8(files['manifest.json']))
+        : undefined;
+      const told = onError.mock.calls.map(([e]) => String((e as Error)?.message ?? e));
+      return { result, bundle, manifest, told, enqueue };
+    };
+
+    it('a throwing attributes getter: sent with the id, user and trace, told once', async () => {
+      const context = throwingGetter(
+        {
+          contextId: 'c1',
+          user: 'req@x.com',
+          trace: {
+            traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+            spanId: '00f067aa0ba902b7',
+            sampled: true,
+          },
+        },
+        'attributes',
+      );
+      const { result, bundle, manifest, told } = await send(context);
+      expect(result).toEqual({ ok: true });
+      expect(bundle?.request).toMatchObject({
+        context_id: 'c1',
+        email: 'req@x.com',
+        trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+        span_id: '00f067aa0ba902b7',
+      });
+      expect(manifest.attrs).toEqual({});
+      expect(told).toEqual(['Request context attributes cannot be read: not sent']);
+    });
+
+    it('a throwing user getter: sent with the global user and the context attributes, told once', async () => {
+      const context = throwingGetter({ contextId: 'c1', attributes: { tenant: 'acme' } }, 'user');
+      const { result, bundle, manifest, told } = await send(context);
+      expect(result).toEqual({ ok: true });
+      expect(bundle?.request.context_id).toBe('c1');
+      expect(bundle?.request.email).toBe('global@x.com');
+      expect(manifest.attrs).toEqual({ tenant: 'acme' });
+      expect(told).toEqual(['Request context user cannot be read: not sent']);
+    });
+
+    it('a throwing trace getter / a revoked trace: sent with the id, no trace, told once', async () => {
+      for (const context of [
+        throwingGetter({ contextId: 'c1' }, 'trace'),
+        { contextId: 'c1', trace: revoked() },
+      ]) {
+        const { result, bundle, told } = await send(context);
+        expect(result).toEqual({ ok: true });
+        expect(bundle?.request.context_id).toBe('c1');
+        expect(bundle && 'trace_id' in bundle.request).toBe(false);
+        expect(told).toEqual(['Request context trace cannot be read: not sent']);
+      }
+    });
+
+    it('a contextId that is not a string: sent without context_id, told once', async () => {
+      const { result, bundle, told } = await send({
+        contextId: {
+          toString() {
+            throw new Error('cid');
+          },
+        },
+        user: 'req@x.com',
+      });
+      expect(result).toEqual({ ok: true });
+      expect(bundle && 'context_id' in bundle.request).toBe(false);
+      expect(bundle?.request.email).toBe('req@x.com');
+      expect(told).toEqual(['Request context contextId is not a string: not sent']);
+    });
+
+    it('a revoked context: sent with nothing of it, every unreadable field told in ONE error', async () => {
+      const { result, bundle, manifest, told } = await send(revoked());
+      expect(result).toEqual({ ok: true });
+      expect(bundle && 'context_id' in bundle.request).toBe(false);
+      expect(bundle?.request.email).toBe('global@x.com');
+      expect(manifest.attrs).toEqual({});
+      expect(told).toEqual([
+        'Request context contextId cannot be read: not sent; Request context trace cannot be read: not sent; Request context owner cannot be read: not sent; Request context user cannot be read: not sent; Request context attributes cannot be read: not sent',
+      ]);
+    });
+
+    it('a user that is not a string: the global user is sent (it never suppresses it), told once', async () => {
+      const { result, bundle, told } = await send({ contextId: 'c1', user: { email: 'x' } });
+      expect(result).toEqual({ ok: true });
+      expect(bundle?.request.email).toBe('global@x.com');
+      expect(told).toEqual(['Request context user is not a string: not sent']);
+    });
+
+    it('a context that is not an object: sent as no context, told once', async () => {
+      const { result, bundle, told } = await send(42);
+      expect(result).toEqual({ ok: true });
+      expect(bundle && 'context_id' in bundle.request).toBe(false);
+      expect(told).toEqual(['Request context is not an object: not sent']);
+    });
+
+    it('reads the context at SUBMIT into a copy: what the app does to it afterwards is not what the report carries', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const context = { contextId: 'c1', user: 'req@x.com', attributes: { tenant: 'acme' } };
+      let attributeReads = 0;
+      const counted = Object.defineProperty({ ...context }, 'attributes', {
+        enumerable: true,
+        get() {
+          attributeReads += 1;
+          return context.attributes;
+        },
+      });
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        contextProvider: { getCurrent: () => counted as RequestContext },
+      });
+      const pending = client.logException(new Error('boom'));
+      context.attributes.tenant = 'changed later';
+      await pending;
+      const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+      const manifest = JSON.parse(
+        strFromU8(unzipSync(bundle.body as Uint8Array)['manifest.json'] as Uint8Array),
+      );
+      expect(manifest.attrs).toEqual({ tenant: 'acme' });
+      expect(attributeReads).toBe(1); // read ONCE, at submit
+    });
   });
 });
 
@@ -381,6 +547,69 @@ describe('createClient — redaction filters', () => {
     expect(await client.logException(new Error('veto'))).toEqual({ ok: false });
     expect(enqueue).toHaveBeenCalledTimes(1); // no second enqueue
   });
+
+  // A JavaScript `before` can set a value the upload contract does not declare. The report is the incident: it is SENT, with the nearest
+  // valid value, and the application is told (the collector rejects an unknown issue type; severity 'urgent' went out as none).
+  it('a `before` that sets a severity, type, label or mechanism the contract does not declare: sent with valid ones, and told', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const onError = vi.fn();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+    client.setReportHandler({
+      before: (r) => {
+        Object.assign(r.report, { severity: 'urgent', type: 'banana', labels: ['ok', 1] });
+        Object.assign(r.source, { mechanism: 'mine' });
+        return r;
+      },
+    });
+    await client.logException(new Error('boom'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const request = (enqueue.mock.calls[0]?.[0] as Bundle).request;
+    expect(request).toMatchObject({
+      type: 'error', // what its trigger (`error`) gives
+      severity: 3, // the default of an error: high
+      labels: ['ok'],
+      source: { type: 'error', mechanism: 'programmatic' },
+    });
+    expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual([
+      [
+        'Report type "banana" is not an issue type: sent as "error"',
+        'Report labels: 1 of 2 entries are not strings: not sent',
+        'Report severity "urgent" is not a severity name: sent as "high"',
+        'Report source mechanism "mine" is not a mechanism: sent as "programmatic"',
+      ].join('; '), // ONE diagnostic per assembly
+    ]);
+  });
+
+  it.each([
+    ['reportDefaultErrorPriority', 'error', 'low', 1],
+    ['reportDefaultCrashPriority', 'crash', 'medium', 2],
+    ['reportDefaultBugPriority', 'bug', 'critical', 4],
+  ] as const)('a severity outside the contract is sent as the CONFIGURED %s', async (option, type, configured, wire) => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const onError = vi.fn();
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      onError,
+      launchOptions: resolveLaunchOptions(
+        { [option]: configured },
+        COMMON_OPTION_DEFINITIONS,
+        onError,
+      ).options,
+    });
+    client.setReportHandler({
+      before: (r) => {
+        Object.assign(r.report, { type, severity: 'urgent' });
+        return r;
+      },
+    });
+    await client.logException(new Error('boom'));
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request).toMatchObject({ type, severity: wire });
+    expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual([
+      `Report severity "urgent" is not a severity name: sent as "${configured}"`,
+    ]);
+  });
 });
 
 describe('createClient — identity & attributes', () => {
@@ -538,10 +767,10 @@ const gatedCaptureProvider = (name: string, controllingOption?: string): Capture
 });
 
 function capturingDetector(name: string) {
-  let captured: ((request: ReportingRequest) => void) | undefined;
+  let captured: DetectionReportSink | undefined;
   const provider: DetectionProvider = {
     name,
-    start: vi.fn((_client, report: (request: ReportingRequest) => void) => {
+    start: vi.fn((_client, report: DetectionReportSink) => {
       captured = report;
     }),
     stop: vi.fn(),
@@ -831,7 +1060,7 @@ describe('createClient — streaming export', () => {
     expect(ArrayBuffer.isView((plain.enqueue.mock.calls[0]?.[0] as Bundle).body)).toBe(true);
   });
 
-  it('releases the snapshot when gathering the report-time snapshots itself fails', async () => {
+  it('a failing snapshot source AND a throwing onError: the report still ships and the snapshot is released once', async () => {
     const store = createMemoryCaptureStore({});
     const release = vi.fn();
     const realSnapshot = store.snapshot.bind(store);
@@ -850,7 +1079,7 @@ describe('createClient — streaming export', () => {
         throw new Error('the error sink itself fails');
       },
     });
-    await client.logException(new Error('x'));
+    await expect(client.logException(new Error('x'))).resolves.toEqual({ ok: true });
     expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -933,6 +1162,182 @@ describe('createClient — streaming export', () => {
     const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
     expect(Object.keys(filesOf(bundle))).toContain('request.json');
     expect(filesOf(bundle)['logs.json']).toBeUndefined();
+  });
+
+  it('a sink that cannot write: request.json is built twice, its field fixes are told ONCE', async () => {
+    let attempts = 0;
+    const sink = {
+      open: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            write: () => {
+              throw new Error('disk full');
+            },
+            finish: async () => createMemoryBody([]),
+            abort: () => {},
+          };
+        }
+        return createMemorySink().open();
+      },
+    };
+    const onError = vi.fn();
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      bundleSink: sink,
+      onError,
+    });
+    client.setReportHandler({
+      before: (r) => {
+        Object.assign(r.report, { severity: 'urgent' });
+        return r;
+      },
+    });
+    client.captureAggregator.addEntry(new CaptureDataEntryBase('log', 1, { msg: 'm' }));
+    expect(await client.logException(new Error('x'))).toEqual({ ok: true });
+    expect(attempts).toBe(1); // the retry builds in memory, not through the failed sink
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.severity).toBe(3);
+    const told = onError.mock.calls.map(([e]) => String((e as Error).message));
+    expect(told.filter((t) => t.includes('is not a severity name'))).toEqual([
+      'Report severity "urgent" is not a severity name: sent as "high"',
+    ]);
+    expect(told.filter((t) => t.includes('disk full'))).toHaveLength(1); // the failure itself is still told
+  });
+
+  // The first attempt fails after request.json (its field fix told) and before the members (an attachment named like a bundle member):
+  // the retry tells the fix again (left out, told once) and the attachment for the FIRST time (told, never swallowed with the repeats).
+  it('a sink that fails mid-way: what only the retry reached is told, what the first attempt told is not repeated', async () => {
+    let attempts = 0;
+    const sink = {
+      open: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            write: () => {
+              throw new Error('disk full');
+            },
+            finish: async () => createMemoryBody([]),
+            abort: () => {},
+          };
+        }
+        return createMemorySink().open();
+      },
+    };
+    const onError = vi.fn();
+    const { uploadPipeline } = fakeUpload();
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      bundleSink: sink,
+      onError,
+    });
+    client.setReportHandler({
+      before: (r) => {
+        // a report attachment named like a bundle member is skipped by assembly's members step, which the first attempt never reached
+        Object.assign(r.report, {
+          severity: 'urgent',
+          attachments: [{ name: 'request.json', data: 'x' }],
+        });
+        return r;
+      },
+    });
+    // Enough records that the failed write is seen while the data is still being read, before the members are built.
+    for (let i = 0; i < 200; i++) {
+      client.captureAggregator.addEntry(new CaptureDataEntryBase('log', i + 1, { msg: `m${i}` }));
+    }
+    expect(await client.logException(new Error('x'))).toEqual({ ok: true });
+    const told = onError.mock.calls.map(([e]) => String((e as Error).message));
+    expect(told.filter((t) => t.includes('is not a severity name'))).toHaveLength(1);
+    expect(told.filter((t) => t.startsWith('Report attachment skipped'))).toEqual([
+      'Report attachment skipped: "request.json" is not a usable, unused bundle file name',
+    ]);
+    expect(told.indexOf('disk full')).toBeLessThan(
+      told.findIndex((t) => t.startsWith('Report attachment skipped')),
+    );
+  });
+
+  // Round 22: what the first attempt told was keyed by its message CUT at 1,024 characters, so a different, long tell of the retry that
+  // shared those 1,024 characters was taken for a repeat and swallowed. Keyed on the whole text now.
+  it('a sink that fails at finish: two long DIFFERENT tells sharing 1,024 characters are both told, a repeat is not', async () => {
+    let attempts = 0;
+    const sink = {
+      open: () => {
+        attempts += 1;
+        const opened = createMemorySink().open();
+        return attempts === 1
+          ? {
+              ...opened,
+              finish: async () => {
+                throw new Error('disk full');
+              },
+            }
+          : opened;
+      },
+    };
+    const onError = vi.fn();
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const shared = 'u'.repeat(2000);
+    let writes = 0;
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      bundleSink: sink,
+      onError,
+      // a report-time entry: both attempts encode it, and each encoding tells a record it could not write
+      reportSnapshots: [() => [new CaptureDataEntryBase('replay', 1, { e: 1 })]],
+      streamEncoders: {
+        replay: {
+          begin: () => ({
+            write: () => {
+              writes += 1;
+              throw new Error(`${shared}${writes}`);
+            },
+            end: () => [],
+          }),
+        },
+      },
+    });
+    expect(await client.logException(new Error('x'))).toEqual({ ok: true });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(writes).toBe(2);
+    const told = onError.mock.calls.map(([e]) => String((e as Error).message));
+    expect(told.filter((t) => t.startsWith(shared))).toEqual([`${shared}1`, `${shared}2`]);
+    expect(told.filter((t) => t === 'disk full')).toHaveLength(1);
+  });
+
+  it('a sink that fails to OPEN, before anything is told: the rebuilt request tells its field fixes, once', async () => {
+    const sink = {
+      open: () => {
+        throw new Error('export dir gone');
+      },
+    };
+    const onError = vi.fn();
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      bundleSink: sink,
+      onError,
+    });
+    client.setReportHandler({
+      before: (r) => {
+        Object.assign(r.report, { severity: 'urgent' });
+        return r;
+      },
+    });
+    expect(await client.logException(new Error('x'))).toEqual({ ok: true });
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.severity).toBe(3);
+    const told = onError.mock.calls.map(([e]) => String((e as Error).message));
+    expect(told.filter((t) => t.includes('is not a severity name'))).toEqual([
+      'Report severity "urgent" is not a severity name: sent as "high"',
+    ]);
+    expect(told.filter((t) => t.includes('export dir gone'))).toHaveLength(1);
   });
 
   it('a report dialog keeps the capture as of when it was opened, with the window it covered, and releases the snapshot at once', async () => {
@@ -1119,6 +1524,123 @@ describe('createClient — crash.json', () => {
     }
   });
 
+  describe('an Error whose stack was stripped (round 16, U1)', () => {
+    const stripped = (message: string): Error => {
+      const error = new Error(message);
+      error.stack = '';
+      return error;
+    };
+
+    it('is located by the CALLER, like a thrown non-Error: two call sites of one message no longer group together', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      async function checkout(): Promise<void> {
+        await client.logException(stripped('declined'));
+      }
+      async function refund(): Promise<void> {
+        await client.logException(stripped('declined'));
+      }
+      await checkout();
+      await refund();
+      const first = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception;
+      const second = crashOf(enqueue.mock.calls[1]?.[0] as Bundle).exception;
+      expect(first.frames[0].data.member).toBe('checkout');
+      expect(second.frames[0].data.member).toBe('refund');
+      expect(first.reason).toBe('declined');
+      expect(first.name).toBe('Error');
+    });
+
+    it('the fallback (no Error.captureStackTrace) also starts at the application frame', async () => {
+      const original = (Error as { captureStackTrace?: unknown }).captureStackTrace;
+      (Error as { captureStackTrace?: unknown }).captureStackTrace = undefined;
+      try {
+        const { uploadPipeline, enqueue } = fakeUpload();
+        const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+        async function applicationCode(): Promise<void> {
+          await client.logException(stripped('x'));
+        }
+        await applicationCode();
+        const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
+        expect(crash.exception.frames[0].data.member).toBe('applicationCode');
+      } finally {
+        (Error as { captureStackTrace?: unknown }).captureStackTrace = original;
+      }
+    });
+
+    it('an adapter-supplied call site ships behind the message-keyed marker, as for a non-Error', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      const callSiteStack = 'Error\n    at layer (/app/node_modules/express/lib/layer.js:95:5)';
+      await asInternalClient(client).logException(stripped('card declined'), { callSiteStack });
+      const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+      expect(frames.map((f: { trace: string }) => f.trace)[0]).toBe('at card declined (<unknown>)');
+      expect(frames[1].data.member).toBe('layer');
+      expect(frames).toHaveLength(2);
+    });
+
+    it('the call site of an Error is taken LAZILY: a supplied one is never parsed for an Error with frames of its own', async () => {
+      const { uploadPipeline } = fakeUpload();
+      const parsed: string[] = [];
+      const stackParser = (stack: string) => {
+        parsed.push(stack);
+        return parseV8Stack(stack);
+      };
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, stackParser });
+      const callSiteStack = 'Error\n    at supplied (/app/supplied.js:1:1)';
+      await asInternalClient(client).logException(new Error('own'), { callSiteStack });
+      expect(parsed).not.toContain(callSiteStack);
+      // A stripped one asks for it.
+      const stripped = new Error('none');
+      stripped.stack = '';
+      await asInternalClient(client).logException(stripped, { callSiteStack });
+      expect(parsed).toContain(callSiteStack);
+    });
+
+    it('an Error with frames of its own keeps them; the call site is not taken', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      function thrower(): Error {
+        return new Error('own');
+      }
+      const error = thrower();
+      async function caller(): Promise<void> {
+        await client.logException(error);
+      }
+      await caller();
+      const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+      expect(frames[0].data.member).toBe('thrower');
+    });
+
+    it('no call site at all (a parser that finds none): the message marker still locates it', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        stackParser: () => [],
+      });
+      await client.logException(stripped('lonely'));
+      const frames = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception.frames;
+      expect(frames.map((f: { trace: string }) => f.trace)).toEqual(['at lonely (<unknown>)']);
+    });
+
+    it('a CAUSE with no stack is not given the call site (only the reported Error is)', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      const error = stripped('outer');
+      (error as { cause?: unknown }).cause = stripped('inner');
+      async function site(): Promise<void> {
+        await client.logException(error);
+      }
+      await site();
+      const exception = crashOf(enqueue.mock.calls[0]?.[0] as Bundle).exception;
+      expect(exception.frames[0].data.member).toBe('site');
+      expect(exception.cause.frames.map((f: { trace: string }) => f.trace)).toEqual([
+        'at inner (<unknown>)',
+      ]);
+    });
+  });
+
   it('an adapter-supplied callSiteStack (captured at call time) locates a non-Error report', async () => {
     const { uploadPipeline, enqueue } = fakeUpload();
     const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
@@ -1294,15 +1816,34 @@ describe('createClient — crash.json', () => {
       expect(crash.exception.domain).toBe('d'.repeat(149));
     });
 
-    it('skipFrames on a stackless throwable keeps its one frame visible', async () => {
+    it('skipFrames on a stackless throwable keeps one frame visible', async () => {
       const { uploadPipeline, enqueue } = fakeUpload();
       const onError = vi.fn();
-      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      // A parser that finds no call site either: the message marker is its one frame.
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        stackParser: () => [],
+      });
       const err = new Error('x');
       err.stack = 'Error: x';
       await client.logException(err, { skipFrames: 5 });
       const crash = crashOf(enqueue.mock.calls[0]?.[0] as Bundle);
+      expect(crash.exception.frames).toHaveLength(1);
       expect(crash.exception.frames.some((x: { hidden?: boolean }) => x.hidden)).toBe(false);
+      // Located by its caller (round 16 U1): every frame but the last may be hidden.
+      const located = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      const again = new Error('x');
+      again.stack = 'Error: x';
+      await located.logException(again, { skipFrames: 1_000 });
+      const frames = crashOf(enqueue.mock.calls[1]?.[0] as Bundle).exception.frames as {
+        hidden?: boolean;
+      }[];
+      expect(frames.length).toBeGreaterThan(1);
+      expect(frames.filter((x) => !x.hidden)).toHaveLength(1);
+      expect(frames.at(-1)?.hidden).not.toBe(true);
     });
 
     it('ignores an invalid skipFrames (negative, fractional, non-number) and warns', async () => {
@@ -1427,7 +1968,8 @@ describe('createClient — report identity is snapshotted at submit time', () =>
     const marker = put.mock.calls[0]?.[0] as ReportMarker;
     const assembled = assembledFrom(enqueue);
     expect(assembled.attrs).toEqual(marker.attributes);
-    expect(assembled.email).toBe(marker.userIdentifier);
+    expect(assembled.email).toBe(marker.request.report.email); // the report carries it (round 14)
+    expect(marker.userIdentifier).toBeNull();
   });
 
   it('stamps the assembled bundle with the SAME report id its recovery marker is keyed by', async () => {
@@ -1452,10 +1994,9 @@ describe('createClient — report identity is snapshotted at submit time', () =>
     expect(JSON.stringify(bundle.request)).not.toContain(bundle.reportId); // never on the wire
   });
 
-  it('stamps the ReportingRequest id, not the nested Report id, when the two differ', async () => {
-    // `createReportingRequest` happens to set both to the same value, but the marker store — and
-    // submitReport's clear — are keyed on the ReportingRequest id alone. Pinning the field, not the
-    // coincidence, is what keeps a hand-built request (a detection provider's) reconcilable.
+  it("keys the bundle and the marker by the SUBMISSION's own key: neither the request id nor the nested Report id", async () => {
+    // The marker store, the durable queue and submitReport's clear all use the client's key for the submission, so a hand-built
+    // request (a detection provider's) is reconcilable whatever ids it carries.
     const { uploadPipeline, enqueue } = fakeUpload();
     const { store, put } = fakeMarkers();
     const client = createClient({
@@ -1472,8 +2013,266 @@ describe('createClient — report identity is snapshotted at submit time', () =>
     fire({ ...base, report: { ...base.report, id: 'nested-report-id' } });
 
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
-    expect((enqueue.mock.calls[0]?.[0] as IdentifiedBundle).reportId).toBe('request-id');
-    expect((put.mock.calls[0]?.[0] as ReportMarker).request.id).toBe('request-id'); // the same key
+    const key = (enqueue.mock.calls[0]?.[0] as IdentifiedBundle).reportId;
+    expect(key).toMatch(/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/);
+    expect(['request-id', 'nested-report-id']).not.toContain(key);
+    expect((put.mock.calls[0]?.[0] as ReportMarker).request.id).toBe(key); // the same key
+  });
+
+  // Markers and the durable queue name FILES by the request id. A request the SDK did not build (Electron's main forwards a renderer's
+  // `{ source, report }`; a `before` may return a copy without it) wrote `undefined.marker`, shared by every such report and removed by
+  // the first to settle; a hostile id (`../x`) named a path. Each gets an id of its own, used everywhere the id is.
+  describe('a request without a usable top-level id', () => {
+    const bare = (summary: string, id?: unknown): ReportingRequest => {
+      const { source, report } = createReportingRequest({ source: { type: 'crash' }, summary });
+      return (id === undefined ? { source, report } : { id, source, report }) as ReportingRequest;
+    };
+
+    it('gets one of its own: never undefined, never shared, never a path; the marker, its rewrite, its removal, the bundle and every lifecycle event agree', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const { store, put, remove } = fakeMarkers();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        reportMarkers: { store, generation: 1 },
+      });
+      client.setReportHandler({ after: (r) => void r.report.labels.push('after') }); // rewrites the marker
+      const events: Array<[string, unknown]> = [];
+      client.setLifecycleEventsListener((type, data) => events.push([type, data]));
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      for (const [summary, id] of [
+        ['a', undefined],
+        ['b', undefined],
+        ['c', '../../escape'],
+        ['d', 7],
+        ['e', ''],
+        ['f', '.'],
+      ] as const) {
+        fire(bare(summary, id));
+      }
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(6));
+      await client.flush();
+      const bySummary = new Map<string, string[]>();
+      for (const [marker] of put.mock.calls) {
+        const summary = String(marker.request.report.summary);
+        bySummary.set(summary, [...(bySummary.get(summary) ?? []), marker.request.id]);
+      }
+      const ids = [...bySummary.values()].map((written) => {
+        expect(written).toHaveLength(2); // the submit and the `after` rewrite
+        expect(written[1]).toBe(written[0]); // the rewrite replaces, under the same id
+        return written[0] as string;
+      });
+      expect(ids).toHaveLength(6);
+      for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/);
+      expect(new Set(ids).size).toBe(6);
+      const bundleIds = enqueue.mock.calls.map(([b]) => (b as IdentifiedBundle).reportId);
+      expect([...bundleIds].sort()).toEqual([...ids].sort());
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(6));
+      expect(remove.mock.calls.map(([id]) => id).sort()).toEqual([...ids].sort());
+      const reported = new Set(
+        events
+          .map(([, data]) => (data as { reportId?: unknown } | undefined)?.reportId)
+          .filter((id) => id !== undefined),
+      );
+      expect([...reported].sort()).toEqual([...ids].sort());
+    });
+
+    it('the "unrecoverable" diagnostic names that id, not undefined', async () => {
+      const { store } = fakeMarkers();
+      const put = vi.fn(() => {
+        throw new Error('disk');
+      });
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline: {
+          enqueue: async () => ({ ok: false }),
+          flush: async () => true,
+          drop: vi.fn(),
+        },
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        reportMarkers: { store: { ...store, put }, generation: 1 },
+      });
+      const events: Array<[string, unknown]> = [];
+      client.setLifecycleEventsListener((type, data) => events.push([type, data]));
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      fire(bare('a'));
+      await vi.waitFor(() =>
+        expect(onError.mock.calls.map(([e]) => String(e)).join('\n')).toMatch(/unrecoverable/),
+      );
+      const id = (
+        events.find(([type]) => type === LifecycleEvents.BeforeReportAssembled)?.[1] as {
+          reportId: string;
+        }
+      ).reportId;
+      expect(id).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(onError.mock.calls.map(([e]) => String(e))).toContain(
+        `Error: Bugsee: incident ${id} is unrecoverable — the upload did not complete, nothing was durably staged, and its report marker could not be persisted.`,
+      );
+    });
+  });
+
+  // The marker / lifecycle / durable-queue KEY is the client's own, one per SUBMISSION. A request's own id is not unique: two Electron
+  // renderers may forward the same one, a `before` may return a fixed id, a provider may fire one object twice. Sharing a key shared ONE
+  // marker, so the first to settle removed the other's, and a crash then lost it.
+  describe('every submission is keyed by an id of its own', () => {
+    const held = () => {
+      const markers = new Map<string, ReportMarker>();
+      const store: ReportMarkerStore = {
+        put: (marker) => void markers.set(marker.request.id, marker),
+        list: () => [...markers.values()],
+        remove: (id) => void markers.delete(id),
+      };
+      const releases: Array<() => void> = [];
+      const enqueue = vi.fn<UploadPipeline['enqueue']>(
+        () => new Promise((resolve) => releases.push(() => resolve({ ok: true }))),
+      );
+      const uploadPipeline: UploadPipeline = { enqueue, flush: async () => true, drop: vi.fn() };
+      return { markers, store, releases, enqueue, uploadPipeline };
+    };
+    const summaries = (markers: Map<string, ReportMarker>): string[] =>
+      [...markers.values()].map((m) => String(m.request.report.summary)).sort();
+
+    const run = async (
+      submit: (
+        fire: (r: ReportingRequest) => void,
+        client: ReturnType<typeof createClient>,
+      ) => void,
+      before?: ReportHandler['before'],
+    ) => {
+      const h = held();
+      const client = createClient({
+        uploadPipeline: h.uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        reportMarkers: { store: h.store, generation: 1 },
+      });
+      if (before !== undefined) client.setReportHandler({ before });
+      const events: Array<[string, unknown]> = [];
+      client.setLifecycleEventsListener((type, data) => events.push([type, data]));
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      submit(fire, client);
+      // Both are submitted (their markers written) and the first is uploading, held: a crash now must find BOTH.
+      await vi.waitFor(() => expect(h.enqueue).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(h.markers.size).toBeGreaterThanOrEqual(2));
+      const keys = [...h.markers.keys()];
+      return { ...h, client, events, keys };
+    };
+    const bundleKeysOf = (r: Awaited<ReturnType<typeof run>>): string[] =>
+      r.enqueue.mock.calls.map(([b]) => (b as IdentifiedBundle).reportId as string);
+    const assertBothSurviveUntilEachSettles = async (r: Awaited<ReturnType<typeof run>>) => {
+      expect(r.keys).toHaveLength(2); // two markers while both are in flight (a crash now recovers BOTH)
+      const [first] = bundleKeysOf(r);
+      expect(r.keys).toContain(first);
+      r.releases[0]?.();
+      await vi.waitFor(() => expect(r.enqueue).toHaveBeenCalledTimes(2));
+      const second = bundleKeysOf(r)[1] as string;
+      expect(second).not.toBe(first);
+      expect(r.keys).toContain(second);
+      await vi.waitFor(() => expect(r.markers.has(first as string)).toBe(false));
+      expect([...r.markers.keys()]).toEqual([second]); // the first to settle removed only its own
+      r.releases[1]?.();
+      await vi.waitFor(() => expect(r.markers.size).toBe(0));
+      const settledKeys = r.events
+        .filter(([type]) => type === LifecycleEvents.AfterReportUploaded)
+        .map(([, data]) => (data as { reportId: string }).reportId);
+      expect(settledKeys.sort()).toEqual([first as string, second].sort());
+    };
+
+    it('two forwarded reports carrying the SAME valid id keep two markers', async () => {
+      const r = await run((fire) => {
+        for (const summary of ['a', 'b']) {
+          const { source, report } = createReportingRequest({ source: { type: 'crash' }, summary });
+          fire({ id: 'renderer-7', source, report });
+        }
+      });
+      expect(summaries(r.markers)).toEqual(['a', 'b']);
+      expect(r.keys).not.toContain('renderer-7'); // a request's own id is never the key
+      await assertBothSurviveUntilEachSettles(r);
+    });
+
+    it('a `before` that returns a fixed id keeps a marker per report', async () => {
+      const r = await run(
+        (_fire, client) => {
+          void client.logException(new Error('a'));
+          void client.logException(new Error('b'));
+        },
+        (request) => ({ ...request, id: 'my-report' }),
+      );
+      expect(r.keys).toHaveLength(2);
+      expect(r.keys).not.toContain('my-report');
+      await assertBothSurviveUntilEachSettles(r);
+    });
+
+    it('ONE request object fired twice is two submissions, two keys', async () => {
+      const r = await run((fire) => {
+        const request = createReportingRequest({ source: { type: 'crash' }, summary: 'same' });
+        fire(request);
+        fire(request);
+      });
+      expect(summaries(r.markers)).toEqual(['same', 'same']);
+      await assertBothSurviveUntilEachSettles(r);
+    });
+
+    it('a `before` returning ONE object for two uploads keeps a key per upload', async () => {
+      const shared = createReportingRequest({ source: { type: 'code_upload' }, summary: 'fixed' });
+      const r = await run(
+        (_fire, client) => {
+          void client.upload({ summary: 'x' });
+          void client.upload({ summary: 'y' });
+        },
+        () => shared,
+      );
+      expect(summaries(r.markers)).toEqual(['fixed', 'fixed']);
+      await assertBothSurviveUntilEachSettles(r);
+    });
+
+    it('ONE object submitted again AFTER it settled gets a fresh key (its retained blob may still be named by the old one)', async () => {
+      const h = held();
+      const client = createClient({
+        uploadPipeline: h.uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        reportMarkers: { store: h.store, generation: 1 },
+      });
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      const request = createReportingRequest({ source: { type: 'crash' }, summary: 'again' });
+      fire(request);
+      await vi.waitFor(() => expect(h.enqueue).toHaveBeenCalledTimes(1));
+      h.releases[0]?.();
+      await vi.waitFor(() => expect(h.markers.size).toBe(0));
+      fire(request);
+      await vi.waitFor(() => expect(h.enqueue).toHaveBeenCalledTimes(2));
+      const [first, second] = h.enqueue.mock.calls.map(([b]) => (b as IdentifiedBundle).reportId);
+      expect(second).not.toBe(first);
+      expect([...h.markers.keys()]).toEqual([second]);
+    });
+
+    it('a key is never reused: not by the same id on the next launch, not by a later submission', async () => {
+      const seen = new Set<string>();
+      for (let launch = 0; launch < 3; launch += 1) {
+        const r = await run((fire) => {
+          fire(createReportingRequest({ source: { type: 'crash' }, id: 'fixed', summary: 'a' }));
+          fire(createReportingRequest({ source: { type: 'crash' }, id: 'fixed', summary: 'b' }));
+        });
+        for (const key of r.keys) {
+          expect(seen.has(key)).toBe(false);
+          seen.add(key);
+        }
+        for (const release of r.releases) release();
+      }
+      expect(seen.size).toBe(6);
+    });
   });
 
   it('snapshots a DETECTION report at submit too', async () => {
@@ -1512,7 +2311,8 @@ describe('createClient — capture-recovery markers', () => {
     const marker = put.mock.calls[0]?.[0] as ReportMarker;
     expect(marker.generation).toBe(42);
     expect(marker.attributes).toEqual({ k: 1 }); // incident-time global attributes
-    expect(marker.userIdentifier).toBe('u@e.com');
+    expect(marker.userIdentifier).toBeNull(); // the report carries the email (round 14): recovery never adds one back
+    expect(marker.request.report.email).toBe('u@e.com');
     expect(marker.request.report.summary).toBe('boom');
     // put happened before the bundle was enqueued (so a crash during assembly still leaves the marker).
     expect(
@@ -1537,8 +2337,9 @@ describe('createClient — capture-recovery markers', () => {
     fire(createReportingRequest({ source: { type: 'crash' }, id: 'det-1' }));
 
     expect(put).toHaveBeenCalledTimes(1);
-    expect((put.mock.calls[0]?.[0] as ReportMarker).generation).toBe(7);
-    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith('det-1')); // cleared on settle
+    const marker = put.mock.calls[0]?.[0] as ReportMarker;
+    expect(marker.generation).toBe(7);
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(marker.request.id)); // cleared on settle, by its key
   });
 
   it('a marker put failure routes to onError and the report still proceeds', async () => {
@@ -1695,9 +2496,12 @@ describe('createClient — capture-recovery markers', () => {
 
     it('the call site comes BEFORE a linked cause (React linkComponentStack): the cause no longer suppresses it', async () => {
       const error = withStack(undefined);
-      (error as { cause?: unknown }).cause = Object.assign(new Error('React component stack:'), {
-        stack: 'React component stack:\n    in Player\n    in BugseeErrorBoundary',
-      });
+      attachDisplayOnlyContext(
+        error,
+        Object.assign(new Error('React component stack:'), {
+          stack: 'React component stack:\n    in Player\n    in BugseeErrorBoundary',
+        }),
+      );
       const description = (await run(error)) ?? '';
       expect(description.startsWith('    at startPlayback (https://app.test/p.js:4:2)')).toBe(true);
       expect(description).toContain('Caused by: React component stack:');
@@ -2413,6 +3217,164 @@ describe('createClient — logException', () => {
     expect(request.report.description).toContain('in Widget'); // the component stack travels with the report
   });
 
+  it('describes context an adapter attached beside the error (attachDisplayOnlyContext) as the LAST Caused by, after the real chain', async () => {
+    const { client, report } = withTrigger();
+    const shared = new Error('offline');
+    shared.stack = 'Error: offline\n    at net (/a.js:9:9)';
+    const err = new Error('render failed', { cause: shared });
+    err.stack = 'Error: render failed\n    at render (/a.js:1:1)';
+    const context = new Error('React component stack:');
+    context.stack = 'React component stack:\n    in Widget';
+    attachDisplayOnlyContext(err, context);
+    await client.logException(err);
+    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.description).toBe(
+      'Error: render failed\n    at render (/a.js:1:1)\nCaused by: Error: offline\n    at net (/a.js:9:9)\nCaused by: React component stack:\n    in Widget',
+    );
+    // the shared cause, reported later on its own, says nothing of the component
+    await client.logException(shared);
+    expect((report.mock.calls[1]?.[0] as ReportingRequest).report.description).toBe(
+      'Error: offline\n    at net (/a.js:9:9)',
+    );
+  });
+
+  // A context applies to the report it was attached for. The application reuses error instances (a module-level `offline`), so a
+  // context left on one would show a component's stack on a later, unrelated report through it.
+  describe('a context applies only to the report it was attached for', () => {
+    const reusable = (): Error => {
+      const err = new Error('offline');
+      err.stack = 'Error: offline\n    at net (/a.js:9:9)';
+      return err;
+    };
+    const stackOf = (text: string): Error => {
+      const context = new Error('React component stack:');
+      context.stack = `React component stack:${text}`;
+      return context;
+    };
+    const lastLink = (crash: CrashJson | undefined) => {
+      let link = crash?.exception;
+      while (link?.cause !== undefined) link = link.cause;
+      return [link?.reason, link?.display_only];
+    };
+
+    it('reported through logException it carries it (crash.json and description); the same instance later reported by a detection provider does not', async () => {
+      const { client, report } = withTrigger();
+      const reused = reusable();
+      attachDisplayOnlyContext(reused, stackOf('\n    in Widget'));
+      await client.logException(reused);
+      const request = report.mock.calls[0]?.[0] as ReportingRequest;
+      expect(request.report.description).toContain(
+        'Caused by: React component stack:\n    in Widget',
+      );
+      expect(lastLink(request.report.crash as CrashJson)).toEqual(['React component stack:', true]);
+      // what every detection provider (window error, unhandled rejection) builds for the instance thrown again
+      expect(lastLink(buildCrashJson(reused))).toEqual(['offline', undefined]);
+    });
+
+    it('a logException that files nothing (the instance deduped, the client stopped) still takes it, so no later report shows it', async () => {
+      const { client, report } = withTrigger();
+      const reused = reusable();
+      await client.logException(reused);
+      attachDisplayOnlyContext(reused, stackOf('\n    in SecondComponent')); // the boundary reports the instance again
+      await expect(client.logException(reused)).resolves.toEqual({ ok: false }); // instance dedup
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(lastLink(buildCrashJson(reused))).toEqual(['offline', undefined]);
+      // a STOPPED client: `withTrigger()` never launches, and stop() on a client that never launched changes nothing, so it is
+      // launched first; the report after stop is then really the stopped no-op
+      const late = reusable();
+      client.launch();
+      await client.stop();
+      attachDisplayOnlyContext(late, stackOf('\n    in AfterStop'));
+      await expect(client.logException(late)).resolves.toEqual({ ok: false });
+      expect(report).toHaveBeenCalledTimes(1); // nothing filed after stop
+      expect(lastLink(buildCrashJson(late))).toEqual(['offline', undefined]);
+    });
+
+    it("an adapter's explicit displayContext (each report carries its own) is the one shown, never another component's attached later", async () => {
+      const { client, report } = withTrigger();
+      const err = reusable();
+      const own = Object.assign(new Error('stack of A'), {
+        stack: 'stack of A\n    in ComponentA',
+      });
+      const other = Object.assign(new Error('stack of B'), {
+        stack: 'stack of B\n    in ComponentB',
+      });
+      attachDisplayOnlyContext(err, other); // attached after A's report was held
+      await asInternalClient(client).logException(err, { displayContext: own });
+      const request = report.mock.calls[0]?.[0] as ReportingRequest;
+      expect(request.report.description).toBe(
+        'Error: offline\n    at net (/a.js:9:9)\nCaused by: stack of A\n    in ComponentA',
+      );
+      expect(lastLink(request.report.crash as CrashJson)).toEqual(['stack of A', true]);
+      expect(lastLink(buildCrashJson(err))).toEqual(['offline', undefined]); // B was taken with the report
+    });
+
+    it('an explicit displayContext that is not an Error is ignored (the attached one is used)', async () => {
+      const { client, report } = withTrigger();
+      const err = reusable();
+      attachDisplayOnlyContext(err, stackOf('\n    in Attached'));
+      await asInternalClient(client).logException(err, {
+        displayContext: 'not an error' as unknown as Error,
+      });
+      expect((report.mock.calls[0]?.[0] as ReportingRequest).report.description).toContain(
+        'in Attached',
+      );
+    });
+  });
+
+  it('attached context alone makes a description, and it never pushes a real cause out (it is shown only while the chain has room)', async () => {
+    const { client, report } = withTrigger();
+    const bare = new Error('no stack');
+    bare.stack = undefined;
+    const context = new Error('ctx');
+    context.stack = 'ctx stack';
+    attachDisplayOnlyContext(bare, context);
+    await client.logException(bare);
+    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.description).toBe(
+      'Caused by: ctx stack',
+    );
+    const head = new Error('h');
+    head.stack = 'h';
+    let tail = head;
+    for (let i = 1; i <= 5; i++) {
+      const next = new Error(`c${i}`);
+      next.stack = `c${i}`;
+      tail.cause = next;
+      tail = next;
+    }
+    attachDisplayOnlyContext(head, context);
+    await client.logException(head);
+    expect((report.mock.calls[1]?.[0] as ReportingRequest).report.description).toBe(
+      'h\nCaused by: c1\nCaused by: c2\nCaused by: c3\nCaused by: c4\nCaused by: c5',
+    );
+    const four = new Error('h4');
+    four.stack = 'h4';
+    let t4 = four;
+    for (let i = 1; i <= 4; i++) {
+      const next = new Error(`d${i}`);
+      next.stack = `d${i}`;
+      t4.cause = next;
+      t4 = next;
+    }
+    attachDisplayOnlyContext(four, context);
+    await client.logException(four);
+    expect((report.mock.calls[2]?.[0] as ReportingRequest).report.description).toBe(
+      'h4\nCaused by: d1\nCaused by: d2\nCaused by: d3\nCaused by: d4\nCaused by: ctx stack',
+    );
+  });
+
+  it('attached context that is already a link of the chain is described once', async () => {
+    const { client, report } = withTrigger();
+    const inner = new Error('inner');
+    inner.stack = 'inner stack';
+    const err = new Error('outer', { cause: inner });
+    err.stack = 'outer stack';
+    attachDisplayOnlyContext(err, inner);
+    await client.logException(err);
+    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.description).toBe(
+      'outer stack\nCaused by: inner stack',
+    );
+  });
+
   it('falls back to the cause message when the cause has no stack, and renders a non-Error cause as the last link', async () => {
     const { client, report } = withTrigger();
     const noStack = new Error('inner');
@@ -2581,7 +3543,7 @@ describe('createClient — logException', () => {
     });
   });
 
-  it('reports an Error whose name and message getters throw (summary falls back to empty), and does not throw', async () => {
+  it('reports an Error whose name and message getters throw (summary falls back to its class), and does not throw', async () => {
     const { client, report } = withTrigger();
     const hostile = new Error('x');
     for (const key of ['name', 'message']) {
@@ -2592,7 +3554,7 @@ describe('createClient — logException', () => {
       });
     }
     await expect(client.logException(hostile)).resolves.toEqual({ ok: true });
-    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.summary).toBe('');
+    expect((report.mock.calls[0]?.[0] as ReportingRequest).report.summary).toBe('Error');
   });
 
   it('treats an Error from another realm as an Error: its stack ships and no call-site frames are invented', async () => {
@@ -2892,6 +3854,24 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
     const drained = await createCaptureExporter(store).drain();
     expect(drained.size).toBe(0);
     expect(await client.logException(new Error('again'))).toEqual({ ok: false }); // no-op
+  });
+
+  it('a logException in the kill-state files nothing and still takes the context attached for it', async () => {
+    const { client, enqueue } = killClient({
+      enqueue: vi.fn(async () => ({ ok: false, error: fatal() })),
+    });
+    client.launch();
+    await client.logException(new Error('boom')); // → kill
+    const late = new Error('offline');
+    late.stack = 'Error: offline\n    at net (/a.js:9:9)';
+    const context = new Error('React component stack:');
+    context.stack = 'React component stack:\n    in AfterKill';
+    attachDisplayOnlyContext(late, context);
+    await expect(client.logException(late)).resolves.toEqual({ ok: false });
+    expect(enqueue).toHaveBeenCalledTimes(1); // nothing filed after the kill
+    let link = buildCrashJson(late).exception;
+    while (link?.cause !== undefined) link = link.cause;
+    expect([link?.reason, link?.display_only]).toEqual(['offline', undefined]);
   });
 
   it('fires onError exactly once even when multiple fatal reports settle', async () => {
@@ -3242,6 +4222,47 @@ describe('createClient — per-tenant capture isolation', () => {
     expect(text).not.toContain('SECRET-OF-A');
   });
 
+  // Round 20: an owner the application broke (not a string, a throwing getter) is NO owner, on the write and on the drain alike: the
+  // entries land in the default partition, the report (and a prepared upload) drains the default partition only, never another
+  // tenant's, and the report is still sent.
+  it('an owner that is not a string or cannot be read is no owner: default partition only, report sent', async () => {
+    let current: unknown;
+    const store = createPartitionedCaptureStore({
+      createPartition: () => createMemoryCaptureStore(),
+    });
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      captureStore: store,
+      contextProvider: { getCurrent: () => current as RequestContext },
+    });
+    current = { contextId: 'ca', owner: 'tenant-A' };
+    client.log('SECRET-OF-A');
+    current = { contextId: 'cx', owner: { id: 'x' } };
+    client.log('BROKEN-OWNER-LOG');
+    current = Object.defineProperty({ contextId: 'cy' }, 'owner', {
+      get() {
+        throw new Error('owner getter');
+      },
+    });
+    client.log('THROWING-OWNER-LOG');
+    await expect(client.logException(new Error('boom'))).resolves.toEqual({ ok: true });
+    current = { contextId: 'cx', owner: 42 };
+    await client.prepareUpload()?.send({ summary: 'prepared' });
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    for (const call of enqueue.mock.calls) {
+      const files = unzipSync((call[0] as { body: Uint8Array }).body) as Record<string, Uint8Array>;
+      const text = Object.values(files)
+        .map((b) => strFromU8(b))
+        .join('\n');
+      expect(text).toContain('BROKEN-OWNER-LOG');
+      expect(text).toContain('THROWING-OWNER-LOG');
+      expect(text).not.toContain('SECRET-OF-A');
+    }
+  });
+
   it('with no owners in play, the bundle still carries everything (single-tenant unchanged)', async () => {
     const store = createPartitionedCaptureStore({
       createPartition: () => createMemoryCaptureStore(),
@@ -3377,36 +4398,6 @@ describe('createClient — upload (manual report)', () => {
     ).toEqual(['ok']);
   });
 
-  // An `async` onError (or one returning any thenable) that rejects: the rejection is absorbed, never unhandled in the host.
-  it('an onError that REJECTS: the diagnostic is told, and no rejection is left unhandled', async () => {
-    const unhandled: unknown[] = [];
-    const listen = (reason: unknown): void => void unhandled.push(reason);
-    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
-    proc.on('unhandledRejection', listen);
-    try {
-      const { uploadPipeline } = fakeUpload();
-      // A plain function, not `vi.fn`: a mock attaches its own handlers to the promise it returns (`settledResults`).
-      const told: unknown[] = [];
-      const onError = async (e: unknown): Promise<void> => {
-        told.push(e);
-        throw new Error('async sink');
-      };
-      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
-      client.setReportHandler({
-        after: () => {
-          throw new Error('after boom');
-        },
-      });
-      const result = await client.upload({ summary: 'x' });
-      expect(result.ok).toBe(true);
-      expect(told).toEqual([expect.objectContaining({ message: 'after boom' })]);
-      await later(20);
-      expect(unhandled).toEqual([]);
-    } finally {
-      proc.off('unhandledRejection', listen);
-    }
-  });
-
   it('delivers the report for a plain-JS attachment with a non-string fileName', async () => {
     const { uploadPipeline, enqueue } = fakeUpload();
     const onError = vi.fn();
@@ -3514,7 +4505,8 @@ describe('createClient — upload (manual report)', () => {
     expect(recovered.report.userAttachments?.map((a) => a.name)).toEqual(['late.bin']);
     expect(last.attributes).toEqual(markers[0]?.attributes);
     expect(last.attributes).toEqual({ k: 1 });
-    expect(last.userIdentifier).toBe('u@e.com');
+    expect(last.userIdentifier).toBeNull();
+    expect(recovered.report.email).toBe('u@e.com');
     expect(markers[0]?.request.report.summary).toBe('original'); // what was persisted FIRST
   });
 
@@ -3904,12 +4896,13 @@ describe('createClient — upload (manual report)', () => {
     client.setReportHandler({
       before: (request) => {
         Object.freeze(request.report);
-        // Throws on the FIRST enumeration only (the limit step); encodable afterwards.
+        // Throws on the first TWO enumerations: the settling of its lists (round 17: it copies a report that refuses the write) and the
+        // limit step; encodable afterwards.
         let calls = 0;
         const flaky = new Proxy(request.report, {
           ownKeys: (target) => {
             calls += 1;
-            if (calls === 1) throw new Error('flaky ownKeys');
+            if (calls <= 2) throw new Error('flaky ownKeys');
             return Reflect.ownKeys(target);
           },
         });
@@ -4193,6 +5186,53 @@ describe('createClient — prepareUpload (capture frozen at preparation)', () =>
       email: 'a@b.co',
     });
     expect((request.source as { type: string }).type).toBe('code_dialog');
+  });
+
+  // A `before` returning ONE fixed object makes the second submission a copy: the frozen capture must ride on the copy that is sent,
+  // not on the object that was already sent once (whose capture the second report would otherwise never see: it drained live).
+  it('two prepared uploads through a `before` returning one fixed object each send their own frozen window', async () => {
+    const { client, enqueue, log } = setup();
+    const fixed = createReportingRequest({ source: { type: 'code_dialog' }, summary: 'fixed' });
+    client.setReportHandler({ before: () => fixed });
+    const logsOf = (call: number): string[] => {
+      const raw = unzipSync((enqueue.mock.calls[call]?.[0] as Bundle).body as Uint8Array)[
+        'logs.json'
+      ];
+      return raw === undefined
+        ? []
+        : (JSON.parse(strFromU8(raw)) as Array<{ msg: string }>).map((e) => e.msg);
+    };
+
+    log('A-window', 1);
+    const a = client.prepareUpload();
+    await a?.send({ summary: 'a' });
+    log('B-window', 2);
+    const b = client.prepareUpload();
+    log('live', 3);
+    await b?.send({ summary: 'b' });
+
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect([logsOf(0), logsOf(1)]).toEqual([['A-window'], ['A-window', 'B-window']]);
+  });
+
+  // Review on #346: the second submission of a fixed object is a copy that shares NO nested value with the first: an `after` that edits
+  // the attributes (or a list, the crash) of one never reaches the other, whenever the first is assembled.
+  it('two uploads through a `before` returning one fixed object: an `after` editing a nested value edits only its own submission', async () => {
+    const { client, enqueue } = setup();
+    const fixed = createReportingRequest({ source: { type: 'code_dialog' } });
+    fixed.report.attributes = { k: 0 };
+    let n = 0;
+    client.setReportHandler({
+      before: () => fixed,
+      after: (r) => {
+        (r.report.attributes as Record<string, unknown>).k = ++n;
+      },
+    });
+    await client.prepareUpload()?.send();
+    await client.prepareUpload()?.send();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    // The first submission IS the fixed object: the second one's edit never reached it.
+    expect(fixed.report.attributes).toEqual({ k: 1 });
   });
 
   it('runs the report handler at send time, and a veto still vetoes', async () => {
@@ -4677,6 +5717,37 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     expect(put).toHaveBeenCalledTimes(1);
   });
 
+  // A forwarded request (Electron's main sends a renderer's JSON as it is) can say "absent" with null. The matcher threw on it, the
+  // filter failed open, and a report the application asked to drop was sent.
+  it('drops a detected crash carrying JSON nulls (crash: null, summary: null) that a rule matches, without an error', async () => {
+    const { client, enqueue, put, onError } = ignoring(['Script error']);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    const bySummary = createReportingRequest({
+      source: { type: 'crash' },
+      summary: 'Script error.',
+    });
+    Object.assign(bySummary.report, { crash: null });
+    const byReason = createReportingRequest({ source: { type: 'crash' } });
+    Object.assign(byReason.report, {
+      summary: null,
+      crash: {
+        exception_type: 'error',
+        ndkCrash: false,
+        handled: false,
+        exception: { name: 'Error', reason: 'Script error.', frames: [] },
+      },
+    });
+    fire(bySummary);
+    fire(byReason);
+    fire(createReportingRequest({ source: { type: 'crash' }, summary: 'kept' }));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.summary).toBe('kept');
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('never drops an explicit upload (a bug report) even when its summary matches', async () => {
     const { client, enqueue } = ignoring(['boom']);
     await client.upload({ summary: 'boom' });
@@ -4718,7 +5789,8 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
   });
 
   it('FAILS OPEN: a throwing ignore is reported and the report is sent', async () => {
-    const { client, enqueue, onError } = ignoring([]);
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
     const boom = new Error('filter bug');
     client.setReportHandler({
       ignore: () => {
@@ -4740,16 +5812,187 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     expect(before).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps `before` fail-closed: a throwing scrubber drops the report', async () => {
-    const { client, enqueue, onError } = ignoring([]);
+  it('`before` FAILS OPEN: a throwing scrubber is told (the throw, then what was sent) and the report is SENT with its in-place edits', async () => {
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
     client.setReportHandler({
-      before: () => {
+      before: (r) => {
+        r.report.summary = 'half scrubbed';
         throw new Error('scrubber bug');
       },
     });
-    expect(await client.logException(new Error('x'))).toEqual({ ok: false });
-    expect(enqueue).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(await client.logException(new Error('x'))).toMatchObject({ ok: true });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.summary).toBe('half scrubbed');
+    expect(onError.mock.calls.map(([e]) => String(e))).toEqual([
+      'Error: scrubber bug',
+      'Error: ReportHandler.before threw: the report was sent as the request stood when it threw',
+    ]);
+  });
+
+  // Round 13 (privacy): a repair put back, from the request as it was, fields a scrubber had replaced or removed. What is sent is built
+  // from what the scrubber produced; a field that fails its check is left out or emptied. Real assembly: the whole bundle is searched.
+  describe('a scrubbing `before` that returns something broken never sends what it scrubbed (REAL assembly)', () => {
+    const R = '[R]';
+    type Crash = { exception: Record<string, unknown> };
+    const redact = (crash: unknown): unknown =>
+      crash && {
+        ...(crash as Crash),
+        exception: { ...(crash as Crash).exception, reason: R, frames: [] },
+      };
+    const w = (r: ReportingRequest): Record<string, unknown> =>
+      r.report as unknown as Record<string, unknown>;
+    const cases: Array<[string, (r: ReportingRequest) => unknown]> = [
+      [
+        'a copy whose attributes are a list',
+        (r) => ({
+          ...r,
+          report: { ...r.report, summary: R, crash: redact(r.report.crash), attributes: ['x'] },
+        }),
+      ],
+      [
+        'a copy whose labels are null',
+        (r) => ({
+          ...r,
+          report: { ...r.report, summary: R, crash: redact(r.report.crash), labels: null },
+        }),
+      ],
+      [
+        'a copy without signatures',
+        (r) => ({
+          id: r.id,
+          source: r.source,
+          report: {
+            id: r.report.id,
+            type: r.report.type,
+            severity: r.report.severity,
+            labels: r.report.labels,
+            attributes: {},
+            summary: R,
+          },
+        }),
+      ],
+      [
+        'a copy without its type',
+        (r) => {
+          const { type: _t, ...rest } = r.report;
+          return { ...r, report: { ...rest, summary: R, crash: redact(rest.crash) } };
+        },
+      ],
+      [
+        'a copy whose labels are a Set',
+        (r) => ({
+          ...r,
+          report: {
+            ...r.report,
+            summary: R,
+            crash: redact(r.report.crash),
+            labels: new Set(['a']),
+          },
+        }),
+      ],
+      [
+        'in place, the crash set to a string',
+        (r) => {
+          w(r).summary = R;
+          w(r).crash = '[REDACTED]';
+          return r;
+        },
+      ],
+      [
+        'in place, the crash set to false',
+        (r) => {
+          w(r).summary = R;
+          w(r).crash = false;
+          return r;
+        },
+      ],
+      [
+        'in place, the summary set to 0',
+        (r) => {
+          w(r).summary = 0;
+          w(r).crash = redact(r.report.crash);
+          return r;
+        },
+      ],
+      [
+        'in place, the report replaced by a scrubbed one with broken labels',
+        (r) => {
+          (r as unknown as Record<string, unknown>).report = {
+            ...r.report,
+            summary: R,
+            crash: redact(r.report.crash),
+            labels: 1,
+          };
+          return r;
+        },
+      ],
+      [
+        'a frozen copy, scrubbed, with broken signatures',
+        (r) =>
+          Object.freeze({
+            ...r,
+            report: Object.freeze({
+              ...r.report,
+              summary: R,
+              crash: redact(r.report.crash),
+              signatures: 'x',
+            }),
+          }),
+      ],
+    ];
+    it.each(
+      cases,
+    )('%s: sent, told once, and the secret is nowhere in the bundle', async (_name, before) => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const onError = vi.fn();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      // `logException` writes the stack (with the message) into the description: every case scrubs it first, in place, so the copies
+      // carry the scrubbed one. The oracle is what the scrubber REPLACED.
+      client.setReportHandler({
+        before: ((r: ReportingRequest) => {
+          r.report.description = R;
+          return before(r);
+        }) as never,
+      });
+      await expect(client.logException(new Error('card 4111-SECRET-PII'))).resolves.toEqual({
+        ok: true,
+      });
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      const files = unzipSync((enqueue.mock.calls[0]?.[0] as Bundle).body as Uint8Array);
+      for (const [name, bytes] of Object.entries(files)) {
+        expect(strFromU8(bytes), name).not.toContain('SECRET');
+      }
+      // The wire types (the contract itself is checked by instrumentation-tests' before-leak fuzz, which can load the schema).
+      const json = JSON.parse(strFromU8(files['request.json'] as Uint8Array));
+      expect(typeof json.summary).toBe('string');
+      expect(['crash', 'error', 'bug']).toContain(json.type);
+      for (const key of ['labels', 'signatures']) {
+        if (key in json) expect(Array.isArray(json[key])).toBe(true);
+      }
+      expect(
+        onError.mock.calls.filter(([e]) => /ReportHandler\.before/.test(String(e))),
+      ).toHaveLength(1);
+    });
+  });
+
+  it('`before` that throws AFTER breaking a field in place: SENT, the field emptied (never restored), the throw told with what was sent', async () => {
+    const onError = vi.fn();
+    const { client, enqueue } = ignoring([], onError);
+    client.setReportHandler({
+      before: (r) => {
+        r.report.summary = 'half scrubbed';
+        (r.report as unknown as Record<string, unknown>).signatures = 5;
+        throw new Error('scrubber bug');
+      },
+    });
+    expect(await client.logException(new Error('x'))).toMatchObject({ ok: true });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.summary).toBe('half scrubbed');
+    expect(onError.mock.calls.map(([e]) => String(e))).toEqual([
+      'Error: scrubber bug',
+      'Error: ReportHandler.before threw: the report was sent as the request stood when it threw',
+    ]);
   });
 
   it('a hostile report (throwing summary getter) is reported by the ignore step and still sent', async () => {
@@ -4891,7 +6134,11 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     client.setReportHandler(handler as never);
     await client.logException(new Error('b'));
     expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'getter' }));
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'ReportHandler cannot be read (getter): reports are sent without it',
+      }),
+    );
   });
 
   it('a request that cannot be classified is not handed to ignore() either', async () => {
@@ -4957,5 +6204,2167 @@ describe('createClient — report filtering (ignoreErrors + ReportHandler.ignore
     });
     await client.logException(new Error('x'));
     expect(seen).toEqual(['low']);
+  });
+});
+
+describe('createClient — flood control of DETECTED reports (limitDetectedReports)', () => {
+  const identical = (summary = 'NS_ERROR_NOT_INITIALIZED') =>
+    createReportingRequest({
+      source: { type: 'crash', mechanism: 'uncaught' },
+      summary,
+      crash: {
+        exception_type: 'error',
+        ndkCrash: false,
+        handled: false,
+        exception: {
+          name: 'NS_ERROR_NOT_INITIALIZED',
+          frames: [{ trace: 'at <NS_ERROR_NOT_INITIALIZED>', user: true }],
+        },
+      },
+    });
+
+  /** A DETECTED error report (mechanism unhandledrejection) without crash.json: keyed by its summary. */
+  const detected = (summary: string, description?: string) =>
+    createReportingRequest({
+      source: { type: 'error', mechanism: 'unhandledrejection' },
+      summary,
+      ...(description !== undefined ? { description } : {}),
+    });
+
+  const flooding = (
+    host: Record<string, unknown> = {},
+    extra: Partial<NonNullable<Parameters<typeof createClient>[0]>> = {},
+  ) => {
+    const onError = vi.fn();
+    const resolved = resolveLaunchOptions(host, COMMON_OPTION_DEFINITIONS, onError);
+    const upload = fakeUpload();
+    const markers = fakeMarkers();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      launchOptions: resolved.options,
+      detectedReportLimit: host.limitDetectedReports,
+      reportMarkers: { store: markers.store, generation: 1 },
+      onError,
+      ...extra,
+    });
+    const { provider, fire } = capturingDetector('flood');
+    client.addDetectionProvider(provider);
+    client.launch();
+    return { client, fire, onError, ...upload, ...markers };
+  };
+
+  it('400 identical detected crashes build 5 reports, not 400; the drop is reported once', async () => {
+    const flooded = flooding();
+    const { fire, enqueue, put, onError } = flooded;
+    const { client } = flooded;
+    for (let i = 0; i < 400; i++) fire(identical());
+    await client.flush(); // every admitted report has been assembled and handed to the pipeline
+    expect(enqueue).toHaveBeenCalledTimes(5);
+    expect(put).toHaveBeenCalledTimes(5); // no recovery marker for a dropped report either
+    const flood = onError.mock.calls.filter(([e]) => /flood control/i.test(String(e)));
+    expect(flood).toHaveLength(1);
+  });
+
+  it('the next report that gets through says how many were dropped before it', async () => {
+    const { fire, enqueue } = flooding();
+    for (let i = 0; i < 12; i++) fire(identical());
+    fire(identical('other summary, same signature'));
+    fire(detected('different'));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(6));
+    const last = (enqueue.mock.calls[5]?.[0] as Bundle).request;
+    expect(last.summary).toBe('different');
+    expect(last.description).toBe(
+      'Not sent (flood control): 8 detected reports since the previous detected report sent.',
+    );
+  });
+
+  it('the drop note is appended to an existing description, and `before` sees it', async () => {
+    const { client, fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 1 } });
+    const seen: Array<string | undefined> = [];
+    client.setReportHandler({
+      before: (r) => {
+        seen.push(r.report.description);
+        return r;
+      },
+    });
+    fire(identical());
+    fire(identical());
+    fire(detected('x', 'own text'));
+    fire(identical()); // dropped again
+    fire(detected('y', ''));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(3));
+    expect(seen).toEqual([
+      undefined,
+      'own text\nNot sent (flood control): 1 detected report since the previous detected report sent.',
+      'Not sent (flood control): 1 detected report since the previous detected report sent.', // an empty one is replaced, no blank line
+    ]);
+  });
+
+  // A forwarded renderer report is JSON: its absent description may arrive as null, which is absent, not the text "null".
+  it('the drop note replaces a null description; a report sent with a null description has none on the wire', async () => {
+    const { fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 1 } });
+    const nulled = (summary: string) => {
+      const r = detected(summary);
+      (r.report as unknown as Record<string, unknown>).description = null;
+      return r;
+    };
+    fire(nulled('first'));
+    fire(identical());
+    fire(identical()); // dropped
+    fire(nulled('carrier'));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(3));
+    const wire = enqueue.mock.calls.map((c) => (c[0] as Bundle).request);
+    expect('description' in (wire[0] as object)).toBe(false);
+    expect(wire[2]?.description).toBe(
+      'Not sent (flood control): 1 detected report since the previous detected report sent.',
+    );
+  });
+
+  it('a report that cannot take the note (a throwing description setter) is still sent; the failure is reported', async () => {
+    const { fire, enqueue, onError } = flooding({ limitDetectedReports: { perSignature: 1 } });
+    fire(identical());
+    fire(identical());
+    const locked = detected('locked');
+    const refusal = new TypeError('read-only description');
+    Object.defineProperty(locked.report, 'description', {
+      get: () => undefined,
+      set: () => {
+        throw refusal;
+      },
+    });
+    fire(locked);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+    expect((enqueue.mock.calls[1]?.[0] as Bundle).request.summary).toBe('locked');
+    expect(onError).toHaveBeenCalledWith(refusal);
+  });
+
+  it('an IGNORED report (ignoreErrors) spends no budget', async () => {
+    const { client, fire, enqueue } = flooding({
+      ignoreErrors: ['noise'],
+      limitDetectedReports: { maxReports: 2 },
+    });
+    for (let i = 0; i < 10; i++) fire(detected(`noise ${i}`));
+    fire(detected('a'));
+    fire(detected('b'));
+    fire(detected('c'));
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect((enqueue.mock.calls[1]?.[0] as Bundle).request.summary).toBe('b');
+  });
+
+  it('limitDetectedReports: false turns the per-signature budget and the long-window cap off', async () => {
+    const { fire, enqueue } = flooding({ limitDetectedReports: false });
+    for (let i = 0; i < 30; i++) fire(identical());
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(30));
+  });
+
+  it('a detected report the FULL report queue refuses is not committed: no marker, counted, told once, noted on the next one sent', async () => {
+    // Assembly is synchronous, but the first report holds the queue until its upload settles: 1 assembling + 100 queued, then full.
+    const { client, fire, enqueue, put, onError } = flooding({
+      limitDetectedReports: { maxReports: 1000 },
+    });
+    const verdicts = Array.from({ length: 150 }, (_, i) => fire(detected(`distinct ${i}`)));
+    expect(verdicts.filter((v) => v === false)).toHaveLength(49); // the sink says "not taken" for each refused one
+    expect(put).toHaveBeenCalledTimes(101); // no recovery marker for a report the queue refused
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(101);
+    const told = onError.mock.calls.filter(([e]) => /report queue is full/.test(String(e)));
+    expect(told).toHaveLength(1);
+    fire(detected('after the queue drained'));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(102));
+    expect((enqueue.mock.calls[101]?.[0] as Bundle).request.description).toBe(
+      'Not sent (flood control): 49 detected reports since the previous detected report sent.',
+    );
+  });
+
+  // Reports flood control does not limit keep the path they always had: the marker is written FIRST, and a full queue's overflow keeps
+  // it for the next launch to recover. Only a LIMITED detected report is refused up front (and then counted as a drop).
+  describe('a full queue and the reports flood control does not limit', () => {
+    const fillQueue = (fire: (r: ReturnType<typeof detected>) => unknown) => {
+      for (let i = 0; i < 101; i++) fire(detected(`fill ${i}`)); // 1 assembling + 100 queued: full
+    };
+    const hang = () =>
+      createReportingRequest({ source: { type: 'error', mechanism: 'hang' }, summary: 'AppHang' });
+    const bug = () =>
+      createReportingRequest({
+        source: { type: 'shake', mechanism: 'manual-dialog' },
+        type: 'bug',
+        summary: 'shake',
+      });
+
+    it.each([
+      [
+        'a MARKED detected report (the first process-fatal one)',
+        () => exemptFromFloodControl(detected('fatal')),
+      ],
+      ['a hang', hang],
+      ['a bug report', bug],
+    ])('%s: its marker is written and kept, and it is not counted as a dropped detected report', async (_label, make) => {
+      const { client, fire, put, remove, onError } = flooding({
+        limitDetectedReports: { maxReports: 1000 },
+      });
+      fillQueue(fire);
+      expect(put).toHaveBeenCalledTimes(101);
+      const request = make();
+      expect(fire(request)).toBe(true); // handed to the pipeline (which overflows it), not refused here
+      expect(put).toHaveBeenCalledTimes(102);
+      expect((put.mock.calls[101]?.[0] as ReportMarker).request.report.summary).toBe(
+        request.report.summary,
+      );
+      expect(request.report.summary).toBeTruthy();
+      await client.flush();
+      // Not retired: the overflow left it for the next launch's recovery.
+      expect(remove).not.toHaveBeenCalledWith(request.id);
+      expect(
+        onError.mock.calls.filter(([e]) => /report queue is full/.test(String(e))),
+      ).toHaveLength(0);
+      const verdict = fire(detected('after the queue drained'));
+      await client.flush();
+      expect(verdict).toBe(true);
+      const last = put.mock.calls.at(-1)?.[0] as ReportMarker;
+      expect(last.request.report.summary).toBe('after the queue drained');
+      // Nothing owed: the overflowed report was not counted as a dropped detected report.
+      expect(last.request.report.description ?? '').not.toContain('Not sent (flood control)');
+    });
+
+    it('with flood control OFF a detected report keeps that path too: written, then overflowed, never counted', async () => {
+      const { client, fire, put, enqueue, onError } = flooding({ limitDetectedReports: false });
+      const verdicts = Array.from({ length: 150 }, (_, i) => fire(detected(`distinct ${i}`)));
+      expect(verdicts.every((v) => v === true)).toBe(true);
+      expect(put).toHaveBeenCalledTimes(150); // every incident's marker, the overflowed ones included
+      await client.flush();
+      expect(enqueue).toHaveBeenCalledTimes(101);
+      expect(
+        onError.mock.calls.filter(([e]) => /report queue is full/.test(String(e))),
+      ).toHaveLength(0);
+    });
+  });
+
+  it('a refused report leaves the note it carried owed (it was never committed), and spends no budget', async () => {
+    const { client, fire, enqueue } = flooding({
+      limitDetectedReports: { perSignature: 1, maxReports: 1000 },
+    });
+    for (let i = 0; i < 101; i++) fire(detected(`fill ${i}`)); // 1 assembling + 100 queued: full
+    fire(detected('fill 0')); // dropped by its signature budget: 1 owed
+    const carrier = detected('carrier');
+    expect(fire(carrier)).toBe(false); // refused by the full queue
+    expect(carrier.report.description).toBe(
+      'Not sent (flood control): 1 detected report since the previous detected report sent.',
+    );
+    await client.flush();
+    fire(detected('carrier')); // its budget was never spent: admitted
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(102));
+    // The drop the refused report carried, and the refused report itself.
+    expect((enqueue.mock.calls[101]?.[0] as Bundle).request.description).toBe(
+      'Not sent (flood control): 2 detected reports since the previous detected report sent.',
+    );
+  });
+
+  it('a bag tunes it: perSignature 2', async () => {
+    const { client, fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 2 } });
+    for (let i = 0; i < 30; i++) fire(identical());
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('an invalid scalar keeps flood control ON (the safe side) and is reported', async () => {
+    const { client, fire, enqueue, onError } = flooding({ limitDetectedReports: 'off' });
+    for (let i = 0; i < 30; i++) fire(identical());
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(5);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('limitDetectedReports') }),
+    );
+  });
+
+  it.each([
+    ['flood control on', {}],
+    ['flood control off', { limitDetectedReports: false }],
+  ])("detected reports do NOT share logException's capture-storm limiter (%s): neither starves the other", async (_label, host) => {
+    const { client, fire, enqueue } = flooding(host, {
+      captureRateLimit: { limit: 3, windowMs: 60_000 },
+    });
+    for (let i = 0; i < 10; i++) fire(detected(`distinct ${i}`));
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(10); // beyond the storm limit of 3
+    for (const m of ['one', 'two', 'three']) {
+      expect(await client.logException(new Error(m))).toEqual({ ok: true }); // the app's own 3 still go
+    }
+    expect(await client.logException(new Error('four'))).toEqual({ ok: false }); // its own storm limit
+    fire(detected('after the storm'));
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(14);
+  });
+
+  it('logException of an Error with an empty message and name is summarised by its class, never as empty', async () => {
+    const { client, enqueue } = flooding();
+    const error = new TypeError('');
+    error.name = '';
+    await client.logException(error);
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.summary).toBe('TypeError');
+  });
+
+  it('logException is not flood-controlled by signature (its own dedupe + storm limiter only)', async () => {
+    const { client, enqueue } = flooding();
+    for (let i = 0; i < 8; i++) await client.logException(new Error('same'));
+    expect(enqueue).toHaveBeenCalledTimes(8);
+    expect(DETECTED_REPORT_LIMIT_OPTION_KEY).toBe('com.bugsee.option.js.limit-detected-reports');
+  });
+
+  it('without the option in launchOptions (a bare client) flood control is ON with the defaults', async () => {
+    const upload = fakeUpload();
+    const client = createClient({
+      uploadPipeline: upload.uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+    });
+    const { provider, fire } = capturingDetector('bare');
+    client.addDetectionProvider(provider);
+    client.launch();
+    for (let i = 0; i < 20; i++) fire(identical());
+    await client.flush();
+    expect(upload.enqueue).toHaveBeenCalledTimes(5);
+  });
+
+  describe("admission is committed only when the report is really sent (after the app's `before`)", () => {
+    it('a report the app VETOES spends no budget: the app dropping noise cannot exhaust the cap', async () => {
+      const { client, fire, enqueue } = flooding({
+        limitDetectedReports: { perSignature: 1, maxReports: 2 },
+      });
+      client.setReportHandler({
+        before: (r) => (r.report.summary?.startsWith('noise') === true ? null : r),
+      });
+      for (let i = 0; i < 20; i++) fire(detected(`noise ${i}`));
+      fire(detected('real a'));
+      fire(detected('real b'));
+      fire(detected('real c')); // the cap of 2 is spent by the two SENT
+      await client.flush();
+      expect(enqueue.mock.calls.map((c) => (c[0] as Bundle).request.summary)).toEqual([
+        'real a',
+        'real b',
+      ]);
+    });
+
+    it('a THROWING `before` (a veto, reported) spends no budget either', async () => {
+      const { client, fire, enqueue, onError } = flooding({
+        limitDetectedReports: { perSignature: 1 },
+      });
+      let throwing = true;
+      client.setReportHandler({
+        before: (r) => {
+          if (throwing) throw new Error('filter bug');
+          return r;
+        },
+      });
+      for (let i = 0; i < 3; i++) fire(identical());
+      throwing = false;
+      fire(identical()); // the signature budget of 1 was never spent
+      await client.flush();
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'filter bug' }));
+    });
+
+    it('when the report carrying the drop note is vetoed, the count rides on the next report sent', async () => {
+      const { client, fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 1 } });
+      client.setReportHandler({ before: (r) => (r.report.summary === 'vetoed' ? null : r) });
+      fire(identical());
+      fire(identical()); // dropped
+      fire(identical()); // dropped
+      fire(detected('vetoed')); // carries "2 dropped", never sent
+      fire(detected('sent'));
+      await client.flush();
+      const sent = enqueue.mock.calls.map((c) => (c[0] as Bundle).request);
+      expect(sent.map((r) => r.summary)).toEqual(['NS_ERROR_NOT_INITIALIZED', 'sent']);
+      expect(sent[1]?.description).toBe(
+        'Not sent (flood control): 2 detected reports since the previous detected report sent.',
+      );
+    });
+  });
+
+  describe('only DETECTED in-page errors are limited', () => {
+    it('a request marked exempt (process-fatal, or limited where it was detected) is always sent', async () => {
+      const { client, fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 1 } });
+      for (let i = 0; i < 8; i++) fire(exemptFromFloodControl(identical()));
+      await client.flush();
+      expect(enqueue).toHaveBeenCalledTimes(8);
+    });
+
+    it('a marked DETECTED report carries the drop note (a process-fatal crash is the last chance to say it)', async () => {
+      const { client, fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 1 } });
+      fire(identical());
+      fire(identical()); // dropped
+      fire(exemptFromFloodControl(detected('fatal')));
+      fire(detected('after'));
+      await client.flush();
+      const sent = enqueue.mock.calls.map((c) => (c[0] as Bundle).request);
+      expect(sent.map((r) => [r.summary, r.description])).toEqual([
+        ['NS_ERROR_NOT_INITIALIZED', undefined],
+        [
+          'fatal',
+          'Not sent (flood control): 1 detected report since the previous detected report sent.',
+        ],
+        ['after', undefined], // the fatal report's commit cleared it
+      ]);
+    });
+
+    it('a bug report and a non-detected mechanism through the sink are never limited', async () => {
+      const { client, fire, enqueue } = flooding({ limitDetectedReports: { perSignature: 1 } });
+      for (let i = 0; i < 4; i++) {
+        fire(createReportingRequest({ source: { type: 'shake' }, summary: 'user bug' }));
+        fire(
+          createReportingRequest({ source: { type: 'error', mechanism: 'hang' }, summary: 'hang' }),
+        );
+        fire(
+          createReportingRequest({
+            source: { type: 'error', mechanism: 'programmatic' },
+            summary: 'forwarded logException',
+          }),
+        );
+      }
+      await client.flush();
+      expect(enqueue).toHaveBeenCalledTimes(12);
+    });
+  });
+
+  // `false` also when a full queue refused a limited report: covered with the full-queue tests ("a full queue ...").
+  describe("the sink's answer: `false` only when flood control refused the report, by its budget or a full queue (a detector may report that failure again later)", () => {
+    it('sent, vetoed by `before`, ignored, or exempt: not false; dropped by flood control: false', () => {
+      const { client, fire } = flooding({
+        ignoreErrors: ['noise'],
+        limitDetectedReports: { perSignature: 1 },
+      });
+      client.setReportHandler({ before: (r) => (r.report.summary === 'vetoed' ? null : r) });
+      expect(fire(identical())).toBe(true);
+      expect(fire(identical())).toBe(false); // flood control
+      expect(fire(detected('vetoed'))).toBe(true); // the application decided: final
+      expect(fire(detected('noise 1'))).toBe(true); // ignored: final
+      expect(fire(exemptFromFloodControl(identical()))).toBe(true);
+    });
+  });
+
+  describe('a committed report whose submission throws gives its drop note back', () => {
+    it('the next detected report carries the counts the lost one would have reported', () => {
+      const descriptions: Array<string | undefined> = [];
+      let calls = 0;
+      const report = vi.fn((r: ReportingRequest) => {
+        calls++;
+        if (calls === 2) throw new Error('pipeline down');
+        descriptions.push(r.report.description);
+        return Promise.resolve({ ok: true });
+      });
+      const { fire } = flooding(
+        { limitDetectedReports: { perSignature: 1 } },
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      fire(identical());
+      fire(identical()); // dropped
+      expect(() => fire(detected('lost'))).toThrow('pipeline down'); // unchanged: the throw still reaches the detector
+      fire(detected('next'));
+      expect(descriptions).toEqual([
+        undefined,
+        'Not sent (flood control): 1 detected report since the previous detected report sent.',
+      ]);
+    });
+  });
+
+  // A report forwarded by another client (an Electron renderer) may carry a note that client counted noted (`carryFloodNote`). Whatever
+  // keeps it from being sent from here, those drops are owed here again, once: nobody else will ever say them.
+  describe('a note CARRIED by a forwarded report is owed again whenever the report is not sent from here', () => {
+    const NOTE = (n: number) =>
+      `Not sent (flood control): ${n} detected report${n === 1 ? '' : 's'} since the previous detected report sent.`;
+
+    it('refused by the full queue: the refused report AND the drops it carried', async () => {
+      const { client, fire, enqueue } = flooding({ limitDetectedReports: { maxReports: 1000 } });
+      for (let i = 0; i < 101; i++) fire(detected(`fill ${i}`)); // 1 assembling + 100 queued: full
+      expect(fire(carryFloodNote(detected('carrier'), 4))).toBe(false);
+      await client.flush();
+      fire(detected('after'));
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(102));
+      expect((enqueue.mock.calls[101]?.[0] as Bundle).request.description).toBe(NOTE(5));
+    });
+
+    it("vetoed by the application's `before`: the drops it carried (the veto is the application's; the report itself is not a drop)", async () => {
+      const { client, fire, enqueue, onError } = flooding();
+      client.setReportHandler({ before: (r) => (r.report.summary === 'vetoed' ? null : r) });
+      expect(fire(carryFloodNote(detected('vetoed'), 3))).toBe(true); // the application decided: final
+      fire(detected('sent'));
+      await client.flush();
+      expect((enqueue.mock.calls[0]?.[0] as Bundle).request.description).toBe(NOTE(3));
+      expect(onError.mock.calls.filter(([e]) => /flood control/.test(String(e)))).toHaveLength(0);
+    });
+
+    it('ignored by the ignore filters: the drops it carried', async () => {
+      const { client, fire, enqueue } = flooding({ ignoreErrors: ['noise'] });
+      fire(carryFloodNote(detected('noise 1'), 2));
+      fire(detected('sent'));
+      await client.flush();
+      expect((enqueue.mock.calls[0]?.[0] as Bundle).request.description).toBe(NOTE(2));
+    });
+
+    it('a submission that throws: the drops it carried, with the note it took from here', () => {
+      const descriptions: Array<string | undefined> = [];
+      let calls = 0;
+      const report = vi.fn((r: ReportingRequest) => {
+        calls++;
+        if (calls === 1) throw new Error('pipeline down');
+        descriptions.push(r.report.description);
+        return Promise.resolve({ ok: true });
+      });
+      const { fire } = flooding({}, { triggerPipeline: { report } as unknown as TriggerPipeline });
+      expect(() => fire(carryFloodNote(detected('lost'), 6))).toThrow('pipeline down');
+      fire(detected('next'));
+      expect(descriptions).toEqual([NOTE(6)]);
+    });
+
+    it('sent: nothing more (its own description already says them)', async () => {
+      const { client, fire, enqueue } = flooding();
+      fire(carryFloodNote(detected('carrier', 'its note'), 3));
+      fire(detected('next'));
+      await client.flush();
+      expect((enqueue.mock.calls[1]?.[0] as Bundle).request.description).toBeUndefined();
+    });
+  });
+
+  it("a `before` that returns a COPY keeps the note count: a forwarding client still sends it along (Electron's `fn`)", async () => {
+    const seen: number[] = [];
+    const report = vi.fn((r: ReportingRequest) => {
+      seen.push(floodNoteCount(r));
+      return Promise.resolve({ ok: true });
+    });
+    const { client, fire } = flooding(
+      { limitDetectedReports: { perSignature: 1 } },
+      { triggerPipeline: { report } as unknown as TriggerPipeline },
+    );
+    client.setReportHandler({ before: (r) => ({ ...r, report: { ...r.report } }) });
+    fire(identical());
+    fire(identical()); // dropped
+    fire(identical()); // dropped
+    fire(detected('carrier'));
+    await client.flush();
+    expect(seen).toEqual([0, 2]);
+    expect(report.mock.calls[1]?.[0].report.description).toBe(
+      'Not sent (flood control): 2 detected reports since the previous detected report sent.',
+    );
+  });
+
+  it('a `before` returning ONE object still in flight: the second submission is a copy that keeps the note count', async () => {
+    const seen: Array<[ReportingRequest, number]> = [];
+    const report = vi.fn((r: ReportingRequest) => {
+      seen.push([r, floodNoteCount(r)]);
+      return new Promise<UploadResult>(() => {}); // never settles: both stay in flight
+    });
+    const { client, fire } = flooding(
+      { limitDetectedReports: { perSignature: 1 } },
+      { triggerPipeline: { report } as unknown as TriggerPipeline },
+    );
+    const shared = createReportingRequest({ source: { type: 'crash' }, summary: 'fixed' });
+    client.setReportHandler({ before: () => shared });
+    fire(identical());
+    fire(identical()); // dropped
+    fire(identical()); // dropped
+    fire(detected('carrier'));
+    expect(seen.map(([, count]) => count)).toEqual([0, 2]);
+    expect(seen[0]?.[0]).toBe(shared);
+    expect(seen[1]?.[0]).not.toBe(shared);
+    expect(seen[1]?.[0]).toEqual(shared);
+    // Read LATE, as a forwarder that queues them does (an Electron renderer before its handshake): each keeps its own count.
+    expect(seen.map(([r]) => floodNoteCount(r))).toEqual([0, 2]);
+  });
+
+  // A detector firing ONE object twice (both still queued): the second admission writes its note and its count into a copy of its own,
+  // never into the object (and report) the first submission is still waiting to send.
+  it('a detector firing one object twice: each submission keeps its own note and count, read late', async () => {
+    const queued: ReportingRequest[] = [];
+    const report = vi.fn((r: ReportingRequest) => {
+      queued.push(r);
+      return new Promise<UploadResult>(() => {}); // never settles: a queue that has not sent anything yet
+    });
+    const { fire } = flooding(
+      { limitDetectedReports: { perSignature: 2 } },
+      { triggerPipeline: { report } as unknown as TriggerPipeline },
+    );
+    const same = detected('twice', 'own text');
+    fire(identical());
+    fire(identical());
+    fire(identical()); // dropped: 1 owed
+    fire(same);
+    fire(identical()); // dropped
+    fire(identical()); // dropped: 2 owed
+    fire(same);
+    const mine = queued.filter((r) => r.report.summary === 'twice');
+    expect(mine).toHaveLength(2);
+    expect(mine[0]).toBe(same);
+    expect(mine[1]).not.toBe(same);
+    expect(mine[1]?.report).not.toBe(same.report);
+    expect(mine.map((r) => floodNoteCount(r))).toEqual([1, 2]);
+    expect(mine.map((r) => r.report.description)).toEqual([
+      'own text\nNot sent (flood control): 1 detected report since the previous detected report sent.',
+      'own text\nNot sent (flood control): 2 detected reports since the previous detected report sent.',
+    ]);
+  });
+
+  // `before` is typed `ReportingRequest | null`, but JavaScript callers return anything. It FAILS OPEN (owner decision 2026-12-06,
+  // Android-canonical): what is not a request (or is not one YET, a thenable) is told to onError ONCE and what the handler PRODUCED is
+  // sent (the copy it returned, else the request as its in-place edits left it), a field that fails its check left out or emptied and
+  // NEVER restored (round 13), and the admission commits. Only null vetoes; nothing throws.
+  describe('every return type of `before`: a request is sent as returned; anything else sends what it produced, told once; only null vetoes', () => {
+    const NOTE1 =
+      'Not sent (flood control): 1 detected report since the previous detected report sent.';
+    const frozenCopy = (r: ReportingRequest) => Object.freeze({ ...r, report: { ...r.report } });
+    const inPlace = (r: ReportingRequest, edit: (writable: Record<string, unknown>) => void) => {
+      edit(r as unknown as Record<string, unknown>);
+      return r;
+    };
+    const variants: Array<[string, (r: ReportingRequest) => unknown, boolean]> = [
+      ['undefined', () => undefined, false],
+      ['null', () => null, false],
+      ['false', () => false, false],
+      ['a number', () => 0, false],
+      ['a string', () => 'scrubbed', false],
+      ['a function', () => () => undefined, false],
+      ['a thenable', (r) => Promise.resolve(r), false],
+      // Objects that are not a request: nothing could be uploaded, and the drop must be told plainly and spend nothing.
+      ['an empty object', () => ({}), false],
+      ['an array', () => [], false],
+      ['the report alone', (r) => r.report, false],
+      ['a request whose report is null', (r) => ({ ...r, report: null }), false],
+      [
+        'a request with a wrong-typed field',
+        (r) => ({ ...r, report: { ...r.report, labels: 'x' } }),
+        false,
+      ],
+      [
+        'a request with a wrong-typed summary',
+        (r) => ({ ...r, report: { ...r.report, summary: 5 } }),
+        false,
+      ],
+      ['a request without its source', (r) => ({ id: r.id, report: r.report }), false],
+      // The same object, edited in place: judged like a copy (the shape it ARRIVED with is what `before` must not break).
+      [
+        'the same object, its report set to null',
+        (r) =>
+          inPlace(r, (w) => {
+            w.report = null;
+          }),
+        false,
+      ],
+      [
+        'the same object, a wrong-typed field',
+        (r) =>
+          inPlace(r, (w) => {
+            (w.report as Record<string, unknown>).labels = 'x';
+          }),
+        false,
+      ],
+      [
+        'the same object, a required field deleted',
+        (r) =>
+          inPlace(r, (w) => {
+            delete (w.report as Record<string, unknown>).id;
+          }),
+        false,
+      ],
+      [
+        'the same object, its signatures set to undefined',
+        (r) =>
+          inPlace(r, (w) => {
+            (w.report as Record<string, unknown>).signatures = undefined;
+          }),
+        false,
+      ],
+      // null is absent for every optional field (JSON's absent), and every reader treats it so: the note replaces a null description
+      ['a copy with a null email', (r) => ({ ...r, report: { ...r.report, email: null } }), true],
+      [
+        'a copy with null attachments',
+        (r) => ({ ...r, report: { ...r.report, attachments: null } }),
+        true,
+      ],
+      [
+        'a copy with a null description',
+        (r) => ({ ...r, report: { ...r.report, description: null } }),
+        true,
+      ],
+      ['a copy with a null crash', (r) => ({ ...r, report: { ...r.report, crash: null } }), true],
+      [
+        'a copy with null userAttachments',
+        (r) => ({ ...r, report: { ...r.report, userAttachments: null } }),
+        true,
+      ],
+      // The recovery marker is JSON: what is not the request's own field would upload live and vanish on recovery.
+      ['an object that inherits the request', (r) => Object.create(r), false],
+      [
+        'a class instance whose report is a getter',
+        (r) =>
+          new (class {
+            id = r.id;
+            source = r.source;
+            get report() {
+              return r.report;
+            }
+          })(),
+        false,
+      ],
+      ['a frozen copy', frozenCopy, true],
+      ['a copy', (r) => ({ ...r, report: { ...r.report } }), true],
+      ['the same object', (r) => r, true],
+    ];
+    const sentWith = (before: (r: ReportingRequest) => unknown) => {
+      const sent: Array<[string | undefined, string | undefined, number]> = [];
+      const report = vi.fn((r: ReportingRequest) => {
+        sent.push([r.report.summary, r.report.description, floodNoteCount(r)]);
+        return Promise.resolve({ ok: true });
+      });
+      const flooded = flooding(
+        { limitDetectedReports: { perSignature: 1 } },
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      flooded.client.setReportHandler({
+        before: (r) =>
+          (r.report.summary === 'carrier' ? before(r) : r) as ReturnType<
+            NonNullable<ReportHandler['before']>
+          >,
+      });
+      return { ...flooded, sent };
+    };
+
+    // What the carrier is sent with, when not its summary and the note: a COPY, or the same object, that lost its report (or holds none of
+    // its own) gets a minimal one from the skeleton; a summary that is not a string is left out. Never the original's content.
+    const BARE: Array<string | undefined> = [undefined, undefined];
+    const carrierOf = (name: string): Array<string | undefined | null> =>
+      ({
+        'an empty object': BARE,
+        'a request whose report is null': BARE,
+        'the same object, its report set to null': BARE,
+        'an object that inherits the request': BARE,
+        'a class instance whose report is a getter': BARE,
+        'a request with a wrong-typed summary': [undefined, NOTE1],
+        // `before` cleared the description the note was written into: its own choice (the count still rides)
+        'a copy with a null description': ['carrier', null],
+      })[name] ?? ['carrier', NOTE1];
+    for (const [name, before, kept] of variants) {
+      const vetoed = name === 'null';
+      const [carrierSummary] = carrierOf(name);
+      const outcome = vetoed
+        ? 'vetoed, the note rides on the next report'
+        : kept
+          ? 'sent as returned, with the note and its count'
+          : 'what it produced is sent with the note count, told once';
+      it(`detected, \`before\` returns ${name}: ${outcome}`, async () => {
+        const { client, fire, sent, onError } = sentWith(before);
+        fire(identical());
+        fire(identical()); // dropped: 1 owed
+        expect(() => fire(detected('carrier'))).not.toThrow();
+        fire(detected('next'));
+        await client.flush();
+        expect(sent).toEqual(
+          vetoed
+            ? [
+                ['NS_ERROR_NOT_INITIALIZED', undefined, 0],
+                ['next', NOTE1, 1],
+              ]
+            : [
+                ['NS_ERROR_NOT_INITIALIZED', undefined, 0],
+                [...carrierOf(name), 1],
+                ['next', undefined, 0], // the commit ran: nothing more owed
+              ],
+        );
+        const told = onError.mock.calls.filter(([e]) => /ReportHandler\.before/.test(String(e)));
+        expect(told).toHaveLength(kept || vetoed ? 0 : 1);
+        if (told.length === 1) {
+          expect(String(told[0]?.[0])).toMatch(
+            name === 'a thenable'
+              ? /^Error: ReportHandler\.before returned a promise: the report was sent without waiting for it/
+              : /: (the request was sent as it stands|the copy it returned was sent, what fails the check left out or emptied)/,
+          );
+        }
+        // Nothing else: no TypeError from code that met a value that is not a request.
+        const other = onError.mock.calls.filter(
+          ([e]) => !/ReportHandler\.before|flood control/.test(String(e)),
+        );
+        expect(other.map(([e]) => String(e))).toEqual([]);
+      });
+
+      it(`upload, \`before\` returns ${name}: never throws; ${vetoed ? 'resolves not ok' : 'sent'}`, async () => {
+        const { client, sent, onError } = sentWith(before);
+        client.setReportHandler({
+          before: (r) => before(r) as ReturnType<NonNullable<ReportHandler['before']>>,
+        });
+        let result: Promise<unknown> | undefined;
+        expect(() => {
+          result = client.upload({ summary: 'carrier' });
+        }).not.toThrow();
+        const settled = await result;
+        expect(sent.map(([summary]) => summary)).toEqual(vetoed ? [] : [carrierSummary]);
+        expect(settled).toEqual({ ok: !vetoed });
+        const told = onError.mock.calls.filter(([e]) => /ReportHandler\.before/.test(String(e)));
+        expect(told).toHaveLength(kept || vetoed ? 0 : 1);
+        const other = onError.mock.calls.filter(([e]) => !/ReportHandler\.before/.test(String(e)));
+        expect(other.map(([e]) => String(e))).toEqual([]);
+      });
+
+      it(`logException, \`before\` returns ${name}: never throws; ${vetoed ? 'resolves not ok' : 'sent'}`, async () => {
+        const { client, sent } = sentWith(before);
+        let result: Promise<unknown> | undefined;
+        expect(() => {
+          result = client.logException(new Error('carrier'));
+        }).not.toThrow();
+        const settled = await result;
+        expect(sent.map(([summary]) => summary)).toEqual(vetoed ? [] : [carrierSummary]);
+        expect(settled).toEqual({ ok: !vetoed });
+      });
+    }
+
+    it('a thenable is told ONCE, the request is sent without waiting, and its rejection is swallowed, never unhandled', async () => {
+      const { client, fire, onError, sent } = sentWith(() =>
+        Promise.reject(new Error('async before')),
+      );
+      fire(detected('carrier'));
+      await client.flush();
+      await later(10);
+      expect(sent.map(([summary]) => summary)).toEqual(['carrier']);
+      expect(onError.mock.calls.map(([e]) => String(e))).toEqual([
+        'Error: ReportHandler.before returned a promise: the report was sent without waiting for it, as the request stood when before returned',
+      ]);
+    });
+
+    // An async `before` keeps editing the request after its first await. What was sent is a DETACHED copy taken when it returned: a late
+    // edit can neither break the report (labels = 5 lost it: assembly threw) nor change what was sent.
+    it('an async `before` that edits the request AFTER its first await: sent as it stood, detached; a broken field left out', async () => {
+      const sent: ReportingRequest[] = [];
+      const report = vi.fn((r: ReportingRequest) => {
+        sent.push(r);
+        return Promise.resolve({ ok: true });
+      });
+      const { client, fire, onError } = flooding(
+        {},
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      let lateEdit: Promise<void> | undefined;
+      client.setReportHandler({
+        before: ((r: ReportingRequest) => {
+          const w = r.report as unknown as Record<string, unknown>;
+          w.summary = '[R]'; // before the first await: in what is sent
+          w.crash = 'x'; // broken before it returned: left out, never restored
+          lateEdit = (async () => {
+            await Promise.resolve();
+            w.labels = 5;
+            w.signatures = null;
+            w.summary = { secret: 'late' };
+            (w.attributes as Record<string, unknown>).late = 'SECRET';
+          })();
+          return lateEdit.then(() => r);
+        }) as never,
+      });
+      const request = detected('carrier');
+      request.report.labels = ['kept'];
+      fire(request);
+      await lateEdit;
+      await client.flush();
+      expect(sent).toHaveLength(1);
+      const [r] = sent as [ReportingRequest];
+      expect(r).not.toBe(request);
+      expect(r.report.summary).toBe('[R]');
+      expect(r.report.labels).toEqual(['kept']);
+      expect(r.report.signatures).toEqual([]);
+      expect('crash' in r.report).toBe(false);
+      expect(r.report.attributes).toEqual({});
+      expect(onError.mock.calls.map(([e]) => String(e))).toEqual([
+        "Error: ReportHandler.before returned a promise: the report was sent without waiting for it, as the request stood when before returned, what fails the check left out or emptied (its report's crash is not an object)",
+      ]);
+    });
+
+    it('an async `before` that broke nothing before it returned: still a DETACHED copy, so its late edits never reach what is sent', async () => {
+      const sent: ReportingRequest[] = [];
+      const report = vi.fn((r: ReportingRequest) => {
+        sent.push(r);
+        return Promise.resolve({ ok: true });
+      });
+      const { client, fire } = flooding(
+        {},
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      let lateEdit: Promise<void> | undefined;
+      client.setReportHandler({
+        before: ((r: ReportingRequest) => {
+          r.report.summary = '[R]';
+          lateEdit = (async () => {
+            await Promise.resolve();
+            (r.report as unknown as Record<string, unknown>).labels = 5;
+            r.report.summary = 'late';
+          })();
+          return lateEdit.then(() => r);
+        }) as never,
+      });
+      const request = detected('carrier');
+      fire(request);
+      await lateEdit;
+      await client.flush();
+      const [r] = sent as [ReportingRequest];
+      expect(r).not.toBe(request);
+      expect(r.report.summary).toBe('[R]');
+      expect(r.report.labels).toEqual([]);
+    });
+
+    // A request that ARRIVED with a problem (a forwarded renderer report): a `before` that returns a scrubbed COPY keeping that problem
+    // adds none, so the copy is sent as returned (assembly leaves the problem out), never the request it was made from.
+    it('a scrubbed copy of a request that arrived malformed is sent as returned, not the original: what it scrubbed stays scrubbed', async () => {
+      const sent: ReportingRequest[] = [];
+      const report = vi.fn((r: ReportingRequest) => {
+        sent.push(r);
+        return Promise.resolve({ ok: true });
+      });
+      const { client, fire, onError } = flooding(
+        {},
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      client.setReportHandler({
+        before: (r) => ({ ...r, report: { ...r.report, summary: '[R]' } }),
+      });
+      const request = detected('SECRET');
+      (request.report as unknown as Record<string, unknown>).labels = null; // as it arrived
+      fire(request);
+      await client.flush();
+      const [r] = sent as [ReportingRequest];
+      expect(r).not.toBe(request);
+      expect(r.report.summary).toBe('[R]');
+      expect(r.report.labels).toBeNull();
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    // A structural field the handler broke is the one the request had (no user content): its severity, not the type's default.
+    it('a copy without the severity is sent with the severity the request had, never the default', async () => {
+      const sent: ReportingRequest[] = [];
+      const report = vi.fn((r: ReportingRequest) => {
+        sent.push(r);
+        return Promise.resolve({ ok: true });
+      });
+      const { client, fire } = flooding(
+        {},
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      client.setReportHandler({
+        before: (r) => {
+          const { severity: _s, ...rest } = r.report;
+          return { ...r, report: rest } as never;
+        },
+      });
+      fire(
+        createReportingRequest({
+          source: { type: 'error', mechanism: 'unhandledrejection' },
+          summary: 'carrier',
+          severity: 'low', // explicit: the configured default never replaces it
+        }),
+      );
+      await client.flush();
+      expect((sent[0] as ReportingRequest).report.severity).toBe('low');
+    });
+
+    it('upload, `before` returns undefined: never throws, sent, and says why once', async () => {
+      const { client, sent, onError } = sentWith(() => undefined);
+      client.setReportHandler({ before: () => undefined as unknown as null });
+      await expect(client.upload({ summary: 'bug' })).resolves.toEqual({ ok: true });
+      expect(sent.map(([summary]) => summary)).toEqual(['bug']);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/it returned undefined/) }),
+      );
+    });
+
+    it('the in-place edits that stay valid are SENT (scrubbed), the field they broke is emptied, NEVER restored, told once naming it', async () => {
+      const sent: ReportingRequest[] = [];
+      const report = vi.fn((r: ReportingRequest) => {
+        sent.push(r);
+        return Promise.resolve({ ok: true });
+      });
+      const { client, fire, onError } = flooding(
+        {},
+        { triggerPipeline: { report } as unknown as TriggerPipeline },
+      );
+      const labels = ['kept'];
+      client.setReportHandler({
+        before: (r) => {
+          const w = r.report as unknown as Record<string, unknown>;
+          w.summary = 'scrubbed';
+          w.labels = 'x'; // broken: emptied, never put back (the scrubber may have meant to remove them)
+          return undefined as unknown as null;
+        },
+      });
+      const request = detected('carrier');
+      request.report.labels = labels;
+      fire(request);
+      await client.flush();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).not.toBe(request); // a new object: the edited one may be frozen
+      expect(sent[0]?.report.summary).toBe('scrubbed');
+      expect(sent[0]?.report.labels).toEqual([]);
+      expect(sent[0]?.id).toBe(request.id);
+      expect(onError.mock.calls.map(([e]) => String(e))).toEqual([
+        "Error: ReportHandler.before must return the request (or a copy of it) or null, synchronously; it returned undefined: the request was sent as it stands, what fails the check left out or emptied (its report's labels is not an array)",
+      ]);
+    });
+
+    // The application's onError throws too: its throw must not skip the bookkeeping, nor reach the application.
+    describe('a throwing `before` with a throwing onError', () => {
+      const throwing = () => {
+        const onError = vi.fn(() => {
+          throw new Error('sink');
+        });
+        const report = vi.fn((r: ReportingRequest) => Promise.resolve({ ok: true, r }));
+        const flooded = flooding(
+          {},
+          {
+            onError,
+            triggerPipeline: { report } as unknown as TriggerPipeline,
+          },
+        );
+        flooded.client.setReportHandler({
+          before: (r) => {
+            if (r.report.summary === 'carrier') throw new Error('before');
+            return r;
+          },
+        });
+        return { ...flooded, onError, report };
+      };
+
+      it('detected: the report is SENT with the carried count (committed), and nothing throws into the detector', () => {
+        const { fire, report, onError } = throwing();
+        const carrier = carryFloodNote(detected('carrier'), 3);
+        expect(() => fire(carrier)).not.toThrow();
+        fire(detected('next'));
+        expect(report.mock.calls[0]?.[0]).toBe(carrier); // nothing broken: the request itself, not a copy
+        // sent: the drops it carried are its own (its sender's description says them), so nothing is owed to the next one
+        expect(report.mock.calls.map(([r]) => [r.report.summary, r.report.description])).toEqual([
+          ['carrier', undefined],
+          ['next', undefined],
+        ]);
+        expect(onError).toHaveBeenCalledTimes(2); // the throw, and what was sent
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'before' }));
+      });
+
+      it('logException and upload: SENT, never throw into the application', async () => {
+        const { client, report } = throwing();
+        let logged: Promise<unknown> | undefined;
+        let uploaded: Promise<unknown> | undefined;
+        expect(() => {
+          logged = client.logException(new Error('carrier'));
+          uploaded = client.upload({ summary: 'carrier' });
+        }).not.toThrow();
+        await expect(logged).resolves.toMatchObject({ ok: true });
+        await expect(uploaded).resolves.toMatchObject({ ok: true });
+        expect(report).toHaveBeenCalledTimes(2);
+      });
+
+      it("every other diagnostic on the application's path is contained: logException's invalid options, notify", () => {
+        const { client, onError } = throwing();
+        expect(() =>
+          client.logException(new Error('x'), { domain: '' as string, skipFrames: -1 }),
+        ).not.toThrow();
+        expect(() =>
+          client.notify('t', 'b', undefined, {
+            get hostile(): string {
+              throw new Error('fields');
+            },
+          } as unknown as Record<string, string>),
+        ).not.toThrow();
+        expect(onError.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+    });
+
+    // An `async` onError (or one returning any thenable) that rejects: the rejection is absorbed, never unhandled in the host.
+    it('an onError that REJECTS: every diagnostic is told, and no rejection is left unhandled', async () => {
+      const unhandled: unknown[] = [];
+      const listen = (reason: unknown): void => void unhandled.push(reason);
+      const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+      proc.on('unhandledRejection', listen);
+      try {
+        // A plain function, not `vi.fn`: a mock attaches its own handlers to the promise it returns (`settledResults`).
+        const told: unknown[] = [];
+        const onError = async (e: unknown): Promise<void> => {
+          told.push(e);
+          throw new Error('async sink');
+        };
+        const client = createClient({ onError });
+        client.setReportHandler({ before: () => undefined as unknown as null });
+        await client.upload({ summary: 'x' }); // told: `before` returned undefined
+        client.logException(new Error('x'), { domain: '' as string });
+        expect(told.length).toBeGreaterThanOrEqual(2);
+        await later(20);
+        expect(unhandled).toEqual([]);
+      } finally {
+        proc.off('unhandledRejection', listen);
+      }
+    });
+
+    // A request the SDK hands a detector need not be one `createReportingRequest` built: before round 10 Electron's main forwarded a
+    // renderer's report as `{ source, report }`, with no top-level id (it now carries the report's id; a detector of an older shape, or
+    // a custom one, still may not). The check judges what a `before` RETURNED, never the SDK's own request.
+    describe('a request without a top-level id (as a forwarded renderer report once was)', () => {
+      const forwarded = (): ReportingRequest => {
+        const { source, report } = detected('carrier');
+        return { source, report } as unknown as ReportingRequest;
+      };
+
+      it('is sent with no `before`, and nothing is told', async () => {
+        const { client, fire, enqueue, onError } = flooding();
+        fire(forwarded());
+        await client.flush();
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        expect(onError).not.toHaveBeenCalled();
+      });
+
+      it("the SDK's own request is never judged: a forwarded report with an odd field (renderer JSON) is sent; assembly leaves the field out, told once", async () => {
+        const { client, fire, enqueue, onError } = flooding();
+        const { source, report } = forwarded();
+        // the client does not judge it; assembly (round 13) leaves out a content field of the wrong type and says so, once
+        fire({ source, report: { ...report, email: 5 } } as unknown as ReportingRequest);
+        await client.flush();
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        expect(enqueue.mock.calls[0]?.[0].request.email).toBeUndefined();
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(String(onError.mock.calls[0]?.[0])).toBe(
+          'Error: Report email is not a string: not sent',
+        );
+      });
+
+      // A report that ARRIVED malformed is sent as it arrived; `before` is held only to not breaking it further. The same object and a
+      // copy are judged alike, and a `before` that mends it sends it too.
+      describe('one that arrived malformed: `before` may keep or mend its problem, never add one', () => {
+        const malformed = () => {
+          const { source, report } = forwarded();
+          return { source, report: { ...report, email: 5 } } as unknown as ReportingRequest;
+        };
+        const edit =
+          (change: Record<string, unknown>, copy: boolean) =>
+          (r: ReportingRequest): ReportingRequest => {
+            if (!copy) {
+              Object.assign(r.report, change);
+              return r;
+            }
+            return { ...r, report: { ...r.report, ...change } } as ReportingRequest;
+          };
+        for (const copy of [false, true]) {
+          const how = copy ? 'a copy' : 'the same object';
+          it.each([
+            ['keeps it', {}, true],
+            ['mends it', { email: 'a@b' }, true],
+            ['adds a problem before it in order', { labels: 'x' }, false],
+            ['adds a problem after it in order', { crash: 'x' }, false],
+          ])(`%s (${how})`, async (_, change, clean) => {
+            const { fire, sent, onError } = sentWith(edit(change, copy));
+            fire(malformed());
+            await Promise.resolve();
+            expect(sent.map(([summary]) => summary)).toEqual(['carrier']); // fails open: always sent
+            const told = onError.mock.calls.map(([e]) => String(e));
+            const problem = "\\(its report's (labels is not an array|crash is not an object)\\)";
+            expect(told).toEqual(
+              clean
+                ? []
+                : [
+                    expect.stringMatching(
+                      new RegExp(
+                        copy
+                          ? `it returned an object that is not a request ${problem}: the copy it returned was sent, what fails the check left out or emptied$`
+                          : `it returned an object that is not a request ${problem}: the request was sent as it stands, what fails the check left out or emptied ${problem}$`,
+                      ),
+                    ),
+                  ],
+            );
+          });
+        }
+      });
+
+      it('is sent when `before` returns it, or a copy of it, and nothing is told', async () => {
+        for (const before of [(r: ReportingRequest) => r, (r: ReportingRequest) => ({ ...r })]) {
+          const { fire, sent, onError } = sentWith(before);
+          fire(forwarded());
+          await Promise.resolve();
+          expect(sent.map(([summary]) => summary)).toEqual(['carrier']);
+          expect(onError).not.toHaveBeenCalled();
+        }
+      });
+    });
+
+    it('REAL assembly: an in-place edit that breaks the request is repaired, told and assembled; one that keeps its shape is assembled as edited', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const onError = vi.fn();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      client.setReportHandler({
+        before: (r) => {
+          const report = r.report as unknown as Record<string, unknown>;
+          if (r.report.summary === 'break') report.signatures = undefined;
+          else report.summary = 'edited in place';
+          report.email = null; // removed (round 14): the user identifier is NOT put back
+          return r;
+        },
+      });
+      client.setUserIdentifier('u@e.com');
+      await expect(client.logException(new Error('break'))).resolves.toMatchObject({ ok: true });
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls.map(([e]) => String(e))).toEqual([
+        "Error: ReportHandler.before must return the request (or a copy of it) or null, synchronously; it returned an object that is not a request (its report's signatures is not an array): the request was sent as it stands, what fails the check left out or emptied (its report's signatures is not an array)",
+      ]);
+      const broken = unzipSync((enqueue.mock.calls[0]?.[0] as Bundle).body as Uint8Array);
+      const brokenJson = JSON.parse(strFromU8(broken['request.json'] as Uint8Array));
+      expect(brokenJson).toMatchObject({ summary: 'break' });
+      expect(brokenJson).not.toHaveProperty('email');
+      await client.logException(new Error('keep'));
+      const files = unzipSync((enqueue.mock.calls[1]?.[0] as Bundle).body as Uint8Array);
+      const keptJson = JSON.parse(strFromU8(files['request.json'] as Uint8Array));
+      expect(keptJson).toMatchObject({ summary: 'edited in place' });
+      expect(keptJson).not.toHaveProperty('email');
+      expect(onError).toHaveBeenCalledTimes(1); // no TypeError from assembly
+    });
+
+    it('names what it got: undefined, a primitive type, a function', () => {
+      const told = (before: (r: ReportingRequest) => unknown): string => {
+        const { fire, onError } = sentWith(before);
+        fire(detected('carrier'));
+        return String(
+          onError.mock.calls.find(([e]) => /ReportHandler\.before/.test(String(e)))?.[0],
+        );
+      };
+      expect(told(() => undefined)).toMatch(
+        /; it returned undefined: the request was sent as it stands$/,
+      );
+      expect(told(() => false)).toMatch(
+        /; it returned a boolean: the request was sent as it stands$/,
+      );
+      expect(told(() => 'x')).toMatch(/; it returned a string: the request was sent as it stands$/);
+      expect(told(() => () => 1)).toMatch(
+        /; it returned a function: the request was sent as it stands$/,
+      );
+      expect(told(() => [])).toMatch(/; it returned an array: the request was sent as it stands$/);
+      expect(told(() => ({}))).toMatch(
+        /; it returned an object that is not a request \(its source is not an object\): the copy it returned was sent, what fails the check left out or emptied$/,
+      );
+      expect(told((r) => ({ ...r, id: 7 }))).toMatch(
+        /; it returned an object that is not a request \(its id is not a string\): the copy it returned was sent, what fails the check left out or emptied$/,
+      );
+      expect(told((r) => ({ ...r, report: { ...r.report, labels: 'x' } }))).toMatch(
+        /; it returned an object that is not a request \(its report's labels is not an array\): the copy it returned was sent, what fails the check left out or emptied$/,
+      );
+    });
+  });
+
+  describe('noteDroppedUpstream (internal): reports a platform dropped before they reached the client', () => {
+    it('are counted, noted on the next detected report sent, and told once per reason', async () => {
+      const { client, fire, enqueue, onError } = flooding();
+      asInternalClient(client).noteDroppedUpstream(
+        3,
+        'dropping what a window forwards beyond 10 a minute',
+      );
+      asInternalClient(client).noteDroppedUpstream(
+        1,
+        'dropping what a window forwards beyond 10 a minute',
+      );
+      fire(detected('sent'));
+      await client.flush();
+      expect((enqueue.mock.calls[0]?.[0] as Bundle).request.description).toBe(
+        'Not sent (flood control): 4 detected reports since the previous detected report sent.',
+      );
+      expect(onError.mock.calls.filter(([e]) => /beyond 10 a minute/.test(String(e)))).toHaveLength(
+        1,
+      );
+    });
+
+    it('is internal: not on the public client', () => {
+      const { client } = flooding();
+      expect((client as unknown as Record<string, unknown>).noteDroppedUpstream).toBeUndefined();
+    });
+  });
+
+  describe('the ON/OFF gate: the resolved launch option OR the raw value, either one false turns it off', () => {
+    it('the resolved option alone (a canonical-key launch, no raw value forwarded) turns it off', async () => {
+      const upload = fakeUpload();
+      const client = createClient({
+        uploadPipeline: upload.uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        launchOptions: createOptionsContainer({ [DETECTED_REPORT_LIMIT_OPTION_KEY]: false }),
+      });
+      const { provider, fire } = capturingDetector('gate-resolved');
+      client.addDetectionProvider(provider);
+      client.launch();
+      for (let i = 0; i < 12; i++) fire(identical());
+      await client.flush();
+      expect(upload.enqueue).toHaveBeenCalledTimes(12);
+    });
+
+    it('the raw value alone (a host that forwards it without resolving launch options) turns it off', async () => {
+      const upload = fakeUpload();
+      const client = createClient({
+        uploadPipeline: upload.uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        detectedReportLimit: false,
+      });
+      const { provider, fire } = capturingDetector('gate-raw');
+      client.addDetectionProvider(provider);
+      client.launch();
+      for (let i = 0; i < 12; i++) fire(identical());
+      await client.flush();
+      expect(upload.enqueue).toHaveBeenCalledTimes(12);
+    });
+
+    it('off: nothing a platform or a forwarded report says is counted, noted or told (noteDroppedUpstream, a carried note, a veto)', async () => {
+      const { client, fire, enqueue, onError } = flooding({ limitDetectedReports: false });
+      client.setReportHandler({ before: (r) => (r.report.summary === 'vetoed' ? null : r) });
+      asInternalClient(client).noteDroppedUpstream(
+        3,
+        'dropping what a window forwards beyond 10 a minute',
+      );
+      fire(carryFloodNote(detected('vetoed'), 2));
+      fire(carryFloodNote(detected('ignored by nothing', 'its own note'), 4));
+      fire(detected('sent'));
+      await client.flush();
+      expect(enqueue.mock.calls.map((c) => (c[0] as Bundle).request.description)).toEqual([
+        'its own note',
+        undefined,
+      ]);
+      expect(onError.mock.calls.filter(([e]) => /flood control/i.test(String(e)))).toEqual([]);
+    });
+  });
+});
+
+// Round 14: a handler that misbehaves never loses the report, and nothing it scrubbed reaches the collector, live OR on the next launch.
+describe('createClient — round 14: handlers never lose a report nor bring back what they scrubbed', () => {
+  const SECRET = 'SECRET-4111';
+  /** A store that keeps the markers as JSON, the way every platform store does. */
+  const jsonMarkers = () => {
+    const kept = new Map<string, ReportMarker>();
+    const store: ReportMarkerStore = {
+      put: (marker) => {
+        kept.set(marker.request.id, JSON.parse(JSON.stringify(marker)) as ReportMarker);
+      },
+      list: () => [...kept.values()],
+      remove: (id) => {
+        kept.delete(id);
+      },
+    };
+    return { store, kept };
+  };
+  /** Every member of every enqueued bundle, as text. */
+  const sentTexts = (enqueue: ReturnType<typeof fakeUpload>['enqueue']): string[] =>
+    enqueue.mock.calls.flatMap(([bundle]) =>
+      Object.values(unzipSync((bundle as Bundle).body as Uint8Array)).map((bytes) =>
+        strFromU8(bytes),
+      ),
+    );
+  const crashJsonOf = (bundle: Bundle): Record<string, unknown> | undefined => {
+    const member = unzipSync(bundle.body as Uint8Array)['crash.json'];
+    return member === undefined
+      ? undefined
+      : (JSON.parse(strFromU8(member)) as Record<string, unknown>);
+  };
+  const requestJsonOf = (bundle: Bundle): Record<string, unknown> =>
+    JSON.parse(
+      strFromU8(unzipSync(bundle.body as Uint8Array)['request.json'] as Uint8Array),
+    ) as Record<string, unknown>;
+  /** A next launch whose marker store holds what a previous one left: recovers each marker into the returned `enqueue`. */
+  const recoverFrom = async (markers: ReportMarker[]) => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    await recoverReports({
+      backend: createMemoryChunkBackend(),
+      currentGeneration: 2,
+      markers: { list: () => markers, remove: () => {} },
+      context: () => ({
+        appToken: 'tok',
+        environment: getEnvironment(),
+        clock: { wallNow: () => 1_700_000_000_000, monotonicNow: () => 0 },
+      }),
+      uploadPipeline,
+      onError: () => {},
+    });
+    return enqueue;
+  };
+  /** An upload that never settles, so the marker stays as the report left it (a process that dies before the upload completes). */
+  const hanging = (enqueue: ReturnType<typeof fakeUpload>['enqueue']): void => {
+    enqueue.mockImplementation(() => new Promise(() => {}));
+  };
+  const messages = (onError: ReturnType<typeof vi.fn>): string[] =>
+    onError.mock.calls.map(([e]) => String((e as Error).message));
+
+  describe('A: an `after` that leaves a value JSON cannot hold', () => {
+    it('the report is sent with its crash stripped, and the marker holds what `after` scrubbed, never the pre-`after` one', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const markers = jsonMarkers();
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        reportMarkers: { store: markers.store, generation: 1 },
+      });
+      hanging(enqueue);
+      client.setReportHandler({
+        after: (r) => {
+          r.report.summary = '[R]';
+          r.report.description = '[R]';
+          const fiber: Record<string, unknown> = { note: 'component tree' };
+          fiber.self = fiber;
+          (r.report.crash as unknown as Record<string, unknown>).fiber = fiber;
+        },
+      });
+      void client.logException(new Error(SECRET));
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+      expect(requestJsonOf(bundle).summary).toBe('[R]');
+      const crash = crashJsonOf(bundle) as { exception: { name: string; frames: unknown[] } };
+      expect(crash.exception.name).toBe('Error');
+      expect(crash.exception.frames.length).toBeGreaterThan(0);
+      expect(sentTexts(enqueue).some((text) => text.includes(SECRET))).toBe(false);
+      // One marker on "disk", the rewritten one: no secret.
+      expect(markers.kept.size).toBe(1);
+      expect(JSON.stringify([...markers.kept.values()])).not.toContain(SECRET);
+      // The next launch recovers it: no secret reaches the collector there either.
+      const recovered = await recoverFrom([...markers.kept.values()]);
+      expect(recovered).toHaveBeenCalledTimes(1);
+      expect(sentTexts(recovered).some((text) => text.includes(SECRET))).toBe(false);
+      expect(messages(onError)).toEqual([
+        expect.stringMatching(
+          /^Report crash cannot be serialised \(.+\): sent stripped to its exception names and frames$/,
+        ),
+      ]);
+    });
+
+    it('a rewrite that still fails REMOVES the marker at once: a stale one never outlives what `after` scrubbed', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const { store, put, remove } = fakeMarkers();
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        reportMarkers: { store, generation: 1 },
+      });
+      hanging(enqueue);
+      client.setReportHandler({
+        after: (r) => {
+          r.report.summary = '[R]';
+        },
+      });
+      put.mockImplementationOnce(() => {});
+      put.mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      void client.upload({ summary: SECRET });
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      const id = (put.mock.calls[0]?.[0] as ReportMarker).request.id;
+      expect(messages(onError)).toEqual(['disk full']);
+      expect(remove.mock.calls).toEqual([[id]]); // the upload never settled: this removal is the failed rewrite's
+    });
+
+    it('an asynchronous rewrite that rejects removes the marker too, and a removal that throws is told', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const { store, put, remove } = fakeMarkers();
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        reportMarkers: { store, generation: 1 },
+      });
+      hanging(enqueue);
+      client.setReportHandler({
+        after: (r) => {
+          r.report.summary = '[R]';
+        },
+      });
+      put.mockImplementationOnce(() => {});
+      put.mockImplementationOnce(() => Promise.reject(new Error('quota')));
+      remove.mockImplementationOnce(() => {
+        throw new Error('locked');
+      });
+      void client.upload({ summary: SECRET });
+      await vi.waitFor(() => expect(messages(onError)).toEqual(['quota', 'locked']));
+      expect(remove.mock.calls).toEqual([[(put.mock.calls[0]?.[0] as ReportMarker).request.id]]);
+    });
+  });
+
+  describe('B: an `after` that breaks what assembly needs', () => {
+    const sendWithAfter = async (after: (r: ReportingRequest) => void) => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const markers = jsonMarkers();
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        reportMarkers: { store: markers.store, generation: 1 },
+      });
+      client.setReportHandler({ after });
+      const result = await client.logException(new Error(SECRET));
+      return { result, enqueue, told: messages(onError) };
+    };
+
+    it('deleting the report sends a minimal one with a minimal crash (only the marker frame: never the original), told once', async () => {
+      const { result, enqueue, told } = await sendWithAfter((r) => {
+        delete (r as unknown as Record<string, unknown>).report;
+      });
+      expect(result.ok).toBe(true);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+      expect(requestJsonOf(bundle)).toMatchObject({ type: 'error', summary: 'Error' });
+      const crash = crashJsonOf(bundle) as {
+        exception: { name: string; frames: unknown[] };
+      };
+      expect(crash.exception.name).toBe('Error');
+      expect(crash.exception.frames).toEqual([
+        {
+          trace: 'at <unusable crash> (<unknown>)',
+          user: true,
+          data: { member: '<unusable crash>' },
+        },
+      ]);
+      expect(crash.exception).not.toHaveProperty('reason');
+      expect(sentTexts(enqueue).some((text) => text.includes(SECRET))).toBe(false);
+      expect(told).toEqual([
+        'ReportHandler.after left the request unsendable (its report is not an object): it was sent with what fails the check left out or emptied',
+      ]);
+    });
+
+    it('deleting the source sends the report with the source it had (its type and mechanism), told once', async () => {
+      const { result, enqueue, told } = await sendWithAfter((r) => {
+        delete (r as unknown as Record<string, unknown>).source;
+        r.report.summary = '[R]';
+      });
+      expect(result.ok).toBe(true);
+      const json = requestJsonOf(enqueue.mock.calls[0]?.[0] as Bundle);
+      expect(json.summary).toBe('[R]');
+      expect(json.source).toEqual({ type: 'error', mechanism: 'programmatic' });
+      expect(told).toEqual([
+        'ReportHandler.after left the request unsendable (its source is not an object): it was sent with what fails the check left out or emptied',
+      ]);
+    });
+
+    it.each<unknown>([
+      5,
+      '',
+      'x',
+    ])('a source type %j is sent as a declared trigger, told once', async (type) => {
+      const { enqueue, told } = await sendWithAfter((r) => {
+        (r.source as unknown as Record<string, unknown>).type = type;
+      });
+      const json = requestJsonOf(enqueue.mock.calls[0]?.[0] as Bundle);
+      expect((json.source as { type: string }).type).toBe('error');
+      expect(told).toHaveLength(1);
+    });
+
+    it('a crash it makes unserialisable (a BigInt) is sent stripped, told once', async () => {
+      const { enqueue, told } = await sendWithAfter((r) => {
+        (r.report.crash as unknown as Record<string, unknown>).big = BigInt(1);
+      });
+      const crash = crashJsonOf(enqueue.mock.calls[0]?.[0] as Bundle) as {
+        exception: Record<string, unknown>;
+      };
+      expect(crash.exception).not.toHaveProperty('reason');
+      expect(told).toEqual([expect.stringMatching(/^Report crash cannot be serialised/)]);
+    });
+
+    it('an injected pipeline (renderer, WebView) gets the neutralized request too, told once', async () => {
+      const report = vi.fn(async (_r: ReportingRequest) => ({ ok: true }));
+      const onError = vi.fn();
+      const client = createClient({ triggerPipeline: { report } as TriggerPipeline, onError });
+      client.setReportHandler({
+        after: (r) => {
+          delete (r as unknown as Record<string, unknown>).report;
+        },
+      });
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      fire(
+        createReportingRequest({
+          source: { type: 'crash', mechanism: 'uncaught' },
+          id: 'r1',
+          summary: SECRET,
+        }),
+      );
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+      const sent = report.mock.calls[0]?.[0] as ReportingRequest;
+      expect(typeof sent.report).toBe('object');
+      expect(sent.source).toMatchObject({ type: 'crash', mechanism: 'uncaught' });
+      expect(JSON.stringify(sent)).not.toContain(SECRET);
+      expect(messages(onError)).toEqual([
+        'ReportHandler.after left the request unsendable (its report is not an object): it was sent with what fails the check left out or emptied',
+      ]);
+    });
+
+    // Review on #346: an async `after` keeps editing the request after it returned. Like an async `before`, it is told once, its settling
+    // ignored, and what is sent is DETACHED from the object it keeps editing (nested values included).
+    const sentWithAsyncAfter = async (after: (r: ReportingRequest) => unknown) => {
+      const report = vi.fn(async (_r: ReportingRequest) => ({ ok: true }));
+      const onError = vi.fn();
+      const client = createClient({ triggerPipeline: { report } as TriggerPipeline, onError });
+      client.setReportHandler({ after: after as (r: ReportingRequest) => void });
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      fire(createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, id: 'r3' }));
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 20; i++) await Promise.resolve(); // the async after's later edits have run
+      return { sent: report.mock.calls[0]?.[0] as ReportingRequest, told: messages(onError) };
+    };
+
+    it('an async after: sent as the request stood when it returned, detached from its later edits, told once', async () => {
+      const { sent, told } = await sentWithAsyncAfter(async (r) => {
+        r.report.summary = 'kept';
+        r.report.attributes = { level: 1 };
+        await Promise.resolve();
+        r.report.summary = 'late';
+        (r.report.attributes as Record<string, unknown>).level = 2;
+      });
+      expect(sent.report.summary).toBe('kept');
+      expect(sent.report.attributes).toEqual({ level: 1 });
+      expect(told).toEqual([
+        'ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned',
+      ]);
+    });
+
+    it('an async after that also broke the request: sent neutralized, the problem in the one message', async () => {
+      const { sent, told } = await sentWithAsyncAfter(async (r) => {
+        delete (r as unknown as Record<string, unknown>).report;
+        await Promise.resolve();
+      });
+      expect(typeof sent.report).toBe('object');
+      expect(sent.source).toMatchObject({ type: 'crash', mechanism: 'uncaught' });
+      expect(told).toEqual([
+        'ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned, what fails the check left out or emptied (its report is not an object)',
+      ]);
+    });
+
+    it('an async after that rejects: its rejection is told after the note, never unhandled', async () => {
+      const { sent, told } = await sentWithAsyncAfter(async (r) => {
+        r.report.summary = 'kept';
+        await Promise.resolve();
+        throw new Error('late');
+      });
+      expect(sent.report.summary).toBe('kept');
+      expect(told).toEqual([
+        'ReportHandler.after returned a promise: the report was sent without waiting for it, as the request stood when after returned',
+        'late',
+      ]);
+    });
+
+    it('a request that ARRIVES with a problem `after` did not make is sent as it is, not told', async () => {
+      const report = vi.fn(async (_r: ReportingRequest) => ({ ok: true }));
+      const onError = vi.fn();
+      const client = createClient({ triggerPipeline: { report } as TriggerPipeline, onError });
+      const after = vi.fn();
+      client.setReportHandler({ after });
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      const request = createReportingRequest({ source: { type: 'crash' }, id: 'r2' });
+      (request.source as unknown as Record<string, unknown>).type = 5; // forwarded as it is (Electron's main)
+      fire(request);
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(report.mock.calls[0]?.[0]).toBe(request);
+      expect(messages(onError).filter((m) => m.startsWith('ReportHandler.after'))).toEqual([]);
+    });
+
+    it('an `after` that changes only the source rewrites the marker', async () => {
+      const { uploadPipeline } = fakeUpload();
+      const { store, put } = fakeMarkers();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        reportMarkers: { store, generation: 1 },
+      });
+      client.setReportHandler({
+        after: (r) => {
+          (r.source as unknown as Record<string, unknown>).origin = '[R]';
+        },
+      });
+      await client.upload({ summary: 's' });
+      expect(put).toHaveBeenCalledTimes(2);
+      expect((put.mock.calls[1]?.[0] as ReportMarker).request.source.origin).toBe('[R]');
+    });
+  });
+
+  describe('C: the user identifier is the report email BEFORE `before` runs', () => {
+    const sendWith = async (before: NonNullable<ReportHandler['before']>, user?: string) => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const markers = jsonMarkers();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError: () => {},
+        reportMarkers: { store: markers.store, generation: 1 },
+        ...(user !== undefined
+          ? {
+              contextProvider: {
+                getCurrent: () => ({ contextId: 'c1', user }) as RequestContext,
+                run: <T>(_c: RequestContext, fn: () => T): T => fn(),
+              } as never,
+            }
+          : {}),
+      });
+      client.setUserIdentifier('u@e.com');
+      let seen: string | undefined;
+      client.setReportHandler({
+        before: (r) => {
+          seen = r.report.email;
+          return before(r);
+        },
+      });
+      hanging(enqueue);
+      void client.logException(new Error('boom'));
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      const email = requestJsonOf(enqueue.mock.calls[0]?.[0] as Bundle).email;
+      const marker = [...markers.kept.values()][0] as ReportMarker;
+      const recovered = await recoverFrom([marker]);
+      const recoveredEmail = requestJsonOf(recovered.mock.calls[0]?.[0] as Bundle).email;
+      return { seen, email, marker, recoveredEmail };
+    };
+
+    it('`before` sees it, and a report it leaves alone sends it, live and recovered', async () => {
+      const { seen, email, marker, recoveredEmail } = await sendWith((r) => r);
+      expect(seen).toBe('u@e.com');
+      expect(email).toBe('u@e.com');
+      expect(recoveredEmail).toBe('u@e.com');
+      expect(marker.userIdentifier).toBeNull(); // the report carries it; the marker never adds it back
+      expect(marker.request.report.email).toBe('u@e.com');
+    });
+
+    it.each<[string, NonNullable<ReportHandler['before']>]>([
+      [
+        'deleted',
+        (r) => {
+          delete (r.report as { email?: string }).email;
+          return r;
+        },
+      ],
+      [
+        'set to undefined',
+        (r) => {
+          r.report.email = undefined;
+          return r;
+        },
+      ],
+      [
+        'set to null',
+        (r) => {
+          (r.report as unknown as Record<string, unknown>).email = null;
+          return r;
+        },
+      ],
+      [
+        'set to an empty string',
+        (r) => {
+          r.report.email = '';
+          return r;
+        },
+      ],
+      [
+        'left out of a copy',
+        (r) => {
+          const { email: _email, ...report } = r.report;
+          return { ...r, report: report as never };
+        },
+      ],
+      [
+        'left out of a structuredClone',
+        (r) => {
+          const copy = (
+            globalThis as unknown as { structuredClone: <T>(value: T) => T }
+          ).structuredClone({
+            id: r.id,
+            source: r.source,
+            report: { ...r.report },
+          });
+          delete (copy.report as { email?: string }).email;
+          return copy as never;
+        },
+      ],
+    ])('an email %s sends none, live or recovered', async (_name, before) => {
+      const { email, recoveredEmail } = await sendWith(before);
+      expect(email).toBeUndefined();
+      expect(recoveredEmail).toBeUndefined();
+    });
+
+    it('a replaced email is the one sent', async () => {
+      const { email, recoveredEmail } = await sendWith((r) => {
+        r.report.email = 'other@e.com';
+        return r;
+      });
+      expect(email).toBe('other@e.com');
+      expect(recoveredEmail).toBe('other@e.com');
+    });
+
+    it('the request-context user wins over the global identifier, and deleting it sends none either', async () => {
+      const kept = await sendWith((r) => r, 'ctx@e.com');
+      expect(kept.seen).toBe('ctx@e.com');
+      expect(kept.email).toBe('ctx@e.com');
+      const deleted = await sendWith((r) => {
+        delete (r.report as { email?: string }).email;
+        return r;
+      }, 'ctx@e.com');
+      expect(deleted.email).toBeUndefined();
+      const empty = await sendWith((r) => r, '');
+      expect(empty.email).toBe('u@e.com'); // an empty request user is no request user
+    });
+
+    it('a report that carries its own email keeps it; with no identifier set none is added', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      await client.upload({ summary: 's', email: 'own@e.com' });
+      client.setUserIdentifier('u@e.com');
+      await client.upload({ summary: 's', email: 'own@e.com' });
+      await client.upload({ summary: 's', email: null as never }); // null is no email of its own: the identifier
+      client.clearUserIdentifier();
+      await client.upload({ summary: 's' });
+      client.setUserIdentifier(''); // an empty identifier is none: never sent as an empty email
+      await client.upload({ summary: 's' });
+      expect(enqueue.mock.calls.map(([b]) => requestJsonOf(b as Bundle).email)).toEqual([
+        'own@e.com',
+        'own@e.com',
+        'u@e.com',
+        undefined,
+        undefined,
+      ]);
+      expect(
+        enqueue.mock.calls.map(([b]) => 'email' in (requestJsonOf(b as Bundle) as object)),
+      ).toEqual([true, true, true, false, false]);
+    });
+
+    it('an empty identifier is none: `before` sees no email field at all', async () => {
+      const { uploadPipeline } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      const seen: boolean[] = [];
+      client.setReportHandler({
+        before: (r) => {
+          seen.push('email' in r.report);
+          return r;
+        },
+      });
+      client.setUserIdentifier('');
+      await client.upload({ summary: 's' });
+      client.setUserIdentifier('u@e.com');
+      await client.upload({ summary: 's' });
+      expect(seen).toEqual([false, true]);
+    });
+
+    it('a report that cannot take the email (not extensible) is still sent, the failure told', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const onError = vi.fn();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      const { provider, fire } = capturingDetector('d');
+      client.addDetectionProvider(provider);
+      client.setUserIdentifier('u@e.com');
+      client.launch();
+      const request = createReportingRequest({ source: { type: 'error', mechanism: 'uncaught' } });
+      Object.preventExtensions(request.report); // its fields can be set, no field added
+      fire(request);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      expect(requestJsonOf(enqueue.mock.calls[0]?.[0] as Bundle).email).toBeUndefined();
+      expect(onError).toHaveBeenCalledWith(expect.any(TypeError));
+    });
+
+    it('a request-context provider that throws: the global identifier is used', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError: () => {},
+        contextProvider: {
+          getCurrent: () => {
+            throw new Error('broken binding');
+          },
+          run: <T>(_c: RequestContext, fn: () => T): T => fn(),
+        } as never,
+      });
+      client.setUserIdentifier('u@e.com');
+      await client.upload({ summary: 's' });
+      expect(requestJsonOf(enqueue.mock.calls[0]?.[0] as Bundle).email).toBe('u@e.com');
+    });
+  });
+
+  // Round 17: a minimal report NO LONGER groups with the full one. Its crash was the content-stripped original (names and frames), and a
+  // handler that scrubbed the frames in place before it broke the crash got them back; the rule is now: nothing of the original.
+  // Round 18 (owner decision): its one frame is a CONSTANT marker, so the worker signs it, and every minimal report of an app is ONE issue.
+  describe('F: a minimal report carries nothing of the original crash', () => {
+    const MARKER = [['at <unusable crash> (<unknown>)', true, undefined]];
+    it('two unrelated crashes left unusable send the SAME minimal crash: one signature, one issue', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError: () => {},
+      });
+      client.setReportHandler({ before: () => ({}) as never });
+      const fromHere = (): Error => new TypeError('one site');
+      await client.logException(fromHere());
+      await client.logException(new RangeError('another site', { cause: new Error('x') }));
+      const [a, b] = [0, 1].map(
+        (i) => crashJsonOf(enqueue.mock.calls[i]?.[0] as Bundle) as unknown as CrashJson,
+      );
+      expect(a?.exception).toEqual(b?.exception);
+      expect(a?.exception).toEqual({
+        name: 'Error',
+        frames: [
+          {
+            trace: 'at <unusable crash> (<unknown>)',
+            user: true,
+            data: { member: '<unusable crash>' },
+          },
+        ],
+      });
+    });
+
+    it('`before` returning {} sends a minimal crash: `Error`, the marker frame, none of the original', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError: () => {},
+      });
+      // Two instances from one site (one instance is reported once): the same frames.
+      const [first, second] = [0, 1].map(
+        () => new Error(SECRET, { cause: new TypeError(`${SECRET}-cause`) }),
+      );
+      await client.logException(first);
+      client.setReportHandler({ before: () => ({}) as never });
+      await client.logException(second);
+      const full = crashJsonOf(enqueue.mock.calls[0]?.[0] as Bundle) as unknown as CrashJson;
+      const minimal = crashJsonOf(enqueue.mock.calls[1]?.[0] as Bundle) as unknown as CrashJson;
+      const structure = (crash: CrashJson) => {
+        const links: unknown[] = [];
+        for (
+          let link: CrashJson['exception'] | undefined = crash.exception;
+          link !== undefined;
+          link = link.cause
+        ) {
+          links.push([
+            link.name,
+            link.frames.map(({ trace, user, hidden }) => [trace, user, hidden]),
+          ]);
+        }
+        return links;
+      };
+      expect(structure(minimal)).toEqual([['Error', MARKER]]);
+      expect(structure(full)).toHaveLength(2);
+      expect(JSON.stringify(full)).toContain(SECRET);
+      expect(JSON.stringify(minimal)).not.toContain(SECRET);
+      expect(JSON.stringify(requestJsonOf(enqueue.mock.calls[1]?.[0] as Bundle))).not.toContain(
+        SECRET,
+      );
+    });
+
+    it('`before` that THROWS is told twice: its error, and what the SDK sent', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const onError = vi.fn();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      client.setReportHandler({
+        before: () => {
+          throw new Error('scrubber bug');
+        },
+      });
+      await client.logException(new Error('boom'));
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(messages(onError)).toEqual([
+        'scrubber bug',
+        'ReportHandler.before threw: the report was sent as the request stood when it threw',
+      ]);
+    });
+  });
+
+  describe('report.attributes reach the manifest (owner, 2026-12-06): report < handlers, over the global and request-context ones', () => {
+    /** Fires `request` through a detector of the launched `client`. */
+    const fireOn = (client: ReturnType<typeof createClient>, request: ReportingRequest): void => {
+      const { provider, fire } = capturingDetector('crash');
+      client.addDetectionProvider(provider);
+      client.launch();
+      fire(request);
+    };
+    const attrsOf = (bundle: Bundle): Record<string, unknown> =>
+      (
+        JSON.parse(
+          strFromU8(unzipSync(bundle.body as Uint8Array)['manifest.json'] as Uint8Array),
+        ) as { attrs: Record<string, unknown> }
+      ).attrs;
+
+    it('what `before` sets is sent, over a global attribute of the same name', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+      client.setAttribute('plan', 'free');
+      client.setAttribute('app', 'a');
+      client.setReportHandler({
+        before: (r) => {
+          r.report.attributes.plan = 'pro';
+          r.report.attributes.http_status_code = 503;
+          return r;
+        },
+      });
+      await client.upload({ summary: 's' });
+      expect(attrsOf(enqueue.mock.calls[0]?.[0] as Bundle)).toEqual({
+        app: 'a',
+        plan: 'pro',
+        http_status_code: 503,
+      });
+    });
+
+    it.each([
+      [
+        'deletes them',
+        (r: ReportingRequest) => void delete (r.report as Partial<Report>).attributes,
+      ],
+      [
+        'nulls them',
+        (r: ReportingRequest) => {
+          (r.report as unknown as Record<string, unknown>).attributes = null;
+        },
+      ],
+    ])('a `before` that %s sends none of them, untold, never restored', async (_n, scrub) => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const onError = vi.fn();
+      const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
+      client.setAttribute('app', 'a');
+      client.setReportHandler({
+        before: (r) => {
+          scrub(r);
+          return r;
+        },
+      });
+      const request = createReportingRequest({ source: { type: 'crash' }, summary: 's' });
+      request.report.attributes.token = SECRET;
+      fireOn(client, request);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+      expect(attrsOf(bundle)).toEqual({ app: 'a' });
+      expect(sentTexts(enqueue).some((text) => text.includes(SECRET))).toBe(false);
+      expect(messages(onError)).toEqual([]);
+    });
+
+    it('what `after` scrubs is what the marker holds and what recovery sends', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const markers = jsonMarkers();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        reportMarkers: { store: markers.store, generation: 1 },
+      });
+      hanging(enqueue);
+      client.setReportHandler({
+        after: (r) => {
+          r.report.attributes.token = '[R]';
+          r.report.attributes.added = true;
+        },
+      });
+      const request = createReportingRequest({ source: { type: 'crash' }, summary: 's' });
+      request.report.attributes.token = SECRET;
+      request.report.attributes.http_method = 'GET';
+      fireOn(client, request);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      const live = attrsOf(enqueue.mock.calls[0]?.[0] as Bundle);
+      expect(live).toEqual({ token: '[R]', http_method: 'GET', added: true });
+      expect(JSON.stringify([...markers.kept.values()])).not.toContain(SECRET);
+      const recovered = await recoverFrom([...markers.kept.values()]);
+      expect(attrsOf(recovered.mock.calls[0]?.[0] as Bundle)).toEqual(live);
+      expect(sentTexts(recovered).some((text) => text.includes(SECRET))).toBe(false);
+    });
+
+    it('an attribute JSON cannot hold is left out of the live report and of the marker alike, told once', async () => {
+      const { uploadPipeline, enqueue } = fakeUpload();
+      const markers = jsonMarkers();
+      const onError = vi.fn();
+      const client = createClient({
+        uploadPipeline,
+        appToken: 'tok',
+        getEnvironment,
+        onError,
+        reportMarkers: { store: markers.store, generation: 1 },
+      });
+      hanging(enqueue);
+      const request = createReportingRequest({ source: { type: 'crash' }, summary: 's' });
+      (request.report.attributes as Record<string, unknown>).big = 10n;
+      request.report.attributes.kept = 'v';
+      fireOn(client, request);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      expect(attrsOf(enqueue.mock.calls[0]?.[0] as Bundle)).toEqual({ kept: 'v' });
+      expect(messages(onError)).toEqual([
+        'Report attributes left out (not a string, a finite number, a boolean or a list of strings): 1 of 2',
+      ]);
+      const recovered = await recoverFrom([...markers.kept.values()]);
+      expect(attrsOf(recovered.mock.calls[0]?.[0] as Bundle)).toEqual({ kept: 'v' });
+    });
+  });
+});
+
+describe('createClient — round 14 D: the description is scrubbed like the crash frames', () => {
+  afterEach(() => setStackAppRoot(undefined));
+  const withStack = (stack: string): Error => {
+    const error = new Error('boom');
+    error.stack = stack;
+    return error;
+  };
+
+  it('a Chromium stack: the token in a frame URL query reaches neither the description nor crash.json', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    await client.logException(
+      withStack(
+        'Error: boom\n    at load (https://cdn.example.com/app.js?access_token=SECRET-TOKEN:10:5)',
+      ),
+    );
+    const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+    expect(bundle.request.description).toContain('    at load (https://cdn.example.com/app.js?');
+    expect(bundle.request.description).toContain(':10:5)');
+    const texts = Object.values(unzipSync(bundle.body as Uint8Array)).map((b) => strFromU8(b));
+    expect(texts.some((text) => text.includes('SECRET-TOKEN'))).toBe(false);
+  });
+
+  it('a Firefox stack in the cause chain is scrubbed too', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    const cause = withStack('load@https://cdn.example.com/app.js?token=SECRET-TOKEN:1:2');
+    const error = withStack('Error: outer\n    at f (https://cdn.example.com/x.js:1:1)');
+    (error as Error & { cause?: unknown }).cause = cause;
+    await client.logException(error);
+    const { description } = (enqueue.mock.calls[0]?.[0] as Bundle).request;
+    expect(description).toContain('Caused by: Error: boom');
+    expect(description).toContain('load@https://cdn.example.com/app.js?');
+    expect(description).not.toContain('SECRET-TOKEN');
+  });
+
+  it('a Node stack: the home directory is gone from the description, as from the frames', async () => {
+    setStackAppRoot('/Users/jane/work/acme-secret');
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    await client.logException(
+      withStack('Error: boom\n    at pay (/Users/jane/work/acme-secret/src/pay.js:3:9)'),
+    );
+    const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+    expect(bundle.request.description).toBe('Error: boom\n    at pay (./src/pay.js:3:9)');
+    const texts = Object.values(unzipSync(bundle.body as Uint8Array)).map((b) => strFromU8(b));
+    expect(texts.some((text) => text.includes('/Users/jane'))).toBe(false);
+  });
+
+  it('a description a handler or a forwarder wrote is scrubbed at assembly too', async () => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment });
+    client.setReportHandler({
+      before: (r) => {
+        r.report.description = 'see\n    at f (https://h.example.com/a.js?token=SECRET-TOKEN:1:2)';
+        return r;
+      },
+    });
+    await client.upload({ summary: 's' });
+    expect((enqueue.mock.calls[0]?.[0] as Bundle).request.description).not.toContain(
+      'SECRET-TOKEN',
+    );
   });
 });

@@ -573,6 +573,44 @@ describe.each(
     });
   });
 
+  describe('disk-recovery: two incidents a `before` gives ONE id, then SIGKILL, are BOTH recovered', () => {
+    let collector: MockCollector;
+    let dataDir: string;
+    let seed: { exitCode: number | null; stderr: string };
+    let recover: { exitCode: number | null; stderr: string };
+
+    beforeAll(async () => {
+      collector = await startMockCollector();
+      dataDir = mkdtempSync(join(tmpdir(), 'bugsee-sid-'));
+      seed = await runScenarioProcess(target, collector.url, 'disk-recovery', {
+        BUGSEE_E2E_DATADIR: dataDir,
+        BUGSEE_E2E_PHASE: 'seed-same-id',
+      });
+      recover = await runScenarioProcess(target, collector.url, 'disk-recovery', {
+        BUGSEE_E2E_DATADIR: dataDir,
+        BUGSEE_E2E_PHASE: 'recover',
+      });
+    }, 60_000);
+
+    afterAll(async () => {
+      await collector.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    it('the seed is SIGKILLed; the recover process delivers both incidents, once each', () => {
+      expect(seed.exitCode, seed.stderr).not.toBe(0);
+      expect(recover.exitCode, recover.stderr).toBe(0);
+      const summaries = parseBundles(collector)
+        .map((b) => b.request.summary)
+        .filter((s) => s?.startsWith('e2e same-id incident'))
+        .sort();
+      expect(summaries, recover.stderr).toEqual([
+        'e2e same-id incident A',
+        'e2e same-id incident B',
+      ]);
+    });
+  });
+
   describe('worker writer: off-thread captureWriter:"worker" produces correct bundles on the real runtime', () => {
     let collector: MockCollector;
     let dataDir: string;
@@ -661,6 +699,49 @@ describe.each(
       // (3) …and the bugsee= vendor tracestate rode along with the session-correlation id.
       expect(typeof echo?.tracestate).toBe('string');
       expect(echo?.tracestate as string).toContain('bugsee=');
+    });
+  });
+
+  describe("report attributes: an HTTP error's http_* attributes reach the uploaded manifest", () => {
+    let collector: MockCollector;
+    let exitCode: number | null;
+    let stderr: string;
+    let bundles: ParsedBundle[];
+
+    beforeAll(async () => {
+      collector = await startMockCollector();
+      const result = await runScenarioProcess(target, collector.url, 'report-attributes');
+      exitCode = result.exitCode;
+      stderr = result.stderr;
+      bundles = parseBundles(collector);
+    }, 60_000);
+
+    afterAll(async () => {
+      await collector.close();
+    });
+
+    it('the app process exits cleanly', () => {
+      expect(exitCode, stderr).toBe(0);
+    });
+
+    it("the 503's report carries its http_* attributes over the client's global ones", () => {
+      const report = bundles.find((b) => String(b.request.summary).startsWith('HTTP 503'));
+      expect(
+        report,
+        `no HTTP 503 report: ${JSON.stringify(bundles.map((b) => b.request.summary))}`,
+      ).toBeDefined();
+      const manifest = parseJson<{ attrs: Record<string, unknown> }>(
+        (report as ParsedBundle).files['manifest.json'],
+      );
+      expect(manifest.attrs).toMatchObject({
+        e2e_global: 'g',
+        http_status_code: 503,
+        http_method: 'GET',
+        http_status_text: 'Service Unavailable',
+      });
+      expect(String(manifest.attrs.http_url)).toMatch(
+        /^http:\/\/127\.0\.0\.1:\d+\/e2e-attributes\/fail$/,
+      );
     });
   });
 

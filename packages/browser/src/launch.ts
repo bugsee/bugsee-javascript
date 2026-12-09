@@ -1,9 +1,9 @@
 import {
   createCoexistence,
+  createFetchTransport,
   createIdbChunkBackend,
   createIdbChunkCaptureStore,
   createPersistentReportMarkerStore,
-  fetchTransport,
   type LockManagerLike,
   observeWorkerSessions,
   type PageEvents,
@@ -56,6 +56,7 @@ import {
   createSystemClock,
   createUploadPipeline,
   createVisualResetGate,
+  type DetectedReportLimitOptions,
   type DiskPressureState,
   DiskPressureToken,
   defineService,
@@ -93,7 +94,7 @@ import {
 } from '@bugsee/core';
 import { BugseeOption, type EnvironmentEnvelope, TraceName } from '@bugsee/protocol';
 import { applicationTrackerFor } from '@bugsee/trackers/browser';
-import { reportGuarded, withGuardedOnError } from '@bugsee/util';
+import { readCallerOptions, reportGuarded, withGuardedOnError } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
 import type { WindowEvents } from './detection-providers';
 import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
@@ -114,6 +115,7 @@ import {
 } from './environment-extras';
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
+import { nextTask } from './next-task';
 import { installPageHideFlush } from './page-lifecycle';
 import {
   createReportDialogLauncher,
@@ -460,10 +462,15 @@ export interface BugseeLaunchOptions {
    * written, a value left by an earlier opted-in launch is removed at launch, and `clearUserIdentifier()`
    * always removes it. Storage failures never break the SDK; they go to `onError`.
    *
-   * "Nothing is written" is about THIS identifier store only. A pending incident marker (the crash-recovery
-   * record in IndexedDB) and a report already assembled into the upload queue keep the `userIdentifier` they
-   * were created with until they are uploaded or expire, and `clearUserIdentifier()` does not rewrite them:
-   * the clear applies to reports created afterwards.
+   * "Nothing is written" is about THIS identifier store only, whatever this option says: a report's email (the
+   * identifier at the time of the report) is part of the report, and so of every copy kept until it is uploaded.
+   * That is a pending incident marker (the crash-recovery record in IndexedDB, and, from the moment the report is
+   * taken until IndexedDB commits the marker, its copy in the `localStorage` marker journal, so a report taken
+   * just before the page leaves is not lost) and a report already assembled into the upload queue. Each keeps the
+   * email it was created with until it is uploaded or expires, and `clearUserIdentifier()` does not rewrite them: the
+   * clear applies to reports created afterwards. A journal entry is expired 7 days after it was written by the SDK
+   * of the same app token, at its next launch or write on this origin; localStorage cannot expire anything on its
+   * own, so an origin the app never runs on again keeps the entry until the browser clears the site's data.
    */
   persistUserIdentifier?: boolean;
   /**
@@ -563,6 +570,26 @@ export interface BugseeLaunchOptions {
    * For logic beyond patterns use `client.setReportHandler({ ignore })`. Default none.
    */
   ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
+  /**
+   * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
+   * it: `logException` (and so a server/edge framework adapter's request errors, which go through `logException` and
+   * its own storm guard), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
+   * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting
+   * are limited like any other). An Electron renderer's detected errors are limited in the renderer and again in main,
+   * whose budgets are shared by every window and survive a reload. Default ON, two SLIDING windows: at most
+   * `perSignature` (5) reports of the same error (same type, and the same name, reason and first user frame of the error
+   * and of each link of its cause chain) in any `perSignatureWindowMs` (10 minutes): a burst of 5, then nothing until the
+   * oldest leaves the window, then a fresh burst; and at most `maxReports` (100) detected reports in any
+   * `maxReportsWindowMs` (1 hour). Detected reports do not share the 100-per-minute storm guard of `logException`, so
+   * neither can starve the other. Budgets are spent only by reports really sent (one your `before` handler vetoes costs
+   * nothing), and `relaunch()` starts them over. Dropped reports are counted, and so is a detected report the full report
+   * queue (100 waiting to be assembled) refuses: the first drop of each kind is reported through `onError` once, and the
+   * next detected report sent (a process-ending one included) says how many were not sent before it; its two lines
+   * overlap (a dropped repeat of that error is counted in both). Only a report that is never sent at all (the process
+   * ends first) goes unnoted. `false` turns flood control off (detected reports are then not limited at all); an invalid
+   * scalar keeps it ON and is reported; an invalid field of the object keeps that field's default and is reported.
+   */
+  limitDetectedReports?: boolean | DetectedReportLimitOptions;
   /**
    * Session replay (rrweb). **On by default** — parity with the iOS/Android SDKs, which record by default.
    * An options object customises it; `false` opts out entirely. Masking is FAIL-CLOSED (mask all
@@ -768,7 +795,9 @@ export async function launchCore(
 ): Promise<LaunchResult> {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // Read ONCE, guarded (round 20, the round-19 fix of the other launches): `null`, a revoked Proxy or a throwing getter is ignored (what
+  // cannot be read is told to `onError`), never a rejection of the application's startup.
+  const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {
@@ -780,6 +809,16 @@ export async function launchCore(
   // waits for fails, that launch drops what IT buffered. Released once the providers have taken it over (or the launch
   // ends any other way, a repeat call included).
   const early = options.detectCrashes === false ? undefined : startEarlyErrorBuffer(options);
+  // The default transport is this launch's own (round 22), and it is built HERE, before the first await (round 23): its check of the
+  // page having left is decided when it is built, from the realm's document, and a page that has begun to leave answers that document's
+  // `defaultView === null` (the check is then off for good). Built after the wait below or the device id's IndexedDB open, a page that
+  // left meanwhile was never refused. Its refusal of such a page's requests is told to the application's onError, never kept silent.
+  const transport =
+    options.transport ??
+    createFetchTransport(
+      undefined,
+      options.onError !== undefined ? { onError: options.onError } : {},
+    );
   // A launch is already being built (an un-awaited `launch()`, React StrictMode's double effect, an adapter plus the
   // app, a second SDK copy of this version on the page): wait for it rather than build a second client, which the
   // repeat check below would miss because the client is registered only at the END of the async build. Once it
@@ -804,7 +843,7 @@ export async function launchCore(
   // The build is async, so `relaunch()` must be able to wait for it: until the client exists there is
   // nothing on the carrier to stop, and a relaunch that ran now would build a second client (or be handed
   // this one back with its own options dropped). Registered synchronously, cleared when it settles.
-  const building = buildLaunch(appToken, options, early);
+  const building = buildLaunch(appToken, options, transport, early);
   const inFlight = owned ? building.then(noop, noop) : undefined;
   if (inFlight !== undefined) {
     setCarrierPendingLaunch(inFlight, carrier);
@@ -842,7 +881,8 @@ const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
 
 async function buildLaunch(
   appToken: string,
-  options: BugseeLaunchOptions = {},
+  options: BugseeLaunchOptions,
+  sendThrough: HttpTransport,
   early?: EarlyErrorBuffer,
 ): Promise<LaunchResult> {
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
@@ -876,9 +916,8 @@ async function buildLaunch(
   // The internal service container (the client's "BugseeInternal"). Register the fetch transport, then
   // resolve it to assemble the pipeline; hand the SAME container to createClient.
   const services = createServiceContainer();
-  services.addService(
-    defineService(TransportToken, () => internalTagged(options.transport ?? fetchTransport)),
-  );
+  // The application's transport, or the default one `launchCore` built before its first await.
+  services.addService(defineService(TransportToken, () => internalTagged(sendThrough)));
 
   const transport = services.getProvider(TransportToken).getImmediate();
   const api = createBugseeApi(transport, { baseUrl, appToken, sdkVersion, sendUserAgent: false });
@@ -1199,6 +1238,7 @@ async function buildLaunch(
       // stop() tears down what this tier armed (the page-hide flush, the carrier slot, the liveness lock), so a
       // stopped client must not be restarted in place: a new one comes from `launch(appToken)`/`relaunch()`.
       restartable: false,
+      detectedReportLimit: options.limitDetectedReports,
       ...(options.lifecycleEventsListener !== undefined
         ? { lifecycleEventsListener: options.lifecycleEventsListener }
         : {}),
@@ -1223,6 +1263,10 @@ async function buildLaunch(
       enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
       // logException (so every framework adapter) gets the same Target line the detection providers do.
       ...(originReporting !== undefined ? { describeTarget: originReporting.describeTarget } : {}),
+      // A logged report waits one task before assembly (round 15): the application's `catch (e) { logException(e); throw e }` then
+      // gives ONE report, the crash, on every engine. WebKit fires the window `error` event after the queued microtasks, which used to
+      // read the logged report first: two reports. flush() / stop() end the wait, so a page hide (which flushes) loses nothing.
+      holdLoggedReport: nextTask,
       ...(fileEncoders !== undefined ? { fileEncoders } : {}),
       ...(streamEncoders !== undefined ? { streamEncoders } : {}),
       ...(reportSnapshots !== undefined ? { reportSnapshots } : {}),
@@ -1924,7 +1968,9 @@ export function getStatus(carrier?: object): BugseeStatus {
 
 /** Stop the running client (if any) and launch again with the same token; `options` replace the previous
  *  launch options when given. Uses the process carrier of `options.carrier` (default `globalThis`). */
-export function relaunch(options?: BugseeLaunchOptions): Promise<Bugsee> {
+export function relaunch(givenOptions?: BugseeLaunchOptions): Promise<Bugsee> {
+  // Read ONCE, guarded (round 20): `options?.carrier` was read RAW, so a revoked Proxy threw synchronously out of relaunch().
+  const options = readCallerOptions<BugseeLaunchOptions>('relaunch', givenOptions);
   return relaunchWith(launch, options, options?.carrier);
 }
 

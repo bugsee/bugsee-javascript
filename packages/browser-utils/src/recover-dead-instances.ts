@@ -89,7 +89,7 @@ export async function recoverSiblingBundleQueue(
       continue;
     }
     try {
-      const result = await pipeline.enqueue(bundle);
+      const result = await pipeline.enqueue(bundle, { persisted: true }); // its durable copy stays until this settles
       if (isUploadSettled(result)) {
         await view.remove(id); // delivered, or refused → drop the durable copy; retryable → keep it
       }

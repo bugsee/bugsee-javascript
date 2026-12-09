@@ -7,7 +7,7 @@ import {
   readField,
   stringField,
 } from '@bugsee/core';
-import { randomId } from '@bugsee/util';
+import { randomId, readCallerOptions } from '@bugsee/util';
 import { type Bugsee, EdgeContextStoreToken } from './launch';
 import type { EdgeRequestContextStore } from './request-context-store';
 import { type EdgeExecutionContext, resolveWaitUntil } from './wait-until';
@@ -128,9 +128,19 @@ function isRemoteDuplicate(error: unknown): boolean {
  *  sees the store in its own post-await catch. A clean invocation flushes a no-op and returns `fn`'s value. */
 export async function runInEdgeContext<T>(
   client: Bugsee,
-  options: EdgeInvocationOptions,
+  givenOptions: EdgeInvocationOptions,
   fn: () => T | Promise<T>,
 ): Promise<T> {
+  // Read ONCE, guarded (review round 19, item 6): a hostile options argument used to reject the invocation before `fn` ran (the
+  // customer's request failed on the SDK's account). It is ignored now, and what of it cannot be read is told to `onError`.
+  const options = readCallerOptions<EdgeInvocationOptions>('runInEdgeContext', givenOptions, [
+    'attributes',
+    'ctx',
+    'owner',
+    'awaitFlush',
+    'flushTimeoutMs',
+    'onError',
+  ]);
   const store = resolveEdgeStore(client);
   const waitUntil = resolveWaitUntil(options.ctx);
   const context: RequestContext = {
@@ -153,7 +163,8 @@ export async function runInEdgeContext<T>(
       if (!isRemoteDuplicate(error)) {
         // A thrown non-Error has only the platform's frames above the handler (the throw frame is gone): ship them as marker-led
         // context, with this wrapper's own frames dropped, instead of grouping every such report under the same SDK function.
-        const callSiteStack = isErrorLike(error) ? undefined : captureCallSiteStack(capture);
+        // For every value (round 17): an Error whose stack was stripped is located by it too.
+        const callSiteStack = captureCallSiteStack(capture);
         neverThrow(
           () =>
             asInternalClient(client).logException(error, {

@@ -129,35 +129,57 @@ export function createHttpServerInterceptor(
       }
       const req = rest[0] as ServerRequestLike | undefined;
       const res = rest[1] as ServerResponseLike | undefined;
-      if (req === undefined || res === undefined || isInternal(req.headers)) {
+      // Round 22: the request is the application's (a server may be built with its own IncomingMessage class). One the SDK cannot
+      // read (a throwing getter, a revoked Proxy) is served UNinstrumented: never a throw out of `server.emit('request')`, which left
+      // the handler unrun.
+      let request: { method: string; url: string; traceparent: string | undefined } | undefined;
+      try {
+        if (req !== undefined && res !== undefined && !isInternal(req.headers)) {
+          request = {
+            method: req.method ?? 'GET',
+            url: req.url ?? '',
+            traceparent: readTraceparent(req.headers),
+          };
+        }
+      } catch {
+        request = undefined;
+      }
+      if (request === undefined || res === undefined) {
         return original.call(this, event, ...rest);
       }
 
-      return runServerRequest(
-        {
-          method: req.method ?? 'GET',
-          url: req.url ?? '',
-          traceparent: readTraceparent(req.headers),
-        },
-        runOptions,
-        (span) => {
-          // Write the BE→FE return headers NOW (before the handler runs) so they survive a streaming
-          // response that flushes headers early. A no-op unless traceResponse opted in.
-          applyReturnHeaders(span, res);
-          // Finish on 'close' — it fires AFTER 'finish' (and after any dedicated adapter's own 'finish'
-          // listener), so when this span is the OWNER and an adapter refines it (re-entrancy), the adapter's
-          // route lands in the txn name before we finish. writableFinished distinguishes a completed
-          // response (finish OK/ERROR by status) from a client abort (cancel → CANCELLED).
+      return runServerRequest(request, runOptions, (span) => {
+        // Write the BE→FE return headers NOW (before the handler runs) so they survive a streaming
+        // response that flushes headers early. A no-op unless traceResponse opted in.
+        applyReturnHeaders(span, res);
+        // Finish on 'close' — it fires AFTER 'finish' (and after any dedicated adapter's own 'finish'
+        // listener), so when this span is the OWNER and an adapter refines it (re-entrancy), the adapter's
+        // route lands in the txn name before we finish. writableFinished distinguishes a completed
+        // response (finish OK/ERROR by status) from a client abort (cancel → CANCELLED).
+        // Round 22: guarded, both the subscription (a response without `once`) and the listener (a throwing getter threw out of
+        // the application's `res.emit('close')`): a response the SDK cannot read is CANCELLED, not left open.
+        try {
           res.once('close', () => {
-            if (res.writableFinished) {
-              span.finish(res.statusCode);
+            let finished: boolean;
+            let status: number;
+            try {
+              finished = res.writableFinished;
+              status = res.statusCode;
+            } catch {
+              span.cancel();
+              return;
+            }
+            if (finished) {
+              span.finish(status);
             } else {
               span.cancel();
             }
           });
-          return original.call(this, event, ...rest);
-        },
-      );
+        } catch {
+          span.cancel();
+        }
+        return original.call(this, event, ...rest);
+      });
     };
 
   return {

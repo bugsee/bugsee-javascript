@@ -9,6 +9,7 @@
 import { CaptureStateProducer } from '@bugsee/capture';
 import {
   type AppIdentity,
+  asInternalClient,
   BlackoutToken,
   CaptureStoreToken,
   createDisabledClientForMissingToken,
@@ -110,7 +111,12 @@ export interface ElectronAppLike {
 import type { CrashpadSessionMarker } from '@bugsee/core';
 import { TraceName } from '@bugsee/protocol';
 import { createReplayStreamEncoder } from '@bugsee/replay/stream-encoder';
-import { reportGuarded, reportOncePerMessage, withGuardedOnError } from '@bugsee/util';
+import {
+  readCallerOptions,
+  reportGuarded,
+  reportOncePerMessage,
+  withGuardedOnError,
+} from '@bugsee/util';
 import {
   type ControlSenderLike,
   createElectronMainControl,
@@ -267,11 +273,33 @@ function ownerResolver(
     idOf((sender as { getOwnerBrowserWindow?: () => unknown }).getOwnerBrowserWindow?.());
 }
 
+/** An `ipcMain` that listens nowhere: what the receiver and the control manager get when the application's is unusable. */
+const INERT_IPC_MAIN: IpcMainLike & IpcMainControlLike = {
+  on: () => {},
+  removeListener: () => {},
+};
+
+/** `ipcMain` when it can be listened on (`on` and `removeListener` are functions, read guarded), else undefined. */
+function usableIpcMain(ipcMain: unknown): (IpcMainLike & IpcMainControlLike) | undefined {
+  try {
+    const candidate = ipcMain as Partial<IpcMainLike> | null | undefined;
+    return typeof candidate?.on === 'function' && typeof candidate.removeListener === 'function'
+      ? (ipcMain as IpcMainLike & IpcMainControlLike)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Launch Bugsee in the Electron main process: it owns the session and merges all renderers' capture. */
 export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
-  const options = withGuardedOnError(rawOptions);
+  // Read ONCE, guarded (review round 19, item 6): `null`, a revoked Proxy or a throwing getter is ignored (what cannot be read is told
+  // to `onError`), never thrown out of launchMain.
+  const options = withGuardedOnError(
+    readCallerOptions<LaunchMainOptions>('launchMain', rawOptions) as LaunchMainOptions,
+  );
   // A missing / empty / non-string token: report once and hand back a disabled client BEFORE any Electron wiring is built
   // (trackers, receiver, crash reporter), so nothing is armed for a session that cannot exist. With a client already
   // on the carrier this is a no-op and the repeat-launch path below handles it.
@@ -607,13 +635,28 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
   // LIVE: renderers no longer upload locally, so without a join here every renderer incident is silently
   // destroyed while the app is told it was delivered — strictly worse than the defect
   // it fixes.
+  // What its per-window budget drops is told to the client's flood control, so it is noted on the next detected report sent.
   const incidents = new RendererIncidentProvider({
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    onDropped: (count, reason) => asInternalClient(client).noteDroppedUpstream(count, reason),
   });
   client.addDetectionProvider(incidents);
 
+  // The renderers' channel. Without a usable `ipcMain` (absent, or one that cannot be read) the main process still runs its own capture,
+  // and says so once: the receiver and the control manager are handed an inert one instead of throwing out of launchMain.
+  const ipc = usableIpcMain(ipcMain);
+  if (ipc === undefined) {
+    reportGuarded(
+      nodeOptions.onError,
+      new TypeError(
+        'launchMain: `ipcMain` is missing or unusable: renderer capture is not received',
+      ),
+    );
+  }
+  const channel = ipc ?? INERT_IPC_MAIN;
+
   const receiver = createElectronMainReceiver({
-    ipcMain,
+    ipcMain: channel,
     store,
     onReport: (report, windowId) => incidents.submitForwarded(report, windowId),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
@@ -647,10 +690,19 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
     ): void => {
       // The process is dead but its webContents object is not destroyed: stop addressing it (a reload's new
       // frame says hello again and rejoins). Without this the main process kept sending into a disposed frame.
-      if (contents?.id !== undefined) {
-        control.rendererGone(contents.id);
+      // Read guarded, numbers only (round 22): this runs inside the APP's emit, so an unreadable `contents` must not
+      // throw out of it, and a non-number id names no window.
+      let id: number | undefined;
+      try {
+        const raw = contents?.id;
+        id = typeof raw === 'number' ? raw : undefined;
+      } catch {
+        id = undefined;
       }
-      void goneHandler.handle(contents?.id ?? -1, details);
+      if (id !== undefined) {
+        control.rendererGone(id);
+      }
+      void goneHandler.handle(id ?? -1, details);
     };
     app.on('render-process-gone', onGone);
     // Released in the wrapped stop (idempotent). Verified on real Electron 44.9.3: without this the app's
@@ -689,7 +741,7 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
           },
         };
   const control = createElectronMainControl({
-    ipcMain,
+    ipcMain: channel,
     // A window that closed produces no more replay: its lane leaves the store once its data is out of the window.
     onRendererLeft: (id) => store.retireLane?.(String(id)),
     sessionId: internals.api.sessionId,
@@ -734,6 +786,7 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
       appToken,
       sessionId: internals.api.sessionId,
       ...(crashReporterExtra !== undefined ? { extra: crashReporterExtra } : {}),
+      ...(nodeOptions.onError !== undefined ? { onError: nodeOptions.onError } : {}),
     });
   }
 

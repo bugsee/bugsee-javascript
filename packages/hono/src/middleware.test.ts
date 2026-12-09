@@ -202,7 +202,10 @@ describe('bugseeHono', () => {
       req: { method: 'GET', path: '/x', routePath: '/x/:id', header: () => undefined },
     });
     await bugseeHono({ getClient: () => client })(c, nextThatSets(c, 500, err));
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
   });
@@ -239,7 +242,10 @@ describe('bugseeHono', () => {
     const err = new Error('boom');
     const c = ctx();
     await bugseeHono({ getClient: () => client })(c, nextThatSets(c, 500, err));
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 
   it('resolves the user and stamps it on the context', async () => {
@@ -360,7 +366,10 @@ describe('refactor: route fallback + re-entrancy', () => {
       },
     );
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });
 });

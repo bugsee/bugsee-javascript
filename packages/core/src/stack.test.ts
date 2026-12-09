@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   callSiteFrames,
   captureCallSiteStack,
@@ -7,6 +7,7 @@ import {
   parseLocation,
   parseV8Stack,
   type StackFrame,
+  scrubStackText,
   setStackAppRoot,
 } from './stack';
 
@@ -922,6 +923,20 @@ describe('setStackAppRoot — application paths must not carry the machine', () 
     );
   });
 
+  // The platform (`@bugsee/node`) sets it and every copy of core parses stacks (the ESM and CJS builds, a package that inlined core):
+  // a module-level value is per copy, so a copy the platform never told would ship absolute paths.
+  it('one root for every copy of core: set in one module copy, applied by another (and cleared by it)', async () => {
+    vi.resetModules();
+    const copy = await import('./stack');
+    expect(copy.setStackAppRoot).not.toBe(setStackAppRoot); // really another module instance
+    copy.setStackAppRoot('/Users/jane/app');
+    expect(parseLocation('/Users/jane/app/src/a.js:1:1').file).toBe('./src/a.js');
+    setStackAppRoot(undefined);
+    expect(copy.parseV8Stack('Error: x\n    at f (/Users/jane/app/src/b.js:2:3)')[0]?.file).toBe(
+      '/Users/jane/app/src/b.js',
+    );
+  });
+
   it('accepts a root that already ends in a separator', () => {
     setStackAppRoot('/Users/jane/app/');
     expect(parseLocation('/Users/jane/app/src/a.js:1:1').file).toBe('./src/a.js');
@@ -1059,5 +1074,270 @@ describe('captureCallSiteStack — the call site, captured NOW, for a report del
     } finally {
       (Error as { captureStackTrace?: unknown }).captureStackTrace = original;
     }
+  });
+});
+
+// Round 14: the report DESCRIPTION carried the raw stack, while the crash frames went through the frame scrubber: an access token in a
+// script URL's query, the home directory in a Node path. The description goes through the SAME scrubber, line by line.
+describe('scrubStackText — the description gets the frame scrubbing the crash frames get', () => {
+  afterEach(() => setStackAppRoot(undefined));
+
+  it('V8 (Chromium, Node): a frame URL loses its token, keeps its position; the message line is untouched', () => {
+    const stack = [
+      'Error: boom at https://api.example.com/?q=1',
+      '    at load (https://cdn.example.com/app.js?access_token=SECRET:10:5)',
+      '    at https://cdn.example.com/app.js?access_token=SECRET:11:6',
+      '    at async https://cdn.example.com/chunk.js?token=SECRET:3:4',
+    ].join('\n');
+    const out = scrubStackText(stack);
+    expect(out).not.toContain('SECRET');
+    expect(out.split('\n')).toEqual([
+      'Error: boom at https://api.example.com/?q=1',
+      `    at load (${parseLocation('https://cdn.example.com/app.js?access_token=SECRET:10:5').file}:10:5)`,
+      `    at ${parseLocation('https://cdn.example.com/app.js?access_token=SECRET:11:6').file}:11:6`,
+      `    at async ${parseLocation('https://cdn.example.com/chunk.js?token=SECRET:3:4').file}:3:4`,
+    ]);
+  });
+
+  it('SpiderMonkey and JavaScriptCore (Firefox, Safari): `fn@url` frames are scrubbed the same way', () => {
+    const stack = [
+      'load@https://cdn.example.com/app.js?access_token=SECRET:10:5',
+      '@https://user:pw@cdn.example.com/app.js:1:2',
+      'global code@https://cdn.example.com/app.js?token=SECRET:3:4',
+    ].join('\n');
+    const out = scrubStackText(stack);
+    expect(out).not.toContain('SECRET');
+    expect(out).not.toContain('user:pw');
+    expect(out.split('\n')[0]).toBe(
+      `load@${parseLocation('https://cdn.example.com/app.js?access_token=SECRET:10:5').file}:10:5`,
+    );
+    expect(out.split('\n')[2]?.startsWith('global code@')).toBe(true);
+  });
+
+  it('Node: an application path is relative to the app root; a dependency path starts at node_modules', () => {
+    setStackAppRoot('/Users/jane/work/acme-secret');
+    const stack = [
+      'Error: boom',
+      '    at handler (/Users/jane/work/acme-secret/src/routes/pay.js:12:7)',
+      '    at /Users/jane/work/acme-secret/node_modules/express/lib/router.js:5:1',
+      '    at file:///Users/jane/work/acme-secret/src/esm.mjs:2:3',
+      '    at node:internal/process/task_queues:95:5',
+      '    at async /Users/jane/work/acme-secret/src/jobs/run.js:4:9',
+      '    at /Users/jane/work/acme-secret/lib (old)/util.js:7:8',
+    ].join('\n');
+    expect(scrubStackText(stack).split('\n')).toEqual([
+      'Error: boom',
+      '    at handler (./src/routes/pay.js:12:7)',
+      '    at node_modules/express/lib/router.js:5:1',
+      '    at ./src/esm.mjs:2:3',
+      '    at node:internal/process/task_queues:95:5',
+      '    at async ./src/jobs/run.js:4:9', // the `async ` marker is kept OUT of the location
+      '    at ./lib (old)/util.js:7:8', // a ` (` inside a path is not a `fn (location)` frame
+    ]);
+  });
+
+  it('is idempotent, and leaves text that has no frame alone', () => {
+    setStackAppRoot('/app');
+    const stack =
+      'Error: x\n    at f (/app/a.js:1:2)\n    at g (https://h/x.js?token=S:1:2)\nCaused by: Error: y\n  plain text @ noon';
+    const once = scrubStackText(stack);
+    expect(scrubStackText(once)).toBe(once);
+    expect(scrubStackText('no frames here, just a message')).toBe('no frames here, just a message');
+    expect(once.split('\n')[3]).toBe('Caused by: Error: y');
+    expect(once.split('\n')[4]).toBe('  plain text @ noon');
+  });
+
+  // Round 15 (found by a real vm run): Node DECORATES the stack of an error thrown in code it compiled from a file it names (vm with a
+  // `filename`, a module's SyntaxError) with a header, `<file>:<line>`, the source line and a caret, above the message. The header is a
+  // location like a frame's, scrubbed the same way; only as the FIRST line, where Node writes it.
+  it("Node's decorated header (`<file>:<line>`, the source line, a caret) names the file as a frame would", () => {
+    setStackAppRoot('/Users/jane/work/acme-secret');
+    const decorated = (header: string): string =>
+      [
+        header,
+        'throw new Error("vm")',
+        '^',
+        '',
+        'Error: vm',
+        '    at /Users/jane/work/acme-secret/s.js:1:7',
+      ].join('\n');
+    expect(
+      scrubStackText(decorated('/Users/jane/work/acme-secret/src/s.js:1')).split('\n'),
+    ).toEqual(['./src/s.js:1', 'throw new Error("vm")', '^', '', 'Error: vm', '    at ./s.js:1:7']);
+    expect(
+      scrubStackText(decorated('file:///Users/jane/work/acme-secret/m.mjs:12')).split('\n')[0],
+    ).toBe('./m.mjs:12');
+    expect(
+      scrubStackText(decorated('/Users/jane/work/acme-secret/node_modules/dep/i.js:3')).split(
+        '\n',
+      )[0],
+    ).toBe('node_modules/dep/i.js:3');
+    setStackAppRoot('C:\\Users\\jane\\app');
+    expect(scrubStackText(decorated('C:\\Users\\jane\\app\\s.js:4')).split('\n')[0]).toBe(
+      './s.js:4',
+    );
+    setStackAppRoot('/Users/jane/work/acme-secret');
+    // only the first line: the same text further down is the application's message, left alone
+    expect(scrubStackText('Error: x\n/Users/jane/work/acme-secret/src/s.js:1').split('\n')[1]).toBe(
+      '/Users/jane/work/acme-secret/src/s.js:1',
+    );
+    // a first line that is not a local location stays as it is
+    expect(scrubStackText('Error: at /Users/jane/work/acme-secret/src/s.js:1')).toBe(
+      'Error: at /Users/jane/work/acme-secret/src/s.js:1',
+    );
+    expect(scrubStackText('/Users/jane/work/acme-secret/src/s.js')).toBe(
+      '/Users/jane/work/acme-secret/src/s.js',
+    );
+  });
+
+  it('a frame with no position keeps its file alone', () => {
+    expect(scrubStackText('    at f (https://h/x.js?token=SECRET)')).not.toContain('SECRET');
+    expect(scrubStackText('    at <anonymous>')).toBe('    at <anonymous>');
+  });
+
+  // Round 15: a `debugId=` suffix (formatStack's) left the line not ending in `)`, so the whole site went through the URL sanitizer, whose
+  // redaction of a sensitive LAST query parameter swallowed `:12:34)`. The suffix is set aside, the location scrubbed, both put back.
+  describe('a debugId suffix: the location is scrubbed alone, the position and the suffix kept', () => {
+    const clean = (url: string): string => parseLocation(`${url}:1:1`).file as string;
+    it.each([
+      [
+        'fn (url)',
+        '    at fn (https://x.example/a.js?token=SECRET:12:34) debugId=dbg-1',
+        `    at fn (${clean('https://x.example/a.js?token=SECRET')}:12:34) debugId=dbg-1`,
+      ],
+      [
+        'bare url',
+        '    at https://x.example/a.js?token=SECRET:12:34 debugId=dbg-1',
+        `    at ${clean('https://x.example/a.js?token=SECRET')}:12:34 debugId=dbg-1`,
+      ],
+      [
+        'async fn (url)',
+        '    at async fn (https://x.example/a.js?token=SECRET:1:2) debugId=d',
+        `    at async fn (${clean('https://x.example/a.js?token=SECRET')}:1:2) debugId=d`,
+      ],
+      [
+        'eval at fn (url), <anonymous>',
+        '    at eval (eval at f (https://x.example/a.js?token=SECRET:1:2), <anonymous>:3:4) debugId=d',
+        `    at eval (eval at f (${clean('https://x.example/a.js?token=SECRET')}:1:2), <anonymous>:3:4) debugId=d`,
+      ],
+      [
+        'no suffix (unchanged)',
+        '    at fn (https://x.example/a.js?token=SECRET:12:34)',
+        `    at fn (${clean('https://x.example/a.js?token=SECRET')}:12:34)`,
+      ],
+      [
+        'Firefox fn@url:l:c',
+        'fn@https://x.example/a.js?token=SECRET:5:6',
+        `fn@${clean('https://x.example/a.js?token=SECRET')}:5:6`,
+      ],
+      [
+        'Safari global code@url:l:c',
+        'global code@https://x.example/a.js?token=SECRET:5:6',
+        `global code@${clean('https://x.example/a.js?token=SECRET')}:5:6`,
+      ],
+    ])('%s', (_form, line, scrubbed) => {
+      expect(scrubStackText(line)).toBe(scrubbed);
+      expect(scrubStackText(line)).not.toContain('SECRET');
+      expect(scrubStackText(scrubbed)).toBe(scrubbed);
+    });
+
+    it('a message line that only LOOKS like it ends in a suffix is not a frame: left alone', () => {
+      expect(scrubStackText('Error: bad debugId=abc')).toBe('Error: bad debugId=abc');
+    });
+  });
+
+  // Round 15: Node's eval/new Function frames name the EVAL ORIGIN, `eval at fn (<origin>:l:c), <anonymous>:l:c`, and the origin kept the
+  // absolute path (crash frame trace, data.source, description), so the signature changed with the install directory.
+  describe('an eval origin is a frame location of its own: relative to the app root, a dependency from node_modules', () => {
+    it.each([
+      [
+        'ESM eval',
+        '    at evalFn (eval at evaled (file:///Users/jane/app/src/app.mjs:14:30), <anonymous>:1:28)',
+        '    at evalFn (eval at evaled (./src/app.mjs:14:30), <anonymous>:1:28)',
+      ],
+      [
+        'CommonJS eval',
+        '    at eval (eval at run (/Users/jane/app/src/a.js:3:9), <anonymous>:1:1)',
+        '    at eval (eval at run (./src/a.js:3:9), <anonymous>:1:1)',
+      ],
+      [
+        'new Function',
+        '    at eval (eval at <anonymous> (/Users/jane/app/src/f.js:2:3), <anonymous>:3:4)',
+        '    at eval (eval at <anonymous> (./src/f.js:2:3), <anonymous>:3:4)',
+      ],
+      [
+        'nested eval',
+        '    at eval (eval at eval (eval at outer (/Users/jane/app/x.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+        '    at eval (eval at eval (eval at outer (./x.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+      ],
+      [
+        'a dependency',
+        '    at eval (eval at f (/Users/jane/app/node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'a path with a space',
+        '    at eval (eval at f (/Users/jane/app/My Lib/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (./My Lib/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'a directory with parentheses',
+        '    at eval (eval at f (/Users/jane/app/lib (old)/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (./lib (old)/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'a dependency below a directory with parentheses (the whole origin is read, not its part before the first `)`)',
+        '    at eval (eval at f (/opt/(x)/node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'a directory with parentheses, nested',
+        '    at eval (eval at eval (eval at g (/Users/jane/app/(group)/x.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+        '    at eval (eval at eval (eval at g (./(group)/x.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+      ],
+      [
+        'Chromium eval of a URL (sanitized, unchanged)',
+        '    at eval (eval at f (https://x.example/a.js?token=SECRET:1:2), <anonymous>:3:4)',
+        `    at eval (eval at f (${parseLocation('https://x.example/a.js?token=SECRET:1:2').file}:1:2), <anonymous>:3:4)`,
+      ],
+    ])('%s', (_form, line, scrubbed) => {
+      setStackAppRoot('/Users/jane/app');
+      expect(scrubStackText(line)).toBe(scrubbed);
+      expect(scrubStackText(scrubbed)).toBe(scrubbed);
+      expect(scrubStackText(line)).not.toContain('jane/app/');
+    });
+
+    it('Windows: an origin under a Windows app root is relative too', () => {
+      setStackAppRoot('C:\\Users\\jane\\app');
+      const line = '    at eval (eval at f (C:\\Users\\jane\\app\\i.js:1:2), <anonymous>:1:1)';
+      expect(scrubStackText(line)).toBe('    at eval (eval at f (./i.js:1:2), <anonymous>:1:1)');
+      expect(scrubStackText('    at eval (eval at f (D:/w/app/i.js:1:2), <anonymous>:1:1)')).toBe(
+        '    at eval (eval at f (D:/w/app/i.js:1:2), <anonymous>:1:1)', // not under the root: as it is
+      );
+    });
+
+    it('Windows UNC: an origin under a UNC app root is relative too (round 16)', () => {
+      setStackAppRoot('\\\\srv\\share\\jane\\app');
+      const line = '    at eval (eval at f (\\\\srv\\share\\jane\\app\\i.js:1:2), <anonymous>:1:1)';
+      expect(scrubStackText(line)).toBe('    at eval (eval at f (./i.js:1:2), <anonymous>:1:1)');
+      const outside = '    at eval (eval at f (\\\\other\\s\\i.js:1:2), <anonymous>:1:1)';
+      expect(scrubStackText(outside)).toBe(outside); // not under the root: as it is
+    });
+
+    it('the parsed frame and the crash trace are the same from two install directories', () => {
+      const stackIn = (root: string): string =>
+        `Error: x\n    at evalFn (eval at evaled (file://${root}/src/app.mjs:14:30), <anonymous>:1:28)\n    at run (${root}/src/run.js:2:3)`;
+      setStackAppRoot('/srv/a/app');
+      const a = parseV8Stack(stackIn('/srv/a/app'));
+      setStackAppRoot('/home/ci/build-77/app');
+      const b = parseV8Stack(stackIn('/home/ci/build-77/app'));
+      expect(a).toEqual(b);
+      expect(a[0]).toEqual({
+        function: 'evalFn',
+        file: 'eval at evaled (./src/app.mjs:14:30), <anonymous>',
+        line: 1,
+        column: 28,
+      });
+    });
   });
 });

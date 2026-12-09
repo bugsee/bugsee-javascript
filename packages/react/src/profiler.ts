@@ -1,5 +1,6 @@
 import {
   type AdapterClientOptions,
+  readCallerOptions,
   recordRenderSpan,
   resolveTimeOrigin,
 } from '@bugsee/web-adapter';
@@ -98,9 +99,26 @@ const realTimeOrigin = (): number =>
 /** Record a `ui.render` child span on the active transaction for one React commit. A no-op when there is no
  *  active transaction (the render is not part of a captured trace). */
 export function recordReactRenderSpan(
-  profile: ReactRenderProfile,
-  options: RecordRenderOptions = {},
+  givenProfile: ReactRenderProfile,
+  givenOptions: RecordRenderOptions = {},
 ): void {
+  // Both read ONCE, guarded (round 23): this runs in React's commit path, where a raw read of a revoked Proxy or a throwing getter took
+  // the component tree down with it. A profile with no string `id` is nothing to attribute a span to.
+  const options = readCallerOptions<RecordRenderOptions>('recordReactRenderSpan', givenOptions, [
+    'timeOrigin',
+    'source',
+    'getClient',
+    'onError',
+  ]);
+  const profile = readCallerOptions<ReactRenderProfile>('recordReactRenderSpan', givenProfile, [
+    'id',
+    'phase',
+    'actualDuration',
+    'baseDuration',
+    'startTime',
+    'commitTime',
+  ]);
+  if (typeof profile.id !== 'string') return;
   const timeOrigin = options.timeOrigin ?? realTimeOrigin();
   // React reports `actualDuration` (the render-phase work) as the duration — distinct from the span extent
   // (startTime→commitTime, which includes the commit gap) — so pass it explicitly. `baseDuration` is React-
@@ -108,16 +126,17 @@ export function recordReactRenderSpan(
   recordRenderSpan(
     {
       name: profile.id,
-      startTimestampMs: timeOrigin + profile.startTime,
-      endTimestampMs: timeOrigin + profile.commitTime,
-      phase: profile.phase,
-      durationMs: profile.actualDuration,
+      startTimestampMs: timeOrigin + (profile.startTime as number),
+      endTimestampMs: timeOrigin + (profile.commitTime as number),
+      // As React gave them: the recorder treats an absent phase / duration as not given.
+      phase: profile.phase as string,
+      durationMs: profile.actualDuration as number,
       attributes: {
-        [ATTR_BASE_DURATION]: profile.baseDuration,
+        [ATTR_BASE_DURATION]: profile.baseDuration as number,
         ...(options.source !== undefined ? { [ATTR_SOURCE]: options.source } : {}),
       },
     },
-    { getClient: options.getClient },
+    { getClient: options.getClient, onError: options.onError },
   );
 }
 
@@ -203,8 +222,11 @@ export function BugseeProfiler(props: BugseeProfilerProps): ReactElement {
 export function withBugseeProfiler<P extends object>(
   Wrapped: ComponentType<P>,
   id?: string,
-  options: RecordRenderOptions = {},
+  givenOptions: RecordRenderOptions = {},
 ): ComponentType<P> {
+  // Read ONCE, guarded (round 22): the options were SPREAD raw on every render, so a revoked Proxy threw out of React's render (the
+  // whole tree unmounts) and an options class's getters were lost to the spread.
+  const options = readCallerOptions<RecordRenderOptions>('withBugseeProfiler', givenOptions);
   // `||` (not `??`) for the name fallbacks: an anonymous component has an empty-string `name`, not nullish.
   const profilerId = id ?? (Wrapped.displayName || Wrapped.name || 'Component');
   const Profiled = (props: P): ReactNode =>

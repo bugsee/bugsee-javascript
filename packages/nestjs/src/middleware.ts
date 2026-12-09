@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { RequestContext } from '@bugsee/core';
+import { readCallerOptions } from '@bugsee/core';
 import type { Bugsee, RequestContextStore } from '@bugsee/node';
 import {
   buildContext,
@@ -29,7 +30,11 @@ export type NestRequestMiddleware = (
  * Build the Bugsee per-request context middleware. Pass the result to `app.use(...)` (done for you by
  * {@link setupNest}). A no-op pass-through when no client is launched or no context store is registered.
  */
-export function createBugseeMiddleware(options: NestAdapterOptions = {}): NestRequestMiddleware {
+export function createBugseeMiddleware(
+  givenOptions: NestAdapterOptions = {},
+): NestRequestMiddleware {
+  // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw at build, and a throwing getter was re-read per request.
+  const options = readCallerOptions<NestAdapterOptions>('createBugseeMiddleware', givenOptions);
   const getClient = options.getClient ?? defaultGetClient;
   const newContextId = options.newContextId ?? randomUUID;
 

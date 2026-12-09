@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/util';
 import { runInEdgeContext } from '@bugsee/vercel-edge';
 import type {
   ExportedHandler,
@@ -63,8 +64,11 @@ export function withBugsee<C extends WorkerEntrypointClass, Env = any>(
 export function withBugsee(
   config: BugseeWorkerConfig,
   handlerOrEntrypoint: ExportedHandler | WorkerEntrypointClass,
-  options: WorkerEntrypointInstrumentOptions = {},
+  givenOptions: WorkerEntrypointInstrumentOptions = {},
 ): unknown {
+  // Read ONCE, guarded (round 22): a revoked Proxy threw out of the module's top level (the export is built at import), and an options
+  // class's getters are read with the instance as receiver.
+  const options = readCallerOptions<WorkerEntrypointInstrumentOptions>('withBugsee', givenOptions);
   const ensureClient = createLazyLauncher(config);
 
   // A WorkerEntrypoint is a CLASS (typeof 'function') — its ctx/env come from the constructor; a module handler

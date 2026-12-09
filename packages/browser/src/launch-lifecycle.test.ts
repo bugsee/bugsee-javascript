@@ -88,6 +88,24 @@ const okTransport = (): HttpTransport =>
     }),
   );
 
+/**
+ * Make `options` fail its launch MID-WAY, after the slot was claimed: its window refuses every use (`no idb`) once `arm()` is called,
+ * right after the launch call returned. (Round 20: an options GETTER is read once, up front, so it can no longer do this; the window is
+ * this launch's own, so a concurrent launch is untouched.)
+ */
+const failsAfterClaim = (options: BugseeLaunchOptions): (() => void) => {
+  let armed = false;
+  options.window = new Proxy(options.window as object, {
+    get(target, key, receiver) {
+      if (armed) throw new Error('no idb');
+      return Reflect.get(target, key, receiver);
+    },
+  }) as Window;
+  return () => {
+    armed = true;
+  };
+};
+
 const opts = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptions => ({
   window: fakeTarget().target as unknown as Window,
   transport: okTransport(),
@@ -198,12 +216,10 @@ describe('status', () => {
 
   it('falls back to Stopped when the launch throws', async () => {
     const bad = opts({ persist: true });
-    Object.defineProperty(bad, 'indexedDB', {
-      get(): IDBFactory {
-        throw new Error('no idb');
-      },
-    });
-    await expect(launchCore('tok', bad)).rejects.toThrow('no idb');
+    const arm = failsAfterClaim(bad);
+    const launching = launchCore('tok', bad);
+    arm();
+    await expect(launching).rejects.toThrow('no idb');
     expect(getStatus()).toBe(BugseeStatus.Stopped);
   });
 
@@ -214,6 +230,39 @@ describe('status', () => {
     expect(again).toBe(first);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(getStatus()).toBe(BugseeStatus.Launched);
+  });
+
+  it('a repeat launch told to an onError that throws, or that rejects: launch still resolves, nothing is left unhandled', async () => {
+    const first = await track('tok', opts());
+    const unhandled: unknown[] = [];
+    const listen = (reason: unknown): void => void unhandled.push(reason);
+    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
+    proc.on('unhandledRejection', listen);
+    try {
+      const told: string[] = [];
+      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
+      const sinks = [
+        (e: unknown): void => {
+          told.push((e as Error).message);
+          throw new Error('sink throws');
+        },
+        async (e: unknown): Promise<void> => {
+          told.push((e as Error).message);
+          throw new Error('sink rejects');
+        },
+      ];
+      for (const onError of sinks) {
+        await expect(launch('tok', opts({ onError }))).resolves.toBe(first);
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      expect(told).toEqual([
+        'Bugsee.launch() called more than once in this process; the repeat call is ignored',
+        'Bugsee.launch() called more than once in this process; the repeat call is ignored',
+      ]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', listen);
+    }
   });
 
   // The build awaits (the device id) before the client exists, so a check of the carrier's client alone let a second call
@@ -301,14 +350,12 @@ describe('status', () => {
 
   it('a failed launch in flight releases the slot: a concurrent launch then builds its own client', async () => {
     const bad = browserLike({ persist: true });
-    Object.defineProperty(bad, 'indexedDB', {
-      get(): IDBFactory {
-        throw new Error('no idb');
-      },
-    });
+    const arm = failsAfterClaim(bad);
     const onError = vi.fn();
+    const failing = launchCore('tok', bad);
+    arm();
     const [failed, next] = await Promise.allSettled([
-      launchCore('tok', bad),
+      failing,
       launch('tok', browserLike({ onError })),
     ]);
     expect(failed.status).toBe('rejected');
@@ -326,14 +373,12 @@ describe('status', () => {
     ['a custom carrier', {}],
   ])('two callers waiting on a failed launch on %s do not both build: the first to resume claims the slot, the other waits for it', async (_, carrier) => {
     const bad = browserLike({ persist: true, carrier });
-    Object.defineProperty(bad, 'indexedDB', {
-      get(): IDBFactory {
-        throw new Error('no idb');
-      },
-    });
+    const arm = failsAfterClaim(bad);
     const later = [vi.fn(), vi.fn()];
+    const failing = launchCore('tok', bad);
+    arm();
     const [failed, ...rest] = await Promise.allSettled([
-      launchCore('tok', bad),
+      failing,
       ...later.map((onError) => launch('tok', browserLike({ onError, carrier }))),
     ]);
     expect(failed?.status).toBe('rejected');
@@ -342,39 +387,6 @@ describe('status', () => {
     expect(c).toBe(b);
     expect(later[0]).not.toHaveBeenCalled();
     expect(later[1]).toHaveBeenCalledTimes(1);
-  });
-
-  it('a repeat launch told to an onError that throws, or that rejects: launch still resolves, nothing is left unhandled', async () => {
-    const first = await track('tok', opts());
-    const unhandled: unknown[] = [];
-    const listen = (reason: unknown): void => void unhandled.push(reason);
-    const proc = (globalThis as unknown as { process: UnhandledHost }).process;
-    proc.on('unhandledRejection', listen);
-    try {
-      const told: string[] = [];
-      // plain functions: a `vi.fn` would attach its own handlers to the promise it returns
-      const sinks = [
-        (e: unknown): void => {
-          told.push((e as Error).message);
-          throw new Error('sink throws');
-        },
-        async (e: unknown): Promise<void> => {
-          told.push((e as Error).message);
-          throw new Error('sink rejects');
-        },
-      ];
-      for (const onError of sinks) {
-        await expect(launch('tok', opts({ onError }))).resolves.toBe(first);
-      }
-      await new Promise((r) => setTimeout(r, 20));
-      expect(told).toEqual([
-        'Bugsee.launch() called more than once in this process; the repeat call is ignored',
-        'Bugsee.launch() called more than once in this process; the repeat call is ignored',
-      ]);
-      expect(unhandled).toEqual([]);
-    } finally {
-      proc.off('unhandledRejection', listen);
-    }
   });
 
   it('stopping a client that no longer owns the slot leaves the newer client and its status alone', async () => {
@@ -737,6 +749,21 @@ describe('relaunch', () => {
     second.log('x');
     await second.upload({ summary: 's' });
     expect(transport).toHaveBeenCalled();
+  });
+
+  // Round 21 (item 6a): the guarded options read dropped every undefined-valued key, so `relaunch({ onError: undefined })` no longer
+  // cleared the kept sink (the raw spread it replaced did). An own `undefined` is the caller saying "none".
+  it('an explicit onError: undefined clears the kept sink; leaving it out keeps it', async () => {
+    const onError = vi.fn();
+    await launch('tok', opts({ onError }));
+    live.push(await relaunch({ captureLogs: 'yes' as never }));
+    // control: the kept sink is told about the invalid value
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/must be/) }),
+    );
+    onError.mockClear();
+    live.push(await relaunch({ onError: undefined, captureLogs: 'yes' as never }));
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('the lifecycle listener passed as an option sees Launching/Launched, and survives relaunch', async () => {

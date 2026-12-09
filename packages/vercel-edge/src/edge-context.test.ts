@@ -84,7 +84,10 @@ describe('runInEdgeContext', () => {
         throw boom;
       }),
     ).rejects.toBe(boom);
-    expect(logException).toHaveBeenCalledWith(boom, { mechanism: 'uncaught' });
+    expect(logException).toHaveBeenCalledWith(boom, {
+      mechanism: 'uncaught',
+      callSiteStack: expect.any(String),
+    });
     expect(typeof ctxIdAtLog).toBe('string'); // logException fired INSIDE the context (report stays correlated)
     expect(flush).toHaveBeenCalledTimes(1);
   });
@@ -270,7 +273,10 @@ describe('runInEdgeContext — a thrown non-Error', () => {
     await runInEdgeContext(client, ctx, () => {
       throw new Error('real');
     }).catch(() => undefined);
-    expect('callSiteStack' in ((logException.mock.calls[1]?.[1] as object) ?? {})).toBe(false);
+    // An Error is given it too (round 17): one whose stack was stripped is located by it, never by this SDK wrapper.
+    expect((logException.mock.calls[1]?.[1] as { callSiteStack?: string }).callSiteStack).toContain(
+      'runInEdgeContext',
+    );
   });
 });
 

@@ -2,6 +2,8 @@ import 'fake-indexeddb/auto';
 import {
   type Bundle,
   type IdentifiedBundle,
+  legacyMarkerKey,
+  recoverReports,
   serializeBundle,
   type UploadPipeline,
 } from '@bugsee/core';
@@ -15,6 +17,7 @@ import {
   createIdbBlobStore,
   createIdbKeyedStore,
 } from './idb';
+import { createIdbChunkBackend } from './idb-chunk-backend';
 import {
   captureDatabaseName,
   coexistenceDatabaseName,
@@ -135,6 +138,19 @@ function openFailsFactory(): IDBFactory {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+/**
+ * `pending`, failed FAST when it has not settled within `ms` of real time (round 20, item 8). Recovery here runs over fake-indexeddb, a
+ * few ms; a regression that makes it wait for the late answer (`recoverDeadSiblings` awaiting it) or for a second deadline (a load that
+ * re-waits while IndexedDB is still silent) hung each test until vitest's 30 s timeout, or the whole run for minutes.
+ */
+const within = <T>(pending: Promise<T>, what: string, ms = 2_000): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms);
+  });
+  return Promise.race([pending, bound]).finally(() => clearTimeout(timer));
+};
 
 describe('createCoexistence — pass-through', () => {
   it('returns an explicit bundle override and never builds a coexistence layer', async () => {
@@ -298,6 +314,113 @@ describe('createCoexistence — clean release', () => {
     expect(open).toBe(3);
     coex.release();
     await vi.waitFor(() => expect(open).toBe(0));
+  });
+
+  it('a marker put is journaled synchronously in the page storage, under the marker database and the instance key', async () => {
+    const map = new Map<string, string>();
+    const storage = {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    const idb = new IDBFactory();
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: idb,
+      locks: fakeLocks().manager,
+      journalStorage: storage,
+    });
+    const written = coex.markerView?.put('r1', new TextEncoder().encode('{"m":1}'));
+    // synchronously, before IndexedDB has even opened
+    expect(map.get(`${markerDatabaseName(TOK)}:p:${coex.instanceId}/r1`)).toMatch(
+      /^\d+\|\{"m":1\}$/,
+    );
+    await written;
+    await vi.waitFor(() => expect(map.size).toBe(0));
+    // the default page storage: none in this runtime, so nothing is journaled and the view still works
+    const bare = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: new IDBFactory(),
+      locks: fakeLocks().manager,
+    });
+    await bare.markerView?.put('r2', new TextEncoder().encode('{}'));
+    expect((await bare.markerView?.loadAll())?.map(([k]) => k)).toEqual(['r2']);
+    coex.release();
+    bare.release();
+  });
+
+  // Round 17 (the surviving mutants of round 16): the page's localStorage is the default, and the journal tells the coexistence's sink.
+  it("journals in the page's localStorage by default; a blocked one, and a journal that is full, are told to its onError", async () => {
+    const map = new Map<string, string>();
+    const page = {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (k.includes('full')) throw new Error('QuotaExceededError');
+        map.set(k, v);
+      },
+      removeItem: (k: string) => void map.delete(k),
+    };
+    vi.stubGlobal('localStorage', page);
+    const onError = vi.fn();
+    try {
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        indexedDB: new IDBFactory(),
+        locks: fakeLocks().manager,
+        onError,
+      });
+      void coex.markerView?.put('r1', new TextEncoder().encode('{}'));
+      expect(map.get(`${markerDatabaseName(TOK)}:p:${coex.instanceId}/r1`)).toMatch(/^\d+\|\{\}$/);
+      await coex.markerView?.put('full', new TextEncoder().encode('{}'));
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('localStorage refused the entry'),
+        }),
+      );
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    vi.stubGlobal('localStorage', undefined);
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('SecurityError');
+      },
+    });
+    const blocked = vi.fn();
+    try {
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        indexedDB: new IDBFactory(),
+        locks: fakeLocks().manager,
+        onError: blocked,
+      });
+      expect(blocked).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'localStorage is blocked (SecurityError): report markers are not journaled',
+        }),
+      );
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('release() with nothing coexisting (no persistence) is a harmless no-op', () => {
@@ -507,6 +630,118 @@ describe('createCoexistence — capture + marker recovery', () => {
     expect(recovered.sort()).toEqual(['capture-only', 'markers:mk1']); // each got ITS OWN prefixed view
   });
 
+  // Round 18 item 7: the marker database never answers (its open hangs). The journal of the page that died holds its marker: recovery
+  // used to await IndexedDB forever (0 of 3 recovered); now it waits at most the journal's timeout and recovers from the journal alone.
+  it('a marker database that never answers: a dead sibling is still recovered, from the journal', async () => {
+    const idb = new IDBFactory();
+    await seedCapture(idb, 'deadsib', 'm/9/0');
+    const hanging = new Proxy(idb, {
+      get(target, key, receiver) {
+        if (key === 'open') {
+          return (name: string, ...rest: unknown[]) =>
+            name === markerDatabaseName(TOK)
+              ? ({} as IDBOpenDBRequest) // never fires a single event
+              : (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(target, name, ...rest);
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const map = new Map<string, string>();
+    const marker = JSON.stringify({
+      request: { id: 'mk1', source: { type: 'crash' }, report: { type: 'crash' } },
+    });
+    map.set(`${markerDatabaseName(TOK)}:p:deadsib/mk1`, `${Date.now()}|${marker}`);
+    const storage = {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    const onError = vi.fn();
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: hanging as IDBFactory,
+      locks: fakeLocks().manager,
+      journalStorage: storage,
+      // The deadline passes as soon as it is armed (round 19: this test waited 2 s of real time per load, 4 s in all).
+      journal: {
+        setTimer: (run) => {
+          queueMicrotask(run);
+          return 0;
+        },
+        clearTimer: () => {},
+      },
+      onError,
+    });
+    const recovered: string[] = [];
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: ({ markers }: DeadSiblingRecovery) => {
+          recovered.push(...markers.list().map((m) => String(m.request.id)));
+          return Promise.resolve();
+        },
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(recovered).toEqual(['mk1']);
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      expect.stringContaining('IndexedDB did not answer within 2000 ms'),
+    ]);
+    coex.release();
+  });
+
+  // origin/main stored a marker under whatever id a `before` returned. A dead sibling's marker under such a key is that application's
+  // incident: its sibling store lists it under `legacyMarkerKey` (re-stored in the real IndexedDB, the old key removed), never purges it.
+  it.each([
+    'order:42',
+    'my report',
+    '.x',
+    'a'.repeat(129),
+  ])('a dead sibling marker under the legacy key %j is offered for recovery, re-keyed', async (legacy) => {
+    const idb = new IDBFactory();
+    await seedMarker(idb, 'deadsib', legacy);
+    const onError = vi.fn();
+    const offered: Array<{ id: string; reportId: unknown }> = [];
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: idb,
+      locks: fakeLocks().manager,
+      onError,
+    });
+    await coex.recoverDeadSiblings({
+      uploadPipeline: okPipeline(),
+      recoverReportsForSibling: ({ markers }: DeadSiblingRecovery) => {
+        for (const m of markers.list())
+          offered.push({ id: m.request.id, reportId: m.request.report.id });
+        return Promise.resolve();
+      },
+    });
+    expect(offered).toHaveLength(1);
+    expect(offered[0]?.reportId).toBe(legacy);
+    expect(offered[0]?.id).toBe(legacyMarkerKey(legacy));
+    const keys = await vi.waitFor(async () => {
+      const k = (
+        await createIdbBlobStore({
+          databaseName: markerDatabaseName(TOK),
+          storeName: 'markers',
+          indexedDB: idb,
+        }).loadAll()
+      ).map(([key]) => key);
+      expect(k).not.toContain(`deadsib/${legacy}`);
+      return k;
+    });
+    expect(keys).toEqual([`deadsib/${offered[0]?.id}`]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('recovers bundles AND reports for one dead sibling under a single lock acquisition', async () => {
     const idb = new IDBFactory();
     await seedSibling(idb, 'deadsib', 'b1', aBundle('dead crash')); // bundle
@@ -643,6 +878,55 @@ describe('createCoexistence — capture + marker recovery', () => {
       expect([...(seen?.skipReportIds ?? [])]).toEqual(['inc1']); // withheld from the marker leg
       expect(seen?.markers.list()).toEqual([]); // …and retired, since its bundle really uploaded
       expect(await rawKeys(idb)).toEqual([]); // the delivered blob is gone
+    });
+
+    // origin/main staged the bundle under whatever id a `before` returned (`order:42`), and stored its marker under the same key. The
+    // marker store re-keys that marker on hydration, BEFORE the replay reads it: the old key rides along as `supersedes`, so the staged
+    // bundle still finds its marker and the incident is uploaded once, not by both legs.
+    it('uploads an incident ONCE when the dead sibling staged it under a legacy id its marker is re-keyed from', async () => {
+      const idb = new IDBFactory();
+      await seedMarker(idb, 'deadsib', 'order:42');
+      await seedSibling(idb, 'deadsib', 'b1', aBundle('order 42 (pre-crash assembly)', 'order:42'));
+
+      const pipeline = okPipeline();
+      let seen: DeadSiblingRecovery | undefined;
+      const onError = vi.fn();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        indexedDB: idb,
+        locks: fakeLocks().manager,
+        onError,
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: pipeline,
+        recoverReportsForSibling: (recovery) => {
+          seen = recovery;
+          return Promise.resolve();
+        },
+      });
+
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1); // NOT twice
+      expect(pipeline.enqueue.mock.calls[0]?.[0].request.summary).toBe(
+        'order 42 (pre-crash assembly)',
+      );
+      expect([...(seen?.skipReportIds ?? [])].sort()).toEqual(
+        ['order:42', legacyMarkerKey('order:42')].sort(),
+      ); // withheld from the marker leg under either key
+      expect(seen?.markers.list()).toEqual([]); // retired, its bundle really uploaded
+      expect(await rawKeys(idb)).toEqual([]);
+      await vi.waitFor(async () => {
+        const markerKeys = (
+          await createIdbBlobStore({
+            databaseName: markerDatabaseName(TOK),
+            storeName: 'markers',
+            indexedDB: idb,
+          }).loadAll()
+        ).map(([key]) => key);
+        expect(markerKeys).toEqual([]); // neither the re-stored marker nor the one it came from survives
+      });
+      expect(onError).not.toHaveBeenCalled();
     });
 
     // The case the `hadMarkers` set-emptiness key silently deleted: the staged bundle belongs to a
@@ -834,5 +1118,617 @@ describe('createCoexistence — capture + marker recovery', () => {
       }).loadAll();
       expect(markerKeys.map(([k]) => k)).toEqual(['deadsib/inc1']);
     });
+  });
+});
+
+// Round 19, finding 1: the marker database is SILENT (its open hangs, or answers after the journal's deadline). The journal alone was
+// replayed and taken for every pending marker: a dead sibling's staged bundle whose marker lives only in IndexedDB was uploaded
+// unreconciled, and the next launch (or IndexedDB's late answer) rebuilt the same incident from that marker. Two uploads.
+describe('createCoexistence — a marker database that is silent (round 19)', () => {
+  /** The marker database of TOK answers its open only once `answer()` is called (never, for a hung one). */
+  function silentMarkerDb(idb: IDBFactory) {
+    let answer: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const factory = new Proxy(idb, {
+      get(target, key, receiver) {
+        if (key !== 'open') return Reflect.get(target, key, receiver);
+        return (name: string, ...rest: unknown[]) => {
+          const real = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
+            target,
+            name,
+            ...rest,
+          );
+          if (name !== markerDatabaseName(TOK)) return real;
+          const held = {
+            onupgradeneeded: null as ((e: unknown) => void) | null,
+            onsuccess: null as ((e: unknown) => void) | null,
+            onerror: null as ((e: unknown) => void) | null,
+            get result() {
+              return real.result;
+            },
+            get error() {
+              return real.error;
+            },
+          };
+          real.onupgradeneeded = (e) => held.onupgradeneeded?.(e);
+          real.onsuccess = (e) => void gate.then(() => held.onsuccess?.(e));
+          real.onerror = (e) => void gate.then(() => held.onerror?.(e));
+          return held as unknown as IDBOpenDBRequest;
+        };
+      },
+    });
+    return { factory: factory as IDBFactory, answer };
+  }
+  /**
+   * The FIRST deadline armed (or the `passing`-th) passes at once (IndexedDB is silent by then); a later one never does (the database has answered, and
+   * answers in time). Counts the timers armed.
+   */
+  const passedDeadline = (passing = 1) => {
+    const armed = vi.fn((run: () => void, _ms: number): unknown => {
+      if (armed.mock.calls.length === passing) queueMicrotask(run);
+      return armed.mock.calls.length;
+    });
+    return { setTimer: armed, clearTimer: () => {} };
+  };
+  /** A deadline that never passes (IndexedDB answers in time). */
+  const neverDeadline = { setTimer: (): unknown => 0, clearTimer: () => {} };
+  const memoryJournal = () => {
+    const map = new Map<string, string>();
+    return {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+      map,
+    };
+  };
+  /** The browser launch's marker leg, as it builds it (core `recoverReports` over the sibling's chunk backend). */
+  const markerLeg =
+    (pipeline: UploadPipeline) =>
+    async ({ captureView, markers, skipReportIds }: DeadSiblingRecovery): Promise<void> => {
+      const backend = createIdbChunkBackend(captureView, {
+        generation: -1,
+        cleanOtherGenerations: false,
+      });
+      await recoverReports({
+        backend,
+        currentGeneration: -1,
+        markers,
+        context: () => ({
+          appToken: TOK,
+          environment: aBundle('').request.environment,
+          clock: { wallNow: () => Date.now(), monotonicNow: () => 0 } as never,
+        }),
+        uploadPipeline: pipeline,
+        skipReportIds,
+      });
+      await backend.flush?.();
+    };
+  const markerKeys = (idb: IDBFactory) =>
+    createIdbBlobStore({
+      databaseName: markerDatabaseName(TOK),
+      storeName: 'markers',
+      indexedDB: idb,
+    })
+      .loadAll()
+      .then((entries) => entries.map(([k]) => k));
+  /** The dead sibling of the repro: its marker COMMITTED (the journal cleared) and its staged bundle, for the SAME incident. */
+  const seedIncident = async (idb: IDBFactory) => {
+    await seedMarker(idb, 'deadsib', 'inc1');
+    await seedSibling(idb, 'deadsib', 'b1', aBundle('staged inc1', 'inc1'));
+  };
+  const uploaded = (pipeline: ReturnType<typeof okPipeline>) =>
+    pipeline.enqueue.mock.calls.map(([b]) => (b as IdentifiedBundle).reportId);
+
+  it('HUNG, then a healthy launch: the incident is uploaded exactly once', async () => {
+    const idb = new IDBFactory();
+    await seedIncident(idb);
+    const journal = memoryJournal();
+    const silent = silentMarkerDb(idb);
+    const first = okPipeline();
+    const legs: DeadSiblingRecovery[] = [];
+    const onError = vi.fn();
+    const coex1 = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: passedDeadline(),
+      onError,
+    });
+    await within(
+      coex1.recoverDeadSiblings({
+        uploadPipeline: first,
+        recoverReportsForSibling: async (recovery) => {
+          legs.push(recovery);
+          await markerLeg(first)(recovery);
+        },
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(first)).toEqual([]); // the staged bundle waits: its marker may be one the journal does not hold
+    expect(legs).toHaveLength(1);
+    expect(await rawKeys(idb)).toEqual(['deadsib/b1']);
+    expect(await markerKeys(idb)).toEqual(['deadsib/inc1']);
+    expect(onError.mock.calls.map(([e]) => (e as Error).message)).toEqual([
+      expect.stringContaining('IndexedDB did not answer within 2000 ms'),
+    ]);
+
+    const second = okPipeline();
+    const coex2 = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: idb,
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: neverDeadline,
+    });
+    await within(
+      coex2.recoverDeadSiblings({
+        uploadPipeline: second,
+        recoverReportsForSibling: markerLeg(second),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(second)).toEqual(['inc1']); // ONCE, the staged bundle, and its marker retired with it
+    expect(second.enqueue.mock.calls[0]?.[0].request.summary).toBe('staged inc1');
+    expect(await rawKeys(idb)).toEqual([]);
+    expect(await markerKeys(idb)).toEqual([]);
+  });
+
+  it('LATE: once IndexedDB answers, the same launch reconciles (one upload), and the next launch uploads nothing', async () => {
+    const idb = new IDBFactory();
+    await seedIncident(idb);
+    const journal = memoryJournal();
+    const silent = silentMarkerDb(idb);
+    const first = okPipeline();
+    const coex1 = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: passedDeadline(),
+    });
+    await within(
+      coex1.recoverDeadSiblings({
+        uploadPipeline: first,
+        recoverReportsForSibling: markerLeg(first),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(first)).toEqual([]);
+    silent.answer(); // IndexedDB wakes up
+    await within(coex1.lateRecovery(), 'lateRecovery');
+    expect(uploaded(first)).toEqual(['inc1']);
+    expect(first.enqueue.mock.calls[0]?.[0].request.summary).toBe('staged inc1');
+    expect(await rawKeys(idb)).toEqual([]);
+    expect(await markerKeys(idb)).toEqual([]);
+
+    const second = okPipeline();
+    const coex2 = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: idb,
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: neverDeadline,
+    });
+    await within(
+      coex2.recoverDeadSiblings({
+        uploadPipeline: second,
+        recoverReportsForSibling: markerLeg(second),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(second)).toEqual([]);
+  });
+
+  it('IN TIME: one upload at once, nothing late, and the next launch uploads nothing', async () => {
+    const idb = new IDBFactory();
+    await seedIncident(idb);
+    const journal = memoryJournal();
+    const silent = silentMarkerDb(idb);
+    silent.answer(); // answers before any deadline
+    const first = okPipeline();
+    const coex1 = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: neverDeadline,
+    });
+    await within(
+      coex1.recoverDeadSiblings({
+        uploadPipeline: first,
+        recoverReportsForSibling: markerLeg(first),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(first)).toEqual(['inc1']);
+    await within(coex1.lateRecovery(), 'lateRecovery');
+    expect(uploaded(first)).toEqual(['inc1']);
+    const second = okPipeline();
+    await createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: idb,
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: neverDeadline,
+    }).recoverDeadSiblings({ uploadPipeline: second, recoverReportsForSibling: markerLeg(second) });
+    expect(uploaded(second)).toEqual([]);
+  });
+
+  it('a marker the JOURNAL holds is still reconciled while IndexedDB is silent (its staged bundle wins, the marker is retired)', async () => {
+    const idb = new IDBFactory();
+    await seedSibling(idb, 'deadsib', 'b1', aBundle('staged inc1', 'inc1'));
+    const journal = memoryJournal();
+    const marker = JSON.stringify({
+      generation: 9,
+      request: { id: 'inc1', source: { type: 'crash' }, report: { id: 'inc1' } },
+    });
+    journal.setItem(`${markerDatabaseName(TOK)}:p:deadsib/inc1`, `${Date.now()}|${marker}`);
+    const first = okPipeline();
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: silentMarkerDb(idb).factory, // hung
+      locks: fakeLocks().manager,
+      journalStorage: journal,
+      journal: passedDeadline(),
+    });
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: first,
+        recoverReportsForSibling: markerLeg(first),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(first)).toEqual(['inc1']);
+    expect([...journal.map.keys()]).toEqual([`${markerDatabaseName(TOK)}:t:deadsib/inc1`]); // retired: the tombstone hides it
+  });
+
+  it('while the markers are incomplete the marker leg cannot sweep the sibling’s capture; once complete it can', async () => {
+    const idb = new IDBFactory();
+    await seedCapture(idb, 'deadsib', 'm/9/0');
+    const capture = createIdbKeyedStore({
+      databaseName: captureDatabaseName(TOK),
+      storeName: 'capture',
+      indexedDB: idb,
+    });
+    const silent = silentMarkerDb(idb);
+    const sweepAll = ({ captureView }: DeadSiblingRecovery) => captureView.deletePrefix('');
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(),
+    });
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: sweepAll,
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(await capture.keys('deadsib/')).toEqual(['deadsib/m/9/0']); // kept: a marker not read may need it
+    silent.answer();
+    await within(coex.lateRecovery(), 'lateRecovery');
+    expect(await capture.keys('deadsib/')).toEqual([]); // the complete pass may
+  });
+
+  it("an OUTSIDE queue's reconciler is told whether the markers are complete", async () => {
+    const idb = new IDBFactory();
+    await seedMarker(idb, 'deadsib', 'inc1');
+    const silent = silentMarkerDb(idb);
+    const told: Array<boolean | undefined> = [];
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(),
+    });
+    // The discovery reads the markers too: the sibling is known from its capture.
+    await seedCapture(idb, 'deadsib', 'm/9/0');
+    const options = {
+      uploadPipeline: okPipeline(),
+      recoverReportsForSibling: () => Promise.resolve(),
+      reconcileOwnQueue: (_markers: unknown, complete?: boolean) => {
+        told.push(complete);
+        return Promise.resolve(new Set<string>());
+      },
+    };
+    await within(coex.recoverDeadSiblings(options), 'recoverDeadSiblings');
+    silent.answer();
+    await within(coex.lateRecovery(), 'lateRecovery');
+    expect(told).toEqual([false, true]);
+  });
+
+  it('a late answer after release() recovers nothing more (the launch stopped)', async () => {
+    const idb = new IDBFactory();
+    await seedIncident(idb);
+    const silent = silentMarkerDb(idb);
+    const first = okPipeline();
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(),
+    });
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: first,
+        recoverReportsForSibling: markerLeg(first),
+      }),
+      'recoverDeadSiblings',
+    );
+    coex.release();
+    silent.answer();
+    await within(coex.lateRecovery(), 'lateRecovery');
+    expect(uploaded(first)).toEqual([]);
+    expect(await rawKeys(idb)).toEqual(['deadsib/b1']); // still staged, for the next launch
+  });
+
+  it('a failed late recovery is told, never thrown', async () => {
+    const idb = new IDBFactory();
+    await seedMarker(idb, 'deadsib', 'inc1');
+    await seedCapture(idb, 'deadsib', 'm/9/0');
+    const silent = silentMarkerDb(idb);
+    const onError = vi.fn();
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(),
+      onError,
+    });
+    let passes = 0;
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: () => {
+          passes += 1;
+          return passes === 1 ? Promise.resolve() : Promise.reject(new Error('late leg failed'));
+        },
+      }),
+      'recoverDeadSiblings',
+    );
+    silent.answer();
+    await expect(within(coex.lateRecovery(), 'lateRecovery')).resolves.toBeUndefined();
+    expect(passes).toBe(2);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'late leg failed' }));
+  });
+
+  it('a sibling whose ONLY trace is a marker IndexedDB holds is found by the pass the late answer runs', async () => {
+    const idb = new IDBFactory();
+    await seedMarker(idb, 'deadsib', 'inc1'); // no capture, no bundle: the discovery's marker load is its only source
+    const silent = silentMarkerDb(idb);
+    const seen: string[][] = [];
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(),
+    });
+    const recoverReportsForSibling = ({ markers }: DeadSiblingRecovery) => {
+      seen.push(markers.list().map((m) => m.request.id));
+      return Promise.resolve();
+    };
+    await within(
+      coex.recoverDeadSiblings({ uploadPipeline: okPipeline(), recoverReportsForSibling }),
+      'recoverDeadSiblings',
+    );
+    expect(seen).toEqual([]); // not seen at all yet
+    silent.answer();
+    await within(coex.lateRecovery(), 'lateRecovery');
+    expect(seen).toEqual([['inc1']]);
+  });
+
+  it("a sibling's hydration that goes silent after the discovery had its answer is recovered again once it answers", async () => {
+    const idb = new IDBFactory();
+    await seedIncident(idb);
+    // The marker database opens; its readonly transactions after the first (the discovery's) complete only once `answer()` is called.
+    let answer: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let reads = 0;
+    const stalling = new Proxy(idb, {
+      get(target, key, receiver) {
+        if (key !== 'open') return Reflect.get(target, key, receiver);
+        return (name: string, ...rest: unknown[]) => {
+          const real = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
+            target,
+            name,
+            ...rest,
+          );
+          if (name !== markerDatabaseName(TOK)) return real;
+          return new Proxy(real, {
+            get(req, prop) {
+              const value = Reflect.get(req, prop, req);
+              if (prop !== 'result') return typeof value === 'function' ? value.bind(req) : value;
+              const db = value as IDBDatabase;
+              return new Proxy(db, {
+                get(d, p) {
+                  if (p !== 'transaction') {
+                    const v = Reflect.get(d, p, d);
+                    return typeof v === 'function' ? v.bind(d) : v;
+                  }
+                  return (stores: string, mode?: IDBTransactionMode) => {
+                    const tx = d.transaction(stores, mode);
+                    if (mode !== 'readonly') return tx;
+                    reads += 1;
+                    if (reads === 1) return tx;
+                    return new Proxy(tx, {
+                      get(t, q) {
+                        const v = Reflect.get(t, q, t);
+                        return typeof v === 'function' ? v.bind(t) : v;
+                      },
+                      set(t, q, handler) {
+                        if (q === 'oncomplete') {
+                          t.oncomplete = (e) => void gate.then(() => handler.call(t, e));
+                          return true;
+                        }
+                        return Reflect.set(t, q, handler, t);
+                      },
+                    });
+                  };
+                },
+              });
+            },
+            set(req, prop, handler) {
+              return Reflect.set(req, prop, handler, req);
+            },
+          });
+        };
+      },
+    });
+    const first = okPipeline();
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      captureRecovery: true,
+      indexedDB: stalling as IDBFactory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(2), // the discovery answers in time; the hydration does not
+    });
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: first,
+        recoverReportsForSibling: markerLeg(first),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(uploaded(first)).toEqual([]);
+    answer();
+    await within(coex.lateRecovery(), 'lateRecovery');
+    expect(uploaded(first)).toEqual(['inc1']);
+  });
+
+  it('a late recovery that fails with no onError given settles quietly (no unhandled rejection)', async () => {
+    const idb = new IDBFactory();
+    await seedCapture(idb, 'deadsib', 'm/9/0');
+    const silent = silentMarkerDb(idb);
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silent.factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: passedDeadline(),
+    });
+    let passes = 0;
+    await expect(
+      within(
+        coex.recoverDeadSiblings({
+          uploadPipeline: okPipeline(),
+          recoverReportsForSibling: () => {
+            passes += 1;
+            return passes === 1 ? Promise.resolve() : Promise.reject(new Error('late leg failed'));
+          },
+        }),
+        'recoverDeadSiblings',
+      ),
+    ).resolves.toBeUndefined();
+    silent.answer();
+    await expect(within(coex.lateRecovery(), 'lateRecovery')).resolves.toBeUndefined();
+    expect(passes).toBe(2);
+  });
+
+  it('nothing pending: lateRecovery() settles at once (before any recovery, and after a complete one)', async () => {
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      indexedDB: new IDBFactory(),
+      locks: fakeLocks().manager,
+    });
+    await expect(within(coex.lateRecovery(), 'lateRecovery')).resolves.toBeUndefined();
+    await within(coex.recoverDeadSiblings({ uploadPipeline: okPipeline() }), 'recoverDeadSiblings');
+    await expect(within(coex.lateRecovery(), 'lateRecovery')).resolves.toBeUndefined();
+  });
+
+  it('ONE deadline for the launch: the discovery and every dead sibling’s hydration under a silent database arm one timer', async () => {
+    const idb = new IDBFactory();
+    for (const sib of ['sib1', 'sib2', 'sib3']) await seedCapture(idb, sib, 'm/9/0');
+    const deadline = passedDeadline();
+    const legs = vi.fn(() => Promise.resolve());
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silentMarkerDb(idb).factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: deadline,
+    });
+    await within(
+      coex.recoverDeadSiblings({ uploadPipeline: okPipeline(), recoverReportsForSibling: legs }),
+      'recoverDeadSiblings',
+    );
+    expect(legs).toHaveBeenCalledTimes(3);
+    expect(deadline.setTimer).toHaveBeenCalledTimes(1); // was 1 + 3: 2 s per dead sibling on top of the discovery's 2 s
+  });
+
+  it('the journal deadline defaults to 2000 ms', async () => {
+    const idb = new IDBFactory();
+    await seedCapture(idb, 'deadsib', 'm/9/0');
+    const delays: number[] = [];
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      indexedDB: silentMarkerDb(idb).factory,
+      locks: fakeLocks().manager,
+      journalStorage: memoryJournal(),
+      journal: {
+        setTimer: (run, ms) => {
+          delays.push(ms);
+          queueMicrotask(run);
+          return 0;
+        },
+        clearTimer: () => {},
+      },
+      onError: () => {},
+    });
+    await within(
+      coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: () => Promise.resolve(),
+      }),
+      'recoverDeadSiblings',
+    );
+    expect(delays).toEqual([2000]);
   });
 });

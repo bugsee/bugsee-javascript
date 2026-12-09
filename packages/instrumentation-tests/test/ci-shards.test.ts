@@ -17,12 +17,15 @@ const read = (path: string): string => readFileSync(join(root, path), 'utf8');
 interface Step {
   name?: string;
   run?: string;
+  uses?: string;
   if?: string;
   env?: Record<string, string>;
+  'continue-on-error'?: unknown;
 }
 interface Job {
   name: string;
   if?: string;
+  'continue-on-error'?: unknown;
   needs?: string[];
   strategy?: { 'fail-fast'?: boolean; matrix: { include: Array<Record<string, string>> } };
   steps: Step[];
@@ -106,11 +109,20 @@ function turboSelects(task: string, filter: string): string[] {
     .map((t) => t.package);
 }
 
-/** The e2e files vitest would run in `pkgDir` (`include: ['test/**\/*.e2e.ts']`), relative to it. */
+/**
+ * The e2e files a package's `test:e2e` runs, relative to it: vitest's (`include: ['test/**\/*.e2e.ts']`), or, for
+ * @bugsee/bun, `bun test ./bun-test` (every `*.test.ts` under bun-test/). A package with neither is an error, not "none".
+ */
 function e2eFiles(pkgDir: string): string[] {
-  return (readdirSync(join(pkgDir, 'test'), { recursive: true }) as string[])
-    .filter((f) => f.endsWith('.e2e.ts'))
-    .map((f) => `test/${f}`);
+  const under = (dir: string, suffix: string) =>
+    existsSync(join(pkgDir, dir))
+      ? (readdirSync(join(pkgDir, dir), { recursive: true }) as string[])
+          .filter((f) => f.endsWith(suffix))
+          .map((f) => `${dir}/${f}`)
+      : [];
+  const files = [...under('test', '.e2e.ts'), ...under('bun-test', '.test.ts')];
+  if (files.length === 0) throw new Error(`${pkgDir}: no e2e files`);
+  return files;
 }
 
 /** The Playwright engines a source file imports as VALUES (`type` imports launch nothing). */
@@ -242,6 +254,71 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       if (id === 'check' || id === 'e2e') continue;
       expect([jobs.check?.name, jobs.e2e?.name]).not.toContain(job.name);
     }
+  });
+
+  // Round 15: a step that may fail and the job still pass (`continue-on-error`), or a test step a condition skips for some shards
+  // (`if: matrix.shard != 'bun'`), is a check dropped while every table above still holds. Neither is allowed anywhere in the gate's
+  // jobs; the only step conditions are the ones listed here, each for a step that runs no check.
+  const ALLOWED_STEP_IFS: Readonly<Record<string, string>> = {
+    "e2e-suite/Install Playwright's browsers (${{ matrix.browsers }})": "matrix.browsers != ''", // a shard that launches none
+    'e2e-suite/Release the harness ports': 'always()', // cleanup, also after a failure
+  };
+
+  it('no job or step can pass without running: no continue-on-error, no condition but the listed ones', () => {
+    const { jobs } = workflow();
+    const conditions: Record<string, string> = {};
+    for (const [id, job] of Object.entries(jobs)) {
+      expect(job['continue-on-error'], `${id}: continue-on-error`).toBeUndefined();
+      // only the aggregators are conditional (always(): they must run to fail on a failed job)
+      if (id === 'check' || id === 'e2e') expect(job.if).toBe('always()');
+      else expect(job.if, `${id}: a job-level if`).toBeUndefined();
+      for (const step of job.steps) {
+        const label = `${id}/${step.name ?? step.uses ?? step.run}`;
+        expect(step['continue-on-error'], `${label}: continue-on-error`).toBeUndefined();
+        if (step.if !== undefined) conditions[label] = step.if;
+      }
+    }
+    expect(conditions).toEqual(ALLOWED_STEP_IFS);
+  });
+
+  // Round 16: the gate's jobs run the steps of the repository's own composite actions too (`uses: ./.github/actions/setup`): a
+  // `continue-on-error` on the setup action's `pnpm install --frozen-lockfile` dropped the lockfile check while the workflow above
+  // stayed clean. The same rule holds inside every action; its only step conditions are its inputs' switches.
+  const ALLOWED_ACTION_STEP_IFS: Readonly<Record<string, string>> = {
+    'setup/Setup Bun': "inputs.bun == 'true'", // a toolchain the job asked for
+    'setup/Restore the turbo build cache': "inputs.turbo-cache == 'true'", // a cache, never a check
+  };
+  const actionsDir = '.github/actions';
+
+  it('no step of a local composite action can pass without running: no continue-on-error, no condition but the listed ones', () => {
+    const names = readdirSync(join(root, actionsDir)).filter((name) =>
+      existsSync(join(root, actionsDir, name, 'action.yml')),
+    );
+    expect(names.sort()).toEqual(['save-turbo-build-cache', 'setup']); // a new action is read too
+    const conditions: Record<string, string> = {};
+    for (const name of names) {
+      const action = parse(read(`${actionsDir}/${name}/action.yml`)) as {
+        'continue-on-error'?: unknown;
+        runs: { using: string; steps: Step[] };
+      };
+      expect(action.runs.using).toBe('composite');
+      expect(action.runs.steps.length).toBeGreaterThan(0);
+      for (const step of action.runs.steps) {
+        const label = `${name}/${step.name ?? step.uses ?? step.run}`;
+        expect(step['continue-on-error'], `${label}: continue-on-error`).toBeUndefined();
+        if (step.if !== undefined) conditions[label] = step.if;
+      }
+    }
+    expect(conditions).toEqual(ALLOWED_ACTION_STEP_IFS);
+    // Every local action is one the gate's jobs use (so its steps ARE part of the gate).
+    const used = new Set(
+      Object.values(workflow().jobs).flatMap((job) =>
+        job.steps
+          .map((step) => step.uses)
+          .filter((uses): uses is string => uses?.startsWith('./') === true),
+      ),
+    );
+    expect([...used].sort()).toEqual(names.map((name) => `./${actionsDir}/${name}`).sort());
   });
 
   it('an aggregator passes only when every needed job succeeded', () => {

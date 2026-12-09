@@ -1,5 +1,16 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { SchedulerToken } from '@bugsee/core';
-import { type Bugsee, launch, type NodeRuntime, resetProcessTracker } from '@bugsee/node';
+import {
+  type Bugsee,
+  createNodeRequestContextStore,
+  launch,
+  type NodeRuntime,
+  type RequestContextStore,
+  RequestContextStoreToken,
+  resetProcessTracker,
+} from '@bugsee/node';
 import { wirePerformance } from '@bugsee/performance';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { Elysia } from 'elysia';
@@ -212,5 +223,191 @@ describe('@bugsee/elysia — a 404 finishes its transaction', () => {
     await app.handle(new Request('http://localhost/handler-error')).then((r) => r.text());
     expect(counter.total()).toBe(2);
     expect(counter.unfinished()).toBe(0);
+  });
+});
+
+// Round 19 (item 3): the app owns the request context and may leave a hostile `attributes` value on it. The
+// onError `http.route` decoration used to throw on it inside the same try as the report, so the error was
+// silently NOT reported. It must be reported exactly once whatever `attributes` holds, and even when the
+// context store's own write throws.
+describe('@bugsee/elysia — a broken context never costs the report (round 19)', () => {
+  const revoked = (): unknown => {
+    const r = Proxy.revocable({}, {});
+    r.revoke();
+    return r.proxy;
+  };
+  const hostile: Array<[string, () => unknown]> = [
+    ['frozen', () => Object.freeze({ tenant: 'acme' })],
+    ['a number', () => 42],
+    ['a revoked Proxy', revoked],
+    ['a BigInt', () => 10n],
+    ['a Symbol', () => Symbol('s')],
+  ];
+
+  const bootWith = (
+    poison: () => unknown,
+    requestContextStore?: RequestContextStore,
+    elysiaOptions: Parameters<typeof setupElysia>[1] = {},
+  ) => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      ...(requestContextStore !== undefined ? { requestContextStore } : {}),
+    });
+    clients.push(client);
+    wirePerformance({
+      client: client as never,
+      monitoring: true,
+      pageload: false,
+      pageName: 'test',
+      sampleRate: 1,
+      flushIntervalMs: 60_000,
+      scheduler: client.getService(SchedulerToken),
+      send: () => Promise.resolve(),
+    });
+    const app = new Elysia();
+    setupElysia(app, elysiaOptions);
+    app.get('/orders/:id', () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) {
+        (context as { attributes?: unknown }).attributes = poison();
+      }
+      throw new Error('route boom');
+    });
+    return { app, client, bundles };
+  };
+
+  const expectOneReport = async (client: Bugsee, bundles: Uint8Array[]): Promise<void> => {
+    expect(await client.flush(5000)).toBe(true);
+    expect(bundles).toHaveLength(1);
+    expect(parseBundle(bundles[0] as Uint8Array).request.source.mechanism).toBe('http-error');
+  };
+
+  it.each(
+    hostile,
+  )('attributes %s: the route error is reported exactly once', async (_n, poison) => {
+    const { app, client, bundles } = bootWith(poison);
+    const res = await app.handle(new Request('http://localhost/orders/7'));
+    await res.text();
+    expect(res.status).toBe(500);
+    await expectOneReport(client, bundles);
+  });
+
+  it('a context store whose setAttribute throws: the route error is still reported exactly once', async () => {
+    const throwing: RequestContextStore = {
+      ...createNodeRequestContextStore(),
+      setAttribute: () => {
+        throw new Error('store write refused');
+      },
+    };
+    const { app, client, bundles } = bootWith(() => undefined, throwing);
+    await app.handle(new Request('http://localhost/orders/7')).then((r) => r.text());
+    await expectOneReport(client, bundles);
+  });
+
+  it('a throwing shouldReport on a 404 still finishes its transaction', async () => {
+    const { app, client } = bootWith(() => undefined, undefined, {
+      shouldReport: () => {
+        throw new Error('policy broke');
+      },
+    });
+    const perf = client.ext('performance') as unknown as {
+      startTransaction: (...args: never[]) => { finish: (...args: never[]) => void };
+    };
+    let finished = 0;
+    const original = perf.startTransaction.bind(perf);
+    perf.startTransaction = ((...args: never[]) => {
+      const txn = original(...args);
+      const finishOriginal = txn.finish.bind(txn);
+      txn.finish = ((...f: never[]) => {
+        finished += 1;
+        return finishOriginal(...f);
+      }) as typeof txn.finish;
+      return txn;
+    }) as typeof perf.startTransaction;
+    expect((await app.handle(new Request('http://localhost/missing'))).status).toBe(404);
+    expect(finished).toBe(1);
+  });
+});
+
+// Round 20 (item 3): a context field the app turned into a throwing ACCESSOR (attributes, user, trace) or a contextId that is not a
+// string LOST the report (`logException` resolved `{ok:false}`, nothing told). Core now reads the context once, guarded. Served by a
+// REAL node:http server (Elysia's own `listen` is Bun's; the Bun run is pinned in @bugsee/bun's bun-test): the route error is reported
+// exactly once, without only the broken field, and onError is told.
+describe('@bugsee/elysia — a context field the app broke with an accessor never costs the report (round 20)', () => {
+  const accessor =
+    (name: string) =>
+    (context: object): void => {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`${name} getter`);
+        },
+      });
+    };
+  const poisons: Array<[string, (context: object) => void, string, boolean]> = [
+    ['attributes', accessor('attributes'), 'Request context attributes cannot be read', true],
+    ['user', accessor('user'), 'Request context user cannot be read', true],
+    ['trace', accessor('trace'), 'Request context trace cannot be read', true],
+    [
+      'contextId (not a string)',
+      (context) => Object.assign(context, { contextId: { id: 1 } }),
+      'Request context contextId is not a string',
+      false,
+    ],
+  ];
+
+  it.each(
+    poisons,
+  )('%s: the route error is reported exactly once, told', async (_name, poison, text, hasId) => {
+    const { transport, bundles } = recordingTransport();
+    const told: string[] = [];
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      onError: (error: unknown) => told.push(String((error as Error)?.message ?? error)),
+    });
+    clients.push(client);
+    const app = new Elysia();
+    setupElysia(app);
+    app.get('/orders/:id', () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) poison(context);
+      throw new Error('route boom');
+    });
+    const server = createServer(async (req, res) => {
+      const response = await app.handle(new Request(`http://localhost${req.url}`));
+      res.statusCode = response.status;
+      res.end(await response.text());
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const res = await fetch(`http://127.0.0.1:${port}/orders/7`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      await res.text();
+      expect(res.status).toBe(500);
+      expect(await client.flush(5000)).toBe(true);
+      expect(bundles).toHaveLength(1);
+      const { request } = parseBundle(bundles[0] as Uint8Array);
+      expect(request.source.mechanism).toBe('http-error');
+      expect(typeof request.context_id === 'string').toBe(hasId);
+      expect(told.filter((t) => t.includes(text))).toHaveLength(1);
+    } finally {
+      server.close();
+    }
   });
 });

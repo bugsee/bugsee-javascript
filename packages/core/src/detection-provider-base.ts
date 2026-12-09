@@ -1,5 +1,5 @@
 import type { Mechanism } from '@bugsee/protocol';
-import type { Client, DetectionProvider } from './contracts';
+import type { Client, DetectionProvider, DetectionReportSink } from './contracts';
 import {
   createReportingRequest,
   type ReportingRequest,
@@ -20,10 +20,10 @@ export abstract class DetectionProviderBase implements DetectionProvider {
   // `controllingOption` is optional on DetectionProvider; subclasses declare it when they gate on
   // a launch option (no base field, so subclasses needn't write `override`).
 
-  #report: ((request: ReportingRequest) => void) | null = null;
+  #report: DetectionReportSink | null = null;
 
   /** Wired by the detection coordinator: stores the report sink and starts the subclass's hooks. */
-  start(client: Client, report: (request: ReportingRequest) => void): void {
+  start(client: Client, report: DetectionReportSink): void {
     this.#report = report;
     this.onStart(client);
   }
@@ -40,9 +40,13 @@ export abstract class DetectionProviderBase implements DetectionProvider {
   /** Subclasses release their detection hooks here (optional). */
   protected onStop(): void {}
 
-  /** Route a reporting request to the wired sink; a no-op before start() or after stop(). */
-  protected handleReportingRequest(request: ReportingRequest): void {
-    this.#report?.(request);
+  /**
+   * Route a reporting request to the wired sink; a no-op before start() or after stop(). `false` only when the sink answered the literal
+   * `false` (the client dropped it: flood control, or a full report queue), so the same failure may be reported again later; `true`
+   * otherwise (taken, filtered out, or no sink). A thenable answer is taken: the verdict is synchronous.
+   */
+  protected handleReportingRequest(request: ReportingRequest): boolean {
+    return this.#report?.(request) !== false;
   }
 
   /** Build a crash report (trigger `crash`); mechanism defaults to 'uncaught'. */

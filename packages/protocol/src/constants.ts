@@ -19,6 +19,24 @@ export const MANIFEST_JSON_FILENAME = 'manifest.json';
 export const APP_TOKEN_FILENAME = 'apptoken';
 
 /**
+ * Every `source.type` a report can carry (request.json): how it was triggered, as every Bugsee SDK puts it on the wire (appserver
+ * `code/constants/issue.js`) — the ONE list. `ReportingTriggerType` (wire.ts) is derived from it and `upload-contract.test.ts` pins
+ * `upload-contract.schema.json#/definitions/reportingTriggerType` to it.
+ */
+export const REPORTING_TRIGGER_TYPES = [
+  'unknown',
+  'crash',
+  'error',
+  'assert',
+  'shake',
+  'broadcast',
+  'screenshot',
+  'notification',
+  'code_dialog',
+  'code_upload',
+] as const;
+
+/**
  * Every `source.mechanism` a report can carry (request.json) — the ONE list. `Mechanism` (wire.ts) is
  * derived from it and `upload-contract.test.ts` pins `upload-contract.schema.json#/definitions/mechanism`
  * to it, so a producer can only emit a value the upload contract declares.

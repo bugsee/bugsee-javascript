@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/util';
 import { type Bugsee, type BugseeEdgeLaunchOptions, relaunchWith } from '@bugsee/vercel-edge';
 import { launch } from './launch';
 
@@ -7,5 +8,9 @@ import { launch } from './launch';
  * plain edge one the `@bugsee/vercel-edge` re-export would run. Bugsee options return to their defaults;
  * integration seams are kept. Rejects when nothing was launched yet.
  */
-export const relaunch = (options?: BugseeEdgeLaunchOptions): Promise<Bugsee> =>
-  relaunchWith(launch, options, options?.carrier);
+export const relaunch = async (givenOptions?: BugseeEdgeLaunchOptions): Promise<Bugsee> => {
+  // Read ONCE, guarded (round 22): `options?.carrier` was read RAW, so a revoked Proxy or a throwing `carrier` getter threw
+  // SYNCHRONOUSLY out of relaunch(), and `relaunchWith`'s spread of the raw object dropped an options class's getters.
+  const options = readCallerOptions<BugseeEdgeLaunchOptions>('relaunch', givenOptions);
+  return relaunchWith(launch, options, options.carrier);
+};

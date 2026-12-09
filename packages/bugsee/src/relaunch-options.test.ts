@@ -189,6 +189,7 @@ const RESET_OPTIONS: readonly string[] = [
   'holdBlackout',
   'ignoreErrors',
   'instrumentIncomingRequests',
+  'limitDetectedReports',
   'ipcMain',
   'launch',
   'lifecycleEventsListener',

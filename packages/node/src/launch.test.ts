@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -18,6 +19,7 @@ import { join } from 'node:path';
 import type { TraceProducer } from '@bugsee/capture';
 import {
   applyDebugIds,
+  asInternalClient,
   type BundleStore,
   BundleStoreToken,
   CaptureDataEntryBase,
@@ -37,8 +39,10 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   type HttpTransport,
+  isUserFrame,
   type NativeCrashSource,
   parseLocation,
+  parseV8Stack,
   ReportMarkerStoreToken,
   type StackFrame,
   type StoredEntry,
@@ -194,6 +198,7 @@ const clients: ReturnType<typeof launch>[] = [];
 afterEach(async () => {
   // Stop every launched client so the console interceptor unpatches the global console.
   await Promise.all(clients.splice(0).map((c) => c.stop()));
+  for (const dir of privateDataDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   resetProcessTracker(); // the per-process ProcessTracker singleton must not carry one test's seams into the next
   resetStorageTracker(); // ...nor the StorageTracker's data dir / statfs seam
   vi.restoreAllMocks();
@@ -216,8 +221,25 @@ const baseOptions = (over: Partial<BugseeLaunchOptions> = {}): BugseeLaunchOptio
   systemMetricsSampler: () => [{ name: 'process_memory_rss', value: 42 }],
   captureNetwork: false,
   captureRejectionOrigins: false, // never patch the real global Promise in a unit test; the rejection block opts in with a fake realm
+  // Hang detection stays ON (its default) but never watches the REAL event loop: a loaded machine blocks a test's main thread past the
+  // 3 s threshold, and the real watchdog then sent AppHang reports into tests that count uploads (reproduced: a 6 s block gave 3
+  // uploads for 1). The hang tests inject their own watchdog.
+  hangWatchdogFactory: () => ({ start() {}, stop() {} }),
+  // A PRIVATE data folder per launch: without one every launch under 'tok' shares os.tmpdir()/bugsee/<hash of 'tok'>, which holds dead
+  // instance subtrees of other runs (and other tests) that launch then RECOVERS, so a test counting uploads got 3 for 1 (2 in 9 runs).
+  // A test about the default root or about 'memory' says so (`dataDir: undefined`, `dataRootBase`, `capturedDataStore`).
+  ...('dataDir' in over || 'dataRootBase' in over || 'capturedDataStore' in over
+    ? {}
+    : { dataDir: privateDataDir() }),
   ...over,
 });
+
+const privateDataDirs: string[] = [];
+function privateDataDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'bugsee-launch-test-'));
+  privateDataDirs.push(dir);
+  return dir;
+}
 
 const drain = async (store: ReturnType<typeof createMemoryCaptureStore>, type: FileType) =>
   (await createCaptureExporter(store).drain()).get(type);
@@ -299,6 +321,19 @@ describe('launch', () => {
     expect(typeof store.setUser).toBe('function');
     // The SAME instance is the core ContextProvider that feeds the aggregator/report merge.
     expect(client.getService(ContextProviderToken)).toBe(store);
+  });
+
+  it("hands the launch's onError to the default request-context store (a refused write is told, not thrown)", () => {
+    const errors: unknown[] = [];
+    const client = launchTracked(
+      'tok',
+      baseOptions({ captureStore: memStore(), detectHangs: false, onError: (e) => errors.push(e) }),
+    );
+    const store = client.getService(RequestContextStoreToken);
+    store.run(Object.freeze({ contextId: 'c' }), () => {
+      expect(() => store.setAttribute('k', 'v')).not.toThrow();
+    });
+    expect(errors.filter((e) => e instanceof TypeError)).toHaveLength(1);
   });
 
   it('honors an injected requestContextStore override', () => {
@@ -875,6 +910,126 @@ describe('launch', () => {
     expect(fp.stderr.join('')).toContain('rejected');
   });
 
+  describe('flood control of detected errors (limitDetectedReports)', () => {
+    const issues = (transport: ReturnType<typeof uploadTransport>) =>
+      transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+    const run = async (limitDetectedReports: BugseeLaunchOptions['limitDetectedReports']) => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const client = launchTracked(
+        'tok',
+        baseOptions({
+          process: fp.proc,
+          transport,
+          captureStore: memStore(),
+          unhandledRejections: 'warn',
+          ...(limitDetectedReports !== undefined ? { limitDetectedReports } : {}),
+        }),
+      );
+      for (let i = 0; i < 8; i++) fp.fire('unhandledRejection', 'NS_ERROR_NOT_INITIALIZED');
+      await client.flush();
+      return issues(transport);
+    };
+
+    it('forwards the bag to the client: perSignature 2 sends 2 of 8 identical rejections', async () => {
+      expect(await run({ perSignature: 2 })).toBe(2);
+    });
+
+    it('is ON by default: 5 of 8', async () => {
+      expect(await run(undefined)).toBe(5);
+    });
+
+    it('`false` sends all 8', async () => {
+      expect(await run(false)).toBe(8);
+    });
+
+    // The budgets belong to the client: `relaunch()` builds a new one, so they start over (the README says so).
+    it('relaunch() starts every budget over: 5 of 8, then 5 of 8 again', async () => {
+      const fp = fakeProcess();
+      const transport = uploadTransport();
+      const carrier = {};
+      const opts = () =>
+        baseOptions({
+          process: fp.proc,
+          transport,
+          carrier,
+          captureStore: memStore(),
+          unhandledRejections: 'warn',
+        });
+      const burst = async (client: { flush: () => Promise<boolean> }) => {
+        for (let i = 0; i < 8; i++) fp.fire('unhandledRejection', 'NS_ERROR_NOT_INITIALIZED');
+        await client.flush();
+        return issues(transport);
+      };
+      expect(await burst(launchTracked('tok', opts()))).toBe(5);
+      const next = await relaunch(opts());
+      clients.push(next);
+      expect(await burst(next)).toBe(10);
+    });
+
+    // The FIRST report that ends the process is the reason it died: never dropped by flood control. The exit waits out a flush
+    // window, so later ones in it (an interval that keeps throwing) are limited like any other: 1 exempt + the burst of 5.
+    const fatal = async (
+      event: 'uncaughtException' | 'unhandledRejection',
+      extra: Partial<BugseeLaunchOptions> = {},
+      hostListener = false,
+      execArgv?: string[],
+      first?: 'uncaughtException' | 'unhandledRejection',
+    ) => {
+      const fp = fakeProcess();
+      if (hostListener) fp.addHostListener(event);
+      if (execArgv !== undefined)
+        (fp.proc as unknown as { execArgv: string[] }).execArgv = execArgv;
+      const transport = uploadTransport();
+      const client = launchTracked(
+        'tok',
+        baseOptions({ process: fp.proc, transport, captureStore: memStore(), ...extra }),
+      );
+      for (let i = 0; i < 8; i++) {
+        const fired = i === 0 && first !== undefined ? first : event;
+        fp.fire(
+          fired,
+          fired === 'uncaughtException' ? new Error('same') : 'NS_ERROR_NOT_INITIALIZED',
+        );
+      }
+      await client.flush();
+      return issues(transport);
+    };
+
+    it('only the FIRST uncaught exception that exits the process is exempt: 6 of 8 (1 + the burst of 5)', async () => {
+      expect(await fatal('uncaughtException')).toBe(6);
+    });
+
+    it('the exemption is spent once across both events: a fatal rejection first leaves the uncaught ones limited', async () => {
+      // 1 exempt rejection, then 7 uncaught exceptions of another signature: 5 sent (a latch per provider would send 1 + 1 + 5).
+      expect(await fatal('uncaughtException', {}, false, undefined, 'unhandledRejection')).toBe(6);
+    });
+
+    it('the exemption is spent once across both events: a fatal uncaught exception first leaves the rejections limited', async () => {
+      expect(await fatal('unhandledRejection', {}, false, undefined, 'uncaughtException')).toBe(6);
+    });
+
+    it('an uncaught exception that does NOT exit (exitOnUncaught: false) is limited: 5 of 8', async () => {
+      expect(await fatal('uncaughtException', { exitOnUncaught: false })).toBe(5);
+    });
+
+    it('an uncaught exception the HOST also handles (no exit) is limited: 5 of 8', async () => {
+      expect(await fatal('uncaughtException', {}, true)).toBe(5);
+    });
+
+    it('only the FIRST rejection that exits the process (preserve, the default) is exempt: 6 of 8', async () => {
+      expect(await fatal('unhandledRejection')).toBe(6);
+    });
+
+    it('a rejection the HOST also handles (no exit) is limited: 5 of 8', async () => {
+      expect(await fatal('unhandledRejection', {}, true)).toBe(5);
+    });
+
+    it('preserve under --unhandled-rejections=warn (Node keeps the process alive) is limited: 5 of 8', async () => {
+      expect(await fatal('unhandledRejection', {}, false, ['--unhandled-rejections=warn'])).toBe(5);
+    });
+  });
+
   it('installs NO rejection listener at all on `none`, leaving Node untouched', () => {
     const fp = fakeProcess();
     launchTracked(
@@ -903,6 +1058,333 @@ describe('launch', () => {
     fp.fire('uncaughtException', new Error('boom'));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fp.exit).not.toHaveBeenCalled();
+  });
+
+  // Round 23: the policy asked "does the host handle this?" INSIDE its own listener. A host listener added with `once` /
+  // `prependOnceListener` before launch has run and removed itself by then, so the SDK counted none: it exited 1 on an exception or a
+  // rejection the host had handled, and re-raised a SIGTERM the host was shutting down gracefully on. A real EventEmitter process here,
+  // so node's own once-removal runs.
+  describe('a host handler added with once / prependOnceListener before launch (round 23)', () => {
+    const emitterProcess = () => {
+      const ee = new EventEmitter();
+      const exit = vi.fn();
+      const kill = vi.fn();
+      const written: string[] = [];
+      Object.assign(ee, {
+        exit,
+        kill,
+        pid: process.pid,
+        stderr: { write: (text: string) => written.push(text) },
+      });
+      return { ee, proc: ee as unknown as NodeRuntime, exit, kill, written };
+    };
+    const adders = [
+      ['once', (ee: EventEmitter, event: string, l: () => void) => ee.once(event, l)],
+      [
+        'prependOnceListener',
+        (ee: EventEmitter, event: string, l: () => void) => ee.prependOnceListener(event, l),
+      ],
+    ] as const;
+
+    it.each(
+      adders,
+    )('an uncaught exception the host handled with %s: no exit, no print', async (_label, add) => {
+      const p = emitterProcess();
+      const hostSaw: unknown[] = [];
+      add(p.ee, 'uncaughtException', (e?: unknown) => hostSaw.push(e));
+      launchTracked('tok', baseOptions({ process: p.proc, captureStore: memStore() }));
+      const error = new Error('host handles it');
+      p.ee.emit('uncaughtException', error);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(hostSaw).toEqual([error]);
+      expect(p.exit).not.toHaveBeenCalled();
+      expect(p.written.join('')).toBe('');
+    });
+
+    it.each(
+      adders,
+    )('an unhandled rejection the host handled with %s: no exit, no print', async (_label, add) => {
+      const p = emitterProcess();
+      add(p.ee, 'unhandledRejection', () => {});
+      launchTracked('tok', baseOptions({ process: p.proc, captureStore: memStore() }));
+      p.ee.emit('unhandledRejection', new Error('host handles it'), Promise.resolve());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(p.exit).not.toHaveBeenCalled();
+      expect(p.written.join('')).toBe('');
+    });
+
+    it.each(adders)('a SIGTERM the host handled with %s is not re-raised', (_label, add) => {
+      const p = emitterProcess();
+      add(p.ee, 'SIGTERM', () => {});
+      launchTracked('tok', baseOptions({ process: p.proc }));
+      p.ee.emit('SIGTERM', 'SIGTERM');
+      expect(p.kill).not.toHaveBeenCalled();
+    });
+
+    it("the flush-on-signal hook records on its own (system events off): the host's once handler still wins", () => {
+      const p = emitterProcess();
+      p.ee.once('SIGTERM', () => {});
+      launchTracked('tok', baseOptions({ process: p.proc, captureSystemEvents: false }));
+      p.ee.emit('SIGTERM', 'SIGTERM');
+      expect(p.kill).not.toHaveBeenCalled();
+    });
+
+    it('with NO host handler, node’s outcome is kept: exit 1 on an exception and a rejection, SIGTERM re-raised once', async () => {
+      // launch() is a per-process singleton: each process gets its own client, stopped before the next
+      const a = emitterProcess();
+      const first = launch('tok', baseOptions({ process: a.proc, captureStore: memStore() }));
+      a.ee.emit('uncaughtException', new Error('nobody handles it'));
+      await vi.waitFor(() => expect(a.exit).toHaveBeenCalledWith(1));
+      expect(a.written.join('')).toContain('nobody handles it');
+      await first.stop();
+      const b = emitterProcess();
+      const second = launch('tok', baseOptions({ process: b.proc, captureStore: memStore() }));
+      b.ee.emit('unhandledRejection', new Error('nobody handles this'), Promise.resolve());
+      await vi.waitFor(() => expect(b.exit).toHaveBeenCalledWith(1));
+      await second.stop();
+      const c = emitterProcess();
+      launchTracked('tok', baseOptions({ process: c.proc }));
+      c.ee.emit('SIGTERM', 'SIGTERM');
+      expect(c.kill).toHaveBeenCalledTimes(1);
+      expect(c.kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+    });
+
+    // Round 24: after the host's once handler handled the first signal, both Bugsee handlers stood down and the sentinel stayed as the
+    // ONLY listener, swallowing the next signal (measured: exit 0 after "graceful done" where uninstrumented it is 143 / 130 / 129).
+    it.each([
+      'SIGTERM',
+      'SIGINT',
+      'SIGHUP',
+    ])('%s twice after a host once handler: nothing of Bugsee is left to swallow the second (node default)', (signal) => {
+      const p = emitterProcess();
+      const hostRan: string[] = [];
+      launchTracked('tok', baseOptions({ process: p.proc }));
+      p.ee.once(signal, () => hostRan.push('host')); // added AFTER launch (it is moved behind the sentinel a microtask later)
+      p.ee.emit(signal, signal);
+      expect(hostRan).toEqual(['host']);
+      expect(p.kill).not.toHaveBeenCalled();
+      expect(p.ee.listenerCount(signal)).toBe(0);
+      expect(p.ee.emit(signal, signal)).toBe(false); // a real process: node's default disposition ends it
+      expect(p.kill).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'SIGTERM',
+      'SIGINT',
+      'SIGHUP',
+    ])('%s twice after a host once handler registered BEFORE launch: same', (signal) => {
+      const p = emitterProcess();
+      p.ee.once(signal, () => {});
+      launchTracked('tok', baseOptions({ process: p.proc }));
+      p.ee.emit(signal, signal);
+      expect(p.kill).not.toHaveBeenCalled();
+      expect(p.ee.listenerCount(signal)).toBe(0);
+    });
+
+    // Round 24 (6a): each emit is recorded anew. The host's once handler handles the first exception; the second has no handler.
+    it('a second uncaught exception, after the host once handler handled the first, still exits 1', async () => {
+      const p = emitterProcess();
+      p.ee.once('uncaughtException', () => {});
+      const client = launch('tok', baseOptions({ process: p.proc, captureStore: memStore() }));
+      p.ee.emit('uncaughtException', new Error('handled by the host'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(p.exit).not.toHaveBeenCalled();
+      expect(p.written.join('')).toBe('');
+      p.ee.emit('uncaughtException', new Error('nobody handles this one'));
+      await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+      expect(p.written.join('')).toContain('nobody handles this one');
+      await client.stop();
+    });
+
+    // Round 24 (item 2), a RECORDED LIMIT: a host `prependOnceListener` and an exception in the SAME synchronous turn reach the host's
+    // listener before the sentinel is back in front, so the SDK sees no host handler and keeps node's outcome (exit 1).
+    it('a prependOnceListener and an exception in the same synchronous turn: the SDK exits 1 (recorded limit)', async () => {
+      const p = emitterProcess();
+      const client = launch('tok', baseOptions({ process: p.proc, captureStore: memStore() }));
+      const hostSaw: unknown[] = [];
+      p.ee.prependOnceListener('uncaughtException', (e) => hostSaw.push(e));
+      const error = new Error('same turn');
+      p.ee.emit('uncaughtException', error);
+      expect(hostSaw).toEqual([error]);
+      await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+      await client.stop();
+    });
+
+    // Round 24 (item 7): the crash path flushed (up to `shutdownTimeoutMs`) even when it was not going to exit, and a flush now holds
+    // the upload's retry back-offs for its caller: a process whose host had handled the exception lived on for that window for nothing
+    // (uninstrumented it exits at once). The flush exists to deliver BEFORE an exit, so it runs only when the SDK exits. Observed through
+    // the flush deadline timer, which only a flush creates (a distinctive timeout).
+    describe('the crash flush runs only before an exit (round 24)', () => {
+      const FLUSH_MS = 4321;
+      const deadlines = () => {
+        const made: number[] = [];
+        const real = globalThis.setTimeout;
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+          if (ms === FLUSH_MS) made.push(ms);
+          return real(cb, ms);
+        }) as unknown as typeof setTimeout);
+        return made;
+      };
+
+      it('an uncaught exception the host handled: no flush (nothing to wait for), no exit', async () => {
+        const p = emitterProcess();
+        p.ee.once('uncaughtException', () => {});
+        launchTracked(
+          'tok',
+          baseOptions({ process: p.proc, captureStore: memStore(), shutdownTimeoutMs: FLUSH_MS }),
+        );
+        const made = deadlines();
+        p.ee.emit('uncaughtException', new Error('handled'));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(made).toEqual([]);
+        expect(p.exit).not.toHaveBeenCalled();
+      });
+
+      it('exitOnUncaught:false: no flush, no exit', async () => {
+        const p = emitterProcess();
+        launchTracked(
+          'tok',
+          baseOptions({
+            process: p.proc,
+            captureStore: memStore(),
+            shutdownTimeoutMs: FLUSH_MS,
+            exitOnUncaught: false,
+          }),
+        );
+        const made = deadlines();
+        p.ee.emit('uncaughtException', new Error('kept alive'));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(made).toEqual([]);
+        expect(p.exit).not.toHaveBeenCalled();
+      });
+
+      it('an uncaught exception nobody handles: flushed (bounded), then exit 1', async () => {
+        const p = emitterProcess();
+        const client = launch(
+          'tok',
+          baseOptions({ process: p.proc, captureStore: memStore(), shutdownTimeoutMs: FLUSH_MS }),
+        );
+        const made = deadlines();
+        p.ee.emit('uncaughtException', new Error('fatal'));
+        await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+        expect(made).toContain(FLUSH_MS); // the client's deadline (the pipeline's own may add one)
+        await client.stop();
+      });
+
+      it('a rejection under --unhandled-rejections=warn (node keeps the process): no flush, no exit', async () => {
+        const p = emitterProcess();
+        Object.assign(p.ee, { execArgv: ['--unhandled-rejections=warn'] });
+        launchTracked(
+          'tok',
+          baseOptions({ process: p.proc, captureStore: memStore(), shutdownTimeoutMs: FLUSH_MS }),
+        );
+        const made = deadlines();
+        p.ee.emit('unhandledRejection', new Error('warned'), Promise.resolve());
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(made).toEqual([]);
+        expect(p.exit).not.toHaveBeenCalled();
+        expect(p.written.join('')).toContain('warned'); // still printed, as node would
+      });
+
+      it('a rejection nobody handles (preserve): flushed (bounded), then exit 1', async () => {
+        const p = emitterProcess();
+        const client = launch(
+          'tok',
+          baseOptions({ process: p.proc, captureStore: memStore(), shutdownTimeoutMs: FLUSH_MS }),
+        );
+        const made = deadlines();
+        p.ee.emit('unhandledRejection', new Error('fatal rejection'), Promise.resolve());
+        await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+        expect(made).toContain(FLUSH_MS);
+        await client.stop();
+      });
+    });
+
+    // Round 24 (item 7): a stop() caller holds the upload's retry back-offs while it awaits, and only then. The clean-stop marker's
+    // observer awaited the shared drain through a repeat stop(), so the back-offs stayed held after `stop(timeout)` had answered
+    // (measured: the process lived ~69 s on). Observed through the back-off timers' `hasRef()`.
+    it('after stop(timeout) answers, no retry back-off holds the process', async () => {
+      const real = globalThis.setTimeout;
+      const longTimers: Array<{ hasRef(): boolean }> = [];
+      const failing = vi.fn<HttpTransport>(async (url: string) =>
+        url.endsWith('/v2/sessions')
+          ? { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) }
+          : { status: 503, headers: {}, body: new Uint8Array() },
+      );
+      const p = emitterProcess();
+      const client = launch(
+        'tok',
+        baseOptions({ process: p.proc, captureStore: memStore(), transport: failing }),
+      );
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+        const handle = real(cb, ms);
+        if ((ms ?? 0) >= 5_000 && ms !== 30_000)
+          longTimers.push(handle as unknown as { hasRef(): boolean });
+        return handle;
+      }) as unknown as typeof setTimeout);
+      // A report the SDK files itself (an application's own awaited report holds until it settles, as it should).
+      void asInternalClient(client).logException(new Error('cannot be delivered'), {
+        mechanism: 'uncaught',
+      });
+      await vi.waitFor(() => expect(longTimers.length).toBeGreaterThan(0)); // the first back-off is waiting
+      await expect(client.stop(50)).resolves.toBe(false);
+      expect(longTimers.map((t) => t.hasRef())).toEqual(longTimers.map(() => false));
+    });
+
+    // Round 25 (item 1): with round 24 no back-off of a report the SDK files itself held the process, so a crash the host survived
+    // was LOST when there is no durable queue (an in-memory launch, recover:false) and the first attempt failed: the process ended
+    // on its own in ~50 ms with nothing delivered, where it used to be delivered a back-off later. Now the report's own upload holds
+    // its back-offs unless the durable queue has persisted it (the next launch then redelivers it). Observed through `hasRef()`.
+    describe('a crash the host survived: its retry back-off holds the process unless the durable queue keeps it (round 25)', () => {
+      const backoffOf = async (over: Partial<BugseeLaunchOptions>) => {
+        const real = globalThis.setTimeout;
+        const longTimers: Array<{ hasRef(): boolean; unref(): unknown }> = [];
+        const failing = vi.fn<HttpTransport>(async (url: string) =>
+          url.endsWith('/v2/sessions')
+            ? { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) }
+            : { status: 503, headers: {}, body: new Uint8Array() },
+        );
+        const p = emitterProcess();
+        p.ee.once('uncaughtException', () => {}); // the host handles it: no flush, no exit (round 24)
+        const client = launch('tok', baseOptions({ process: p.proc, transport: failing, ...over }));
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+          const handle = real(cb, ms);
+          if ((ms ?? 0) >= 5_000 && ms !== 30_000)
+            longTimers.push(handle as unknown as { hasRef(): boolean; unref(): unknown });
+          return handle;
+        }) as unknown as typeof setTimeout);
+        p.ee.emit('uncaughtException', new Error('host survived'));
+        await vi.waitFor(() => expect(longTimers.length).toBeGreaterThan(0), { timeout: 5_000 });
+        const held = longTimers[0]?.hasRef();
+        for (const timer of longTimers) timer.unref(); // the test's own cleanup: never hold the worker
+        vi.mocked(globalThis.setTimeout).mockRestore();
+        expect(p.exit).not.toHaveBeenCalled();
+        await client.stop(50);
+        return held;
+      };
+
+      it("capturedDataStore 'memory' (no durable queue): held, the report exists only in memory", async () => {
+        expect(await backoffOf({ capturedDataStore: 'memory', dataDir: undefined })).toBe(true);
+      });
+
+      it('recover:false (no durable queue, though on disk): held', async () => {
+        expect(await backoffOf({ recover: false })).toBe(true);
+      });
+
+      it('the default disk store (durable queue): not held, the next launch redelivers it', async () => {
+        expect(await backoffOf({})).toBe(false);
+      });
+    });
+
+    it('stop() removes the recording sentinels with the handlers (a stopped SDK leaves no listener)', async () => {
+      const p = emitterProcess();
+      const client = launch('tok', baseOptions({ process: p.proc, captureStore: memStore() }));
+      expect(p.ee.listenerCount('newListener')).toBe(1);
+      await client.stop();
+      for (const event of ['uncaughtException', 'unhandledRejection', 'SIGTERM', 'newListener']) {
+        expect(p.ee.listenerCount(event)).toBe(0);
+      }
+    });
   });
 
   it('re-prints an uncaught exception to stderr, which installing a listener suppressed', async () => {
@@ -2172,11 +2654,36 @@ describe('launch — streamed export to a temp file', () => {
     const { fn: transport, puts } = recordingTransport();
     const { client } = launchCore(
       'tok',
-      baseOptions({ transport, clock: fixedClock, persist: false, carrier: {} } as never),
+      baseOptions({ transport, clock: fixedClock, capturedDataStore: 'memory', carrier: {} }),
     );
     clients.push(client);
     await client.logException(new Error('x'));
     expect(puts).toHaveLength(1);
+  });
+
+  it("the test harness never launches into the shared default root, so another run's dead instance is never recovered here", async () => {
+    // A dedicated token (parallel test files launch under 'tok'); its default root holds a dead instance with a pending incident.
+    const token = 'tok-harness-private';
+    const sharedRoot = join(tmpdir(), 'bugsee', hashAppToken(token));
+    seedPriorGeneration(sharedRoot, 500, { m: 'another run' }, true);
+    // The default root must pass the SDK's ownership/mode check (else launch degrades to memory and recovers nothing).
+    chmodSync(join(tmpdir(), 'bugsee'), 0o700);
+    chmodSync(sharedRoot, 0o700);
+    try {
+      const { fn: transport, puts } = recordingTransport();
+      const { client } = launchCore(
+        token,
+        baseOptions({ transport, clock: fixedClock, carrier: {} }),
+      );
+      clients.push(client);
+      await client.logException(new Error('x'));
+      await client.flush();
+      await new Promise((resolve) => setTimeout(resolve, 500)); // recovery runs in the background
+      expect(puts).toHaveLength(1); // only this test's report: the dead instance stays where it was
+      expect(existsSync(join(sharedRoot, PRIOR_INSTANCE))).toBe(true);
+    } finally {
+      rmSync(sharedRoot, { recursive: true, force: true });
+    }
   });
 });
 
@@ -3310,6 +3817,7 @@ describe('launch — capturedDataStore (disk by default)', () => {
       const client = launchTracked(
         token,
         baseOptions({
+          dataDir: undefined, // the DEFAULT root is what this test is about
           scheduler,
           instanceIdentity: { pid: 4242, threadId: 0, nonce: () => 'disktest' },
         }),
@@ -4308,6 +4816,22 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
     expect(g.Promise).toBe(Promise);
   });
 
+  it("registers the hook's own frames: a TypeError it raises for a non-callable executor is not the user's there", async () => {
+    const g = realm();
+    const client = launchTracked(
+      'tok',
+      rejectionOptions({ captureStore: memStore(), rejectionGlobal: g }),
+    );
+    const caught = await new g.Promise(class NotCallable {} as unknown as () => void).catch(
+      (e: unknown) => e,
+    );
+    const frames = parseV8Stack(String((caught as Error).stack));
+    const hook = frames.filter((f) => f.function === 'instrumented');
+    expect(hook.length).toBeGreaterThan(0);
+    expect(hook.every((f) => !isUserFrame(f))).toBe(true);
+    await client.stop();
+  });
+
   it('leaves the Promise untouched when captureRejectionOrigins is false', () => {
     const g = realm();
     launchTracked(
@@ -4415,18 +4939,19 @@ describe('rejection origin capture (captureRejectionOrigins)', () => {
 
   it('a launch that throws after the hook went in does not leave the Promise wrapped', () => {
     const g = realm();
-    // Throws on a LATER read of `clock` (the first reads precede the hook), i.e. after the hook went in and before any provider exists
-    // to release it.
-    let reads = 0;
-    const options = {
-      ...baseOptions({ captureStore: memStore(), rejectionGlobal: g }),
-      get clock(): never | undefined {
-        reads++;
-        if (reads > 2) throw new Error('clock refused');
-        return undefined;
+    // The injected `process` refuses every use once the hook is in, i.e. the launch throws AFTER the hook went in and before any provider
+    // exists to release it. (Round 20: an options GETTER can no longer do this, the launch reads its options once, up front. The previous
+    // fault also ran with the hook OFF — `baseOptions` disables it — so it could not tell a leaked hook from none.)
+    const base = rejectionOptions({ captureStore: memStore(), rejectionGlobal: g });
+    const refusing = new Proxy(base.process as object, {
+      get(target, key, receiver) {
+        if (g.Promise !== Promise) throw new Error('process refused');
+        return Reflect.get(target, key, receiver);
       },
-    };
-    expect(() => launchTracked('tok', options as BugseeLaunchOptions)).toThrow('clock refused');
+    });
+    expect(() =>
+      launchTracked('tok', { ...base, process: refusing } as BugseeLaunchOptions),
+    ).toThrow('process refused');
     expect(g.Promise).toBe(Promise);
   });
 });

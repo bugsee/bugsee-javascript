@@ -1,5 +1,11 @@
 import type { Bugsee } from '@bugsee/browser';
-import { describe, expect, it, vi } from 'vitest';
+import {
+  createClient,
+  type ReportingRequest,
+  setCarrierClient,
+  setCarrierPendingLaunch,
+} from '@bugsee/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BugseeErrorBoundary } from './error-boundary';
 import { createBugseeErrorHandlers } from './handlers';
 import { reportReactError, reportRouteError } from './report';
@@ -81,5 +87,47 @@ describe('the call site of a value with no stack, through every React entry', ()
     const foreign = { message: 'm', stack: 'Error: m\n    at f (a.js:1:1)', name: 'Error' };
     reportReactError(foreign, { getClient: () => a.client, componentStack: '\n    at Page' });
     expect(String((foreign as { cause?: { stack?: string } }).cause?.stack)).toContain('at Page');
+  });
+});
+
+// Round 18 (a surviving mutant: `error instanceof Error ? undefined : ...` passed every test above, which report only non-Errors). An
+// Error whose stack was STRIPPED is located by the application's call site too, through a REAL client: its message-keyed marker leads,
+// and the application's frame follows (never the SDK's). HELD across a launch in flight: by the time it is delivered (from a timer) the
+// application's frames are gone, so only the call site reportReactError took at once can locate it.
+describe('a stack-stripped Error, through a real client', () => {
+  afterEach(() => {
+    setCarrierPendingLaunch(undefined);
+    setCarrierClient(undefined);
+  });
+
+  it('reportReactError, held for a launch in flight: the application call site follows the marker', async () => {
+    const report = vi.fn(async (_request: ReportingRequest) => ({ ok: true as const }));
+    const client = createClient({
+      triggerPipeline: { report } as never,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+    });
+    let finish!: () => void;
+    setCarrierPendingLaunch(
+      new Promise<void>((resolve) => {
+        finish = () => {
+          setCarrierClient(client);
+          resolve();
+        };
+      }),
+    );
+    const error = new Error('stripped');
+    error.stack = 'Error: stripped'; // no frames of its own
+    function applicationCodeStripped(): void {
+      reportReactError(error);
+    }
+    applicationCodeStripped();
+    finish();
+    await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+    const crash = report.mock.calls[0]?.[0].report.crash as {
+      exception: { frames: Array<{ trace: string; data?: { member?: string } }> };
+    };
+    const [marker, caller] = crash.exception.frames;
+    expect(marker?.trace).toBe('at stripped (<unknown>)');
+    expect(caller?.data?.member).toBe('applicationCodeStripped');
   });
 });

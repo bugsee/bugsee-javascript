@@ -30,7 +30,9 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   type HttpTransport,
+  isUserFrame,
   LifecycleEvents,
+  parseV8Stack,
   ReportMarkerStoreToken,
   type Scheduler,
   type StoredEntry,
@@ -41,6 +43,7 @@ import { strFromU8, unzipSync } from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type BugseeWorkerLaunchOptions, launch } from './launch';
+import { relaunch } from './relaunch';
 
 // A passthrough spy, so the wiring of the opaque-error attribution's network source is observable.
 vi.mock('@bugsee/browser', async (importOriginal) => {
@@ -927,6 +930,55 @@ describe('launch (webworker)', () => {
     expect(JSON.stringify(issueJson(transport))).toContain('worker floating');
   });
 
+  describe('flood control of detected errors (limitDetectedReports)', () => {
+    const run = async (limitDetectedReports: unknown) => {
+      const transport = uploadTransport();
+      const s = fakeScope();
+      const client = track(
+        'tok',
+        baseOptions({
+          transport,
+          globalScope: s.scope,
+          ...(limitDetectedReports !== undefined
+            ? { limitDetectedReports: limitDetectedReports as boolean }
+            : {}),
+        }),
+      );
+      for (let i = 0; i < 8; i++) s.emit('error', { error: 'NS_ERROR_NOT_INITIALIZED' });
+      await client.flush();
+      return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+    };
+
+    it('forwards the bag to the client: perSignature 2 sends 2 of 8 identical errors', async () => {
+      expect(await run({ perSignature: 2 })).toBe(2);
+    });
+
+    it('is ON by default: 5 of 8', async () => {
+      expect(await run(undefined)).toBe(5);
+    });
+
+    it('`false` sends all 8', async () => {
+      expect(await run(false)).toBe(8);
+    });
+
+    // The budgets belong to the client: `relaunch()` builds a new one, so they start over (the README says so).
+    it('relaunch() starts every budget over: 5 of 8, then 5 of 8 again', async () => {
+      const transport = uploadTransport();
+      const s = fakeScope();
+      const carrier = {};
+      const opts = () => baseOptions({ transport, globalScope: s.scope, carrier });
+      const burst = async (client: { flush: () => Promise<boolean> }) => {
+        for (let i = 0; i < 8; i++) s.emit('error', { error: 'NS_ERROR_NOT_INITIALIZED' });
+        await client.flush();
+        return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+      };
+      expect(await burst(track('tok', opts()))).toBe(5);
+      const next = await relaunch(opts());
+      clients.push(next);
+      expect(await burst(next)).toBe(10);
+    });
+  });
+
   describe('rejection origin capture (captureRejectionOrigins)', () => {
     // `self === globalThis` in a worker, so the scope carries the worker's own Promise.
     const workerScope = () => {
@@ -946,6 +998,19 @@ describe('launch (webworker)', () => {
       expect(scope.Promise).not.toBe(Promise);
       await client.stop();
       expect(scope.Promise).toBe(Promise);
+    });
+
+    it("registers the hook's own frames: a TypeError it raises for a non-callable executor is not the user's there", async () => {
+      const { scope } = workerScope();
+      const client = track('tok', baseOptions({ globalScope: scope }));
+      const caught = await new scope.Promise(class NotCallable {} as unknown as () => void).catch(
+        (e: unknown) => e,
+      );
+      const frames = parseV8Stack(String((caught as Error).stack));
+      const hook = frames.filter((f) => f.function === 'instrumented');
+      expect(hook.length).toBeGreaterThan(0);
+      expect(hook.every((f) => !isUserFrame(f))).toBe(true);
+      await client.stop();
     });
 
     it('leaves the Promise untouched when captureRejectionOrigins is false', () => {

@@ -47,7 +47,8 @@ export async function enqueueOwningBody(
   bundle: Bundle,
 ): Promise<UploadResult> {
   try {
-    return await pipeline.enqueue(bundle);
+    // Recovered from disk (its marker / dump is removed only once the upload settles): its back-offs never hold the process.
+    return await pipeline.enqueue(bundle, { persisted: true });
   } catch (error) {
     if (isBundleBody(bundle.body)) {
       try {

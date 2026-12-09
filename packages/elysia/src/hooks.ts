@@ -9,7 +9,7 @@ import {
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
-import { randomId } from '@bugsee/util';
+import { randomId, readCallerOptions } from '@bugsee/util';
 
 // The Elysia adapter.
 // Elysia is a PEER (structural types only). setupElysia adds three hooks over the shared
@@ -150,7 +150,9 @@ interface RequestState {
  * this crash for a defect that silently disables a feature; reporting it keeps the
  * app alive AND tells anyone who wired a sink that instrumentation did not install.
  */
-export function setupElysia(app: ElysiaAppLike, options: ElysiaAdapterOptions = {}): void {
+export function setupElysia(app: ElysiaAppLike, givenOptions: ElysiaAdapterOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.onError` itself was read raw, so `null` or a revoked Proxy threw out of bootstrap.
+  const options = readCallerOptions<ElysiaAdapterOptions>('setupElysia', givenOptions);
   neverThrow(() => setupElysiaUnsafe(app, options), options.onError);
 }
 
@@ -190,10 +192,20 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
         state.outcome = serverError ? 'ERROR' : 'OK';
         state.status = codeToStatus(c.code); // the true status (e.g. 503), for the transaction
       }
-      const report = options.shouldReport ? options.shouldReport(c.error) : serverError;
-      if (report) {
-        resolveStore(client)?.setAttribute('http.route', c.route ?? requestPath(c));
-        reportServerThrown(client, c.error, bugseeElysiaOnError);
+      // Reporting is independent of the NOT_FOUND finish below: a throwing user `shouldReport` must not leave
+      // the transaction open.
+      try {
+        const report = options.shouldReport ? options.shouldReport(c.error) : serverError;
+        if (report) {
+          try {
+            resolveStore(client)?.setAttribute('http.route', c.route ?? requestPath(c));
+          } catch {
+            // The route stamp is enrichment, not the report: a context that refuses it must not cost the report.
+          }
+          reportServerThrown(client, c.error, bugseeElysiaOnError);
+        }
+      } catch {
+        // never break Elysia's error handling
       }
       // WAVE 6.8 — a NOT_FOUND is the ONE code Elysia short-circuits, so mapResponse never runs and the
       // transaction was left open forever. Probed on Elysia 1.4 (`app.handle`), per-request hook order:

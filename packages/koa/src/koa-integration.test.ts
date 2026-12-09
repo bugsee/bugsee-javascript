@@ -1,7 +1,9 @@
 import { once } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { type Bugsee, launch, type NodeRuntime } from '@bugsee/node';
+import path from 'node:path';
+import process from 'node:process';
+import { type Bugsee, launch, type NodeRuntime, RequestContextStoreToken } from '@bugsee/node';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import Koa from 'koa';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -61,6 +63,11 @@ const parseBundle = (zip: Uint8Array): ParsedBundle => {
     logs: logsFile !== undefined ? JSON.parse(strFromU8(logsFile)) : [],
   };
 };
+
+/** Whether a crash frame's `source` (relative to the working directory) is an SDK source file: `packages/<pkg>/src`, not a test. */
+const isSdkSource = (source: string | undefined): boolean =>
+  source !== undefined &&
+  /(^|\/)packages\/[^/]+\/src\/(?!.*\.test\.ts)/.test(path.resolve(process.cwd(), source));
 
 const clients: Bugsee[] = [];
 const servers: http.Server[] = [];
@@ -167,5 +174,119 @@ describe('@bugsee/koa — real Koa server (e2e)', () => {
       const own = p.logs.find((l) => l.context_id === p.request.context_id);
       expect(own?.message).toBe(`processing ${p.request.email}`);
     }
+  });
+});
+
+// Round 17 (item 2): an Error whose stack was stripped, reported through the REAL adapter. The adapter hands
+// the SDK its call site, so the message-keyed marker LEADS (the fault's own location is unknown) and the
+// SDK's own frames never become the crash location.
+describe('@bugsee/koa — a stack-stripped Error is located by its marker (round 17)', () => {
+  it('leads every stripped-Error crash with the marker, never an SDK frame', async () => {
+    const { transport, bundles } = recordingTransport();
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+    });
+    clients.push(client);
+    const app = new Koa();
+    app.on('error', () => undefined);
+    setupKoa(app as unknown as KoaApp);
+    app.use(async () => {
+      const e = new Error('stripped boom');
+      e.stack = '';
+      throw e;
+    });
+    const server = http.createServer(app.callback()).listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await get(`${url}/a`);
+    await get(`${url}/b`);
+    expect(await client.flush(5000)).toBe(true);
+    expect(bundles).toHaveLength(2);
+    for (const zip of bundles) {
+      const files = unzipSync(zip) as Record<string, Uint8Array>;
+      const crash = JSON.parse(strFromU8(files['crash.json'] as Uint8Array));
+      const frames = crash.exception.frames as Array<{ trace: string; data?: { source?: string } }>;
+      expect(frames[0]?.trace).toBe('at stripped boom (<unknown>)');
+      // No SDK source frame anywhere (the monorepo's SDK is `packages/<pkg>/src`; this file is a test). A frame's `source` is relative
+      // to the working directory (`./src/middleware.ts` from the package, `./packages/koa/src/middleware.ts` from the root), so it is
+      // resolved first: matched as written, this held only from the root (round 22: it was not flaky, it was vacuous per package).
+      const sdk = frames.filter((f) => isSdkSource(f.data?.source));
+      expect(sdk).toEqual([]);
+    }
+  });
+});
+
+// Round 20 (item 3): a context field the app turned into a throwing ACCESSOR (attributes, user, trace) or a contextId that is not a
+// string LOST the report (`logException` resolved `{ok:false}`, nothing told). Core now reads the context once, guarded: the handler
+// error is reported exactly once, without only the broken field, and onError is told.
+describe('@bugsee/koa — a context field the app broke with an accessor never costs the report (round 20)', () => {
+  const accessor =
+    (name: string) =>
+    (context: object): void => {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`${name} getter`);
+        },
+      });
+    };
+  const poisons: Array<[string, (context: object) => void, string, boolean]> = [
+    ['attributes', accessor('attributes'), 'Request context attributes cannot be read', true],
+    ['user', accessor('user'), 'Request context user cannot be read', true],
+    ['trace', accessor('trace'), 'Request context trace cannot be read', true],
+    [
+      'contextId (not a string)',
+      (context) => Object.assign(context, { contextId: { id: 1 } }),
+      'Request context contextId is not a string',
+      false,
+    ],
+  ];
+
+  it.each(
+    poisons,
+  )('%s: the handler error is reported exactly once, told', async (_name, poison, text, hasId) => {
+    const { transport, bundles } = recordingTransport();
+    const told: string[] = [];
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      onError: (error: unknown) => told.push(String((error as Error)?.message ?? error)),
+    });
+    clients.push(client);
+    const app = new Koa();
+    app.on('error', () => undefined);
+    setupKoa(app as unknown as KoaApp);
+    app.use(async () => {
+      const context = client.getService(RequestContextStoreToken).getCurrent();
+      if (context !== undefined) poison(context);
+      throw new Error('handler boom');
+    });
+    const server = http.createServer(app.callback()).listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/x`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    await res.text();
+    expect(res.status).toBe(500);
+    expect(await client.flush(5000)).toBe(true);
+    expect(bundles).toHaveLength(1);
+    const { request } = parseBundle(bundles[0] as Uint8Array);
+    expect(request.source.mechanism).toBe('http-error');
+    expect(typeof request.context_id === 'string').toBe(hasId);
+    expect(told.filter((t) => t.includes(text))).toHaveLength(1);
   });
 });

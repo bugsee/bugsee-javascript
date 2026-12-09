@@ -96,7 +96,13 @@ describe('createEdgeMiddleware', () => {
     const tracing = {
       getServiceProvider: () => ({
         getImmediate: () => ({
-          getCurrent: () => ({ trace: { traceId: 't', spanId: 's', sampled: true } }),
+          getCurrent: () => ({
+            trace: {
+              traceId: '0af7651916cd43dd8448eb211c80319c',
+              spanId: 'b7ad6b7169203331',
+              sampled: true,
+            },
+          }),
         }),
       }),
     };
@@ -104,7 +110,9 @@ describe('createEdgeMiddleware', () => {
       async () => new Response('<head></head>', { headers: { 'content-type': 'text/html' } }),
     );
     const res = await createEdgeMiddleware({ getClient: () => tracing as never })(req(), next);
-    expect(await res.text()).toBe('<head><meta name="traceparent" content="00-t-s-01"></head>');
+    expect(await res.text()).toBe(
+      '<head><meta name="traceparent" content="00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"></head>',
+    );
   });
 
   // `toStrictEqual`, not `toEqual`: `{ 'http.method': undefined }` passes `toEqual({})` while still putting

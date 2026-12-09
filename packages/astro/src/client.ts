@@ -10,7 +10,13 @@ import {
   launch,
   relaunch as umbrellaRelaunch,
 } from '@bugsee/bugsee';
-import { getCarrier, getCarrierClient, getCarrierPendingLaunch } from '@bugsee/core';
+import {
+  getCarrier,
+  getCarrierClient,
+  getCarrierPendingLaunch,
+  readCallerOptions,
+  relaunchHost,
+} from '@bugsee/core';
 import {
   flushQueuedAstroHydrationErrors,
   holdAstroHydrationWindow,
@@ -121,7 +127,7 @@ type Plan = { base: Remembered; repeat: boolean };
  */
 function withHydrationWindow(
   options: HydrationInput,
-  hostOf: () => object,
+  hostOf: () => object | undefined,
   plan: (host: object) => Plan,
   start: () => Promise<Bugsee>,
 ): Promise<Bugsee> {
@@ -129,8 +135,16 @@ function withHydrationWindow(
   const run = (async () => {
     await previous.then(undefined, () => undefined);
     const host = hostOf();
+    if (host === undefined) {
+      // No host can hold the SDK's state (round 24: the last launch's carrier died): nothing is read off one, and core's relaunch
+      // rejects with its own answer (and tells `onError`) instead of the engine's revoked-Proxy TypeError from here.
+      return await start();
+    }
     await getCarrierPendingLaunch(host)?.then(undefined, () => undefined);
-    return await openWindow(options, host, plan(host), start);
+    // A told carrier core will not use (it cannot hold the state) is not the listener's either: it looks on the host really used.
+    const given = options?.carrier;
+    const windowOptions = given === undefined ? options : { ...options, carrier: host };
+    return await openWindow(windowOptions, host, plan(host), start);
   })();
   inFlight = run;
   return run;
@@ -205,8 +219,11 @@ async function openWindow(
  */
 export async function registerClient(
   appToken: string,
-  options: AstroClientOptions = {},
+  givenOptions: AstroClientOptions = {},
 ): Promise<Bugsee> {
+  // Read ONCE, guarded (round 22): the hydration window read `carrier` / `document` / `window` / `onError` raw (`Object.hasOwn`), so a
+  // revoked Proxy rejected the registration and an options class's getters were invisible to it while the launch saw them.
+  const options = readCallerOptions<AstroClientOptions>('registerClient', givenOptions);
   return await withHydrationWindow(
     options,
     () => options.carrier ?? globalThis, // the carrier the launch would look at
@@ -223,11 +240,16 @@ export async function registerClient(
  * `relaunch` from the umbrella, inside the same window: it `stop()`s the running client (clearing the carrier slot) and waits out the
  * drain before the new one is set, and an island that fails to hydrate meanwhile must not be lost.
  */
-export async function relaunch(options?: Parameters<typeof umbrellaRelaunch>[0]): Promise<Bugsee> {
+export async function relaunch(
+  givenOptions?: Parameters<typeof umbrellaRelaunch>[0],
+): Promise<Bugsee> {
+  // Read ONCE, guarded (round 22), as `registerClient`: the window and the umbrella relaunch then see the same plain copy.
+  const options = readCallerOptions<NonNullable<typeof givenOptions>>('relaunch', givenOptions);
   return await withHydrationWindow(
     options,
-    // the host core's `relaunchWith` picks: the carrier option, else the one the last launch left, else the global
-    () => options?.carrier ?? getCarrier().lastHost ?? globalThis,
+    // the host core's `relaunchWith` picks, by core's own rule (round 24: picked here unchecked, a dead carrier threw the engine's error):
+    // the carrier option, else the one the last launch left, else the global; `undefined` when the remembered one died
+    () => relaunchHost(options.carrier),
     (host) => ({ base: recordedBy(host), repeat: false }),
     () => umbrellaRelaunch(options),
   );

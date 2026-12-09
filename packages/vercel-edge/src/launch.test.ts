@@ -6,6 +6,8 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   type HttpTransport,
+  isUserFrame,
+  parseV8Stack,
   type Scheduler,
 } from '@bugsee/core';
 import { strFromU8, unzipSync } from '@bugsee/util';
@@ -13,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { version as packageVersion } from '../package.json' with { type: 'json' };
 import { resolveEdgeStore } from './edge-context';
 import { type BugseeEdgeLaunchOptions, EdgeContextStoreToken, launchEdge } from './launch';
+import { relaunch } from './relaunch';
 
 const jsonBody = (o: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(o));
 
@@ -212,6 +215,16 @@ describe('launchEdge', () => {
     expect(seen).toBe('req-1');
   });
 
+  it("hands the launch's onError to the edge context store (a refused setAttribute is told, not thrown: round 20)", () => {
+    const errors: unknown[] = [];
+    const client = launchTracked('tok', baseOptions({ onError: (e) => errors.push(e) }));
+    const store = client.getService(EdgeContextStoreToken);
+    store?.run(Object.freeze({ contextId: 'c' }), () => {
+      expect(() => store.setAttribute('k', 'v')).not.toThrow();
+    });
+    expect(errors.filter((e) => e instanceof TypeError)).toHaveLength(1);
+  });
+
   it('wires the edge context store as the core ContextProvider (captures inside run() carry context_id)', async () => {
     const transport = uploadTransport();
     const client = launchTracked('tok', baseOptions({ transport }));
@@ -294,6 +307,59 @@ describe('launchEdge', () => {
     t.emit('unhandledrejection', { reason: new Error('floating-edge') });
     await client.flush();
     expect(JSON.stringify(issueJson(transport))).toContain('floating-edge');
+  });
+
+  describe('flood control of detected errors (limitDetectedReports)', () => {
+    const run = async (limitDetectedReports: unknown) => {
+      const transport = uploadTransport();
+      const t = fakeTarget();
+      const client = launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          globalTarget: t.target,
+          ...(limitDetectedReports !== undefined
+            ? { limitDetectedReports: limitDetectedReports as boolean }
+            : {}),
+        }),
+      );
+      for (let i = 0; i < 8; i++) {
+        t.emit('unhandledrejection', { reason: 'NS_ERROR_NOT_INITIALIZED' });
+      }
+      await client.flush();
+      return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+    };
+
+    it('forwards the bag to the client: perSignature 2 sends 2 of 8 identical rejections', async () => {
+      expect(await run({ perSignature: 2 })).toBe(2);
+    });
+
+    it('is ON by default: 5 of 8', async () => {
+      expect(await run(undefined)).toBe(5);
+    });
+
+    it('`false` sends all 8', async () => {
+      expect(await run(false)).toBe(8);
+    });
+
+    // The budgets belong to the client: `relaunch()` builds a new one, so they start over (the README says so).
+    it('relaunch() starts every budget over: 5 of 8, then 5 of 8 again', async () => {
+      const transport = uploadTransport();
+      const t = fakeTarget();
+      const carrier = {};
+      const opts = () => baseOptions({ transport, globalTarget: t.target, carrier });
+      const burst = async (client: { flush: () => Promise<boolean> }) => {
+        for (let i = 0; i < 8; i++) {
+          t.emit('unhandledrejection', { reason: 'NS_ERROR_NOT_INITIALIZED' });
+        }
+        await client.flush();
+        return transport.mock.calls.filter(([url]) => String(url).endsWith('/v2/issues')).length;
+      };
+      expect(await burst(launchTracked('tok', opts()))).toBe(5);
+      const next = await relaunch(opts());
+      clients.push(next);
+      expect(await burst(next)).toBe(10);
+    });
   });
 
   it('does not wire unhandledrejection detection when detectCrashes is false', async () => {
@@ -1278,6 +1344,19 @@ describe('launchEdge — rejection origins (captureRejectionOrigins)', () => {
     expect(global.Promise).not.toBe(Promise);
     await client.stop();
     expect(global.Promise).toBe(Promise);
+  });
+
+  it("registers the hook's own frames: a TypeError it raises for a non-callable executor is not the user's there", async () => {
+    const { global } = isolate();
+    const client = launchTracked('tok', rejectionOptions({ globalTarget: global }));
+    const caught = await new global.Promise(class NotCallable {} as unknown as () => void).catch(
+      (e: unknown) => e,
+    );
+    const frames = parseV8Stack(String((caught as Error).stack));
+    const hook = frames.filter((f) => f.function === 'instrumented');
+    expect(hook.length).toBeGreaterThan(0);
+    expect(hook.every((f) => !isUserFrame(f))).toBe(true);
+    await client.stop();
   });
 
   it('leaves the Promise untouched when captureRejectionOrigins is false', () => {

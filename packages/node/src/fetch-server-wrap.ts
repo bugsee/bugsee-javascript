@@ -1,3 +1,4 @@
+import { readCallerOptions } from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -71,40 +72,54 @@ export type FetchHandler<A extends unknown[] = unknown[]> = (
  */
 export function wrapFetchHandler<A extends unknown[]>(
   handler: FetchHandler<A>,
-  options: ServerInstrumentOptions = {},
+  givenOptions: ServerInstrumentOptions = {},
 ): FetchHandler<A> {
-  return (req, ...rest) =>
-    runServerRequest(
-      {
+  // Read ONCE, guarded, at wrap time (round 23): handed raw to `runServerRequest` on every request, a throwing getter cost the request
+  // its instrumentation, and was read again on each one.
+  const options = readCallerOptions<ServerInstrumentOptions>('wrapFetchHandler', givenOptions);
+  return (req, ...rest) => {
+    // Round 22: the request is read here, outside runServerRequest's guard. One the SDK cannot read (no `headers`, a throwing getter)
+    // is handled UNinstrumented — never a throw before the application's handler runs.
+    let request: { method: string; url: string; traceparent: string | undefined };
+    try {
+      request = {
         method: req.method,
         url: req.url,
         traceparent: req.headers.get('traceparent') ?? undefined,
-      },
-      options,
-      (span) => {
-        let result: FetchResponseLike | Promise<FetchResponseLike>;
-        try {
-          result = handler(req, ...rest);
-        } catch (err) {
-          // synchronous throw from the handler
+      };
+    } catch {
+      return handler(req, ...rest);
+    }
+    return runServerRequest(request, options, (span) => {
+      let result: FetchResponseLike | Promise<FetchResponseLike>;
+      try {
+        result = handler(req, ...rest);
+      } catch (err) {
+        // synchronous throw from the handler
+        span.captureError(err);
+        span.finish(500, 'ERROR');
+        throw err;
+      }
+      return Promise.resolve(result).then(
+        (res) => {
+          // Decorate before finishing — the Response is not yet sent, so the return headers ride with it.
+          applyReturnHeaders(span, res);
+          let status: unknown;
+          try {
+            status = res?.status;
+          } catch {
+            // a throwing getter (round 22): the application's Response is still returned, finished as the default
+          }
+          span.finish(typeof status === 'number' ? status : 200);
+          return res;
+        },
+        (err) => {
+          // the handler's returned promise rejected
           span.captureError(err);
           span.finish(500, 'ERROR');
           throw err;
-        }
-        return Promise.resolve(result).then(
-          (res) => {
-            // Decorate before finishing — the Response is not yet sent, so the return headers ride with it.
-            applyReturnHeaders(span, res);
-            span.finish(typeof res?.status === 'number' ? res.status : 200);
-            return res;
-          },
-          (err) => {
-            // the handler's returned promise rejected
-            span.captureError(err);
-            span.finish(500, 'ERROR');
-            throw err;
-          },
-        );
-      },
-    );
+        },
+      );
+    });
+  };
 }

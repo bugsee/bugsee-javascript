@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as mod_hooks from './hooks';
 
 // WAVE 2.2 — the host-boundary contract for @bugsee/fastify.
@@ -28,6 +28,44 @@ const hostileApp = (): never =>
 describe('the host-boundary contract', () => {
   it('setupFastify does not throw out of server bootstrap on a hostile app', () => {
     expect(() => mod_hooks.setupFastify(hostileApp(), {})).not.toThrow();
+  });
+
+  // Round 20 audit: the entry read its OPTIONS argument raw (`options.onError` first), so `null` or a revoked Proxy threw out of the
+  // app's bootstrap. Read ONCE, guarded now: a hostile argument is ignored, what cannot be read is told once to the readable onError.
+  describe('a hostile options argument (round 20)', () => {
+    const revoked = (): object => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const hostile: ReadonlyArray<readonly [string, () => unknown]> = [
+      ['null', () => null],
+      ['a revoked Proxy', revoked],
+      [
+        'an own `__proto__` that is a revoked Proxy',
+        () => Object.defineProperty({}, '__proto__', { value: revoked(), enumerable: true }),
+      ],
+      ['a Symbol', () => Symbol('options')],
+    ];
+    it.each(hostile)('%s: no throw; the hooks are still installed', (_n, make) => {
+      const app = { addHook: vi.fn() };
+      expect(() => mod_hooks.setupFastify(app as never, make() as never)).not.toThrow();
+      expect(app.addHook).toHaveBeenCalled();
+    });
+
+    it('a throwing getter: that option is ignored, the readable onError is told ONCE naming it', () => {
+      const onError = vi.fn();
+      const options = Object.defineProperty({ onError }, 'user', {
+        enumerable: true,
+        get() {
+          throw new Error('hostile user');
+        },
+      });
+      mod_hooks.setupFastify({ addHook: vi.fn() } as never, options as never);
+      expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual([
+        'setupFastify: ignoring options that cannot be read: `user`',
+      ]);
+    });
   });
 
   it('covers EVERY host-facing export — adding one without a containment test fails here', () => {

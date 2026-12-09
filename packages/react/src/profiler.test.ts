@@ -194,6 +194,28 @@ describe('withBugseeProfiler', () => {
     expect(child.props).toEqual({ label: 'hi' });
   });
 
+  // Round 22: the options were spread raw on every render.
+  it('a revoked Proxy is no options: wrapping and rendering never throw', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const Hoc = withBugseeProfiler(Wrapped, 'MyView', proxy as never);
+    const element = (Hoc as (p: { label: string }) => ReactElement)({ label: 'hi' });
+    expect(element.props).toEqual({ id: 'MyView', children: expect.anything() });
+  });
+
+  it('an options CLASS: its #private-backed getters reach the profiler as plain props', () => {
+    const getClient = () => undefined;
+    class Options {
+      readonly #getClient = getClient;
+      get getClient() {
+        return this.#getClient;
+      }
+    }
+    const Hoc = withBugseeProfiler(Wrapped, 'MyView', new Options() as never);
+    const element = (Hoc as (p: { label: string }) => ReactElement)({ label: 'hi' });
+    expect(element.props.getClient).toBe(getClient);
+  });
+
   it('derives the profiler id from displayName, then name, then "Component"', () => {
     function Panel(): ReactNode {
       return null;

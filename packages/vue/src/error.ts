@@ -2,6 +2,7 @@ import {
   type AdapterMechanism,
   neverThrow,
   type ReportErrorOptions,
+  readCallerOptions,
   reportError,
 } from '@bugsee/web-adapter';
 import { vueComponentName } from './component-name';
@@ -46,7 +47,9 @@ export interface ReportVueErrorOptions extends VueErrorOptions {
 
 /** Report a Vue error to the launched Bugsee client, labeled with the component name + Vue info. A no-op
  *  when no SDK is launched. */
-export function reportVueError(error: unknown, options: ReportVueErrorOptions = {}): void {
+export function reportVueError(error: unknown, givenOptions: ReportVueErrorOptions = {}): void {
+  // Read ONCE, guarded (round 20): `options.instance` was read RAW first, so `null` or a revoked Proxy threw out of the error seam.
+  const options = readCallerOptions<ReportVueErrorOptions>('reportVueError', givenOptions);
   const labels: string[] = [];
   const name = vueComponentName(options.instance);
   if (name !== undefined) labels.push(`vue.component:${name}`);
@@ -73,7 +76,13 @@ const vueDefaultErrorHandler = (err: unknown): void => {
 
 /** Install Bugsee on a Vue app's global error handler, CHAINING any pre-existing handler (the app keeps its
  *  own) or Vue's own default when there is none. Call once after `createApp(...)`. */
-export function installBugseeErrorHandler(app: VueAppLike, options: VueErrorOptions = {}): void {
+export function installBugseeErrorHandler(
+  app: VueAppLike,
+  givenOptions: VueErrorOptions = {},
+): void {
+  // Read ONCE, at install, guarded (round 20): `options.onError` was read RAW on every error, so `null` or a revoked Proxy threw into
+  // Vue's error pipeline and skipped the app's own handler.
+  const options = readCallerOptions<VueErrorOptions>('installBugseeErrorHandler', givenOptions);
   const previous = app.config.errorHandler;
   app.config.errorHandler = function bugseeVueErrorHandler(err, instance, info) {
     // Contained: the component-name lookup and label building run here too, and a throw from any

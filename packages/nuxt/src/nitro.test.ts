@@ -129,6 +129,30 @@ describe('installBugseeNitro', () => {
     expect(client.event).not.toHaveBeenCalled();
   });
 
+  // Round 22: the hook read `error.statusCode` and the context's event / tags as arguments, before reportServerError's own guard: a
+  // throwing getter threw out of Nitro's `error` hook (the hooks after it skipped). It reports with what it can read.
+  it('an unreadable error / context never throws out of the hook: the error is reported', () => {
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    installBugseeNitro(nitroApp, { appToken: 'tok', launch: () => client as never });
+    const err = Object.defineProperty(new Error('hostile'), 'statusCode', {
+      get() {
+        throw new Error('statusCode getter');
+      },
+    });
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(() => fireError(err, { event: revocable.proxy, tags: ['request'] })).not.toThrow();
+    // compared by identity: a deep-equality matcher would read the throwing getter itself
+    expect(client.logException).toHaveBeenCalledTimes(1);
+    const [reported, opts] = client.logException.mock.calls[0] as unknown as [
+      unknown,
+      { mechanism?: string },
+    ];
+    expect(reported === err).toBe(true);
+    expect(opts.mechanism).toBe('http-error');
+  });
+
   it('does NOT report an expected H3 client error (statusCode < 500, e.g. 404/422)', () => {
     const client = fakeClient();
     const { nitroApp, fireError } = fakeNitro();

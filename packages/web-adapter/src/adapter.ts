@@ -10,6 +10,7 @@ import {
   neverThrow,
 } from '@bugsee/core';
 import type { PerformanceApi } from '@bugsee/performance';
+import { readCallerOptions, reportGuarded } from '@bugsee/util';
 
 // Re-exported so each adapter can contain its OWN pre-report work (component-name lookup, route extraction)
 // without taking a direct @bugsee/core dependency — those run inside the same host seam and carry the same
@@ -50,6 +51,11 @@ export interface ReportErrorOptions extends AdapterClientOptions {
   callSiteStack?: string;
   /** Lines added to the report description (e.g. the component stack of a value that cannot carry a `cause`). */
   extraDescription?: string;
+  /**
+   * THIS report's display-only context (a component stack, as an Error): shown after the error's chain. Passed with the report so a
+   * report held across a launch in flight shows its own, never one attached to the same instance for another report meanwhile.
+   */
+  displayContext?: Error;
 }
 
 /** Options for the route-naming seam (just the client resolver). */
@@ -57,9 +63,32 @@ export type RouteNamingOptions = AdapterClientOptions;
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
 
-/** Resolve the launched client: the injected `getClient`, else the process-singleton carrier. */
+/** The options every entry reads (each once, guarded: review round 19, item 6). */
+const CLIENT_OPTION_KEYS = ['getClient', 'onError'] as const;
+const REPORT_OPTION_KEYS = [
+  ...CLIENT_OPTION_KEYS,
+  'mechanism',
+  'labels',
+  'callSiteBoundary',
+  'callSiteStack',
+  'extraDescription',
+  'displayContext',
+] as const;
+
+/** The client from an OPTION's resolver (the carrier when none): a resolver that throws, throws, for the entry to tell its `onError`. */
+const resolveOrThrow = (getClient: (() => Bugsee | undefined) | undefined): Bugsee | undefined =>
+  (getClient ?? defaultGetClient)();
+
+/**
+ * Resolve the launched client: the injected `getClient`, else the process-singleton carrier. Never throws: an argument that is not a
+ * function is ignored (the carrier answers), and a resolver that throws resolves nothing.
+ */
 export function resolveClient(getClient?: () => Bugsee | undefined): Bugsee | undefined {
-  return (getClient ?? defaultGetClient)();
+  try {
+    return (typeof getClient === 'function' ? getClient : defaultGetClient)();
+  } catch {
+    return undefined;
+  }
 }
 
 /** The most deliveries held across ONE pending launch. A launch settles in well under a second, so this is
@@ -79,43 +108,74 @@ let callCounter = 0;
  *
  * Only the default (carrier) resolver buffers: an injected `getClient` stays exactly synchronous. Held work
  * is bounded, in order, dropped when the launch ends without a client, and contained like the sync path.
+ * `onDropped` is told, once, when the task will never run (no client and nothing to hold it for, the backlog full, the launch
+ * ended without a client, or a newer "latest wins" call superseded it), so a caller can undo work it did for the task at call time.
  */
 export function runWithClient(
-  options: AdapterClientOptions,
+  givenOptions: AdapterClientOptions,
   task: (client: Bugsee) => void,
   latestWinsKey?: string,
+  onDropped?: () => void,
 ): void {
+  // Read once, guarded: a hostile options argument is ignored (and what of it could not be read is told), never thrown into the host.
+  const options = readCallerOptions<AdapterClientOptions>(
+    'runWithClient',
+    givenOptions,
+    CLIENT_OPTION_KEYS,
+  );
   const call = ++callCounter;
   // Only a call that actually RUNS or is HELD may supersede an earlier held one; a call dropped by the cap, the
   // injected resolver or the absence of a pending launch delivers nothing and must not cancel a held value.
   const claim = (): void => {
     if (latestWinsKey !== undefined) latestCall.set(latestWinsKey, call);
   };
-  const client = resolveClient(options.getClient);
+  const drop = (): void => {
+    if (onDropped !== undefined) neverThrow(onDropped, options.onError);
+  };
+  let client: Bugsee | undefined;
+  try {
+    client = resolveOrThrow(options.getClient);
+  } catch (error) {
+    reportGuarded(options.onError, error); // the resolver is the caller's: told, and the task will never run
+    drop();
+    return;
+  }
   // With the client present and nothing held, run now. With work still held (the launch just settled, its
   // delivery waits one macrotask) a new call queues BEHIND it, so reports are never reordered. The backlog cap is an admission limit for calls made WITHOUT a client; once the client exists a call is always queued (never dropped, never overtaking).
   const queueBehindHeld =
     client !== undefined && options.getClient === undefined && preLaunchBacklog > 0;
   if (client !== undefined && !queueBehindHeld) {
     claim();
-    task(client);
+    neverThrow(() => task(client), options.onError);
     return;
   }
   if (
     options.getClient !== undefined ||
     (!queueBehindHeld && preLaunchBacklog >= MAX_PRE_LAUNCH_BACKLOG)
-  )
+  ) {
+    drop();
     return;
+  }
   const pending = getCarrierPendingLaunch() ?? (queueBehindHeld ? Promise.resolve() : undefined);
-  if (pending === undefined) return;
+  if (pending === undefined) {
+    drop();
+    return;
+  }
   claim();
   preLaunchBacklog++;
   const deliver = (): void => {
     preLaunchBacklog--;
     neverThrow(() => {
-      if (latestWinsKey !== undefined && latestCall.get(latestWinsKey) !== call) return; // superseded
-      const ready = resolveClient();
-      if (ready !== undefined) task(ready);
+      const ready = resolveOrThrow(undefined);
+      // superseded by a newer "latest wins" call, or the launch ended without a client
+      if (
+        (latestWinsKey !== undefined && latestCall.get(latestWinsKey) !== call) ||
+        ready === undefined
+      ) {
+        drop();
+        return;
+      }
+      task(ready);
     }, options.onError);
   };
   // One macrotask after the launch settles: the umbrella (`@bugsee/bugsee`) wires the performance extension in the
@@ -129,9 +189,20 @@ export function runWithClient(
 /** True when a report made now will reach a client: one exists, or (default resolver only) a launch is in flight
  *  and will deliver the held work. For an adapter that must do pre-report work on the error (linking a component
  *  stack) at CALL time, ahead of whatever else files the same instance, yet leave it untouched with no SDK. */
-export function hasClientOrPendingLaunch(options: AdapterClientOptions = {}): boolean {
+export function hasClientOrPendingLaunch(givenOptions: AdapterClientOptions = {}): boolean {
+  const options = readCallerOptions<AdapterClientOptions>(
+    'hasClientOrPendingLaunch',
+    givenOptions,
+    CLIENT_OPTION_KEYS,
+  );
+  let client: Bugsee | undefined;
+  try {
+    client = resolveOrThrow(options.getClient);
+  } catch {
+    return false; // a resolver that throws reaches no client (the report that follows tells `onError` when it meets it)
+  }
   return (
-    resolveClient(options.getClient) !== undefined ||
+    client !== undefined ||
     (options.getClient === undefined && getCarrierPendingLaunch() !== undefined)
   );
 }
@@ -153,6 +224,14 @@ export function getPerformanceApi(
   return client === undefined ? undefined : tryGetPerf(client);
 }
 
+/** {@link getPerformanceApi} for an entry that reads `getClient` from its options: a resolver that throws, throws (for its `onError`). */
+export function performanceApiOrThrow(
+  getClient: (() => Bugsee | undefined) | undefined,
+): PerformanceApi | undefined {
+  const client = resolveOrThrow(getClient);
+  return client === undefined ? undefined : tryGetPerf(client);
+}
+
 /**
  * Report an (already framework-preprocessed) error to the launched client. A no-op when no SDK is launched.
  *
@@ -164,12 +243,19 @@ export function getPerformanceApi(
  * handler to `logException`'s promise, so the fire-and-forget call cannot surface as an unhandled rejection
  * in the host either.
  */
-export function reportError(error: unknown, options: ReportErrorOptions = {}): void {
+export function reportError(error: unknown, givenOptions: ReportErrorOptions = {}): void {
+  // Each option read ONCE, guarded (review round 19, item 6): `reportError(err, null)`, a revoked Proxy or a throwing getter threw
+  // synchronously into the framework's error seam. What cannot be read is ignored and told to `onError`; the report is still sent.
+  const options = readCallerOptions<ReportErrorOptions>(
+    'reportError',
+    givenOptions,
+    REPORT_OPTION_KEYS,
+  );
   // Captured NOW, before the report is delivered: a report can be HELD until a launch in flight settles, and by then the application's
-  // frames are gone. Only for a value that has no stack of its own (an Error already carries where it was thrown).
-  const callSiteStack = isErrorLike(error)
-    ? undefined
-    : (options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportError));
+  // frames are gone. For every value (round 17): an Error carries where it was thrown, unless its stack was stripped, and then this is
+  // what locates it (never this SDK function); an Error with frames of its own never reads it.
+  const callSiteStack =
+    options.callSiteStack ?? captureCallSiteStack(options.callSiteBoundary ?? reportError);
   neverThrow(() => {
     runWithClient(options, (client) => {
       neverThrow(
@@ -180,6 +266,9 @@ export function reportError(error: unknown, options: ReportErrorOptions = {}): v
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
             ...(options.extraDescription !== undefined
               ? { extraDescription: options.extraDescription }
+              : {}),
+            ...(options.displayContext !== undefined
+              ? { displayContext: options.displayContext }
               : {}),
           }),
         options.onError,
@@ -203,7 +292,12 @@ const clientMethod = <K extends 'setRoute' | 'setView'>(
  * adapter), so a direct caller of `setRouteName` now writes the `route` trace too.
  * Callers pass COMMITTED navigations only (a held `route` would otherwise record a route the user never reached).
  */
-export function setRouteName(name: string, options: RouteNamingOptions = {}): void {
+export function setRouteName(name: string, givenOptions: RouteNamingOptions = {}): void {
+  const options = readCallerOptions<RouteNamingOptions>(
+    'setRouteName',
+    givenOptions,
+    CLIENT_OPTION_KEYS,
+  );
   // Contained for the same reason `reportError` is: this runs from a host callback (a router subscription,
   // a navigation hook), and `getClient` is a public option that can throw. The rule is "every
   // host-facing entry point", and this one was missed in the first pass.
@@ -262,8 +356,17 @@ export function isObtainableViewName(name: unknown): name is string {
  * is the adapter id. BEST EFFORT: a name that is empty or looks minified writes NOTHING (never a fabricated name, never
  * the route in its place; the previous view then stays held: a known spec question). A no-op when no SDK is launched.
  */
-export function setViewName(name: unknown, type: string, options: AdapterClientOptions = {}): void {
+export function setViewName(
+  name: unknown,
+  type: string,
+  givenOptions: AdapterClientOptions = {},
+): void {
   if (!isObtainableViewName(name)) return;
+  const options = readCallerOptions<AdapterClientOptions>(
+    'setViewName',
+    givenOptions,
+    CLIENT_OPTION_KEYS,
+  );
   neverThrow(() => {
     runWithClient(
       options,

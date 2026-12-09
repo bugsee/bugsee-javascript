@@ -211,6 +211,40 @@ describe('requestHandler', () => {
     expect(txn.finish).toHaveBeenCalledWith('OK');
   });
 
+  // Round 22: the 'finish' / 'close' listener read `req.route` / `req.baseUrl` / `res.statusCode` unguarded (an uncaught exception out
+  // of the application's res.emit), and `res.once` ran before `next()` (a response without it: next never called).
+  it('a hostile request / response at finish: the listener never throws, the txn still finishes', () => {
+    const { perf, txn } = fakePerf();
+    const { client } = fakeClient({ perf });
+    const res = fakeRes(200);
+    Object.defineProperty(res.res, 'statusCode', {
+      get() {
+        throw new Error('statusCode getter');
+      },
+    });
+    requestHandler({ getClient: () => client, newContextId: () => 'c' })(
+      fakeReq({ route: { path: '/p' }, baseUrl: 42 as never }),
+      res.res,
+      vi.fn(),
+    );
+    expect(() => res.fire('finish')).not.toThrow();
+    expect(txn.finish).toHaveBeenCalledTimes(1);
+  });
+
+  it('a response without `once`: next() is still called', () => {
+    const { perf } = fakePerf();
+    const { client } = fakeClient({ perf });
+    const next = vi.fn();
+    expect(() =>
+      requestHandler({ getClient: () => client, newContextId: () => 'c' })(
+        fakeReq(),
+        {} as never,
+        next,
+      ),
+    ).not.toThrow();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   it('degrades to context-only when the performance extension is not wired', () => {
     const { client, store } = fakeClient({ perf: undefined });
     const next = vi.fn();
@@ -325,7 +359,10 @@ describe('errorHandler', () => {
     const err = new Error('route blew up');
     const next = vi.fn();
     errorHandler({ getClient: () => client })(err, fakeReq(), fakeRes().res, next);
-    expect(logException).toHaveBeenCalledWith(err, { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(err, {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(next).toHaveBeenCalledWith(err);
   });
 
@@ -443,7 +480,10 @@ describe('errorHandler', () => {
       fakeRes().res,
       next,
     );
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
     expect(next).toHaveBeenCalled();
   });
 });
@@ -470,7 +510,10 @@ describe('re-entrancy with the http-layer owner', () => {
       },
     );
     expect(startTransaction).toHaveBeenCalledTimes(1); // ONE transaction — the owner's; express refined
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), { mechanism: 'http-error' });
+    expect(logException).toHaveBeenCalledWith(expect.any(Error), {
+      mechanism: 'http-error',
+      callSiteStack: expect.any(String),
+    });
   });
 });
 

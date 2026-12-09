@@ -110,6 +110,78 @@ describe('assembleBundleStream — equals the buffered assembler', () => {
     expect(r.b).toEqual(r.a);
   });
 
+  it('a severity outside the contract: the CONFIGURED default of its type, and ONE diagnostic listing every fixed field', async () => {
+    const request = createReportingRequest({ source: { type: 'error' }, id: 'r1' });
+    Object.assign(request.report, { severity: 'urgent', labels: ['a', 2] });
+    const onError = vi.fn();
+    const streamed = await assembleBundleStream(
+      request,
+      from([]),
+      context({ onError, defaultSeverities: { error: 'verylow' } }),
+    );
+    expect(streamed.request.severity).toBe(1); // very low
+    expect(streamed.request.labels).toEqual(['a']);
+    expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual([
+      'Report labels: 1 of 2 entries are not strings: not sent; Report severity "urgent" is not a severity name: sent as "verylow"',
+    ]);
+  });
+
+  // Round 19, item 8 (d): the stream assembler reads the request ONCE, guarded (`readableRequest`), like the buffered one. A recovered
+  // bundle (`recovered-bundle.ts`) reaches it with no client in front: what cannot be read is left out, told once, the bundle written.
+  it('a request whose fields cannot be read: left out, told once, the bundle still written', async () => {
+    const request = createReportingRequest({
+      source: { type: 'error' },
+      id: 'r1',
+      summary: 'kept',
+    });
+    const revocable = Proxy.revocable([] as unknown[], {});
+    revocable.revoke();
+    Object.defineProperty(request.report, 'labels', { value: revocable.proxy, enumerable: true });
+    Object.defineProperty(request.report, 'description', {
+      get(): never {
+        throw new Error('getter');
+      },
+      enumerable: true,
+    });
+    const onError = vi.fn();
+    const streamed = await assembleBundleStream(request, from([]), context({ onError }));
+    expect(streamed.request.summary).toBe('kept');
+    expect(streamed.request.labels).toBeUndefined(); // an empty label list is not written
+    expect(streamed.request.description).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+    const json = JSON.parse(
+      strFromU8(members(await streamed.body.bytes())['request.json'] as Uint8Array),
+    );
+    expect(json.summary).toBe('kept');
+  });
+
+  // Round 13: an `after` handler (or an async `before` still editing) that breaks a content field never loses the report, and nothing is
+  // put back: the field is left out, identically in both assemblers.
+  it('content fields of the wrong type: left out (no crash.json, no attachment), told once, the same bytes both ways', async () => {
+    const request = createReportingRequest({ source: { type: 'error' }, id: 'r1' });
+    Object.assign(request.report, {
+      labels: 5,
+      signatures: null,
+      summary: { x: 1 },
+      description: 7,
+      crash: 'x',
+      attachments: 5,
+    });
+    const onError = vi.fn();
+    const r = await bothWays([entry('log', 1, { m: 'a' })], request, { onError });
+    expect(r.b).toEqual(r.a);
+    expect(Object.keys(r.b)).not.toContain('crash.json');
+    const json = r.streamed.request as unknown as Record<string, unknown>;
+    expect(json.summary).toBe('Error');
+    for (const key of ['labels', 'signatures', 'description']) expect(key in json).toBe(false);
+    // One diagnostic per assembly (the buffered one, then the streamed one).
+    expect(onError.mock.calls.map(([e]) => String((e as Error).message))).toEqual(
+      Array(2).fill(
+        'Report labels is not an array: not sent; Report signatures is not an array: not sent; Report summary is not a string: sent as "Error"; Report description is not a string: not sent; Report crash is not an object: not sent; Report attachments is not a list: not sent',
+      ),
+    );
+  });
+
   it('keeps only the FIRST profile, as the buffered assembler does', async () => {
     const r = await bothWays([
       entry('profile', 1, { first: true }),
@@ -189,6 +261,21 @@ describe('assembleBundleStream — equals the buffered assembler', () => {
       requestContext: { contextId: 'c1', user: 'u@x.y', attributes: { k: 'v' } },
     });
     expect(r.b).toEqual(r.a);
+  });
+
+  it("with the report's own attributes merged over the context's (manifest attrs)", async () => {
+    const request = createReportingRequest({ source: { type: 'error' }, id: 'r1' });
+    Object.assign(request.report.attributes, { http_status_code: 500, k: 'report' });
+    const r = await bothWays([entry('log', 1, {})], request, {
+      attributes: { g: 1 },
+      requestContext: { contextId: 'c1', attributes: { k: 'v' } },
+    });
+    expect(r.b).toEqual(r.a);
+    expect((r.b['manifest.json'] as { attrs: unknown }).attrs).toEqual({
+      g: 1,
+      k: 'report',
+      http_status_code: 500,
+    });
   });
 
   it('returns the same request and file name', async () => {
@@ -271,13 +358,18 @@ describe('assembleBundleStream — failure', () => {
         return this;
       },
     };
-    // A signature that cannot be serialized makes request.json throw before the data pass starts.
     const request = createReportingRequest({
       source: { type: 'error' },
       id: 'r1',
-      signatures: [{ n: 1n } as never],
     });
-    await expect(assembleBundleStream(request, source, context())).rejects.toThrow();
+    // An environment that cannot be serialized makes request.json throw before the data pass starts.
+    await expect(
+      assembleBundleStream(
+        request,
+        source,
+        context({ environment: { ...env, broken: 1n } as never }),
+      ),
+    ).rejects.toThrow();
     expect(closed).toBe(1);
   });
 
@@ -313,9 +405,15 @@ describe('assembleBundleStream — failure', () => {
     const request = createReportingRequest({
       source: { type: 'error' },
       id: 'r1',
-      signatures: [{ n: 1n } as never],
     });
-    await expect(assembleBundleStream(request, source, context())).rejects.toThrow(/BigInt/);
+    // An environment that cannot be serialized makes request.json throw before the data pass starts.
+    await expect(
+      assembleBundleStream(
+        request,
+        source,
+        context({ environment: { ...env, broken: 1n } as never }),
+      ),
+    ).rejects.toThrow(/BigInt/);
   });
 
   it('reports the ORIGINAL failure when closing the source fails too', async () => {
@@ -331,9 +429,15 @@ describe('assembleBundleStream — failure', () => {
     const request = createReportingRequest({
       source: { type: 'error' },
       id: 'r1',
-      signatures: [{ n: 1n } as never],
     });
-    await expect(assembleBundleStream(request, source, context())).rejects.toThrow(/BigInt/);
+    // An environment that cannot be serialized makes request.json throw before the data pass starts.
+    await expect(
+      assembleBundleStream(
+        request,
+        source,
+        context({ environment: { ...env, broken: 1n } as never }),
+      ),
+    ).rejects.toThrow(/BigInt/);
   });
 
   it('closes the source when a mid-pass failure ends the loop (closing is idempotent, so a second call is harmless)', async () => {

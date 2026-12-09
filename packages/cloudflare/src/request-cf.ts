@@ -20,6 +20,16 @@ interface CfProperties {
 /** Read `request.cf` and return the curated geo/network attributes (`cf.*` + `http.protocol`/`tls.version`).
  *  Returns `{}` when `cf` is absent or not an object (e.g. local `wrangler dev`). */
 export function cfAttributes(request: Request): Record<string, AttributeValue> {
+  // Guarded (round 22): read as an argument before the application's handler runs, outside any guard. A request the SDK cannot read
+  // (none, a revoked Proxy, a throwing getter) stamps nothing — never a throw that leaves the handler unrun.
+  try {
+    return readCfAttributes(request);
+  } catch {
+    return {};
+  }
+}
+
+function readCfAttributes(request: Request): Record<string, AttributeValue> {
   // `cf` is a Cloudflare runtime extension absent from the standard Request type → read it through a cast.
   const cf = (request as { cf?: unknown }).cf;
   if (cf === null || typeof cf !== 'object') {

@@ -140,6 +140,61 @@ describe('createReportIgnorer', () => {
     expect(named(request({ summary: 'other', name: 'RangeError', reason: 'bad' }))).toBe(false);
   });
 
+  // `null` is how JSON (and a forwarded renderer request) says "absent": a `crash: null` or `summary: null` threw inside the matcher, the
+  // ignorer failed open, and a report the application asked to drop was SENT. Only strings are ever matched.
+  describe('null and non-string fields are absent, never a throw', () => {
+    const shaped = (summary: unknown, crash: unknown): ReportingRequest => {
+      const r = createReportingRequest({ source: { type: 'error' } });
+      (r.report as unknown as { summary: unknown }).summary = summary;
+      (r.report as unknown as { crash: unknown }).crash = crash;
+      return r;
+    };
+    const exception = (name: unknown, reason: unknown) => ({
+      exception_type: 'error',
+      ndkCrash: false,
+      handled: false,
+      exception: { name, reason, frames: [] },
+    });
+
+    it.each([
+      ['a null crash', 'boom', null],
+      ['a crash that is a string', 'boom', 'crash'],
+      ['a null exception', 'boom', { exception_type: 'error', exception: null }],
+      ['an exception that is a string', 'boom', { exception_type: 'error', exception: 'x' }],
+    ])('%s: the summary still matches', (_what, summary, crash) => {
+      expect(ignorerFor(['boom'])(shaped(summary, crash))).toBe(true);
+      expect(ignorerFor(['other'])(shaped(summary, crash))).toBe(false);
+    });
+
+    it.each([
+      ['a null summary', null],
+      ['a numeric summary', 42],
+      ['an object summary', { includes: () => true }],
+    ])('%s: the reason still matches, the summary never does', (_what, summary) => {
+      expect(ignorerFor(['boom'])(shaped(summary, exception('Error', 'boom')))).toBe(true);
+      expect(ignorerFor(['4'])(shaped(summary, exception('Error', 'x')))).toBe(false);
+      expect(ignorerFor([{ source: '.', flags: '' }])(shaped(summary, exception('Error', 7)))).toBe(
+        false,
+      );
+    });
+
+    it('a non-string reason is never matched, nor is `Name: reason` built from it', () => {
+      for (const reason of [null, 7, { toString: () => 'boom' }]) {
+        expect(ignorerFor(['boom'])(shaped(undefined, exception('Error', reason)))).toBe(false);
+        expect(ignorerFor(['Error:'])(shaped(undefined, exception('Error', reason)))).toBe(false);
+      }
+    });
+
+    it('a non-string name: the reason matches alone, `Name: reason` is not built', () => {
+      for (const name of [null, undefined, 7]) {
+        expect(ignorerFor(['boom'])(shaped(undefined, exception(name, 'boom')))).toBe(true);
+        expect(
+          ignorerFor([`${String(name)}: boom`])(shaped(undefined, exception(name, 'boom'))),
+        ).toBe(false);
+      }
+    });
+  });
+
   it('a native crash (no exception) is matched on its summary and never throws', () => {
     const native = (summary: string): ReportingRequest => {
       const r = createReportingRequest({ source: { type: 'crash' }, summary });
