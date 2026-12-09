@@ -156,9 +156,13 @@ const KB = 1024;
 // Round 23, no raise: 272,534 / 92,874 (+2 / +1). Round 24, no raise: 272,740 raw (266.3 KiB) / 92,959 gzip (90.8 KiB), +206 / +85
 // for the upload pipeline's unref'd back-offs and `hold()`. Round 25, no raise: 272,740 / 92,959 (0). About 0.65 KiB of headroom
 // left on raw (273,408 allowed), 1.2 KiB on gzip (94,208 allowed).
+// Raised again, on purpose, to 270 KiB raw (gzip stays 92 KiB) under the owner's standing approval (2026-12-09, the #345 / #346
+// review fixes): 274,349 raw (267.9 KiB) / 93,404 gzip (91.2 KiB), +1,609 / +445 on round 25. The fetch probe that runs no decorator
+// and probes the pass-through call (capture), resubmissions that share no nested value, the async `after` detached and told, the
+// fatal exemption spent on send and the waiter's process hold (all shared core). About 2.1 KiB of headroom on raw, 0.8 KiB on gzip.
 // The artifact size stays logged by the test below.
 const GZIP_BUDGET = 92 * KB;
-const RAW_BUDGET = 267 * KB;
+const RAW_BUDGET = 270 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
