@@ -1,0 +1,1688 @@
+diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
+index 0218c36..0897134 100644
+--- a/packages/rrweb-snapshot/src/index.ts
++++ b/packages/rrweb-snapshot/src/index.ts
+@@ -9,6 +9,8 @@ import snapshot, {
+   classMatchesRegex,
+   IGNORED_NODE,
+   genId,
++  _isBlockedElement,
++  _isBlockedInContext,
+ } from './snapshot';
+ import rebuild, {
+   buildNodeWithSN,
+@@ -40,4 +42,6 @@ export {
+   classMatchesRegex,
+   IGNORED_NODE,
+   genId,
++  _isBlockedElement,
++  _isBlockedInContext,
+ };
+diff --git a/packages/rrweb-snapshot/src/snapshot-utils.ts b/packages/rrweb-snapshot/src/snapshot-utils.ts
+index 33455e2..a4e15cb 100644
+--- a/packages/rrweb-snapshot/src/snapshot-utils.ts
++++ b/packages/rrweb-snapshot/src/snapshot-utils.ts
+@@ -12,6 +12,7 @@ export {
+   isElement,
+   isShadowRoot,
+   maskInputValue,
++  resolveInputValue,
+   isNativeShadowDom,
+   stringifyStylesheet,
+   getInputType,
+diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
+index 26c3521..2d236d7 100644
+--- a/packages/rrweb-snapshot/src/snapshot.ts
++++ b/packages/rrweb-snapshot/src/snapshot.ts
+@@ -3,6 +3,7 @@ import type {
+   SlimDOMOptions,
+   MaskTextFn,
+   MaskInputFn,
++  MaskAttributeFn,
+   KeepIframeSrcFn,
+   ICanvas,
+   DialogAttributes,
+@@ -22,7 +23,7 @@ import {
+   is2DCanvasBlank,
+   isElement,
+   isShadowRoot,
+-  maskInputValue,
++  resolveInputValue,
+   isNativeShadowDom,
+   stringifyStylesheet,
+   getInputType,
+@@ -175,6 +176,8 @@ export function transformAttribute(
+   tagName: Lowercase<string>,
+   name: Lowercase<string>,
+   value: string | null,
++  element: HTMLElement,
++  maskAttributeFn: MaskAttributeFn | undefined,
+ ): string | null {
+   if (!value) {
+     return value;
+@@ -200,6 +203,13 @@ export function transformAttribute(
+     return absoluteToDoc(doc, value);
+   }
+ 
++  // Custom attribute masking: lets a caller redact attribute values that can leak user content
++  // (e.g. placeholder / title / aria-label / value). Applied after the URL/style transforms above so
++  // links and stylesheets remain resolvable.
++  if (typeof maskAttributeFn === 'function') {
++    return maskAttributeFn(name, value, element);
++  }
++
+   return value;
+ }
+ 
+@@ -218,8 +228,13 @@ export function _isBlockedElement(
+   element: HTMLElement,
+   blockClass: string | RegExp,
+   blockSelector: string | null,
++  unblockSelector: string | null = null,
+ ): boolean {
+   try {
++    // Unblock wins: an element explicitly opted back in is never blocked.
++    if (unblockSelector && element.matches(unblockSelector)) {
++      return false;
++    }
+     if (typeof blockClass === 'string') {
+       if (element.classList.contains(blockClass)) {
+         return true;
+@@ -236,12 +251,48 @@ export function _isBlockedElement(
+       return element.matches(blockSelector);
+     }
+   } catch (e) {
+-    //
++    // Fail closed: a selector that throws (invalid syntax) must never turn into "not blocked".
++    return true;
+   }
+ 
+   return false;
+ }
+ 
++/**
++ * Whether an element is blocked, or sits inside a blocked ancestor (a block class/selector match on an ancestor,
++ * the shadow-root hosts on the way up included). `unblockSelector` opts the ELEMENT ITSELF back in (as for
++ * `_isBlockedElement`) but never lifts an ancestor's block: nothing inside a blocked ancestor is recorded. Fails
++ * closed: anything that throws counts as blocked.
++ */
++export function _isBlockedInContext(
++  element: HTMLElement,
++  blockClass: string | RegExp,
++  blockSelector: string | null,
++  unblockSelector: string | null = null,
++): boolean {
++  try {
++    if (
++      _isBlockedElement(element, blockClass, blockSelector, unblockSelector)
++    ) {
++      return true;
++    }
++    let node: Node | null = dom.parentNode(element);
++    while (node) {
++      if (
++        node.nodeType === Node.ELEMENT_NODE &&
++        _isBlockedElement(node as HTMLElement, blockClass, blockSelector, null)
++      ) {
++        return true;
++      }
++      node =
++        dom.parentNode(node) ?? (isShadowRoot(node) ? dom.host(node) : null);
++    }
++    return false;
++  } catch (e) {
++    return true;
++  }
++}
++
+ export function classMatchesRegex(
+   node: Node | null,
+   regex: RegExp,
+@@ -263,47 +314,125 @@ export function classMatchesRegex(
+   return classMatchesRegex(dom.parentNode(node), regex, checkAncestors);
+ }
+ 
++/** Does an element's own class list match a regex? (leaf check, no ancestor walk) */
++export function elementClassMatchesRegex(
++  el: HTMLElement,
++  regex: RegExp,
++): boolean {
++  for (let eIndex = el.classList.length; eIndex--; ) {
++    if (regex.test(el.classList[eIndex])) return true;
++  }
++  return false;
++}
++
++/**
++ * Distance (in ancestor hops, 0 = the node itself) from `node` up to the nearest element matching
++ * `matchPredicate`, or -1 if none within `limit`. Used to resolve mask-vs-unmask by proximity.
++ */
++export function distanceToMatch(
++  node: Node | null,
++  matchPredicate: (node: Node) => boolean,
++  limit = Infinity,
++  distance = 0,
++): number {
++  if (!node) return -1;
++  if (node.nodeType !== node.ELEMENT_NODE) return -1;
++  if (distance > limit) return -1;
++  if (matchPredicate(node)) return distance;
++  return distanceToMatch(
++    dom.parentNode(node),
++    matchPredicate,
++    limit,
++    distance + 1,
++  );
++}
++
++/** Build a predicate that matches an element by class (string or regex) and/or a CSS selector. */
++export function createMatchPredicate(
++  className: string | RegExp | null,
++  selector: string | null,
++): (node: Node) => boolean {
++  return (node: Node) => {
++    const el = node as HTMLElement;
++    if (el === null) return false;
++    try {
++      if (className) {
++        if (typeof className === 'string') {
++          if (el.matches(`.${className}`)) return true;
++        } else if (elementClassMatchesRegex(el, className)) {
++          return true;
++        }
++      }
++      if (selector && el.matches(selector)) return true;
++      return false;
++    } catch {
++      return false;
++    }
++  };
++}
++
++/**
++ * Decide whether a node's text must be masked, resolving mask vs unmask by NEAREST ancestor (so a closer
++ * `unmask` ancestor overrides a farther `mask`, and vice-versa). With `maskAllText`, text is masked by
++ * default unless a nearer-or-equal unmask ancestor is found.
++ */
+ export function needMaskingText(
+   node: Node,
+   maskTextClass: string | RegExp,
+   maskTextSelector: string | null,
+-  checkAncestors: boolean,
++  unmaskTextClass: string | RegExp | null,
++  unmaskTextSelector: string | null,
++  maskAllText: boolean,
+ ): boolean {
+-  let el: Element;
+-  if (isElement(node)) {
+-    el = node;
+-    if (!dom.childNodes(el).length) {
+-      // optimisation: we can avoid any of the below checks on leaf elements
+-      // as masking is applied to child text nodes only
+-      return false;
+-    }
+-  } else if (dom.parentElement(node) === null) {
+-    // should warn? maybe a text node isn't attached to a parent node yet?
+-    return false;
+-  } else {
+-    el = dom.parentElement(node)!;
+-  }
+   try {
+-    if (typeof maskTextClass === 'string') {
+-      if (checkAncestors) {
+-        if (el.closest(`.${maskTextClass}`)) return true;
+-      } else {
+-        if (el.classList.contains(maskTextClass)) return true;
++    const el: HTMLElement | null =
++      node.nodeType === node.ELEMENT_NODE
++        ? (node as HTMLElement)
++        : dom.parentElement(node);
++    if (el === null) return false;
++
++    let maskDistance = -1;
++    let unmaskDistance = -1;
++
++    if (maskAllText) {
++      unmaskDistance = distanceToMatch(
++        el,
++        createMatchPredicate(unmaskTextClass, unmaskTextSelector),
++      );
++      if (unmaskDistance < 0) {
++        return true;
+       }
++      maskDistance = distanceToMatch(
++        el,
++        createMatchPredicate(maskTextClass, maskTextSelector),
++        unmaskDistance,
++      );
+     } else {
+-      if (classMatchesRegex(el, maskTextClass, checkAncestors)) return true;
+-    }
+-    if (maskTextSelector) {
+-      if (checkAncestors) {
+-        if (el.closest(maskTextSelector)) return true;
+-      } else {
+-        if (el.matches(maskTextSelector)) return true;
++      maskDistance = distanceToMatch(
++        el,
++        createMatchPredicate(maskTextClass, maskTextSelector),
++      );
++      if (maskDistance < 0) {
++        return false;
+       }
++      unmaskDistance = distanceToMatch(
++        el,
++        createMatchPredicate(unmaskTextClass, unmaskTextSelector),
++        maskDistance,
++      );
+     }
++
++    return maskDistance >= 0
++      ? unmaskDistance >= 0
++        ? maskDistance <= unmaskDistance
++        : true
++      : unmaskDistance >= 0
++      ? false
++      : !!maskAllText;
+   } catch (e) {
+     //
+   }
+-  return false;
++  return !!maskAllText;
+ }
+ 
+ // https://stackoverflow.com/a/36155560
+@@ -392,11 +521,14 @@ function serializeNode(
+     mirror: Mirror;
+     blockClass: string | RegExp;
+     blockSelector: string | null;
++    unblockSelector?: string | null;
+     needsMask: boolean;
+     inlineStylesheet: boolean;
+     maskInputOptions: MaskInputOptions;
+     maskTextFn: MaskTextFn | undefined;
+     maskInputFn: MaskInputFn | undefined;
++    maskAttributeFn: MaskAttributeFn | undefined;
++    unmaskInputSelector?: string | null;
+     dataURLOptions?: DataURLOptions;
+     inlineImages: boolean;
+     recordCanvas: boolean;
+@@ -413,11 +545,14 @@ function serializeNode(
+     mirror,
+     blockClass,
+     blockSelector,
++    unblockSelector = null,
+     needsMask,
+     inlineStylesheet,
+     maskInputOptions = {},
+     maskTextFn,
+     maskInputFn,
++    maskAttributeFn,
++    unmaskInputSelector = null,
+     dataURLOptions = {},
+     inlineImages,
+     recordCanvas,
+@@ -454,9 +589,12 @@ function serializeNode(
+         doc,
+         blockClass,
+         blockSelector,
++        unblockSelector,
+         inlineStylesheet,
+         maskInputOptions,
+         maskInputFn,
++        maskAttributeFn,
++        unmaskInputSelector,
+         dataURLOptions,
+         inlineImages,
+         recordCanvas,
+@@ -544,9 +682,12 @@ function serializeElementNode(
+     doc: Document;
+     blockClass: string | RegExp;
+     blockSelector: string | null;
++    unblockSelector?: string | null;
+     inlineStylesheet: boolean;
+     maskInputOptions: MaskInputOptions;
+     maskInputFn: MaskInputFn | undefined;
++    maskAttributeFn: MaskAttributeFn | undefined;
++    unmaskInputSelector?: string | null;
+     dataURLOptions?: DataURLOptions;
+     inlineImages: boolean;
+     recordCanvas: boolean;
+@@ -562,9 +703,12 @@ function serializeElementNode(
+     doc,
+     blockClass,
+     blockSelector,
++    unblockSelector = null,
+     inlineStylesheet,
+     maskInputOptions = {},
+     maskInputFn,
++    maskAttributeFn,
++    unmaskInputSelector = null,
+     dataURLOptions = {},
+     inlineImages,
+     recordCanvas,
+@@ -572,7 +716,12 @@ function serializeElementNode(
+     newlyAddedElement = false,
+     rootId,
+   } = options;
+-  const needBlock = _isBlockedElement(n, blockClass, blockSelector);
++  const needBlock = _isBlockedElement(
++    n,
++    blockClass,
++    blockSelector,
++    unblockSelector,
++  );
+   const tagName = getValidTagName(n);
+   let attributes: attributes = {};
+   const len = n.attributes.length;
+@@ -584,6 +733,8 @@ function serializeElementNode(
+         tagName,
+         toLowerCase(attr.name),
+         attr.value,
++        n,
++        maskAttributeFn,
+       );
+     }
+   }
+@@ -625,13 +776,15 @@ function serializeElementNode(
+       attributes.type !== 'button' &&
+       value
+     ) {
+-      attributes.value = maskInputValue({
++      // `unmaskInputSelector` opts an input out of value masking — never a sensitive one (resolveInputValue).
++      attributes.value = resolveInputValue({
+         element: n,
+         type: getInputType(n),
+         tagName,
+         value,
+         maskInputOptions,
+         maskInputFn,
++        unmaskInputSelector,
+       });
+     } else if (checked) {
+       attributes.checked = checked;
+@@ -928,15 +1081,20 @@ export function serializeNodeWithId(
+     mirror: Mirror;
+     blockClass: string | RegExp;
+     blockSelector: string | null;
++    unblockSelector?: string | null;
++    unmaskInputSelector?: string | null;
+     maskTextClass: string | RegExp;
+     maskTextSelector: string | null;
++    unmaskTextClass?: string | RegExp | null;
++    unmaskTextSelector?: string | null;
++    maskAllText?: boolean;
+     skipChild: boolean;
+     inlineStylesheet: boolean;
+     newlyAddedElement?: boolean;
+     maskInputOptions?: MaskInputOptions;
+-    needsMask?: boolean;
+     maskTextFn: MaskTextFn | undefined;
+     maskInputFn: MaskInputFn | undefined;
++    maskAttributeFn: MaskAttributeFn | undefined;
+     slimDOMOptions: SlimDOMOptions;
+     dataURLOptions?: DataURLOptions;
+     keepIframeSrcFn?: KeepIframeSrcFn;
+@@ -962,13 +1120,19 @@ export function serializeNodeWithId(
+     mirror,
+     blockClass,
+     blockSelector,
++    unblockSelector,
++    unmaskInputSelector,
+     maskTextClass,
+     maskTextSelector,
++    unmaskTextClass = null,
++    unmaskTextSelector = null,
++    maskAllText = false,
+     skipChild = false,
+     inlineStylesheet = true,
+     maskInputOptions = {},
+     maskTextFn,
+     maskInputFn,
++    maskAttributeFn,
+     slimDOMOptions,
+     dataURLOptions = {},
+     inlineImages = false,
+@@ -982,30 +1146,32 @@ export function serializeNodeWithId(
+     newlyAddedElement = false,
+     cssCaptured = false,
+   } = options;
+-  let { needsMask } = options;
+   let { preserveWhiteSpace = true } = options;
+ 
+-  if (!needsMask) {
+-    // perf: if needsMask = true, children won't also need to check
+-    const checkAncestors = needsMask === undefined; // if false, we've already checked ancestors
+-    needsMask = needMaskingText(
+-      n as Element,
+-      maskTextClass,
+-      maskTextSelector,
+-      checkAncestors,
+-    );
+-  }
++  // Per-node mask decision (nearest mask-vs-unmask ancestor wins), so a `.unmask` subtree can opt out even
++  // under `maskAllText`. Evaluated per node rather than inherited so unmask overrides are honoured.
++  const needsMask = needMaskingText(
++    n,
++    maskTextClass,
++    maskTextSelector,
++    unmaskTextClass,
++    unmaskTextSelector,
++    maskAllText,
++  );
+ 
+   const _serializedNode = serializeNode(n, {
+     doc,
+     mirror,
+     blockClass,
+     blockSelector,
++    unblockSelector,
++    unmaskInputSelector,
+     needsMask,
+     inlineStylesheet,
+     maskInputOptions,
+     maskTextFn,
+     maskInputFn,
++    maskAttributeFn,
+     dataURLOptions,
+     inlineImages,
+     recordCanvas,
+@@ -1046,8 +1212,12 @@ export function serializeNodeWithId(
+     onSerialize(n);
+   }
+   let recordChild = !skipChild;
++  // A blocked element is only a placeholder: for an iframe that includes its document, which is a child in
++  // every way that matters (it must never be serialized, attached or observed).
++  let isBlockedNode = false;
+   if (serializedNode.type === NodeType.Element) {
+-    recordChild = recordChild && !serializedNode.needBlock;
++    isBlockedNode = Boolean(serializedNode.needBlock);
++    recordChild = recordChild && !isBlockedNode;
+     // this property was not needed in replay side
+     delete serializedNode.needBlock;
+     const shadowRootEl = dom.shadowRoot(n);
+@@ -1072,14 +1242,19 @@ export function serializeNodeWithId(
+       mirror,
+       blockClass,
+       blockSelector,
+-      needsMask,
++      unblockSelector,
++      unmaskInputSelector,
+       maskTextClass,
+       maskTextSelector,
++      unmaskTextClass,
++      unmaskTextSelector,
++      maskAllText,
+       skipChild,
+       inlineStylesheet,
+       maskInputOptions,
+       maskTextFn,
+       maskInputFn,
++      maskAttributeFn,
+       slimDOMOptions,
+       dataURLOptions,
+       inlineImages,
+@@ -1137,11 +1312,23 @@ export function serializeNodeWithId(
+   if (
+     serializedNode.type === NodeType.Element &&
+     serializedNode.tagName === 'iframe' &&
+-    !_isBlockedElement(n as HTMLElement, blockClass, blockSelector)
++    !isBlockedNode
+   ) {
+     onceIframeLoaded(
+       n as HTMLIFrameElement,
+       () => {
++        // The iframe may have become blocked since it was serialized (class/attribute change): re-check at the
++        // time the document is read, fail closed if the check itself throws.
++        if (
++          _isBlockedInContext(
++            n as HTMLIFrameElement,
++            blockClass,
++            blockSelector,
++            unblockSelector,
++          )
++        ) {
++          return;
++        }
+         const iframeDoc = (n as HTMLIFrameElement).contentDocument;
+         if (iframeDoc && onIframeLoad) {
+           const serializedIframeNode = serializeNodeWithId(iframeDoc, {
+@@ -1149,14 +1336,19 @@ export function serializeNodeWithId(
+             mirror,
+             blockClass,
+             blockSelector,
+-            needsMask,
++            unblockSelector,
++            unmaskInputSelector,
+             maskTextClass,
+             maskTextSelector,
++            unmaskTextClass,
++            unmaskTextSelector,
++            maskAllText,
+             skipChild: false,
+             inlineStylesheet,
+             maskInputOptions,
+             maskTextFn,
+             maskInputFn,
++            maskAttributeFn,
+             slimDOMOptions,
+             dataURLOptions,
+             inlineImages,
+@@ -1201,14 +1393,19 @@ export function serializeNodeWithId(
+             mirror,
+             blockClass,
+             blockSelector,
+-            needsMask,
++            unblockSelector,
++            unmaskInputSelector,
+             maskTextClass,
+             maskTextSelector,
++            unmaskTextClass,
++            unmaskTextSelector,
++            maskAllText,
+             skipChild: false,
+             inlineStylesheet,
+             maskInputOptions,
+             maskTextFn,
+             maskInputFn,
++            maskAttributeFn,
+             slimDOMOptions,
+             dataURLOptions,
+             inlineImages,
+@@ -1243,12 +1440,18 @@ function snapshot(
+     mirror?: Mirror;
+     blockClass?: string | RegExp;
+     blockSelector?: string | null;
++    unblockSelector?: string | null;
++    unmaskInputSelector?: string | null;
+     maskTextClass?: string | RegExp;
+     maskTextSelector?: string | null;
++    unmaskTextClass?: string | RegExp | null;
++    unmaskTextSelector?: string | null;
++    maskAllText?: boolean;
+     inlineStylesheet?: boolean;
+     maskAllInputs?: boolean | MaskInputOptions;
+     maskTextFn?: MaskTextFn;
+     maskInputFn?: MaskInputFn;
++    maskAttributeFn?: MaskAttributeFn;
+     slimDOM?: 'all' | boolean | SlimDOMOptions;
+     dataURLOptions?: DataURLOptions;
+     inlineImages?: boolean;
+@@ -1272,14 +1475,20 @@ function snapshot(
+     mirror = new Mirror(),
+     blockClass = 'rr-block',
+     blockSelector = null,
++    unblockSelector = null,
++    unmaskInputSelector = null,
+     maskTextClass = 'rr-mask',
+     maskTextSelector = null,
++    unmaskTextClass = null,
++    unmaskTextSelector = null,
++    maskAllText = false,
+     inlineStylesheet = true,
+     inlineImages = false,
+     recordCanvas = false,
+     maskAllInputs = false,
+     maskTextFn,
+     maskInputFn,
++    maskAttributeFn,
+     slimDOM = false,
+     dataURLOptions,
+     preserveWhiteSpace,
+@@ -1322,13 +1531,19 @@ function snapshot(
+     mirror,
+     blockClass,
+     blockSelector,
++    unblockSelector,
++    unmaskInputSelector,
+     maskTextClass,
+     maskTextSelector,
++    unmaskTextClass,
++    unmaskTextSelector,
++    maskAllText,
+     skipChild: false,
+     inlineStylesheet,
+     maskInputOptions,
+     maskTextFn,
+     maskInputFn,
++    maskAttributeFn,
+     slimDOMOptions,
+     dataURLOptions,
+     inlineImages,
+diff --git a/packages/rrweb-snapshot/src/types.ts b/packages/rrweb-snapshot/src/types.ts
+index 83b50e2..842ea8c 100644
+--- a/packages/rrweb-snapshot/src/types.ts
++++ b/packages/rrweb-snapshot/src/types.ts
+@@ -68,6 +68,11 @@ export type SlimDOMOptions = Partial<{
+ 
+ export type MaskTextFn = (text: string, element: HTMLElement | null) => string;
+ export type MaskInputFn = (text: string, element: HTMLElement) => string;
++export type MaskAttributeFn = (
++  key: string,
++  value: string,
++  element: HTMLElement,
++) => string;
+ 
+ export type KeepIframeSrcFn = (src: string) => boolean;
+ 
+diff --git a/packages/rrweb-snapshot/src/utils.ts b/packages/rrweb-snapshot/src/utils.ts
+index 2f19e95..557f868 100644
+--- a/packages/rrweb-snapshot/src/utils.ts
++++ b/packages/rrweb-snapshot/src/utils.ts
+@@ -264,6 +264,57 @@ export function createMirror(): Mirror {
+   return new Mirror();
+ }
+ 
++/**
++ * `autocomplete` values that mark an input as carrying credit-card, password or one-time-code
++ * data. Such fields are always masked, regardless of type or the configured options.
++ */
++const SENSITIVE_AUTOCOMPLETE = new Set([
++  'current-password',
++  'new-password',
++  'cc-number',
++  'cc-exp',
++  'cc-exp-month',
++  'cc-exp-year',
++  'cc-csc',
++  'one-time-code',
++]);
++
++/**
++ * Decide whether an input's value must be masked. Adds a privacy hard-floor on top of the
++ * `maskInputOptions` lookup so sensitive inputs are masked even when global input-masking is off:
++ *  - `type=password` is ALWAYS masked (never unmaskable);
++ *  - an input whose `autocomplete` marks it as a credit-card / password / OTP field is always masked;
++ *  - an `<option>` is masked according to its `<select>` option;
++ *  - an `<input>` with no `type` defaults to the `text` option.
++ */
++export function shouldMaskInput({
++  maskInputOptions,
++  tagName,
++  type,
++  element,
++}: {
++  maskInputOptions: MaskInputOptions;
++  tagName: string;
++  type: string | null;
++  element?: HTMLElement;
++}): boolean {
++  // An <option>'s masking follows its containing <select>.
++  const effectiveTag =
++    tagName.toUpperCase() === 'OPTION' ? 'SELECT' : tagName.toUpperCase();
++  const actualType = type && toLowerCase(type);
++  const autocomplete = element?.getAttribute('autocomplete');
++  return Boolean(
++    maskInputOptions[effectiveTag.toLowerCase() as keyof MaskInputOptions] ||
++      (actualType && maskInputOptions[actualType as keyof MaskInputOptions]) ||
++      // Hard-floor: passwords are always masked, regardless of the configured options.
++      actualType === 'password' ||
++      // Hard-floor: credit-card / password / one-time-code autocomplete fields are always masked.
++      (autocomplete && SENSITIVE_AUTOCOMPLETE.has(toLowerCase(autocomplete))) ||
++      // Inputs without an explicit type behave like `type="text"`.
++      (effectiveTag === 'INPUT' && !actualType && maskInputOptions['text']),
++  );
++}
++
+ export function maskInputValue({
+   element,
+   maskInputOptions,
+@@ -280,12 +331,8 @@ export function maskInputValue({
+   maskInputFn?: MaskInputFn;
+ }): string {
+   let text = value || '';
+-  const actualType = type && toLowerCase(type);
+ 
+-  if (
+-    maskInputOptions[tagName.toLowerCase() as keyof MaskInputOptions] ||
+-    (actualType && maskInputOptions[actualType as keyof MaskInputOptions])
+-  ) {
++  if (shouldMaskInput({ maskInputOptions, tagName, type, element })) {
+     if (maskInputFn) {
+       text = maskInputFn(text, element);
+     } else {
+@@ -295,6 +342,66 @@ export function maskInputValue({
+   return text;
+ }
+ 
++/**
++ * Is this input sensitive by the hard floor — a password, or an `autocomplete` that marks a credit card,
++ * password or one-time code? Such a value is masked no matter what any option or unmask mark says.
++ */
++function isSensitiveInput(element: HTMLElement, type: string | null): boolean {
++  if (type && toLowerCase(type) === 'password') return true;
++  const autocomplete = element.getAttribute('autocomplete');
++  return Boolean(
++    autocomplete && SENSITIVE_AUTOCOMPLETE.has(toLowerCase(autocomplete)),
++  );
++}
++
++/**
++ * The ONE resolution of an input's recorded value, shared by every recording path: the full snapshot, the
++ * live input observer and the mutation observer's value paths.
++ *
++ * An input matching `unmaskInputSelector` keeps its real value — EXCEPT a sensitive input, which the hard
++ * floor masks first, so an unmask mark on a password or card field can never expose it. A selector that
++ * throws counts as no match: masked, never leaked. Otherwise the value is masked exactly as
++ * `maskInputValue` decides.
++ *
++ * Before this, the snapshot alone honoured the unmask selector (a value typed while recording stayed
++ * masked) and there it short-circuited the whole masking call, hard floor included.
++ */
++export function resolveInputValue({
++  element,
++  maskInputOptions,
++  tagName,
++  type,
++  value,
++  maskInputFn,
++  unmaskInputSelector,
++}: {
++  element: HTMLElement;
++  maskInputOptions: MaskInputOptions;
++  tagName: string;
++  type: string | null;
++  value: string | null;
++  maskInputFn?: MaskInputFn;
++  unmaskInputSelector?: string | null;
++}): string {
++  if (unmaskInputSelector && !isSensitiveInput(element, type)) {
++    let unmasked = false;
++    try {
++      unmasked = element.matches(unmaskInputSelector);
++    } catch {
++      unmasked = false;
++    }
++    if (unmasked) return value || '';
++  }
++  return maskInputValue({
++    element,
++    maskInputOptions,
++    tagName,
++    type,
++    value,
++    maskInputFn,
++  });
++}
++
+ export function toLowerCase<T extends string>(str: T): Lowercase<T> {
+   return str.toLowerCase() as unknown as Lowercase<T>;
+ }
+diff --git a/packages/rrweb/src/record/iframe-manager.ts b/packages/rrweb/src/record/iframe-manager.ts
+index edff63d..032cec0 100644
+--- a/packages/rrweb/src/record/iframe-manager.ts
++++ b/packages/rrweb/src/record/iframe-manager.ts
+@@ -34,6 +34,18 @@ export class IframeManager {
+     this.handleMessage(message as MessageEvent);
+   private stylesheetManager: StylesheetManager;
+   private recordCrossOriginIframes: boolean;
++  private isIframeBlocked: (iframeEl: HTMLIFrameElement) => boolean;
++  // The iframe element whose same-origin document is being recorded, by document.
++  private docOwners: WeakMap<Document, HTMLIFrameElement> = new WeakMap();
++  // Documents whose recording was released because their iframe became blocked. They stay gated, even if the
++  // iframe is unblocked again, until a new full snapshot attaches them again: resuming mid-stream would leave
++  // a hole (and the observers that would resume are gone).
++  private releasedDocs: WeakSet<Document> = new WeakSet();
++  // The iframes that are being recorded right now (attached, not released). Only used to react to the block
++  // state of an iframe, or of one of its containers, changing; empty (so free) when nothing is attached.
++  private attachedIframes: Set<HTMLIFrameElement> = new Set();
++  // The document being recorded: never gated, whatever frame it happens to be embedded in.
++  private rootDocument: Document;
+ 
+   constructor(options: {
+     mirror: Mirror;
+@@ -41,7 +53,13 @@ export class IframeManager {
+     stylesheetManager: StylesheetManager;
+     recordCrossOriginIframes: boolean;
+     wrappedEmit: (e: eventWithoutTime, isCheckout?: boolean) => void;
++    /** Whether an iframe element itself is blocked (a blocked iframe is never recorded). Defaults to never. */
++    isIframeBlocked?: (iframeEl: HTMLIFrameElement) => boolean;
++    /** The recorded (top) document. Defaults to the global `document`. */
++    rootDocument?: Document;
+   }) {
++    this.rootDocument = options.rootDocument ?? document;
++    this.isIframeBlocked = options.isIframeBlocked ?? (() => false);
+     this.mutationCb = options.mutationCb;
+     this.wrappedEmit = options.wrappedEmit;
+     this.stylesheetManager = options.stylesheetManager;
+@@ -57,7 +75,128 @@ export class IframeManager {
+     }
+   }
+ 
++  /** The iframe element a same-origin document lives in, whether or not it was attached to the recording. */
++  private ownerOf(doc: Document): HTMLIFrameElement | undefined {
++    if (doc === this.rootDocument) return undefined;
++    const registered = this.docOwners.get(doc);
++    if (registered) return registered;
++    try {
++      const frame = doc.defaultView?.frameElement;
++      return frame && frame.nodeName === 'IFRAME'
++        ? (frame as HTMLIFrameElement)
++        : undefined;
++    } catch {
++      return undefined; // a cross-origin parent
++    }
++  }
++
++  /**
++   * Whether the iframe, or any iframe it is nested in, is blocked. Evaluated against the live DOM every time,
++   * so an iframe that became blocked after it was first recorded is caught too.
++   */
++  public isBlocked(iframeEl: HTMLIFrameElement): boolean {
++    let el: HTMLIFrameElement | undefined = iframeEl;
++    while (el) {
++      if (this.isIframeBlocked(el)) return true;
++      el = this.ownerOf(el.ownerDocument);
++    }
++    return false;
++  }
++
++  /**
++   * Whether `doc` is the document of an iframe that is (now) blocked, attached to the recording or not. If so
++   * the recording of that iframe is released here and the caller must drop whatever it was about to emit. The
++   * recorded document and documents of iframes that are not blocked are never affected.
++   */
++  public isDocBlocked(doc: Document): boolean {
++    if (this.releasedDocs.has(doc)) return true;
++    const owner = this.ownerOf(doc);
++    if (!owner || !this.isBlocked(owner)) return false;
++    this.releaseIframe(owner);
++    this.releasedDocs.add(doc);
++    return true;
++  }
++
++  /** The id of the document of the iframe `nodeId`, or of the node itself if it is a document: blocked or not. */
++  public isNodeDocBlocked(nodeId: number): boolean {
++    const node = this.mirror.getNode(nodeId);
++    if (!node) return false;
++    const doc =
++      node.nodeType === Node.DOCUMENT_NODE
++        ? (node as Document)
++        : node.ownerDocument;
++    return doc ? this.isDocBlocked(doc) : false;
++  }
++
++  /**
++   * An attribute of `target` changed and `target` is blocked or unchanged for rrweb's purposes: if it is an
++   * attached iframe that is now blocked, or contains one, stop recording those iframes at once and say so with a
++   * placeholder marker (`rr_width`/`rr_height`) on the iframe. The marker tells consumers of the stream (the SDK
++   * guard) that the iframe is blocked from now on; it does NOT change a replay: the replayer only reads
++   * `rr_width`/`rr_height` when it first builds a node, so a replay keeps showing the iframe's last pre-block
++   * content until the next full snapshot. (`Node.contains` includes the node itself.) Free when no iframe is attached.
++   */
++  public releaseBlockedIframes(target: Node) {
++    for (const iframeEl of [...this.attachedIframes]) {
++      if (!iframeEl.isConnected) {
++        this.attachedIframes.delete(iframeEl);
++      } else if (target.contains(iframeEl) && this.isBlocked(iframeEl)) {
++        this.releaseIframe(iframeEl);
++      }
++    }
++  }
++
++  /** Stops recording an attached iframe and emits the placeholder marker for it. */
++  private releaseIframe(iframeEl: HTMLIFrameElement) {
++    const wasAttached = this.attachedIframes.has(iframeEl);
++    this.detachIframe(iframeEl);
++    const id = this.mirror.getId(iframeEl);
++    if (!wasAttached || id === -1) return;
++    let size = { width: 0, height: 0 };
++    try {
++      size = iframeEl.getBoundingClientRect();
++    } catch {
++      // keep the zero size
++    }
++    this.mutationCb({
++      adds: [],
++      removes: [],
++      texts: [],
++      attributes: [
++        {
++          id,
++          attributes: {
++            rr_width: `${size.width}px`,
++            rr_height: `${size.height}px`,
++          },
++        },
++      ],
++    });
++  }
++
++  /** Stops recording an attached iframe (observers, shadow roots, window listeners, message routing). */
++  public detachIframe(iframeEl: HTMLIFrameElement) {
++    this.attachedIframes.delete(iframeEl);
++    const win = iframeEl.contentWindow;
++    let doc: Document | null = null;
++    try {
++      doc = iframeEl.contentDocument;
++    } catch {
++      // navigated to a cross-origin page
++    }
++    if (win) {
++      this.crossOriginIframeMap.delete(win);
++      const stop = this.attachedWindows.get(win);
++      if (stop) stop();
++    }
++    if (doc) {
++      this.releasedDocs.add(doc);
++      this.unloadListener?.(doc);
++    }
++  }
++
+   public addIframe(iframeEl: HTMLIFrameElement) {
++    if (this.isBlocked(iframeEl)) return;
+     this.iframes.set(iframeEl, true);
+     if (iframeEl.contentWindow)
+       this.crossOriginIframeMap.set(iframeEl.contentWindow, iframeEl);
+@@ -71,10 +210,21 @@ export class IframeManager {
+     this.unloadListener = cb;
+   }
+ 
++  /**
++   * Attach the serialized document of a same-origin iframe. Returns whether the iframe was accepted: a blocked
++   * iframe (or one nested in a blocked iframe) is refused, and nothing may be observed in it.
++   */
+   public attachIframe(
+     iframeEl: HTMLIFrameElement,
+     childSn: serializedNodeWithId,
+-  ) {
++  ): boolean {
++    // Defence in depth: the snapshot already refuses to serialize a blocked iframe's document.
++    if (this.isBlocked(iframeEl)) return false;
++    this.attachedIframes.add(iframeEl);
++    if (iframeEl.contentDocument) {
++      this.docOwners.set(iframeEl.contentDocument, iframeEl);
++      this.releasedDocs.delete(iframeEl.contentDocument);
++    }
+     this.mutationCb({
+       adds: [
+         {
+@@ -102,6 +252,7 @@ export class IframeManager {
+         iframeEl.contentDocument.adoptedStyleSheets,
+         this.mirror.getId(iframeEl.contentDocument),
+       );
++    return true;
+   }
+ 
+   public destroy() {
+@@ -158,6 +309,8 @@ export class IframeManager {
+ 
+     const iframeEl = this.crossOriginIframeMap.get(message.source);
+     if (!iframeEl) return;
++    // a blocked iframe (or one nested in a blocked iframe) can't inject events either
++    if (this.isBlocked(iframeEl)) return;
+ 
+     const transformedEvent = this.transformCrossOriginEvent(
+       iframeEl,
+diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
+index 2caa88a..9dfb100 100644
+--- a/packages/rrweb/src/record/index.ts
++++ b/packages/rrweb/src/record/index.ts
+@@ -14,6 +14,7 @@ import {
+   hasShadowRoot,
+   isSerializedIframe,
+   isSerializedStylesheet,
++  isIframeBlocked,
+   nowTimestamp,
+ } from '../utils';
+ import type { recordOptions } from '../types';
+@@ -72,15 +73,21 @@ function record<T = eventWithTime>(
+     checkoutEveryNth,
+     blockClass = 'rr-block',
+     blockSelector = null,
++    unblockSelector = null,
++    unmaskInputSelector = null,
+     ignoreClass = 'rr-ignore',
+     ignoreSelector = null,
+     maskTextClass = 'rr-mask',
+     maskTextSelector = null,
++    unmaskTextClass = null,
++    unmaskTextSelector = null,
++    maskAllText = false,
+     inlineStylesheet = true,
+     maskAllInputs,
+     maskInputOptions: _maskInputOptions,
+     slimDOMOptions: _slimDOMOptions,
+     maskInputFn,
++    maskAttributeFn,
+     maskTextFn,
+     hooks,
+     packFn,
+@@ -276,17 +283,26 @@ function record<T = eventWithTime>(
+       },
+     });
+ 
+-  const stylesheetManager = new StylesheetManager({
++  // Stylesheet events of a document that belongs to a blocked iframe are dropped: a `<link>` that finishes loading
++  // is judged by its own document, adopted style sheets by the document of their host node (`iframeManager` is
++  // created below; these only run once recording).
++  const stylesheetManager: StylesheetManager = new StylesheetManager({
+     mutationCb: wrappedMutationEmit,
+-    adoptedStyleSheetCb: wrappedAdoptedStyleSheetEmit,
++    adoptedStyleSheetCb: (a) => {
++      if (!iframeManager.isNodeDocBlocked(a.id))
++        wrappedAdoptedStyleSheetEmit(a);
++    },
++    isDocBlocked: (doc) => iframeManager.isDocBlocked(doc),
+   });
+ 
+-  const iframeManager = new IframeManager({
++  const iframeManager: IframeManager = new IframeManager({
+     mirror,
+     mutationCb: wrappedMutationEmit,
+     stylesheetManager: stylesheetManager,
+     recordCrossOriginIframes,
+     wrappedEmit,
++    isIframeBlocked: (iframeEl) =>
++      isIframeBlocked(iframeEl, blockClass, blockSelector, unblockSelector),
+   });
+ 
+   /**
+@@ -316,18 +332,25 @@ function record<T = eventWithTime>(
+   });
+ 
+   const shadowDomManager = new ShadowDomManager({
++    isDocBlocked: (doc) => iframeManager.isDocBlocked(doc),
+     mutationCb: wrappedMutationEmit,
+     scrollCb: wrappedScrollEmit,
+     bypassOptions: {
+       blockClass,
+       blockSelector,
++      unblockSelector,
++      unmaskInputSelector,
+       maskTextClass,
+       maskTextSelector,
++      unmaskTextClass,
++      unmaskTextSelector,
++      maskAllText,
+       inlineStylesheet,
+       maskInputOptions,
+       dataURLOptions,
+       maskTextFn,
+       maskInputFn,
++      maskAttributeFn,
+       recordCanvas,
+       inlineImages,
+       sampling,
+@@ -368,12 +391,18 @@ function record<T = eventWithTime>(
+       mirror,
+       blockClass,
+       blockSelector,
++      unblockSelector,
++      unmaskInputSelector,
+       maskTextClass,
+       maskTextSelector,
++      unmaskTextClass,
++      unmaskTextSelector,
++      maskAllText,
+       inlineStylesheet,
+       maskAllInputs: maskInputOptions,
+       maskTextFn,
+       maskInputFn,
++      maskAttributeFn,
+       slimDOM: slimDOMOptions,
+       dataURLOptions,
+       recordCanvas,
+@@ -391,8 +420,9 @@ function record<T = eventWithTime>(
+         }
+       },
+       onIframeLoad: (iframe, childSn) => {
+-        iframeManager.attachIframe(iframe, childSn);
+-        shadowDomManager.observeAttachShadow(iframe);
++        // a refused (blocked) iframe is not observed in any way
++        if (iframeManager.attachIframe(iframe, childSn))
++          shadowDomManager.observeAttachShadow(iframe);
+       },
+       onStylesheetLoad: (linkEl, childSn) => {
+         stylesheetManager.attachLinkElement(linkEl, childSn);
+@@ -429,11 +459,21 @@ function record<T = eventWithTime>(
+     const handlers: listenerHandler[] = [];
+ 
+     const observe = (doc: Document) => {
++      // Everything the observers of an iframe document report goes through this gate, which is evaluated at
++      // emit time against the live DOM: an iframe that became blocked after it was attached stops being
++      // recorded immediately (its observers are then released), not after the parent has processed the change.
++      const gate =
++        <A extends unknown[]>(fn: (...args: A) => void) =>
++        (...args: A) => {
++          if (iframeManager.isDocBlocked(doc)) return;
++          fn(...args);
++        };
++      const emit = gate(wrappedEmit);
+       return callbackWrapper(initObservers)(
+         {
+-          mutationCb: wrappedMutationEmit,
++          mutationCb: gate(wrappedMutationEmit),
+           mousemoveCb: (positions, source) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source,
+@@ -441,16 +481,16 @@ function record<T = eventWithTime>(
+               },
+             }),
+           mouseInteractionCb: (d) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.MouseInteraction,
+                 ...d,
+               },
+             }),
+-          scrollCb: wrappedScrollEmit,
++          scrollCb: gate(wrappedScrollEmit),
+           viewportResizeCb: (d) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.ViewportResize,
+@@ -458,7 +498,7 @@ function record<T = eventWithTime>(
+               },
+             }),
+           inputCb: (v) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.Input,
+@@ -466,7 +506,7 @@ function record<T = eventWithTime>(
+               },
+             }),
+           mediaInteractionCb: (p) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.MediaInteraction,
+@@ -474,7 +514,7 @@ function record<T = eventWithTime>(
+               },
+             }),
+           styleSheetRuleCb: (r) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.StyleSheetRule,
+@@ -482,7 +522,7 @@ function record<T = eventWithTime>(
+               },
+             }),
+           styleDeclarationCb: (r) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.StyleDeclaration,
+@@ -491,7 +531,7 @@ function record<T = eventWithTime>(
+             }),
+           canvasMutationCb: wrappedCanvasMutationEmit,
+           fontCb: (p) =>
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.Font,
+@@ -499,7 +539,7 @@ function record<T = eventWithTime>(
+               },
+             }),
+           selectionCb: (p) => {
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.Selection,
+@@ -508,7 +548,7 @@ function record<T = eventWithTime>(
+             });
+           },
+           customElementCb: (c) => {
+-            wrappedEmit({
++            emit({
+               type: EventType.IncrementalSnapshot,
+               data: {
+                 source: IncrementalSource.CustomElement,
+@@ -521,6 +561,9 @@ function record<T = eventWithTime>(
+           ignoreSelector,
+           maskTextClass,
+           maskTextSelector,
++          unmaskTextClass,
++          unmaskTextSelector,
++          maskAllText,
+           maskInputOptions,
+           inlineStylesheet,
+           sampling,
+@@ -531,9 +574,12 @@ function record<T = eventWithTime>(
+           collectFonts,
+           doc,
+           maskInputFn,
++          maskAttributeFn,
+           maskTextFn,
+           keepIframeSrcFn,
+           blockSelector,
++          unblockSelector,
++          unmaskInputSelector,
+           slimDOMOptions,
+           dataURLOptions,
+           mirror,
+@@ -550,7 +596,7 @@ function record<T = eventWithTime>(
+                 observer: p.observer!,
+                 options: p.options,
+                 callback: (payload: object) =>
+-                  wrappedEmit({
++                  emit({
+                     type: EventType.Plugin,
+                     data: {
+                       plugin: p.name,
+diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
+index 4c76dfb..deaf5cb 100644
+--- a/packages/rrweb/src/record/mutation.ts
++++ b/packages/rrweb/src/record/mutation.ts
+@@ -5,7 +5,7 @@ import {
+   ignoreAttribute,
+   isShadowRoot,
+   needMaskingText,
+-  maskInputValue,
++  resolveInputValue,
+   isNativeShadowDom,
+   getInputType,
+   toLowerCase,
+@@ -74,12 +74,18 @@ export default class MutationBuffer {
+   private mutationCb: observerParam['mutationCb'];
+   private blockClass: observerParam['blockClass'];
+   private blockSelector: observerParam['blockSelector'];
++  private unblockSelector: observerParam['unblockSelector'];
++  private unmaskInputSelector: observerParam['unmaskInputSelector'];
+   private maskTextClass: observerParam['maskTextClass'];
+   private maskTextSelector: observerParam['maskTextSelector'];
++  private unmaskTextClass: observerParam['unmaskTextClass'];
++  private unmaskTextSelector: observerParam['unmaskTextSelector'];
++  private maskAllText: observerParam['maskAllText'];
+   private inlineStylesheet: observerParam['inlineStylesheet'];
+   private maskInputOptions: observerParam['maskInputOptions'];
+   private maskTextFn: observerParam['maskTextFn'];
+   private maskInputFn: observerParam['maskInputFn'];
++  private maskAttributeFn: observerParam['maskAttributeFn'];
+   private keepIframeSrcFn: observerParam['keepIframeSrcFn'];
+   private recordCanvas: observerParam['recordCanvas'];
+   private inlineImages: observerParam['inlineImages'];
+@@ -100,12 +106,18 @@ export default class MutationBuffer {
+         'mutationCb',
+         'blockClass',
+         'blockSelector',
++        'unblockSelector',
++        'unmaskInputSelector',
+         'maskTextClass',
+         'maskTextSelector',
++        'unmaskTextClass',
++        'unmaskTextSelector',
++        'maskAllText',
+         'inlineStylesheet',
+         'maskInputOptions',
+         'maskTextFn',
+         'maskInputFn',
++        'maskAttributeFn',
+         'keepIframeSrcFn',
+         'recordCanvas',
+         'inlineImages',
+@@ -306,14 +318,20 @@ export default class MutationBuffer {
+         mirror: this.mirror,
+         blockClass: this.blockClass,
+         blockSelector: this.blockSelector,
++        unblockSelector: this.unblockSelector,
+         maskTextClass: this.maskTextClass,
+         maskTextSelector: this.maskTextSelector,
++        unmaskTextClass: this.unmaskTextClass,
++        unmaskTextSelector: this.unmaskTextSelector,
++        maskAllText: this.maskAllText,
++        unmaskInputSelector: this.unmaskInputSelector,
+         skipChild: true,
+         newlyAddedElement: true,
+         inlineStylesheet: this.inlineStylesheet,
+         maskInputOptions: this.maskInputOptions,
+         maskTextFn: this.maskTextFn,
+         maskInputFn: this.maskInputFn,
++        maskAttributeFn: this.maskAttributeFn,
+         slimDOMOptions: this.slimDOMOptions,
+         dataURLOptions: this.dataURLOptions,
+         recordCanvas: this.recordCanvas,
+@@ -336,8 +354,9 @@ export default class MutationBuffer {
+           }
+         },
+         onIframeLoad: (iframe, childSn) => {
+-          this.iframeManager.attachIframe(iframe, childSn);
+-          this.shadowDomManager.observeAttachShadow(iframe);
++          // a refused (blocked) iframe is not observed in any way
++          if (this.iframeManager.attachIframe(iframe, childSn))
++            this.shadowDomManager.observeAttachShadow(iframe);
+         },
+         onStylesheetLoad: (link, childSn) => {
+           this.stylesheetManager.attachLinkElement(link, childSn);
+@@ -443,13 +462,14 @@ export default class MutationBuffer {
+       dom.childNodes(textarea),
+       (cn) => dom.textContent(cn) || '',
+     ).join('');
+-    item.attributes.value = maskInputValue({
++    item.attributes.value = resolveInputValue({
+       element: textarea,
+       maskInputOptions: this.maskInputOptions,
+       tagName: textarea.tagName,
+       type: getInputType(textarea),
+       value,
+       maskInputFn: this.maskInputFn,
++      unmaskInputSelector: this.unmaskInputSelector,
+     });
+   };
+ 
+@@ -471,7 +491,9 @@ export default class MutationBuffer {
+                 m.target,
+                 this.maskTextClass,
+                 this.maskTextSelector,
+-                true, // checkAncestors
++                this.unmaskTextClass,
++                this.unmaskTextSelector,
++                this.maskAllText,
+               ) && value
+                 ? this.maskTextFn
+                   ? this.maskTextFn(value, closestElementOfNode(m.target))
+@@ -491,19 +513,22 @@ export default class MutationBuffer {
+         if (attributeName === 'value') {
+           const type = getInputType(target);
+ 
+-          value = maskInputValue({
++          value = resolveInputValue({
+             element: target,
+             maskInputOptions: this.maskInputOptions,
+             tagName: target.tagName,
+             type,
+             value,
+             maskInputFn: this.maskInputFn,
++            unmaskInputSelector: this.unmaskInputSelector,
+           });
+         }
+         if (
+           isBlocked(m.target, this.blockClass, this.blockSelector, false) ||
+           value === m.oldValue
+         ) {
++          // The change itself is not recorded, but it may be the one that blocks an iframe (or its container).
++          this.iframeManager.releaseBlockedIframes(m.target);
+           return;
+         }
+ 
+@@ -549,6 +574,8 @@ export default class MutationBuffer {
+             tagNameLower,
+             toLowerCase(attributeName),
+             value,
++            target,
++            this.maskAttributeFn,
+           );
+           if (attributeName === 'style') {
+             const old = this.doc.createElement('span');
+diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
+index 755cef9..46ed276 100644
+--- a/packages/rrweb/src/record/observer.ts
++++ b/packages/rrweb/src/record/observer.ts
+@@ -1,6 +1,5 @@
+ import {
+-  type MaskInputOptions,
+-  maskInputValue,
++  resolveInputValue,
+   Mirror,
+   getInputType,
+   toLowerCase,
+@@ -395,6 +394,7 @@ function initInputObserver({
+   ignoreSelector,
+   maskInputOptions,
+   maskInputFn,
++  unmaskInputSelector,
+   sampling,
+   userTriggeredOnInput,
+ }: observerParam): listenerHandler {
+@@ -431,17 +431,18 @@ function initInputObserver({
+ 
+     if (type === 'radio' || type === 'checkbox') {
+       isChecked = (target as HTMLInputElement).checked;
+-    } else if (
+-      maskInputOptions[tagName.toLowerCase() as keyof MaskInputOptions] ||
+-      maskInputOptions[type as keyof MaskInputOptions]
+-    ) {
+-      text = maskInputValue({
++    } else {
++      // The same resolution as the full snapshot (rrweb-snapshot `resolveInputValue`): an input matching
++      // `unmaskInputSelector` records what the user typed, a sensitive one never does. This path used to
++      // ignore the unmask selector, so a value typed while recording stayed masked.
++      text = resolveInputValue({
+         element: target,
+         maskInputOptions,
+         tagName,
+         type,
+         value: text,
+         maskInputFn,
++        unmaskInputSelector,
+       });
+     }
+     cbWithDedup(
+@@ -1035,12 +1036,14 @@ function initMediaInteractionObserver({
+         const target = getEventTarget(event);
+         if (
+           !target ||
+-          !(target instanceof HTMLMediaElement) ||
++          // nodeName, not instanceof: a media element inside an iframe belongs to another realm
++          !['AUDIO', 'VIDEO'].includes((target as Node).nodeName) ||
+           isBlocked(target as Node, blockClass, blockSelector, true)
+         ) {
+           return;
+         }
+-        const { currentTime, volume, muted, playbackRate, loop } = target;
++        const { currentTime, volume, muted, playbackRate, loop } =
++          target as HTMLMediaElement;
+         mediaInteractionCb({
+           type,
+           id: mirror.getId(target as Node),
+diff --git a/packages/rrweb/src/record/shadow-dom-manager.ts b/packages/rrweb/src/record/shadow-dom-manager.ts
+index 94dd508..187f047 100644
+--- a/packages/rrweb/src/record/shadow-dom-manager.ts
++++ b/packages/rrweb/src/record/shadow-dom-manager.ts
+@@ -30,13 +30,17 @@ export class ShadowDomManager {
+   private bypassOptions: BypassOptions;
+   private mirror: Mirror;
+   private restoreHandlers: (() => void)[] = [];
++  private isDocBlocked: (doc: Document) => boolean;
+ 
+   constructor(options: {
+     mutationCb: mutationCallBack;
+     scrollCb: scrollCallback;
+     bypassOptions: BypassOptions;
+     mirror: Mirror;
++    /** Whether `doc` belongs to an iframe that is blocked: nothing inside it may be observed or emitted. */
++    isDocBlocked?: (doc: Document) => boolean;
+   }) {
++    this.isDocBlocked = options.isDocBlocked ?? (() => false);
+     this.mutationCb = options.mutationCb;
+     this.scrollCb = options.scrollCb;
+     this.bypassOptions = options.bypassOptions;
+@@ -54,13 +58,19 @@ export class ShadowDomManager {
+   public addShadowRoot(shadowRoot: ShadowRoot, doc: Document) {
+     if (!isNativeShadowDom(shadowRoot)) return;
+     if (this.shadowDoms.has(shadowRoot)) return;
++    // `doc` is not always the document the shadow root lives in (the snapshot passes the top document for the
++    // shadow roots of an iframe document too), so the gate is asked about the root's own document.
++    const ownerDoc = shadowRoot.ownerDocument;
++    if (this.isDocBlocked(ownerDoc)) return;
+     const handlers: listenerHandler[] = [];
+     this.shadowDoms.set(shadowRoot, handlers);
+     const stopMutationObserver = initMutationObserver(
+       {
+         ...this.bypassOptions,
+         doc,
+-        mutationCb: this.mutationCb,
++        mutationCb: (m) => {
++          if (!this.isDocBlocked(ownerDoc)) this.mutationCb(m);
++        },
+         mirror: this.mirror,
+         shadowDomManager: this,
+       },
+@@ -70,7 +80,9 @@ export class ShadowDomManager {
+     handlers.push(
+       initScrollObserver({
+         ...this.bypassOptions,
+-        scrollCb: this.scrollCb,
++        scrollCb: (p) => {
++          if (!this.isDocBlocked(ownerDoc)) this.scrollCb(p);
++        },
+         // https://gist.github.com/praveenpuglia/0832da687ed5a5d7a0907046c9ef1813
+         // scroll is not allowed to pass the boundary, so we need to listen the shadow document
+         doc: shadowRoot as unknown as Document,
+@@ -81,6 +93,7 @@ export class ShadowDomManager {
+     setTimeout(() => {
+       // The shadow root was released, or the manager reset, in the meantime.
+       if (this.shadowDoms.get(shadowRoot) !== handlers) return;
++      if (this.isDocBlocked(ownerDoc)) return;
+       if (
+         shadowRoot.adoptedStyleSheets &&
+         shadowRoot.adoptedStyleSheets.length > 0
+diff --git a/packages/rrweb/src/record/stylesheet-manager.ts b/packages/rrweb/src/record/stylesheet-manager.ts
+index 8656c09..34db59d 100644
+--- a/packages/rrweb/src/record/stylesheet-manager.ts
++++ b/packages/rrweb/src/record/stylesheet-manager.ts
+@@ -14,11 +14,15 @@ export class StylesheetManager {
+   private mutationCb: mutationCallBack;
+   private adoptedStyleSheetCb: adoptedStyleSheetCallback;
+   public styleMirror = new StyleSheetMirror();
++  private isDocBlocked: (doc: Document) => boolean;
+ 
+   constructor(options: {
+     mutationCb: mutationCallBack;
+     adoptedStyleSheetCb: adoptedStyleSheetCallback;
++    /** Whether `doc` is the document of a blocked iframe: a stylesheet finishing to load there is not recorded. */
++    isDocBlocked?: (doc: Document) => boolean;
+   }) {
++    this.isDocBlocked = options.isDocBlocked ?? (() => false);
+     this.mutationCb = options.mutationCb;
+     this.adoptedStyleSheetCb = options.adoptedStyleSheetCb;
+   }
+@@ -27,6 +31,7 @@ export class StylesheetManager {
+     linkEl: HTMLLinkElement,
+     childSn: serializedNodeWithId,
+   ) {
++    if (this.isDocBlocked(linkEl.ownerDocument)) return;
+     if ('_cssText' in (childSn as elementNode).attributes)
+       this.mutationCb({
+         adds: [],
+diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
+index 0bd68c0..6f174c7 100644
+--- a/packages/rrweb/src/types.ts
++++ b/packages/rrweb/src/types.ts
+@@ -4,6 +4,7 @@ import type {
+   SlimDOMOptions,
+   MaskInputFn,
+   MaskTextFn,
++  MaskAttributeFn,
+ } from 'rrweb-snapshot';
+ import type { IframeManager } from './record/iframe-manager';
+ import type { ShadowDomManager } from './record/shadow-dom-manager';
+@@ -47,14 +48,20 @@ export type recordOptions<T> = {
+   checkoutEveryNms?: number;
+   blockClass?: blockClass;
+   blockSelector?: string;
++  unblockSelector?: string | null;
++  unmaskInputSelector?: string | null;
+   ignoreClass?: string;
+   ignoreSelector?: string;
+   maskTextClass?: maskTextClass;
+   maskTextSelector?: string;
++  unmaskTextClass?: maskTextClass | null;
++  unmaskTextSelector?: string | null;
++  maskAllText?: boolean;
+   maskAllInputs?: boolean;
+   maskInputOptions?: MaskInputOptions;
+   maskInputFn?: MaskInputFn;
+   maskTextFn?: MaskTextFn;
++  maskAttributeFn?: MaskAttributeFn;
+   slimDOMOptions?: SlimDOMOptions | 'all' | true;
+   ignoreCSSAttributes?: Set<string>;
+   /**
+@@ -95,13 +102,19 @@ export type observerParam = {
+   selectionCb: selectionCallback;
+   blockClass: blockClass;
+   blockSelector: string | null;
++  unblockSelector: string | null;
++  unmaskInputSelector: string | null;
+   ignoreClass: string;
+   ignoreSelector: string | null;
+   maskTextClass: maskTextClass;
+   maskTextSelector: string | null;
++  unmaskTextClass: maskTextClass | null;
++  unmaskTextSelector: string | null;
++  maskAllText: boolean;
+   maskInputOptions: MaskInputOptions;
+   maskInputFn?: MaskInputFn;
+   maskTextFn?: MaskTextFn;
++  maskAttributeFn?: MaskAttributeFn;
+   keepIframeSrcFn: KeepIframeSrcFn;
+   inlineStylesheet: boolean;
+   styleSheetRuleCb: styleSheetRuleCallback;
+@@ -141,12 +154,18 @@ export type MutationBufferParam = Pick<
+   | 'mutationCb'
+   | 'blockClass'
+   | 'blockSelector'
++  | 'unblockSelector'
++  | 'unmaskInputSelector'
+   | 'maskTextClass'
+   | 'maskTextSelector'
++  | 'unmaskTextClass'
++  | 'unmaskTextSelector'
++  | 'maskAllText'
+   | 'inlineStylesheet'
+   | 'maskInputOptions'
+   | 'maskTextFn'
+   | 'maskInputFn'
++  | 'maskAttributeFn'
+   | 'keepIframeSrcFn'
+   | 'recordCanvas'
+   | 'inlineImages'
+diff --git a/packages/rrweb/src/utils.ts b/packages/rrweb/src/utils.ts
+index bd1f7e0..59a49d1 100644
+--- a/packages/rrweb/src/utils.ts
++++ b/packages/rrweb/src/utils.ts
+@@ -11,7 +11,12 @@ import type {
+   IMirror,
+ } from '@rrweb/types';
+ import type { Mirror, SlimDOMOptions } from 'rrweb-snapshot';
+-import { isShadowRoot, IGNORED_NODE, classMatchesRegex } from 'rrweb-snapshot';
++import {
++  isShadowRoot,
++  IGNORED_NODE,
++  classMatchesRegex,
++  _isBlockedInContext,
++} from 'rrweb-snapshot';
+ import type { RRNode, RRIFrameElement } from 'rrdom';
+ import dom from '@rrweb/utils';
+ export { nowTimestamp } from '@rrweb/utils';
+@@ -223,6 +228,26 @@ export function isBlocked(
+   return false;
+ }
+ 
++/**
++ * Whether an iframe element is blocked: matched by `blockClass` / `blockSelector` (unless `unblockSelector`
++ * opts it back in), or nested in a blocked ancestor. This is the same predicate the snapshot applies when it
++ * decides to serialize the element as a placeholder, and it fails closed (a selector that throws is treated
++ * as blocked). A blocked iframe is a placeholder only: its document is never serialized, observed or emitted.
++ */
++export function isIframeBlocked(
++  iframeEl: HTMLIFrameElement,
++  blockClass: blockClass,
++  blockSelector: string | null,
++  unblockSelector: string | null,
++): boolean {
++  return _isBlockedInContext(
++    iframeEl,
++    blockClass,
++    blockSelector,
++    unblockSelector,
++  );
++}
++
+ export function isSerialized(n: Node, mirror: Mirror): boolean {
+   return mirror.getId(n) !== -1;
+ }
