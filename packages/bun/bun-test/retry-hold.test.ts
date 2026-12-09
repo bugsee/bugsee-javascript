@@ -75,6 +75,11 @@ const backoffHeld = async (
     await new Promise((resolve) => realSetTimeout(resolve, 10));
   }
   globalThis.setTimeout = realSetTimeout;
+  // On disk the attempt does not wait for the durable write: the back-off is held until the write lands, then let go. Sample the
+  // settled state, not the first moment (a slow CI disk answered `true` there). Memory-only bundles must stay held throughout.
+  for (let i = 0; i < 200 && backoffs[0]?.hasRef() === true; i += 1) {
+    await new Promise((resolve) => realSetTimeout(resolve, 10));
+  }
   const held = backoffs[0]?.hasRef();
   for (const timer of backoffs) timer.unref(); // the test's own cleanup: never hold the test runner
   expect(p.exits).toEqual([]);
