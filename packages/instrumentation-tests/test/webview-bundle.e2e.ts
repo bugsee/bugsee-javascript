@@ -61,9 +61,13 @@ const KB = 1024;
 // meets the same rethrown objects). Measured 225,483 bytes raw (220.2 KiB) / 74.6 KiB gzip against 224,710 raw; the review
 // rounds (the upgrade filtering a detached candidate, adopting it field by field with per-write revert, the re-entrancy
 // guard and the non-enumerable fields) took it to 226,630 raw / 76,830 gzip, 30 bytes over the old 75 KiB gzip budget.
+// Raised again, on purpose (2026-12-09), to 233 KiB raw and 80 KiB gzip for part 3 of the stackless follow-up (#345): the grouping
+// and attribution core every runtime's client carries (the SDK wrapper / patch frame registries shared through `globalThis`, the
+// never-empty summary and class labels, the grouping-stable trace file, the engine-location frame) is in the WebView too. Measured
+// 236,959 bytes raw (231.4 KiB) / 78.7 KiB gzip. Part 4 (#346) replaces this measure with the shipped tsup artifact and its own budget.
 // The artifact size stays logged by the test below.
-const GZIP_BUDGET = 76 * KB;
-const RAW_BUDGET = 222 * KB;
+const GZIP_BUDGET = 80 * KB;
+const RAW_BUDGET = 233 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 
