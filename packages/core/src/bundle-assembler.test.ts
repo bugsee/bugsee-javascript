@@ -1790,7 +1790,8 @@ describe('assembleBundle — user attachments', () => {
       ]);
       expect(told).toEqual([]);
       expect(files['edge.dmp']?.length).toBe(64 * 1024 * 1024);
-    });
+      // Deflating 64 MiB: ~2.6 s locally, 34.5 s on a loaded CI coverage runner (#346), past core's 30 s default.
+    }, 120_000);
 
     it.each<[string, string]>([
       ['longer than 255 characters', 'n'.repeat(256)],
