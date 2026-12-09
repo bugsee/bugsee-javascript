@@ -3434,6 +3434,26 @@ describe('the control surface fails closed and cannot be reset by the page', () 
     }
   });
 
+  it('with an onError given, the guarded copy is still a null-prototype bag: inherited plants do not re-enter', async () => {
+    const fake = fakeGlobal();
+    const proto = Object.prototype as unknown as Record<string, unknown>;
+    const seen: string[] = [];
+    proto.global = fake.global;
+    proto.carrier = {};
+    proto.lifecycleEventsListener = (type: string) => seen.push(type);
+    try {
+      const client = publicLaunch('tok', { captureNetwork: false, onError: () => {} });
+      expect(fake.msgs().filter((m) => m.k === 'hello')).toHaveLength(0);
+      expect(seen).toEqual([]);
+      await client.stop();
+    } finally {
+      delete proto.global;
+      delete proto.carrier;
+      delete proto.lifecycleEventsListener;
+      delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
+    }
+  });
+
   it('a page-supplied fresh carrier (or global) cannot mint a second live client', () => {
     const fake = fakeGlobal();
     const first = track('tok', baseOptions({ global: fake.global, carrier: {} }));
