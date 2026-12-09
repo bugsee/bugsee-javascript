@@ -549,7 +549,8 @@ describe('createJournaledBlobStore — self-healing', () => {
     expect(tombShare()).toBeGreaterThan(JOURNAL_MAX_TOMBSTONE_CHARS - 100); // full: the oldest were dropped, not the newest refused
     expect(storage.map.has(`${NS}:t:${'199'.padStart(32, '0')}/${'r'.repeat(20)}9`)).toBe(true);
     expect(storage.map.has(`${NS}:t:${'0'.padStart(32, '0')}/${'r'.repeat(20)}0`)).toBe(false);
-  });
+    // ~1.5 s locally; 40 s on a loaded CI coverage runner (#346), past the 30 s default: every op re-reads the whole journal.
+  }, 120_000);
 
   it('a rewritten tombstone counts once (its own older value is not counted against it)', () => {
     const storage = memoryStorage();
