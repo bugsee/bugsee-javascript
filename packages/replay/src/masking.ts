@@ -543,7 +543,9 @@ export function resolveReplayMaskingOptions(
     // The floor rrweb applies when it DOES consult masking — the live input observer gates on this map
     // alone and never re-derives the sensitive rules, so every sensitive type has to be named here.
     // `hidden` carries CSRF / anti-forgery tokens and server state: invisible to the user, so replaying them
-    // buys nothing and leaks a session-bound secret when an app opts out of `maskAllInputs`.
+    // buys nothing and leaks a session-bound secret when an app opts out of `maskAllInputs`. It is also in
+    // core's `SENSITIVE_INPUT_MATCHERS`, so the input un-mask guard excludes it (rrweb reads the un-mask
+    // selector BEFORE this map, so the map alone did not hold against a `.bugsee-unmask` on the field).
     maskInputOptions: { password: true, tel: true, hidden: true },
     // When masking all text, also redact attribute values, which rrweb serializes separately from text
     // nodes. Consistent with text: skipped when maskAllText is off.

@@ -88,6 +88,27 @@ describe('the password / sensitive-input floor is genuinely non-overridable', ()
     expect(json).not.toContain('CSRFSECRET');
   });
 
+  // `hidden` is in the shared sensitive definition, so the input un-mask guard excludes it too: rrweb
+  // returns an input's raw value as soon as the un-mask selector matches, BEFORE `maskInputOptions` is read,
+  // so the `hidden: true` floor alone did not hold against an explicit mark on the field.
+  it.each([
+    ['`.bugsee-unmask`', 'class="bugsee-unmask"', {}],
+    ['`[data-bugsee-unmask]`', 'data-bugsee-unmask', {}],
+    [
+      '`.bugsee-unmask` with maskAllInputs:false',
+      'class="bugsee-unmask"',
+      { maskAllInputs: false },
+    ],
+  ])('masks a hidden (CSRF) input marked %s', async (_label, mark, options) => {
+    const { json } = await drive(
+      `<input type="hidden" ${mark} name="csrf" value="CSRFSECRET"><input type="text" ${mark} value="VISIBLE_TEXT">`,
+      options,
+    );
+    // control: the same mark on a text input IS honoured, so the absence is the sensitive guard
+    expect(json).toContain('VISIBLE_TEXT');
+    expect(json).not.toContain('CSRFSECRET');
+  });
+
   it('masks a password input marked `.bugsee-unmask`', async () => {
     // The documented invariant: "Password inputs are ALWAYS masked — never unmaskable". rrweb checks the
     // unmask selector FIRST and short-circuits the whole masking call, so reusing the text unmask selector
