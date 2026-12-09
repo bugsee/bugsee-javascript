@@ -15,6 +15,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPrivate } from './check-dist-sourcemaps.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -52,7 +53,8 @@ export function check(packagesDir = join(root, 'packages')) {
   let scanned = 0;
   for (const dir of readdirSync(packagesDir)) {
     const dist = join(packagesDir, dir, 'dist');
-    if (!existsSync(dist)) continue;
+    // A private package (an e2e app, the harness) is never published: a stale build of one is not a release problem.
+    if (!existsSync(dist) || isPrivate(join(packagesDir, dir, 'package.json'))) continue;
     for (const mapPath of maps(dist)) {
       scanned++;
       let sources;

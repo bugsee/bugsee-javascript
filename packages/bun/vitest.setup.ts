@@ -19,5 +19,7 @@ afterAll(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  rmSync(privateTmp, { recursive: true, force: true });
+  // A bounded stop() can leave a persist running on the threadpool, still writing into this tree: retry (ENOTEMPTY / EBUSY) as
+  // launch-lifecycle.test.ts's rmTree does.
+  rmSync(privateTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
