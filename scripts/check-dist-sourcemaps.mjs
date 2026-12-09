@@ -60,7 +60,7 @@ export function checkSource(code, format, parse) {
 }
 
 /** Whether the manifest at `path` says `"private": true`. A missing or unreadable one does not: its dist is scanned (fail closed). */
-function isPrivate(path) {
+export function isPrivate(path) {
   try {
     return JSON.parse(readFileSync(path, 'utf8')).private === true;
   } catch {

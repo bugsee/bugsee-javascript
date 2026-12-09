@@ -5,7 +5,7 @@ import {
   FiltersToken,
   resolveFailOnBoolean,
 } from '@bugsee/core';
-import { reportGuarded } from '@bugsee/util';
+import { describeValue, reportGuarded } from '@bugsee/util';
 import type { ActiveSpanStore } from './active-span-store';
 import {
   createPerformanceCaptureProvider,
@@ -98,7 +98,7 @@ export function createPerformanceExtension(
     reportGuarded(
       options.onError,
       new Error(
-        `sanitizeSpans must be a boolean (got ${String(options.sanitizeSpans)}); using true`,
+        `sanitizeSpans must be a boolean (got ${describeValue(options.sanitizeSpans)}); using true`,
       ),
     );
   }

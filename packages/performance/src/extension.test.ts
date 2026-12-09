@@ -574,6 +574,14 @@ describe('createPerformanceExtension — sanitizeSpans is fail-on', () => {
     expect(messages.filter((m) => m.startsWith('sanitizeSpans must be a boolean'))).toHaveLength(1);
   });
 
+  it('a value String() cannot format (a null-prototype object) keeps the sanitizer ON and is reported, never thrown', () => {
+    const { statement, onError } = run(Object.create(null));
+    expect(String(statement)).not.toContain('a@b.com');
+    expect(onError.mock.calls.map((c) => String((c[0] as Error).message))).toEqual([
+      'sanitizeSpans must be a boolean (got [object Object]); using true',
+    ]);
+  });
+
   it('true and absent sanitize silently; boolean false opts out silently', () => {
     for (const on of [true, undefined]) {
       const { statement, onError } = run(on);

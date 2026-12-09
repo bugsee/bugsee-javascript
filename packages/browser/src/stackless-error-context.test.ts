@@ -267,12 +267,65 @@ describe('stacklessFrames', () => {
       class AppError extends Error {}
       const sub = Object.assign(new AppError('x'), { fileName: `${ORIGIN}/s.js`, lineNumber: 1 });
       expect(engineLocationFrame(sub)).toEqual({ file: `${ORIGIN}/s.js`, line: 1 });
-      // Another realm: not `instanceof Error` here, but tagged `[object Error]` by its engine.
-      const foreign = Object.create(null) as Record<string | symbol, unknown>;
-      Object.defineProperty(foreign, Symbol.toStringTag, { value: 'Error' });
-      Object.assign(foreign, { fileName: `${ORIGIN}/f.js`, lineNumber: 2 });
+      // Another realm: not `instanceof Error` here, but tagged `[object Error]` by its engine (no `Symbol.toStringTag` of its own).
+      // (stood in for by a native Error detached from this realm's prototype: same engine tag, not `instanceof Error`)
+      const foreign = Object.assign(Object.setPrototypeOf(new Error('x'), null) as object, {
+        fileName: `${ORIGIN}/f.js`,
+        lineNumber: 2,
+      });
+      expect(foreign instanceof Error).toBe(false);
       expect(engineLocationFrame(foreign)).toEqual({ file: `${ORIGIN}/f.js`, line: 2 });
     });
+
+    it.each([
+      'Error',
+      'DOMException',
+      'Exception',
+    ])('an application object that only SAYS %s (its own Symbol.toStringTag) is no location', (tag) => {
+      const spoof = {
+        [Symbol.toStringTag]: tag,
+        message: 'bad row',
+        fileName: 'payroll-2026.xlsx',
+        filename: 'payroll-2026.xlsx',
+        lineNumber: 12,
+        sourceURL: 'payroll-2026.xlsx',
+        line: 12,
+      };
+      expect(Object.prototype.toString.call(spoof)).toBe(`[object ${tag}]`);
+      expect(engineLocationFrame(spoof)).toBeUndefined();
+      expect(stacklessFrames(spoof, env([]))).toEqual([]);
+    });
+  });
+
+  it.each([
+    0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ])('a JavaScriptCore line of %s is no location (native code answers 0)', (line) => {
+    const error = Object.assign(new Error('x'), { sourceURL: `${ORIGIN}/jsc.js`, line, column: 1 });
+    expect(engineLocationFrame(error)).toBeUndefined();
+  });
+
+  it.each([
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ])('a column of %s is left out, the line kept', (column) => {
+    const jsc = Object.assign(new Error('x'), { sourceURL: `${ORIGIN}/jsc.js`, line: 3, column });
+    expect(engineLocationFrame(jsc)).toEqual({ file: `${ORIGIN}/jsc.js`, line: 3 });
+    const ff = Object.assign(new Error('x'), {
+      fileName: `${ORIGIN}/ff.js`,
+      lineNumber: 4,
+      columnNumber: column,
+    });
+    expect(engineLocationFrame(ff)).toEqual({ file: `${ORIGIN}/ff.js`, line: 4 });
+  });
+
+  it('a revoked proxy (its tag cannot be read) is no location, never a throw', () => {
+    const { proxy, revoke } = Proxy.revocable(new Error('x'), {});
+    revoke();
+    expect(engineLocationFrame(proxy)).toBeUndefined();
   });
 
   it('a throwing location getter yields no frame, never a throw', () => {
@@ -470,5 +523,18 @@ describe("the application's own data never becomes a frame (the whole crash.json
     });
     error.stack = '';
     expect(crashOf(error)).toContain(`${ORIGIN}/ff.js:3:5`);
+  });
+
+  it('a location with a line and no column keeps its line in the trace (the worker signs on it)', () => {
+    const error = Object.assign(new Error('x'), { fileName: `${ORIGIN}/ff.js`, lineNumber: 3 });
+    error.stack = '';
+    const trace = (
+      buildCrashJson(error, {
+        parseStack,
+        handled: false,
+        enrichFrames: createStacklessFrameEnricher(env([])),
+      }).exception.frames ?? []
+    ).map((frame) => frame.trace);
+    expect(trace).toEqual([`at <anonymous> (${ORIGIN}/ff.js:3)`]);
   });
 });

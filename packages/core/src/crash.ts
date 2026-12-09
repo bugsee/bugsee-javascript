@@ -206,10 +206,13 @@ export function stableFrameFile(file: string): string {
 function frameTrace(frame: StackFrame): string {
   const fn = frame.function ?? '<anonymous>';
   const file = frame.file === undefined ? undefined : stableFrameFile(frame.file);
+  // `file:line:col`, `file:line` (an engine location without a column: the line still tells faults in one file apart), or `file`.
   const location =
-    frame.line !== undefined && frame.column !== undefined
-      ? `${file}:${frame.line}:${frame.column}`
-      : (file ?? '<unknown>');
+    frame.line === undefined
+      ? (file ?? '<unknown>')
+      : frame.column === undefined
+        ? `${file}:${frame.line}`
+        : `${file}:${frame.line}:${frame.column}`;
   return `at ${fn} (${location})`;
 }
 
