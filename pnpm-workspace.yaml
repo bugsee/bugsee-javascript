@@ -34,6 +34,9 @@ overrides:
   browserslist@4: ^4.28.7
   # GHSA-q2hr-2g5m-vwhr et al. (via minimatch 10, @stryker-mutator/core); drop when minimatch requires >=5.0.12.
   brace-expansion@5: ^5.0.12
+  # css-what DoS / selector-injection advisories (via css-select 4/6 <- renderkid, svgo); drop when css-select requires >=8.1.0.
+  css-what@6: ^8.1.0
+  css-what@7: ^8.1.0
   # GHSA-j22f-vq7h-c4qm et al. (via svelte 5); drop when svelte requires >=5.9.3.
   devalue@5: ^5.9.3
   # GHSA-qw65-cvwx-89v3 et al. (via ajv 8); drop when ajv requires >=3.1.9.
@@ -46,6 +49,12 @@ overrides:
   js-yaml@4: ^4.3.2
   # GHSA-28wg-ghj8-5hjv (via @size-limit/esbuild); drop when it requires >=5.1.16.
   nanoid@5: ^5.1.16
+  # node-tar symlink/PAX/DoS advisories (via @mapbox/node-pre-gyp <- @vercel/nft); drop when node-pre-gyp requires >=8.0.2.
+  tar@7: ^8.0.2
+  # ws unbounded pong DoS (via miniflare, jsdom); drop when they require >=8.23.0.
+  ws@8: ^8.23.1
+  # minimatch escape()/globparts advisories (via @microsoft/api-extractor, @stryker-mutator/core, readdir-glob); drop when they require >=11.0.8.
+  minimatch@10: ^11.0.8
   # GHSA-86w9-cpqp-85rv et al. (via listhen); drop when listhen requires >=1.4.3.
   node-forge@1: ^1.4.3
   # GHSA-6g55-p6wh-862q et al. (next 15 pins postcss 8.4.31 exactly); drop when next 15 ships >=8.5.23.
