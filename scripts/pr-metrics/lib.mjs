@@ -93,8 +93,12 @@ export function collectCoverage(root) {
   const packages = {};
   for (const dir of packageDirs(root)) {
     const file = join(root, 'packages', dir, 'coverage', 'coverage-final.json');
-    if (existsSync(file))
+    if (!existsSync(file)) continue;
+    try {
       packages[packageName(root, dir)] = summarizeIstanbul(JSON.parse(readFileSync(file, 'utf8')));
+    } catch {
+      // a truncated report (a killed test run) is a package without numbers, not a failed collector
+    }
   }
   return { packages };
 }
@@ -241,8 +245,17 @@ const METRIC_LABEL = {
 
 function renderCoverage(head, base) {
   const total = totalCoverage(head);
-  const baseTotal = base ? totalCoverage(base) : undefined;
+  // A head that lacks packages `main` has is not comparable: a coverage shard that did not report (it died, or its tests failed
+  // and vitest wrote no report) looks the same as a package this PR deleted. Say so, and compare no totals.
+  const missing = base ? Object.keys(base.packages).filter((name) => !head.packages[name]) : [];
+  const incomplete = missing.length > 0 || Object.keys(head.packages).length === 0;
+  const baseTotal = base && !incomplete ? totalCoverage(base) : undefined;
   const lines = ['### Test coverage', ''];
+  if (incomplete)
+    lines.push(
+      "> ⚠️ **This run's coverage report is incomplete** — a coverage shard may not have reported (check the CI run), or this PR removed packages. Totals are not compared with `main`.",
+      '',
+    );
   lines.push('| | Base | Head | Δ | Covered / total |', '|---|--:|--:|--:|--:|');
   for (const metric of COVERAGE_METRICS) {
     const now = percent(total[metric]);
@@ -283,7 +296,9 @@ function renderCoverage(head, base) {
     '|---|--:|--:|--:|--:|',
   ];
   lines.push('');
-  if (interesting.length === 0) {
+  if (names.length === 0) {
+    lines.push('No package reported coverage.');
+  } else if (interesting.length === 0) {
     lines.push(
       `All ${names.length} packages meet the coverage gate (100% statements, functions and lines; ≥ 90% branches) and are unchanged.`,
     );
@@ -295,13 +310,14 @@ function renderCoverage(head, base) {
       ...interesting.map(row),
     );
   }
-  const removed = base
-    ? Object.keys(base.packages)
-        .filter((name) => !head.packages[name])
+  if (missing.length > 0)
+    lines.push(
+      '',
+      `Not in this run's report (removed by this PR, or its shard did not report): ${missing
         .sort()
-    : [];
-  if (removed.length > 0)
-    lines.push('', `Removed from the report: ${removed.map((name) => `\`${name}\``).join(', ')}.`);
+        .map((name) => `\`${name}\``)
+        .join(', ')}.`,
+    );
   lines.push(
     '',
     `<details><summary>All ${names.length} packages</summary>`,

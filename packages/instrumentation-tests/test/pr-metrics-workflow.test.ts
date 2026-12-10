@@ -17,6 +17,7 @@ interface Step {
   run?: string;
   if?: string;
   with?: Record<string, unknown>;
+  'continue-on-error'?: unknown;
   env?: Record<string, string>;
 }
 const stepsOf = (job: { steps: Step[] }): Step[] => job.steps;
@@ -112,21 +113,44 @@ describe('CI ↔ pr-metrics artifact contract', () => {
       path: 'metrics/coverage.json',
     });
     expect(upload!.if).toBe('${{ !cancelled() }}');
+    // informational: neither step can fail the shard, a re-run of it can overwrite its artifact, a missing file is not an error
+    for (const step of [collect, upload!]) expect(step['continue-on-error']).toBe(true);
+    expect(upload!.with).toMatchObject({ overwrite: true, 'if-no-files-found': 'ignore' });
     expect(steps.indexOf(collect)).toBeGreaterThan(
       steps.findIndex((step) => step.run?.includes('test:coverage')),
     );
   });
 
-  it('the build job uploads metrics-size right after the build (every dist exists), before the checks', () => {
+  it('the build job uploads metrics-size as its LAST steps (every dist exists; a collector problem hides no check) and cannot fail it', () => {
     const steps = stepsOf(ci.jobs.typecheck);
     const collect = steps.findIndex((step) => step.run?.includes('cli.mjs collect size'));
     expect(steps[collect]!.run).toContain('--out metrics/size.json');
     expect(collect).toBeGreaterThan(
       steps.findIndex((step) => step.run === 'pnpm exec turbo run build'),
     );
-    expect(collect).toBeLessThan(steps.findIndex((step) => step.run === 'pnpm typecheck'));
+    for (const check of ['pnpm typecheck', 'pnpm check:consumer-types'])
+      expect(collect).toBeGreaterThan(steps.findIndex((step) => step.run === check));
+    expect(collect).toBe(steps.length - 2);
     const [upload] = uploads(ci.jobs.typecheck);
-    expect(upload!.with).toMatchObject({ name: 'metrics-size', path: 'metrics/size.json' });
+    expect(upload).toBe(steps.at(-1));
+    expect(upload!.with).toMatchObject({
+      name: 'metrics-size',
+      path: 'metrics/size.json',
+      overwrite: true,
+      'if-no-files-found': 'ignore',
+    });
+    expect(steps[collect]!['continue-on-error']).toBe(true);
+    expect(upload!['continue-on-error']).toBe(true);
+  });
+
+  it('never comments on an incomplete head: a failed or empty download leaves the existing comment untouched', () => {
+    const job = parse(reader).jobs.comment as { steps: Step[] };
+    const download = stepsOf(job).find((step) => step.name === "Download this run's metrics")!;
+    expect(download.run).not.toContain('|| true');
+    for (const name of ['Render the comment', 'Create or update the comment'])
+      expect(stepsOf(job).find((step) => step.name === name)!.if).toBe(
+        "steps.head.outputs.ok == 'true'",
+      );
   });
 
   it('the reader downloads exactly the artifacts the jobs upload (the metrics-* family), for the PR run and the main baseline', () => {

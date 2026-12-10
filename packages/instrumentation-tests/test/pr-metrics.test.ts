@@ -101,6 +101,16 @@ describe('collectCoverage', () => {
     expect(packages['@bugsee/alpha-pkg']!.statements).toEqual({ covered: 1, total: 1 });
   });
 
+  it('a truncated coverage-final.json skips that package instead of throwing', () => {
+    const root = tmp();
+    const file = { '/x.ts': { s: { '0': 1 }, statementMap: { '0': { start: { line: 1 } } } } };
+    write(join(root, 'packages/ok/package.json'), { name: '@bugsee/ok' });
+    write(join(root, 'packages/ok/coverage/coverage-final.json'), file);
+    write(join(root, 'packages/cut/package.json'), { name: '@bugsee/cut' });
+    write(join(root, 'packages/cut/coverage/coverage-final.json'), '{"/x.ts": {"s": ');
+    expect(Object.keys(collectCoverage(root).packages)).toEqual(['@bugsee/ok']);
+  });
+
   it('a workspace without packages/ yields an empty report', () => {
     expect(collectCoverage(tmp())).toEqual({ packages: {} });
   });
@@ -314,8 +324,26 @@ describe('renderComment', () => {
       '| `@bugsee/a` | 90.00% (-10.00 pp) | 100.00% (±0) | 100.00% (±0) | 100.00% (±0) |',
     );
     expect(text).toContain('| `@bugsee/new` _(new)_ | 100.00% (—)');
-    expect(text).toContain('Removed from the report: `@bugsee/gone`.');
-    expect(text).toContain('| Statements | 100.00% | 93.33% | -6.67 pp | 14 / 15 |');
+    expect(text).toContain(
+      "Not in this run's report (removed by this PR, or its shard did not report): `@bugsee/gone`.",
+    );
+    expect(text).toContain('report is incomplete');
+    // a head that lacks packages is not comparable: no totals delta, which would read as a collapse
+    expect(text).toContain('| Statements | — | 93.33% | — | 14 / 15 |');
+  });
+
+  it('coverage: a head with no package at all warns instead of passing as 100%', () => {
+    const text = renderComment({ head: { coverage: { packages: {} } } });
+    expect(text).toContain('report is incomplete');
+    expect(text).toContain('No package reported coverage.');
+    expect(text).not.toContain('meet the coverage gate');
+  });
+
+  it('coverage: a complete head carries no warning', () => {
+    const both = { packages: { '@bugsee/a': full(10) } };
+    const text = renderComment({ head: { coverage: both }, base: { coverage: both } });
+    expect(text).not.toContain('incomplete');
+    expect(text).not.toContain("Not in this run's report");
   });
 
   it('coverage: only the GATE decides what is below par: branches at 90% or more are fine, 100% is required elsewhere', () => {

@@ -268,8 +268,18 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
     'coverage/Upload coverage metrics': '${{ !cancelled() }}',
   };
 
+  // The PR-metrics steps (pr-metrics.yml) run no check: a failure there (artifact storage down, a malformed report) must not fail the
+  // gate, so they alone may `continue-on-error`. Anything else may not.
+  const ALLOWED_CONTINUE_ON_ERROR = [
+    'coverage/Collect coverage metrics',
+    'coverage/Upload coverage metrics',
+    'typecheck/Collect package size metrics',
+    'typecheck/Upload package size metrics',
+  ];
+
   it('no job or step can pass without running: no continue-on-error, no condition but the listed ones', () => {
     const { jobs } = workflow();
+    const tolerant: string[] = [];
     const conditions: Record<string, string> = {};
     for (const [id, job] of Object.entries(jobs)) {
       expect(job['continue-on-error'], `${id}: continue-on-error`).toBeUndefined();
@@ -278,10 +288,14 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
       else expect(job.if, `${id}: a job-level if`).toBeUndefined();
       for (const step of job.steps) {
         const label = `${id}/${step.name ?? step.uses ?? step.run}`;
-        expect(step['continue-on-error'], `${label}: continue-on-error`).toBeUndefined();
+        if (step['continue-on-error'] !== undefined) {
+          expect(step['continue-on-error'], `${label}: continue-on-error`).toBe(true);
+          tolerant.push(label);
+        }
         if (step.if !== undefined) conditions[label] = step.if;
       }
     }
+    expect(tolerant.sort()).toEqual(ALLOWED_CONTINUE_ON_ERROR);
     expect(conditions).toEqual(ALLOWED_STEP_IFS);
   });
 

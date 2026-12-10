@@ -77,8 +77,15 @@ jobs:
 
       - name: Download this run's metrics
         if: steps.pr.outputs.number != ''
-        # A run whose jobs produced no artifact (e.g. it failed before them) simply has nothing: the comment says "not available".
-        run: gh run download "$RUN_ID" --repo "$REPO" --pattern 'metrics-*' --dir metrics/head || true
+        id: head
+        # No artifacts (the run died before its jobs uploaded any) or a failed download means there is nothing trustworthy to say: the
+        # comment is then left exactly as it is, never overwritten with a partial or empty report.
+        run: |
+          if gh run download "$RUN_ID" --repo "$REPO" --pattern 'metrics-*' --dir metrics/head; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no metrics artifacts for run $RUN_ID; leaving the comment unchanged"
+          fi
 
       # The baseline: the latest successful CI run on `main`. None yet (or expired artifacts) means absolute numbers only.
       - name: Download the baseline from main
@@ -94,7 +101,7 @@ jobs:
           fi
 
       - name: Render the comment
-        if: steps.pr.outputs.number != ''
+        if: steps.head.outputs.ok == 'true'
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
@@ -104,7 +111,7 @@ jobs:
 
       # One comment per pull request, found by its hidden marker and updated in place on every push.
       - name: Create or update the comment
-        if: steps.pr.outputs.number != ''
+        if: steps.head.outputs.ok == 'true'
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
