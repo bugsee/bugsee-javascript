@@ -23,8 +23,11 @@ allowBuilds:
   workerd: true
 
 # Security floors for TRANSITIVE dev/test dependencies (Dependabot alerts). None of these reach a published
-# package's own dependencies, so they only change what this monorepo installs. Each stays within the major
-# its dependents ask for; drop an entry once the upstream dependent requires the patched version itself.
+# package's own dependencies, so they only change what this monorepo installs. Where the patched release is
+# only on a newer major (css-what 8, minimatch 11) the bump is deliberate and the call sites were checked; drop an
+# entry once the upstream dependent requires the patched version itself.
+# NOT overridden: tar@7 (node-tar advisories are fixed only in 8.x, but @mapbox/node-pre-gyp 2.0.3 pipes into
+# tar 7's stream-style extract(), which tar 8 turned into a Promise). Revisit once node-pre-gyp ships the tar 8 port.
 overrides:
   # GHSA-4x5r-pxfx-6jf8 (via @stryker-mutator/instrumenter ~7.29.0 and the babel plugins' auto-installed peer); drop when they resolve >=7.29.1.
   '@babel/core@7': ^7.29.6
@@ -49,8 +52,6 @@ overrides:
   js-yaml@4: ^4.3.2
   # GHSA-28wg-ghj8-5hjv (via @size-limit/esbuild); drop when it requires >=5.1.16.
   nanoid@5: ^5.1.16
-  # node-tar symlink/PAX/DoS advisories (via @mapbox/node-pre-gyp <- @vercel/nft); drop when node-pre-gyp requires >=8.0.2.
-  tar@7: ^8.0.2
   # ws unbounded pong DoS (via miniflare, jsdom); drop when they require >=8.23.0.
   ws@8: ^8.23.1
   # minimatch escape()/globparts advisories (via @microsoft/api-extractor, @stryker-mutator/core, readdir-glob); drop when they require >=11.0.8.
