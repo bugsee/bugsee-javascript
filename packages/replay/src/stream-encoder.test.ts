@@ -161,7 +161,7 @@ describe('createReplayStreamEncoder', () => {
       ev(FULL, 1),
       ...Array.from({ length: 3000 }, (_, i) => ev(INC, 2 + i, { pad: `${i}-${'x'.repeat(100)}` })),
     ];
-    const session = createReplayStreamEncoder().begin({ start: undefined, end: 9 });
+    const session = createReplayStreamEncoder().begin({ start: undefined, end: 10_000 });
     const chunks: Uint8Array[] = [];
     let beforeEnd = 0;
     for (const e of events) {
@@ -184,7 +184,7 @@ describe('createReplayStreamEncoder', () => {
   it('a base whose FullSnapshot cannot be serialized leaves no half base: later events stay orphans', () => {
     const cyclic: Record<string, unknown> = { type: 2, timestamp: 1 };
     cyclic.self = cyclic;
-    const session = createReplayStreamEncoder().begin({ start: undefined, end: 9 });
+    const session = createReplayStreamEncoder().begin({ start: undefined, end: 10_000 });
     session.write(new CaptureDataEntryBase('replay', 1, ev(META, 1)));
     expect(() => session.write(new CaptureDataEntryBase('replay', 1, cyclic))).toThrow();
     expect(session.write(new CaptureDataEntryBase('replay', 2, ev(INC, 2)))).toEqual([]);
@@ -204,7 +204,7 @@ describe('createReplayStreamEncoder', () => {
   });
 
   it('end() twice and write() after end() do not throw or duplicate output', () => {
-    const session = createReplayStreamEncoder().begin({ start: undefined, end: 9 });
+    const session = createReplayStreamEncoder().begin({ start: undefined, end: 10_000 });
     session.write(new CaptureDataEntryBase('replay', 1, ev(META, 1)));
     session.write(new CaptureDataEntryBase('replay', 1, ev(FULL, 1)));
     const first = session.end();
@@ -219,5 +219,37 @@ describe('createReplayStreamEncoder', () => {
       end: 1000,
     });
     expect(decode(bytes)[2]).toEqual({ type: 3, data: {} });
+  });
+
+  describe('late events (after the plan end)', () => {
+    // The read-back of a report that was assembled before the recorder existed (#356): its opening snapshot is stamped
+    // AFTER the window's end, where the viewer (position <= manifest end, rrweb applies only events before its baseline)
+    // would never reach it.
+    const plan = { start: 0, end: 5000 };
+
+    it('writes a late base at end - 1, order kept', () => {
+      const { bytes } = encode([ev(META, 5400), ev(FULL, 5402), ev(INC, 5500)], plan);
+      expect(shape(decode(bytes))).toEqual(['4@4999', '2@4999', '3@4999']);
+    });
+
+    it('leaves an event AT the end, and every normal window, byte-identical', () => {
+      const events = [ev(META, 100), ev(FULL, 100), ev(INC, 4999), ev(INC, 5000)];
+      expect(decode(encode(events, plan).bytes)).toEqual(events);
+      expect(encode(events, plan).bytes).toEqual(encode(events, { start: 0, end: 10_000 }).bytes);
+    });
+
+    it('never goes backwards: an earlier event at the end keeps the later ones from dropping below it', () => {
+      const { bytes } = encode(
+        [ev(META, 4000), ev(FULL, 4000), ev(INC, 5000), ev(INC, 5200)],
+        plan,
+      );
+      expect(shape(decode(bytes))).toEqual(['4@4000', '2@4000', '3@5000', '3@5000']);
+    });
+
+    it('clamps a late event nested in the payload only through the event timestamp (the payload is untouched)', () => {
+      const late = { ...ev(INC, 6000), data: { n: 'x', timestamp: 6000 } };
+      const { bytes } = encode([ev(META, 1), ev(FULL, 1), late], plan);
+      expect(decode(bytes)[2]).toEqual({ ...late, timestamp: 4999 });
+    });
   });
 });

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import type { LockManagerLike } from '@bugsee/browser-utils';
 import {
   ArrayIsArray,
+  gunzipSync,
   JSONParse,
   JSONStringify,
   ObjectSetPrototypeOf,
@@ -594,5 +595,45 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     await reported;
     expect(replayOf(puts[0])).toBe('R:1');
     expect(onError).toHaveBeenCalledWith(expect.any(SyntaxError));
+  });
+
+  it('writes the read-back replay inside the report window: no event after manifest.time.end (the viewer never reaches one)', async () => {
+    pendingGate();
+    let now = NOW;
+    const { client, puts, core } = await boot({
+      clock: { wallNow: () => now, monotonicNow: () => now },
+    });
+    const real = await vi.importActual<typeof import('@bugsee/replay')>('@bugsee/replay');
+    registerReplay.mockImplementation(
+      (_c: unknown, _files: unknown, o: { streamEncoders?: { replay?: unknown } }) => {
+        (o.streamEncoders as { replay: unknown }).replay = real.createReplayStreamEncoder();
+        now = NOW + 500; // the chunk arrives half a second after the report froze its window
+        const emit = (type: number, at: number) =>
+          client.captureAggregator.addEntry(
+            new core.CaptureDataEntryBase(
+              'replay',
+              at,
+              { type, timestamp: at, data: {} },
+              type === 2,
+            ),
+          );
+        emit(4, NOW + 500);
+        emit(2, NOW + 501);
+        return { checkout: vi.fn() };
+      },
+    );
+    const reported = client.logException(new Error('early'));
+    gate.release();
+    await reported;
+    const files = unzipSync(puts[0] as Uint8Array);
+    const manifest = JSONParse(strFromU8(files['manifest.json'] as Uint8Array)) as {
+      time: { start: number; end: number };
+    };
+    const events = JSONParse(strFromU8(gunzipSync(files['replay.bin'] as Uint8Array))) as {
+      type: number;
+      timestamp: number;
+    }[];
+    expect(events.map((e) => e.type)).toEqual([4, 2]);
+    for (const e of events) expect(e.timestamp).toBeLessThan(manifest.time.end);
   });
 });
