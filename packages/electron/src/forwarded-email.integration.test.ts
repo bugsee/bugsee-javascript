@@ -198,7 +198,7 @@ describe('a forwarded report keeps the email its renderer settled', () => {
       [
         'an `after` that breaks a field',
         (request) => {
-          (request.report as unknown as { labels: unknown }).labels = 5;
+          (request as unknown as { source: unknown }).source = { type: 5 }; // fatal: assembly cannot take it, so a NEW object is sent
         },
       ],
       [

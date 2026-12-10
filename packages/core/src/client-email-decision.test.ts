@@ -135,10 +135,7 @@ describe('email decision marking', () => {
   });
 
   it('the mark follows the request into the new object an async `after` makes the pipeline send', async () => {
-    const { client, seen } = setup((request) => {
-      delete request.report.email;
-      return request;
-    });
+    const { client, seen } = setup();
     client.setUserIdentifier('u@example.com');
     client.setReportHandler({
       before: (request: ReportingRequest) => {
