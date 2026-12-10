@@ -1,6 +1,8 @@
 node_modules/
 dist/
 coverage/
+# PR-metrics output (scripts/pr-metrics): written by `pnpm ci:local` and the CI jobs, never committed
+/metrics/
 .turbo/
 .stryker-tmp/
 reports/

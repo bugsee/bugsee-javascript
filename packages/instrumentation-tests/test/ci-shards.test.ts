@@ -262,6 +262,10 @@ describe('CI shards (.github/workflows/ci.yml)', () => {
   const ALLOWED_STEP_IFS: Readonly<Record<string, string>> = {
     "e2e-suite/Install Playwright's browsers (${{ matrix.browsers }})": "matrix.browsers != ''", // a shard that launches none
     'e2e-suite/Release the harness ports': 'always()', // cleanup, also after a failure
+    // PR metrics (pr-metrics.yml): report this shard's coverage even when a threshold failed. They run MORE often, never less, and
+    // cannot mask a failure: the test step above still fails the job.
+    'coverage/Collect coverage metrics': '${{ !cancelled() }}',
+    'coverage/Upload coverage metrics': '${{ !cancelled() }}',
   };
 
   it('no job or step can pass without running: no continue-on-error, no condition but the listed ones', () => {

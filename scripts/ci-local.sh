@@ -89,12 +89,14 @@ step "Publishable packages" pnpm check:publishable
 step "Runtime @bugsee imports are declared dependencies" pnpm check:runtime-deps
 # job `typecheck`
 step "Build (turbo)" pnpm exec turbo run build $FORCE
+step "Collect package size metrics" node scripts/pr-metrics/cli.mjs collect size --out metrics/size.json
 step "Typecheck (tsc)" pnpm typecheck
 step "Strict consumer types" pnpm check:consumer-types
 step "Dist survives source-map-comment stripping" bash -c 'pnpm --filter @bugsee/rrweb build && pnpm check:dist-sourcemaps'
 step "Published builds share one core" bash -c 'pnpm check:dist-inlining && pnpm --filter @bugsee/instrumentation-tests test:dist'
 # job `coverage` (every shard)
 step "Test + per-package coverage gate (vitest)" pnpm exec turbo run test:coverage $FORCE
+step "Collect coverage metrics" node scripts/pr-metrics/cli.mjs collect coverage --out metrics/coverage.json
 # job `harness-unit`. The workflow step sets BUGSEE_REQUIRE_OTEL3=1: on Node 22 the otel3-compat suite must RUN, and a too-old Node
 # fails it rather than skipping it silently. A step's env is compared too (ci-local-drift.test.ts).
 step "Harness unit tests (vitest)" env BUGSEE_REQUIRE_OTEL3=1 pnpm exec turbo run test:unit $FORCE
