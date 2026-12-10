@@ -23,7 +23,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.babel7.json",
     "test": "vitest run && BABEL_MAJOR=7 vitest run",
     "test:coverage": "vitest run --coverage && BABEL_MAJOR=7 vitest run --coverage"
   },
@@ -36,7 +36,8 @@
     "@babel/plugin-syntax-typescript": "^8.0.0",
     "babel7-core": "npm:@babel/core@^7.29.6",
     "babel7-plugin-syntax-jsx": "npm:@babel/plugin-syntax-jsx@^7.28.6",
-    "babel7-plugin-syntax-typescript": "npm:@babel/plugin-syntax-typescript@^7.28.6"
+    "babel7-plugin-syntax-typescript": "npm:@babel/plugin-syntax-typescript@^7.28.6",
+    "babel7-types": "npm:@types/babel__core@^7.20.5"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",

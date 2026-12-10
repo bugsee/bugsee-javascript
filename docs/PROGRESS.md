@@ -18,7 +18,7 @@ differences found by running the suite: (1) plugins must be FUNCTIONS (a pre-bui
 pass `() => instance`); (2) `@babel/plugin-syntax-typescript` dropped `isTSX` (TSX = jsx + typescript syntax
 plugins; test helper `tsxSyntaxPlugins` branches on the major); (3) typings renamed `PluginObj` to `PluginObject`,
 so the emitted `.d.ts` now returns a structural `{ name; visitor: Visitor<…> }` (verified to type-check, with
-`skipLibCheck: false`, against `@types/babel__core` 7 and `@babel/core` 8's own types). Test matrix: devDeps are
+`skipLibCheck: false`, against `@types/babel__core` 7 and `@babel/core` 8's own types; `pnpm typecheck` now also compiles `tsconfig.babel7.json`, mapping `@babel/core` to a `babel7-types` alias, so the Babel 7 typings stay guarded). Test matrix: devDeps are
 Babel 8 (`@babel/core`, `plugin-syntax-jsx`, `plugin-syntax-typescript`) plus `babel7-*` npm aliases of Babel 7;
 `vitest.config.ts` aliases `@babel/*` to them when `BABEL_MAJOR=7`; `test` and `test:coverage` run both majors
 (100% / 100% on each), and a `babel matrix` test asserts the run really is the selected major. No other package in

@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
 // Babel matrix: the plugin declares `@babel/core` `^7 || ^8`, so the suite runs twice — default Babel 8
-// (the `@babel/*` devDependencies) and BABEL_MAJOR=7 (the `babel7-*` aliases, see src/babel-under-test.ts).
+// (the `@babel/*` devDependencies) and BABEL_MAJOR=7 (the `babel7-*` aliases, see test/babel-under-test.ts).
 const babel7 = process.env.BABEL_MAJOR === '7';
 
 // Coverage gate: 100% line/functions/statements, >=90% branch.
@@ -31,12 +31,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      exclude: [
-        'src/babel-under-test.ts',
-        'src/**/*.test.ts',
-        'src/**/*.test-d.ts',
-        'src/**/*.d.ts',
-      ],
+      exclude: ['src/**/*.test.ts', 'src/**/*.test-d.ts', 'src/**/*.d.ts'],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
   },

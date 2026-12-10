@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { syntaxJsx, transformSync } from './babel-under-test';
+import { syntaxJsx, transformSync } from '../test/babel-under-test';
 import componentAnnotatePlugin from './index';
 
 /**

@@ -6,7 +6,7 @@ import {
   transformSync,
   tsxSyntaxPlugins,
   version,
-} from './babel-under-test';
+} from '../test/babel-under-test';
 import componentAnnotatePlugin from './index';
 
 function transform(code: string): string {
