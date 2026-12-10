@@ -536,9 +536,11 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * after about 70 s or longer: each request can itself take up to 30 s to time out, and a failure at the upload step
    * after the session step succeeded adds its own back-off. That is by design. Do not `await` it on a path a user is
    * waiting on (an error handler, a request, a navigation): call it without awaiting, or race it against your own
-   * deadline. A bounded `stop(timeout)` that gives up ends the retries: the promise then settles once stop's deadline
-   * has passed and any attempt on the wire has finished (at once for a refused connection); `flush(timeout)` only
-   * bounds your own wait and does not end them. The same applies to `upload()` and to `send()` of `prepareUpload()`.
+   * deadline. A bounded `stop(timeout)` returns `false` at its deadline and then stops further retries; it does not abort a
+   * request already on the wire. This promise then settles once any attempt on the wire has finished (at once for a
+   * refused connection); `flush(timeout)` only bounds your own wait and does not end the retries. Where a durable queue
+   * keeps a copy (Node, Bun, browser), an `{ ok: false }` result carries `retained: true` and the next launch uploads
+   * it, so do not report the same error again. The same applies to `upload()` and to `send()` of `prepareUpload()`.
    *
    * In a client that uploads itself, the final failure is not reported through `onError`, apart from the collector
    * disabling the SDK (reported once) and storage errors (a bundle or marker that could not be stored, including the
