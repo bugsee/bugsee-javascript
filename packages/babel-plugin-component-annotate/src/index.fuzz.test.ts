@@ -1,6 +1,6 @@
-import { transformSync } from '@babel/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import { syntaxJsx, transformSync } from '../test/babel-under-test';
 import componentAnnotatePlugin from './index';
 
 /**
@@ -22,7 +22,7 @@ const MANUAL = 'ManuallyPinned';
 
 const transform = (code: string): string =>
   transformSync(code, {
-    plugins: ['@babel/plugin-syntax-jsx', componentAnnotatePlugin],
+    plugins: [syntaxJsx, componentAnnotatePlugin],
     configFile: false,
     babelrc: false,
   })?.code ?? '';
@@ -30,7 +30,7 @@ const transform = (code: string): string =>
 /** The same babel run WITHOUT our plugin — the differential baseline (parse + reprint only). */
 const baseline = (code: string): string =>
   transformSync(code, {
-    plugins: ['@babel/plugin-syntax-jsx'],
+    plugins: [syntaxJsx],
     configFile: false,
     babelrc: false,
   })?.code ?? '';

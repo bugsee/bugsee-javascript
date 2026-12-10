@@ -1,7 +1,23 @@
 import { defineConfig } from 'vitest/config';
 
+// Babel matrix: the plugin declares `@babel/core` `^7 || ^8`, so the suite runs twice — default Babel 8
+// (the `@babel/*` devDependencies) and BABEL_MAJOR=7 (the `babel7-*` aliases, see test/babel-under-test.ts).
+const babel7 = process.env.BABEL_MAJOR === '7';
+
 // Coverage gate: 100% line/functions/statements, >=90% branch.
 export default defineConfig({
+  resolve: {
+    alias: babel7
+      ? [
+          { find: /^@babel\/core$/, replacement: 'babel7-core' },
+          { find: /^@babel\/plugin-syntax-jsx$/, replacement: 'babel7-plugin-syntax-jsx' },
+          {
+            find: /^@babel\/plugin-syntax-typescript$/,
+            replacement: 'babel7-plugin-syntax-typescript',
+          },
+        ]
+      : [],
+  },
   test: {
     // The runner is far slower than a dev machine — roughly 7-18x under coverage instrumentation — and
     // this repo has legitimately heavy suites (IndexedDB queues, property tests, CPU profiling, linearity

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": false,
+    "paths": {
+      "@babel/core": ["./node_modules/babel7-types"]
+    }
+  },
+  "include": ["src/index.ts", "test/types-babel7.check.ts"],
+  "exclude": []
+}

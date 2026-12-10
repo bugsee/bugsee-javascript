@@ -1,4 +1,4 @@
-import type { types as BabelTypes, NodePath, PluginObj, PluginPass } from '@babel/core';
+import type { types as BabelTypes, NodePath, PluginPass, Visitor } from '@babel/core';
 
 // @bugsee/babel-plugin-component-annotate. Annotates each HOST (lowercase-
 // tag) JSX element with `data-bugsee-component="<ComponentName>"` — the name of the enclosing framework
@@ -69,7 +69,13 @@ function hasAttribute(node: BabelTypes.JSXOpeningElement): boolean {
  *  our stack. Intersecting rather than redeclaring keeps the visitor signatures assignable to babel's. */
 type AnnotateState = PluginPass & { bugseeComponentStack?: string[] };
 
-export default function componentAnnotatePlugin(babel: { types: typeof BabelTypes }): PluginObj {
+// The return type is spelled structurally on purpose: Babel 7's typings call it `PluginObj`, Babel 8's call
+// it `PluginObject`, and a declaration naming either would fail type-checking against the other major.
+// `{ name, visitor: Visitor }` is assignable to both.
+export default function componentAnnotatePlugin(babel: { types: typeof BabelTypes }): {
+  name: string;
+  visitor: Visitor<AnnotateState>;
+} {
   const t = babel.types;
 
   /**
