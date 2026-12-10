@@ -199,3 +199,63 @@ describe('createBunServeInterceptor: the patched serve is never the user frame',
     expect(frames.slice(patch).find((f) => f.user === true)?.data?.member, shown).toBe('appServes');
   });
 });
+
+describe('createBunServeInterceptor — uninstall order with a foreign wrapper (issue #338)', () => {
+  const setup = () => {
+    const { client, startTransaction } = fakeClient(createNodeRequestContextStore());
+    const { host, served } = fakeBunHost();
+    const ic = createBunServeInterceptor({
+      target: host,
+      getClient: () => client,
+      newContextId: () => 'cid',
+      shouldReport: () => true,
+    });
+    return { host, served, ic, startTransaction };
+  };
+  const foreignWrap = (host: ReturnType<typeof fakeBunHost>['host'], calls: string[]) => {
+    const prev = host.Bun.serve;
+    const wrapped = ((opts: never) => {
+      calls.push('foreign');
+      return prev(opts);
+    }) as unknown as typeof host.Bun.serve;
+    host.Bun.serve = wrapped;
+    return wrapped;
+  };
+
+  it('does not clobber a foreign wrapper installed after ours, and goes inert', async () => {
+    const { host, served, ic, startTransaction } = setup();
+    ic.install();
+    const calls: string[] = [];
+    const foreign = foreignWrap(host, calls);
+    ic.uninstall();
+    expect(host.Bun.serve).toBe(foreign);
+    const handler = vi.fn(async () => ({ status: 200 }));
+    host.Bun.serve({ port: 0, fetch: handler } as never);
+    expect(calls).toEqual(['foreign']);
+    // Our leftover layer passes the options through untouched: the handler is not wrapped.
+    expect(served[0]?.fetch).toBe(handler);
+    await served[0]?.fetch?.(makeReq('GET', '/x'));
+    expect(startTransaction).not.toHaveBeenCalled();
+  });
+
+  it('restores the original serve when nothing was layered on top', () => {
+    const { host, ic } = setup();
+    const serve = host.Bun.serve;
+    ic.install();
+    expect(host.Bun.serve).not.toBe(serve);
+    ic.uninstall();
+    expect(host.Bun.serve).toBe(serve);
+  });
+
+  it('a reinstall after a skipped restore instruments again', async () => {
+    const { host, served, ic, startTransaction } = setup();
+    ic.install();
+    foreignWrap(host, []);
+    ic.uninstall();
+    ic.install();
+    host.Bun.serve({ port: 0, fetch: async () => ({ status: 200 }) } as never);
+    await served[0]?.fetch?.(makeReq('GET', '/x'));
+    expect(startTransaction).toHaveBeenCalledTimes(1);
+    ic.uninstall();
+  });
+});
