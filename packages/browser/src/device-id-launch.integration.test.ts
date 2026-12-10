@@ -114,4 +114,61 @@ describe('device id launch integration', () => {
     );
     expect(internals?.deviceId).toBe(VALID_ID);
   });
+
+  it('persist:false opens no IndexedDB at all (device id, bundle queue, markers, capture) and keeps the id in localStorage', async () => {
+    const open = vi.fn(() => {
+      throw new Error('indexedDB.open must not be called under persist:false');
+    });
+    const idb = { open } as unknown as IDBFactory;
+    const hadIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: idb,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const local = fakeLocalStorage();
+      const { win } = fakeWindow();
+      const { internals, client } = await launchCore('tok', {
+        transport: okTransport(),
+        window: win as Window,
+        carrier: {},
+        systemProbe: probe,
+        deviceIdEnv: { localStorage: local, cookie: fakeCookie() },
+        indexedDB: idb,
+        persist: false,
+      });
+      const id = internals?.deviceId as string;
+      expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(local.getItem('bugsee.device_id')).toBe(id);
+      expect(open).not.toHaveBeenCalled();
+      await client?.stop?.();
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      if (hadIdb) Object.defineProperty(globalThis, 'indexedDB', hadIdb);
+      else Reflect.deleteProperty(globalThis, 'indexedDB');
+    }
+  });
+
+  it('persist:true still stores the device id in IndexedDB', async () => {
+    const stored: string[] = [];
+    const idb = fakeAsyncStore();
+    const writeSpy = vi.spyOn(idb, 'write').mockImplementation(async (v) => {
+      stored.push(v);
+    });
+    const { win } = fakeWindow();
+    const { internals } = await launchCore('tok', {
+      transport: okTransport(),
+      window: win as Window,
+      carrier: {},
+      systemProbe: probe,
+      deviceIdEnv: { localStorage: fakeLocalStorage(), cookie: fakeCookie(), indexedDB: idb },
+      persist: true,
+      recover: false,
+      captureStore: undefined,
+      bundleStore: undefined,
+    });
+    expect(writeSpy).toHaveBeenCalledWith(internals?.deviceId);
+    expect(stored).toHaveLength(1);
+  });
 });

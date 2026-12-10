@@ -206,6 +206,63 @@ describe('generateDeviceId', () => {
 });
 
 describe('resolveBrowserDeviceId', () => {
+  it('durable:false generates an id and touches only localStorage and the cookie', async () => {
+    const local = fakeLocalStorage();
+    const cookie = fakeCookie();
+    const cookieStore = fakeAsyncStore();
+    const idb = fakeAsyncStore();
+    const cache = fakeAsyncStore();
+    const spies = [cookieStore, idb, cache].map((st) => ({
+      read: vi.spyOn(st, 'read'),
+      write: vi.spyOn(st, 'write'),
+    }));
+
+    const id = await resolveBrowserDeviceId(
+      env({ localStorage: local, cookie, cookieStore, indexedDB: idb, cache, durable: false }),
+    );
+
+    expect(id).toBe(VALID_ID_2);
+    expect(local.getItem('bugsee.device_id')).toBe(VALID_ID_2);
+    expect(cookie.get()).toBe(VALID_ID_2);
+    for (const s of spies) {
+      expect(s.read).not.toHaveBeenCalled();
+      expect(s.write).not.toHaveBeenCalled();
+    }
+  });
+
+  it('durable:false ignores a value held only by an async store and heals sync stores from sync ones', async () => {
+    const idb = fakeAsyncStore(VALID_ID);
+    const readSpy = vi.spyOn(idb, 'read');
+    const id = await resolveBrowserDeviceId(
+      env({
+        localStorage: fakeLocalStorage(),
+        cookie: fakeCookie(),
+        indexedDB: idb,
+        durable: false,
+      }),
+    );
+    expect(id).toBe(VALID_ID_2);
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(idb.value()).toBe(VALID_ID);
+  });
+
+  it('durable:false with a stored sync id returns it without touching async stores', async () => {
+    const idb = fakeAsyncStore();
+    const writeSpy = vi.spyOn(idb, 'write');
+    const id = await resolveBrowserDeviceId(
+      env({
+        localStorage: fakeLocalStorage({ 'bugsee.device_id': VALID_ID }),
+        cookie: fakeCookie(),
+        indexedDB: idb,
+        durable: false,
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(id).toBe(VALID_ID);
+    expect(writeSpy).not.toHaveBeenCalled();
+  });
+
   it('generates and writes to all stores when none have a value', async () => {
     const local = fakeLocalStorage();
     const cookie = fakeCookie();

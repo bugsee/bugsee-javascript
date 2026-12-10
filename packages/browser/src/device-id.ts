@@ -49,6 +49,11 @@ export interface DeviceIdEnv {
   getRandomValues?: (bytes: Uint8Array) => Uint8Array;
   /** When true, `location.protocol === 'https:'` gates the Secure cookie flag. */
   isSecureContext?: boolean;
+  /**
+   * Default true. False (`persist: false`) skips every async store (IndexedDB, Cache API, Cookie Store): no
+   * database is opened or created; only localStorage and the cookie hold the id.
+   */
+  durable?: boolean;
 }
 
 let cachedDeviceId: string | undefined;
@@ -225,6 +230,7 @@ async function healStores(env: DeviceIdEnv, canonical: string): Promise<void> {
   const cookie = readCookie(env);
   if (cookie !== canonical) writeCookie(env, canonical);
 
+  if (env.durable === false) return;
   const cookieStore = await readCookieStore(env);
   if (cookieStore !== canonical) await writeCookieStore(env, canonical);
 
@@ -244,11 +250,10 @@ async function resolveOnce(env: DeviceIdEnv): Promise<string> {
     return syncCanonical;
   }
 
-  const [fromCookieStore, fromIdb, fromCache] = await Promise.all([
-    readCookieStore(env),
-    readIndexedDB(env),
-    readCacheStore(env),
-  ]);
+  const [fromCookieStore, fromIdb, fromCache] =
+    env.durable === false
+      ? [undefined, undefined, undefined]
+      : await Promise.all([readCookieStore(env), readIndexedDB(env), readCacheStore(env)]);
   const canonical = pickCanonical(undefined, undefined, fromCookieStore, fromIdb, fromCache);
   if (canonical !== undefined) {
     await healStores(env, canonical);

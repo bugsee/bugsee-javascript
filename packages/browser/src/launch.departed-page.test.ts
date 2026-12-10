@@ -265,7 +265,9 @@ describe('the default transport of a launch: a refusal is told to onError', () =
         systemMetricsSampler: () => [],
         captureNetwork: false,
         replay: false,
-        persist: false,
+        persist: true, // the device id only opens its IndexedDB store when persistence is on
+        recover: false,
+        indexedDB: new IDBFactory(),
         deviceIdEnv: {
           localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
           cookie: { get: () => undefined, set: () => {} },
