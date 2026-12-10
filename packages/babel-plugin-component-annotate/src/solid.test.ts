@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { transformSync } from '../test/babel-under-test';
+import { syntaxJsx, transformSync } from '../test/babel-under-test';
 import componentAnnotatePlugin from './index';
 
 // Issue #353: with the REAL `babel-preset-solid` (dom-expressions) in the pipeline, the plugin used to add
@@ -54,5 +54,68 @@ describe('with babel-preset-solid (real Solid transform)', () => {
     const out = solid('function A(){ return <div data-bugsee-component="Manual"><i /></div>; }');
     expect(out.match(/data-bugsee-component/g)?.length).toBe(2);
     expect(out).toContain('data-bugsee-component=Manual');
+  });
+});
+
+describe('components defined INSIDE a JSX tree keep their own name (React and Solid)', () => {
+  const inner =
+    'function Outer(){ return <div>{(() => { const Inner = () => <b/>; return <Inner/>; })()}<i/></div>; }';
+
+  it('React: an inline component inside a JSX expression owns its own elements', () => {
+    const out = transformSync(inner, {
+      plugins: [syntaxJsx, componentAnnotatePlugin],
+      configFile: false,
+      babelrc: false,
+    })?.code;
+    expect(out).toContain('<b data-bugsee-component="Inner"');
+    expect(out).toContain('<i data-bugsee-component="Outer"');
+    expect(out).toContain('<div data-bugsee-component="Outer"');
+  });
+
+  it('Solid: the same, plus a named render-prop function (<For>{function Row(){…}}</For>)', () => {
+    const out = solid(`${inner}
+      function List(){ return <ul><For each={[1]}>{function Row(){ return <li/>; }}</For><hr/></ul>; }`);
+    expect(out).toContain('<b data-bugsee-component=Inner>');
+    expect(out).toContain('<i data-bugsee-component=Outer>');
+    expect(out).toContain('<li data-bugsee-component=Row>');
+    expect(out).toContain('<hr data-bugsee-component=List>');
+  });
+});
+
+describe('stamping is linear in nesting depth', () => {
+  it('runs ONE subtree traversal per JSX root, not one per nested element', () => {
+    let rootTraversals = 0;
+    const counter = () => ({
+      name: 'count-traversals',
+      visitor: {
+        Program(path: { constructor: { prototype: { traverse: (...a: unknown[]) => unknown } } }) {
+          const proto = Object.getPrototypeOf(path) as {
+            traverse: (this: { node: { type: string } }, ...a: unknown[]) => unknown;
+          };
+          const original = proto.traverse;
+          proto.traverse = function (this: { node: { type: string } }, ...a: unknown[]) {
+            if (this.node.type === 'JSXElement') rootTraversals++;
+            return original.apply(this, a);
+          };
+          // restored by the test's finally below
+          (counter as unknown as { restore: () => void }).restore = () => {
+            proto.traverse = original;
+          };
+        },
+      },
+    });
+    const depth = 25;
+    const jsx = `${'<div>'.repeat(depth)}x${'</div>'.repeat(depth)}`;
+    try {
+      const out = transformSync(`function A(){ return ${jsx}; }`, {
+        plugins: [counter, syntaxJsx, componentAnnotatePlugin] as never,
+        configFile: false,
+        babelrc: false,
+      })?.code;
+      expect(out?.match(/data-bugsee-component="A"/g)?.length).toBe(depth);
+    } finally {
+      (counter as unknown as { restore?: () => void }).restore?.();
+    }
+    expect(rootTraversals).toBe(1);
   });
 });
