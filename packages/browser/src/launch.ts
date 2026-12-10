@@ -1224,13 +1224,43 @@ async function buildLaunch(
   // recorder's opening snapshot, which lands in the store only after that report's window was frozen, is read back in as a
   // report-time snapshot. A report whose window was frozen with the chunk already settled has its replay in the window: nothing to do.
   let replaySettled = false;
-  let settleReplay!: () => void; // assigned by the executor below, which runs synchronously
-  const replaySettledSignal = new Promise<void>((resolve) => {
-    settleReplay = (): void => {
-      replaySettled = true;
-      resolve();
-    };
-  });
+  // Latched by the bound: one hung chunk costs the application ONE deadline, not one per report (assembly is serial).
+  let replayGaveUp = false;
+  const replayTimers = globalThis as unknown as {
+    setTimeout(cb: () => void, ms: number): unknown;
+    clearTimeout(handle: unknown): void;
+  };
+  // The wait every report that needs it SHARES: armed by the first, ended by the chunk, the bound, or a departure.
+  let replayWait: { done: Promise<void>; end: () => void } | undefined;
+  const endReplayWait = (): void => replayWait?.end();
+  const armReplayWait = (): Promise<void> => {
+    if (replayWait === undefined) {
+      let end!: () => void; // assigned by the executor below, which runs synchronously
+      const done = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      const timer = replayTimers.setTimeout(() => {
+        replayGaveUp = true;
+        endReplayWait();
+      }, REPLAY_CHUNK_WAIT_MAX_MS);
+      const wait = {
+        done,
+        end: (): void => {
+          replayTimers.clearTimeout(timer);
+          if (replayWait === wait) {
+            replayWait = undefined;
+          }
+          end();
+        },
+      };
+      replayWait = wait;
+    }
+    return replayWait.done;
+  };
+  const settleReplay = (): void => {
+    replaySettled = true;
+    endReplayWait();
+  };
 
   // The streaming counterpart of `fileEncoders`: the replay registers its entry-by-entry encoder here, and the client reads
   // the same map by reference at every report (so the lazy-loaded chunk can still add to it).
@@ -1243,22 +1273,10 @@ async function buildLaunch(
   // would then skip both the window's (frozen without it) and this read.
   const replaySource: ReportSnapshotSource | undefined = replayEnabled
     ? async () => {
-        if (replaySettled) {
+        if (replaySettled || replayGaveUp) {
           return [];
         }
-        const timers = globalThis as unknown as {
-          setTimeout(cb: () => void, ms: number): unknown;
-          clearTimeout(handle: unknown): void;
-        };
-        let timer: unknown;
-        const gaveUp = new Promise<void>((resolve) => {
-          timer = timers.setTimeout(resolve, REPLAY_CHUNK_WAIT_MAX_MS);
-        });
-        try {
-          await Promise.race([replaySettledSignal, gaveUp]);
-        } finally {
-          timers.clearTimeout(timer);
-        }
+        await armReplayWait();
         if (!replaySettled) {
           return [];
         }
@@ -1616,6 +1634,9 @@ async function buildLaunch(
             // it disable privacy page-wide, and that downgrade must not be silent.
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
           });
+          // The recorder's opening Meta + FullSnapshot are in the store NOW (rrweb emits them before record() returns): a window
+          // frozen from here on holds them, so a held report must stop reading them back this very tick, not a few jobs later.
+          settleReplay();
           // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
           if (recorder !== undefined) {
             restartReplay = (): void => recorder.checkout();
@@ -1955,7 +1976,14 @@ async function buildLaunch(
       setUserIdentifier,
       clearUserIdentifier,
       showReportDialog,
+      // A departure ends a held report's wait for the replay chunk: flush() is what a page hide calls, and it must find the report
+      // assembling (a held one is not in the durable queue yet, and with `persist: false` there is no marker either).
+      flush(timeout?: number): Promise<boolean> {
+        endReplayWait();
+        return client.flush(timeout);
+      },
       async stop(timeout?: number): Promise<boolean> {
+        endReplayWait();
         const wasLaunched = client.isLaunched();
         // Release the process slot, but only if it is still OURS: a repeat/late stop() must not evict a
         // client that has since been relaunched.

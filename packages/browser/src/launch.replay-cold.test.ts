@@ -292,10 +292,156 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       // The replay source is the one that waits for the chunk (a viewtree source answers at once).
-      expect(sources[0]?.(NOW)).toBeInstanceOf(Promise);
+      const waiting = sources[0]?.(NOW);
+      expect(waiting).toBeInstanceOf(Promise);
       expect(Array.isArray(sources[1]?.(NOW))).toBe(true);
+      await vi.advanceTimersByTimeAsync(3000); // the bound ends the wait: nothing is left pending
+      expect(await waiting).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const pendingGate = (): void => {
+    gate.promise = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+  };
+  const hideWindow = () => {
+    const handlers = new Map<string, () => void>();
+    const win = {
+      addEventListener: (type: string, cb: () => void) => void handlers.set(type, cb),
+      removeEventListener: () => {},
+    } as unknown as Window;
+    return { win, fire: (type: string) => handlers.get(type)?.() };
+  };
+
+  it('a page hide ends the wait: the report is assembled and enqueued with the chunk still pending', async () => {
+    pendingGate();
+    const { win, fire } = hideWindow();
+    const { client, puts } = await boot({ window: win });
+    void client.logException(new Error('early'));
+    await flush();
+    expect(puts).toHaveLength(0); // held for the chunk
+    fire('pagehide');
+    await vi.waitFor(() => expect(puts).toHaveLength(1));
+    expect(replayOf(puts[0])).toBeUndefined();
+    expect(registerReplay).not.toHaveBeenCalled(); // the chunk never arrived
+  });
+
+  it('flush() ends the wait', async () => {
+    pendingGate();
+    const { client, puts } = await boot();
+    const reported = client.logException(new Error('early'));
+    await flush();
+    expect(puts).toHaveLength(0);
+    expect(await client.flush()).toBe(true);
+    await reported;
+    expect(puts).toHaveLength(1);
+    expect(replayOf(puts[0])).toBeUndefined();
+  });
+
+  it('stop() ends the wait', async () => {
+    // The bound is faked and never advanced: only stop() itself can end the wait.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      pendingGate();
+      const { client, puts } = await boot();
+      const reported = client.logException(new Error('early'));
+      await flush();
+      expect(puts).toHaveLength(0);
+      await client.stop();
+      await reported;
+      expect(puts).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a departure does not latch: a later report waits for the chunk again', async () => {
+    pendingGate();
+    const { client, puts } = await boot();
+    const first = client.logException(new Error('one'));
+    await flush();
+    await client.flush();
+    await first;
+    const second = client.logException(new Error('two'));
+    await flush();
+    expect(puts).toHaveLength(1); // held again
+    gate.release();
+    await second;
+    expect(replayOf(puts[1])).toBe('R:1');
+  });
+
+  it('reports queued during one wait share ONE deadline, and a hung chunk is not waited for again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      gate.promise = new Promise<void>(() => {});
+      const { client, puts } = await boot();
+      const before = vi.getTimerCount();
+      const burst = Promise.all([1, 2, 3, 4].map((n) => client.logException(new Error(`b${n}`))));
+      await flush();
+      expect(vi.getTimerCount()).toBe(before + 1); // one timer for the whole burst
+      await vi.advanceTimersByTimeAsync(3000); // ONE bound
+      await burst;
+      expect(puts).toHaveLength(4);
+      // The deadline is spent: a later report goes straight out, with no timer to advance.
+      await client.logException(new Error('after'));
+      expect(puts).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles the wait the moment the recorder is wired: a window frozen right after reads nothing back', async () => {
+    pendingGate();
+    const { client, core } = await boot();
+    const sources = created.at(-1)?.reportSnapshots ?? [];
+    let probe: unknown;
+    registerReplay.mockImplementation(
+      (_c: unknown, files: { replay?: (p: unknown[]) => Uint8Array }) => {
+        files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
+        client.captureAggregator.addEntry(
+          new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
+        );
+        // The first job after this handler's synchronous part: a freeze here already holds the snapshot.
+        queueMicrotask(() => {
+          probe = sources[0]?.(NOW);
+        });
+        return { checkout: vi.fn() };
+      },
+    );
+    gate.release();
+    await vi.waitFor(() => expect(probe).toBeDefined());
+    expect(await probe).toEqual([]);
+  });
+
+  it('adds no source and no wait when replay is off', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      pendingGate();
+      const { client, puts } = await boot({ replay: false, captureViewHierarchy: false });
+      expect(created.at(-1)?.reportSnapshots).toBeUndefined();
+      const before = vi.getTimerCount();
+      await client.logException(new Error('plain'));
+      expect(puts).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(before);
+      expect(registerReplay).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('adds no source and no wait on a host without a DOM', async () => {
+    pendingGate();
+    const { client, puts } = await boot({
+      document: undefined,
+      captureViewHierarchy: false,
+    } as Partial<BugseeLaunchOptions>);
+    expect(created.at(-1)?.reportSnapshots).toBeUndefined();
+    await client.logException(new Error('plain'));
+    expect(puts).toHaveLength(1);
   });
 });
