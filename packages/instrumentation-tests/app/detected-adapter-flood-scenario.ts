@@ -21,6 +21,8 @@ w.__E2E__ = bridge;
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const REPEATS = 25;
+/** Only the ADAPTER's report carries it: proves the adapter, not the window detector alone, filed the report. */
+const STACK = '\n    at AdapterProbe (adapter-probe.js:1:1)';
 
 /** One throw site: every error from here has the same name, reason and location, so one signature. */
 function boom(label: string): Error {
@@ -35,7 +37,7 @@ async function main(): Promise<void> {
     // Registered BEFORE the SDK launches: it runs first, as Angular's listener does, and the detector meets the same object next.
     window.addEventListener('error', (event) => {
       if ((event.error as Error | undefined)?.message === 'adapter flood') {
-        reportReactError(event.error);
+        reportReactError(event.error, { componentStack: STACK });
       }
     });
   }
@@ -61,7 +63,7 @@ async function main(): Promise<void> {
         throw error;
       } catch (caught) {
         if (which === 'explicit') void client.logException(caught);
-        else reportReactError(caught);
+        else reportReactError(caught, { componentStack: STACK });
         throw caught;
       }
     }, i * 10);

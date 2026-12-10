@@ -18,7 +18,13 @@ const LIMITS = {
 };
 const DETECTED = { mechanism: 'uncaught', detected: true } as const;
 
-function setup(options: { accepts?: () => boolean; limit?: typeof LIMITS | false } = {}) {
+function setup(
+  options: {
+    accepts?: () => boolean;
+    limit?: typeof LIMITS | false;
+    captureRateLimit?: { limit: number; windowMs: number };
+  } = {},
+) {
   const report = vi.fn<TriggerPipeline['report']>(async () => ({ ok: true }));
   const errors: unknown[] = [];
   let sink: ((request: ReportingRequest) => unknown) | undefined;
@@ -30,6 +36,9 @@ function setup(options: { accepts?: () => boolean; limit?: typeof LIMITS | false
     scheduler: { setInterval: () => 'h', clearInterval: () => {} },
     clock: { wallNow: () => 0, monotonicNow: () => 0 },
     onError: (error) => errors.push(error),
+    ...(options.captureRateLimit !== undefined
+      ? { captureRateLimit: options.captureRateLimit }
+      : {}),
     detectedReportLimit: (options.limit === undefined ? LIMITS : options.limit) as never,
   });
   const provider: DetectionProvider = {
@@ -87,7 +96,7 @@ function setupReal() {
     enqueue.mock.calls.map(
       ([bundle]) => ((bundle as IdentifiedBundle).request as { type: string }).type,
     );
-  return { internal, windowError, uploaded, errors };
+  return { client, internal, windowError, uploaded, errors };
 }
 
 describe('createClient: a detected logException is flood-controlled', () => {
@@ -149,15 +158,54 @@ describe('createClient: a detected logException is flood-controlled', () => {
     expect(types()).toHaveLength(5);
   });
 
-  it('a repeat of a dropped incident, whatever its type, stays quiet (an explicit log, a rejection)', async () => {
-    const { internal, report, fault } = setup();
+  it("the application's own logException of a dropped incident is its data: filed (review on #346)", async () => {
+    const { client, internal, report, fault } = setup();
     for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
     const dropped = fault();
-    await internal.logException(dropped, DETECTED);
-    expect(await internal.logException(dropped, { mechanism: 'unhandledrejection' })).toEqual({
-      ok: false,
-    });
+    await internal.logException(dropped, DETECTED); // dropped
     expect(report).toHaveBeenCalledTimes(2);
+    expect(await client.logException(dropped)).toEqual({ ok: true });
+    expect(report).toHaveBeenCalledTimes(3);
+  });
+
+  it('a before that vetoes only the error type does not silence the crash of the same object', async () => {
+    const { client, internal, windowError, uploaded } = setupReal();
+    client.setReportHandler({
+      before: (request) => (request.report.type === 'error' ? null : request),
+    });
+    const error = new Error('the same fault');
+    expect(await internal.logException(error, DETECTED)).toEqual({ ok: false }); // vetoed: no flood drop
+    windowError(error); // its rethrow is a crash: filed through its own filters
+    await client.flush(1000);
+    expect(uploaded()).toEqual(['crash']);
+  });
+
+  it("adapter reports do not use up the application's own logException allowance (storm guard)", async () => {
+    const { client, internal, report, fault } = setup({
+      captureRateLimit: { limit: 3, windowMs: 1e9 },
+    });
+    for (let i = 0; i < 10; i += 1) await internal.logException(fault(), DETECTED); // 2 sent, 8 dropped
+    for (let i = 0; i < 3; i += 1) {
+      expect(await client.logException(fault())).toEqual({ ok: true });
+    }
+    expect(report).toHaveBeenCalledTimes(5);
+  });
+
+  it('with flood control off an adapter report keeps the storm guard', async () => {
+    const { internal, report, fault } = setup({
+      limit: false,
+      captureRateLimit: { limit: 3, windowMs: 1e9 },
+    });
+    for (let i = 0; i < 10; i += 1) await internal.logException(fault(), DETECTED);
+    expect(report).toHaveBeenCalledTimes(3);
+  });
+
+  it('detected + uncaught (a rethrown handler error) is a crash and limited', async () => {
+    const { internal, types, fault } = setup();
+    for (let i = 0; i < 4; i += 1) {
+      await internal.logException(fault(), { ...DETECTED, uncaught: true });
+    }
+    expect(types()).toEqual(['crash', 'crash']);
   });
 
   it('a window error that meets an ADMITTED detected report upgrades it without a second charge', async () => {

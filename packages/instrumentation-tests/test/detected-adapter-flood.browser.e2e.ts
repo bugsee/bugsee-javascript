@@ -100,6 +100,8 @@ describe.each(ENGINES)('flood control of adapter-reported errors - real $name', 
       const flood = summariesOf(bundles, 'adapter flood');
       expect(flood).toHaveLength(5);
       expect(flood.every((r) => r.type === 'crash')).toBe(true);
+      // The ADAPTER filed them (its component stack is on every one), and the window error upgraded them: not the detector alone.
+      expect(flood.every((r) => (r.description ?? '').includes('AdapterProbe'))).toBe(true);
       expect(summariesOf(bundles, 'after the flood')).toHaveLength(1);
       expect(bundles).toHaveLength(6);
       expect(collector.issues.length).toBe(6);

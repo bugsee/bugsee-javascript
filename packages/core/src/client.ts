@@ -3079,7 +3079,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Storm self-protection: drop beyond the rolling capture rate. A dropped error is NOT recorded as
       // caught, so a detector that meets it next (a wrapper rethrew it) still reports it.
-      if (!rateLimiter.tryAcquire()) {
+      // A DETECTED report is asked of flood control instead (its own budgets: a flood of adapter errors must not use up the application's
+      // own allowance, and a report this limiter dropped would be neither counted nor noted); with flood control off the storm guard stays.
+      if (
+        !(exceptionOptions?.detected === true && detectedLimits !== false) &&
+        !rateLimiter.tryAcquire()
+      ) {
         return Promise.resolve({ ok: false });
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
@@ -3210,10 +3215,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           flood !== undefined &&
           (flood.refused || (handled === null && flood.admission === false))
         ) {
-          // Not sent, and counted (a drop, or a report the full queue refuses). The one thrown object is ONE incident: the detector that
-          // meets it next (the window `error` of a rethrow) must not file it as a second report, so it stays quiet behind both types.
+          // Not sent, and counted (a drop, or a report the full queue refuses). The one thrown object is ONE incident: the crash detector
+          // that meets it next (the window `error` of a rethrow) must not file it as a second report, so it stays quiet behind the veto
+          // of a crash. Only that: the application's own logException of the object is its data and files it (review on #346), and a
+          // rejection of it is a detected `error` of the same signature, which flood control drops again.
           if (flood.refused) detectedLimiter.refused(request);
-          takeVeto(error, held, 'error');
           takeVeto(error, held, 'crash');
           return Promise.resolve({ ok: false });
         }
