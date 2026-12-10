@@ -31,6 +31,8 @@ module.exports = {
 
 At build time, each host JSX element (lowercase tag such as `<button>` or `<div>`) gets a `data-bugsee-component="<ComponentName>"` attribute with the name of the component that renders it. A component is a PascalCase function or class, including `const Foo = () => ...` and `const Foo = memo(...)` or `forwardRef(...)`. Component elements (`<Widget />`) are not annotated.
 
+With Solid (`babel-preset-solid` / `vite-plugin-solid`), list the plugin in the Babel `plugins` (plugins run before presets), for example `solid({ babel: { plugins: ['@bugsee/babel-plugin-component-annotate'] } })`. The attribute is baked into Solid's compiled template. With solid-refresh 0.7.x in dev mode, generated helper names such as `App_1_1_1` may appear as the component name.
+
 The plugin takes no options. Vue uses a runtime mixin from `@bugsee/vue` instead, and Svelte uses `@bugsee/svelte-plugin-component-annotate`.
 
 ## Links

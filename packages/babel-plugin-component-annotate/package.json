@@ -34,10 +34,12 @@
     "@babel/core": "^8.1.3",
     "@babel/plugin-syntax-jsx": "^8.0.1",
     "@babel/plugin-syntax-typescript": "^8.0.0",
+    "babel-preset-solid": "^1.9.19",
     "babel7-core": "npm:@babel/core@^7.29.6",
     "babel7-plugin-syntax-jsx": "npm:@babel/plugin-syntax-jsx@^7.28.6",
     "babel7-plugin-syntax-typescript": "npm:@babel/plugin-syntax-typescript@^7.28.6",
-    "babel7-types": "npm:@types/babel__core@^7.20.5"
+    "babel7-types": "npm:@types/babel__core@^7.20.5",
+    "solid-js": "^1.9.20"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",

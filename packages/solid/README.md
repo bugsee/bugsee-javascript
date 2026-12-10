@@ -99,6 +99,8 @@ module.exports = {
 };
 ```
 
+With `vite-plugin-solid`, put it in the plugin's Babel options: `solid({ babel: { plugins: ["@bugsee/babel-plugin-component-annotate"] } })`. It runs before Solid's JSX transform and bakes the attribute into the compiled template.
+
 ## Options
 
 `launch(appToken, options)` accepts the SDK launch options. The most relevant ones in the browser:

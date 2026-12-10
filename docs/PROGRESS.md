@@ -6,6 +6,10 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-10 — `@bugsee/babel-plugin-component-annotate` works in a Solid build (#353)
+
+`babel-preset-solid` (dom-expressions) replaces a root JSX element on ITS enter and compiles the subtree into `template()` strings, so the plugin's per-`JSXOpeningElement` visitor never saw any element and Solid builds got zero annotations (the README claimed Solid support). The plugin now stamps the WHOLE JSX tree when a root `JSXElement`/`JSXFragment` is entered (one `path.traverse` per root; nested elements skip because their root covered them), tracking the component stack inside that pass (a component defined inside a JSX expression or render prop keeps its own name). This applies to every framework; React/Preact output is unchanged (the later per-element visit finds the attribute present). In Solid the attribute is baked into the compiled template; user plugins run before the preset in `vite-plugin-solid`, so `solid({ babel: { plugins: [...] } })` is the recipe. Real-preset tests in `src/solid.test.ts`, Babel 7 and 8. With solid-refresh 0.7.x in dev mode, generated helper names such as `App_1_1_1` may appear as the component name.
+
 ---
 
 ## 2026-12-10 — Turbopack builds no longer leave public `.map` files after the source-map upload (#357)
