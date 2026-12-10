@@ -66,7 +66,9 @@ export interface ReportHandler {
    * What it sees is what is sent: `report.email` already holds the user identifier (the request context's user, else the
    * global one), so deleting it or setting it to `null` sends no email; `report.attributes` are written into the manifest
    * over the global and request-context attributes, so deleting them or setting them to `null` sends none of the report's
-   * own (the global ones still go). Neither is ever put back.
+   * own (the global ones still go). Neither is ever put back. `report.attributes` holds the report's OWN attributes only (as Android's
+   * `Report.getAttributes`), so a GLOBAL attribute (`setAttribute`) is not listed in it; to keep one out of this report, set its key to
+   * `null` there (`report.attributes.plan = null as never`): the key is then sent with no value, the global's and the request context's never.
    *
    * FAILS OPEN (owner decision 2026-12-06, the Android SDK's behaviour: its `BugseeIssueReportingCoordinator` wraps each
    * handler so a failing one never loses the report): a crash or error report is rare, and dropping it would leave the

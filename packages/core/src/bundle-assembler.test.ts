@@ -1224,6 +1224,22 @@ describe('assembleBundle — request context merge (framework adapters)', () => 
     expect(unzip(bundle.body).manifest.attrs).toEqual({ kept: 'g', other: 'c', own: 'mine' });
   });
 
+  // A handler cannot SEE the global attributes (Android's `Report.getAttributes` is the report's own too), but it can suppress one by
+  // naming its key: `report.attributes[key] = null` (what `before` does to remove it) sends the key with no value, never the global's.
+  it('a report attribute set to null in `before` removes the global and request-context attribute of that key', () => {
+    const request = errReq();
+    Object.assign(request.report.attributes, { secret: null, own: 'mine' });
+    const bundle = assembleBundle(
+      request,
+      new Map(),
+      context({
+        attributes: { secret: 'global', kept: 'g' },
+        requestContext: { contextId: 'c', attributes: { secret: 'ctx', other: 'c' } },
+      }),
+    );
+    expect(unzip(bundle.body).manifest.attrs).toEqual({ kept: 'g', other: 'c', own: 'mine' });
+  });
+
   it('leaves out a report attribute that is not an attribute value, told once by count', () => {
     const request = errReq();
     const cycle: Record<string, unknown> = {};

@@ -5,6 +5,7 @@ import type { AttributeValue, IssueType } from '@bugsee/types';
 import type {
   FileType,
   NETWORK_MECHANISMS,
+  NETWORK_STAGES,
   REPORT_MECHANISMS,
   REPORTING_TRIGGER_TYPES,
 } from './constants';
@@ -147,16 +148,7 @@ export interface ManifestJson {
  * transports (ws/sse/webtransport) use `open`→`message`*→`close` (+`error`); each `message` carries a
  * `direction`. One transport instance emits multiple events sharing `id`/`sequence`.
  */
-export type NetworkStage =
-  | 'before'
-  | 'complete'
-  | 'redirect'
-  | 'error'
-  | 'abort'
-  | 'timing'
-  | 'open'
-  | 'message'
-  | 'close';
+export type NetworkStage = (typeof NETWORK_STAGES)[number];
 /**
  * The capture transport of a network entry. DERIVED from {@link NETWORK_MECHANISMS} — the list the upload
  * contract's `networkEntry.mechanism` enum is pinned to — so a producer cannot emit a value the contract

@@ -20,6 +20,7 @@ import {
 import { ObjectFreeze } from '@bugsee/util';
 
 import { absolutizeUrl } from './absolutize-url';
+import { sanitizeStatusText } from './status-text';
 
 // Runtime-agnostic network capture CONSUMER: subscribes to one or more network SOURCES
 // (the fetch interceptor, and later xhr/ws/webtransport/sse) and routes every NetworkEvent — at any
@@ -81,7 +82,8 @@ const sanitize = (event: NetworkEvent): NetworkEvent => {
   // SSE event name. All three were copied through untouched — under a comment calling this the single
   // redaction point for every transport — because the field list was written from the fields that HAD
   // secrets in the review that prompted it, not from the event shape.
-  const statusText = sanitizeText(event.statusText);
+  const statusText =
+    typeof event.statusText === 'string' ? sanitizeStatusText(event.statusText) : event.statusText;
   const reason = sanitizeText(event.reason);
   const channel = sanitizeText(event.channel);
   // The failure message quotes the URL back on most transports, so redacting `url` alone leaves the same

@@ -316,6 +316,20 @@ describe('createNetworkCaptureProvider', () => {
     expect(captured[field]).toContain('redacted');
   });
 
+  it('redacts an e-mail address in the status text (an error page names the user)', async () => {
+    const store = mkStore();
+    const source = mkSource();
+    const p = createNetworkCaptureProvider(source);
+    p.init(buildInit(store));
+    p.start(options);
+    source.emit(
+      'complete',
+      netEvent({ type: 'complete', statusText: 'Forbidden for alice@example.com' }),
+    );
+    const captured = (await drainNetwork(store))?.[0]?.data as NetworkEvent;
+    expect(captured.statusText).toBe('Forbidden for <redacted>');
+  });
+
   it('leaves an ordinary status phrase byte-for-byte alone', async () => {
     const store = mkStore();
     const source = mkSource();

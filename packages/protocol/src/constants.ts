@@ -69,6 +69,24 @@ export const NETWORK_MECHANISMS = [
   'http',
 ] as const;
 
+/**
+ * Every network.json `type` (the lifecycle STAGE) — the ONE list. `NetworkStage` (wire.ts) is derived from it and
+ * `upload-contract.test.ts` pins the schema's `networkEntry.type` enum to it. Request/response transports use
+ * `before` → `complete` (+ `redirect` / `error` / `abort` / `timing`); connection transports `open` → `message`* →
+ * `close` (+ `error`). Android's `NetworkEventStage` strings, minus its `websocket` umbrella.
+ */
+export const NETWORK_STAGES = [
+  'before',
+  'complete',
+  'redirect',
+  'error',
+  'abort',
+  'timing',
+  'open',
+  'message',
+  'close',
+] as const;
+
 /** Bundle archive name suffix (`<random20>.bundle.zip`). */
 export const BUNDLE_FILE_SUFFIX = '.bundle.zip';
 

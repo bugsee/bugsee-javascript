@@ -14,6 +14,7 @@ import schema from '../upload-contract.schema.json' with { type: 'json' };
 import {
   DEFAULT_FILENAMES,
   NETWORK_MECHANISMS,
+  NETWORK_STAGES,
   REPORT_MECHANISMS,
   REPORTING_TRIGGER_TYPES,
 } from './constants';
@@ -146,6 +147,18 @@ describe('upload-contract.schema.json ↔ TypeScript wire contract', () => {
     expect([...enumAt(['definitions', 'networkEntry', 'properties', 'mechanism'])].sort()).toEqual(
       [...NETWORK_MECHANISMS].sort(),
     );
+  });
+
+  it('declares exactly the network STAGES the SDK can emit (NETWORK_STAGES), `abort` included', () => {
+    // `NetworkStage` is DERIVED from NETWORK_STAGES. The fetch / xhr / node:http interceptors emit `abort` for a
+    // caller-cancelled request (Android's RequestAborted), which the schema's `type` enum once lacked
+    // (with `redirect` and `timing`, Android's other stages) while listing `after` / `create` / `cancel`, which no
+    // producer emits. Android's NetworkEventStage values: before, complete, redirect, error, abort, timing.
+    expect([...enumAt(['definitions', 'networkEntry', 'properties', 'type'])].sort()).toEqual(
+      [...NETWORK_STAGES].sort(),
+    );
+    for (const stage of ['abort', 'redirect', 'timing']) expect(NETWORK_STAGES).toContain(stage);
+    for (const stale of ['after', 'create', 'cancel']) expect(NETWORK_STAGES).not.toContain(stale);
   });
 
   it('names a navigator.sendBeacon entry `beacon`, never `sendBeacon`', () => {
