@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { asInternalClient, createClient } from './client';
 import type { DetectionProvider } from './contracts';
+import { exemptFromFloodControl } from './detected-report-limiter';
 import type { IdentifiedBundle } from './durable-upload-pipeline';
 import { createReportingRequest, type ReportingRequest } from './reporting';
 import type { UploadPipeline } from './transport';
@@ -53,8 +54,13 @@ function setup(
   client.launch();
   const internal = asInternalClient(client);
   /** The window `error` of a thrown object. */
-  const windowError = (thrown: unknown): unknown =>
-    sink?.(createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown }));
+  const windowError = (thrown: unknown, exempt = false): unknown => {
+    const request = createReportingRequest({
+      source: { type: 'crash', mechanism: 'uncaught' },
+      thrown,
+    });
+    return sink?.(exempt ? exemptFromFloodControl(request) : request);
+  };
   const types = (): string[] =>
     report.mock.calls.map((c) => (c[0] as ReportingRequest).source.type);
   const sent = (index: number): ReportingRequest =>
@@ -170,6 +176,36 @@ describe('createClient: a detected logException is flood-controlled', () => {
     expect(report).toHaveBeenCalledTimes(2);
     expect(await client.logException(dropped)).toEqual({ ok: true });
     expect(report).toHaveBeenCalledTimes(3);
+  });
+
+  it('a dropped incident stays quiet for the window error, except the report flood control exempts (the fatal one)', async () => {
+    const { internal, windowError, report, types, fault } = setup();
+    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
+    const quiet = fault();
+    await internal.logException(quiet, DETECTED); // dropped
+    expect(windowError(quiet)).toBe(true); // quiet
+    expect(report).toHaveBeenCalledTimes(2);
+    const fatal = fault();
+    await internal.logException(fatal, DETECTED); // dropped
+    windowError(fatal, true); // the first report that ends the process: exempt, so filed
+    expect(report).toHaveBeenCalledTimes(3);
+    expect(types().at(-1)).toBe('crash');
+  });
+
+  it("the application's own veto of a crash stays quiet even for an exempt report (only a flood drop yields)", async () => {
+    const { client, windowError, report, fault } = setup();
+    let first = true;
+    client.setReportHandler({
+      before: (request) => {
+        const veto = first && request.report.type === 'crash';
+        first = false;
+        return veto ? null : request;
+      },
+    });
+    const error = fault();
+    windowError(error); // vetoed by before, once
+    expect(windowError(error, true)).toBe(true); // still quiet behind that veto
+    expect(report).not.toHaveBeenCalled();
   });
 
   it('a before that vetoes only the error type does not silence the crash of the same object', async () => {

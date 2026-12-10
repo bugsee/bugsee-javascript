@@ -101,6 +101,7 @@ import {
   createDetectedReportLimiter,
   type DetectedReportAdmission,
   FLOOD_CONTROLLED_MECHANISMS,
+  floodControlExemption,
   inheritFloodNote,
   resolveDetectedReportLimit,
   resubmissionOf,
@@ -264,6 +265,8 @@ class Veto {
     return new Veto(...this.#types, type);
   }
 }
+/** The veto a flood-control DROP leaves (see `upgradeToCrash`): quiet for a crash detector unless flood control exempts that report. */
+class FloodVeto extends Veto {}
 /** How many times the application's capture-storm guard a flood-controlled detected `logException` may take before it is dropped unasked. */
 const DETECTED_STORM_FACTOR = 10;
 /** Frames of an adapter-supplied stack string; the injected parser can throw, and that must cost the location, not the report. */
@@ -2449,6 +2452,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (taken instanceof Veto) {
       // Only an explicit null from `before` vetoes THAT report (round 15, owner rule): a report of a type it vetoed stays quiet
       // behind it; one of another type (the crash the vetoed error turned out to be) is filed through its own filters.
+      // A flood-control drop is quiet for the crash detector, EXCEPT the report flood control exempts (the first one that ends the
+      // process): that one is the report the exemption exists to keep, and it is filed through its own filters (review on #361).
+      if (taken instanceof FloodVeto && floodControlExemption(detected) === 'marked') return false;
       return taken.vetoes(detected.report.type);
     }
     if (detected.source.type !== 'crash') {
@@ -3242,7 +3248,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           // of a crash. Only that: the application's own logException of the object is its data and files it (review on #346), and a
           // rejection of it is a detected `error` of the same signature, which flood control drops again.
           if (flood.refused) detectedLimiter.refused(request);
-          takeVeto(error, held, 'crash');
+          if (heldBy(error, held)) takenReports.set(error, new FloodVeto('crash'));
           return Promise.resolve({ ok: false });
         }
         if (handled === null) {
