@@ -829,7 +829,16 @@ describe('launch', () => {
 
   it('delivers the crash bundle BEFORE exiting on uncaughtException (ordering)', async () => {
     const order: string[] = [];
-    const fp = fakeProcess(() => order.push('exit'));
+    // Awaited as the signal itself. A vi.waitFor on it gave up after its 1 s wall-clock budget on a loaded runner (the crash path
+    // assembles, compresses and checksums the bundle: 1727 ms in CI run 48533911114) before the exit it waited for had happened.
+    let exited!: () => void;
+    const exit = new Promise<void>((resolve) => {
+      exited = resolve;
+    });
+    const fp = fakeProcess(() => {
+      order.push('exit');
+      exited();
+    });
     // Record when the signed PUT (the bundle delivery) reaches the transport, relative to exit.
     const transport = vi.fn<HttpTransport>(async (url: string) => {
       if (url.endsWith('/v2/sessions')) {
@@ -845,9 +854,20 @@ describe('launch', () => {
       order.push('put');
       return { status: 200, headers: {}, body: new Uint8Array() } satisfies HttpResponse;
     });
-    launchTracked('tok', baseOptions({ process: fp.proc, transport, captureStore: memStore() }));
+    launchTracked(
+      'tok',
+      // The crash flush is bounded (default 3 s) and exits when the bound elapses, delivered or not: on a runner slower than that the
+      // exit would legitimately come first. This test is about the order when delivery CAN finish, so the bound is out of its way.
+      baseOptions({
+        process: fp.proc,
+        transport,
+        captureStore: memStore(),
+        shutdownTimeoutMs: 60_000,
+      }),
+    );
     fp.fire('uncaughtException', new Error('boom'));
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await exit;
+    expect(fp.exit).toHaveBeenCalledWith(1);
     expect(order).toEqual(['put', 'exit']); // bundle delivered, THEN exit — not the reverse / parallel
   });
 
@@ -1325,35 +1345,99 @@ describe('launch', () => {
       });
     });
 
-    // Round 24 (item 7): a stop() caller holds the upload's retry back-offs while it awaits, and only then. The clean-stop marker's
-    // observer awaited the shared drain through a repeat stop(), so the back-offs stayed held after `stop(timeout)` had answered
-    // (measured: the process lived ~69 s on). Observed through the back-off timers' `hasRef()`.
-    it('after stop(timeout) answers, no retry back-off holds the process', async () => {
-      const real = globalThis.setTimeout;
-      const longTimers: Array<{ hasRef(): boolean }> = [];
-      const failing = vi.fn<HttpTransport>(async (url: string) =>
+    /**
+     * The upload's retry back-offs (the long timers: >= 5 s, not the 30 s flush default), watched from the moment this is called.
+     *
+     * `first` resolves when the first one is SET — the signal itself, not a poll on a wall-clock budget (a loaded runner needs more
+     * than vi.waitFor's 1 s, or even 5 s, to assemble the bundle and fail its first attempt). `holding()` is what can keep the process
+     * alive: a back-off still PENDING and ref'd. `hasRef()` alone cannot say that: node leaves a cleared timer's ref flag as it was, so
+     * a back-off `suspend()` CLEARED while the bundle's durable write was still in flight (the bundle then exists only in memory and
+     * its back-off is rightly held, round 25) answered `hasRef() === true` though it can no longer hold anything (measured: 21 of 48
+     * runs under load, every one with the staging write still a `.tmp`). `clearedWhileHeld` keeps what the ref flag DID say: the
+     * back-offs that were still held at the moment they were cancelled.
+     */
+    const watchBackoffs = () => {
+      const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+      const timers: Array<{ hasRef(): boolean; unref(): unknown }> = [];
+      const cleared = new Set<unknown>();
+      const clearedWhileHeld: unknown[] = [];
+      let resolveFirst!: (timer: { hasRef(): boolean }) => void;
+      const first = new Promise<{ hasRef(): boolean }>((resolve) => {
+        resolveFirst = resolve;
+      });
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+        const handle = real.setTimeout(cb, ms);
+        if ((ms ?? 0) >= 5_000 && ms !== 30_000) {
+          const timer = handle as unknown as { hasRef(): boolean; unref(): unknown };
+          timers.push(timer);
+          resolveFirst(timer);
+        }
+        return handle;
+      }) as unknown as typeof setTimeout);
+      vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle?: unknown) => {
+        const timer = timers.find((t) => t === handle);
+        if (timer !== undefined && !cleared.has(timer) && timer.hasRef())
+          clearedWhileHeld.push(timer);
+        cleared.add(handle);
+        real.clearTimeout(handle as Parameters<typeof clearTimeout>[0]);
+      }) as unknown as typeof clearTimeout);
+      return {
+        timers,
+        first,
+        clearedWhileHeld,
+        holding: () => timers.filter((timer) => !cleared.has(timer) && timer.hasRef()),
+        isPending: (timer: unknown) => !cleared.has(timer),
+        /** The test's own cleanup: never hold the worker, and stop watching. */
+        restore: () => {
+          for (const timer of timers) timer.unref();
+          vi.mocked(globalThis.setTimeout).mockRestore();
+          vi.mocked(globalThis.clearTimeout).mockRestore();
+        },
+      };
+    };
+    /** The bundles the durable queue has PUBLISHED (renamed into place, fsync'd) under a launch's data folder; never a `.tmp`. */
+    const publishedBundles = (dataDir: string): string[] =>
+      readdirSync(dataDir, { recursive: true })
+        .map(String)
+        .filter((path) => /(^|[\\/])pending[\\/][^\\/]+\.bundle$/.test(path));
+    const failingUploads = () =>
+      vi.fn<HttpTransport>(async (url: string) =>
         url.endsWith('/v2/sessions')
           ? { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) }
           : { status: 503, headers: {}, body: new Uint8Array() },
       );
+
+    // Round 24 (item 7): a stop() caller holds the upload's retry back-offs while it awaits, and only then. The clean-stop marker's
+    // observer awaited the shared drain through a repeat stop(), so the back-offs stayed held after `stop(timeout)` had answered
+    // (measured: the process lived ~69 s on). Observed through `hasRef()`, read for what it can still mean (see `watchBackoffs`).
+    //
+    // The bundle's durable write runs CONCURRENTLY with its first attempt, and until it lands the back-off is held by the upload
+    // itself (round 25): a stop() during that window cancels a back-off that is rightly held, which is not what this test is about
+    // and made it fail 21 of 48 parallel runs. So the stop() comes once the write has landed and the back-off has let go: from then
+    // on only a stop() CALLER may hold it, and it has released its hold by the time it answers and the back-offs are cancelled.
+    it('after stop(timeout) answers, no retry back-off holds the process', async () => {
       const p = emitterProcess();
       const client = launch(
         'tok',
-        baseOptions({ process: p.proc, captureStore: memStore(), transport: failing }),
+        baseOptions({ process: p.proc, captureStore: memStore(), transport: failingUploads() }),
       );
-      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
-        const handle = real(cb, ms);
-        if ((ms ?? 0) >= 5_000 && ms !== 30_000)
-          longTimers.push(handle as unknown as { hasRef(): boolean });
-        return handle;
-      }) as unknown as typeof setTimeout);
-      // A report the SDK files itself (an application's own awaited report holds until it settles, as it should).
-      void asInternalClient(client).logException(new Error('cannot be delivered'), {
-        mechanism: 'uncaught',
-      });
-      await vi.waitFor(() => expect(longTimers.length).toBeGreaterThan(0)); // the first back-off is waiting
-      await expect(client.stop(50)).resolves.toBe(false);
-      expect(longTimers.map((t) => t.hasRef())).toEqual(longTimers.map(() => false));
+      const backoffs = watchBackoffs();
+      try {
+        // A report the SDK files itself (an application's own awaited report holds until it settles, as it should).
+        void asInternalClient(client).logException(new Error('cannot be delivered'), {
+          mechanism: 'uncaught',
+        });
+        const first = await backoffs.first; // the first back-off is waiting
+        // Real I/O (an fsync'd write on a loaded runner), so a generous budget, kept BELOW the first back-off (5 s * 2 +/- 10%, so
+        // >= 9 s): past it the back-off fires, and a fired timer's ref flag is frozen as it was. The condition ends the wait.
+        await vi.waitFor(() => expect(first.hasRef()).toBe(false), { timeout: 8_000 });
+        await expect(client.stop(50)).resolves.toBe(false);
+        expect(backoffs.clearedWhileHeld).toEqual([]); // nobody held a back-off once stop(timeout) had answered...
+        expect(backoffs.holding()).toEqual([]); // ...and none is left waiting that could
+        expect(backoffs.isPending(first)).toBe(false); // stop gave up: its retries were cancelled (#327)
+      } finally {
+        backoffs.restore();
+      }
     });
 
     // Round 25 (item 1): with round 24 no back-off of a report the SDK files itself held the process, so a crash the host survived
@@ -1361,43 +1445,54 @@ describe('launch', () => {
     // on its own in ~50 ms with nothing delivered, where it used to be delivered a back-off later. Now the report's own upload holds
     // its back-offs unless the durable queue has persisted it (the next launch then redelivers it). Observed through `hasRef()`.
     describe('a crash the host survived: its retry back-off holds the process unless the durable queue keeps it (round 25)', () => {
-      const backoffOf = async (over: Partial<BugseeLaunchOptions>) => {
-        const real = globalThis.setTimeout;
-        const longTimers: Array<{ hasRef(): boolean; unref(): unknown }> = [];
-        const failing = vi.fn<HttpTransport>(async (url: string) =>
-          url.endsWith('/v2/sessions')
-            ? { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) }
-            : { status: 503, headers: {}, body: new Uint8Array() },
-        );
+      /** Launch, crash (the host survives it), and hand the first back-off to `inspect` while it is still pending. */
+      const backoffOf = async (
+        over: Partial<BugseeLaunchOptions>,
+        inspect: (backoff: { hasRef(): boolean }) => Promise<void>,
+      ) => {
         const p = emitterProcess();
         p.ee.once('uncaughtException', () => {}); // the host handles it: no flush, no exit (round 24)
-        const client = launch('tok', baseOptions({ process: p.proc, transport: failing, ...over }));
-        vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
-          const handle = real(cb, ms);
-          if ((ms ?? 0) >= 5_000 && ms !== 30_000)
-            longTimers.push(handle as unknown as { hasRef(): boolean; unref(): unknown });
-          return handle;
-        }) as unknown as typeof setTimeout);
-        p.ee.emit('uncaughtException', new Error('host survived'));
-        await vi.waitFor(() => expect(longTimers.length).toBeGreaterThan(0), { timeout: 5_000 });
-        const held = longTimers[0]?.hasRef();
-        for (const timer of longTimers) timer.unref(); // the test's own cleanup: never hold the worker
-        vi.mocked(globalThis.setTimeout).mockRestore();
-        expect(p.exit).not.toHaveBeenCalled();
+        const client = launch(
+          'tok',
+          baseOptions({ process: p.proc, transport: failingUploads(), ...over }),
+        );
+        const backoffs = watchBackoffs();
+        try {
+          p.ee.emit('uncaughtException', new Error('host survived'));
+          const backoff = await backoffs.first;
+          await inspect(backoff);
+          expect(backoffs.isPending(backoff)).toBe(true); // a live back-off, not one already cleared
+          expect(p.exit).not.toHaveBeenCalled();
+        } finally {
+          backoffs.restore();
+        }
         await client.stop(50);
-        return held;
       };
 
       it("capturedDataStore 'memory' (no durable queue): held, the report exists only in memory", async () => {
-        expect(await backoffOf({ capturedDataStore: 'memory', dataDir: undefined })).toBe(true);
+        await backoffOf({ capturedDataStore: 'memory', dataDir: undefined }, async (backoff) => {
+          expect(backoff.hasRef()).toBe(true);
+        });
       });
 
       it('recover:false (no durable queue, though on disk): held', async () => {
-        expect(await backoffOf({ recover: false })).toBe(true);
+        await backoffOf({ recover: false }, async (backoff) => {
+          expect(backoff.hasRef()).toBe(true);
+        });
       });
 
-      it('the default disk store (durable queue): not held, the next launch redelivers it', async () => {
-        expect(await backoffOf({})).toBe(false);
+      // The durable queue stages the bundle with an fsync'd atomic write (temp file, fsync, rename) that runs CONCURRENTLY with the
+      // first attempt; until it lands the bundle exists only in memory and its back-off is rightly held (round 25). Reading `hasRef()`
+      // the moment the back-off appeared raced that write: measured 12 of 24 parallel runs read `true` with the blob still a `.tmp`.
+      // So wait for the write's own answer: the back-off lets go once it lands, and only then.
+      it('the default disk store (durable queue): not held once persisted, the next launch redelivers it', async () => {
+        const dataDir = privateDataDir(); // what baseOptions picks by default, named so its pending folder can be read
+        await backoffOf({ dataDir }, async (backoff) => {
+          // Real I/O (an fsync'd write on a loaded runner), so a generous budget, kept BELOW the first back-off (>= 9 s: see the stop
+          // test above). The condition, not the budget, ends the wait.
+          await vi.waitFor(() => expect(backoff.hasRef()).toBe(false), { timeout: 8_000 });
+          expect(publishedBundles(dataDir)).toHaveLength(1); // released BECAUSE it is on disk for the next launch
+        });
       });
     });
 
