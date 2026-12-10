@@ -2597,7 +2597,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const forget = (thrown: unknown, held: object | undefined): void => {
     // The incident flood control already DROPPED (an adapter's report, a veto with `flood` set) stays one incident: another detection of the same
     // object that is dropped too must not lift the veto and the claim, or its crash would be filed as a second report (review on #361).
-    if (identifiable(thrown) && (takenReports.get(thrown) as Veto | undefined)?.flood === true) return;
+    if (identifiable(thrown) && (takenReports.get(thrown) as Veto | undefined)?.flood === true)
+      return;
     if (heldBy(thrown, held)) {
       takenReports.delete(thrown);
     }
@@ -3256,7 +3257,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           if (heldBy(error, held)) {
             // merged into a veto the application's `before` left, never replacing it (review on #361)
             const prior = takenReports.get(error);
-            takenReports.set(error, prior instanceof Veto ? prior.with('crash', true) : new Veto(true, 'crash'));
+            takenReports.set(
+              error,
+              prior instanceof Veto ? prior.with('crash', true) : new Veto(true, 'crash'),
+            );
           }
           return Promise.resolve({ ok: false });
         }
