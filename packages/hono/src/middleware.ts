@@ -1,6 +1,7 @@
 import { getCarrierClient, neverThrow } from '@bugsee/core';
 import { type Bugsee, runServerRequest, type ServerInstrumentOptions } from '@bugsee/node';
 import { randomId, readCallerOptions } from '@bugsee/util';
+import { routePath as honoRoutePath } from 'hono/route';
 
 // The Hono adapter.
 // Hono is a PEER (structural types only). A single middleware over the shared server-instrumentation core:
@@ -9,8 +10,9 @@ import { randomId, readCallerOptions } from '@bugsee/util';
 //     re-entrancy),
 //   - after next() resolves, REPORTS a handled error via `c.error` — Hono's compose catches a thrown
 //     handler error and routes it to `app.onError`, so the error is observed via `c.error` (not a try/catch
-//     around next()). NOTE: Hono only routes `instanceof Error` throws to `c.error`; a non-Error throw is
-//     invisible here (Hono drops it the same way) — we stay transparent rather than wrap next().
+//     around next()). NOTE: Hono 4 only routes `instanceof Error` throws to `c.error` (a non-Error throw is
+//     invisible here); Hono 5 wraps a non-Error throw in an Error first, so it is observed. Either way we
+//     stay transparent rather than wrap next().
 //   - finishes the transaction (route-parametrized name + status; `c.res.status` is final by here).
 // Fully defensive: never throws into the request; works across node/bun wherever the launched client
 // provides the context store.
@@ -19,8 +21,8 @@ import { randomId, readCallerOptions } from '@bugsee/util';
 export interface HonoRequestLike {
   method: string;
   path: string;
-  /** The matched route pattern (`/users/:id`). */
-  routePath: string;
+  /** Legacy (Hono 4 only) matched route pattern; REMOVED in Hono 5, where `hono/route` supplies it. */
+  routePath?: string;
   header(name: string): string | undefined;
 }
 /** Minimal structural Hono context. */
@@ -49,8 +51,24 @@ export interface HonoAdapterOptions {
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
 
-export const requestName = (c: HonoContextLike): string =>
-  `${c.req.method} ${c.req.routePath || c.req.path}`;
+/**
+ * The matched route pattern (`/users/:id`). Hono 5 removed `req.routePath`; the public replacement is
+ * `routePath()` from `hono/route` (also in Hono >= 4.8, so it is the primary source on both lines). The
+ * last matched route (`-1`: by the time the middleware's `next()` resolves, that is the handler's pattern, as
+ * `req.routePath` was in Hono 4). The legacy `req.routePath` stays as a fallback for a context that `hono/route` cannot read (a Hono 4 context
+ * resolved against a different `hono` copy, or a structural stand-in), then the raw path.
+ */
+const routeOf = (c: HonoContextLike): string => {
+  let pattern: string | undefined;
+  try {
+    pattern = honoRoutePath(c as never, -1);
+  } catch {
+    pattern = undefined; // not a context this copy of hono/route understands → legacy / path
+  }
+  return pattern || c.req.routePath || c.req.path;
+};
+
+export const requestName = (c: HonoContextLike): string => `${c.req.method} ${routeOf(c)}`;
 
 /**
  * Default report policy: a Hono `HTTPException` (duck-typed by its `getResponse()` method) is deliberate
@@ -61,8 +79,6 @@ export const defaultShouldReport = (err: unknown): boolean =>
 
 // Portable id (global crypto is undefined on Node 18; node:crypto is absent on edge) — see @bugsee/util.
 const newRandomId = (): string => randomId();
-
-const routeOf = (c: HonoContextLike): string => c.req.routePath || c.req.path;
 
 const toOptions = (options: HonoAdapterOptions): ServerInstrumentOptions => ({
   ...(options.getClient !== undefined

@@ -40,7 +40,11 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
-    "hono": "^4.13.23"
+    "hono": "^5.0.0",
+    "hono4": "npm:hono@^4.13.23"
+  },
+  "peerDependencies": {
+    "hono": ">=4.8.0"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",
