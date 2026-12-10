@@ -190,15 +190,16 @@ const EVAL_LOCAL_ORIGIN_OPEN =
 const EVAL_LOCAL_ORIGIN_START = /\((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/g;
 
 /**
- * A clipped eval line's LAST origin, when the clip cut it open: the cut is not a wrapper end, so even a `)` right before it (a directory
- * named `proj (v2)`, an unmatched `)`) does not close the origin. Only a `)` followed by `, ` after the origin's start does. An origin
- * not closed that way cannot be scrubbed (its root may be cut), so it is dropped from its `(`, as a cut-open URL is.
+ * A clipped eval line's open origin: the cut is not a wrapper end, so even a `)` right before it (a directory named `proj (v2)`, an
+ * unmatched `)`) does not close an origin. Only a `)` followed by `, ` after the origin's start does. The FIRST origin start with no such
+ * closing after it is where the clip cut an origin open (a later start inside its path, `/a (/b`, belongs to it): its root may be cut, so
+ * it cannot be scrubbed and everything from its `(` is dropped, as a cut-open URL is.
  */
 function dropOpenLocalOrigin(text: string): string {
-  let start = -1;
-  for (const match of text.matchAll(EVAL_LOCAL_ORIGIN_START)) start = match.index;
-  if (start < 0 || /\)\)*,\s/.test(text.slice(start))) return text;
-  return text.slice(0, start);
+  for (const match of text.matchAll(EVAL_LOCAL_ORIGIN_START)) {
+    if (!/\)\)*,\s/.test(text.slice(match.index))) return text.slice(0, match.index);
+  }
+  return text;
 }
 
 function scrubFramePath(path: string): string {

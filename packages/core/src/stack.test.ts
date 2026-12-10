@@ -1401,6 +1401,35 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       expect(out.endsWith('…')).toBe(true);
     });
 
+    // The clip can cut an origin open INSIDE the path of another cut-open origin (`(/home/jane/app/a (/b…`): the OUTER one is what must go.
+    it.each([
+      ['/home/jane/app', 'eval at f (/home/jane/app/a (/b'],
+      ['/home/jane/app', 'eval at f (/home/jane/app/x(/y'],
+      ['/home/jane/app', 'eval at f (/home/jane/app/k (C:/z'],
+      ['/home/jane/app', 'eval at f (file:///home/jane/app/a (/b'],
+      ['C:\\Users\\jane\\app', 'eval at f (C:\\Users\\jane\\app\\a (D:\\q'],
+      ['\\\\srv\\jane\\app', 'eval at f (\\\\srv\\jane\\a (\\\\x'],
+    ])('nested open origins under the clip (%s): the outer origin is dropped, never shipped raw (%s)', (root, line) => {
+      setStackAppRoot(root);
+      const out = parseLocation(`${line}${'x'.repeat(5000)}`).file ?? '';
+      expect(out).not.toContain('jane');
+      expect(out).not.toContain(root);
+      expect(out).toBe('eval at f …');
+    });
+
+    it('a closed origin before the open one is still made relative, and only the open one is dropped', () => {
+      setStackAppRoot('/home/jane/app');
+      const out =
+        parseLocation(
+          `eval at a (eval at f (/home/jane/app/i.js:1:2), <anonymous>), <anonymous> (/home/jane/app/k (/b${'x'.repeat(5000)}`,
+        ).file ?? '';
+      expect(out).not.toContain('jane');
+      expect(out.startsWith('eval at a (eval at f (./i.js:1:2), <anonymous>), <anonymous> ')).toBe(
+        true,
+      );
+      expect(out.endsWith('…')).toBe(true);
+    });
+
     it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
       setStackAppRoot('/Users/jane/app');
       const out =
