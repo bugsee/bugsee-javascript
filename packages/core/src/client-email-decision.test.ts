@@ -133,4 +133,23 @@ describe('email decision marking', () => {
     expect(sent.report.email).toBeUndefined();
     expect(emailSettled(sent)).toBe(true);
   });
+
+  it('the mark follows the request into the new object an async `after` makes the pipeline send', async () => {
+    const { client, seen } = setup((request) => {
+      delete request.report.email;
+      return request;
+    });
+    client.setUserIdentifier('u@example.com');
+    client.setReportHandler({
+      before: (request: ReportingRequest) => {
+        delete request.report.email;
+        return request;
+      },
+      after: async () => {},
+    } as never);
+    await client.logException(new Error('x'));
+    const sent = seen[0] as ReportingRequest;
+    expect(sent.report.email).toBeUndefined();
+    expect(emailSettled(sent)).toBe(true);
+  });
 });
