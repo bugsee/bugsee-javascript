@@ -41,12 +41,14 @@ import {
   type BundleStore,
   BundleStoreToken,
   bundledAppIdentity,
+  type CaptureDataEntry,
   type CaptureStore,
   type Clock,
   COMMON_OPTION_DEFINITIONS,
   clearCarrierClient,
   createBugseeApi,
   createBundleUploader,
+  createCaptureExporter,
   createClient,
   createDisabledClientForMissingToken,
   createDiskPressure,
@@ -75,6 +77,7 @@ import {
   type LifecycleEventsListener,
   type OptionDefinition,
   ReportMarkerStoreToken,
+  type ReportSnapshotSource,
   recoverReports,
   relaunchWith,
   resolveAppIdentity,
@@ -177,6 +180,11 @@ const REPLAY_CHECKOUT_QUIET_MS = 5000;
 /** Longest replay checkout cadence (rrweb default) and the shortest we derive from a short window. */
 const REPLAY_CHECKOUT_MAX_MS = 60_000;
 const REPLAY_CHECKOUT_MIN_MS = 5000;
+/**
+ * The longest a report waits for the lazy replay chunk (a cold ESM load fetches it over the network). Past it the report ships
+ * without a replay: a slow or failing chunk must not hold an incident back.
+ */
+const REPLAY_CHUNK_WAIT_MAX_MS = 3000;
 const REPLAY_OPTION_KEY = 'com.bugsee.option.replay.enabled';
 /** Canonical identifier of the (browser-local) `persist` switch: no cross-SDK identity, so it lives here. */
 const PERSIST_OPTION_KEY = 'com.bugsee.option.browser.persist';
@@ -1211,11 +1219,90 @@ async function buildLaunch(
   const fileEncoders: Record<'replay', (payloads: unknown[]) => Uint8Array> | undefined =
     replayEnabled ? ({} as Record<'replay', (payloads: unknown[]) => Uint8Array>) : undefined;
 
+  // The lazy replay chunk is a network fetch on a cold ESM load, so a report built right after launch() can be assembled before
+  // the recorder exists, and its window then holds no replay at all (#356). Such a report is HELD for the chunk (bounded), and the
+  // recorder's opening snapshot, which lands in the store only after that report's window was frozen, is read back in as a
+  // report-time snapshot. A report whose window was frozen with the chunk already settled has its replay in the window: nothing to do.
+  let replaySettled = false;
+  // Latched by the bound: one hung chunk costs the application ONE deadline, not one per report (assembly is serial).
+  let replayGaveUp = false;
+  // A departure (flush(), so a page hide; or stop()) LATCHES "no more waits" for the rest of the cold window. Assembly is serial and
+  // a flush(timeout) answers at its timeout while its drain goes on, so no counter of drains in flight can say which reports the
+  // departure covers: one queued behind a slow upload would arm a fresh wait after the flush returned and be lost with
+  // `persist: false`. Trade-off, deliberate: a report logged after an explicit flush() during the cold window (a few seconds,
+  // until the chunk settles, after which every window holds the recorder entries) ships without a replay; after a page hide a
+  // replay no longer matters. Core cannot tell the source when a report was logged, and this tier does not change core for it.
+  let replayDeparted = false;
+  const replayTimers = globalThis as unknown as {
+    setTimeout(cb: () => void, ms: number): unknown;
+    clearTimeout(handle: unknown): void;
+  };
+  // The wait every report that needs it SHARES: armed by the first, ended by the chunk, the bound, or a departure.
+  let replayWait: { done: Promise<void>; end: () => void } | undefined;
+  const endReplayWait = (): void => replayWait?.end();
+  const armReplayWait = (): Promise<void> => {
+    if (replayWait === undefined) {
+      let end!: () => void; // assigned by the executor below, which runs synchronously
+      const done = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      const timer = replayTimers.setTimeout(() => {
+        replayGaveUp = true;
+        endReplayWait();
+      }, REPLAY_CHUNK_WAIT_MAX_MS);
+      const wait = {
+        done,
+        end: (): void => {
+          replayTimers.clearTimeout(timer);
+          if (replayWait === wait) {
+            replayWait = undefined;
+          }
+          end();
+        },
+      };
+      replayWait = wait;
+    }
+    return replayWait.done;
+  };
+  const settleReplay = (): void => {
+    replaySettled = true;
+    endReplayWait();
+  };
+
   // The streaming counterpart of `fileEncoders`: the replay registers its entry-by-entry encoder here, and the client reads
   // the same map by reference at every report (so the lazy-loaded chunk can still add to it).
   const streamEncoders: Record<'replay', FileStreamEncoder> | undefined = replayEnabled
     ? ({} as Record<'replay', FileStreamEncoder>)
     : undefined;
+
+  // FIRST in the list: the client calls the sources in order, the first one synchronously right after it froze the window, so
+  // `replaySettled` is read at the freeze. Behind another (awaiting) source, the chunk could settle in between and the report
+  // would then skip both the window's (frozen without it) and this read.
+  const replaySource: ReportSnapshotSource | undefined = replayEnabled
+    ? async () => {
+        if (replaySettled || replayGaveUp || replayDeparted) {
+          return [];
+        }
+        await armReplayWait();
+        if (!replaySettled) {
+          return [];
+        }
+        // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest).
+        const entries: CaptureDataEntry[] = [];
+        for await (const entry of createCaptureExporter(captureStore, undefined, (error) =>
+          reportGuarded(options.onError, error),
+        ).stream()) {
+          if (entry.type === 'replay') {
+            entries.push(entry);
+          }
+        }
+        return entries;
+      }
+    : undefined;
+  const reportSources: ReportSnapshotSource[] = [
+    ...(replaySource !== undefined ? [replaySource] : []),
+    ...(reportSnapshots ?? []),
+  ];
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
   // stackless rejection (BGSVIEWER-14) can be reported with where it was called from. Stopped with the client.
@@ -1278,7 +1365,7 @@ async function buildLaunch(
       holdLoggedReport: nextTask,
       ...(fileEncoders !== undefined ? { fileEncoders } : {}),
       ...(streamEncoders !== undefined ? { streamEncoders } : {}),
-      ...(reportSnapshots !== undefined ? { reportSnapshots } : {}),
+      ...(reportSources.length > 0 ? { reportSnapshots: reportSources } : {}),
       ...(reportMarkers !== undefined
         ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
         : {}),
@@ -1556,6 +1643,9 @@ async function buildLaunch(
             // it disable privacy page-wide, and that downgrade must not be silent.
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
           });
+          // The recorder's opening Meta + FullSnapshot are in the store NOW (rrweb emits them before record() returns): a window
+          // frozen from here on holds them, so a held report must stop reading them back this very tick, not a few jobs later.
+          settleReplay();
           // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
           if (recorder !== undefined) {
             restartReplay = (): void => recorder.checkout();
@@ -1603,7 +1693,9 @@ async function buildLaunch(
           } catch {
             // A throwing host sink must never become an unhandled rejection.
           }
-        });
+        })
+        // Wired or failed, a held report stops waiting (a failed chunk has no replay to wait for).
+        .finally(settleReplay);
     }
 
     // Detection providers: window error → crash, unhandledrejection → error.
@@ -1893,7 +1985,16 @@ async function buildLaunch(
       setUserIdentifier,
       clearUserIdentifier,
       showReportDialog,
+      // A departure ends a held report's wait for the replay chunk: flush() is what a page hide calls, and it must find the report
+      // assembling (a held one is not in the durable queue yet, and with `persist: false` there is no marker either).
+      flush(timeout?: number): Promise<boolean> {
+        replayDeparted = true;
+        endReplayWait();
+        return client.flush(timeout);
+      },
       async stop(timeout?: number): Promise<boolean> {
+        replayDeparted = true;
+        endReplayWait();
         const wasLaunched = client.isLaunched();
         // Release the process slot, but only if it is still OURS: a repeat/late stop() must not evict a
         // client that has since been relaunched.

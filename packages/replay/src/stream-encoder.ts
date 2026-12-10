@@ -9,6 +9,13 @@
 //  * Clamp. The store keeps the base that the window's first events depend on even though it is older than the window.
 //    Events older than the plan start are written with `timestamp = plan.start`, in order: replaying them at one instant
 //    reproduces the page state at the window start, and the player's timeline equals the report's.
+//  * Late clamp. The window ends at the freeze, and a player's position never passes the manifest end; rrweb applies only the
+//    events BEFORE its baseline (the first event + the position), so a base stamped after the end would never be shown. The only
+//    way an event is later than the end is the read-back of a report that was assembled before the recorder existed (#356): its
+//    window had no replay entries, so no earlier event can sit at the end ahead of it. Such an event is written at `end - 1`
+//    (the base then sits just before the end, where the position reaches it), never below the event written before it, so the
+//    stream stays in order. The core one-shot `fileEncoders` entry has no plan, so only this streaming encoder (the one the
+//    browser registers) can do it.
 import type { ExportPlan, FileStreamEncoder, StreamEncoderSession } from '@bugsee/core';
 import { Gzip, strToU8 } from 'fflate';
 
@@ -35,7 +42,24 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
   let hasPendingMeta = false;
   let ended = false;
 
-  const text = (event: unknown): string => JSON.stringify(clamp(event, plan.start)) ?? 'null';
+  let lastTimestamp = -Infinity;
+  const text = (event: unknown): string => {
+    let written = clamp(event, plan.start);
+    const at = (written as { timestamp?: unknown } | null)?.timestamp;
+    if (typeof at === 'number' && at > plan.end) {
+      const floor = plan.end - 1;
+      written = {
+        ...(written as object),
+        timestamp: floor > lastTimestamp ? floor : lastTimestamp,
+      };
+    }
+    const out = JSON.stringify(written) ?? 'null';
+    const kept = (written as { timestamp?: unknown } | null)?.timestamp;
+    if (typeof kept === 'number' && kept > lastTimestamp) {
+      lastTimestamp = kept; // after the stringify: an event that cannot be serialized leaves no trace
+    }
+    return out;
+  };
   // Writes already-serialized events: serializing happens BEFORE anything is written, so a record that cannot be
   // serialized (a cycle, a BigInt) leaves the stream untouched instead of half of a base pair behind.
   const emit = (...texts: string[]): void => {
