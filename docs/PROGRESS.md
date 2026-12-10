@@ -8,6 +8,22 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ---
 
+## 2026-12-10 — `@bugsee/babel-plugin-component-annotate` supports Babel 7 AND 8
+
+Owner: "if there is a safe way to update to Babel 8, we should do it" (Dependabot #239 / #296, superseded). Decision:
+SAFE. Evidence: the plugin never imports `@babel/*` at runtime (type-only; it uses the `types` Babel hands it),
+so `dist/index.{js,cjs}` contain no Babel import and load under either major; Babel 8's Node floor
+(`^22.18 || >=24.11`) is below the repo's (`^22.23.4 || ^24.11 || >=26`). Peer is now `^7 || ^8`. Real Babel 8
+differences found by running the suite: (1) plugins must be FUNCTIONS (a pre-built plugin object is rejected, tests
+pass `() => instance`); (2) `@babel/plugin-syntax-typescript` dropped `isTSX` (TSX = jsx + typescript syntax
+plugins; test helper `tsxSyntaxPlugins` branches on the major); (3) typings renamed `PluginObj` to `PluginObject`,
+so the emitted `.d.ts` now returns a structural `{ name; visitor: Visitor<…> }` (verified to type-check, with
+`skipLibCheck: false`, against `@types/babel__core` 7 and `@babel/core` 8's own types). Test matrix: devDeps are
+Babel 8 (`@babel/core`, `plugin-syntax-jsx`, `plugin-syntax-typescript`) plus `babel7-*` npm aliases of Babel 7;
+`vitest.config.ts` aliases `@babel/*` to them when `BABEL_MAJOR=7`; `test` and `test:coverage` run both majors
+(100% / 100% on each), and a `babel matrix` test asserts the run really is the selected major. No other package in
+the repo imports `@babel/*` directly.
+
 ## 2026-12-08 — Replay moves onto upstream rrweb 2.4.0
 
 `rrweb` / `@rrweb/types` bumped to `^2.4.0` (the vendored `@bugsee/rrweb-record` is now labelled 2.4.0). Fork

@@ -16,7 +16,7 @@ pnpm add -D @bugsee/babel-plugin-component-annotate
 yarn add -D @bugsee/babel-plugin-component-annotate
 ```
 
-Requires `@babel/core` 7 (peer dependency).
+Requires `@babel/core` 7 or 8 (peer dependency).
 
 ## Usage
 

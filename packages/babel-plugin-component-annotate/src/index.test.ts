@@ -1,15 +1,30 @@
-import { types as babelTypes, transformSync } from '@babel/core';
 import { describe, expect, it } from 'vitest';
+import {
+  types as babelTypes,
+  EXPECTED_MAJOR,
+  syntaxJsx,
+  transformSync,
+  tsxSyntaxPlugins,
+  version,
+} from './babel-under-test';
 import componentAnnotatePlugin from './index';
 
 function transform(code: string): string {
   const out = transformSync(code, {
-    plugins: ['@babel/plugin-syntax-jsx', componentAnnotatePlugin], // babel resolves the syntax plugin by name
+    plugins: [syntaxJsx, componentAnnotatePlugin],
     configFile: false,
     babelrc: false,
   });
   return out?.code ?? '';
 }
+
+// Matrix guard: proves the run really executes against the Babel major the matrix cell claims (a mis-wired
+// alias would otherwise run the Babel 8 suite twice and report Babel 7 as covered).
+describe('babel matrix', () => {
+  it('runs against the Babel major selected by BABEL_MAJOR', () => {
+    expect(Number(version.split('.')[0])).toBe(EXPECTED_MAJOR);
+  });
+});
 
 describe('componentAnnotatePlugin', () => {
   it('annotates a host element with the enclosing function component name', () => {
@@ -98,7 +113,7 @@ describe('componentAnnotatePlugin', () => {
     // File 1 aborts after the scope is pushed (boom throws on the <div>, before our exit/pop runs).
     expect(() =>
       transformSync('function A() { return <div/>; }', {
-        plugins: ['@babel/plugin-syntax-jsx', instance, boom],
+        plugins: [syntaxJsx, () => instance, boom],
         configFile: false,
         babelrc: false,
       }),
@@ -106,7 +121,7 @@ describe('componentAnnotatePlugin', () => {
     // File 2 on the SAME instance — its <span> must NOT inherit A's leaked scope.
     const out2 =
       transformSync('function helper() { return <span/>; }', {
-        plugins: ['@babel/plugin-syntax-jsx', instance],
+        plugins: [syntaxJsx, () => instance],
         configFile: false,
         babelrc: false,
       })?.code ?? '';
@@ -186,7 +201,7 @@ describe('attribution under GENUINE nesting', () => {
 describe('TypeScript (.tsx)', () => {
   const transformTsx = (code: string): string =>
     transformSync(code, {
-      plugins: [['@babel/plugin-syntax-typescript', { isTSX: true }], componentAnnotatePlugin],
+      plugins: [...tsxSyntaxPlugins, componentAnnotatePlugin],
       configFile: false,
       babelrc: false,
     })?.code ?? '';
@@ -230,7 +245,7 @@ describe('re-entrancy: a peer plugin transforming mid-traversal', () => {
     visitor: {
       JSXText(): void {
         transformSync('function Nested() { return <span>x</span>; }', {
-          plugins: ['@babel/plugin-syntax-jsx', componentAnnotatePlugin],
+          plugins: [syntaxJsx, componentAnnotatePlugin],
           configFile: false,
           babelrc: false,
         });
@@ -241,7 +256,7 @@ describe('re-entrancy: a peer plugin transforming mid-traversal', () => {
   it('keeps annotating the outer file after a nested transform re-enters pre()', () => {
     const out =
       transformSync('function Outer() { return <div>text<p>more</p></div>; }', {
-        plugins: ['@babel/plugin-syntax-jsx', componentAnnotatePlugin, nestedTransformPeer],
+        plugins: [syntaxJsx, componentAnnotatePlugin, nestedTransformPeer],
         configFile: false,
         babelrc: false,
       })?.code ?? '';
