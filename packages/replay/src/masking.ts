@@ -36,6 +36,7 @@ import {
   SENSITIVE_INPUT_SELECTOR as CORE_SENSITIVE_INPUT_SELECTOR,
 } from '@bugsee/core';
 import type { recordOptions } from '@bugsee/rrweb';
+import { JSONStringify } from '@bugsee/util';
 
 /** Media/embedded elements blocked (rendered as same-size placeholders, contents not recorded) when
  * `blockAllMedia`. Inline `<svg>` is deliberately NOT here: it is vector DOM (icons, charts), and blocking it
@@ -79,7 +80,7 @@ function blockAllCanvasSelector(
   }
   onError?.(
     new Error(
-      `Bugsee replay: \`unblockSelector\` ${JSON.stringify(callerUnblock)} cannot be used to opt a canvas ` +
+      `Bugsee replay: \`unblockSelector\` ${JSONStringify(callerUnblock)} cannot be used to opt a canvas ` +
         'back in under `blockAllCanvas` (it is not valid inside `:not()`); only `.bugsee-show` / ' +
         '`[data-bugsee-show]` opt a canvas in.',
     ),
@@ -509,7 +510,10 @@ function readBoolean(source: object, key: string, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-/** Whether the DOM can parse `selector`. Without a DOM nothing can be validated — and rrweb cannot run
+/** Class of the throwaway element `isValidSelector` probes with. */
+const SELECTOR_PROBE_CLASS = '__bugsee_selector_probe';
+
+/** Whether the DOM can parse `selector` AND it is self-contained (see below). Without a DOM nothing can be validated — and rrweb cannot run
  *  either — so the selector is passed through untouched. */
 function isValidSelector(selector: string): boolean {
   const doc = (globalThis as { document?: Document }).document;
@@ -525,8 +529,13 @@ function isValidSelector(selector: string): boolean {
     // `matches()`, not `querySelector()` — that is the API rrweb consumes (`isBlocked`/`serializeElement`),
     // and its parser is not guaranteed identical. Measured divergence in jsdom: `div:has(:has(div))` passes
     // querySelector and THROWS in matches().
-    doc.createElement('div').matches(selector);
-    return true;
+    const probe = doc.createElement('div');
+    probe.className = SELECTOR_PROBE_CLASS;
+    // The selector must also be SELF-CONTAINED. Browsers auto-close an unclosed `(`, `[` or string at the end
+    // of a selector, so `.x:not(.y` parses alone, yet in a joined list it swallows whatever follows it
+    // (`.x:not(.y,.secret` — `.secret` stops blocking). Appending a probe alternative and requiring it to
+    // still match proves nothing after this selector can be absorbed into it.
+    return probe.matches(`${selector},.${SELECTOR_PROBE_CLASS}`);
   } catch {
     return false;
   }
@@ -548,7 +557,7 @@ function readSelector(
   }
   onError?.(
     new Error(
-      `Bugsee replay: ignoring invalid \`${key}\` CSS selector ${JSON.stringify(raw)} — ` +
+      `Bugsee replay: ignoring invalid \`${key}\` CSS selector ${JSONStringify(raw)} — ` +
         'left in place it would disable masking or blocking for the whole page.',
     ),
   );

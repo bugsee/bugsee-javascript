@@ -150,7 +150,7 @@ model is fail-closed (`maskAllText`/`maskAllInputs`/`blockAllMedia` on by defaul
   subtree is blocked by rrweb (placeholder, no pixels) — reuses the existing block selectors, no new API.
 - **`blockAllCanvas` (BUILT 2026-07-23, default OFF):** a switch that blocks every `<canvas>` except those
   opted in via `.bugsee-show` / `[data-bugsee-show]`. Implemented as a **top-level `replay.blockAllCanvas`
-  masking option** — a sibling of `blockAllMedia` in `masking.ts` (adds `canvas:not(<unblockSelector>)` to the composed
+  masking option** — a sibling of `blockAllMedia` in `masking.ts` (adds `canvas:not(.bugsee-show):not([data-bugsee-show])[:not(<caller unblockSelector>)]` to the composed
   `blockSelector`; rrweb's canvas observer tests the block selector WITHOUT the `unblockSelector`, so the `.bugsee-show` opt-in must live inside it, #352) — NOT
   nested under `canvas`, because block-selector composition is masking's job and it then flows through the
   normal masking path with no extra wiring. Composes with canvas recording: `blockAllCanvas: true` +

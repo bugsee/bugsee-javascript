@@ -1152,6 +1152,29 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       });
     }
 
+    // A browser auto-closes an unclosed `(` at the end of a selector, so a malformed caller `unblockSelector`
+    // used to swallow the caller's `blockSelector` that was joined after it (jsdom does not do this).
+    it('a malformed unblockSelector cannot swallow the caller blockSelector; it is reported', async () => {
+      await open();
+      await page.evaluate(() => {
+        (document.getElementById('mount') as HTMLElement).insertAdjacentHTML(
+          'beforeend',
+          '<div class="secret">SECRET_SWALLOWED</div><canvas id="plain" width="4" height="4"></canvas>',
+        );
+      });
+      await start('raw', {
+        blockAllCanvas: true,
+        unblockSelector: '.x:not(.y',
+        blockSelector: '.secret',
+        __record: CANVAS,
+      });
+      await settle(400);
+      expect(await dump()).not.toContain('SECRET_SWALLOWED');
+      const errors = await page.evaluate(() => (window as unknown as { __rm: Rm }).__rm.errors);
+      expect(errors.some((e) => e.includes('unblockSelector'))).toBe(true);
+      await page.close();
+    });
+
     it('control: without blockAllCanvas both canvases are recorded (the harness can see frames)', async () => {
       await open();
       await mountCanvases({ plain: '', shown: 'data-bugsee-show' });

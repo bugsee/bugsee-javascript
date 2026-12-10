@@ -254,6 +254,57 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
       expect(errors).toEqual([]);
     });
 
+    // Browsers auto-close an unclosed `(`, `[` or string at the END of a selector. Such a caller selector
+    // parses alone, so it used to pass validation, and then the NEXT joined fragment (the caller's own
+    // blockSelector) was swallowed by the open bracket and silently stopped blocking.
+    describe('a caller selector with an unclosed bracket cannot swallow the fragments joined after it', () => {
+      /** Emulate a browser's auto-close: in `.x:not(.y,<rest>` the open `:not(` runs on over the comma, so
+       *  `<rest>` (the probe alternative, or the next joined fragment) can no longer match by itself. */
+      const emulateAutoClose = () => {
+        const original = Element.prototype.matches;
+        return vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+          this: Element,
+          selector: string,
+        ) {
+          return selector.includes('.x:not(.y,') ? false : original.call(this, selector);
+        } as never);
+      };
+
+      it.each([
+        'unblockSelector',
+        'blockSelector',
+        'maskTextSelector',
+        'unmaskTextSelector',
+        'ignoreSelector',
+      ])('%s: dropped and reported, and the later block fragment is intact', (key) => {
+        const spy = emulateAutoClose();
+        const errors: unknown[] = [];
+        try {
+          const extra = key === 'blockSelector' ? {} : { blockSelector: '.secret' };
+          const m = resolveReplayMaskingOptions(
+            { blockAllCanvas: true, ...extra, [key]: '.x:not(.y' } as never,
+            { onError: (e) => errors.push(e) },
+          );
+          const all = JSON.stringify(m);
+          expect(all).not.toContain('.x:not(.y');
+          if (key !== 'blockSelector') expect(m.blockSelector.split(',')).toContain('.secret');
+          expect(errors.some((e) => String((e as Error).message).includes(key))).toBe(true);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('a self-contained caller selector is still accepted', () => {
+        const spy = emulateAutoClose();
+        try {
+          const m = resolveReplayMaskingOptions({ blockSelector: '.a:not(.b)' });
+          expect(m.blockSelector).toContain('.a:not(.b)');
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    });
+
     it('does not weaken a caller blockSelector that names canvas', () => {
       const m = resolveReplayMaskingOptions({ blockAllCanvas: true, blockSelector: 'canvas#c' });
       expect(blocks(m.blockSelector, '<canvas id="c" class="bugsee-show"></canvas>')).toBe(true);

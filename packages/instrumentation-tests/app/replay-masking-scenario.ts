@@ -30,7 +30,11 @@ function startRaw(): void {
   // `__record` carries extra rrweb options that are not masking (e.g. the canvas config) straight to `record()`.
   const { __record: extra, ...masking } = options as { __record?: Record<string, unknown> };
   stopRaw = record({
-    ...resolveReplayMaskingOptions(masking),
+    ...resolveReplayMaskingOptions(masking, {
+      onError: (error) => {
+        w.__rm.errors.push(String(error));
+      },
+    }),
     ...extra,
     recordCrossOriginIframes: false,
     emit: (event: eventWithTime) => {
