@@ -61,6 +61,18 @@ function setup(
     });
     return sink?.(exempt ? exemptFromFloodControl(request) : request);
   };
+  const sinkOf = (
+    thrown: unknown,
+    type: 'crash' | 'error',
+    crash?: ReportingRequest['report']['crash'],
+  ): unknown =>
+    sink?.(
+      createReportingRequest({
+        source: { type, mechanism: 'unhandledrejection' },
+        thrown,
+        ...(crash !== undefined ? { crash } : {}),
+      }),
+    );
   const types = (): string[] =>
     report.mock.calls.map((c) => (c[0] as ReportingRequest).source.type);
   const sent = (index: number): ReportingRequest =>
@@ -70,7 +82,7 @@ function setup(
   const advance = (ms: number): void => {
     now += ms;
   };
-  return { client, internal, windowError, report, types, sent, errors, fault, advance };
+  return { client, internal, windowError, sinkOf, report, types, sent, errors, fault, advance };
 }
 
 /** A client with the REAL trigger pipeline (reports are unread until the turn ends, so a rethrow's window error may still upgrade). */
@@ -206,6 +218,17 @@ describe('createClient: a detected logException is flood-controlled', () => {
     windowError(error); // vetoed by before, once
     expect(windowError(error, true)).toBe(true); // still quiet behind that veto
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it('a rejection of a dropped incident that is dropped too does not lift the veto: its crash stays quiet (review on #361)', async () => {
+    const { internal, windowError, sinkOf, report, fault } = setup();
+    for (let i = 0; i < 2; i += 1) await internal.logException(fault(), DETECTED);
+    const dropped = fault();
+    await internal.logException(dropped, DETECTED); // dropped: the object is vetoed for its crash
+    const { crash } = (report.mock.calls[0]?.[0] as ReportingRequest).report;
+    expect(sinkOf(dropped, 'error', crash)).toBe(false); // its rejection, of the same signature: flood control drops it as well
+    expect(windowError(dropped)).toBe(true); // the crash is still quiet
+    expect(report).toHaveBeenCalledTimes(2);
   });
 
   it('a before that vetoes only the error type does not silence the crash of the same object', async () => {

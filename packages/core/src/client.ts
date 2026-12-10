@@ -2593,6 +2593,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // so a repeat detection within the window files its own report instead of reading an earlier occurrence's entry (or a veto), and the
   // claim itself is let go: the application's own logException of the object (not flood-controlled) files it (review on #346).
   const forget = (thrown: unknown, held: object | undefined): void => {
+    // The incident flood control already DROPPED (an adapter's report, see `FloodVeto`) stays one incident: another detection of the same
+    // object that is dropped too must not lift the veto and the claim, or its crash would be filed as a second report (review on #361).
+    if (identifiable(thrown) && takenReports.get(thrown) instanceof FloodVeto) return;
     if (heldBy(thrown, held)) {
       takenReports.delete(thrown);
     }
