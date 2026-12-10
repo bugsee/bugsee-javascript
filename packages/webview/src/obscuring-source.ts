@@ -1,4 +1,5 @@
 import { SENSITIVE_INPUT_MATCHERS } from '@bugsee/core';
+import { ArrayFrom, ObjectFreeze } from '@bugsee/util';
 import type { SecureArea } from './protocol';
 
 // The obscuring source — the WebView-specific capability that lets the
@@ -72,7 +73,7 @@ export type MutationObserverCtor = new (callback: () => void) => MutationObserve
  * Anchored at the origin and effectively unbounded, so it still covers the frame after the composer offsets it
  * into document-absolute coordinates by the current scroll position.
  */
-export const FAIL_CLOSED_AREA: SecureArea = Object.freeze({
+export const FAIL_CLOSED_AREA: SecureArea = ObjectFreeze({
   type: 'hidden',
   top: 0,
   left: 0,
@@ -108,10 +109,10 @@ export function collectSecureAreas(
       const r = element.getBoundingClientRect();
       areas.push({ type, top: r.top, left: r.left, bottom: r.bottom, right: r.right });
     };
-    for (const element of Array.from(document.querySelectorAll(SECURE_INPUT_SELECTOR))) {
+    for (const element of ArrayFrom(document.querySelectorAll(SECURE_INPUT_SELECTOR))) {
       add(element, 'text');
     }
-    for (const element of Array.from(document.querySelectorAll(HIDE_SELECTOR))) {
+    for (const element of ArrayFrom(document.querySelectorAll(HIDE_SELECTOR))) {
       add(element, 'hidden');
     }
     return areas;

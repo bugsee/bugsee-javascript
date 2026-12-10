@@ -1,6 +1,7 @@
 // Electron adapters for the per-display pixel video: which displays exist, and which windows are on each one. Both take the
 // Electron objects as structural arguments (no electron dependency), so they are testable with fakes. The compositor and
 // the muxer stay injected (`createDisplayVideoSource`).
+import { MathMax, MathMin } from '@bugsee/util';
 import type { DisplayInfo, Rect, WindowLayer } from './video-capture';
 
 /** The slice of Electron's `screen` used. */
@@ -29,8 +30,8 @@ const overlaps = (a: Rect, b: Rect): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
 const intersectionArea = (a: Rect, b: Rect): number => {
-  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  const width = MathMin(a.x + a.width, b.x + b.width) - MathMax(a.x, b.x);
+  const height = MathMin(a.y + a.height, b.y + b.height) - MathMax(a.y, b.y);
   return width > 0 && height > 0 ? width * height : 0;
 };
 
@@ -91,7 +92,7 @@ export function electronDisplays(
     const areas = native.map((display) =>
       bounds === undefined ? 0 : intersectionArea(display.bounds, bounds),
     );
-    let keyIndex = Math.max(0, areas.indexOf(Math.max(...areas)));
+    let keyIndex = MathMax(0, areas.indexOf(MathMax(...areas)));
     if (bounds === undefined) {
       // No key window: the primary display is 0 (the trace's rule), else the lowest native id.
       let primary: unknown;
@@ -100,7 +101,7 @@ export function electronDisplays(
       } catch {
         primary = undefined;
       }
-      keyIndex = Math.max(
+      keyIndex = MathMax(
         0,
         native.findIndex((display) => display.id === primary),
       );

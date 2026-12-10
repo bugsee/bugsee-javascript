@@ -6,6 +6,7 @@ import {
   type ProcessTrackerEnv,
   processTrackerFor,
 } from '@bugsee/trackers/node';
+import { MathMax } from '@bugsee/util';
 
 // Node `traces.system` producers (mirrors the mobile tracker/producer split): seven producers, each subscribed to ONE
 // stage of the shared per-process ProcessTracker (`@bugsee/trackers/node`, the abstraction layer over the runtime's
@@ -123,7 +124,7 @@ class V8HeapProducer extends StageProducer<'v8Heap'> {
     this.emit(TraceName.V8_HEAP_PEAK_MALLOCED, h.peakMalloced);
     this.emit(TraceName.RAM_JS_HEAP_TOTAL, h.limit);
     this.emit(TraceName.RAM_JS_HEAP_USED, h.used);
-    this.emit(TraceName.RAM_JS_HEAP_FREE, Math.max(h.limit - h.used, 0));
+    this.emit(TraceName.RAM_JS_HEAP_FREE, MathMax(h.limit - h.used, 0));
   }
 }
 

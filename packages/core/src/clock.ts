@@ -1,4 +1,5 @@
 import { serviceToken } from '@bugsee/service';
+import { NumberIsFinite } from '@bugsee/util';
 
 // Clock model. Two distinct time sources, injectable so downstream components can use
 // a deterministic fake in tests:
@@ -34,7 +35,7 @@ export function createSystemClock(): Clock {
   // `0` is NOT special-cased here: monotonicNow() is consumed only as a DIFFERENCE of two readings
   // (RateLimiter interval math, Span duration math) and never
   // surfaced as an absolute wire timestamp, so a constant `0` offset cancels exactly and is fully usable.
-  const usable = !!perf && typeof perf.now === 'function' && Number.isFinite(perf.timeOrigin);
+  const usable = !!perf && typeof perf.now === 'function' && NumberIsFinite(perf.timeOrigin);
   const monotonicNow = usable
     ? () => (perf as PerfLike).now() + (perf as PerfLike).timeOrigin
     : () => Date.now();

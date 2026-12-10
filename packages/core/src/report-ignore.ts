@@ -1,3 +1,4 @@
+import { ArrayIsArray } from '@bugsee/util';
 import type { ReportingRequest } from './reporting';
 
 // Declarative report filter (`ignoreErrors`, the Sentry-style list): drop a crash/error report whose message
@@ -22,7 +23,7 @@ const isRuleObject = (value: unknown): value is { source: string; flags: string 
  */
 export function normalizeIgnoreErrors(value: unknown): IgnoreErrorRule[] | undefined {
   try {
-    if (!Array.isArray(value)) {
+    if (!ArrayIsArray(value)) {
       return undefined;
     }
     const rules: IgnoreErrorRule[] = [];

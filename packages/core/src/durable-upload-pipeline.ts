@@ -1,6 +1,6 @@
 import type { RequestJson } from '@bugsee/protocol';
 import { serviceToken } from '@bugsee/service';
-import { isThenable, strFromU8, strToU8 } from '@bugsee/util';
+import { isThenable, JSONParse, JSONStringify, strFromU8, strToU8 } from '@bugsee/util';
 import { asBody, type BundleBody, isBundleBody, retainBody } from './bundle-body';
 import {
   type Bundle,
@@ -195,7 +195,7 @@ export const DEFAULT_DURABLE_RETENTION: Required<DurableQueueRetention> = {
 /** The frame prefix `[4-byte LE length][header JSON]`: everything but the body bytes. */
 export function frameHeader(bundle: IdentifiedBundle, firstSeenMs?: number): Uint8Array {
   const json = strToU8(
-    JSON.stringify({
+    JSONStringify({
       request: bundle.request,
       fileName: bundle.fileName,
       // When the bundle was first staged, so the TTL can be applied at recovery without a `stat` on the
@@ -250,7 +250,7 @@ export function deserializeBundleFrame(bytes: Uint8Array): {
     0,
     true,
   );
-  const header = JSON.parse(strFromU8(bytes.subarray(4, 4 + headerLength))) as {
+  const header = JSONParse(strFromU8(bytes.subarray(4, 4 + headerLength))) as {
     request: RequestJson;
     fileName: string;
     firstSeenMs?: number;

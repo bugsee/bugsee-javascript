@@ -1,3 +1,4 @@
+import { JSONStringify } from '@bugsee/util';
 import type { HostBridge } from './host-bridge';
 import {
   type ComposerDocument,
@@ -97,7 +98,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
           timestamp: wallNow(),
           mono: now(),
           timeOrigin,
-          payload: JSON.stringify(areas),
+          payload: JSONStringify(areas),
         }),
       ),
     );
@@ -135,7 +136,7 @@ export function createObscuringChannel(opts: ObscuringChannelOptions): Obscuring
     stop: () => guard(() => composer.stop(), undefined),
     emit: () => guard(() => composer.refresh(), undefined), // the native `snapshot` command re-posts rects
     snapshot: () =>
-      guard(() => JSON.stringify(composer.snapshot()), JSON.stringify([FAIL_CLOSED_AREA])),
+      guard(() => JSONStringify(composer.snapshot()), JSONStringify([FAIL_CLOSED_AREA])),
     probe: () =>
       guard(() => {
         collectSecureAreas(opts.document, {

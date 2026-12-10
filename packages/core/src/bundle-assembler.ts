@@ -20,6 +20,15 @@ import {
   VIDEO_AUX_VERSION,
 } from '@bugsee/protocol';
 import type { AttributeValue, IssueType, SeverityName } from '@bugsee/types';
+import {
+  ArrayIsArray,
+  JSONStringify,
+  MathFloor,
+  NumberIsFinite,
+  ObjectEntries,
+  ObjectFromEntries,
+  ObjectKeys,
+} from '@bugsee/util';
 import { attachmentData, MAX_REPORT_ATTACHMENT_BYTES, refusalText } from './attachment-data';
 import { resolveUserAttachments } from './attachments';
 import type { BundleSink } from './bundle-sink';
@@ -103,7 +112,7 @@ const ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyz0123456789';
 export function randomBundleFileName(): string {
   let name = '';
   for (let i = 0; i < 20; i += 1) {
-    name += ALPHANUMERIC.charAt(Math.floor(Math.random() * ALPHANUMERIC.length));
+    name += ALPHANUMERIC.charAt(MathFloor(Math.random() * ALPHANUMERIC.length));
   }
   return name + BUNDLE_FILE_SUFFIX;
 }
@@ -133,14 +142,14 @@ export function fileShape(type: FileType): { open: string; close: string; single
   }
   if (type === 'video.aux') {
     return {
-      open: `{"version":${JSON.stringify(VIDEO_AUX_VERSION)},"events":[`,
+      open: `{"version":${JSONStringify(VIDEO_AUX_VERSION)},"events":[`,
       close: ']}',
       single: false,
     };
   }
   if (type === 'input') {
     return {
-      open: `{"version":${JSON.stringify(INPUT_STREAM_VERSION)},"events":[`,
+      open: `{"version":${JSONStringify(INPUT_STREAM_VERSION)},"events":[`,
       close: ']}',
       single: false,
     };
@@ -243,7 +252,7 @@ export function readableRequest(request: unknown): ReportingRequest {
   const before = problems.length;
   const source = record(request, 'source', 'Report source', SOURCE_FIELDS);
   const report = record(request, 'report', 'Report', REPORT_FIELDS);
-  if (problems.length > before && Object.keys(report).length === 0) {
+  if (problems.length > before && ObjectKeys(report).length === 0) {
     // No report at all: the SDK's defaults, so only what was lost is told (not every list it then lacks).
     report.labels = [];
     report.signatures = [];
@@ -378,7 +387,7 @@ const ISSUE_TYPES: readonly unknown[] = ['bug', 'crash', 'error'];
  * a Proxy of length 2^32-1 never ended, losing the report the text was about). Never throws.
  */
 function shown(value: unknown): string {
-  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'string') return JSONStringify(value);
   if (value === null || typeof value === 'number' || typeof value === 'boolean')
     return String(value);
   if (value === undefined) return 'undefined';
@@ -466,7 +475,7 @@ function optionalString(
  */
 const isList = (value: unknown): boolean => {
   try {
-    return Array.isArray(value);
+    return ArrayIsArray(value);
   } catch {
     return true;
   }
@@ -535,7 +544,7 @@ export function buildReportMembers(
     files.push({ filename: crashFilename, type: 'crash' });
     typedFiles.push({
       name: crashFilename,
-      data: JSON.stringify(stampCrashProvenance(crash as never, context.environment)),
+      data: JSONStringify(stampCrashProvenance(crash as never, context.environment)),
     });
   }
 
@@ -568,7 +577,7 @@ export function buildReportMembers(
     if (!usableMemberName(name) || taken.has(name)) {
       context.onError?.(
         new Error(
-          `Report attachment skipped: ${typeof name === 'string' ? JSON.stringify(name.slice(0, 64)) : 'its name is not a string'} is not a usable, unused bundle file name`,
+          `Report attachment skipped: ${typeof name === 'string' ? JSONStringify(name.slice(0, 64)) : 'its name is not a string'} is not a usable, unused bundle file name`,
         ),
       );
       continue;
@@ -579,7 +588,7 @@ export function buildReportMembers(
     const bytes = attachmentData(data, MAX_REPORT_ATTACHMENT_BYTES);
     if ('refused' in bytes) {
       context.onError?.(
-        new Error(`Report attachment ${JSON.stringify(name)} skipped: ${refusalText(bytes)}`),
+        new Error(`Report attachment ${JSONStringify(name)} skipped: ${refusalText(bytes)}`),
       );
       continue;
     }
@@ -616,7 +625,7 @@ export function buildReportMembers(
  */
 export function attributeValue(value: unknown): AttributeValue | undefined {
   if (typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'number') return NumberIsFinite(value) ? value : undefined;
   const list = snapshotList(value, MAX_REPORT_LIST);
   return typeof list !== 'string' && list.every((item) => typeof item === 'string')
     ? (list as string[])
@@ -633,7 +642,7 @@ export const MAX_ATTRIBUTE_VALUE_LENGTH = 1024;
 export function attributeTooLong(value: AttributeValue): boolean {
   let length = 0;
   if (typeof value === 'string') length = value.length;
-  else if (Array.isArray(value)) for (const item of value) length += item.length;
+  else if (ArrayIsArray(value)) for (const item of value) length += item.length;
   return length > MAX_ATTRIBUTE_VALUE_LENGTH;
 }
 
@@ -678,7 +687,7 @@ function reportAttributes(
   }
   let keys: string[];
   try {
-    keys = Object.keys(value);
+    keys = ObjectKeys(value);
   } catch {
     told?.(`${label} cannot be read: not sent`);
     return {};
@@ -710,7 +719,7 @@ function reportAttributes(
       `${label} left out (longer than ${MAX_ATTRIBUTE_VALUE_LENGTH} characters): ${long} of ${keys.length}`,
     );
   // fromEntries defines own properties: a `__proto__` attribute stays a key, never a prototype.
-  return Object.fromEntries(kept);
+  return ObjectFromEntries(kept);
 }
 
 /**
@@ -768,7 +777,7 @@ export function buildManifest(
   // attribute value, unreadable): it is sent with NO value, never with a lower layer's value under it as if it were the report's.
   const reportLeftOut = new Set<string>();
   const own = reportAttributes(reportAttrs, undefined, undefined, reportLeftOut);
-  const below = Object.entries({
+  const below = ObjectEntries({
     ...reportAttributes(context.attributes, told, 'Global attributes'),
     ...reportAttributes(requestContextAttrs, told, 'Request context attributes'),
   }).filter(([key]) => !reportLeftOut.has(key));
@@ -830,7 +839,7 @@ export function assembleBundle(
     // every other type is JSON. Core stays codec-free — the encoder is provided by the platform/extension.
     const encoder = context.fileEncoders?.[type];
     const data =
-      encoder !== undefined ? encoder(payloads) : JSON.stringify(serializeFileData(type, payloads));
+      encoder !== undefined ? encoder(payloads) : JSONStringify(serializeFileData(type, payloads));
     typedFiles.push({ name: filename, data });
   }
 
@@ -845,8 +854,8 @@ export function assembleBundle(
   const manifest = buildManifest(context, start, now, files, report.attributes);
 
   const body = writeBundleZip([
-    { name: REQUEST_JSON_FILENAME, data: JSON.stringify(requestJson) },
-    { name: MANIFEST_JSON_FILENAME, data: JSON.stringify(manifest) },
+    { name: REQUEST_JSON_FILENAME, data: JSONStringify(requestJson) },
+    { name: MANIFEST_JSON_FILENAME, data: JSONStringify(manifest) },
     { name: APP_TOKEN_FILENAME, data: context.appToken },
     ...typedFiles,
   ]);

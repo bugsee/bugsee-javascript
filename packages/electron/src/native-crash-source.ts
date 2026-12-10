@@ -6,6 +6,7 @@ import type {
   HarvestedDumps,
   NativeCrashSource,
 } from '@bugsee/core';
+import { ObjectAssign } from '@bugsee/util';
 
 // The Electron/Crashpad NativeCrashSource. Crashpad writes a
 // finalized minidump per crashed process under `<crashDumpsDir>/{pending,completed,reports}/*.dmp`. With uploadToServer:false
@@ -176,7 +177,7 @@ export function createElectronNativeCrashSource(
         }
       }
       observed = seen;
-      return Object.assign(
+      return ObjectAssign(
         dumps,
         incomplete ? { incomplete: true } : {},
         withheld.length > 0 ? { withheld } : {},

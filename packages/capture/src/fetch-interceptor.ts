@@ -7,6 +7,13 @@ import {
 } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage, NoBodyReason } from '@bugsee/protocol';
 import {
+  ArrayIsArray,
+  NumberIsFinite,
+  ObjectAssign,
+  ObjectEntries,
+  ObjectKeys,
+} from '@bugsee/util';
+import {
   decodeUtf8,
   hasContentType,
   headerValueCI,
@@ -83,7 +90,7 @@ const headersToRecord = (headers: unknown): Record<string, string> => {
     return out;
   }
   // Array of [name, value] entries first — arrays also have forEach, but with a different signature.
-  if (Array.isArray(headers)) {
+  if (ArrayIsArray(headers)) {
     for (const pair of headers as Array<[string, string]>) {
       out[pair[0]] = String(pair[1]);
     }
@@ -98,7 +105,7 @@ const headersToRecord = (headers: unknown): Record<string, string> => {
     );
     return out;
   }
-  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+  for (const [key, value] of ObjectEntries(headers as Record<string, unknown>)) {
     out[key] = String(value);
   }
   return out;
@@ -231,7 +238,7 @@ const requestHeaders = (input: unknown, init: unknown): Record<string, string> =
 
 /** Default self-isolation: skip the SDK's own outbound requests, tagged X-Bugsee-Internal. */
 const hasInternalHeader = (headers: Record<string, string>): boolean =>
-  Object.keys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
+  ObjectKeys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
 
 export interface FetchInterceptorOptions {
   /** Wall-clock source; injectable for tests. Default Date.now. */
@@ -323,7 +330,7 @@ class FetchInterceptor
     }
     const lengthHeader = headerValueCI(resHeaders, 'content-length');
     const parsed = lengthHeader === undefined ? Number.NaN : Number(lengthHeader);
-    const contentLength = Number.isFinite(parsed) ? parsed : undefined;
+    const contentLength = NumberIsFinite(parsed) ? parsed : undefined;
     void readBoundedBody(clone, this.#maxBodyBytes, contentLength).then((result) => {
       if (result === undefined) {
         return; // no body stream → nothing to amend
@@ -401,7 +408,7 @@ class FetchInterceptor
             ? undefined
             : this.#decorators.run({ url, method, headers: reqHeaders });
           if (additions !== undefined) {
-            Object.assign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
+            ObjectAssign(reqHeaders, additions); // truthful capture: the emitted headers match the wire
             effectiveInit = {
               ...(init as Record<string, unknown> | undefined),
               headers: { ...reqHeaders },

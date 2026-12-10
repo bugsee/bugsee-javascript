@@ -12,6 +12,7 @@
 // Ownership rules come from spec platforms/javascript.md "Host-owned traces in WebViews and Electron renderers".
 
 import { TraceName } from '@bugsee/protocol';
+import { ArrayIsArray, ObjectValues } from '@bugsee/util';
 
 /** A live, layered set of suppressed trace names. */
 export interface TraceSuppression {
@@ -29,7 +30,7 @@ export function createTraceSuppression(
 ): TraceSuppression {
   const layers: Record<string, readonly string[]> = { ...initial };
   const listeners = new Set<(released: readonly string[]) => void>();
-  const all = (): readonly string[] => Object.values(layers).flat();
+  const all = (): readonly string[] => ObjectValues(layers).flat();
   const has = (name: string): boolean => all().includes(name);
   return {
     has,
@@ -72,7 +73,7 @@ export function isTraceSuppression(value: unknown): value is TraceSuppression {
  * applied).
  */
 export const sanitizeTraceNames = (value: unknown): string[] | undefined =>
-  Array.isArray(value) &&
+  ArrayIsArray(value) &&
   value.length <= 64 &&
   value.every((name) => typeof name === 'string' && name.length > 0 && name.length <= 64)
     ? [...value]

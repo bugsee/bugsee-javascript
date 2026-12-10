@@ -1,5 +1,6 @@
 import type { FilterableSpan } from '@bugsee/core';
 import { isSensitiveKey, REDACTED, redactShapes } from '@bugsee/protocol';
+import { ArrayIsArray, ObjectCreate, ObjectEntries } from '@bugsee/util';
 
 // The BUILT-IN span sanitizer, applied to every span unless the integrator installs their own filter
 // (the same XOR the network sanitizer follows: a user filter REPLACES the default rather than layering).
@@ -378,7 +379,7 @@ export function sanitizeSpan(span: FilterableSpan): FilterableSpan {
   }
   let changed = false;
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(attributes)) {
+  for (const [key, value] of ObjectEntries(attributes)) {
     const scrubbed = sanitizeAttribute(key, value);
     if (scrubbed !== value) {
       changed = true;
@@ -395,7 +396,7 @@ const MAX_WALK_DEPTH = 16;
 const isComplex = (value: unknown): boolean =>
   value !== null &&
   typeof value === 'object' &&
-  !(Array.isArray(value) && value.every((item) => item === null || typeof item !== 'object'));
+  !(ArrayIsArray(value) && value.every((item) => item === null || typeof item !== 'object'));
 
 /**
  * The same rules as the flat path, applied to a NESTED (OpenTelemetry API 1.10 `AnyValue`) attribute: a
@@ -417,7 +418,7 @@ function sanitizeNested(value: unknown, depth: number, statement = false): unkno
   if (depth >= MAX_WALK_DEPTH) {
     return REDACTED;
   }
-  if (Array.isArray(value)) {
+  if (ArrayIsArray(value)) {
     let changed = false;
     const items = value.map((item) => {
       const next = sanitizeNested(item, depth + 1, statement);
@@ -427,8 +428,8 @@ function sanitizeNested(value: unknown, depth: number, statement = false): unkno
     return changed ? items : value;
   }
   let changed = false;
-  const out: Record<string, unknown> = Object.create(null);
-  for (const [key, member] of Object.entries(value)) {
+  const out: Record<string, unknown> = ObjectCreate(null);
+  for (const [key, member] of ObjectEntries(value)) {
     const next = sanitizeMember(key, member, depth, statement);
     if (next !== member) changed = true;
     out[key] = next;
@@ -453,7 +454,7 @@ function sanitizeAttribute(key: string, value: unknown): unknown {
   if (STATEMENT_KEYS.has(key)) {
     if (typeof value === 'string') return redactSqlLiterals(value);
     // A statement carried as a map or an array: every string leaf under it is SQL.
-    return isComplex(value) || Array.isArray(value) ? sanitizeNested(value, 0, true) : value;
+    return isComplex(value) || ArrayIsArray(value) ? sanitizeNested(value, 0, true) : value;
   }
   // Free-form content: there is no shape worth keeping, and a prompt is as sensitive as a password.
   if (CONTENT_KEYS.has(key)) {

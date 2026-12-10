@@ -1,3 +1,4 @@
+import { NumberParseInt, StringFromCharCode } from '@bugsee/util';
 import { FRAGMENT_PIECE_BOUNDARY, isFragmentPieceBoundary, redactSensitivePairs } from './pairs';
 import { normalizeKey, REDACTED_URL_ENCODED } from './sensitive';
 import { redactShapes, type ShapeRedactionOptions } from './shapes';
@@ -93,7 +94,7 @@ function decodeTolerant(raw: string): string {
       return decodeURIComponent(run);
     } catch {
       return run.replace(/%([0-7][0-9A-Fa-f])/g, (_m, hex: string) =>
-        String.fromCharCode(Number.parseInt(hex, 16)),
+        StringFromCharCode(NumberParseInt(hex, 16)),
       );
     }
   });

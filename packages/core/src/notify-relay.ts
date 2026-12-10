@@ -1,7 +1,17 @@
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
 import { severityToWire } from '@bugsee/protocol';
 import type { AttributeValue, SeverityName } from '@bugsee/types';
-import { randomId, utf8ByteLength } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  JSONStringify,
+  MathFloor,
+  MathMax,
+  MathMin,
+  ObjectEntries,
+  ObjectKeys,
+  randomId,
+  utf8ByteLength,
+} from '@bugsee/util';
 import type { Clock } from './clock';
 import { parseSeverityName } from './reporting';
 import type { NotifyItem, NotifyResult } from './transport';
@@ -112,20 +122,20 @@ export interface NotifyRelay {
   adopt(items: readonly NotifyItem[]): void;
 }
 
-const jsonBytes = (item: NotifyItem): number => utf8ByteLength(JSON.stringify(item));
+const jsonBytes = (item: NotifyItem): number => utf8ByteLength(JSONStringify(item));
 
 /** Only string-to-string entries are valid fields; anything else is dropped. */
 function sanitizeFields(fields: unknown): Record<string, string> | undefined {
-  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+  if (typeof fields !== 'object' || fields === null || ArrayIsArray(fields)) {
     return undefined;
   }
   const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(fields)) {
+  for (const [key, value] of ObjectEntries(fields)) {
     if (typeof value === 'string') {
       out[key] = value;
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  return ObjectKeys(out).length > 0 ? out : undefined;
 }
 
 export function createNotifyRelay(options: NotifyRelayOptions): NotifyRelay {
@@ -224,7 +234,7 @@ export function createNotifyRelay(options: NotifyRelayOptions): NotifyRelay {
     if (result.outcome === 'sent') {
       retryDelay = RETRY_INITIAL_MS;
       consecutiveRateLimits = 0;
-      batchCap = Math.min(batchCap * 2, MAX_BATCH_COUNT);
+      batchCap = MathMin(batchCap * 2, MAX_BATCH_COUNT);
       return true;
     }
     if (result.outcome === 'kill') {
@@ -247,13 +257,13 @@ export function createNotifyRelay(options: NotifyRelayOptions): NotifyRelay {
     if (result.rateLimited === true) {
       consecutiveRateLimits += 1;
       if (consecutiveRateLimits >= 2) {
-        batchCap = Math.max(1, Math.floor(batchCap / 2));
+        batchCap = MathMax(1, MathFloor(batchCap / 2));
       }
     } else {
       consecutiveRateLimits = 0;
     }
     if (result.retryAfterMs !== undefined) {
-      retryHintMs = Math.min(Math.max(result.retryAfterMs, 0), MAX_RETRY_AFTER_MS);
+      retryHintMs = MathMin(MathMax(result.retryAfterMs, 0), MAX_RETRY_AFTER_MS);
     }
     const wanted = result.retryIds;
     const back = wanted === undefined ? batch : batch.filter((item) => wanted.includes(item.id));
@@ -328,10 +338,10 @@ export function createNotifyRelay(options: NotifyRelayOptions): NotifyRelay {
     // not become a hammer loop, so the wait is never below the current backoff step, which keeps growing.
     let wait = retryDelay;
     if (retryHintMs !== undefined) {
-      wait = Math.max(retryHintMs, retryDelay);
+      wait = MathMax(retryHintMs, retryDelay);
       retryHintMs = undefined;
     }
-    retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+    retryDelay = MathMin(retryDelay * 2, RETRY_MAX_MS);
     retryTimer = timers.setTimeout(() => {
       retryTimer = null;
       void flush();
@@ -404,7 +414,7 @@ export function createNotifyRelay(options: NotifyRelayOptions): NotifyRelay {
         if (snapshot?.userIdentifier) {
           item.user = { email: snapshot.userIdentifier };
         }
-        if (snapshot?.attributes && Object.keys(snapshot.attributes).length > 0) {
+        if (snapshot?.attributes && ObjectKeys(snapshot.attributes).length > 0) {
           item.attributes = snapshot.attributes;
         }
         if (snapshot?.environment !== undefined) {

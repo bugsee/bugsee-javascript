@@ -1,3 +1,5 @@
+import { ArrayIsArray } from '@bugsee/util';
+
 // "Is this thrown value an error?" decided once. `instanceof Error` is false for an Error built in another realm (an iframe, a `vm`
 // context, a jest/Electron sandbox, a worker's structured clone), so such a value used to take the NON-Error path and its `.stack`
 // was discarded: a report with a name and a message and no location. This answers by what the value IS, not which constructor made it.
@@ -74,9 +76,9 @@ export function aggregateMembersOf(error: unknown): unknown[] {
   if (stringField(error, 'name') !== 'AggregateError') return [];
   try {
     const errors = readField(error, 'errors');
-    if (!Array.isArray(errors)) return [];
+    if (!ArrayIsArray(errors)) return [];
     const members: unknown = errors.slice(0, MAX_AGGREGATE_MEMBERS);
-    return Array.isArray(members) ? members : [];
+    return ArrayIsArray(members) ? members : [];
   } catch {
     return [];
   }

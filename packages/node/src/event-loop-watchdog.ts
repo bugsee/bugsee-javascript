@@ -1,5 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import type { Scheduler } from '@bugsee/core';
+import { MathFloor, MathMax, MathMin } from '@bugsee/util';
 
 // The event-loop watchdog (node diagnostics, A1) — the Android `BugseeDetectionHang` analog for Node. The
 // main thread writes a wall-clock heartbeat into a SharedArrayBuffer on a timer; a WORKER thread polls the
@@ -144,9 +145,9 @@ export function createEventLoopWatchdog(deps: EventLoopWatchdogDeps): EventLoopW
   const { onHang } = deps;
   const thresholds = validateThresholds(deps.thresholds);
   // The heartbeat MUST be < fairMs so normal inter-beat staleness can't false-positive; clamp it.
-  const heartbeatIntervalMs = Math.min(
+  const heartbeatIntervalMs = MathMin(
     deps.heartbeatIntervalMs ?? 1000,
-    Math.max(1, Math.floor(thresholds.fairMs / 2)),
+    MathMax(1, MathFloor(thresholds.fairMs / 2)),
   );
   const now = deps.now ?? Date.now;
   const scheduler = deps.scheduler ?? globalScheduler;

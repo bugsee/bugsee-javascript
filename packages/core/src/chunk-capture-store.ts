@@ -1,3 +1,4 @@
+import { MathMax, MathMin, NumberIsNaN } from '@bugsee/util';
 import type { ChunkBackend, FrozenPart, PartRef } from './chunk-backend';
 import { type Clock, createSystemClock } from './clock';
 import type { CaptureSnapshot, CaptureStore, StoredEntry } from './contracts';
@@ -287,9 +288,9 @@ export function createChunkCaptureStore(
   const activityEnd = (): number => {
     let end = dataPart.start + 1;
     for (const open of openVisual.values()) {
-      end = Math.max(end, open.lastActivity);
+      end = MathMax(end, open.lastActivity);
     }
-    return Math.max(end, dataPart.lastActivity);
+    return MathMax(end, dataPart.lastActivity);
   };
 
   const closeOpenParts = (end: number): void => {
@@ -303,7 +304,7 @@ export function createChunkCaptureStore(
   const rotate = (nowMs: number): void => {
     const overdue = isOverdue(nowMs);
     // A record stamped ahead of the tick (clock skew) must not push the end past it.
-    closeOpenParts(overdue ? Math.min(activityEnd(), nowMs) : nowMs);
+    closeOpenParts(overdue ? MathMin(activityEnd(), nowMs) : nowMs);
     dataPart = openNewPart(nowMs, 'data');
     // Evict closed parts whose end is outside the window (keep one extra part, Android parity).
     evictByTime('data', nowMs);
@@ -344,9 +345,9 @@ export function createChunkCaptureStore(
       part.count += 1;
       // A NaN stamp says nothing about when the record arrived: treat the part as active up to the tick (Infinity is
       // clamped to it), the conservative choice that never evicts a record early.
-      part.lastActivity = Number.isNaN(stamp)
+      part.lastActivity = NumberIsNaN(stamp)
         ? Number.POSITIVE_INFINITY
-        : Math.max(part.lastActivity, stamp);
+        : MathMax(part.lastActivity, stamp);
       if (record.timestamp < epoch) {
         epoch = record.timestamp;
       }
@@ -370,7 +371,7 @@ export function createChunkCaptureStore(
         ...(part.key !== undefined ? { lane: part.key } : {}),
       }));
       const end = clock.wallNow();
-      const range = { start: Math.min(Math.max(end - maxRecordingTimeMs, epoch), end), end };
+      const range = { start: MathMin(MathMax(end - maxRecordingTimeMs, epoch), end), end };
       return withTimeRange(backend.snapshot(frozen), range);
     },
 

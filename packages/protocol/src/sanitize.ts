@@ -1,4 +1,11 @@
-import { utf8ByteLength } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  JSONParse,
+  JSONStringify,
+  ObjectCreate,
+  ObjectEntries,
+  utf8ByteLength,
+} from '@bugsee/util';
 import { redactFormBody } from './pairs';
 import { isSensitiveHeader, isSensitiveKey, REDACTED } from './sensitive';
 import { redactShapes, type ShapeRedactionOptions } from './shapes';
@@ -41,8 +48,8 @@ export function sanitizeHeaders(
   headers: Record<string, string>,
   options?: ShapeRedactionOptions,
 ): Record<string, string> {
-  const out: Record<string, string> = Object.create(null);
-  for (const [name, value] of Object.entries(headers)) {
+  const out: Record<string, string> = ObjectCreate(null);
+  for (const [name, value] of ObjectEntries(headers)) {
     out[name] = isSensitiveHeader(name) ? REDACTED : redactShapes(asText(value), options);
   }
   return out;
@@ -54,8 +61,8 @@ export function sanitizeParams(
   params: Record<string, string>,
   options?: ShapeRedactionOptions,
 ): Record<string, string> {
-  const out: Record<string, string> = Object.create(null);
-  for (const [key, value] of Object.entries(params)) {
+  const out: Record<string, string> = ObjectCreate(null);
+  for (const [key, value] of ObjectEntries(params)) {
     out[key] = isSensitiveKey(key) ? REDACTED : redactShapes(asText(value), options);
   }
   return out;
@@ -85,12 +92,12 @@ export function sanitizeJson(value: unknown, options?: ShapeRedactionOptions): u
   if (typeof value === 'string') {
     return redactShapes(value, options);
   }
-  if (Array.isArray(value)) {
+  if (ArrayIsArray(value)) {
     return value.map((item) => sanitizeJson(item, options));
   }
   if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = Object.create(null);
-    for (const [key, val] of Object.entries(value)) {
+    const out: Record<string, unknown> = ObjectCreate(null);
+    for (const [key, val] of ObjectEntries(value)) {
       out[key] = isSensitiveKey(key) ? REDACTED : sanitizeJson(val, options);
     }
     return out;
@@ -165,7 +172,7 @@ function sanitizeNdjson(body: string, options?: ShapeRedactionOptions): string |
       // JSON.stringify discards it, so every `\r` in the body was silently deleted — the re-serialized
       // report then differed from the bytes on the wire. Strip it for parsing, put it back after.
       const cr = line.endsWith('\r') ? '\r' : '';
-      out.push(JSON.stringify(sanitizeJson(JSON.parse(line), options)) + cr);
+      out.push(JSONStringify(sanitizeJson(JSONParse(line), options)) + cr);
     } catch {
       return undefined; // one unparseable line → not NDJSON; leave the body to the textual passes
     }
@@ -407,7 +414,7 @@ export function sanitizeBody(
   // STS, and `application/x-ndjson`. A label must never buy a body LESS redaction than its content earns.
   if (isJsonContentType(contentType) || looksLikeJson(body)) {
     try {
-      return JSON.stringify(sanitizeJson(JSON.parse(body), options));
+      return JSONStringify(sanitizeJson(JSONParse(body), options));
     } catch {
       // Not one JSON document. NDJSON is the common case — `{"a":1}\n{"b":2}` never parses whole, and the
       // textual passes below cannot read JSON at all, so it used to ship verbatim despite the commit that
@@ -450,7 +457,7 @@ function findHeader(headers: Record<string, string> | undefined, name: string): 
     return undefined;
   }
   const lower = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
+  for (const [key, value] of ObjectEntries(headers)) {
     if (key.toLowerCase() === lower) {
       return value;
     }

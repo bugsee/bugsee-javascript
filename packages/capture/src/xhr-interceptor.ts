@@ -1,5 +1,6 @@
 import { type Interceptor, InterceptorBase, markSdkWrapper } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { JSONStringify, ObjectEntries, ObjectKeys } from '@bugsee/util';
 import {
   boundedText,
   hasContentType,
@@ -63,7 +64,7 @@ const parseResponseHeaders = (raw: string): Record<string, string> => {
 };
 
 const hasInternalHeader = (headers: Record<string, string>): boolean =>
-  Object.keys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
+  ObjectKeys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
 
 interface XhrState {
   method: string;
@@ -207,7 +208,7 @@ class XhrInterceptor
           headers: state.headers,
         });
         if (additions !== undefined) {
-          for (const [name, value] of Object.entries(additions)) {
+          for (const [name, value] of ObjectEntries(additions)) {
             state.headers[name] = value;
             originalSetHeader.call(this, name, value);
           }
@@ -259,7 +260,7 @@ class XhrInterceptor
     if (type === 'json') {
       let json: string | undefined;
       try {
-        json = JSON.stringify(xhr.response);
+        json = JSONStringify(xhr.response);
       } catch {
         return { reason: 'cant_read_data' }; // circular / non-serializable
       }

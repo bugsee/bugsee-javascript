@@ -1,5 +1,5 @@
 import type { NoBodyReason } from '@bugsee/protocol';
-import { utf8ByteLength } from '@bugsee/util';
+import { ObjectEntries, ObjectKeys, utf8ByteLength } from '@bugsee/util';
 
 // Runtime-agnostic helpers shared by the request/response capture interceptors (fetch, xhr, and later
 // node:http) for body population: synchronous request-body reading + the fetch-spec implied
@@ -56,7 +56,7 @@ export const boundedText = (text: string, maxBytes: number): SyncBodyRead => {
 
 /** True when the header map already carries a Content-Type (case-insensitive). */
 export const hasContentType = (headers: Record<string, string>): boolean =>
-  Object.keys(headers).some((key) => key.toLowerCase() === 'content-type');
+  ObjectKeys(headers).some((key) => key.toLowerCase() === 'content-type');
 
 /** Case-insensitive header lookup over a record (header maps preserve the producer's casing). */
 export const headerValueCI = (
@@ -64,7 +64,7 @@ export const headerValueCI = (
   name: string,
 ): string | undefined => {
   const lower = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
+  for (const [key, value] of ObjectEntries(headers)) {
     if (key.toLowerCase() === lower) {
       return value;
     }

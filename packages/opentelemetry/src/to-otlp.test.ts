@@ -1,5 +1,5 @@
 import type { TransactionWire } from '@bugsee/performance';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { OtlpSpanKind, OtlpStatusCode } from './otlp-wire';
 import {
   deriveRootSpanId,
@@ -11,6 +11,22 @@ import {
   toUnixNanoString,
   transactionToOtlpSpans,
 } from './to-otlp';
+
+// `JSONStringify` is captured from `@bugsee/util` at load, so swapping the live `JSON.stringify` no longer reaches the code under test;
+// the failure path is forced through the module boundary instead.
+const stringifyBoundary = vi.hoisted(() => ({ fail: false }));
+// (This package does not depend on `@bugsee/util` itself; the code under test reaches it through `@bugsee/performance`, so the mock
+// targets the very module file that package resolves.)
+vi.mock('../../util/src/index', async (importOriginal) => {
+  const actual = await importOriginal<{ JSONStringify: typeof JSON.stringify }>();
+  return {
+    ...actual,
+    JSONStringify: ((...args: Parameters<typeof JSON.stringify>) => {
+      if (stringifyBoundary.fail) throw new RangeError('Invalid string length');
+      return actual.JSONStringify(...args);
+    }) as typeof JSON.stringify,
+  };
+});
 
 /** Node's `Buffer` (a Uint8Array subclass) without pulling @types/node into this portable package. */
 const nodeBuffer = (
@@ -93,14 +109,11 @@ describe('toAnyValue', () => {
     expect(cut.stringValue.endsWith('...[truncated]')).toBe(true);
   });
   it('never throws: an unencodable object yields no value instead of an exception', () => {
-    const original = JSON.stringify;
-    JSON.stringify = () => {
-      throw new RangeError('Invalid string length');
-    };
+    stringifyBoundary.fail = true;
     try {
       expect(toAnyValue({ a: 1 })).toEqual({ stringValue: '"[Unreadable]"' });
     } finally {
-      JSON.stringify = original;
+      stringifyBoundary.fail = false;
     }
   });
   it('exports a Date as its ISO string (not a doubly quoted one) and survives a revoked Proxy', () => {

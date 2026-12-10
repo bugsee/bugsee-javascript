@@ -1,4 +1,5 @@
 import { type BlackoutGate, CaptureDataEntryBase, type ReportSnapshotSource } from '@bugsee/core';
+import { ArrayFrom, MathRound } from '@bugsee/util';
 import { hostGlobal } from './host-global';
 import { describeTarget } from './input-source';
 
@@ -56,10 +57,10 @@ const readRect = (el: SnapshotElement): ViewNode['rect'] => {
   if (typeof el.getBoundingClientRect !== 'function') return undefined;
   const r = el.getBoundingClientRect();
   return {
-    x: Math.round(r.x),
-    y: Math.round(r.y),
-    width: Math.round(r.width),
-    height: Math.round(r.height),
+    x: MathRound(r.x),
+    y: MathRound(r.y),
+    width: MathRound(r.width),
+    height: MathRound(r.height),
   };
 };
 
@@ -106,7 +107,7 @@ export function createDomSnapshot(env: DomSnapshotEnv = {}): () => ViewNode | un
       budget.left -= 1;
       if (node.masked === true) return node; // a masked subtree collapses to one node
       const children: ViewNode[] = [];
-      for (const child of Array.from(el.children ?? []) as SnapshotElement[]) {
+      for (const child of ArrayFrom(el.children ?? []) as SnapshotElement[]) {
         const tag = typeof child.tagName === 'string' ? child.tagName.toLowerCase() : undefined;
         if (tag !== undefined && SKIP_TAGS.has(tag)) continue;
         const childNode = walk(child, depth + 1);

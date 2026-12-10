@@ -1,3 +1,4 @@
+import { ArrayIsArray, NumberIsNaN } from '@bugsee/util';
 import type { AttributeValue } from '@bugsee/vercel-edge';
 import type { MessageBatch, ScheduledController, TraceItem } from './cloudflare-types';
 
@@ -25,7 +26,7 @@ export function scheduledAttributes(
     const scheduledTime = controller?.scheduledTime;
     if (typeof scheduledTime === 'number') {
       const time = new Date(scheduledTime);
-      if (!Number.isNaN(time.getTime())) {
+      if (!NumberIsNaN(time.getTime())) {
         attributes['faas.time'] = time.toISOString(); // guard: an out-of-range epoch-ms → Invalid Date, omit
       }
     }
@@ -48,7 +49,7 @@ export function queueAttributes(batch: MessageBatch): Record<string, AttributeVa
       attributes['messaging.destination.name'] = queue;
     }
     const messages = batch?.messages;
-    if (Array.isArray(messages)) {
+    if (ArrayIsArray(messages)) {
       attributes['messaging.batch.message_count'] = messages.length;
     }
   } catch {
@@ -68,7 +69,7 @@ export function tailAttributes(events: ReadonlyArray<TraceItem>): Record<string,
     'faas.trigger': 'other',
     'cloudflare.handler': 'tail',
   };
-  if (Array.isArray(events)) {
+  if (ArrayIsArray(events)) {
     attributes['cloudflare.tail.event_count'] = events.length;
   }
   return attributes;

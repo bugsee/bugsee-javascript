@@ -1,3 +1,4 @@
+import { ArrayIsArray } from '@bugsee/util';
 import type { CaptureAggregator, CaptureDataEntry, CaptureStore } from './contracts';
 import {
   type RequestContext,
@@ -47,7 +48,7 @@ export function createCaptureAggregator(
       return;
     }
     const data = entry.data;
-    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    if (data === null || typeof data !== 'object' || ArrayIsArray(data)) {
       return;
     }
     const stamped: Record<string, unknown> = { ...(data as Record<string, unknown>) };

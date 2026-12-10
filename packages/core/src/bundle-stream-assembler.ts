@@ -5,7 +5,18 @@ import {
   type ManifestFileEntry,
   REQUEST_JSON_FILENAME,
 } from '@bugsee/protocol';
-import { createDeferred, strToU8, Zip, ZipDeflate } from '@bugsee/util';
+import {
+  createDeferred,
+  JSONStringify,
+  MathMin,
+  NumberIsInteger,
+  ObjectAssign,
+  ObjectCreate,
+  ObjectGetPrototypeOf,
+  strToU8,
+  Zip,
+  ZipDeflate,
+} from '@bugsee/util';
 import {
   type BundleAssemblyContext,
   buildManifest,
@@ -53,7 +64,7 @@ interface EncodedMember {
  */
 const laneAttrs = (type: FileType, lane: string): Record<string, unknown> => {
   const id = Number(lane);
-  return type === 'video' && lane !== '' && Number.isInteger(id) && id >= 0
+  return type === 'video' && lane !== '' && NumberIsInteger(id) && id >= 0
     ? { displayId: id }
     : { window: lane };
 };
@@ -76,7 +87,7 @@ interface StreamMember {
 
 /** `JSON.stringify` that never returns `undefined`: inside an array an undefined item reads `null`. */
 function jsonItem(value: unknown): string {
-  return JSON.stringify(value) ?? 'null';
+  return JSONStringify(value) ?? 'null';
 }
 
 export async function assembleBundleStream(
@@ -218,7 +229,7 @@ async function buildInto(
     file.push(typeof data === 'string' ? strToU8(data) : data, true);
   };
 
-  addWhole(REQUEST_JSON_FILENAME, JSON.stringify(requestJson));
+  addWhole(REQUEST_JSON_FILENAME, JSONStringify(requestJson));
   addWhole(APP_TOKEN_FILENAME, context.appToken);
 
   // The data pass. `order` is the first-seen order of the types (the manifest lists them in it).
@@ -230,7 +241,7 @@ async function buildInto(
   // tail. A streamed record may still sit a few ms past the range end (clock skew), so the end never precedes the newest one;
   // report-time extras are taken at the clock by design and do not count. Never past the assembly clock: an explicitly
   // future-stamped record (client.trace(…, timestamp)) must not stretch the report into the future.
-  const planEnd = plan === undefined ? now : Math.min(plan.end, now);
+  const planEnd = plan === undefined ? now : MathMin(plan.end, now);
   let end = planEnd;
   const order: string[] = []; // member keys: a type, or `type\0lane` for one visual source of a stream-encoded type
   const streamed = new Map<string, StreamMember>();
@@ -270,13 +281,13 @@ async function buildInto(
         (data as { timestamp?: unknown }).timestamp === entry.timestamp
           ? { ...data, timestamp: plan.start }
           : data;
-      entry = Object.assign(Object.create(Object.getPrototypeOf(entry)), entry, {
+      entry = ObjectAssign(ObjectCreate(ObjectGetPrototypeOf(entry)), entry, {
         timestamp: plan.start,
         data: restamped,
       }) as CaptureDataEntry;
     }
     if (rolling && plan !== undefined && entry.timestamp > end) {
-      end = Math.min(entry.timestamp, now);
+      end = MathMin(entry.timestamp, now);
     }
     if (plan === undefined) {
       if (entry.timestamp < start) {
@@ -407,7 +418,7 @@ async function buildInto(
   files.push(...reportMembers.files);
   addWhole(
     MANIFEST_JSON_FILENAME,
-    JSON.stringify(buildManifest(context, start, end, files, request.report.attributes)),
+    JSONStringify(buildManifest(context, start, end, files, request.report.attributes)),
   );
   zip.end();
   await done.promise;

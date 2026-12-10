@@ -1,3 +1,4 @@
+import { ArrayFrom, ArrayIsArray, MathFloor, NumberIsFinite } from '@bugsee/util';
 import {
   createObscuringSource,
   FAIL_CLOSED_AREA,
@@ -99,10 +100,10 @@ export function createObscuringComposer(opts: {
       const a = raw as Partial<SecureArea>;
       if (
         (a?.type === 'text' || a?.type === 'hidden') &&
-        Number.isFinite(a.top) &&
-        Number.isFinite(a.left) &&
-        Number.isFinite(a.bottom) &&
-        Number.isFinite(a.right)
+        NumberIsFinite(a.top) &&
+        NumberIsFinite(a.left) &&
+        NumberIsFinite(a.bottom) &&
+        NumberIsFinite(a.right)
       ) {
         out.push({
           type: a.type,
@@ -118,7 +119,7 @@ export function createObscuringComposer(opts: {
 
   /** Find the `<iframe>` whose `contentWindow` is `win` (a verified child frame), or undefined. */
   const iframeFor = (win: unknown): ComposerElement | undefined => {
-    for (const el of Array.from(document.querySelectorAll('iframe'))) {
+    for (const el of ArrayFrom(document.querySelectorAll('iframe'))) {
       if (el.contentWindow === win) {
         return el;
       }
@@ -136,7 +137,7 @@ export function createObscuringComposer(opts: {
         continue;
       }
       const r = iframe.getBoundingClientRect();
-      result.push(...offset(areas, Math.floor(r.left), Math.floor(r.top)));
+      result.push(...offset(areas, MathFloor(r.left), MathFloor(r.top)));
     }
     return result;
   };
@@ -146,7 +147,7 @@ export function createObscuringComposer(opts: {
     const composed = composeOrFailClosed();
     if (isTopFrame) {
       onCompose?.(
-        offset(composed, Math.floor(window?.scrollX ?? 0), Math.floor(window?.scrollY ?? 0)),
+        offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0)),
       );
     } else {
       window?.parent?.postMessage({ [BUBBLE_KEY]: BUBBLE_VERSION, areas: composed }, '*');
@@ -185,7 +186,7 @@ export function createObscuringComposer(opts: {
     if (data == null || typeof data !== 'object') {
       return; // not an object
     }
-    if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !Array.isArray(data.areas)) {
+    if (data[BUBBLE_KEY] !== BUBBLE_VERSION || !ArrayIsArray(data.areas)) {
       return; // not a current-version Bugsee bubble
     }
     if (iframeFor(e.source) === undefined) {
@@ -208,7 +209,7 @@ export function createObscuringComposer(opts: {
 
   let detachMessage: (() => void) | undefined;
   const documentAbsolute = (composed: readonly SecureArea[]): SecureArea[] =>
-    offset(composed, Math.floor(window?.scrollX ?? 0), Math.floor(window?.scrollY ?? 0));
+    offset(composed, MathFloor(window?.scrollX ?? 0), MathFloor(window?.scrollY ?? 0));
 
   return {
     snapshot(): SecureArea[] {

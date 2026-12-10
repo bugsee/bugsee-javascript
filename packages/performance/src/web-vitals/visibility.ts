@@ -1,3 +1,4 @@
+import { MathMin } from '@bugsee/util';
 import type { WebVitalsEnv } from './env';
 
 // First-hidden-time watcher (reimplemented from web-vitals lib/getVisibilityWatcher — design reference).
@@ -12,7 +13,7 @@ export interface VisibilityWatcher {
 export function createVisibilityWatcher(env: WebVitalsEnv): VisibilityWatcher {
   let firstHiddenTime = env.document?.visibilityState === 'hidden' ? 0 : Number.POSITIVE_INFINITY;
   const markHidden = () => {
-    firstHiddenTime = Math.min(firstHiddenTime, env.performance?.now() ?? 0);
+    firstHiddenTime = MathMin(firstHiddenTime, env.performance?.now() ?? 0);
   };
   env.document?.addEventListener(
     'visibilitychange',

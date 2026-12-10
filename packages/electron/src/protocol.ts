@@ -10,6 +10,13 @@
 import { sanitizeTraceNames } from '@bugsee/capture';
 import type { StreamingCaptureEntry } from '@bugsee/core';
 import { DEFAULT_FILENAMES, type FileType } from '@bugsee/protocol';
+import {
+  ArrayIsArray,
+  JSONParse,
+  JSONStringify,
+  NumberIsFinite,
+  NumberIsSafeInteger,
+} from '@bugsee/util';
 
 /** A decoded streamed entry (the main receiver's view). `payload` is re-serialized for `StoredEntry.serialized`. */
 export interface DecodedStreamEntry {
@@ -26,7 +33,7 @@ export interface DecodedStreamEntry {
 
 /** Encode a streaming capture entry to a wire string, splicing the already-serialized payload in verbatim. */
 export function encodeStreamEntry(entry: StreamingCaptureEntry): string {
-  const head = JSON.stringify({
+  const head = JSONStringify({
     k: 'entry',
     t: entry.type,
     s: entry.seq,
@@ -82,14 +89,14 @@ function isKnownFileType(value: unknown): value is FileType {
 /** `undefined` input → 0 (the field is optional); a present-but-non-finite value → `undefined` (reject). */
 function optionalFiniteNumber(value: unknown): number | undefined {
   if (value === undefined) return 0;
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
 }
 
 /** Decode a wire string into a {@link DecodedStreamEntry}, or `undefined` if it isn't a valid `entry`. */
 export function decodeStreamEntry(raw: string): DecodedStreamEntry | undefined {
   let message: WireEntry;
   try {
-    message = JSON.parse(raw) as WireEntry;
+    message = JSONParse(raw) as WireEntry;
   } catch {
     return undefined;
   }
@@ -123,7 +130,7 @@ export function decodeStreamEntry(raw: string): DecodedStreamEntry | undefined {
   // break this function's own `payload: string` contract and reach `store.add` with a non-string
   // `serialized`, throwing out of the ipcMain listener.
   // Validate rather than trust the declared type: `p` is untrusted renderer input like every other field.
-  const payload = JSON.stringify(message.p);
+  const payload = JSONStringify(message.p);
   if (typeof payload !== 'string') {
     return undefined;
   }
@@ -183,7 +190,7 @@ export function encodeReport(
   floodNoted = 0,
   emailSettled = false,
 ): string {
-  return JSON.stringify({
+  return JSONStringify({
     k: 'report',
     p: { source, report },
     ts: timestamp,
@@ -193,7 +200,7 @@ export function encodeReport(
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+  typeof value === 'object' && value !== null && !ArrayIsArray(value);
 
 /**
  * Decode a renderer incident, or `undefined` if it is not a well-formed `report`.
@@ -205,7 +212,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 export function decodeReport(raw: string): DecodedReport | undefined {
   let message: { k?: string; p?: unknown; ts?: unknown; fn?: unknown; es?: unknown };
   try {
-    message = JSON.parse(raw) as typeof message;
+    message = JSONParse(raw) as typeof message;
   } catch {
     return undefined;
   }
@@ -221,7 +228,7 @@ export function decodeReport(raw: string): DecodedReport | undefined {
     return undefined;
   }
   const timestamp = message.ts === undefined ? 0 : message.ts;
-  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+  if (typeof timestamp !== 'number' || !NumberIsFinite(timestamp)) {
     return undefined;
   }
   // A count that is not a positive safe integer is ignored, never the incident (core bounds what it keeps of it too).
@@ -230,7 +237,7 @@ export function decodeReport(raw: string): DecodedReport | undefined {
     source,
     report,
     timestamp,
-    ...(typeof noted === 'number' && Number.isSafeInteger(noted) && noted > 0
+    ...(typeof noted === 'number' && NumberIsSafeInteger(noted) && noted > 0
       ? { floodNoted: noted }
       : {}),
     ...(message.es === 1 ? { emailSettled: true as const } : {}), // anything else: an older renderer's, main fills it
@@ -240,7 +247,7 @@ export function decodeReport(raw: string): DecodedReport | undefined {
 /** True iff `raw` is a report message (so the receiver can route it without decoding twice). */
 export function isReport(raw: string): boolean {
   try {
-    return (JSON.parse(raw) as { k?: string }).k === 'report';
+    return (JSONParse(raw) as { k?: string }).k === 'report';
   } catch {
     return false;
   }
@@ -321,7 +328,7 @@ export function encodeControl(message: ControlMessage): string {
   if (message.keyWindow !== undefined) {
     wire.kw = message.keyWindow;
   }
-  return JSON.stringify(wire);
+  return JSONStringify(wire);
 }
 
 interface WireControl {
@@ -337,7 +344,7 @@ interface WireControl {
 export function decodeControl(raw: string): ControlMessage | undefined {
   let message: WireControl;
   try {
-    message = JSON.parse(raw) as WireControl;
+    message = JSONParse(raw) as WireControl;
   } catch {
     return undefined;
   }
@@ -366,13 +373,13 @@ export function decodeControl(raw: string): ControlMessage | undefined {
 
 /** Encode the renderer→main handshake request. */
 export function encodeHello(): string {
-  return JSON.stringify({ k: 'hello' });
+  return JSONStringify({ k: 'hello' });
 }
 
 /** True iff `raw` is a hello handshake request. */
 export function isHello(raw: string): boolean {
   try {
-    return (JSON.parse(raw) as { k?: string }).k === 'hello';
+    return (JSONParse(raw) as { k?: string }).k === 'hello';
   } catch {
     return false;
   }

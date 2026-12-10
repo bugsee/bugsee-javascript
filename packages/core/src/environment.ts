@@ -1,4 +1,5 @@
 import type { AttributeValue } from '@bugsee/types';
+import { ObjectFromEntries } from '@bugsee/util';
 
 // The single global runtime state holder (Android BugseeEnvironment parity). Bugsee has
 // no "scope" abstraction — one Environment per Client holds all state: the user identifier and custom
@@ -54,7 +55,7 @@ export function createEnvironment(): Environment {
     getAllAttributes(): Record<string, AttributeValue> {
       // Object.fromEntries creates own data properties (defineProperty semantics), so a `__proto__`
       // key becomes a plain own property rather than corrupting the prototype.
-      return Object.fromEntries(attributes);
+      return ObjectFromEntries(attributes);
     },
   };
 }

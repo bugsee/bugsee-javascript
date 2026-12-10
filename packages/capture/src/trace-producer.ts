@@ -9,6 +9,7 @@
 // fails when a producer spells a registered name instead of referencing it.
 
 import type { TraceName } from '@bugsee/protocol';
+import { JSONStringify, ObjectIs } from '@bugsee/util';
 
 /** Per-emit options for {@link TraceSink.emit}. */
 export interface TraceEmitOptions {
@@ -57,10 +58,10 @@ const bigintSafe = (_key: string, v: unknown): unknown =>
 
 /** Total: never throws. An uncomparable value (circular, throwing toJSON) counts as CHANGED. */
 export const sameValue = (a: unknown, b: unknown): boolean => {
-  if (Object.is(a, b)) return true;
+  if (ObjectIs(a, b)) return true;
   if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
   try {
-    return JSON.stringify(a, bigintSafe) === JSON.stringify(b, bigintSafe);
+    return JSONStringify(a, bigintSafe) === JSONStringify(b, bigintSafe);
   } catch {
     return false;
   }

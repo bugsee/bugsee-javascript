@@ -9,6 +9,7 @@ import type {
   ElectronPowerTracker,
   ElectronProcessTracker,
 } from '@bugsee/trackers/electron';
+import { MathRound } from '@bugsee/util';
 import { thermalStateWire } from './thermal-state-wire';
 
 // Electron-main `traces.system` producers. COMPOSITION only: `launchMain` appends these to the node producer set (the
@@ -49,7 +50,7 @@ import { thermalStateWire } from './thermal-state-wire';
 // owner decision as storage_estimate / user_idle_state, docs/PROGRESS.md).
 
 /** At most two decimals: Electron's float noise is not information. */
-const round2 = (value: number): number => Math.round(value * 100) / 100;
+const round2 = (value: number): number => MathRound(value * 100) / 100;
 
 const mb = (bytes: number | undefined): number | undefined =>
   bytes === undefined ? undefined : bytesToMegabytes(bytes);

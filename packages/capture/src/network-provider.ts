@@ -17,6 +17,7 @@ import {
   sanitizeHeaders,
   sanitizeUrl,
 } from '@bugsee/protocol';
+import { ObjectFreeze } from '@bugsee/util';
 
 import { absolutizeUrl } from './absolutize-url';
 
@@ -148,7 +149,7 @@ export interface DefaultNetworkSanitizer {
 
 // Frozen: the object is shared by every caller, so one caller replacing `sanitize` must not be able to
 // switch redaction off (or tamper with it) for the whole process.
-const DEFAULT_NETWORK_SANITIZER: DefaultNetworkSanitizer = Object.freeze({
+const DEFAULT_NETWORK_SANITIZER: DefaultNetworkSanitizer = ObjectFreeze({
   sanitize,
   sanitizeUrl,
   sanitizeErrorMessage,

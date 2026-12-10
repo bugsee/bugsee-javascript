@@ -5,6 +5,7 @@ import process from 'node:process';
 import { threadId } from 'node:worker_threads';
 import { getCarrier } from '@bugsee/core';
 import { ensureDir, writeFileSecure } from '@bugsee/node-utils';
+import { JSONStringify } from '@bugsee/util';
 
 // Per-instance on-disk isolation. Multiple SDK
 // aggregators — several worker_threads in ONE process, or several processes — may share a single `dataDir`.
@@ -123,7 +124,7 @@ export function writeInstanceOwner(
     startedAt,
     version,
   };
-  writeFileSecure(layout.ownerFile, JSON.stringify(owner));
+  writeFileSecure(layout.ownerFile, JSONStringify(owner));
 }
 
 /**

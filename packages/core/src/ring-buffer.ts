@@ -1,3 +1,4 @@
+import { NumberIsInteger } from '@bugsee/util';
 // Cyclic ring buffer: one per wire file-type, bounded by a fixed capacity. New items
 // evict the oldest (FIFO) once full. The trigger path snapshot-copies a buffer and clears it for the
 // next bundle (atomicity), so `drain` copies-then-empties atomically.
@@ -21,7 +22,7 @@ export interface RingBuffer<T> {
 }
 
 export function createRingBuffer<T>(capacity: number): RingBuffer<T> {
-  if (!Number.isInteger(capacity) || capacity < 1) {
+  if (!NumberIsInteger(capacity) || capacity < 1) {
     throw new RangeError(`RingBuffer capacity must be a positive integer, got ${capacity}`);
   }
 

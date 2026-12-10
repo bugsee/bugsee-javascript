@@ -1,3 +1,4 @@
+import { MathFloor, MathMax, MathMin } from '@bugsee/util';
 import type { PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getNavigationType } from './navigation';
@@ -61,7 +62,7 @@ export function onINP(
     const id = entry.interactionId ?? 0;
     const existing = byId.get(id);
     if (existing !== undefined) {
-      existing.latency = Math.max(existing.latency, entry.duration); // latency = max across the group
+      existing.latency = MathMax(existing.latency, entry.duration); // latency = max across the group
       existing.entries.push(entry);
     } else {
       const interaction: Interaction = { id, latency: entry.duration, entries: [entry] };
@@ -73,7 +74,7 @@ export function onINP(
   };
 
   const estimateP98 = (): Interaction | undefined => {
-    const index = Math.min(longest.length - 1, Math.floor(interactionCount() / 50));
+    const index = MathMin(longest.length - 1, MathFloor(interactionCount() / 50));
     return longest[index];
   };
 
@@ -100,8 +101,8 @@ export function onINP(
       (entries) => {
         for (const e of entries as EventTimingLike[]) {
           if (e.interactionId) {
-            minId = Math.min(minId, e.interactionId);
-            maxId = Math.max(maxId, e.interactionId);
+            minId = MathMin(minId, e.interactionId);
+            maxId = MathMax(maxId, e.interactionId);
           }
         }
       },

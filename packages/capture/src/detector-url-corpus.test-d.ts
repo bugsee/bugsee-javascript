@@ -1,3 +1,4 @@
+import { MathFloor, MathImul } from '@bugsee/util';
 // Seeded corpora for the URL sanitizer's acceptance numbers. Not a test file and not shipped (excluded from
 // coverage and from the package entry): the unit test imports it, and the 200k scratch measurement imports it too, so
 // the figures reported for it are produced by exactly the code the test runs.
@@ -7,8 +8,8 @@ export function mulberry32(seed: number): () => number {
   let state = seed | 0;
   return (): number => {
     state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    let t = MathImul(state ^ (state >>> 15), 1 | state);
+    t = (t + MathImul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
@@ -63,13 +64,13 @@ export function randomTokens(
 ): string[] {
   const out: string[] = [];
   for (let i = 0; i < count; i += 1) {
-    const length = bucket.min + Math.floor(next() * (bucket.max - bucket.min + 1));
+    const length = bucket.min + MathFloor(next() * (bucket.max - bucket.min + 1));
     let token =
       alphabet.first === undefined
         ? ''
-        : alphabet.first.charAt(Math.floor(next() * alphabet.first.length));
+        : alphabet.first.charAt(MathFloor(next() * alphabet.first.length));
     while (token.length < length) {
-      token += alphabet.chars.charAt(Math.floor(next() * alphabet.chars.length));
+      token += alphabet.chars.charAt(MathFloor(next() * alphabet.chars.length));
     }
     out.push(token);
   }
@@ -220,7 +221,7 @@ export interface RouteSegment {
  */
 export function routeCorpus(count: number, seed = 0x5eed): RouteSegment[] {
   const next = mulberry32(seed);
-  const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+  const pick = <T>(list: readonly T[]): T => list[MathFloor(next() * list.length)] as T;
   const out: RouteSegment[] = [];
   const make = (family: number): string => {
     const verb = pick(VERBS);
@@ -235,22 +236,22 @@ export function routeCorpus(count: number, seed = 0x5eed): RouteSegment[] {
       case 2: {
         const year =
           next() < 0.4
-            ? `-${2018 + Math.floor(next() * 8)}`
+            ? `-${2018 + MathFloor(next() * 8)}`
             : next() < 0.3
-              ? `-${1 + Math.floor(next() * 9)}`
+              ? `-${1 + MathFloor(next() * 9)}`
               : '';
         return `${noun}-${modifier}-${verb}${year}${next() < 0.5 ? '-guide' : ''}`;
       }
       case 3:
-        return `${noun}_${noun2}_${modifier}${next() < 0.5 ? `_${2019 + Math.floor(next() * 7)}_q${1 + Math.floor(next() * 4)}` : ''}`;
+        return `${noun}_${noun2}_${modifier}${next() < 0.5 ? `_${2019 + MathFloor(next() * 7)}_q${1 + MathFloor(next() * 4)}` : ''}`;
       case 4:
-        return `${noun}-${modifier}-v${1 + Math.floor(next() * 4)}${next() < 0.5 ? `-${pick(['beta', 'rc', 'preview', 'final'])}${1 + Math.floor(next() * 3)}` : ''}`;
+        return `${noun}-${modifier}-v${1 + MathFloor(next() * 4)}${next() < 0.5 ? `-${pick(['beta', 'rc', 'preview', 'final'])}${1 + MathFloor(next() * 3)}` : ''}`;
       case 5:
         return `${noun}-${modifier}-${pick(LANGS)}-${pick(REGIONS)}`;
       case 6: {
-        const kind = Math.floor(next() * 3);
+        const kind = MathFloor(next() * 3);
         if (kind === 0) {
-          return `${noun}-${modifier}-${2019 + Math.floor(next() * 7)}-q${1 + Math.floor(next() * 4)}.${pick(EXTENSIONS)}`;
+          return `${noun}-${modifier}-${2019 + MathFloor(next() * 7)}-q${1 + MathFloor(next() * 4)}.${pick(EXTENSIONS)}`;
         }
         if (kind === 1) {
           return `${noun}${title(modifier)}.chunk.${pick(EXTENSIONS)}`;
@@ -260,7 +261,7 @@ export function routeCorpus(count: number, seed = 0x5eed): RouteSegment[] {
       case 7:
         return next() < 0.5
           ? `${pick(GOODS)}-${pick(COLORS)}-${pick(SIZES)}-${pick(COLORS)}`
-          : `${pick(GOODS)}-${pick(['X', 'M', 'S'])}${100 + Math.floor(next() * 800)}-${pick(COLORS)}`;
+          : `${pick(GOODS)}-${pick(['X', 'M', 'S'])}${100 + MathFloor(next() * 800)}-${pick(COLORS)}`;
       default:
         return `${title(verb)}${title(noun)}${title(modifier)}${pick(['Query', 'Mutation', 'Subscription', 'Fragment'])}`;
     }

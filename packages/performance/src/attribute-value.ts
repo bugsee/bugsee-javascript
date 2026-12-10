@@ -1,4 +1,13 @@
 import { REDACTED, unfinishedSecretStart } from '@bugsee/protocol';
+import {
+  ArrayIsArray,
+  JSONStringify,
+  MathCeil,
+  NumberIsFinite,
+  NumberIsNaN,
+  ObjectDefineProperty,
+  ObjectKeys,
+} from '@bugsee/util';
 
 // Span attribute values: bounding, safe copying and the wire flattening of complex values.
 //
@@ -68,7 +77,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /** Enough bytes that their base64 form always exceeds the text cap, so an oversize array is cut and marked. */
-const MAX_BYTES_ENCODED = Math.ceil((MAX_ATTRIBUTE_JSON_LENGTH * 3) / 4) + 3;
+const MAX_BYTES_ENCODED = MathCeil((MAX_ATTRIBUTE_JSON_LENGTH * 3) / 4) + 3;
 
 /**
  * The bytes of an AnyValue byte array: a `Uint8Array` (a Node `Buffer` is one), plus the other ways an
@@ -186,7 +195,7 @@ const countNode = (budget: Budget): void => {
 
 const setOwn = (target: Record<string, unknown>, key: string, value: unknown): void => {
   // `target[key] = v` with key "__proto__" rewrites the prototype instead of adding a key.
-  Object.defineProperty(target, key, {
+  ObjectDefineProperty(target, key, {
     value,
     enumerable: true,
     writable: true,
@@ -211,8 +220,8 @@ function toSafe(value: unknown, depth: number, budget: Budget, ancestors: Set<ob
     case 'boolean':
       return value;
     case 'number':
-      if (Number.isFinite(value)) return value;
-      return Number.isNaN(value) ? 'NaN' : value > 0 ? 'Infinity' : '-Infinity';
+      if (NumberIsFinite(value)) return value;
+      return NumberIsNaN(value) ? 'NaN' : value > 0 ? 'Infinity' : '-Infinity';
     case 'bigint':
       return bigintToJson(value);
     case 'object':
@@ -224,7 +233,7 @@ function toSafe(value: unknown, depth: number, budget: Budget, ancestors: Set<ob
   if (bytes !== undefined) return leafText(boundedBase64(bytes), budget, false);
   if (value instanceof Date) {
     const time = value.getTime();
-    return Number.isNaN(time) ? null : new Date(time).toISOString();
+    return NumberIsNaN(time) ? null : new Date(time).toISOString();
   }
   // A URL used to export its href (through toJSON); keep that, minus any credentials in the authority.
   const Url = UrlClass();
@@ -248,7 +257,7 @@ function toSafe(value: unknown, depth: number, budget: Budget, ancestors: Set<ob
   try {
     // A typed array that is not a byte array (Float32Array embeddings, ...) is a list of numbers; reading it
     // by index is bounded by the node budget, where Object.keys would allocate every index string.
-    if (Array.isArray(value) || ArrayBuffer.isView(value)) {
+    if (ArrayIsArray(value) || ArrayBuffer.isView(value)) {
       return listToSafe(value as ArrayLike<unknown>, depth, budget, ancestors);
     }
     return objectToSafe(value as Record<string, unknown>, depth, budget, ancestors);
@@ -292,7 +301,7 @@ function objectToSafe(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   countNode(budget);
-  for (const key of Object.keys(source)) {
+  for (const key of ObjectKeys(source)) {
     if (exhausted(budget)) {
       setOwn(out, '[Truncated]', true);
       break;
@@ -342,9 +351,7 @@ export function safeAnyValue(value: unknown, span?: SpanBudget): unknown {
 export function stringifyAnyValue(value: unknown): string | undefined {
   try {
     const safe = safeAnyValue(value);
-    return safe === undefined
-      ? undefined
-      : capText(JSON.stringify(safe), MAX_ATTRIBUTE_JSON_LENGTH);
+    return safe === undefined ? undefined : capText(JSONStringify(safe), MAX_ATTRIBUTE_JSON_LENGTH);
   } catch {
     return capText('"[Unreadable]"', MAX_ATTRIBUTE_JSON_LENGTH);
   }
@@ -400,7 +407,7 @@ export function normalizeAttributeValue(value: unknown, span?: SpanBudget): unkn
   if (typeof value === 'bigint') return bigintToJson(value);
   const bytes = asBytes(value);
   if (bytes !== undefined) return boundedBase64(bytes);
-  if (Array.isArray(value)) {
+  if (ArrayIsArray(value)) {
     const copy = scalarArrayCopy(value);
     if (copy !== undefined) return copy;
   }
@@ -420,7 +427,7 @@ export function normalizeAttributes(
   const out: Record<string, unknown> = {};
   let keys: string[];
   try {
-    keys = Object.keys(attributes);
+    keys = ObjectKeys(attributes);
   } catch {
     return out;
   }
@@ -440,14 +447,14 @@ export function normalizeAttributes(
  * one bounded JSON string. Total: never throws. `undefined` = drop the attribute.
  */
 export function flattenAttributeValue(value: unknown, span?: SpanBudget): unknown {
-  if (Array.isArray(value)) {
+  if (ArrayIsArray(value)) {
     // A custom span filter may have set an array it still holds: copy, never hand the same one on.
     const copy = scalarArrayCopy(value);
     if (copy !== undefined) return copy;
   }
   const normal = normalizeAttributeValue(value, span);
   if (normal === null || typeof normal !== 'object') return normal;
-  return Array.isArray(normal) && isPassThroughArray(normal) ? normal : stringifyAnyValue(normal);
+  return ArrayIsArray(normal) && isPassThroughArray(normal) ? normal : stringifyAnyValue(normal);
 }
 
 /**
@@ -460,7 +467,7 @@ export function flattenAttributes(attributes: Record<string, unknown>): Record<s
   const out: Record<string, unknown> = {};
   let keys: string[];
   try {
-    keys = Object.keys(attributes);
+    keys = ObjectKeys(attributes);
   } catch {
     return {};
   }

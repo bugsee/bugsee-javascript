@@ -1,4 +1,5 @@
 import { encodeRequestForMarker, type ReportingRequest, type UploadResult } from '@bugsee/core';
+import { JSONStringify } from '@bugsee/util';
 import type { HostBridge } from './host-bridge';
 import { encode, entryMessage, reportMessage } from './protocol';
 
@@ -49,7 +50,7 @@ export function createWebViewReportPipeline(
         timestamp: wallNow(),
         mono: now(),
         timeOrigin,
-        payload: JSON.stringify({
+        payload: JSONStringify({
           source: request.source,
           // bytes do not survive JSON as typed arrays: user attachments cross as base64
           report: encodeRequestForMarker(request).report,

@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { MathImul } from '@bugsee/util';
 
 // Where the Node SDK stores captured data (server write-path). On servers (node/bun) durable
 // disk capture is the DEFAULT — opt-out, not opt-in — so a crash/OOM that beats the bundle assembly still
@@ -26,8 +27,8 @@ export function hashAppToken(appToken: string): string {
   let h2 = 0x01000193;
   for (let i = 0; i < appToken.length; i++) {
     const c = appToken.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ c, 0x811c9dc5) >>> 0;
+    h1 = MathImul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = MathImul(h2 ^ c, 0x811c9dc5) >>> 0;
   }
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }

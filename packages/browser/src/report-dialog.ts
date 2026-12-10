@@ -4,6 +4,13 @@ import {
   type LifecycleEventType,
   type UploadResult,
 } from '@bugsee/core';
+import {
+  JSONStringify,
+  ObjectEntries,
+  ObjectFromEntries,
+  ObjectKeys,
+  ObjectValues,
+} from '@bugsee/util';
 import { DEFAULT_REPORT_DIALOG_STRINGS, type ReportDialogStrings } from './report-dialog-strings';
 import { REPORT_DIALOG_CLASS_PREFIX, REPORT_DIALOG_CSS } from './report-dialog-styles';
 
@@ -179,9 +186,7 @@ interface Refs {
 const definedStrings = (
   strings: Partial<ReportDialogStrings> | undefined,
 ): Partial<ReportDialogStrings> =>
-  Object.fromEntries(
-    Object.entries(strings ?? {}).filter(([, value]) => typeof value === 'string'),
-  );
+  ObjectFromEntries(ObjectEntries(strings ?? {}).filter(([, value]) => typeof value === 'string'));
 
 function showDialog(
   deps: ReportDialogDeps,
@@ -221,7 +226,7 @@ function showDialog(
     (refs.radios.find((radio) => radio.checked)?.value as PickerSeverity | undefined) ??
     initialSeverity;
   const snapshot = (): string =>
-    JSON.stringify([
+    JSONStringify([
       refs.fields.summary?.value,
       refs.fields.description?.value,
       refs.fields.labels?.value,
@@ -263,7 +268,7 @@ function showDialog(
     refs.send.disabled = value;
     refs.send.setAttribute('aria-label', value ? strings.sending : strings.send);
     refs.send.title = value ? strings.sending : strings.send;
-    for (const control of Object.values(refs.fields)) {
+    for (const control of ObjectValues(refs.fields)) {
       control.disabled = value;
     }
     for (const radio of refs.radios) {
@@ -416,8 +421,8 @@ function showDialog(
       requestCancel();
     }
   });
-  const controls = Object.values(refs.fields);
-  for (const name of Object.keys(refs.fields) as FieldName[]) {
+  const controls = ObjectValues(refs.fields);
+  for (const name of ObjectKeys(refs.fields) as FieldName[]) {
     refs.fields[name]?.addEventListener('input', () => setError(name, ''));
   }
   // Enter in a single-line field moves to the next field (the summary is followed by the description),
@@ -488,7 +493,7 @@ function build(
     text?: string,
   ): HTMLElementTagNameMap[K] => {
     const element = doc.createElement(tag);
-    for (const [key, value] of Object.entries(attributes)) {
+    for (const [key, value] of ObjectEntries(attributes)) {
       element.setAttribute(key, value);
     }
     if (text !== undefined) {
@@ -648,7 +653,7 @@ function build(
   const mark = doc.createElementNS(SVG_NS, 'g');
   mark.setAttribute('fill-rule', 'evenodd');
   const eye = doc.createElementNS(SVG_NS, 'ellipse');
-  for (const [name, value] of Object.entries({
+  for (const [name, value] of ObjectEntries({
     cx: '341.766',
     cy: '77.303',
     rx: '30.315',

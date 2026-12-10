@@ -1,3 +1,5 @@
+import { StringFromCharCode } from './intrinsics';
+
 // `btoa`/`atob` are Web-standard globals on every target runtime (browser, Node >=16, Bun, Deno,
 // Workers). Accessed through a typed view of globalThis so this package needs neither the
 // DOM lib nor a global ambient declaration that could leak into consumers' type space.
@@ -10,7 +12,7 @@ const { btoa, atob } = globalThis as unknown as {
 export function toBase64(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+    binary += StringFromCharCode(byte);
   }
   return btoa(binary);
 }

@@ -30,6 +30,7 @@ export {
   ZipDeflate,
   zipSync,
 } from './fflate';
+export * from './intrinsics';
 export { jsonSafeStringify } from './json-safe-stringify';
 export { randomId } from './random-id';
 export { readCallerOptions } from './read-options';

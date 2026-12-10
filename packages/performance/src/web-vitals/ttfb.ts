@@ -1,3 +1,4 @@
+import { MathMax } from '@bugsee/util';
 import type { WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getActivationStart, getNavigationEntry, getNavigationType } from './navigation';
@@ -19,7 +20,7 @@ export function onTTFB(
   const responseStart = navEntry.responseStart;
   const now = env.performance?.now() ?? 0;
   if (responseStart === undefined || responseStart <= 0 || responseStart >= now) return; // invalid
-  metric.value = Math.max(responseStart - getActivationStart(env), 0);
+  metric.value = MathMax(responseStart - getActivationStart(env), 0);
   metric.entries = [navEntry];
   report(true);
 }

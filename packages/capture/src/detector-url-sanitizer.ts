@@ -1,3 +1,5 @@
+import { MathMax } from '@bugsee/util';
+
 // URL normalization for detection reports (Android `DetectorUrlSanitizer` parity). A detector's text
 // (summary, description, attributes, grouping label) must carry neither PII nor volatile values:
 //  - the query string, fragment and `user:pass@` credentials are dropped entirely (that is where tokens
@@ -938,7 +940,7 @@ export function templatePathSegment(segment: string): string {
     }
   }
   // `ord_12345`: keep the one-word prefix, template the number.
-  const sep = Math.max(segment.lastIndexOf('_'), segment.lastIndexOf('-'));
+  const sep = MathMax(segment.lastIndexOf('_'), segment.lastIndexOf('-'));
   if (sep > 0) {
     const tail = segment.slice(sep + 1);
     if (

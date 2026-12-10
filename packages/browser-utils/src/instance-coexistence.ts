@@ -1,4 +1,4 @@
-import { randomId } from '@bugsee/util';
+import { MathImul, randomId } from '@bugsee/util';
 import type { AsyncBlobStore, AsyncKeyedStore } from './idb';
 
 // Per-instance IndexedDB namespacing for browser/worker multi-instance coexistence. Several instances on one origin (N tabs, page + workers)
@@ -16,7 +16,7 @@ export function hashToken(token: string): string {
   let hash = 0x811c9dc5; // FNV-1a 32-bit offset basis
   for (let i = 0; i < token.length; i++) {
     hash ^= token.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193); // FNV prime (Math.imul keeps it 32-bit)
+    hash = MathImul(hash, 0x01000193); // FNV prime (Math.imul keeps it 32-bit)
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
 }

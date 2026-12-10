@@ -1,3 +1,4 @@
+import { MathMax } from '@bugsee/util';
 import type { PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getActivationStart, getNavigationType } from './navigation';
@@ -38,7 +39,7 @@ export function onLCP(
     const candidates = opts.reportAllChanges ? entries : entries.slice(-1);
     for (const entry of candidates) {
       if (entry.startTime < watcher.firstHiddenTime) {
-        metric.value = Math.max(entry.startTime - activationStart, 0);
+        metric.value = MathMax(entry.startTime - activationStart, 0);
         metric.entries = [entry];
         report();
       }

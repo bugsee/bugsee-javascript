@@ -2,6 +2,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FrameEnricher, StackFrame } from '@bugsee/core';
 import { parseLocation } from '@bugsee/core';
+import { ArrayIsArray } from '@bugsee/util';
 
 // Context for an error raised while LOADING a module, so the report names what failed instead of "Error at node:internal/...".
 //
@@ -126,7 +127,7 @@ function slashed(name: string): string {
 
 /** The array's strings, each element read through `prop` so a throwing index getter costs that element, not the report. */
 function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
+  if (!ArrayIsArray(value)) return [];
   const out: string[] = [];
   for (let i = 0; i < value.length; i++) {
     const entry = prop(value, String(i));
@@ -136,7 +137,7 @@ function stringList(value: unknown): string[] {
 }
 
 function objectList(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+  if (!ArrayIsArray(value)) return [];
   const out: unknown[] = [];
   for (let i = 0; i < value.length; i++) out.push(prop(value, String(i)));
   return out;

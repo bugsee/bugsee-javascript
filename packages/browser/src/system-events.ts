@@ -12,6 +12,7 @@ import {
   type UiTracker,
   uiTrackerFor,
 } from '@bugsee/trackers/browser';
+import { ObjectEntries, ObjectFromEntries } from '@bugsee/util';
 import type { WindowEvents } from './detection-providers';
 import { hostGlobal, hostRead } from './host-global';
 import { orientationToWire } from './system-trace-values';
@@ -61,7 +62,7 @@ type EnvironmentTimersLike = NonNullable<Parameters<typeof environmentTrackerFor
 
 /** Drops the keys whose value is undefined (an unknown value is omitted from event params, never sent as null). */
 function defined(params: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
+  return ObjectFromEntries(ObjectEntries(params).filter(([, value]) => value !== undefined));
 }
 
 /** What the source needs from the environment tracker; `current` lets it re-deliver a retained private-mode answer. */

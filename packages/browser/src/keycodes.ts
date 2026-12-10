@@ -1,3 +1,4 @@
+import { ObjectFreeze } from '@bugsee/util';
 // DOM `KeyboardEvent.key` → Android `KeyEvent` keycode, and DOM modifier flags → Android `metaState`.
 //
 // The `input` stream is mobile-canonical: Android's `InputEvent` (`interception/input/InputEvent.java`)
@@ -34,7 +35,7 @@ const META_META_ON = 65536;
  * explicit `[...key].length === 1` guard used to sit in `androidKeyCode`, but it could never fire while
  * the table held no such entry, so it was untestable protection. The test is the protection.
  */
-const KEY_CODES: Readonly<Record<string, number>> = Object.freeze({
+const KEY_CODES: Readonly<Record<string, number>> = ObjectFreeze({
   Enter: 66,
   Backspace: 67,
   Delete: 112,

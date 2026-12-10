@@ -1,3 +1,4 @@
+import { MathMin } from './intrinsics';
 /**
  * Exponential backoff with symmetric jitter, used by the upload pipeline's retry logic
  * (start 5 s, max 1 h, jitter ±10%).
@@ -30,7 +31,7 @@ export function computeBackoff(attempt: number, options: BackoffOptions = {}): n
 
   const safeAttempt = attempt > 0 ? attempt : 0;
   const exponential = initialDelayMs * factor ** safeAttempt;
-  const capped = Math.min(exponential, maxDelayMs);
+  const capped = MathMin(exponential, maxDelayMs);
   const jitter = 1 + (random() * 2 - 1) * jitterRatio;
   const jittered = capped * jitter;
   // maxDelayMs is a hard ceiling: jitter must not push the delay above it.

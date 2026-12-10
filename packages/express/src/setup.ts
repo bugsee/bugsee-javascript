@@ -1,5 +1,6 @@
 import { readCallerOptions } from '@bugsee/core';
 import { neverThrow } from '@bugsee/node';
+import { ArrayIsArray } from '@bugsee/util';
 import {
   type ErrorMiddleware,
   type ExpressAdapterOptions,
@@ -63,7 +64,7 @@ function routerStack(
     const internals = app as { router?: { stack?: unknown }; _router?: { stack?: unknown } };
     stack = internals.router?.stack ?? internals._router?.stack;
   }, onError);
-  return Array.isArray(stack) ? (stack as Array<{ handle?: unknown }>) : undefined;
+  return ArrayIsArray(stack) ? (stack as Array<{ handle?: unknown }>) : undefined;
 }
 
 /** The minimal Express application surface setupExpress needs. */

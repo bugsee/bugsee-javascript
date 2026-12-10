@@ -1,3 +1,5 @@
+import { ArrayFrom } from '@bugsee/util';
+
 // Stable, non-fingerprinting browser device id. Generated once per browser profile, persisted across
 // sessions in every durable first-party store that works, with cross-store healing when values diverge.
 // Resolution is cached per page; launch awaits the async stores before returning.
@@ -78,7 +80,7 @@ export function generateDeviceId(env: DeviceIdEnv = {}): string {
   // RFC 4122 v4
   bytes[6] = ((bytes[6] as number) & 0x0f) | 0x40;
   bytes[8] = ((bytes[8] as number) & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const hex = ArrayFrom(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 

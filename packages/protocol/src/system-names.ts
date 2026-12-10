@@ -1,3 +1,4 @@
+import { ObjectKeys } from '@bugsee/util';
 // THE wire-name registry for the system streams (`traces.system` / `events.system`): every trace and event name a
 // JavaScript producer writes is declared here ONCE, and producers reference these constants, never a string literal.
 // The names are the JavaScript platform spec's (bugsee/specs `sdk/reporting/platforms/javascript.md`); the vendored
@@ -255,7 +256,7 @@ export function eventParamProblems(
 ): string[] {
   const spec = EVENT_PARAMS[name];
   const allowed = new Set(spec.map((k) => k.replace(/\?$/, '')));
-  const given = Object.keys(params ?? {});
+  const given = ObjectKeys(params ?? {});
   return [
     ...given.filter((k) => !allowed.has(k)).map((k) => `${name}: unexpected param "${k}"`),
     ...spec

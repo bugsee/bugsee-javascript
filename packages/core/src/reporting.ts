@@ -1,6 +1,16 @@
 import type { Mechanism, ReportingTriggerType } from '@bugsee/protocol';
 import type { AttributeValue, IssueType, SeverityName } from '@bugsee/types';
-import { isThenable } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  isThenable,
+  ObjectEntries,
+  ObjectFreeze,
+  ObjectGetPrototypeOf,
+  ObjectIsFrozen,
+  ObjectKeys,
+  ReflectDeleteProperty,
+  ReflectSet,
+} from '@bugsee/util';
 import { attachmentData, MAX_REPORT_ATTACHMENT_BYTES } from './attachment-data';
 import { jsonTree } from './bounded-json';
 import type { CrashJson, NativeCrashJson } from './crash';
@@ -336,7 +346,7 @@ export function settleLists(request: unknown, onError: (error: Error) => void): 
   if (isRecord(attributes)) {
     let keys: string[] = [];
     try {
-      keys = Object.keys(attributes);
+      keys = ObjectKeys(attributes);
     } catch {
       // unreadable: the assembler tells it
     }
@@ -387,8 +397,8 @@ function writeAll(owner: Record<string, unknown>, fields: ReadonlyMap<string, un
     for (const [key, value] of fields) {
       const done =
         value === undefined
-          ? Reflect.deleteProperty(owner, key)
-          : Reflect.set(owner, key, value) && owner[key] === value;
+          ? ReflectDeleteProperty(owner, key)
+          : ReflectSet(owner, key, value) && owner[key] === value;
       if (!done) return false;
     }
     return true;
@@ -399,7 +409,7 @@ function writeAll(owner: Record<string, unknown>, fields: ReadonlyMap<string, un
 
 /** `copy`, frozen when `original` is (may throw: a Proxy's trap). */
 function frozenLike<T extends object>(original: unknown, copy: T): T {
-  return Object.isFrozen(original) ? Object.freeze(copy) : copy;
+  return ObjectIsFrozen(original) ? ObjectFreeze(copy) : copy;
 }
 
 /** `owner` (a plain copy) with `fields` set (undefined: removed). */
@@ -505,7 +515,7 @@ const isPlain = (value: unknown): boolean => {
   if (!isRecord(value) && arrayTag(value) !== true) return false;
   let proto: unknown;
   try {
-    proto = Object.getPrototypeOf(value);
+    proto = ObjectGetPrototypeOf(value);
   } catch {
     return false;
   }
@@ -517,10 +527,10 @@ const DROPPED = Symbol('dropped');
 
 /** A list entry (an attachment) copied a level down: its bytes copied, a plain object or list in it JSON-copied (left out when it cannot be). */
 function detachedEntry(entry: unknown): unknown {
-  if (!isPlain(entry) || Array.isArray(entry)) return entry; // a string label, or what is not an entry: as it is (plain: never revoked)
+  if (!isPlain(entry) || ArrayIsArray(entry)) return entry; // a string label, or what is not an entry: as it is (plain: never revoked)
   let keys: string[];
   try {
-    keys = Object.keys(entry as Record<string, unknown>);
+    keys = ObjectKeys(entry as Record<string, unknown>);
   } catch {
     // Round 19: a Proxy whose `ownKeys` throws passes every check; it threw here and cost the whole report. Only the entry is dropped.
     return DROPPED;
@@ -554,7 +564,7 @@ function detachedEntry(entry: unknown): unknown {
  */
 function detachedValue(value: unknown): unknown {
   // Never a revoked Proxy here: a list is a snapshot, any other field passed its check (isRecord, isCrash, a string) first.
-  if (Array.isArray(value)) return value.map(detachedEntry).filter((entry) => entry !== DROPPED);
+  if (ArrayIsArray(value)) return value.map(detachedEntry).filter((entry) => entry !== DROPPED);
   return isRecord(value) ? jsonCopy(value) : value;
 }
 
@@ -595,7 +605,7 @@ export function neutralizeRequest(
   try {
     // Copied as entries (each an own data property of the copy), never by `Object.assign`, which SETS each key (round 20): an own
     // `__proto__` key became the copy's prototype (its fields inherited into the report, a setter on it threw). It is no report field.
-    for (const [key, value] of Object.entries(edited as object)) {
+    for (const [key, value] of ObjectEntries(edited as object)) {
       if (key !== '__proto__') report[key] = value;
     }
   } catch {

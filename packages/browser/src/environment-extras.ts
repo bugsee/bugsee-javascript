@@ -1,3 +1,10 @@
+import {
+  ArrayIsArray,
+  NumberIsNaN,
+  NumberParseInt,
+  ObjectFromEntries,
+  ObjectKeys,
+} from '@bugsee/util';
 // What a browser can tell us about itself beyond the frozen user-agent string, for the environment envelope.
 //
 // Two kinds of source, because that is how the platform splits them:
@@ -118,8 +125,8 @@ export function preciseOsVersion(
 ): string {
   if (platformVersion === undefined || platformVersion === '') return parsed;
   if (osType === 'windows') {
-    const major = Number.parseInt(platformVersion, 10);
-    if (Number.isNaN(major)) return parsed;
+    const major = NumberParseInt(platformVersion, 10);
+    if (NumberIsNaN(major)) return parsed;
     return major >= 13 ? '11' : parsed;
   }
   // `14.0.0` and `14` are the same Android; the user-agent parse says `14`, so one version is one string.
@@ -159,7 +166,7 @@ export function readNavigatorHints(
 ): NavigatorHints {
   const hints: NavigatorHints = {};
   const rawLanguages = guarded(() => nav.languages);
-  const languages = Array.isArray(rawLanguages)
+  const languages = ArrayIsArray(rawLanguages)
     ? rawLanguages.filter((l): l is string => typeof l === 'string')
     : undefined;
   if (languages !== undefined && languages.length > 0) hints.languages = languages;
@@ -212,7 +219,7 @@ async function readPermissions(
     }),
   );
   const known = states.filter((entry) => entry !== undefined);
-  return known.length === 0 ? undefined : Object.fromEntries(known);
+  return known.length === 0 ? undefined : ObjectFromEntries(known);
 }
 
 async function readGpu(nav: NavigatorLike, ms: number): Promise<AsyncEnvironment['gpu']> {
@@ -229,7 +236,7 @@ async function readGpu(nav: NavigatorLike, ms: number): Promise<AsyncEnvironment
     ...(renderer !== undefined ? { renderer } : {}),
     ...(info.architecture ? { architecture: info.architecture } : {}),
   };
-  return Object.keys(result).length === 0 ? undefined : result;
+  return ObjectKeys(result).length === 0 ? undefined : result;
 }
 
 /** Which of the sources with a cost or a privacy weight to read. UA-CH is always read: versions, nothing about the user. */
@@ -256,8 +263,8 @@ function normalizeHighEntropy(raw: unknown): HighEntropyValues | undefined {
   if (isString(value.architecture)) result.architecture = value.architecture;
   if (isString(value.bitness)) result.bitness = value.bitness;
   if (isString(value.model)) result.model = value.model;
-  if (Array.isArray(value.formFactors)) result.formFactors = value.formFactors.filter(isString);
-  if (Array.isArray(value.fullVersionList)) {
+  if (ArrayIsArray(value.formFactors)) result.formFactors = value.formFactors.filter(isString);
+  if (ArrayIsArray(value.fullVersionList)) {
     result.fullVersionList = value.fullVersionList.filter(
       (entry): entry is { brand: string; version: string } =>
         typeof entry === 'object' &&
@@ -266,7 +273,7 @@ function normalizeHighEntropy(raw: unknown): HighEntropyValues | undefined {
         isString((entry as { version?: unknown }).version),
     );
   }
-  return Object.keys(result).length === 0 ? undefined : result;
+  return ObjectKeys(result).length === 0 ? undefined : result;
 }
 
 export async function collectAsyncEnvironment(

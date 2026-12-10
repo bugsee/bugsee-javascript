@@ -49,7 +49,14 @@ import {
   withTransportHeaders,
 } from '@bugsee/core';
 import { BugseeOption, type RuntimeType } from '@bugsee/protocol';
-import { describeValue, readCallerOptions, reportGuarded, withGuardedOnError } from '@bugsee/util';
+import {
+  describeValue,
+  MathFloor,
+  MathMax,
+  readCallerOptions,
+  reportGuarded,
+  withGuardedOnError,
+} from '@bugsee/util';
 import { createEdgeAppIdentity, EDGE_APP_VERSION_HINT, warnToConsole } from './app-identity';
 import { createDeferredTimers, retryOnAdd } from './deferred-timers';
 import { createEdgeUnhandledRejectionProvider, type EdgeGlobalEvents } from './detection';
@@ -410,9 +417,9 @@ export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions
           createPartition: () =>
             createMemoryCaptureStore({
               ...memoryStoreOptions,
-              maxDataSizeBytes: Math.max(
+              maxDataSizeBytes: MathMax(
                 1,
-                Math.floor(memoryStoreOptions.maxDataSizeBytes / (maxTenantPartitions + 1)),
+                MathFloor(memoryStoreOptions.maxDataSizeBytes / (maxTenantPartitions + 1)),
               ),
             }),
           maxPartitions: maxTenantPartitions,

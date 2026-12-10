@@ -1,3 +1,9 @@
+import {
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectGetPrototypeOf,
+  ReflectOwnKeys,
+} from './intrinsics';
 /**
  * Hand an error to the host's `onError` sink without ever letting the sink hurt the caller. The sink is the application's callback,
  * and the SDK calls it from the application's own paths (launch, a report, a timer, an IPC listener): a sink that throws is swallowed;
@@ -56,8 +62,8 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
   // `Object.prototype` is inherited into the launch, and a spread into `{}` would restore exactly that inheritance.
   // Its fields are DEFINED, as a spread defines them (review on #344): set, an accessor planted on Object.prototype threw (a getter-only
   // `onError`) or swallowed an own value (a setter for another key) of an ordinary options object.
-  const copy = Object.create(Object.getPrototypeOf(options)) as O;
-  for (const key of Reflect.ownKeys(options)) {
+  const copy = ObjectCreate(ObjectGetPrototypeOf(options)) as O;
+  for (const key of ReflectOwnKeys(options)) {
     if (Object.prototype.propertyIsEnumerable.call(options, key)) {
       define(copy, key, (options as Record<PropertyKey, unknown>)[key]);
     }
@@ -68,7 +74,7 @@ export function withGuardedOnError<O extends { onError?: ((error: never) => unkn
 
 /** `target[key] = value` as an own data property (what a spread or an object literal creates), never through a setter. */
 function define(target: object, key: PropertyKey, value: unknown): void {
-  Object.defineProperty(target, key, {
+  ObjectDefineProperty(target, key, {
     value,
     writable: true,
     enumerable: true,

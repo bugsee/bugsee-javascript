@@ -1,3 +1,4 @@
+import { ObjectDefineProperty, ObjectGetOwnPropertySymbols } from '@bugsee/util';
 // Process-wide registries that cross package boundaries: a platform or an adapter WRITES them (the SDK's own frame locations, the
 // display-only context of an error it is about to report, the flood-control marks of a request) and the client READS them. A
 // module-level `new WeakMap()` is one object per COPY of this module, and several copies are normal: the ESM and CJS builds of
@@ -27,7 +28,7 @@ export function sharedRegistry<T extends object>(
   if (typeof existing === 'object' && existing !== null) return existing as T;
   const registry = create();
   try {
-    Object.defineProperty(slot, key, {
+    ObjectDefineProperty(slot, key, {
       value: registry,
       enumerable: false,
       writable: false,
@@ -41,7 +42,7 @@ export function sharedRegistry<T extends object>(
 
 /** Tests only: drop every registry from `host`, so the next `sharedRegistry` call creates a new one. */
 export function forgetSharedRegistries(host: object = globalThis): void {
-  for (const key of Object.getOwnPropertySymbols(host)) {
+  for (const key of ObjectGetOwnPropertySymbols(host)) {
     if (Symbol.keyFor(key)?.startsWith(SHARED_REGISTRY_PREFIX) === true) {
       delete (host as Record<symbol, unknown>)[key];
     }

@@ -10,6 +10,7 @@ import {
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
+import { ArrayIsArray } from '@bugsee/util';
 
 // The Fastify adapter.
 // Fastify is hook-based, so a single setupFastify(app) call installs lifecycle hooks over the shared
@@ -74,7 +75,7 @@ const headerValue = (
   lowercaseName: string,
 ): string | undefined => {
   const value = headers[lowercaseName];
-  return Array.isArray(value) ? value[0] : value;
+  return ArrayIsArray(value) ? value[0] : value;
 };
 
 const routeOf = (req: FastifyRequest): string | undefined => req.routeOptions?.url;

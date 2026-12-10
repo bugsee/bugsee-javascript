@@ -1,6 +1,7 @@
 import type { FrameEnricher, StackFrame } from '@bugsee/core';
 import { composeFrameEnrichers, isGenuineError, parseLocation } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
+import { NumberIsFinite, ObjectHasOwn } from '@bugsee/util';
 
 // Context for an error the browser reports WITHOUT a stack, so the report is more than "TypeError at Unknown location".
 //
@@ -225,7 +226,7 @@ function isEngineError(value: unknown): boolean {
   try {
     const tag = Object.prototype.toString.call(value);
     if (tag === '[object Error]') return isGenuineError(value);
-    return WEBIDL_ERROR_TAGS.has(tag) && !Object.hasOwn(value, Symbol.toStringTag);
+    return WEBIDL_ERROR_TAGS.has(tag) && !ObjectHasOwn(value, Symbol.toStringTag);
   } catch {
     return false; // a revoked proxy
   }
@@ -233,12 +234,12 @@ function isEngineError(value: unknown): boolean {
 
 /** A line an engine names: a positive finite number (native code answers `0`). */
 const isLine = (line: unknown): line is number =>
-  typeof line === 'number' && Number.isFinite(line) && line > 0;
+  typeof line === 'number' && NumberIsFinite(line) && line > 0;
 
 function located(file: string, line: number, column: unknown): StackFrame {
   const frame = parseLocation(file);
   frame.line = line;
-  if (typeof column === 'number' && Number.isFinite(column) && column >= 0) frame.column = column;
+  if (typeof column === 'number' && NumberIsFinite(column) && column >= 0) frame.column = column;
   return frame;
 }
 

@@ -1,3 +1,4 @@
+import { JSONStringify } from '@bugsee/util';
 // The JS→native channel across the WebView boundary. Two host shapes
 // are supported, under the same interface name and the same wire: Android registers an `@JavascriptInterface`
 // object `window.BugseeBridge` whose `post(raw)` receives each wire string; iOS registers a
@@ -13,7 +14,7 @@ export const DEFAULT_MAX_BUFFER = 256;
 
 // Pinned at module scope, before page script can run: a page that replaces `JSON.stringify` would
 // otherwise control how the nonce is serialized on every message we send.
-const jsonStringify = JSON.stringify;
+const jsonStringify = JSONStringify;
 
 /** The JS→native channel: post a wire string; never throws. */
 export interface HostBridge {

@@ -1,4 +1,9 @@
-import { utf8ByteLength } from '@bugsee/util';
+import {
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetPrototypeOf,
+  ReflectApply,
+  utf8ByteLength,
+} from '@bugsee/util';
 
 // An attachment's data, as every path that sends or forwards one reads it (round 20): the application's `userAttachments`, the SDK's own
 // `attachments` (a `.dmp`), the recovery marker and every JSON hop (an Electron renderer's, a WebView's report). The data is the
@@ -11,12 +16,12 @@ import { utf8ByteLength } from '@bugsee/util';
 /** The most a report attachment may hold, in bytes (a string: its UTF-8 bytes). */
 export const MAX_REPORT_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
-const apply = Reflect.apply;
+const apply = ReflectApply;
 const Bytes = Uint8Array;
 const isView = ArrayBuffer.isView;
 const getter = (owner: object, key: string): ((...args: unknown[]) => unknown) =>
-  (Object.getOwnPropertyDescriptor(owner, key) as PropertyDescriptor).get as never;
-const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype) as object;
+  (ObjectGetOwnPropertyDescriptor(owner, key) as PropertyDescriptor).get as never;
+const TYPED_ARRAY = ObjectGetPrototypeOf(Uint8Array.prototype) as object;
 const typedBuffer = getter(TYPED_ARRAY, 'buffer');
 const typedOffset = getter(TYPED_ARRAY, 'byteOffset');
 const typedLength = getter(TYPED_ARRAY, 'byteLength');

@@ -1,6 +1,6 @@
 import { type BugseeApi, BugseeError, type HttpTransport } from '@bugsee/core';
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
-import { strFromU8 } from '@bugsee/util';
+import { JSONParse, JSONStringify, strFromU8 } from '@bugsee/util';
 import type { TransactionWire } from './span';
 
 // The performance HTTP client: POST /v2/performance/transactions (the endpoint the @bugsee/performance
@@ -24,7 +24,7 @@ export function createPerformanceSend(
     const response = await deps.transport(`${deps.baseUrl}/v2/performance/transactions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ transactions }),
+      body: JSONStringify({ transactions }),
     });
     if (response.status < 200 || response.status >= 300) {
       throw new BugseeError(`performance upload failed (${response.status})`, response.status);
@@ -41,7 +41,7 @@ export function createPerformanceSend(
 function rejectionOf(body: Uint8Array): void {
   let decoded: unknown;
   try {
-    decoded = JSON.parse(strFromU8(body));
+    decoded = JSONParse(strFromU8(body));
   } catch {
     return;
   }

@@ -1,5 +1,6 @@
 import type { EventSubscribable } from '@bugsee/core';
 import { type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/protocol';
+import { ObjectEntries } from '@bugsee/util';
 import type { Span } from './span';
 
 // Active-APM http instrumentation: subscribe to the network interceptor (the cross-runtime
@@ -69,7 +70,7 @@ function backendSpanIdFromHeaders(headers: Record<string, string> | undefined): 
   if (headers === undefined) return undefined;
   let traceResponse: string | undefined;
   let serverTiming: string | undefined;
-  for (const [key, value] of Object.entries(headers)) {
+  for (const [key, value] of ObjectEntries(headers)) {
     const lower = key.toLowerCase();
     if (lower === 'traceresponse') traceResponse = value;
     else if (lower === 'server-timing') serverTiming = value;

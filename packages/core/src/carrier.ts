@@ -1,3 +1,4 @@
+import { ObjectCreate, ObjectDefineProperty } from '@bugsee/util';
 import type { Interceptor } from './contracts';
 import { type FilterStore, FiltersToken } from './filters';
 import { BugseeStatus } from './launch-status';
@@ -128,7 +129,7 @@ export function getCarrier(globalObj: object = globalThis): BugseeCarrier {
   let registry = host[CARRIER_PROPERTY];
   if (registry === undefined) {
     // Null-prototype so a version string like `__proto__` can never pollute Object.prototype.
-    registry = Object.create(null) as Record<string, BugseeCarrier>;
+    registry = ObjectCreate(null) as Record<string, BugseeCarrier>;
     host[CARRIER_PROPERTY] = registry;
   }
   let slot = registry[BUGSEE_SDK_VERSION];
@@ -398,7 +399,7 @@ export function sealCarrierLifecycleSlot(globalObj: object = globalThis): void {
     delivery: { queue: [], delivering: false },
   });
   for (const key of ['lifecycleListener', 'lifecycleDelivery'] as const) {
-    Object.defineProperty(carrier, key, {
+    ObjectDefineProperty(carrier, key, {
       get: () => undefined,
       enumerable: false,
       configurable: false,

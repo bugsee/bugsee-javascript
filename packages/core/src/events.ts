@@ -1,5 +1,6 @@
 import type { LogLevel } from '@bugsee/protocol';
 import type { LogLevelName } from '@bugsee/types';
+import { ObjectFreeze } from '@bugsee/util';
 
 // Cross-runtime event payload types. These are the shapes that capture SOURCES
 // (interceptors / log sources) emit and CONSUMERS observe. There is no central hub: sources are
@@ -41,7 +42,7 @@ export type BreadcrumbInput = Omit<Breadcrumb, 'timestamp'> & { timestamp?: numb
  * gamepad/rotary/trackball capture source cannot collide with an already-assigned wire number by
  * inventing its own.
  */
-export const InputTool = Object.freeze({
+export const InputTool = ObjectFreeze({
   Unknown: 0,
   Touch: 1,
   Mouse: 2,

@@ -7,6 +7,7 @@ import {
   type SnapshotWindow,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
+import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import { sameValue, type TraceProducer, type TraceSink } from './trace-producer';
 import type { TraceSuppression } from './trace-suppression';
 
@@ -88,8 +89,8 @@ const DEFAULT_REFRESH_MS = 10_000;
  * the node, browser and webview launches.
  */
 export function deriveRefreshMs(recordingWindowMs: number): number {
-  if (!Number.isFinite(recordingWindowMs) || recordingWindowMs <= 0) return DEFAULT_REFRESH_MS;
-  return Math.min(DEFAULT_REFRESH_MS, Math.max(2 * DEFAULT_INTERVAL_MS, recordingWindowMs / 4));
+  if (!NumberIsFinite(recordingWindowMs) || recordingWindowMs <= 0) return DEFAULT_REFRESH_MS;
+  return MathMin(DEFAULT_REFRESH_MS, MathMax(2 * DEFAULT_INTERVAL_MS, recordingWindowMs / 4));
 }
 
 interface Held {

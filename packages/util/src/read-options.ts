@@ -1,3 +1,11 @@
+import {
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetOwnPropertyNames,
+  ObjectGetPrototypeOf,
+  ObjectHasOwn,
+  ReflectOwnKeys,
+} from './intrinsics';
 import { reportGuarded } from './report-guarded';
 
 /**
@@ -9,7 +17,7 @@ const MAX_OPTION_LEVELS = 64;
 
 /** This realm's `Object.prototype`, captured at load: the walk stops at it by IDENTITY, never by a key it happens to carry. */
 const OBJECT_PROTOTYPE: object = Object.prototype;
-const getOwnDescriptor = Object.getOwnPropertyDescriptor;
+const getOwnDescriptor = ObjectGetOwnPropertyDescriptor;
 
 /** Whether `level` has an own data `constructor` that is a function whose own `prototype` is `level`: a constructor's prototype. */
 function isConstructorPrototype(level: object): boolean {
@@ -63,7 +71,7 @@ function optionNames(source: object): OptionNames | undefined {
   let own: ReadonlySet<string> | undefined;
   let level: object | null = source;
   while (level !== null) {
-    const parent: object | null = Object.getPrototypeOf(level);
+    const parent: object | null = ObjectGetPrototypeOf(level);
     if (isObjectPrototype(level, parent)) {
       break; // an Object.prototype: where the walk stops
     }
@@ -71,7 +79,7 @@ function optionNames(source: object): OptionNames | undefined {
       return undefined;
     }
     visited.add(level);
-    const levelNames = Object.getOwnPropertyNames(level);
+    const levelNames = ObjectGetOwnPropertyNames(level);
     own ??= new Set(levelNames);
     for (const name of levelNames) {
       if (name !== 'constructor') names.add(name);
@@ -102,15 +110,15 @@ const PLAIN_FUNCTION_KEYS: ReadonlySet<PropertyKey> = new Set([
  */
 function isPrototypeMethod(source: object, name: string, value: object): boolean {
   const visited = new Set<object>();
-  let level: object | null = Object.getPrototypeOf(source);
+  let level: object | null = ObjectGetPrototypeOf(source);
   while (level !== null && !visited.has(level) && visited.size < MAX_OPTION_LEVELS) {
-    const parent: object | null = Object.getPrototypeOf(level);
+    const parent: object | null = ObjectGetPrototypeOf(level);
     if (isObjectPrototype(level, parent)) return false;
     visited.add(level);
     const descriptor = getOwnDescriptor(level, name);
     if (descriptor !== undefined) {
       return (
-        Object.hasOwn(descriptor, 'value') &&
+        ObjectHasOwn(descriptor, 'value') &&
         descriptor.value === value &&
         isConstructorPrototype(level)
       );
@@ -137,10 +145,10 @@ function boundMethod(source: object, name: string, method: object): unknown {
   const cached = byName?.get(name);
   if (cached !== undefined && cached.method === method) return cached.bound;
   const bound = bind.call(method as (...args: never[]) => unknown, source);
-  for (const key of Reflect.ownKeys(method)) {
+  for (const key of ReflectOwnKeys(method)) {
     const descriptor = getOwnDescriptor(method, key);
     if (descriptor !== undefined && !PLAIN_FUNCTION_KEYS.has(key)) {
-      Object.defineProperty(bound, key, descriptor);
+      ObjectDefineProperty(bound, key, descriptor);
     }
   }
   if (byName === undefined) {
@@ -176,7 +184,7 @@ function readOption(source: object, name: string, own: boolean | undefined): Rea
   let method: boolean;
   try {
     method =
-      (own === false || !Object.hasOwn(source, name)) && isPrototypeMethod(source, name, value);
+      (own === false || !ObjectHasOwn(source, name)) && isPrototypeMethod(source, name, value);
   } catch {
     return { value, unchecked: true };
   }
@@ -268,9 +276,9 @@ export function readCallerOptions<T extends object>(
       const option = readOption(source, name, isOwn);
       const value = option.value;
       if (option.unchecked) unchecked.push(name);
-      if (value !== undefined || (isOwn ?? Object.hasOwn(source, name))) {
+      if (value !== undefined || (isOwn ?? ObjectHasOwn(source, name))) {
         // Defined, never assigned: no setter of the result's prototype can run.
-        Object.defineProperty(read, name, {
+        ObjectDefineProperty(read, name, {
           value,
           enumerable: true,
           writable: true,

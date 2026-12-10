@@ -9,6 +9,7 @@ import {
   runServerRequest,
   type ServerInstrumentOptions,
 } from '@bugsee/node';
+import { ArrayIsArray } from '@bugsee/util';
 
 // The Express adapter. Two opt-in middlewares over the shared server-instrumentation core (@bugsee/node):
 //   requestHandler() — opens a per-request context + http.server transaction via `runServerRequest`
@@ -71,7 +72,7 @@ const headerValue = (
   lowercaseName: string,
 ): string | undefined => {
   const value = headers[lowercaseName];
-  return Array.isArray(value) ? value[0] : value;
+  return ArrayIsArray(value) ? value[0] : value;
 };
 
 /**
