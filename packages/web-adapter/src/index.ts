@@ -16,13 +16,17 @@ export {
   isErrorLike,
   isObtainableViewName,
   neverThrow,
+  plainRejectionValue,
   type ReportErrorOptions,
   type RouteNamingOptions,
+  rejectionLabel,
+  rejectionOf,
   reportError,
   resolveClient,
   runWithClient,
   setRouteName,
   setViewName,
+  unlocatedRejectionLine,
 } from './adapter';
 export {
   RENDER_DURATION_ATTRIBUTE,

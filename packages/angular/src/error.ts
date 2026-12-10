@@ -5,6 +5,7 @@ import {
   readCallerOptions,
   reportError,
 } from '@bugsee/web-adapter';
+import { observeZoneUnhandledRejections } from './zone-rejections';
 
 // The @bugsee/angular ERROR SEAM (the thin-adapter pattern for Angular). Angular
 // reports uncaught errors through its injectable `ErrorHandler` (`handleError(error)`); the app replaces it
@@ -55,12 +56,20 @@ export function reportAngularError(error: unknown, givenOptions: AngularErrorOpt
 export interface AngularErrorHandlerOptions extends AngularErrorOptions {
   /** A chained handler run AFTER reporting — e.g. the default `ErrorHandler` so console logging is kept. */
   delegate?: { handleError(error: unknown): void };
+  /**
+   * Also report unhandled promise rejections raised OUTSIDE the Angular zone, which zone.js swallows (they never reach
+   * this handler nor a window `unhandledrejection` listener; see {@link observeZoneUnhandledRejections}). Installed when the
+   * handler is created; a no-op without zone.js. Default `true`; `false` leaves zone.js's handler alone.
+   */
+  observeZoneRejections?: boolean;
 }
 
 /** Build an `ErrorHandler`-shaped object (`{ handleError }`) that reports the error then delegates. For the
  *  configurable wiring: `{ provide: ErrorHandler, useFactory: () => createAngularErrorHandler({ delegate }) }`. */
 export function createAngularErrorHandler(givenOptions: AngularErrorHandlerOptions = {}): {
   handleError(error: unknown): void;
+  /** Releases this handler's zone rejection observer. Angular calls it when the injector that owns the handler is destroyed. */
+  ngOnDestroy(): void;
 } {
   // Read ONCE, at build, guarded (round 20): `options.onError` / `delegate` were read RAW on every error, so `null` or a revoked Proxy
   // threw into Angular's error pipeline and skipped the delegate.
@@ -68,7 +77,21 @@ export function createAngularErrorHandler(givenOptions: AngularErrorHandlerOptio
     'createAngularErrorHandler',
     givenOptions,
   );
+  let release: (() => void) | undefined;
+  if (options.observeZoneRejections !== false) {
+    neverThrow(() => {
+      release = observeZoneUnhandledRejections({
+        ...(options.getClient !== undefined ? { getClient: options.getClient } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      });
+    }, options.onError);
+  }
   return {
+    ngOnDestroy: function bugseeHandlerDestroy() {
+      const done = release;
+      release = undefined;
+      if (done !== undefined) neverThrow(done, options.onError);
+    },
     handleError: function bugseeHandleError(error: unknown) {
       // Contained: unguarded, an SDK failure escaped into Angular's error pipeline AND skipped
       // the delegate below — so the app lost both its error handling and its own handler.
@@ -110,5 +133,9 @@ export class BugseeErrorHandler {
   });
   handleError(error: unknown): void {
     this.#handler.handleError(error);
+  }
+  /** Angular calls this when the injector is destroyed (a destroyed app, a finished TestBed test): the zone observer is released. */
+  ngOnDestroy(): void {
+    this.#handler.ngOnDestroy();
   }
 }
