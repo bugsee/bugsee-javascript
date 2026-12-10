@@ -527,12 +527,20 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
   /**
    * Capture an exception (instance-deduped + rate-limited) and trigger a report.
    *
-   * The returned promise settles when the upload does, not when the report is queued. A retryable failure
-   * (the collector unreachable, a 5xx) is retried with back-off of about 10 s, 20 s and 40 s, so against a
-   * collector that cannot be reached it resolves `{ ok: false }` only after about 70 s (plus any time the
-   * attempts themselves take). That is by design. Do not `await` it on a path a user is waiting on (an
-   * error handler, a request, a navigation): call it without awaiting, or race it against your own deadline.
-   * A bounded `stop(timeout)` that gives up ends the retries and settles it at once (`flush(timeout)` only bounds your own wait; it does not end them). The same applies to `upload()` and `send()`.
+   * In a client that uploads itself (browser, Node, Bun, Electron main, workers, edge) the returned promise settles
+   * when the upload does, not when the report is queued. In an Electron renderer or a WebView it settles once the
+   * report is handed to the main process or the native host. A retryable failure (the collector unreachable, a 5xx)
+   * is retried with back-off of about 10 s, 20 s and 40 s, so against a collector that cannot be reached it resolves
+   * `{ ok: false }` after about 70 s or longer: each request can itself take up to 30 s to time out, and a failure at
+   * the upload step after the session step succeeded adds its own back-off. That is by design. Do not `await` it on a
+   * path a user is waiting on (an error handler, a request, a navigation): call it without awaiting, or race it against
+   * your own deadline. A bounded `stop(timeout)` that gives up ends the retries: the promise then settles once stop's
+   * deadline has passed and any attempt on the wire has finished (at once for a refused connection); `flush(timeout)`
+   * only bounds your own wait and does not end them. The same applies to `upload()` and `send()`.
+   *
+   * The final failure is NOT reported through `onError`: read the resolved result, or listen for the
+   * `ReportUploadFailed` / `ReportUploadFailedWithFutureRetry` lifecycle events. (`onError` gets only an
+   * "unrecoverable" message when nothing could be stored durably.)
    */
   logException(error: unknown, options?: LogExceptionOptions): Promise<UploadResult>;
 
