@@ -1226,6 +1226,11 @@ async function buildLaunch(
   let replaySettled = false;
   // Latched by the bound: one hung chunk costs the application ONE deadline, not one per report (assembly is serial).
   let replayGaveUp = false;
+  // A departure (flush() / stop(), so a page hide) covers every report logged BEFORE it that has not reached assembly, as core's
+  // hold does: assembly is serial, so one queued behind the report that was waiting would otherwise arm a fresh wait AFTER the
+  // release. `departing` counts the flush drains in flight; `replayStopped` is permanent (a stopped client waits for nothing).
+  let departing = 0;
+  let replayStopped = false;
   const replayTimers = globalThis as unknown as {
     setTimeout(cb: () => void, ms: number): unknown;
     clearTimeout(handle: unknown): void;
@@ -1273,7 +1278,7 @@ async function buildLaunch(
   // would then skip both the window's (frozen without it) and this read.
   const replaySource: ReportSnapshotSource | undefined = replayEnabled
     ? async () => {
-        if (replaySettled || replayGaveUp) {
+        if (replaySettled || replayGaveUp || replayStopped || departing > 0) {
           return [];
         }
         await armReplayWait();
@@ -1979,10 +1984,14 @@ async function buildLaunch(
       // A departure ends a held report's wait for the replay chunk: flush() is what a page hide calls, and it must find the report
       // assembling (a held one is not in the durable queue yet, and with `persist: false` there is no marker either).
       flush(timeout?: number): Promise<boolean> {
+        departing += 1;
         endReplayWait();
-        return client.flush(timeout);
+        return client.flush(timeout).finally(() => {
+          departing -= 1;
+        });
       },
       async stop(timeout?: number): Promise<boolean> {
+        replayStopped = true;
         endReplayWait();
         const wasLaunched = client.isLaunched();
         // Release the process slot, but only if it is still OURS: a repeat/late stop() must not evict a

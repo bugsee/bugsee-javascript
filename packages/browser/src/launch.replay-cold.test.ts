@@ -444,4 +444,64 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     await client.logException(new Error('plain'));
     expect(puts).toHaveLength(1);
   });
+
+  // The bound is faked and never advanced in these: only the departure itself can let a report through.
+  const withFrozenBound = async (body: () => Promise<void>): Promise<void> => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      pendingGate();
+      await body();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('a flush covers every report queued before it: none arms a fresh wait behind the first', () =>
+    withFrozenBound(async () => {
+      const { client, puts } = await boot();
+      const before = vi.getTimerCount();
+      const a = client.logException(new Error('a'));
+      const b = client.logException(new Error('b'));
+      await flush();
+      expect(puts).toHaveLength(0);
+      expect(await client.flush()).toBe(true);
+      await Promise.all([a, b]);
+      expect(puts).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(before);
+    }));
+
+  it('a page hide covers every report queued before it', () =>
+    withFrozenBound(async () => {
+      const { win, fire } = hideWindow();
+      const { client, puts } = await boot({ window: win });
+      void client.logException(new Error('a'));
+      void client.logException(new Error('b'));
+      await flush();
+      fire('pagehide');
+      await vi.waitFor(() => expect(puts).toHaveLength(2));
+    }));
+
+  it('logException then flush in the same tick: enqueued without waiting', () =>
+    withFrozenBound(async () => {
+      const { client, puts } = await boot();
+      const before = vi.getTimerCount();
+      const reported = client.logException(new Error('same tick'));
+      const flushed = client.flush();
+      await Promise.all([reported, flushed]);
+      expect(puts).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(before);
+    }));
+
+  it('stop() with reports queued leaves no wait armed, and the client waits for nothing after it', () =>
+    withFrozenBound(async () => {
+      const { client, puts } = await boot();
+      const before = vi.getTimerCount();
+      const a = client.logException(new Error('a'));
+      const b = client.logException(new Error('b'));
+      await flush();
+      await client.stop();
+      await Promise.all([a, b]);
+      expect(puts).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(before);
+    }));
 });
