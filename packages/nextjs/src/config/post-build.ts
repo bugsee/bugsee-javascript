@@ -83,7 +83,7 @@ async function postBuild(
       return;
     }
     const remove = deps.remove ?? removeFile;
-    for (const map of [...client.maps, ...client.stylesheetMaps]) {
+    for (const map of [...client.maps, ...client.stylesheetMaps, ...(client.strayMaps ?? [])]) {
       try {
         await remove(map);
       } catch (error) {
@@ -110,7 +110,11 @@ async function postBuild(
     const shared = (client.shared?.length ?? 0) + (server?.shared?.length ?? 0);
     if (shared > 0) {
       context.say(
-        `${shared} bundle(s) share one source map with another bundle (Next 15's Turbopack does this for its runtime chunks), so they were left unstamped: a map carries one debug-ID. The shared map itself was neither uploaded nor deleted: if it is in \`.next/static\` it is publicly served (it holds Turbopack's runtime source, not yours).`,
+        `${shared} bundle(s) share one source map with another bundle (Next 15's Turbopack does this for its runtime chunks), so they were left unstamped: a map carries one debug-ID. That shared map is never uploaded (no single bundle to key it to); ${
+          context.forcedMaps === true
+            ? 'it is removed with the other browser maps Bugsee turned on'
+            : 'if it is in `.next/static` it is publicly served (it holds Turbopack\'s runtime source, not yours)'
+        }.`,
       );
     }
 

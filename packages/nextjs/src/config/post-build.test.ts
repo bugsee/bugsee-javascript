@@ -152,12 +152,15 @@ describe('runPostBuild', () => {
     expect(expected.say).toHaveBeenCalledWith(expect.stringContaining('emitted no source maps'));
   });
 
-  it('says the shared map itself stays (and is public) when it is in .next/static', async () => {
+  it('says the shared map itself is not uploaded, and is public unless Bugsee removes it', async () => {
     const ctx = context();
     const d = deps({ [p('/app/.next/static')]: { ...files('c'), shared: ['/d/x.js'] } });
     await runPostBuild(ctx, metadata, d);
-    expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining('neither uploaded nor deleted'));
+    expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining('never uploaded'));
     expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining('publicly served'));
+    const forced = context({}, { forcedMaps: true });
+    await runPostBuild(forced, metadata, d);
+    expect(forced.say).toHaveBeenCalledWith(expect.stringContaining('removed with the other'));
   });
 
   it('registers the build from the server run when the browser had nothing to upload', async () => {
@@ -317,6 +320,33 @@ describe('runPostBuild: containment', () => {
       await runPostBuild(lenient.ctx, metadata, lenient.d);
       expect(lenient.d.upload).not.toHaveBeenCalled();
       expect(lenient.remove).toHaveBeenCalledTimes(2);
+    });
+
+    it('are removed even when no bundle owns them alone (an orphan map, a map two bundles share)', async () => {
+      const { d, remove, ctx } = setup(async () => ({ uploaded: true }));
+      d.collect = vi.fn(async (dir: string) =>
+        dir === p('/app/.next/static')
+          ? { ...client, strayMaps: ['/d/orphan.js.map', '/d/shared.js.map'] }
+          : none,
+      );
+      await runPostBuild(ctx, metadata, d);
+      expect(remove).toHaveBeenCalledWith('/d/orphan.js.map');
+      expect(remove).toHaveBeenCalledWith('/d/shared.js.map');
+    });
+
+    it('stray maps stay when the app asked for its maps, on a dry run, or with deleteMaps: false', async () => {
+      for (const [overrides, extra] of [
+        [{}, { forcedMaps: false }],
+        [{ dryRun: true }, {}],
+        [{ deleteMaps: false }, {}],
+      ] as const) {
+        const { d, remove, ctx } = setup(async () => undefined, overrides, extra);
+        d.collect = vi.fn(async (dir: string) =>
+          dir === p('/app/.next/static') ? { ...none, strayMaps: ['/d/orphan.js.map'] } : none,
+        );
+        await runPostBuild(ctx, metadata, d);
+        expect(remove).not.toHaveBeenCalled();
+      }
     });
 
     it('stay on a dry run, with deleteMaps: false, or when the app asked for them', async () => {

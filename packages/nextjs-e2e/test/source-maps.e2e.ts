@@ -99,6 +99,7 @@ const realCli = (
 const FOREIGN = [
   ['static', 'foreign.css.map'],
   ['static', 'foreign.d.ts.map'],
+  ['static', 'foreign.js.map'],
   ['server', 'foreign.css.map'],
   ['server', 'foreign.d.ts.map'],
 ] as const;
@@ -429,18 +430,9 @@ describe.each(MATRIX)('withBugsee — real `next build` ($name)', (spec) => {
   });
 
   it('removes the publicly served client maps and keeps the server maps', () => {
-    // What may remain in `.next/static` is a map no bundle points at (Next ships a polyfill that way) or the map
-    // two unstamped Turbopack runtime chunks share (Next 15.5). Neither is the app's code, neither was uploaded.
-    const staticDir = join(built.dir, '.next', 'static');
-    const { shared, referenced } = split(staticDir);
-    const sharedMaps = new Set(
-      pointing(staticDir)
-        .filter((p) => shared.includes(p.file))
-        .map((p) => p.map),
-    );
-    for (const map of maps(staticDir)) {
-      expect(referenced.has(map) && !sharedMaps.has(map), `${map} is still served`).toBe(false);
-    }
+    // No `.map` of any kind is left in `.next/static`, which `next start` and CDNs serve: not the app's, not a map no
+    // bundle points at (Next 16's nomodule polyfill), not the one two Turbopack runtime chunks share (Next 15.5).
+    expect(maps(join(built.dir, '.next', 'static'))).toEqual([]);
     const server = split(join(built.dir, '.next', 'server'));
     const kept = maps(join(built.dir, '.next', 'server')).filter((m) => server.referenced.has(m));
     expect(kept.length).toBeGreaterThan(0);
@@ -622,7 +614,7 @@ describe.each([
     expect(built.status, built.log.split('\n').slice(-40).join('\n')).toBe(0);
   });
 
-  it('never deletes a stylesheet or declaration map it did not produce', () => {
+  it('never deletes a stylesheet, declaration or script map it did not produce', () => {
     for (const [dir, name] of FOREIGN) {
       const file = join(built.dir, '.next', dir, name);
       expect(existsSync(file), `${dir}/${name} was deleted`).toBe(true);
@@ -660,17 +652,7 @@ describe.each([
 
   it('still builds, and leaves no public browser map behind', () => {
     expect(built.status, built.log.split('\n').slice(-40).join('\n')).toBe(0);
-    // Same allowance as the happy path: a map no bundle points at, or the one two unstamped Turbopack runtime chunks
-    // share, is not the app's code and was never forced on by Bugsee.
-    const staticDir = join(built.dir, '.next', 'static');
-    const { shared, referenced } = split(staticDir);
-    const sharedMaps = new Set(
-      pointing(staticDir)
-        .filter((p) => shared.includes(p.file))
-        .map((p) => p.map),
-    );
-    for (const map of maps(staticDir)) {
-      expect(referenced.has(map) && !sharedMaps.has(map), `${map} is still served`).toBe(false);
-    }
+    // The same sweep as the happy path: strays included, nothing is left in `.next/static`.
+    expect(maps(join(built.dir, '.next', 'static'))).toEqual([]);
   });
 });

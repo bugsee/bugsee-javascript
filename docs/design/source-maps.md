@@ -635,7 +635,11 @@ measured). Only bundles that have a map are stamped on Turbopack, and bundles ar
 `sourceMappingURL` pointer inside each bundle: Turbopack does not name a map after its bundle (Next 16.4:
 `0ihtwxitjxx9w.js` points at `1wkfrb_3m2k-z.js.map`), and Next 15.5's Turbopack points two runtime chunks at ONE map.
 A map carries one debug-ID (the hash of bundle + map), so such bundles are left unstamped (a notice counts them) and
-their shared map stays on disk, unuploaded; they are Turbopack's runtime, not the app.
+their shared map is never uploaded; they are Turbopack's runtime, not the app. That map, and any other Turbopack
+script map no bundle owns alone (Next 16.4's `polyfill-nomodule.js` map is pointed at by nothing: `strayMaps` in
+`build-files.ts`, recognised by Turbopack's own `turbopack:///` `sources`, so a foreign `.js.map` is left alone), is
+public like the rest: when Bugsee turned browser maps on, the post-build sweep removes it with them (same guards as
+webpack: not on a dry run, not with `deleteMaps: false`; maps the app enabled itself stay). Issue #357.
 
 **SRI fallback guard.** A webpack in-build stamp that failed falls back (core) to stamping the written files; on an SRI build that rewrites bytes Next already pinned (measured: Chromium blocked every script). The per-compilation plugin therefore skips the fallback and the upload when `experimental.sri` is set or Next's integrity manifest sits next to the output (`sri.ts`, shared with the Turbopack step), with a notice. `productionBrowserSourceMaps` is forced on only when this build can upload (not Turbopack + SRI, not Turbopack < 15.4.0), so an upload that cannot happen never leaves Bugsee-requested public maps. On webpack, when no upload follows (an SRI build whose stamp failed, or an abandoned stamp), the browser maps Bugsee itself turned on are deleted from this compilation's own files; maps the app enabled stay and the notice says they are public. Every removal is attempted and each failure reported through `onError` (console warning without one; `failOnError` rethrows the first); a throwing `onError` aborts like the core's. Nothing is deleted on a dry run or with `deleteMaps: false` (the notice then says the maps stay public), and the same sweep runs when a later stage dropped the last client script but left its map. The reason a stamp did not apply is always reported through `onError`/console, never only through the (mutable) notice sink.
 
