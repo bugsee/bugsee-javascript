@@ -1,6 +1,7 @@
 import type { Bugsee } from '@bugsee/browser';
 import { BUGSEE_SDK_VERSION } from '@bugsee/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ObjectAssign } from '@bugsee/util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BugseeErrorHandler, createAngularErrorHandler, reportAngularError } from './error';
 
 function fakeClient() {
@@ -121,5 +122,87 @@ describe('BugseeErrorHandler', () => {
     const handler = new BugseeErrorHandler(); // Angular: { provide: ErrorHandler, useClass: BugseeErrorHandler }
     handler.handleError(new Error('boom'));
     expect(logException).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('zone.js rejections (outside the Angular zone)', () => {
+  const SLOT = '__zone_symbol__unhandledPromiseRejectionHandler';
+  // A browser: the observer installs nothing on a server (no window/document).
+  beforeEach(() => {
+    ObjectAssign(globalThis, { window: {}, document: {} });
+  });
+  afterEach(() => {
+    delete (globalThis as { Zone?: unknown }).Zone;
+    delete (globalThis as { window?: unknown }).window;
+    delete (globalThis as { document?: unknown }).document;
+  });
+
+  it('createAngularErrorHandler installs the zone rejection observer by default (one report per swallowed rejection)', () => {
+    const zone: Record<string, unknown> = {};
+    (globalThis as { Zone?: unknown }).Zone = zone;
+    const { client, logException } = fakeClient();
+    createAngularErrorHandler({ getClient: () => client });
+    const error = new Error('outside NgZone');
+    (zone[SLOT] as (e: unknown) => void)(error);
+    expect(logException).toHaveBeenCalledTimes(1);
+    expect(logException.mock.calls[0]?.[0]).toBe(error);
+    expect(logException.mock.calls[0]?.[1]?.mechanism).toBe('unhandledrejection');
+  });
+
+  it('`observeZoneRejections: false` leaves zone.js alone', () => {
+    const zone: Record<string, unknown> = {};
+    (globalThis as { Zone?: unknown }).Zone = zone;
+    createAngularErrorHandler({ observeZoneRejections: false });
+    expect(zone[SLOT]).toBeUndefined();
+  });
+
+  it('BugseeErrorHandler (the documented one-liner) installs it too', () => {
+    const zone: Record<string, unknown> = {};
+    (globalThis as { Zone?: unknown }).Zone = zone;
+    new BugseeErrorHandler();
+    expect(typeof zone[SLOT]).toBe('function');
+  });
+
+  it('ngOnDestroy releases this handler`s observer (the factory form and the class form), once', () => {
+    const SLOT_ = '__zone_symbol__unhandledPromiseRejectionHandler';
+    const zone: Record<string, unknown> = {};
+    (globalThis as { Zone?: unknown }).Zone = zone;
+    const { client, logException } = fakeClient();
+    const handler = createAngularErrorHandler({ getClient: () => client });
+    const other = createAngularErrorHandler({ getClient: () => client });
+    handler.ngOnDestroy();
+    handler.ngOnDestroy(); // idempotent: must not release the other handler's ownership
+    expect(typeof zone[SLOT_]).toBe('function');
+    (zone[SLOT_] as (e: unknown) => void)('still observed');
+    expect(logException).toHaveBeenCalledTimes(1);
+    other.ngOnDestroy();
+    expect(SLOT_ in zone).toBe(false);
+
+    const instance = new BugseeErrorHandler();
+    expect(typeof zone[SLOT_]).toBe('function');
+    instance.ngOnDestroy();
+    expect(SLOT_ in zone).toBe(false);
+  });
+
+  it('ngOnDestroy of a handler that never installed (opted out) is a no-op', () => {
+    const handler = createAngularErrorHandler({ observeZoneRejections: false });
+    expect(() => handler.ngOnDestroy()).not.toThrow();
+  });
+
+  it('a throwing observer install never breaks building the handler', () => {
+    (globalThis as { Zone?: unknown }).Zone = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('hostile Zone');
+        },
+        set() {
+          throw new Error('hostile Zone');
+        },
+      },
+    );
+    const onError = vi.fn();
+    expect(() => createAngularErrorHandler({ onError })).not.toThrow();
+    expect(onError).toHaveBeenCalled();
   });
 });

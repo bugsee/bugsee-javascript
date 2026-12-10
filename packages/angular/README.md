@@ -86,6 +86,8 @@ bootstrapApplication(AppComponent, {
 });
 ```
 
+With zone.js, the handler also reports unhandled promise rejections raised outside the Angular zone (zone.js swallows these: no window `unhandledrejection` event fires for them). Pass `observeZoneRejections: false` to `createAngularErrorHandler` to opt out; call `observeZoneUnhandledRejections()` directly if you do not use the handler. It does nothing in zoneless apps. Known limit: zone.js older than 0.14.2 (Angular 16 ships `~0.13`) wraps unhandled rejections by default; there a non-Error reason (a string, a DOM Event) may be reported twice on Chromium and WebKit, and is never lost on Firefox. zone.js 0.14.2 and later do not wrap unless `__zone_symbol__DISABLE_WRAPPING_UNCAUGHT_PROMISE_REJECTION` is set to `false`.
+
 ### Route naming (Angular Router)
 
 Name the active navigation after the matched route pattern. Call `setRouteNameFromRouter(router)` on each `NavigationEnd` event:

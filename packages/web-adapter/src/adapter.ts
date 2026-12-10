@@ -8,6 +8,10 @@ import {
   type InternalLogExceptionOptions,
   isErrorLike,
   neverThrow,
+  plainRejectionValue,
+  rejectionLabel,
+  rejectionOf,
+  unlocatedRejectionLine,
 } from '@bugsee/core';
 import type { PerformanceApi } from '@bugsee/performance';
 import { readCallerOptions, reportGuarded } from '@bugsee/util';
@@ -15,7 +19,15 @@ import { readCallerOptions, reportGuarded } from '@bugsee/util';
 // Re-exported so each adapter can contain its OWN pre-report work (component-name lookup, route extraction)
 // without taking a direct @bugsee/core dependency — those run inside the same host seam and carry the same
 // hazard as the report itself.
-export { guarded, isErrorLike, neverThrow };
+export {
+  guarded,
+  isErrorLike,
+  neverThrow,
+  plainRejectionValue,
+  rejectionLabel,
+  rejectionOf,
+  unlocatedRejectionLine,
+};
 
 // Shared plumbing for the web framework adapters (@bugsee/react / vue / svelte / angular / solid). Each
 // adapter layers its framework-specific error context (component stack / name / unwrap / labels) + route-

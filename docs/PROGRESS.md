@@ -33,6 +33,29 @@ check; none measured, and the strict e2e would catch one. The issue's replay-can
 
 The browser device id was resolved before `persist` was decided and always mirrored into localStorage, cookie, Cookie Store, IndexedDB (`bugsee-device-id`) and the Cache API, so `persist: false` still created a database although the README promises in-memory operation. Now `launchCore` decides `persist` first and passes `durable: false` in `DeviceIdEnv`: only the synchronous stores (localStorage + cookie) are used, no IndexedDB / Cache API / Cookie Store entry is read or written, and the id still survives reloads (a new id per load would make every reload a new device on the backend; Android likewise keeps its id regardless of capture persistence). Persisted mode is unchanged. Tests: `device-id.test.ts`, and `device-id-launch.integration.test.ts` (a whole `persist:false` launch + stop never calls `indexedDB.open`, covering bundle queue, markers and capture too).
 
+---
+
+## 2026-12-10 — Angular: unhandled rejections outside NgZone reach the SDK (#358)
+
+Mechanism (measured on zone.js 0.16.3, Chromium/Firefox/WebKit): zone.js replaces `Promise`, so an unhandled `ZoneAwarePromise`
+rejection is never the browser's `unhandledrejection`. `api.microtaskDrainDone` throws it inside its zone (`runGuarded`): in NgZone that
+reaches the `ErrorHandler` (reported), in the root/outside zone nothing handles it, so zone.js logs it and calls
+`Zone.__zone_symbol__unhandledPromiseRejectionHandler(e)`. Its own handler builds `new PromiseRejectionEvent(..., { promise: e.promise })`
+for the window listeners, but by default (0.15+) `e` is the RAW rejection (no `promise`), the constructor throws and zone.js swallows it:
+no listener ever fires. In the wrapping mode (default before zone.js 0.14.2, i.e. Angular 16's `~0.13`; opt-in since: `__zone_symbol__DISABLE_WRAPPING_UNCAUGHT_PROMISE_REJECTION = false`) zone.js's dispatch ALSO throws
+in every engine (`ZoneTask.invokeTask` is handed the event as the task: `task.zone is undefined`), yet Chromium and WebKit deliver a window
+event one task LATER and Firefox never does, so no synchronous probe can know whether the window will hear of it. Fix, contained in `@bugsee/angular` (`zone-rejections.ts`): chain onto
+that handler slot (installed by `createAngularErrorHandler`/`BugseeErrorHandler`, opt out `observeZoneRejections: false`, standalone
+`observeZoneUnhandledRejections()`), report with mechanism `unhandledrejection`, then call the previous handler. One hook per Zone (state under a symbol on `Zone`, shared by every module copy; owners ref-counted, a released hook that others
+chained over stays as a pass-through); nothing installed on a server (zone-node's handler goes to the process, `@bugsee/node` owns it).
+A non-Error reason is reported like `@bugsee/browser`'s unlocatable one (no frames via `callSiteStack: ''`, `rejection.reason:<kind>`
+label, "cannot be named" line), never with zone.js's polyfill frames. No double reports in the default mode (an NgZone-handled rejection
+never reaches the slot); in wrapping mode the observer always reports: an Error is one report (core's same-object dedup), a primitive
+can be reported twice on Chromium/WebKit (likewise a described DOM Event, a new object; a probe was tried and cannot work: the window event is a later task). E2E (`zone-rejection.browser.e2e.ts`, real zone.js, 3 engines): root-zone error, root-zone primitive,
+in-NgZone, native promise and wrapping mode are each exactly one report. Not addressed: the issue's `D1` (flood control for adapter-first reports) is separate.
+
+---
+
 ## 2026-12-10 — `@bugsee/babel-plugin-component-annotate` supports Babel 7 AND 8
 
 Owner: "if there is a safe way to update to Babel 8, we should do it" (Dependabot #239 / #296, superseded). Decision:

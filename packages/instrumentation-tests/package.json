@@ -14,6 +14,7 @@
     "test:invariants": "tsx harness/invariants.mts"
   },
   "dependencies": {
+    "@bugsee/angular": "workspace:*",
     "@bugsee/browser": "workspace:*",
     "@bugsee/browser-utils": "workspace:*",
     "@bugsee/bugsee": "workspace:*",

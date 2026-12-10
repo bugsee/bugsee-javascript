@@ -27,3 +27,8 @@ export {
   setRouteNameFromRouter,
   viewNameFromSnapshot,
 } from './router';
+export {
+  observeZoneUnhandledRejections,
+  type ZoneLike,
+  type ZoneRejectionOptions,
+} from './zone-rejections';
