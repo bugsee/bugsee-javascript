@@ -189,11 +189,15 @@ const EVAL_LOCAL_ORIGIN_OPEN =
 
 const EVAL_LOCAL_ORIGIN_START = /\((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/g;
 
-/** A clipped eval line whose LAST origin the clip cut open cannot be scrubbed (its root may be cut): drop it from its `(`, as a cut-open URL is. */
+/**
+ * A clipped eval line's LAST origin, when the clip cut it open: the cut is not a wrapper end, so even a `)` right before it (a directory
+ * named `proj (v2)`, an unmatched `)`) does not close the origin. Only a `)` followed by `, ` after the origin's start does. An origin
+ * not closed that way cannot be scrubbed (its root may be cut), so it is dropped from its `(`, as a cut-open URL is.
+ */
 function dropOpenLocalOrigin(text: string): string {
   let start = -1;
   for (const match of text.matchAll(EVAL_LOCAL_ORIGIN_START)) start = match.index;
-  if (start < 0 || /\)\)*(?:,\s|$)/.test(text.slice(start))) return text;
+  if (start < 0 || /\)\)*,\s/.test(text.slice(start))) return text;
   return text.slice(0, start);
 }
 
@@ -206,11 +210,12 @@ function scrubFramePath(path: string): string {
     // Clipped like the URL form (sanitizeFrameUrl): a hostile line must not cost line length x the fallback's cap, and what the clip
     // cuts off is dropped, never shipped unscrubbed.
     const clipped = path.length > EVAL_WRAPPER_MAX;
-    const head = clipped ? path.slice(0, EVAL_WRAPPER_MAX) : path;
+    // The open origin is dropped BEFORE the passes, which treat the end of the text as a wrapper end: here it is a cut, not one.
+    const head = clipped ? dropOpenLocalOrigin(path.slice(0, EVAL_WRAPPER_MAX)) : path;
     const rewritten = head
       .replace(EVAL_LOCAL_ORIGIN, scrubOrigin)
       .replace(EVAL_LOCAL_ORIGIN_OPEN, scrubOrigin);
-    const local = clipped ? `${dropOpenLocalOrigin(rewritten)}…` : rewritten;
+    const local = clipped ? `${rewritten}…` : rewritten;
     return local.includes('://') ? sanitizeFrameUrl(local) : local;
   }
   let scrubbed = path;

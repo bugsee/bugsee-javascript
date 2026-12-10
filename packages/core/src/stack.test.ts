@@ -402,7 +402,7 @@ describe('parseV8Stack', () => {
       const input = `eval at ${pad} (https://user:SECRETPASSWORD@x.com/a.js:1:2), <anonymous>`;
       const out = parseLocation(input).file ?? '';
       expect(out).not.toMatch(/SECRETPAS/);
-      expect(out).toContain('…');
+      expect(out.endsWith('…')).toBe(true);
       expect(out.startsWith('eval at ppp')).toBe(true);
     });
 
@@ -438,7 +438,7 @@ describe('parseV8Stack', () => {
       const input = `eval at (https://x.com/a.js:1:2), <anonymous> ${'q'.repeat(5000)}`;
       const out = parseLocation(input).file ?? '';
       expect(out.startsWith('eval at (https://x.com/a.js:1:2), <anonymous> qqq')).toBe(true);
-      expect(out).toContain('…');
+      expect(out.endsWith('…')).toBe(true);
     });
 
     it('a URL whose end is past the clip is sanitized, never shipped raw', () => {
@@ -447,7 +447,7 @@ describe('parseV8Stack', () => {
           `eval at f (https://cdn.x.com/app.js?token=eyJSECRET${'A'.repeat(4200)}:1:2), <anonymous>`,
         ).file ?? '';
       expect(out).not.toContain('eyJSECRET');
-      expect(out).toContain('…');
+      expect(out.endsWith('…')).toBe(true);
       expect(out.length).toBeLessThanOrEqual(4097);
     });
   });
@@ -475,7 +475,7 @@ describe('parseV8Stack', () => {
       parseLocation(
         `eval at ${'x'.repeat(10_000)} (https://x.com/a.js?token=S:1:2), <anonymous>:1:1`,
       ).file ?? '';
-    expect(out).toContain('…');
+    expect(out.endsWith('…')).toBe(true);
     expect(out.length).toBeLessThanOrEqual(4097);
   });
 
@@ -1403,12 +1403,30 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
 
     it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
       setStackAppRoot('/Users/jane/app');
-      const out = scrubStackText(
-        `    at eval (eval at f (/Users/jane/app/${'a'.repeat(5000)}/SECRET.js:1:2), <anonymous>:1:1)`,
-      );
+      const out =
+        parseLocation(
+          `eval at f (/Users/jane/app/${'a'.repeat(5000)}/SECRET.js:1:2), <anonymous>:1:1`,
+        ).file ?? '';
       expect(out).not.toContain('SECRET');
       expect(out).not.toContain('jane');
-      expect(out).toContain('…');
+      expect(out.endsWith('…')).toBe(true);
+    });
+
+    // The cut is not a real end of the wrapper: a `)` right before it must not make a cut-open origin look closed (a partial absolute
+    // path, user name included, would ship).
+    it.each([
+      ['a parenthesised directory of the app root', ' (v2)', '/Users/jane/PAD (v2)'],
+      ['an unmatched `)` in a directory of the app root', 'a)', '/Users/jane/PADa)'],
+    ])('a clip landing right after a `)` in %s drops the cut-open origin', (_form, tail, root) => {
+      const head = 'eval at f (/Users/jane/';
+      const pad = 'p'.repeat(4096 - head.length - tail.length);
+      setStackAppRoot(root.replace('PAD', pad));
+      const input = `${head}${pad}${tail}/i.js:1:2), <anonymous> ${'q'.repeat(200)}`;
+      expect(input[4095]).toBe(')'); // the cut lands right after the `)`
+      const out = parseLocation(input).file ?? '';
+      expect(out).not.toContain('jane');
+      expect(out).not.toContain('/Users');
+      expect(out).toBe('eval at f …');
     });
 
     it('the parsed frame and the crash trace are the same from two install directories', () => {
