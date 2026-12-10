@@ -1021,6 +1021,10 @@ describe('launch', () => {
       expect(await fatal('unhandledRejection')).toBe(6);
     });
 
+    it("an invalid unhandledRejections ('strict') counts as preserve: the first fatal rejection is exempt, 6 of 8 (issue #338)", async () => {
+      expect(await fatal('unhandledRejection', { unhandledRejections: 'strict' as never })).toBe(6);
+    });
+
     it('a rejection the HOST also handles (no exit) is limited: 5 of 8', async () => {
       expect(await fatal('unhandledRejection', {}, true)).toBe(5);
     });
@@ -1037,6 +1041,27 @@ describe('launch', () => {
       baseOptions({ process: fp.proc, captureStore: memStore(), unhandledRejections: 'none' }),
     );
     expect(fp.count('unhandledRejection')).toBe(0); // neither the reporter nor the policy
+  });
+
+  it("reports an invalid unhandledRejections ('strict') through onError and behaves as preserve (issue #338)", async () => {
+    const fp = fakeProcess();
+    const onError = vi.fn();
+    launchTracked(
+      'tok',
+      baseOptions({
+        process: fp.proc,
+        captureStore: memStore(),
+        onError,
+        unhandledRejections: 'strict' as never,
+      }),
+    );
+    const messages = onError.mock.calls.map((c) => String((c[0] as Error)?.message ?? c[0]));
+    expect(messages.filter((m) => m.includes('unhandledRejections'))).toHaveLength(1);
+    expect(fp.count('unhandledRejection')).toBeGreaterThan(0); // preserve: the reporter is installed
+
+    // preserve-specific outcome (warn would stay alive): the rejection ends the process like Node's own default.
+    fp.fire('unhandledRejection', new Error('rejected'));
+    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
   });
 
   it('does NOT exit when the HOST also handles unhandled rejections', async () => {

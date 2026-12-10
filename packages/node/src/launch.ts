@@ -156,6 +156,7 @@ import {
   printFatal,
   recordForeignListeners,
   releaseSignalToDefault,
+  resolveUnhandledRejectionMode,
   type UnhandledRejectionMode,
 } from './process-policy';
 import { createProfilingController, type ProfilingController } from './profiling-controller';
@@ -725,6 +726,8 @@ function buildLaunch(
   runtime: RuntimeLaunchDefaults,
 ): LaunchResult {
   const proc = options.process ?? (process as unknown as NodeRuntime);
+  // Settled once (an invalid value is reported through onError and falls back to 'preserve'); every use below reads this.
+  const rejectionMode = resolveUnhandledRejectionMode(options.unhandledRejections, options.onError);
   // Tell core's frame scrubber where the application starts, so stack frames beneath it ship RELATIVE
   // (`./src/checkout.js`) instead of carrying the OS username, the home-directory layout and often an
   // internal project codename into every crash and every `console.trace`. Set before anything can
@@ -1286,7 +1289,7 @@ function buildLaunch(
       (options.exitOnUncaught ?? true) &&
       foreignListenersBeforeEmit(proc, 'uncaughtException') === 0;
     const exitsOnRejection = (): boolean =>
-      (options.unhandledRejections ?? 'preserve') === 'preserve' &&
+      rejectionMode === 'preserve' &&
       foreignListenersBeforeEmit(proc, 'unhandledRejection') === 0 &&
       nodeTerminatesOnRejection(proc as { execArgv?: readonly string[] });
     client.addDetectionProvider(
@@ -1294,7 +1297,7 @@ function buildLaunch(
     );
     // Outbound HTTP server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
-    if ((options.unhandledRejections ?? 'preserve') !== 'none') {
+    if (rejectionMode !== 'none') {
       client.addDetectionProvider(
         createUnhandledRejectionProvider(
           proc,
@@ -1456,7 +1459,6 @@ function buildLaunch(
     // Installed only when crash detection is enabled.
     const detectCrash = resolved.isEnabled(BugseeOption.DetectCrash);
     const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
-    const rejectionMode = options.unhandledRejections ?? 'preserve';
     // Write where Node's own default handler would have written. Installing a listener SUPPRESSES that
     // default, so without this the operator loses the stack from their stdout/stderr pipeline — the first
     // artifact they reach for.

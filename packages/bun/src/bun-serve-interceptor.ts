@@ -43,12 +43,17 @@ export function createBunServeInterceptor(
   let installed = false;
   let bun: BunLike | undefined;
   let original: BunLike['serve'] | undefined;
+  let patched: BunLike['serve'] | undefined;
+  // One liveness cell PER INSTALL, flipped off on uninstall: a wrapper another library stacked on top of ours cannot be unwound, so it
+  // keeps calling ours, which must then be a pure pass-through. Per install so a reinstall never revives the previous stale wrapper.
+  let live = { on: false };
 
   // The patched serve calls the original from one place per branch: what Bun throws for the application (a port in use, options it
   // refuses) is raised there. Built by this one factory so a probe over a thrower registers both places as the SDK's own.
-  const patch = (orig: BunLike['serve']): BunLike['serve'] =>
+  const patch = (orig: BunLike['serve'], cell: { on: boolean }): BunLike['serve'] =>
     function patchedServe(this: unknown, serveOptions) {
       if (
+        cell.on &&
         serveOptions !== null &&
         typeof serveOptions === 'object' &&
         typeof serveOptions.fetch === 'function'
@@ -72,9 +77,11 @@ export function createBunServeInterceptor(
       }
       installed = true;
       bun = target;
+      live = { on: true };
       original = target.serve;
-      target.serve = patch(original);
-      const probe = (thrower: unknown) => patch(thrower as BunLike['serve']);
+      patched = patch(original, live);
+      target.serve = patched;
+      const probe = (thrower: unknown) => patch(thrower as BunLike['serve'], { on: true });
       markSdkWrapper((thrower) => probe(thrower)({ fetch: thrower as unknown as FetchHandler }));
       markSdkWrapper((thrower) => probe(thrower)({}));
     },
@@ -83,9 +90,14 @@ export function createBunServeInterceptor(
         return;
       }
       installed = false;
-      bun.serve = original;
+      live.on = false;
+      // Another library wrapped `Bun.serve` after us: restoring `original` would silently remove THEIR layer too. Leave the chain alone.
+      if (bun.serve === patched) {
+        bun.serve = original;
+      }
       bun = undefined;
       original = undefined;
+      patched = undefined;
     },
   };
 }

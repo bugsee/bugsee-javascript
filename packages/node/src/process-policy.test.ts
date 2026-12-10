@@ -9,6 +9,7 @@ import {
   printFatal,
   recordForeignListeners,
   releaseSignalToDefault,
+  resolveUnhandledRejectionMode,
 } from './process-policy';
 
 const procWith = (listeners: Record<string, unknown[]>): ListenerSource =>
@@ -692,5 +693,75 @@ describe('recordForeignListeners — a prepend in the same synchronous turn as t
     ee.emit('evt');
     expect(seen).toEqual([1]);
     release();
+  });
+});
+
+describe('resolveUnhandledRejectionMode', () => {
+  it.each(['preserve', 'warn', 'none'] as const)('accepts %s without reporting', (mode) => {
+    const onError = vi.fn();
+    expect(resolveUnhandledRejectionMode(mode, onError)).toBe(mode);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('defaults to preserve when unset, silently', () => {
+    const onError = vi.fn();
+    expect(resolveUnhandledRejectionMode(undefined, onError)).toBe('preserve');
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'strict',
+    'WARN',
+    '',
+    1,
+    null,
+    {},
+  ])('rejects invalid value %j: falls back to preserve and reports it through onError', (bad) => {
+    const onError = vi.fn();
+    expect(resolveUnhandledRejectionMode(bad, onError)).toBe('preserve');
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0]?.[0] as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('unhandledRejections');
+    expect(err.message).toContain("'preserve' | 'warn' | 'none'");
+  });
+
+  it('never throws while describing a value JSON.stringify cannot handle', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const cases: unknown[] = [
+      1n,
+      circular,
+      proxy,
+      {
+        toJSON: () => {
+          throw new Error('boom');
+        },
+      },
+      () => 1,
+      Symbol('s'),
+    ];
+    for (const bad of cases) {
+      const onError = vi.fn();
+      expect(resolveUnhandledRejectionMode(bad, onError)).toBe('preserve');
+      expect(onError).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('echoes a string value quoted and names the type of anything else', () => {
+    const msg = (v: unknown): string => {
+      const onError = vi.fn();
+      resolveUnhandledRejectionMode(v, onError);
+      return (onError.mock.calls[0]?.[0] as Error).message;
+    };
+    expect(msg('strict')).toContain('"strict"');
+    expect(msg(1n)).toContain('a value of type bigint');
+    expect(msg(null)).toContain('a value of type null');
+  });
+
+  it('does not require an onError sink', () => {
+    expect(resolveUnhandledRejectionMode('strict', undefined)).toBe('preserve');
   });
 });

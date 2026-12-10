@@ -101,6 +101,7 @@ interface Patch {
   proto: ProtoWithEmit;
   hadOwn: boolean;
   original: EmitFn;
+  patched: EmitFn;
 }
 
 export function createHttpServerInterceptor(
@@ -122,9 +123,14 @@ export function createHttpServerInterceptor(
   let installed = false;
   let patches: Patch[] = [];
 
-  const makePatched = (original: EmitFn): EmitFn =>
+  // One liveness cell PER INSTALL, flipped off on uninstall: a layer another library stacked on top of ours cannot be unwound, so it
+  // keeps calling our wrapper, which must then be a pure pass-through. Per install (not per interceptor) so a reinstall never
+  // revives the stale wrapper of the previous one.
+  let live = { on: false };
+
+  const makePatched = (original: EmitFn, cell: { on: boolean }): EmitFn =>
     function patchedEmit(this: unknown, event, ...rest): boolean {
-      if (event !== 'request') {
+      if (!cell.on || event !== 'request') {
         return original.call(this, event, ...rest);
       }
       const req = rest[0] as ServerRequestLike | undefined;
@@ -188,12 +194,14 @@ export function createHttpServerInterceptor(
         return;
       }
       installed = true;
+      live = { on: true };
       for (const ctor of [target.http.Server, target.https.Server]) {
         const proto = ctor.prototype;
         const hadOwn = Object.hasOwn(proto, 'emit');
         const original = proto.emit;
-        patches.push({ proto, hadOwn, original });
-        proto.emit = makePatched(original);
+        const patched = makePatched(original, live);
+        patches.push({ proto, hadOwn, original, patched });
+        proto.emit = patched;
       }
     },
     uninstall(): void {
@@ -201,7 +209,13 @@ export function createHttpServerInterceptor(
         return;
       }
       installed = false;
-      for (const { proto, hadOwn, original } of patches) {
+      live.on = false;
+      for (const { proto, hadOwn, original, patched } of patches) {
+        if (proto.emit !== patched) {
+          // Another library patched `emit` after us: restoring `original` would silently remove THEIR layer too. Leave the chain
+          // alone; our wrapper is inert (its install's cell is off) and drops out of the chain only when they unwind theirs.
+          continue;
+        }
         if (hadOwn) {
           proto.emit = original;
         } else {
