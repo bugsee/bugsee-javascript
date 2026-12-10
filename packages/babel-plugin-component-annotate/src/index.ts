@@ -105,26 +105,52 @@ export default function componentAnnotatePlugin(babel: { types: typeof BabelType
       if (componentNameOf(t, path) !== undefined) stackOf(state).pop();
     },
   };
+  /** Stamp one JSX opening element with the innermost enclosing component's name (host tags only). */
+  const annotate = (node: BabelTypes.JSXOpeningElement, state: AnnotateState): void => {
+    // The INNERMOST enclosing component owns the element — the last entry, not the first.
+    const stack = stackOf(state);
+    const current = stack[stack.length - 1];
+    if (current === undefined) return; // not inside a component
+    const name = node.name;
+    if (name.type !== 'JSXIdentifier' || !isHostTag(name.name)) return; // member/namespaced/component → skip
+    if (hasAttribute(node)) return; // already annotated (manual / a prior pass)
+    node.attributes.push(t.jsxAttribute(t.jsxIdentifier(ATTRIBUTE), t.stringLiteral(current)));
+  };
+
+  // Visitor for the DESCENDANTS of a JSX root: the same component stack + element stamping.
+  const subtree: Visitor<AnnotateState> = {
+    FunctionDeclaration: componentVisit,
+    FunctionExpression: componentVisit,
+    ArrowFunctionExpression: componentVisit,
+    ClassDeclaration: componentVisit,
+    ClassExpression: componentVisit,
+    JSXOpeningElement(path, state: AnnotateState): void {
+      annotate(path.node, state);
+    },
+  };
+
+  /** Annotate a whole JSX tree when its ROOT is entered.
+   *
+   *  Per-element `JSXOpeningElement` visiting is too late for a JSX compiler that replaces the root on ITS
+   *  enter (Solid's dom-expressions turns `<div><b/></div>` into `template("<div><b>")` before any child is
+   *  visited — issue #353). Listing this plugin first makes the root enter reach us first, so we stamp the
+   *  root and every descendant (including JSX inside callbacks/expression containers) up front, while the
+   *  tree is still JSX. A nested JSX element is skipped here: its root already covered it. Under React/
+   *  Preact the later per-element visit finds the attribute present and is a no-op. */
+  const jsxRoot = (
+    path: NodePath<BabelTypes.JSXElement | BabelTypes.JSXFragment>,
+    state: AnnotateState,
+  ): void => {
+    if (path.findParent((p) => p.isJSXElement() || p.isJSXFragment())) return;
+    path.traverse(subtree, state);
+  };
+
   return {
     name: 'bugsee-component-annotate',
     visitor: {
-      FunctionDeclaration: componentVisit,
-      FunctionExpression: componentVisit,
-      ArrowFunctionExpression: componentVisit,
-      ClassDeclaration: componentVisit,
-      ClassExpression: componentVisit,
-      JSXOpeningElement(path, state: AnnotateState): void {
-        // The INNERMOST enclosing component owns the element — the last entry, not the first.
-        const stack = stackOf(state);
-        const current = stack[stack.length - 1];
-        if (current === undefined) return; // not inside a component
-        const name = path.node.name;
-        if (name.type !== 'JSXIdentifier' || !isHostTag(name.name)) return; // member/namespaced/component → skip
-        if (hasAttribute(path.node)) return; // already annotated (manual / a prior pass)
-        path.node.attributes.push(
-          t.jsxAttribute(t.jsxIdentifier(ATTRIBUTE), t.stringLiteral(current)),
-        );
-      },
+      ...subtree,
+      JSXElement: jsxRoot,
+      JSXFragment: jsxRoot,
     },
   };
 }
