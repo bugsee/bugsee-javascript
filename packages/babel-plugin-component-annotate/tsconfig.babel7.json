@@ -7,5 +7,6 @@
       "@babel/core": ["./node_modules/babel7-types"]
     }
   },
-  "include": ["src/index.ts", "test/types-babel7.check.ts"]
+  "include": ["src/index.ts", "test/types-babel7.check.ts"],
+  "exclude": []
 }
