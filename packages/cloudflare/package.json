@@ -51,6 +51,7 @@
   },
   "devDependencies": {
     "@bugsee/core": "workspace:*",
-    "hono": "^4.13.23"
+    "hono": "^5.0.0",
+    "hono4": "npm:hono@^4.13.23"
   }
 }
