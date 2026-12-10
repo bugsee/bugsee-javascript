@@ -44,8 +44,10 @@ async function run(
 ): Promise<{ collector: MockCollector; bundles: ParsedBundle[]; sdkErrors: string[] }> {
   const script = await bundleEntry(scenarioPath);
   const collector = await startMockCollector();
-  const pages = await startPageServer(script, {});
+  let pages: Awaited<ReturnType<typeof startPageServer>> | undefined;
+  let succeeded = false;
   try {
+    pages = await startPageServer(script, {});
     const { sdkErrors } = await runPage(
       browser,
       pages.url,
@@ -60,9 +62,11 @@ async function run(
       },
       { scenarioInPage: false },
     );
+    succeeded = true;
     return { collector, bundles: parseBundles(collector), sdkErrors };
   } finally {
-    await pages.close();
+    await pages?.close();
+    if (!succeeded) await collector.close(); // the caller never gets the collector of a failed run
   }
 }
 

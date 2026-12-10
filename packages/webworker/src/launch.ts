@@ -172,7 +172,8 @@ export interface BugseeWorkerLaunchOptions {
    * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
    * it: your own `logException` (under its own storm guard; the errors a framework adapter or a server adapter reports for you, an Angular/React/Vue error hook or a request error, are DETECTED reports and are limited), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
    * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting
-   * are limited like any other). An Electron renderer's detected errors are limited in the renderer and again in main,
+   * are limited like any other).
+   * With `limitDetectedReports: false` adapter reports are not flood-controlled, but they share the application's `logException` storm guard (they can use up its allowance). An error flood control dropped from an adapter stays quiet if the same object becomes a process-ending exception within the 10 s dedup window (the first-fatal exemption does not override it). An Electron renderer's detected errors are limited in the renderer and again in main,
    * whose budgets are shared by every window and survive a reload. Default ON, two SLIDING windows: at most
    * `perSignature` (5) reports of the same error (same type, and the same name, reason and first user frame of the error
    * and of each link of its cause chain) in any `perSignatureWindowMs` (10 minutes): a burst of 5, then nothing until the
