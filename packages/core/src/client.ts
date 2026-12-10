@@ -255,18 +255,20 @@ const MAX_CAUSE_DEPTH = 5;
  */
 class Veto {
   readonly #types: ReadonlySet<unknown>;
-  constructor(...types: unknown[]) {
+  /** Flood control DROPPED a report of this object (see `upgradeToCrash`): carried through every merge so no later veto loses it. */
+  readonly flood: boolean;
+  constructor(flood: boolean, ...types: unknown[]) {
+    this.flood = flood;
     this.#types = new Set(types);
   }
   vetoes(type: unknown): boolean {
     return this.#types.has(type);
   }
-  with(type: unknown): Veto {
-    return new Veto(...this.#types, type);
+  /** This veto plus `type`; `flood` ORs in, so merging an application veto into a flood drop (or the reverse) keeps both. */
+  with(type: unknown, flood = false): Veto {
+    return new Veto(this.flood || flood, ...this.#types, type);
   }
 }
-/** The veto a flood-control DROP leaves (see `upgradeToCrash`): quiet for a crash detector unless flood control exempts that report. */
-class FloodVeto extends Veto {}
 /** How many times the application's capture-storm guard a flood-controlled detected `logException` may take before it is dropped unasked. */
 const DETECTED_STORM_FACTOR = 10;
 /** Frames of an adapter-supplied stack string; the injected parser can throw, and that must cost the location, not the report. */
@@ -2454,7 +2456,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // behind it; one of another type (the crash the vetoed error turned out to be) is filed through its own filters.
       // A flood-control drop is quiet for the crash detector, EXCEPT the report flood control exempts (the first one that ends the
       // process): that one is the report the exemption exists to keep, and it is filed through its own filters (review on #361).
-      if (taken instanceof FloodVeto && floodControlExemption(detected) === 'marked') return false;
+      if (taken.flood && floodControlExemption(detected) === 'marked') return false;
       return taken.vetoes(detected.report.type);
     }
     if (detected.source.type !== 'crash') {
@@ -2593,9 +2595,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // so a repeat detection within the window files its own report instead of reading an earlier occurrence's entry (or a veto), and the
   // claim itself is let go: the application's own logException of the object (not flood-controlled) files it (review on #346).
   const forget = (thrown: unknown, held: object | undefined): void => {
-    // The incident flood control already DROPPED (an adapter's report, see `FloodVeto`) stays one incident: another detection of the same
+    // The incident flood control already DROPPED (an adapter's report, a veto with `flood` set) stays one incident: another detection of the same
     // object that is dropped too must not lift the veto and the claim, or its crash would be filed as a second report (review on #361).
-    if (identifiable(thrown) && takenReports.get(thrown) instanceof FloodVeto) return;
+    if (identifiable(thrown) && (takenReports.get(thrown) as Veto | undefined)?.flood === true) return;
     if (heldBy(thrown, held)) {
       takenReports.delete(thrown);
     }
@@ -2605,7 +2607,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const takeVeto = (thrown: unknown, held: object | undefined, type: unknown): void => {
     if (heldBy(thrown, held)) {
       const prior = takenReports.get(thrown);
-      takenReports.set(thrown, prior instanceof Veto ? prior.with(type) : new Veto(type));
+      takenReports.set(thrown, prior instanceof Veto ? prior.with(type) : new Veto(false, type));
     }
   };
   // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
@@ -3251,7 +3253,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           // of a crash. Only that: the application's own logException of the object is its data and files it (review on #346), and a
           // rejection of it is a detected `error` of the same signature, which flood control drops again.
           if (flood.refused) detectedLimiter.refused(request);
-          if (heldBy(error, held)) takenReports.set(error, new FloodVeto('crash'));
+          if (heldBy(error, held)) {
+            // merged into a veto the application's `before` left, never replacing it (review on #361)
+            const prior = takenReports.get(error);
+            takenReports.set(error, prior instanceof Veto ? prior.with('crash', true) : new Veto(true, 'crash'));
+          }
           return Promise.resolve({ ok: false });
         }
         if (handled === null) {
