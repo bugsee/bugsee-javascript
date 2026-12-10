@@ -359,20 +359,73 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     }
   });
 
-  it('a departure does not latch: a later report waits for the chunk again', async () => {
+  it('a departure latches: a report logged after a flush in the cold window ships at once, without waiting', () =>
+    withFrozenBound(async () => {
+      const { client, puts } = await boot();
+      const first = client.logException(new Error('one'));
+      await flush();
+      await client.flush();
+      await first;
+      const before = vi.getTimerCount();
+      await client.logException(new Error('two')); // the bound is never advanced: it must not wait
+      expect(puts).toHaveLength(2);
+      expect(replayOf(puts[1])).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(before);
+    }));
+
+  it('after the chunk settled a report carries the replay again, whatever departed before', async () => {
     pendingGate();
     const { client, puts } = await boot();
     const first = client.logException(new Error('one'));
     await flush();
     await client.flush();
     await first;
-    const second = client.logException(new Error('two'));
-    await flush();
-    expect(puts).toHaveLength(1); // held again
     gate.release();
-    await second;
+    await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1));
+    await client.logException(new Error('two'));
     expect(replayOf(puts[1])).toBe('R:1');
   });
+
+  it('a bounded flush that answers before a slow upload ends: the report queued behind it still arms no new wait', () =>
+    withFrozenBound(async () => {
+      let holdFirstPut: (() => void) | undefined;
+      let firstPut = true;
+      const uploaded: unknown[] = [];
+      const inner: NonNullable<BugseeLaunchOptions['transport']> = async (url, options) => {
+        if (url === 'https://s3.test/put') {
+          uploaded.push(options?.body);
+          if (firstPut) {
+            firstPut = false;
+            await new Promise<void>((resolve) => {
+              holdFirstPut = resolve;
+            });
+          }
+        }
+        if (url.endsWith('/v2/sessions'))
+          return { status: 200, headers: {}, body: json({ access_token: 'a' }) };
+        if (url.endsWith('/v2/issues'))
+          return {
+            status: 200,
+            headers: {},
+            body: json({ endpoint: 'https://s3.test/put', issueId: 'i1', recordingId: 'r1' }),
+          };
+        return { status: 200, headers: {}, body: new Uint8Array() };
+      };
+      const { client } = await boot({ transport: inner });
+      const waits = vi.spyOn(globalThis, 'setTimeout');
+      const a = client.logException(new Error('a'));
+      const b = client.logException(new Error('b'));
+      await flush();
+      const armed = () => waits.mock.calls.filter((c) => c[1] === 3000).length;
+      expect(armed()).toBe(1); // A's wait
+      const flushed = client.flush(50);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await flushed).toBe(false); // answered at its timeout; A's upload is still going
+      holdFirstPut?.(); // A's upload ends; only now does the pipeline assemble B
+      await Promise.all([a, b]);
+      expect(armed()).toBe(1); // B armed no fresh wait
+      expect(uploaded).toHaveLength(2);
+    }));
 
   it('reports queued during one wait share ONE deadline, and a hung chunk is not waited for again', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
