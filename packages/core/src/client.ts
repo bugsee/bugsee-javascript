@@ -223,13 +223,20 @@ export const defaultScheduler: Scheduler = {
   clearInterval: (handle) => globalTimers.clearInterval(handle),
 };
 
-const globalTimeout = globalThis as unknown as { setTimeout(cb: () => void, ms: number): unknown };
-// A flush/stop deadline timer; unref'd so it never keeps a process alive when the drain wins.
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    const handle = globalTimeout.setTimeout(resolve, ms);
+const globalTimeout = globalThis as unknown as {
+  setTimeout(cb: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+};
+// A flush/stop deadline timer; unref'd so it never keeps a process alive when the drain wins, and cancelled by the caller once the
+// race is decided (a browser's timer has no unref: left running, a flush(30_000) that drained at once stayed pending for 30 s).
+const deadlineTimer = (ms: number): { elapsed: Promise<void>; cancel: () => void } => {
+  let handle: unknown;
+  const elapsed = new Promise<void>((resolve) => {
+    handle = globalTimeout.setTimeout(resolve, ms);
     (handle as { unref?: () => void }).unref?.();
   });
+  return { elapsed, cancel: () => globalTimeout.clearTimeout(handle) };
+};
 
 // The report description for an error: its stack, plus the `cause` chain (standard JS error chaining /
 // Sentry-style LinkedErrors) — so wrapped context, e.g. the React component stack a framework adapter
@@ -1840,10 +1847,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // Round 24: for as long as THIS caller awaits (its own timeout included), the pipeline's retry back-offs hold the process; otherwise
   // they do not (a report the host survived kept the process alive ~70 s against an unreachable endpoint). Taken here, at the call,
   // not in the pipeline's flush, which starts only after every report still assembling or uploading has settled.
-  const boundDrain = (drained: Promise<boolean>, timeout?: number): Promise<boolean> =>
-    whileAwaited(
-      timeout === undefined ? drained : Promise.race([drained, sleep(timeout).then(() => false)]),
+  const boundDrain = (drained: Promise<boolean>, timeout?: number): Promise<boolean> => {
+    if (timeout === undefined) return whileAwaited(drained);
+    const deadline = deadlineTimer(timeout);
+    return whileAwaited(
+      Promise.race([drained, deadline.elapsed.then(() => false)]).finally(deadline.cancel),
     );
+  };
   const drainPending = (timeout?: number): Promise<boolean> =>
     boundDrain(startDrain(timeout), timeout);
   /**

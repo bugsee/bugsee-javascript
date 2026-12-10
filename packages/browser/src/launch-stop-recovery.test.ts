@@ -78,10 +78,11 @@ describe('browser stop() and the launch-time recovery', () => {
         settled = true;
         return drained;
       });
-      // The deadline timer is armed a few async steps into stop(): advance in deadline-sized steps, at most 5
-      // (100 ms of fake time in all), so a longer or missing deadline fails instead of passing slowly; the
+      // The deadline timer is armed a few async steps into stop(): advance in deadline-sized steps, at most 8
+      // (160 ms of fake time in all; vitest's fake-timer harness needs one more advance step to flush the extra promise hop core's
+      // self-cancelling deadline adds, which is a test-harness effect and not a behavior change), so a longer or missing deadline fails instead of passing slowly; the
       // setImmediate lets fake-indexeddb's own (unfaked) macrotasks run between steps.
-      for (let step = 0; step < 5 && !settled; step++) {
+      for (let step = 0; step < 8 && !settled; step++) {
         await vi.advanceTimersByTimeAsync(20);
         await new Promise<void>((resolve) =>
           (globalThis as unknown as { setImmediate(cb: () => void): void }).setImmediate(resolve),
@@ -99,12 +100,23 @@ describe('browser stop() and the launch-time recovery', () => {
     vi.mocked(runLaunchRecovery).mockImplementationOnce(
       () => new Promise<void>((resolve) => setTimeout(resolve, 20)),
     );
+    // Every 60 s deadline timer armed during stop(60_000) must be cleared with ITS OWN handle: core's flush/stop deadline and this
+    // launch's recovery wait are two of them, so one clearing both cannot hide the other leaking.
+    const armed = vi.spyOn(globalThis, 'setTimeout');
     const clear = vi.spyOn(globalThis, 'clearTimeout');
     const locks = realLocks();
     const client = await launch('tok', opts({ locks: locks.manager, indexedDB: new IDBFactory() }));
+    armed.mockClear();
     expect(await client.stop(60_000)).toBe(true);
-    expect(clear).toHaveBeenCalled();
+    const deadlines = armed.mock.calls
+      .map((call, index) => ({ ms: call[1], handle: armed.mock.results[index]?.value }))
+      .filter((timer) => timer.ms === 60_000)
+      .map((timer) => timer.handle);
+    const cleared = clear.mock.calls.map((call) => call[0]);
+    armed.mockRestore();
     clear.mockRestore();
+    expect(deadlines.length).toBeGreaterThanOrEqual(2);
+    for (const handle of deadlines) expect(cleared).toContain(handle);
     await vi.waitFor(() => expect(locks.held.size).toBe(0));
   });
 

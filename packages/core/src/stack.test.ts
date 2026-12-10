@@ -1,3 +1,4 @@
+import { MathMax } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   callSiteFrames,
@@ -426,6 +427,11 @@ describe('parseV8Stack', () => {
 
     it('a URL followed by a TAB (not a space) before the cut is not open and is kept', () => {
       const input = `eval at (https://x.com/a.js:1:2),\t${'q'.repeat(5000)}`;
+      expect(parseLocation(input).file).toBe(`${input.slice(0, 4096)}…`);
+    });
+
+    it('a clipped line with a bare `://` but no scheme before it has no open URL to drop', () => {
+      const input = `eval at :// ${'q'.repeat(5000)}`;
       expect(parseLocation(input).file).toBe(`${input.slice(0, 4096)}…`);
     });
 
@@ -1296,6 +1302,31 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
         '    at eval (eval at eval (eval at g (./(group)/x.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
       ],
       [
+        'a directory with an UNBALANCED opening parenthesis (delimited by the wrapper end, not a balanced reading)',
+        '    at eval (eval at f (/Users/jane/app/lib (old/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (./lib (old/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'a dependency below a directory with an unbalanced opening parenthesis',
+        '    at eval (eval at f (/opt/a(b/node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'an unbalanced opening parenthesis, nested',
+        '    at eval (eval at eval (eval at g (/Users/jane/app/(x/y.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+        '    at eval (eval at eval (eval at g (./(x/y.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+      ],
+      [
+        'an unbalanced opening parenthesis and a `)` followed by a space in the path',
+        '    at eval (eval at f (/Users/jane/app/a(b) c/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (./a(b) c/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'an unbalanced opening parenthesis in a file:// origin',
+        '    at evalFn (eval at evaled (file:///Users/jane/app/s(rc/app.mjs:14:30), <anonymous>:1:28)',
+        '    at evalFn (eval at evaled (./s(rc/app.mjs:14:30), <anonymous>:1:28)',
+      ],
+      [
         'Chromium eval of a URL (sanitized, unchanged)',
         '    at eval (eval at f (https://x.example/a.js?token=SECRET:1:2), <anonymous>:3:4)',
         `    at eval (eval at f (${parseLocation('https://x.example/a.js?token=SECRET:1:2').file}:1:2), <anonymous>:3:4)`,
@@ -1322,6 +1353,155 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       expect(scrubStackText(line)).toBe('    at eval (eval at f (./i.js:1:2), <anonymous>:1:1)');
       const outside = '    at eval (eval at f (\\\\other\\s\\i.js:1:2), <anonymous>:1:1)';
       expect(scrubStackText(outside)).toBe(outside); // not under the root: as it is
+    });
+
+    it('an unbalanced origin outside the app root is kept as it is (Windows and UNC too), and a frame after it is still scrubbed', () => {
+      setStackAppRoot('/Users/jane/app');
+      for (const origin of [
+        'D:\\w\\a(b\\i.js:1:2',
+        '\\\\other\\s(x\\i.js:1:2',
+        '/opt/a(b/i.js:1:2',
+      ]) {
+        const line = `    at eval (eval at f (${origin}), <anonymous>:1:1)`;
+        expect(scrubStackText(line)).toBe(line);
+      }
+      expect(
+        scrubStackText(
+          '    at eval (eval at f (/Users/jane/app/a(b/i.js:1:2), <anonymous>:1:1)\n    at run (/Users/jane/app/src/run.js:2:3)',
+        ),
+      ).toBe(
+        '    at eval (eval at f (./a(b/i.js:1:2), <anonymous>:1:1)\n    at run (./src/run.js:2:3)',
+      );
+    });
+
+    it('a hostile long eval line is clipped before the scrub passes run: no pass sees more than the clip', () => {
+      setStackAppRoot('/Users/jane/app');
+      const seen: number[] = [];
+      const replace = String.prototype.replace;
+      const spy = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+        this: string,
+        ...args: Parameters<typeof replace>
+      ) {
+        seen.push(this.length);
+        return replace.apply(this, args);
+      } as typeof replace);
+      try {
+        // A 160 KB line: every `(/` is a candidate origin, and a `), ` near the end of the first 4096 characters closes them all, so the
+        // whole clipped head reaches the passes (the assertion below pins the clip size itself, not just a shorter head).
+        const body = `eval at f (${'(/a) '.repeat(40_000)}`;
+        const location = `${body.slice(0, 4090)}), ${body.slice(4093)}`;
+        parseLocation(location);
+      } finally {
+        spy.mockRestore();
+      }
+      // Unclipped, the passes rescan up to 4096 characters from every `(` of the line (~300 ms); a count of work, not a clock.
+      expect(seen.length).toBeGreaterThan(0);
+      expect(MathMax(...seen)).toBe(4096);
+    });
+
+    it('a clipped line keeps what the clip leaves intact: no origin, and a last origin that ended before the cut', () => {
+      setStackAppRoot('/Users/jane/app');
+      const none = `eval at ${'q'.repeat(5000)}`;
+      expect(parseLocation(none).file).toBe(`${none.slice(0, 4096)}…`);
+      const closed = `eval at f (/Users/jane/app/a.js:1:2), <anonymous> ${'q'.repeat(5000)}`;
+      const out = parseLocation(closed).file ?? '';
+      expect(out.startsWith('eval at f (./a.js:1:2), <anonymous> qqq')).toBe(true);
+      expect(out.endsWith('…')).toBe(true);
+    });
+
+    // The clip can cut an origin open INSIDE the path of another cut-open origin (`(/home/jane/app/a (/b…`): the OUTER one is what must go.
+    it.each([
+      ['/home/jane/app', 'eval at f (/home/jane/app/a (/b'],
+      ['/home/jane/app', 'eval at f (/home/jane/app/x(/y'],
+      ['/home/jane/app', 'eval at f (/home/jane/app/k (C:/z'],
+      ['/home/jane/app', 'eval at f (file:///home/jane/app/a (/b'],
+      ['C:\\Users\\jane\\app', 'eval at f (C:\\Users\\jane\\app\\a (D:\\q'],
+      ['\\\\srv\\jane\\app', 'eval at f (\\\\srv\\jane\\a (\\\\x'],
+    ])('nested open origins under the clip (%s): the outer origin is dropped, never shipped raw (%s)', (root, line) => {
+      setStackAppRoot(root);
+      const out = parseLocation(`${line}${'x'.repeat(5000)}`).file ?? '';
+      expect(out).not.toContain('jane');
+      expect(out).not.toContain(root);
+      expect(out).toBe('eval at f …');
+    });
+
+    it('a closed origin before the open one is still made relative, and only the open one is dropped', () => {
+      setStackAppRoot('/home/jane/app');
+      const out =
+        parseLocation(
+          `eval at a (eval at f (/home/jane/app/i.js:1:2), <anonymous>), <anonymous> (/home/jane/app/k (/b${'x'.repeat(5000)}`,
+        ).file ?? '';
+      expect(out).not.toContain('jane');
+      expect(out.startsWith('eval at a (eval at f (./i.js:1:2), <anonymous>), <anonymous> ')).toBe(
+        true,
+      );
+      expect(out.endsWith('…')).toBe(true);
+    });
+
+    it('the open-origin walk over a hostile clipped head is linear: its work does not grow with the number of origin starts', () => {
+      setStackAppRoot('/Users/jane/app');
+      const unit = `(/${')'.repeat(30)}x`; // every start is a candidate; no `), ` closes any of them until the very end
+      let hostile = 'eval at f ';
+      while (hostile.length < 4090) hostile += unit;
+      hostile = `${hostile.slice(0, 4093)}), ${'q'.repeat(500)}`;
+      const benign = `eval at f ${'q'.repeat(4093)}), ${'q'.repeat(500)}`; // the same length, no origin start
+      // Counted calls, not a clock: a walk that slices the rest of the head and runs a regex test PER START (~130 starts here, so ~260
+      // calls over the benign line) is quadratic; the single pass does the same few calls whatever the number of starts.
+      const calls = (input: string): number => {
+        let count = 0;
+        const slice = String.prototype.slice;
+        const test = RegExp.prototype.test;
+        const sliceSpy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+          this: string,
+          ...args: Parameters<typeof slice>
+        ) {
+          count += 1;
+          return slice.apply(this, args);
+        } as typeof slice);
+        const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+          this: RegExp,
+          ...args: Parameters<typeof test>
+        ) {
+          count += 1;
+          return test.apply(this, args);
+        } as typeof test);
+        try {
+          parseLocation(input);
+        } finally {
+          sliceSpy.mockRestore();
+          testSpy.mockRestore();
+        }
+        return count;
+      };
+      expect(calls(hostile) - calls(benign)).toBeLessThanOrEqual(4);
+    });
+
+    it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
+      setStackAppRoot('/Users/jane/app');
+      const out =
+        parseLocation(
+          `eval at f (/Users/jane/app/${'a'.repeat(5000)}/SECRET.js:1:2), <anonymous>:1:1`,
+        ).file ?? '';
+      expect(out).not.toContain('SECRET');
+      expect(out).not.toContain('jane');
+      expect(out.endsWith('…')).toBe(true);
+    });
+
+    // The cut is not a real end of the wrapper: a `)` right before it must not make a cut-open origin look closed (a partial absolute
+    // path, user name included, would ship).
+    it.each([
+      ['a parenthesised directory of the app root', ' (v2)', '/Users/jane/PAD (v2)'],
+      ['an unmatched `)` in a directory of the app root', 'a)', '/Users/jane/PADa)'],
+    ])('a clip landing right after a `)` in %s drops the cut-open origin', (_form, tail, root) => {
+      const head = 'eval at f (/Users/jane/';
+      const pad = 'p'.repeat(4096 - head.length - tail.length);
+      setStackAppRoot(root.replace('PAD', pad));
+      const input = `${head}${pad}${tail}/i.js:1:2), <anonymous> ${'q'.repeat(200)}`;
+      expect(input[4095]).toBe(')'); // the cut lands right after the `)`
+      const out = parseLocation(input).file ?? '';
+      expect(out).not.toContain('jane');
+      expect(out).not.toContain('/Users');
+      expect(out).toBe('eval at f …');
     });
 
     it('the parsed frame and the crash trace are the same from two install directories', () => {
