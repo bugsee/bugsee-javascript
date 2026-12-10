@@ -110,12 +110,15 @@ async function postBuild(
 
     const sharedClient = client.shared?.length ?? 0;
     const sharedServer = server?.shared?.length ?? 0;
+    // Removed only if the sweep runs AND it will reach the map (a shared map whose head was unreadable is kept).
+    const strays = new Set(client.strayMaps);
+    const sharedClientSwept = (client.sharedMaps ?? []).every((map) => strays.has(map));
     if (sharedClient + sharedServer > 0) {
       // What happens to a shared map is the sweep's own condition (`sweeps`), and only the browser output is swept.
       const fate = [
         ...(sharedClient > 0
           ? [
-              sweeps
+              sweeps && sharedClientSwept
                 ? 'the one in `.next/static` is removed with the other browser maps Bugsee turned on'
                 : "the one in `.next/static` is publicly served (it holds Turbopack's runtime source, not yours)",
             ]

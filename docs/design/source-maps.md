@@ -653,8 +653,10 @@ Turbopack hook does receive `metadata.projectDir` and says so when it differs fr
 resolved for (`next build <dir>` from a monorepo root); it does not re-resolve, so the baked define and the upload
 identity cannot disagree. Applying `withBugsee` twice is a no-op the second time (a WeakSet of extended configs). Any
 failure in the post-build hook is contained (reported, never thrown) unless `failOnError`, because Next fails the
-build on anything the hook throws. A failed upload leaves the browser maps in the public `.next/static` (forced on
-by `withBugsee`), and Next 15's shared Turbopack runtime map stays there too (unuploaded, not the app's code). A Turbopack SRI build
+build on anything the hook throws. A failed upload does not leave the browser maps Bugsee forced on in the public `.next/static`: the
+sweep runs in a `finally`, and it also removes Turbopack's stray maps (Next 15's shared runtime map, Next 16's polyfill
+map). They stay only when the sweep does not run (dry run, `deleteMaps: false`, maps the app enabled itself) or when a
+shared map's head could not be read (then it is not recognised as Turbopack's). A Turbopack SRI build
 cannot be symbolicated by upload (see the table); an in-hook alternative would have to re-hash the integrity
 manifests and the HTML Next writes later, which is Next's contract, not ours.
 

@@ -196,6 +196,38 @@ describe('runPostBuild', () => {
       }
     });
 
+    it('a shared client map that was not recognised (so not swept) is not said to be removed', async () => {
+      const ctx = context({}, { forcedMaps: true });
+      const d = deps({
+        [p('/app/.next/static')]: {
+          ...files('c'),
+          shared: ['/d/x.js'],
+          sharedMaps: ['/d/s.js.map'],
+          strayMaps: [],
+        },
+      });
+      await runPostBuild(ctx, metadata, d);
+      const text = (ctx.say as ReturnType<typeof vi.fn>).mock.calls
+        .map((c) => String(c[0]))
+        .join('\n');
+      expect(text).toContain('publicly served');
+      expect(text).not.toContain('removed with the other');
+      const ok = context({}, { forcedMaps: true });
+      await runPostBuild(
+        ok,
+        metadata,
+        deps({
+          [p('/app/.next/static')]: {
+            ...files('c'),
+            shared: ['/d/x.js'],
+            sharedMaps: ['/d/s.js.map'],
+            strayMaps: ['/d/s.js.map'],
+          },
+        }),
+      );
+      expect(ok.say).toHaveBeenCalledWith(expect.stringContaining('removed with the other'));
+    });
+
     it('a shared SERVER map is never swept: it is not said to be removed', async () => {
       const text = await said({}, { forcedMaps: true }, { server: ['/d/y.js'] });
       expect(text).toContain('`.next/server`');

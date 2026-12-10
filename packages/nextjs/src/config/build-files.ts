@@ -12,6 +12,8 @@ export interface BuildFiles {
   maps: string[];
   /** Stylesheet maps: never sent, but deleted with the rest after a confirmed upload (they embed the source). */
   stylesheetMaps: string[];
+  /** The maps those {@link shared} bundles point at (each one is never uploaded; see {@link strayMaps}). */
+  sharedMaps?: string[];
   /** Bundles left out because their map is shared with another bundle (see {@link pairByPointer}). */
   shared?: string[];
   /**
@@ -179,6 +181,10 @@ export async function pairByPointer(
     shared: [...pointers]
       .filter(([, map]) => (users.get(map) as number) > 1)
       .map(([file]) => file)
+      .sort(),
+    sharedMaps: [...users]
+      .filter(([, n]) => n > 1)
+      .map(([map]) => map)
       .sort(),
     strayMaps: strayMaps.sort(),
   };

@@ -115,6 +115,7 @@ describe('pairByPointer', () => {
       maps: [p('/o/1wkfrb.js.map')],
       stylesheetMaps: [],
       shared: [],
+      sharedMaps: [],
       strayMaps: [],
     });
   });
@@ -149,6 +150,7 @@ describe('pairByPointer', () => {
     expect(parts.scripts).toEqual([p('/o/c.js')]);
     expect(parts.maps).toEqual([p('/o/c.js.map')]);
     expect(parts.shared).toEqual([p('/o/a.js'), p('/o/b.js')]);
+    expect(parts.sharedMaps).toEqual([p('/o/shared.js.map')]);
   });
 
   it('does not read files that are not scripts', async () => {
@@ -341,6 +343,7 @@ describe('collectBuildFiles', () => {
       maps: [],
       stylesheetMaps: [],
       shared: [],
+      sharedMaps: [],
       strayMaps: [],
     });
   });
