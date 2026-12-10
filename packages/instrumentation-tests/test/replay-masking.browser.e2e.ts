@@ -1175,6 +1175,24 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
       await page.close();
     });
 
+    // The browser auto-closes this selector, and it blocked both elements before the canvas fix. Rejecting it
+    // would FAIL OPEN (both recorded), so caller selectors are only parsed, never probed, outside the canvas.
+    it('a blockSelector malformed only at its end still blocks its elements', async () => {
+      await open();
+      await page.evaluate(() => {
+        (document.getElementById('mount') as HTMLElement).insertAdjacentHTML(
+          'beforeend',
+          '<div class="card">CARD_SECRET_E</div><div data-pii>PII_SECRET_E</div>',
+        );
+      });
+      await start('raw', { maskAllText: false, blockSelector: '.card, [data-pii' });
+      await settle(400);
+      const events = await dump();
+      expect(events).not.toContain('CARD_SECRET_E');
+      expect(events).not.toContain('PII_SECRET_E');
+      await page.close();
+    });
+
     it('control: without blockAllCanvas both canvases are recorded (the harness can see frames)', async () => {
       await open();
       await mountCanvases({ plain: '', shown: 'data-bugsee-show' });

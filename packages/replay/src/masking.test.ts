@@ -258,40 +258,74 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
     // parses alone, so it used to pass validation, and then the NEXT joined fragment (the caller's own
     // blockSelector) was swallowed by the open bracket and silently stopped blocking.
     describe('a caller selector with an unclosed bracket cannot swallow the fragments joined after it', () => {
-      /** Emulate a browser's auto-close: in `.x:not(.y,<rest>` the open `:not(` runs on over the comma, so
-       *  `<rest>` (the probe alternative, or the next joined fragment) can no longer match by itself. */
+      /** Emulate a browser's auto-close: with an unclosed `(` before the trailing probe alternative, the open
+       *  group runs on over the comma, so the probe can no longer match by itself. */
       const emulateAutoClose = () => {
         const original = Element.prototype.matches;
         return vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
           this: Element,
           selector: string,
         ) {
-          return selector.includes('.x:not(.y,') ? false : original.call(this, selector);
+          const at = selector.lastIndexOf(',.__bugsee_selector_probe');
+          const head = at < 0 ? '' : selector.slice(0, at);
+          const open = (head.match(/\(/g) ?? []).length - (head.match(/\)/g) ?? []).length;
+          return open > 0 ? false : original.call(this, selector);
         } as never);
       };
 
+      it('unblockSelector: dropped from the canvas fragment and reported; the later block fragment is intact', () => {
+        const spy = emulateAutoClose();
+        const errors: unknown[] = [];
+        try {
+          const m = resolveReplayMaskingOptions(
+            { blockAllCanvas: true, blockSelector: '.secret', unblockSelector: '.x:not(.y' },
+            { onError: (e) => errors.push(e) },
+          );
+          expect(m.blockSelector.split(',')).toContain('.secret');
+          expect(m.blockSelector).toContain('canvas:not(.bugsee-show):not([data-bugsee-show])');
+          expect(m.blockSelector).not.toContain('.x:not(.y');
+          expect(errors.some((e) => String((e as Error).message).includes('unblockSelector'))).toBe(
+            true,
+          );
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      // A selector that is malformed ONLY at its end still worked before (the browser auto-closes it), and
+      // its elements were blocked/masked. Dropping it would FAIL OPEN, so readSelector stays parse-only.
       it.each([
-        'unblockSelector',
         'blockSelector',
         'maskTextSelector',
         'unmaskTextSelector',
         'ignoreSelector',
-      ])('%s: dropped and reported, and the later block fragment is intact', (key) => {
-        const spy = emulateAutoClose();
+        'unblockSelector',
+      ])('%s: an end-auto-closed caller selector is kept verbatim, not dropped', (key) => {
         const errors: unknown[] = [];
-        try {
-          const extra = key === 'blockSelector' ? {} : { blockSelector: '.secret' };
-          const m = resolveReplayMaskingOptions(
-            { blockAllCanvas: true, ...extra, [key]: '.x:not(.y' } as never,
-            { onError: (e) => errors.push(e) },
-          );
-          const all = JSON.stringify(m);
-          expect(all).not.toContain('.x:not(.y');
-          if (key !== 'blockSelector') expect(m.blockSelector.split(',')).toContain('.secret');
-          expect(errors.some((e) => String((e as Error).message).includes(key))).toBe(true);
-        } finally {
-          spy.mockRestore();
-        }
+        const m = resolveReplayMaskingOptions({ [key]: '.card, [data-pii' } as never, {
+          onError: (e) => errors.push(e),
+        });
+        const out = m[key as 'blockSelector'];
+        expect(out.endsWith('.card, [data-pii')).toBe(true);
+        expect(errors).toEqual([]);
+      });
+
+      // The whole defence rests on this: a caller fragment can only swallow what FOLLOWS it. Every joined
+      // selector therefore ends with the caller's fragment, and the one thing that is appended after a
+      // caller fragment (the canvas `:not()`) is probed on its own. A reorder must fail loudly here.
+      it.each([
+        'blockSelector',
+        'maskTextSelector',
+        'unmaskTextSelector',
+        'ignoreSelector',
+        'unblockSelector',
+      ])('invariant: the caller %s fragment is the LAST part of its joined selector', (key) => {
+        const m = resolveReplayMaskingOptions({
+          blockAllCanvas: true,
+          blockAllMedia: true,
+          [key]: '.CALLER_LAST',
+        } as never);
+        expect(m[key as 'blockSelector'].endsWith('.CALLER_LAST')).toBe(true);
       });
 
       it('a self-contained caller selector is still accepted', () => {

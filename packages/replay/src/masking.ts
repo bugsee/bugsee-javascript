@@ -63,7 +63,11 @@ export const CANVAS_SELECTOR = 'canvas';
  *
  * The built-in marks are CHAINED `:not()`s, not one selector list, so browsers without selector-list `:not()`
  * (Chromium < 88, Firefox < 84) keep them. A caller selector can be valid alone yet invalid inside `:not()`
- * (a pseudo-element such as `div::before`); it is then dropped and reported, and the built-in marks stay.
+ * (a pseudo-element such as `div::before`, or an unclosed bracket the browser would auto-close over the
+ * fragments joined after this one); it is then dropped and reported, and the built-in marks stay.
+ *
+ * INVARIANT: every caller-derived fragment is the LAST part of its joined selector (see `resolve…` below), so
+ * it can only swallow what follows it, and the canvas fragment is the one thing that is followed by something.
  * Only if even those cannot be parsed does it fall back to the bare, fail-closed `canvas`.
  */
 function blockAllCanvasSelector(
@@ -72,10 +76,10 @@ function blockAllCanvasSelector(
 ): string {
   const builtIn = `${CANVAS_SELECTOR}:not(.bugsee-show):not([data-bugsee-show])`;
   if (callerUnblock === undefined) {
-    return isValidSelector(builtIn) ? builtIn : CANVAS_SELECTOR;
+    return isValidSelector(builtIn, true) ? builtIn : CANVAS_SELECTOR;
   }
   const withCaller = `${builtIn}:not(${callerUnblock})`;
-  if (isValidSelector(withCaller)) {
+  if (isValidSelector(withCaller, true)) {
     return withCaller;
   }
   onError?.(
@@ -85,7 +89,7 @@ function blockAllCanvasSelector(
         '`[data-bugsee-show]` opt a canvas in.',
     ),
   );
-  return isValidSelector(builtIn) ? builtIn : CANVAS_SELECTOR;
+  return isValidSelector(builtIn, true) ? builtIn : CANVAS_SELECTOR;
 }
 
 /** Bugsee-namespaced opt-in selectors, additive to rrweb's `rr-*` class defaults. */
@@ -510,12 +514,13 @@ function readBoolean(source: object, key: string, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-/** Class of the throwaway element `isValidSelector` probes with. */
+/** Class of the throwaway element `isValidSelector` probes with when asked for self-containment. */
 const SELECTOR_PROBE_CLASS = '__bugsee_selector_probe';
 
-/** Whether the DOM can parse `selector` AND it is self-contained (see below). Without a DOM nothing can be validated — and rrweb cannot run
+/** Whether the DOM can parse `selector`; with `selfContained`, also that nothing appended after it can be
+ *  absorbed into it (see below). Without a DOM nothing can be validated — and rrweb cannot run
  *  either — so the selector is passed through untouched. */
-function isValidSelector(selector: string): boolean {
+function isValidSelector(selector: string, selfContained = false): boolean {
   const doc = (globalThis as { document?: Document }).document;
   /* v8 ignore next 3 -- unreachable: `registerReplay` self-skips before resolving any masking when there
      is no `document` (register.ts), so the DOM-less tests never reach here, and every other test in this
@@ -530,11 +535,16 @@ function isValidSelector(selector: string): boolean {
     // and its parser is not guaranteed identical. Measured divergence in jsdom: `div:has(:has(div))` passes
     // querySelector and THROWS in matches().
     const probe = doc.createElement('div');
+    if (!selfContained) {
+      probe.matches(selector);
+      return true;
+    }
+    // Browsers auto-close an unclosed `(`, `[` or string at the END of a selector, so `.x:not(.y` parses alone
+    // yet swallows whatever is joined after it (`.x:not(.y,.secret`). Only the canvas fragment is ever
+    // followed by something (see `blockAllCanvasSelector`), and it starts with the `canvas` type selector,
+    // so a swallow turns the trailing probe alternative into part of a `:not()` and the probe stops matching.
+    // (This is NOT a general proof: an unclosed `:is(`/`:where(` is a forgiving list and still passes.)
     probe.className = SELECTOR_PROBE_CLASS;
-    // The selector must also be SELF-CONTAINED. Browsers auto-close an unclosed `(`, `[` or string at the end
-    // of a selector, so `.x:not(.y` parses alone, yet in a joined list it swallows whatever follows it
-    // (`.x:not(.y,.secret` — `.secret` stops blocking). Appending a probe alternative and requiring it to
-    // still match proves nothing after this selector can be absorbed into it.
     return probe.matches(`${selector},.${SELECTOR_PROBE_CLASS}`);
   } catch {
     return false;
