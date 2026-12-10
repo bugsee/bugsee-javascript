@@ -4184,9 +4184,12 @@ describe('createClient — capture-store tick timer', () => {
         uploadPipeline: { enqueue: vi.fn(), flush: () => pending } as never,
       });
       client.launch();
+      const before = vi.getTimerCount();
       const answer = client.flush(50);
+      expect(vi.getTimerCount()).toBe(before + 1); // the deadline is armed
       await vi.advanceTimersByTimeAsync(60);
       await expect(answer).resolves.toBe(false);
+      expect(vi.getTimerCount()).toBe(before); // spent: fired and nothing left pending
       release(true);
     } finally {
       vi.useRealTimers();

@@ -187,15 +187,30 @@ const EVAL_LOCAL_ORIGIN =
 const EVAL_LOCAL_ORIGIN_OPEN =
   /\(((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)[\s\S]{0,4096}?)((?::\d+:\d+)?)(?<!\))\)(?=\)*(?:,\s|$))/g;
 
+const EVAL_LOCAL_ORIGIN_START = /\((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/g;
+
+/** A clipped eval line whose LAST origin the clip cut open cannot be scrubbed (its root may be cut): drop it from its `(`, as a cut-open URL is. */
+function dropOpenLocalOrigin(text: string): string {
+  let start = -1;
+  for (const match of text.matchAll(EVAL_LOCAL_ORIGIN_START)) start = match.index;
+  if (start < 0 || /\)\)*(?:,\s|$)/.test(text.slice(start))) return text;
+  return text.slice(0, start);
+}
+
 function scrubFramePath(path: string): string {
   // Round 15: the origin of an eval frame is a frame location of its own, scrubbed the same way (relative to the app root, a dependency
   // from node_modules): left absolute, the crash trace, data.source and the description changed with the install directory.
   if (path.startsWith('eval at ')) {
     const scrubOrigin = (_match: string, origin: string, position: string): string =>
       `(${scrubFramePath(origin)}${position})`;
-    const local = path
+    // Clipped like the URL form (sanitizeFrameUrl): a hostile line must not cost line length x the fallback's cap, and what the clip
+    // cuts off is dropped, never shipped unscrubbed.
+    const clipped = path.length > EVAL_WRAPPER_MAX;
+    const head = clipped ? path.slice(0, EVAL_WRAPPER_MAX) : path;
+    const rewritten = head
       .replace(EVAL_LOCAL_ORIGIN, scrubOrigin)
       .replace(EVAL_LOCAL_ORIGIN_OPEN, scrubOrigin);
+    const local = clipped ? `${dropOpenLocalOrigin(rewritten)}…` : rewritten;
     return local.includes('://') ? sanitizeFrameUrl(local) : local;
   }
   let scrubbed = path;

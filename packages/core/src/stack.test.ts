@@ -402,7 +402,7 @@ describe('parseV8Stack', () => {
       const input = `eval at ${pad} (https://user:SECRETPASSWORD@x.com/a.js:1:2), <anonymous>`;
       const out = parseLocation(input).file ?? '';
       expect(out).not.toMatch(/SECRETPAS/);
-      expect(out.endsWith('…')).toBe(true);
+      expect(out).toContain('…');
       expect(out.startsWith('eval at ppp')).toBe(true);
     });
 
@@ -433,7 +433,7 @@ describe('parseV8Stack', () => {
       const input = `eval at (https://x.com/a.js:1:2), <anonymous> ${'q'.repeat(5000)}`;
       const out = parseLocation(input).file ?? '';
       expect(out.startsWith('eval at (https://x.com/a.js:1:2), <anonymous> qqq')).toBe(true);
-      expect(out.endsWith('…')).toBe(true);
+      expect(out).toContain('…');
     });
 
     it('a URL whose end is past the clip is sanitized, never shipped raw', () => {
@@ -442,7 +442,7 @@ describe('parseV8Stack', () => {
           `eval at f (https://cdn.x.com/app.js?token=eyJSECRET${'A'.repeat(4200)}:1:2), <anonymous>`,
         ).file ?? '';
       expect(out).not.toContain('eyJSECRET');
-      expect(out.endsWith('…')).toBe(true);
+      expect(out).toContain('…');
       expect(out.length).toBeLessThanOrEqual(4097);
     });
   });
@@ -470,7 +470,7 @@ describe('parseV8Stack', () => {
       parseLocation(
         `eval at ${'x'.repeat(10_000)} (https://x.com/a.js?token=S:1:2), <anonymous>:1:1`,
       ).file ?? '';
-    expect(out.endsWith('…')).toBe(true);
+    expect(out).toContain('…');
     expect(out.length).toBeLessThanOrEqual(4097);
   });
 
@@ -1368,12 +1368,30 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       );
     });
 
-    it('an unbalanced origin with no closing wrapper end is bounded and never hangs', () => {
+    it('a hostile long eval line is clipped before the fallback runs: its cost does not scale with the line length', () => {
       setStackAppRoot('/Users/jane/app');
-      const line = `    at eval (eval at f (${'/a('.repeat(20_000)}`;
-      const started = Date.now();
-      expect(scrubStackText(line)).toBe(line); // no delimiter: nothing to scrub, as before
-      expect(Date.now() - started).toBeLessThan(2000);
+      const time = (units: number): number => {
+        const location = `eval at f (${'(/a) '.repeat(units)}`; // every `(/` is a candidate origin whose `)` never ends the wrapper
+        const started = performance.now();
+        parseLocation(location);
+        return performance.now() - started;
+      };
+      time(1000); // warm up
+      const small = Math.max(time(2000), 1); // already over the clip
+      const large = time(40_000); // a 120 KB line
+      // Unclipped, the fallback rescans up to 4096 characters from every `(` of the line (~300 ms here, 60x the small line); clipped,
+      // both lines cost the same. A ratio, not a wall-clock bound: CI machines differ.
+      expect(large).toBeLessThan(small * 6 + 20);
+    });
+
+    it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
+      setStackAppRoot('/Users/jane/app');
+      const out = scrubStackText(
+        `    at eval (eval at f (/Users/jane/app/${'a'.repeat(5000)}/SECRET.js:1:2), <anonymous>:1:1)`,
+      );
+      expect(out).not.toContain('SECRET');
+      expect(out).not.toContain('jane');
+      expect(out).toContain('…');
     });
 
     it('the parsed frame and the crash trace are the same from two install directories', () => {
