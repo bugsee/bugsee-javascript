@@ -118,6 +118,22 @@ jobs:
       - name: Published builds share one core
         run: pnpm check:dist-inlining && pnpm --filter @bugsee/instrumentation-tests test:dist
 
+      # PR metrics: the size of every package's dist (read by .github/workflows/pr-metrics.yml). Last, so a collector problem can never
+      # hide a real check; informational, so it can never fail the job either (`continue-on-error`).
+      - name: Collect package size metrics
+        continue-on-error: true
+        run: node scripts/pr-metrics/cli.mjs collect size --out metrics/size.json
+
+      - name: Upload package size metrics
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-size
+          path: metrics/size.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
+
   # Per-package coverage gate (turbo runs each package's own test:coverage,
   # each enforcing 100% line/fn/stmt + ≥90% branch). NOT the root merged
   # `pnpm test:coverage`, whose single aggregate threshold the scaffold-only
@@ -126,6 +142,7 @@ jobs:
   # Sharded by package, balanced by measured duration (2026-12-06). `rest` EXCLUDES every package the named shards
   # take, so a new package lands there with no edit here; ci-shards.test.ts holds the exclusions equal to the
   # named shards. Each package still runs whole, with its own thresholds.
+
   coverage:
     name: Coverage · ${{ matrix.shard }}
     runs-on: ubuntu-latest
@@ -155,6 +172,24 @@ jobs:
 
       - name: Test + per-package coverage gate (vitest)
         run: pnpm exec turbo run test:coverage ${{ matrix.filter }}
+
+      # PR metrics: this shard's coverage totals, read by .github/workflows/pr-metrics.yml (which posts them as a comment, with the
+      # change against the latest main run). Collected even when a threshold failed, but informational: `continue-on-error`, never a gate.
+      - name: Collect coverage metrics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: node scripts/pr-metrics/cli.mjs collect coverage --out metrics/coverage.json
+
+      - name: Upload coverage metrics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-coverage-${{ matrix.shard }}
+          path: metrics/coverage.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
 
   # Harness-owned unit tests (e.g. the bundle-assertion library's negative suite). These live in a
   # package with no test:coverage script, so `turbo run test:coverage` skipped them silently — the same

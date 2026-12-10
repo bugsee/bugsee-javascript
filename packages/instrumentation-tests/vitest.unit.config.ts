@@ -10,6 +10,12 @@ const RUNTIME_DEPS = fileURLToPath(
 const DIST_INLINING = fileURLToPath(
   new URL('../../scripts/check-dist-inlining.mjs', import.meta.url),
 );
+// The PR-metrics comment (coverage + size deltas): it is a report people trust, and its poster runs with write access, so the
+// untrusted-input handling carries the gate too.
+const PR_METRICS = [
+  fileURLToPath(new URL('../../scripts/pr-metrics/lib.mjs', import.meta.url)),
+  fileURLToPath(new URL('../../scripts/pr-metrics/cli.mjs', import.meta.url)),
+];
 
 // The harness's OWN unit tests (test/**/*.test.ts) — currently the negative-test suite for the shared
 // bundle-assertion library, which is the entire justification for trusting it.
@@ -45,7 +51,13 @@ export default defineConfig({
       enabled: true,
       allowExternal: true, // parse.mjs lives in the repo-root scripts/ directory
       provider: 'v8',
-      include: [PARSER, RUNTIME_DEPS, DIST_INLINING, 'test/support/spec-drift-lib.ts'],
+      include: [
+        PARSER,
+        RUNTIME_DEPS,
+        DIST_INLINING,
+        ...PR_METRICS,
+        'test/support/spec-drift-lib.ts',
+      ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
   },
