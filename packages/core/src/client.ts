@@ -100,6 +100,7 @@ import {
 import {
   createDetectedReportLimiter,
   type DetectedReportAdmission,
+  FLOOD_CONTROLLED_MECHANISMS,
   inheritFloodNote,
   resolveDetectedReportLimit,
   resubmissionOf,
@@ -2314,6 +2315,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     launchOptions.get<unknown>(DETECTED_REPORT_LIMIT_OPTION_KEY, true) === false
       ? false
       : resolveDetectedReportLimit(options.detectedReportLimit, onErrorSafe);
+  const detectedStormLimiter = createRateLimiter(clock, options.captureRateLimit);
   const detectedLimiter = createDetectedReportLimiter(clock, detectedLimits, {
     onError: onErrorSafe,
   });
@@ -3079,12 +3081,25 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Storm self-protection: drop beyond the rolling capture rate. A dropped error is NOT recorded as
       // caught, so a detector that meets it next (a wrapper rethrew it) still reports it.
-      // A DETECTED report is asked of flood control instead (its own budgets: a flood of adapter errors must not use up the application's
-      // own allowance, and a report this limiter dropped would be neither counted nor noted); with flood control off the storm guard stays.
+      // A report flood control limits (`detected`, of a mechanism it limits) is bounded by a storm guard of ITS OWN, not the application's:
+      // a flood of adapter errors must not use up the application's allowance, yet the work done before flood control can decide (the
+      // report site, the crash build) stays bounded as it always was. What that guard drops is counted and noted like any flood drop.
+      // With flood control off, or a mechanism it does not limit, the report keeps the application's guard.
       if (
-        !(exceptionOptions?.detected === true && detectedLimits !== false) &&
-        !rateLimiter.tryAcquire()
+        exceptionOptions?.detected === true &&
+        detectedLimits !== false &&
+        (FLOOD_CONTROLLED_MECHANISMS as readonly unknown[]).includes(
+          exceptionOptions.mechanism ?? 'programmatic',
+        )
       ) {
+        if (!detectedStormLimiter.tryAcquire()) {
+          detectedLimiter.droppedUpstream(
+            1,
+            'dropping detected reports beyond the capture-storm rate',
+          );
+          return Promise.resolve({ ok: false });
+        }
+      } else if (!rateLimiter.tryAcquire()) {
         return Promise.resolve({ ok: false });
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
