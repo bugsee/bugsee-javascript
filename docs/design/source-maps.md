@@ -627,8 +627,9 @@ alike); otherwise webpack. `NEXT_RSPACK` (the experimental Rspack adapter) is no
 | min Next | any with `webpack()` | 15.4.0 (the first release with `compiler.runAfterProductionCompile`: present in the 15.4.0 types, schema and build, absent in 15.3.x, checked against the published tarballs); older Turbopack builds get a notice. `compiler.define` (the baked version/build) needs 15.1.0; below that it is not added |
 
 **Policy.** Browser maps live in `.next/static`, which `next start` and CDNs serve to every visitor: `deleteMaps`
-(default true) removes them after a *confirmed* upload, exactly as the plugins do (and, as there, a failed upload
-leaves them for a retry). `.next/server` is never served and a server run with source maps reads it, so server and
+(default true) removes them after a *confirmed* upload, exactly as the plugins do. The maps `withBugsee` itself forced
+on are also removed when the upload fails (the post-build sweep runs in a `finally`); a failed upload leaves only maps
+the app enabled itself, or any map on a dry run / with `deleteMaps: false`. `.next/server` is never served and a server run with source maps reads it, so server and
 edge maps stay unless `deleteServerMaps`. The build is registered once (browser run). The app version and build are baked
 through `compiler.define` (applies to all three runtimes; repeating the keys in `defineServer` is a Next error,
 measured). Only bundles that have a map are stamped on Turbopack, and bundles are paired with maps by the
