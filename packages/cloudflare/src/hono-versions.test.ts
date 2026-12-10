@@ -4,7 +4,9 @@ import {
   EdgeContextStoreToken,
 } from '@bugsee/vercel-edge';
 import { Hono as Hono5 } from 'hono';
+import { HTTPException as HTTPException5 } from 'hono/http-exception';
 import { Hono as Hono4 } from 'hono4';
+import { HTTPException as HTTPException4 } from 'hono4/http-exception';
 import { describe, expect, it, vi } from 'vitest';
 import { honoOnError } from './hono';
 
@@ -29,9 +31,21 @@ interface LooseApp {
 type LooseHono = new () => LooseApp;
 
 describe.each([
-  ['hono 5', Hono5 as unknown as LooseHono],
-  ['hono 4', Hono4 as unknown as LooseHono],
-])('honoOnError on real %s', (_label, H) => {
+  ['hono 5', Hono5 as unknown as LooseHono, HTTPException5],
+  ['hono 4', Hono4 as unknown as LooseHono, HTTPException4],
+] as const)('honoOnError on real %s', (_label, H, HttpExc) => {
+  it('does not report an HTTPException and returns its response', async () => {
+    const { client, logException } = fakeClient();
+    const app = new H();
+    app.get('/nope', () => {
+      throw new HttpExc(404, { message: 'missing' });
+    });
+    app.onError(honoOnError({ client }) as never);
+    const res = await app.request('/nope');
+    expect(res.status).toBe(404);
+    expect(logException).not.toHaveBeenCalled();
+  });
+
   it('reports a thrown Error and returns Hono’s 500', async () => {
     const { client, logException } = fakeClient();
     const app = new H();

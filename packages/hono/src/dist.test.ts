@@ -1,10 +1,10 @@
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Bugsee } from '@bugsee/node';
 import { Hono as Hono5 } from 'hono';
 import { Hono as Hono4 } from 'hono4';
-import { build } from 'tsup';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Gate on the BUILT output (the tests above run against src, which is how a bundled private copy of
@@ -13,20 +13,32 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // directory with the real tsup preset; the result must contain nothing from `hono` and must name routes on
 // real Hono 4 AND 5.
 const pkgDir = resolve(fileURLToPath(import.meta.url), '../..');
-const outDir = join(pkgDir, '.dist-guard');
+// A fresh directory per run (concurrent runs do not share it); `.dist-guard*/` is gitignored.
+const outDir = mkdtempSync(join(pkgDir, '.dist-guard-'));
 
 describe('built @bugsee/hono', () => {
   let built: typeof import('./index');
   beforeAll(async () => {
-    await build({
-      config: join(pkgDir, 'tsup.config.ts'),
-      dts: false,
-      format: ['esm'],
-      sourcemap: false,
-      outDir,
-      silent: true,
-    });
-    built = (await import(/* @vite-ignore */ join(outDir, 'index.js'))) as typeof import('./index');
+    // The tsup CLI in a CHILD PROCESS with cwd = the package: entry and externalization are then resolved from
+    // this package.json exactly like the real build, whatever directory the test runner was started from.
+    execFileSync(
+      'pnpm',
+      [
+        'exec',
+        'tsup',
+        '--no-dts',
+        '--format',
+        'esm',
+        '--no-sourcemap',
+        '--out-dir',
+        outDir,
+        '--no-clean',
+      ],
+      { cwd: pkgDir, stdio: 'pipe' },
+    );
+    built = (await import(
+      /* @vite-ignore */ pathToFileURL(join(outDir, 'index.js')).href
+    )) as typeof import('./index');
   }, 60_000);
   afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 

@@ -20,7 +20,7 @@ import { randomId, readCallerOptions } from '@bugsee/util';
 export interface HonoRequestLike {
   method: string;
   path: string;
-  /** Legacy (Hono 4 only) matched route pattern; REMOVED in Hono 5, where `hono/route` supplies it. */
+  /** Legacy (Hono 4 only) matched route pattern; REMOVED in Hono 5 (the pattern is then read structurally). */
   routePath?: string;
   header(name: string): string | undefined;
 }
@@ -50,7 +50,7 @@ export interface HonoAdapterOptions {
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
 
-// Hono 5 removed `req.routePath`; its public replacement, `routePath()` of `hono/route`, reads the match result
+// Hono 5 removed `req.routePath`; its replacement, `routePath()` of `hono/route`, reads the match result
 // from a Symbol-keyed getter on the request prototype (`req[GET_MATCH_RESULT]`, a module-private `Symbol()`).
 // This adapter must import NOTHING from `hono`: the published package would inline a private copy of that module
 // (with its OWN symbol, so it can never read a user's request), a literal import fails webpack builds on Hono
@@ -81,7 +81,7 @@ const matchedRoutesOf = (req: object): MatchedRoute[] | undefined => {
   return undefined;
 };
 
-/** `hono/route`'s `routePath(c, index)`, structurally: the pattern of matched route `index` (default: current). */
+/** What `hono/route`'s `routePath(c, index)` returns, read structurally: the pattern of matched route `index` (default: current). */
 const routePathAt = (req: HonoRequestLike, index?: number): string | undefined => {
   const routes = matchedRoutesOf(req);
   const at = index ?? (req as { routeIndex?: number }).routeIndex ?? 0;
@@ -96,7 +96,12 @@ const routePathAt = (req: HonoRequestLike, index?: number): string | undefined =
  * index ever assigned is the route that handled the request (a trailing catch-all that never ran is not
  * counted, and an early-answering middleware is named after itself).
  */
+const deepestTrackers = new WeakMap<object, () => number>();
 const trackDeepestRoute = (req: HonoRequestLike): (() => number) => {
+  // ONE tracker per request: a second bugseeHono (sub-app, path-scoped install) must not replace the accessor,
+  // or the outer middleware would lose every index assigned before the inner one ran.
+  const existing = deepestTrackers.get(req);
+  if (existing) return existing;
   const holder = req as { routeIndex?: number };
   let current = holder.routeIndex ?? 0;
   let deepest = current;
@@ -108,7 +113,9 @@ const trackDeepestRoute = (req: HonoRequestLike): (() => number) => {
       if (v > deepest) deepest = v;
     },
   });
-  return () => deepest;
+  const read = () => deepest;
+  deepestTrackers.set(req, read);
+  return read;
 };
 
 /**

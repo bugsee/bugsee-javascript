@@ -1,6 +1,8 @@
 import type { Bugsee } from '@bugsee/node';
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { Hono as Hono4 } from 'hono4';
+import { HTTPException as HTTPException4 } from 'hono4/http-exception';
 import { describe, expect, it, vi } from 'vitest';
 import { bugseeHono } from './middleware';
 
@@ -59,7 +61,7 @@ describe('@bugsee/hono against real hono', () => {
   });
 });
 
-// Compat watch (#339): Hono 5 removed `req.routePath`; the route pattern now comes from `hono/route`.
+// Compat watch (#339): Hono 5 removed `req.routePath`; the route pattern is read structurally from the request.
 // Run against BOTH the real v5 (`hono`) and the real v4 (`hono4` alias) so neither line regresses.
 const clientWithTxn = (): { client: Bugsee; setName: ReturnType<typeof vi.fn> } => {
   const setName = vi.fn();
@@ -99,9 +101,41 @@ interface LooseApp {
 }
 type LooseHono = new () => LooseApp;
 describe.each([
-  ['hono 5', Hono as unknown as LooseHono],
-  ['hono 4', Hono4 as unknown as LooseHono],
-])('route-parametrized transaction name on real %s', (_label, H) => {
+  ['hono 5', Hono as unknown as LooseHono, HTTPException],
+  ['hono 4', Hono4 as unknown as LooseHono, HTTPException4],
+] as const)('route-parametrized transaction name on real %s', (_label, H, HttpExc) => {
+  it('does not report a Hono HTTPException (deliberate control flow)', async () => {
+    const { client } = clientWithTxn();
+    const app = new H();
+    app.use('*', bugseeHono({ getClient: () => client }) as never);
+    app.get('/nope', () => {
+      throw new HttpExc(404, { message: 'missing' });
+    });
+    expect((await app.request('/nope')).status).toBe(404);
+    expect(client.logException).not.toHaveBeenCalled();
+  });
+
+  it('names the route for two bugseeHono middlewares on one request (outer + sub-app / path-scoped)', async () => {
+    const { client, setName } = clientWithTxn();
+    const app = new H();
+    app.use('*', bugseeHono({ getClient: () => client }) as never);
+    app.use('/api/*', bugseeHono({ getClient: () => client }) as never);
+    app.get('/api/users/:id', (c) =>
+      (c as unknown as { text: (s: string) => Response }).text('ok'),
+    );
+    expect((await app.request('/api/users/1')).status).toBe(200);
+    expect(setName).toHaveBeenLastCalledWith('GET /api/users/:id');
+
+    const sub = new H();
+    sub.use('*', bugseeHono({ getClient: () => client }) as never);
+    sub.get('/users/:id', (c) => (c as unknown as { text: (s: string) => Response }).text('ok'));
+    const outer = new H() as LooseApp & { route(p: string, a: unknown): void };
+    outer.use('*', bugseeHono({ getClient: () => client }) as never);
+    outer.route('/api', sub);
+    expect((await outer.request('/api/users/1')).status).toBe(200);
+    expect(setName).toHaveBeenLastCalledWith('GET /api/users/:id');
+  });
+
   it('names the transaction by the matched route pattern, not the concrete path', async () => {
     const { client, setName } = clientWithTxn();
     const app = new H();

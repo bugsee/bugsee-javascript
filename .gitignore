@@ -42,3 +42,6 @@ samples/*/pnpm-lock.yaml
 # Real-workerd SvelteKit e2e build output (packages/sveltekit-e2e/cloudflare).
 packages/sveltekit-e2e/cloudflare/.svelte-kit/
 packages/sveltekit-e2e/cloudflare/.wrangler/
+
+# @bugsee/hono dist-guard scratch builds (packages/hono/src/dist.test.ts)
+.dist-guard*/
