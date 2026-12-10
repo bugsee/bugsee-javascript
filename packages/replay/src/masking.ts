@@ -52,17 +52,39 @@ export const MEDIA_SELECTOR =
 export const CANVAS_SELECTOR = 'canvas';
 
 /**
- * The `blockAllCanvas` block selector: every `<canvas>` EXCEPT those matching `unblockSelector`.
+ * The `blockAllCanvas` block selector: every `<canvas>` EXCEPT the opted-in ones (`.bugsee-show`,
+ * `[data-bugsee-show]`, and the caller's `unblockSelector`).
  *
  * The exception has to be spelled in the block selector itself. rrweb's canvas observers decide whether to
  * record a canvas with `isBlocked(el, blockClass, blockSelector, true)`, which never sees the
  * `unblockSelector`, so a bare `canvas` there blocked an opted-in `.bugsee-show` canvas too: it was
  * serialized normally yet never produced a frame (#352). Element-only, like `unblockSelector` itself.
- * Falls back to the bare, fail-closed `canvas` when the DOM cannot parse the composed selector.
+ *
+ * The built-in marks are CHAINED `:not()`s, not one selector list, so browsers without selector-list `:not()`
+ * (Chromium < 88, Firefox < 84) keep them. A caller selector can be valid alone yet invalid inside `:not()`
+ * (a pseudo-element such as `div::before`); it is then dropped and reported, and the built-in marks stay.
+ * Only if even those cannot be parsed does it fall back to the bare, fail-closed `canvas`.
  */
-function blockAllCanvasSelector(unblockSelector: string): string {
-  const composed = `${CANVAS_SELECTOR}:not(${unblockSelector})`;
-  return isValidSelector(composed) ? composed : CANVAS_SELECTOR;
+function blockAllCanvasSelector(
+  callerUnblock: string | undefined,
+  onError: ((error: unknown) => void) | undefined,
+): string {
+  const builtIn = `${CANVAS_SELECTOR}:not(.bugsee-show):not([data-bugsee-show])`;
+  if (callerUnblock === undefined) {
+    return isValidSelector(builtIn) ? builtIn : CANVAS_SELECTOR;
+  }
+  const withCaller = `${builtIn}:not(${callerUnblock})`;
+  if (isValidSelector(withCaller)) {
+    return withCaller;
+  }
+  onError?.(
+    new Error(
+      `Bugsee replay: \`unblockSelector\` ${JSON.stringify(callerUnblock)} cannot be used to opt a canvas ` +
+        'back in under `blockAllCanvas` (it is not valid inside `:not()`); only `.bugsee-show` / ' +
+        '`[data-bugsee-show]` opt a canvas in.',
+    ),
+  );
+  return isValidSelector(builtIn) ? builtIn : CANVAS_SELECTOR;
 }
 
 /** Bugsee-namespaced opt-in selectors, additive to rrweb's `rr-*` class defaults. */
@@ -590,7 +612,7 @@ export function resolveReplayMaskingOptions(
     blockSelector: joinSelectors(
       BUGSEE_BLOCK,
       blockAllMedia ? MEDIA_SELECTOR : undefined,
-      blockAllCanvas ? blockAllCanvasSelector(unblockSelector) : undefined,
+      blockAllCanvas ? blockAllCanvasSelector(unblock.value, onError) : undefined,
       block.value,
     ),
     // Sensitive inputs also have their input EVENTS ignored. `maskInputOptions` is keyed by input TYPE, so

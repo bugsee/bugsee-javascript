@@ -182,6 +182,78 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
       expect(blocks(m.blockSelector, '<canvas id="c" class="bugsee-show"></canvas>')).toBe(false);
     });
 
+    /** Make `matches()` reject a selector the way a real browser rejects `:not(div::before)`. */
+    const rejectInsideNot = (token: string) => {
+      const original = Element.prototype.matches;
+      return vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+        this: Element,
+        selector: string,
+      ) {
+        if (selector.includes(':not(') && selector.includes(token)) {
+          throw new SyntaxError('invalid in :not()');
+        }
+        return original.call(this, selector);
+      } as never);
+    };
+
+    it('a caller unblockSelector invalid inside :not() keeps the built-in opt-in and is reported', () => {
+      const spy = rejectInsideNot('::before');
+      const errors: unknown[] = [];
+      try {
+        const m = resolveReplayMaskingOptions(
+          { blockAllCanvas: true, unblockSelector: 'div::before' },
+          { onError: (e) => errors.push(e) },
+        );
+        spy.mockRestore();
+        expect(blocks(m.blockSelector, '<canvas id="c" data-bugsee-show></canvas>')).toBe(false);
+        expect(blocks(m.blockSelector, '<canvas id="c" class="bugsee-show"></canvas>')).toBe(false);
+        expect(blocks(m.blockSelector, '<canvas id="c"></canvas>')).toBe(true);
+        expect(errors).toHaveLength(1);
+        expect(String((errors[0] as Error).message)).toContain('div::before');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('the same caller selector with no onError sink does not throw', () => {
+      const spy = rejectInsideNot('::before');
+      try {
+        const m = resolveReplayMaskingOptions({
+          blockAllCanvas: true,
+          unblockSelector: 'a::after',
+        });
+        expect(m.blockSelector).toContain(':not(.bugsee-show)');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('falls back to a bare canvas when not even the built-in opt-in parses, caller selector or not', () => {
+      const spy = rejectInsideNot('.bugsee-show');
+      try {
+        const m = resolveReplayMaskingOptions({ blockAllCanvas: true, unblockSelector: '.rec' });
+        expect(m.blockSelector.split(',')).toContain(CANVAS_SELECTOR);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('spells the built-in opt-in as chained :not()s (no selector list)', () => {
+      const m = resolveReplayMaskingOptions({ blockAllCanvas: true });
+      expect(m.blockSelector).toContain('canvas:not(.bugsee-show):not([data-bugsee-show])');
+      expect(m.blockSelector).not.toContain(':not(.bugsee-show,');
+    });
+
+    it('a caller unblockSelector is its own chained :not(), reported nowhere when valid', () => {
+      const errors: unknown[] = [];
+      const m = resolveReplayMaskingOptions(
+        { blockAllCanvas: true, unblockSelector: '.rec' },
+        { onError: (e) => errors.push(e) },
+      );
+      expect(m.blockSelector).toContain(':not([data-bugsee-show]):not(.rec)');
+      expect(errors).toEqual([]);
+    });
+
     it('does not weaken a caller blockSelector that names canvas', () => {
       const m = resolveReplayMaskingOptions({ blockAllCanvas: true, blockSelector: 'canvas#c' });
       expect(blocks(m.blockSelector, '<canvas id="c" class="bugsee-show"></canvas>')).toBe(true);
