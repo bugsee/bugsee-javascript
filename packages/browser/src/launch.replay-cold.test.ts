@@ -396,7 +396,16 @@ describe('browser launch — a report built before the lazy replay chunk arrived
 
   it('a bounded flush that answers before a slow upload ends: the report queued behind it still arms no new wait', () =>
     withFrozenBound(async () => {
-      let holdFirstPut: (() => void) | undefined;
+      // A's upload is HELD at its PUT. The test waits for that PUT to arrive rather than assuming it did within the macrotask hops a
+      // timer advance happens to yield: releasing a hold not yet taken was a no-op, so A's PUT then hung forever (a CI timeout, #371).
+      let reachFirstPut!: () => void;
+      const firstPutReached = new Promise<void>((resolve) => {
+        reachFirstPut = resolve;
+      });
+      let holdFirstPut!: () => void;
+      const firstPutHeld = new Promise<void>((resolve) => {
+        holdFirstPut = resolve;
+      });
       let firstPut = true;
       const uploaded: unknown[] = [];
       const inner: NonNullable<BugseeLaunchOptions['transport']> = async (url, options) => {
@@ -404,9 +413,8 @@ describe('browser launch — a report built before the lazy replay chunk arrived
           uploaded.push(options?.body);
           if (firstPut) {
             firstPut = false;
-            await new Promise<void>((resolve) => {
-              holdFirstPut = resolve;
-            });
+            reachFirstPut();
+            await firstPutHeld;
           }
         }
         if (url.endsWith('/v2/sessions'))
@@ -420,7 +428,20 @@ describe('browser launch — a report built before the lazy replay chunk arrived
         return { status: 200, headers: {}, body: new Uint8Array() };
       };
       const { client } = await boot({ transport: inner });
-      const waits = vi.spyOn(globalThis, 'setTimeout');
+      // A replay wait armed after the flush can only end at a bound this test never advances: it is reported, not waited out.
+      const fakeSetTimeout = globalThis.setTimeout;
+      let rearmed!: () => void;
+      const waitRearmed = new Promise<'rearmed'>((resolve) => {
+        rearmed = () => resolve('rearmed');
+      });
+      let replayWaits = 0;
+      const waits = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        handler: () => void,
+        ms?: number,
+      ) => {
+        if (ms === 3000 && ++replayWaits > 1) rearmed();
+        return fakeSetTimeout(handler, ms);
+      }) as typeof setTimeout);
       const a = client.logException(new Error('a'));
       const b = client.logException(new Error('b'));
       await flush();
@@ -429,9 +450,12 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       const flushed = client.flush(50);
       await vi.advanceTimersByTimeAsync(50);
       expect(await flushed).toBe(false); // answered at its timeout; A's upload is still going
-      holdFirstPut?.(); // A's upload ends; only now does the pipeline assemble B
-      await Promise.all([a, b]);
-      expect(armed()).toBe(1); // B armed no fresh wait
+      await firstPutReached;
+      expect(uploaded).toHaveLength(1); // A's upload is in flight and B is not assembled yet
+      holdFirstPut(); // A's upload ends; only now does the pipeline assemble B
+      const settled = await Promise.race([Promise.all([a, b]).then(() => 'settled'), waitRearmed]);
+      expect(settled).toBe('settled'); // B armed no fresh wait
+      expect(armed()).toBe(1);
       expect(uploaded).toHaveLength(2);
     }));
 
