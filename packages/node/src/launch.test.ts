@@ -871,6 +871,27 @@ describe('launch', () => {
     expect(order).toEqual(['put', 'exit']); // bundle delivered, THEN exit — not the reverse / parallel
   });
 
+  // The ordering test above takes the bound out of its way; this pins the DEFAULT bound itself (3 s), observed through the flush
+  // deadline timer it creates rather than through how long anything took.
+  it('bounds the crash flush by 3 s when shutdownTimeoutMs is not given', async () => {
+    let exited!: () => void;
+    const exit = new Promise<void>((resolve) => {
+      exited = resolve;
+    });
+    const fp = fakeProcess(() => exited());
+    launchTracked('tok', baseOptions({ process: fp.proc, captureStore: memStore() }));
+    const real = globalThis.setTimeout;
+    const delays: Array<number | undefined> = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
+      delays.push(ms);
+      return real(cb, ms);
+    }) as unknown as typeof setTimeout);
+    fp.fire('uncaughtException', new Error('boom'));
+    await exit;
+    expect(fp.exit).toHaveBeenCalledWith(1);
+    expect(delays).toContain(3_000);
+  });
+
   it('an error logged with logException and rethrown to uncaughtException is ONE report, upgraded to the crash it was, and still exits 1', async () => {
     const fp = fakeProcess();
     const transport = uploadTransport();
@@ -1349,24 +1370,28 @@ describe('launch', () => {
      * The upload's retry back-offs (the long timers: >= 5 s, not the 30 s flush default), watched from the moment this is called.
      *
      * `first` resolves when the first one is SET — the signal itself, not a poll on a wall-clock budget (a loaded runner needs more
-     * than vi.waitFor's 1 s, or even 5 s, to assemble the bundle and fail its first attempt). `holding()` is what can keep the process
-     * alive: a back-off still PENDING and ref'd. `hasRef()` alone cannot say that: node leaves a cleared timer's ref flag as it was, so
-     * a back-off `suspend()` CLEARED while the bundle's durable write was still in flight (the bundle then exists only in memory and
-     * its back-off is rightly held, round 25) answered `hasRef() === true` though it can no longer hold anything (measured: 21 of 48
-     * runs under load, every one with the staging write still a `.tmp`). `clearedWhileHeld` keeps what the ref flag DID say: the
-     * back-offs that were still held at the moment they were cancelled.
+     * than vi.waitFor's 1 s, or even 5 s, to assemble the bundle and fail its first attempt). `holding()` is what can keep the
+     * process alive: a back-off still PENDING (neither cleared nor fired) and ref'd. `hasRef()` alone cannot say that: node leaves
+     * a cleared (or fired) timer's ref flag as it was, so a back-off `suspend()` CLEARED while the bundle's durable write was still
+     * in flight (the bundle then exists only in memory and its back-off is rightly held, round 25) answered `hasRef() === true`
+     * though it can no longer hold anything (one instrumented batch: 21 of 48 parallel runs, every one with the staging write still
+     * a `.tmp`). `clearedWhileHeld` keeps what the ref flag DID say: the back-offs still held at the moment they were cancelled.
      */
     const watchBackoffs = () => {
       const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
       const timers: Array<{ hasRef(): boolean; unref(): unknown }> = [];
-      const cleared = new Set<unknown>();
+      const done = new Set<unknown>();
       const clearedWhileHeld: unknown[] = [];
       let resolveFirst!: (timer: { hasRef(): boolean }) => void;
       const first = new Promise<{ hasRef(): boolean }>((resolve) => {
         resolveFirst = resolve;
       });
       vi.spyOn(globalThis, 'setTimeout').mockImplementation(((cb: () => void, ms?: number) => {
-        const handle = real.setTimeout(cb, ms);
+        // A FIRED timer keeps its ref flag too: it counts as done, like a cleared one.
+        const handle: unknown = real.setTimeout(() => {
+          done.add(handle);
+          cb();
+        }, ms);
         if ((ms ?? 0) >= 5_000 && ms !== 30_000) {
           const timer = handle as unknown as { hasRef(): boolean; unref(): unknown };
           timers.push(timer);
@@ -1376,17 +1401,16 @@ describe('launch', () => {
       }) as unknown as typeof setTimeout);
       vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle?: unknown) => {
         const timer = timers.find((t) => t === handle);
-        if (timer !== undefined && !cleared.has(timer) && timer.hasRef())
-          clearedWhileHeld.push(timer);
-        cleared.add(handle);
+        if (timer !== undefined && !done.has(timer) && timer.hasRef()) clearedWhileHeld.push(timer);
+        done.add(handle);
         real.clearTimeout(handle as Parameters<typeof clearTimeout>[0]);
       }) as unknown as typeof clearTimeout);
       return {
         timers,
         first,
         clearedWhileHeld,
-        holding: () => timers.filter((timer) => !cleared.has(timer) && timer.hasRef()),
-        isPending: (timer: unknown) => !cleared.has(timer),
+        holding: () => timers.filter((timer) => !done.has(timer) && timer.hasRef()),
+        isPending: (timer: unknown) => !done.has(timer),
         /** The test's own cleanup: never hold the worker, and stop watching. */
         restore: () => {
           for (const timer of timers) timer.unref();
@@ -1413,7 +1437,7 @@ describe('launch', () => {
     //
     // The bundle's durable write runs CONCURRENTLY with its first attempt, and until it lands the back-off is held by the upload
     // itself (round 25): a stop() during that window cancels a back-off that is rightly held, which is not what this test is about
-    // and made it fail 21 of 48 parallel runs. So the stop() comes once the write has landed and the back-off has let go: from then
+    // and made it fail up to 21 of 48 parallel runs. So the stop() comes once the write has landed and the back-off has let go: from then
     // on only a stop() CALLER may hold it, and it has released its hold by the time it answers and the back-offs are cancelled.
     it('after stop(timeout) answers, no retry back-off holds the process', async () => {
       const p = emitterProcess();
@@ -1452,7 +1476,7 @@ describe('launch', () => {
       ) => {
         const p = emitterProcess();
         p.ee.once('uncaughtException', () => {}); // the host handles it: no flush, no exit (round 24)
-        const client = launch(
+        const client = launchTracked(
           'tok',
           baseOptions({ process: p.proc, transport: failingUploads(), ...over }),
         );
