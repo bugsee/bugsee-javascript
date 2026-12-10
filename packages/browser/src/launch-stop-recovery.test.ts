@@ -78,10 +78,10 @@ describe('browser stop() and the launch-time recovery', () => {
         settled = true;
         return drained;
       });
-      // The deadline timer is armed a few async steps into stop(): advance in deadline-sized steps, at most 5
-      // (100 ms of fake time in all), so a longer or missing deadline fails instead of passing slowly; the
+      // The deadline timer is armed a few async steps into stop(): advance in deadline-sized steps, at most 8
+      // (160 ms of fake time in all; core's deadline now cancels itself, one more async hop than before), so a longer or missing deadline fails instead of passing slowly; the
       // setImmediate lets fake-indexeddb's own (unfaked) macrotasks run between steps.
-      for (let step = 0; step < 5 && !settled; step++) {
+      for (let step = 0; step < 8 && !settled; step++) {
         await vi.advanceTimersByTimeAsync(20);
         await new Promise<void>((resolve) =>
           (globalThis as unknown as { setImmediate(cb: () => void): void }).setImmediate(resolve),

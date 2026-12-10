@@ -1351,7 +1351,11 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
 
     it('an unbalanced origin outside the app root is kept as it is (Windows and UNC too), and a frame after it is still scrubbed', () => {
       setStackAppRoot('/Users/jane/app');
-      for (const origin of ['D:\\w\\a(b\\i.js:1:2', '\\\\other\\s(x\\i.js:1:2', '/opt/a(b/i.js:1:2']) {
+      for (const origin of [
+        'D:\\w\\a(b\\i.js:1:2',
+        '\\\\other\\s(x\\i.js:1:2',
+        '/opt/a(b/i.js:1:2',
+      ]) {
         const line = `    at eval (eval at f (${origin}), <anonymous>:1:1)`;
         expect(scrubStackText(line)).toBe(line);
       }
@@ -1359,7 +1363,9 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
         scrubStackText(
           '    at eval (eval at f (/Users/jane/app/a(b/i.js:1:2), <anonymous>:1:1)\n    at run (/Users/jane/app/src/run.js:2:3)',
         ),
-      ).toBe('    at eval (eval at f (./a(b/i.js:1:2), <anonymous>:1:1)\n    at run (./src/run.js:2:3)');
+      ).toBe(
+        '    at eval (eval at f (./a(b/i.js:1:2), <anonymous>:1:1)\n    at run (./src/run.js:2:3)',
+      );
     });
 
     it('an unbalanced origin with no closing wrapper end is bounded and never hangs', () => {
