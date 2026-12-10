@@ -149,4 +149,45 @@ describe('email decision marking', () => {
     expect(sent.report.email).toBeUndefined();
     expect(emailSettled(sent)).toBe(true);
   });
+
+  it('the mark follows a request submitted a second time (it goes on as a copy)', () => {
+    class Feeder extends DetectionProviderBase {
+      readonly name = 'feeder';
+      feed(request: ReportingRequest): void {
+        this.handleReportingRequest(request);
+      }
+      protected onStart(): void {}
+    }
+    const feeder = new Feeder();
+    const { client, seen } = setup();
+    client.addDetectionProvider(feeder);
+    client.stop();
+    client.launch();
+    // A `before`-removed email on a forwarding client: the request is settled, with none.
+    const request = settleEmail(
+      createReportingRequest({ source: { type: 'error', mechanism: 'programmatic' } }),
+    );
+    feeder.feed(request);
+    feeder.feed(request);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).not.toBe(seen[0]);
+    expect(emailSettled(seen[0] as ReportingRequest)).toBe(true);
+    expect(emailSettled(seen[1] as ReportingRequest)).toBe(true);
+  });
+
+  it('the mark follows a fixed object a `before` returns for two reports (the second goes on as a copy)', async () => {
+    let fixed: ReportingRequest | undefined;
+    const { client, seen } = setup((request) => {
+      delete request.report.email;
+      fixed ??= request;
+      return fixed;
+    });
+    client.setUserIdentifier('u@example.com');
+    await client.logException(new Error('one'));
+    await client.logException(new Error('two'));
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).not.toBe(seen[0]);
+    expect(emailSettled(seen[0] as ReportingRequest)).toBe(true);
+    expect(emailSettled(seen[1] as ReportingRequest)).toBe(true);
+  });
 });

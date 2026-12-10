@@ -1249,6 +1249,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const ownSubmission = (request: ReportingRequest): ReportingRequest => {
     if (!submittedRequests.has(request)) return request;
     const copy = resubmissionOf(request);
+    if (emailSettled(request)) settleEmail(copy); // the copy keeps the email decision (#335)
     if (descriptionsBeforeNote.has(request)) {
       copy.report.description = descriptionsBeforeNote.get(request);
     }
