@@ -539,8 +539,8 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * deadline. A bounded `stop(timeout)` returns `false` at its deadline and then stops further retries; it does not abort a
    * request already on the wire. This promise then settles once any attempt on the wire has finished (at once for a
    * refused connection); `flush(timeout)` only bounds your own wait and does not end the retries. Where a durable queue
-   * keeps a copy (Node, Bun, browser), an `{ ok: false }` result carries `retained: true` and the next launch uploads
-   * it, so do not report the same error again. The same applies to `upload()` and to `send()` of `prepareUpload()`.
+   * keeps a copy (Node, Bun, browser), an `{ ok: false }` result carries `retained: true`; for a retained, non-permanent
+   * failure the next launch uploads it, so do not report the same error again (a permanent one is not retried). The same applies to `upload()` and to `send()` of `prepareUpload()`.
    *
    * In a client that uploads itself, the final failure is not reported through `onError`, apart from the collector
    * disabling the SDK (reported once) and storage errors (a bundle or marker that could not be stored, including the
