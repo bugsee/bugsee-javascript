@@ -1039,6 +1039,23 @@ describe('launch', () => {
     expect(fp.count('unhandledRejection')).toBe(0); // neither the reporter nor the policy
   });
 
+  it("reports an invalid unhandledRejections ('strict') through onError and behaves as preserve (issue #338)", () => {
+    const fp = fakeProcess();
+    const onError = vi.fn();
+    launchTracked(
+      'tok',
+      baseOptions({
+        process: fp.proc,
+        captureStore: memStore(),
+        onError,
+        unhandledRejections: 'strict' as never,
+      }),
+    );
+    const messages = onError.mock.calls.map((c) => String((c[0] as Error)?.message ?? c[0]));
+    expect(messages.filter((m) => m.includes('unhandledRejections'))).toHaveLength(1);
+    expect(fp.count('unhandledRejection')).toBeGreaterThan(0); // preserve: the reporter is installed
+  });
+
   it('does NOT exit when the HOST also handles unhandled rejections', async () => {
     // The host's own listener already disabled Node's default, so the process was never going to die.
     // Exiting here would break the app purely because Bugsee is installed — the same defect inverted.

@@ -9,6 +9,7 @@ import {
   printFatal,
   recordForeignListeners,
   releaseSignalToDefault,
+  resolveUnhandledRejectionMode,
 } from './process-policy';
 
 const procWith = (listeners: Record<string, unknown[]>): ListenerSource =>
@@ -692,5 +693,40 @@ describe('recordForeignListeners — a prepend in the same synchronous turn as t
     ee.emit('evt');
     expect(seen).toEqual([1]);
     release();
+  });
+});
+
+describe('resolveUnhandledRejectionMode', () => {
+  it.each(['preserve', 'warn', 'none'] as const)('accepts %s without reporting', (mode) => {
+    const onError = vi.fn();
+    expect(resolveUnhandledRejectionMode(mode, onError)).toBe(mode);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('defaults to preserve when unset, silently', () => {
+    const onError = vi.fn();
+    expect(resolveUnhandledRejectionMode(undefined, onError)).toBe('preserve');
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'strict',
+    'WARN',
+    '',
+    1,
+    null,
+    {},
+  ])('rejects invalid value %j: falls back to preserve and reports it through onError', (bad) => {
+    const onError = vi.fn();
+    expect(resolveUnhandledRejectionMode(bad, onError)).toBe('preserve');
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0]?.[0] as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('unhandledRejections');
+    expect(err.message).toContain("'preserve' | 'warn' | 'none'");
+  });
+
+  it('does not require an onError sink', () => {
+    expect(resolveUnhandledRejectionMode('strict', undefined)).toBe('preserve');
   });
 });

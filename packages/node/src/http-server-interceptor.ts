@@ -101,6 +101,7 @@ interface Patch {
   proto: ProtoWithEmit;
   hadOwn: boolean;
   original: EmitFn;
+  patched: EmitFn;
 }
 
 export function createHttpServerInterceptor(
@@ -122,9 +123,13 @@ export function createHttpServerInterceptor(
   let installed = false;
   let patches: Patch[] = [];
 
+  // False once uninstalled: a layer another library stacked on top of ours cannot be unwound, so it keeps calling our wrapper, which
+  // must then be a pure pass-through.
+  let active = false;
+
   const makePatched = (original: EmitFn): EmitFn =>
     function patchedEmit(this: unknown, event, ...rest): boolean {
-      if (event !== 'request') {
+      if (!active || event !== 'request') {
         return original.call(this, event, ...rest);
       }
       const req = rest[0] as ServerRequestLike | undefined;
@@ -188,12 +193,14 @@ export function createHttpServerInterceptor(
         return;
       }
       installed = true;
+      active = true;
       for (const ctor of [target.http.Server, target.https.Server]) {
         const proto = ctor.prototype;
         const hadOwn = Object.hasOwn(proto, 'emit');
         const original = proto.emit;
-        patches.push({ proto, hadOwn, original });
-        proto.emit = makePatched(original);
+        const patched = makePatched(original);
+        patches.push({ proto, hadOwn, original, patched });
+        proto.emit = patched;
       }
     },
     uninstall(): void {
@@ -201,7 +208,13 @@ export function createHttpServerInterceptor(
         return;
       }
       installed = false;
-      for (const { proto, hadOwn, original } of patches) {
+      active = false;
+      for (const { proto, hadOwn, original, patched } of patches) {
+        if (proto.emit !== patched) {
+          // Another library patched `emit` after us: restoring `original` would silently remove THEIR layer too. Leave the chain
+          // alone; our wrapper is inert (`active` is false) and drops out of the chain only when they unwind theirs.
+          continue;
+        }
         if (hadOwn) {
           proto.emit = original;
         } else {

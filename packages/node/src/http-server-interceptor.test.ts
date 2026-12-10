@@ -509,3 +509,77 @@ describe('createHttpServerInterceptor', () => {
     expect(startTransaction).not.toHaveBeenCalled(); // not a 'request' → not instrumented
   });
 });
+
+describe('createHttpServerInterceptor — uninstall order with a foreign patch (issue #338)', () => {
+  const setup = () => {
+    const { client, startTransaction } = launchedClient();
+    // Fresh classes: a foreign own-property `emit` must not leak into the shared module-level fakes.
+    class FreshHttp extends FakeEmitter {}
+    class FreshHttps extends FakeEmitter {}
+    const target = { http: { Server: FreshHttp }, https: { Server: FreshHttps } };
+    const ic = createHttpServerInterceptor({
+      target: asTarget(target),
+      getClient: () => client,
+      newContextId: () => 'cid',
+    });
+    return { target, ic, startTransaction };
+  };
+  // A foreign library wrapping whatever emit is current on the prototype (inherited shape).
+  const foreignWrap = (proto: { emit: unknown }, calls: string[]) => {
+    const prev = proto.emit as (this: unknown, ...a: unknown[]) => boolean;
+    const wrapped = function (this: unknown, ...a: unknown[]): boolean {
+      calls.push('foreign');
+      return prev.apply(this, a);
+    };
+    proto.emit = wrapped;
+    return wrapped;
+  };
+
+  it('does not clobber a foreign patch layered on top, and goes inert', () => {
+    const { target, ic, startTransaction } = setup();
+    ic.install();
+    const calls: string[] = [];
+    const foreign = foreignWrap(target.http.Server.prototype, calls);
+    ic.uninstall();
+    // The foreign layer survives (restoring the pre-install emit would have dropped it).
+    expect(target.http.Server.prototype.emit).toBe(foreign);
+    const server = new target.http.Server();
+    const seen = vi.fn();
+    server.requestHandler = seen;
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, makeRes());
+    expect(calls).toEqual(['foreign']);
+    expect(seen).toHaveBeenCalledTimes(1);
+    // Our leftover layer is a pure pass-through: no instrumentation after uninstall.
+    expect(startTransaction).not.toHaveBeenCalled();
+  });
+
+  it('still restores the pristine shape when nothing was layered on top', () => {
+    const { target, ic } = setup();
+    ic.install();
+    ic.uninstall();
+    expect(Object.hasOwn(target.http.Server.prototype, 'emit')).toBe(false);
+    expect(Object.hasOwn(target.https.Server.prototype, 'emit')).toBe(false);
+  });
+
+  it('leaves a foreign patch on one prototype alone while restoring the other', () => {
+    const { target, ic } = setup();
+    ic.install();
+    const foreign = foreignWrap(target.https.Server.prototype, []);
+    ic.uninstall();
+    expect(target.https.Server.prototype.emit).toBe(foreign);
+    expect(Object.hasOwn(target.http.Server.prototype, 'emit')).toBe(false);
+  });
+
+  it('a reinstall after a skipped restore instruments again through the leftover layer', () => {
+    const { target, ic, startTransaction } = setup();
+    ic.install();
+    foreignWrap(target.http.Server.prototype, []);
+    ic.uninstall();
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = vi.fn();
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, makeRes());
+    expect(startTransaction).toHaveBeenCalledTimes(1);
+    ic.uninstall();
+  });
+});
