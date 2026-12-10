@@ -18,6 +18,20 @@ import {
   TRUNCATION_MARKER,
 } from './attribute-value';
 
+// `JSONStringify` is captured from `@bugsee/util` at load, so swapping the live `JSON.stringify` no longer reaches the code under test;
+// the failure path is forced through the module boundary instead.
+const stringifyBoundary = vi.hoisted(() => ({ fail: false }));
+vi.mock('@bugsee/util', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@bugsee/util')>();
+  return {
+    ...actual,
+    JSONStringify: ((...args: Parameters<typeof JSON.stringify>) => {
+      if (stringifyBoundary.fail) throw new RangeError('Invalid string length');
+      return actual.JSONStringify(...args);
+    }) as typeof JSON.stringify,
+  };
+});
+
 /** Node's `Buffer` (a Uint8Array subclass) without pulling @types/node into this portable package. */
 const nodeBuffer = (
   globalThis as unknown as {
@@ -204,14 +218,11 @@ describe('stringifyAnyValue', () => {
 
   it('does not throw when the serialized tree cannot be stringified', () => {
     // A tree is JSON-safe by construction; force the failure path through an unusable JSON.stringify.
-    const original = JSON.stringify;
-    JSON.stringify = () => {
-      throw new RangeError('Invalid string length');
-    };
+    stringifyBoundary.fail = true;
     try {
       expect(stringifyAnyValue({ a: 1 })).toBe('"[Unreadable]"');
     } finally {
-      JSON.stringify = original;
+      stringifyBoundary.fail = false;
     }
   });
 

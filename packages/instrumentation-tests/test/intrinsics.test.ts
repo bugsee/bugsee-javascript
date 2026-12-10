@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -130,7 +131,7 @@ describe('intrinsics (integration)', () => {
   });
 
   describe('through a real minifier (esbuild --bundle --minify)', () => {
-    const esbuild = join(ROOT, 'node_modules/.bin/esbuild');
+    const esbuild = createRequire(import.meta.url).resolve('esbuild/bin/esbuild');
     const dirs: string[] = [];
     afterEach(() => {
       for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });

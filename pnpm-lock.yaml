@@ -671,10 +671,10 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/express':
         specifier: ^5.0.0
         version: 5.0.6
@@ -702,10 +702,10 @@ importers:
       '@bugsee/performance':
         specifier: workspace:*
         version: link:../performance
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -994,10 +994,10 @@ importers:
       '@bugsee/protocol':
         specifier: workspace:*
         version: link:../protocol
-    devDependencies:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+    devDependencies:
       '@nestjs/common':
         specifier: ^12.6.3
         version: 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)

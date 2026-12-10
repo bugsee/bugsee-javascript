@@ -1,4 +1,3 @@
-import {} from '@bugsee/util';
 // Resolving `waitUntil` — the load-bearing edge mechanism. An edge
 // isolate freezes the instant the `Response` is returned, so a fire-and-forget upload `fetch` is silently
 // dropped. `ctx.waitUntil(promise)` extends the isolate's life until the promise settles. The catch:
