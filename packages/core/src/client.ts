@@ -1994,12 +1994,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     }
   };
 
-  /**
-   * The report's email, made concrete BEFORE `before` runs (round 14): the report's own when it has one (an empty string suppresses),
-   * else the user of the request it fired in, else the global user identifier (Android "email from global scope"). Assembly used to fill
-   * it in AFTER the handlers, so deleting it in `before` (or a copy without it) still sent the user identifier. Now what `before` sees is
-   * what is sent: delete, undefined or null sends none, leaving it alone keeps it. Guarded: a report that cannot take it is still sent.
-   */
   /** The request's email as the filters see it, or undefined; a request that cannot be read (a revoked Proxy) has none. */
   const emailOf = (request: ReportingRequest): unknown => {
     try {
@@ -2018,6 +2012,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const settleDecidedEmail = (probe: EmailProbe, sent: ReportingRequest): void => {
     if (probe.settled || probe.email != null || emailOf(sent) != null) settleEmail(sent);
   };
+  /**
+   * The report's email, made concrete BEFORE `before` runs (round 14): the report's own when it has one (an empty string suppresses),
+   * else the user of the request it fired in, else the global user identifier (Android "email from global scope"). Assembly used to fill
+   * it in AFTER the handlers, so deleting it in `before` (or a copy without it) still sent the user identifier. Now what `before` sees is
+   * what is sent: delete, undefined or null sends none, leaving it alone keeps it. Guarded: a report that cannot take it is still sent.
+   */
   const populateEmail = (request: ReportingRequest): void => {
     try {
       // Settled elsewhere (a renderer's filters, which may have REMOVED it): what arrived is what is sent.
@@ -2046,6 +2046,17 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
    * field of the wrong type is left out by assembly, told there. Returns what to send: `request` itself unless it was neutralized.
    */
   const runReportAfter = (
+    request: ReportingRequest,
+    after: ReportHandler['after'] | undefined,
+  ): ReportingRequest => {
+    const sent = runAfterHandler(request, after);
+    // What is sent may be a NEW object (an async `after`, a field it broke, a frozen report copied): it carries the email decision of the
+    // request it stands for (#335, else a forwarding renderer would let the receiver fill in the user a `before` removed). An email
+    // `after` itself set needs no mark: a report that has one is never filled in.
+    if (sent !== request && emailSettled(request)) settleEmail(sent);
+    return sent;
+  };
+  const runAfterHandler = (
     request: ReportingRequest,
     after: ReportHandler['after'] | undefined,
   ): ReportingRequest => {

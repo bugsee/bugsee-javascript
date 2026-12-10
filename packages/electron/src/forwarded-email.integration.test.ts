@@ -188,6 +188,62 @@ describe('a forwarded report keeps the email its renderer settled', () => {
     await main.stop();
   });
 
+  describe('the decision survives an `after` that makes the renderer send a different object (#335)', () => {
+    const removeEmail = (request: ReportingRequest): ReportingRequest => {
+      delete request.report.email;
+      return request;
+    };
+    const cases: Array<[string, (request: ReportingRequest) => unknown]> = [
+      ['an async `after`', async () => {}],
+      [
+        'an `after` that breaks a field',
+        (request) => {
+          (request.report as unknown as { labels: unknown }).labels = 5;
+        },
+      ],
+      [
+        'an `after` that freezes the report',
+        (request) => {
+          request.report.labels = [...request.report.labels];
+          Object.freeze(request.report);
+        },
+      ],
+    ];
+    for (const [name, after] of cases) {
+      it(`${name}, after a \`before\` that removed the email: stays removed`, async () => {
+        const { main, receive, emails } = mainSide();
+        const renderer = rendererSide(receive);
+        renderer.setUserIdentifier('renderer-user@example.com');
+        renderer.setReportHandler({ before: removeEmail, after } as never);
+        await renderer.logException(new Error('renderer error'));
+        await main.flush();
+        expect(emails()).toEqual([undefined]);
+        await main.stop();
+      });
+
+      it(`${name}, the renderer had its own user: the renderer's wins`, async () => {
+        const { main, receive, emails } = mainSide();
+        const renderer = rendererSide(receive);
+        renderer.setUserIdentifier('renderer-user@example.com');
+        renderer.setReportHandler({ after } as never);
+        await renderer.logException(new Error('renderer error'));
+        await main.flush();
+        expect(emails()).toEqual(['renderer-user@example.com']);
+        await main.stop();
+      });
+
+      it(`${name}, the renderer had no user: main's is filled in`, async () => {
+        const { main, receive, emails } = mainSide();
+        const renderer = rendererSide(receive);
+        renderer.setReportHandler({ after } as never);
+        await renderer.logException(new Error('renderer error'));
+        await main.flush();
+        expect(emails()).toEqual(['main-user@example.com']);
+        await main.stop();
+      });
+    }
+  });
+
   it("main's `before` still decides last: it may set one", async () => {
     const { main, receive, emails } = mainSide();
     main.setReportHandler({

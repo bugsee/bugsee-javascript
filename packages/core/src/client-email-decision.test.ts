@@ -76,25 +76,28 @@ describe('email decision marking', () => {
     expect(emailSettled(set.seen[0] as ReportingRequest)).toBe(true);
   });
 
-  it('a returned request whose report throws on a later read: still sent, the email read as none', async () => {
-    // The 4th read after `before` returns is the one that decides the mark (the first three are the checks of what `before` returned).
-    let returned = false;
-    let reads = 0;
-    const { client, seen } = setup((request) => {
-      const copy = { ...request };
-      Object.defineProperty(copy, 'report', {
-        enumerable: true,
-        get() {
-          if (returned && ++reads >= 4) throw new Error('hostile');
-          return request.report;
-        },
+  it('a returned request whose report becomes unreadable at ANY later read: still sent, never marked', async () => {
+    // Which read is the one that decides the mark depends on how many checks come first, so every point is tried: whichever it is, the
+    // report is sent, and with no email anywhere it is not marked (an unreadable email is no email).
+    for (let from = 1; from <= 12; from++) {
+      let returned = false;
+      let reads = 0;
+      const { client, seen } = setup((request) => {
+        const copy = { ...request };
+        Object.defineProperty(copy, 'report', {
+          enumerable: true,
+          get() {
+            if (returned && ++reads >= from) throw new Error('hostile');
+            return request.report;
+          },
+        });
+        returned = true;
+        return copy;
       });
-      returned = true;
-      return copy;
-    });
-    await client.logException(new Error('x'));
-    expect(seen).toHaveLength(1);
-    expect(reads).toBeGreaterThanOrEqual(4);
+      await client.logException(new Error('x'));
+      expect(seen).toHaveLength(1);
+      expect(emailSettled(seen[0] as ReportingRequest)).toBe(false);
+    }
   });
 
   it('a `before` that sets the email to null (none) is no decision: not marked', async () => {
