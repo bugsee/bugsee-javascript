@@ -113,7 +113,7 @@ async function postBuild(
         `${shared} bundle(s) share one source map with another bundle (Next 15's Turbopack does this for its runtime chunks), so they were left unstamped: a map carries one debug-ID. That shared map is never uploaded (no single bundle to key it to); ${
           context.forcedMaps === true
             ? 'it is removed with the other browser maps Bugsee turned on'
-            : 'if it is in `.next/static` it is publicly served (it holds Turbopack\'s runtime source, not yours)'
+            : "if it is in `.next/static` it is publicly served (it holds Turbopack's runtime source, not yours)"
         }.`,
       );
     }
