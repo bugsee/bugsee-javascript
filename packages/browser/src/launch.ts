@@ -41,12 +41,14 @@ import {
   type BundleStore,
   BundleStoreToken,
   bundledAppIdentity,
+  type CaptureDataEntry,
   type CaptureStore,
   type Clock,
   COMMON_OPTION_DEFINITIONS,
   clearCarrierClient,
   createBugseeApi,
   createBundleUploader,
+  createCaptureExporter,
   createClient,
   createDisabledClientForMissingToken,
   createDiskPressure,
@@ -75,6 +77,7 @@ import {
   type LifecycleEventsListener,
   type OptionDefinition,
   ReportMarkerStoreToken,
+  type ReportSnapshotSource,
   recoverReports,
   relaunchWith,
   resolveAppIdentity,
@@ -177,6 +180,11 @@ const REPLAY_CHECKOUT_QUIET_MS = 5000;
 /** Longest replay checkout cadence (rrweb default) and the shortest we derive from a short window. */
 const REPLAY_CHECKOUT_MAX_MS = 60_000;
 const REPLAY_CHECKOUT_MIN_MS = 5000;
+/**
+ * The longest a report waits for the lazy replay chunk (a cold ESM load fetches it over the network). Past it the report ships
+ * without a replay: a slow or failing chunk must not hold an incident back.
+ */
+const REPLAY_CHUNK_WAIT_MAX_MS = 3000;
 const REPLAY_OPTION_KEY = 'com.bugsee.option.replay.enabled';
 /** Canonical identifier of the (browser-local) `persist` switch: no cross-SDK identity, so it lives here. */
 const PERSIST_OPTION_KEY = 'com.bugsee.option.browser.persist';
@@ -1211,11 +1219,63 @@ async function buildLaunch(
   const fileEncoders: Record<'replay', (payloads: unknown[]) => Uint8Array> | undefined =
     replayEnabled ? ({} as Record<'replay', (payloads: unknown[]) => Uint8Array>) : undefined;
 
+  // The lazy replay chunk is a network fetch on a cold ESM load, so a report built right after launch() can be assembled before
+  // the recorder exists, and its window then holds no replay at all (#356). Such a report is HELD for the chunk (bounded), and the
+  // recorder's opening snapshot, which lands in the store only after that report's window was frozen, is read back in as a
+  // report-time snapshot. A report whose window was frozen with the chunk already settled has its replay in the window: nothing to do.
+  let replaySettled = false;
+  let settleReplay!: () => void; // assigned by the executor below, which runs synchronously
+  const replaySettledSignal = new Promise<void>((resolve) => {
+    settleReplay = (): void => {
+      replaySettled = true;
+      resolve();
+    };
+  });
+
   // The streaming counterpart of `fileEncoders`: the replay registers its entry-by-entry encoder here, and the client reads
   // the same map by reference at every report (so the lazy-loaded chunk can still add to it).
   const streamEncoders: Record<'replay', FileStreamEncoder> | undefined = replayEnabled
     ? ({} as Record<'replay', FileStreamEncoder>)
     : undefined;
+
+  // FIRST in the list: the client calls the sources in order, the first one synchronously right after it froze the window, so
+  // `replaySettled` is read at the freeze. Behind another (awaiting) source, the chunk could settle in between and the report
+  // would then skip both the window's (frozen without it) and this read.
+  const replaySource: ReportSnapshotSource | undefined = replayEnabled
+    ? async () => {
+        if (replaySettled) {
+          return [];
+        }
+        const timers = globalThis as unknown as {
+          setTimeout(cb: () => void, ms: number): unknown;
+          clearTimeout(handle: unknown): void;
+        };
+        let timer: unknown;
+        const gaveUp = new Promise<void>((resolve) => {
+          timer = timers.setTimeout(resolve, REPLAY_CHUNK_WAIT_MAX_MS);
+        });
+        try {
+          await Promise.race([replaySettledSignal, gaveUp]);
+        } finally {
+          timers.clearTimeout(timer);
+        }
+        if (!replaySettled) {
+          return [];
+        }
+        // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest).
+        const entries: CaptureDataEntry[] = [];
+        for await (const entry of createCaptureExporter(captureStore).stream()) {
+          if (entry.type === 'replay') {
+            entries.push(entry);
+          }
+        }
+        return entries;
+      }
+    : undefined;
+  const reportSources: ReportSnapshotSource[] = [
+    ...(replaySource !== undefined ? [replaySource] : []),
+    ...(reportSnapshots ?? []),
+  ];
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
   // stackless rejection (BGSVIEWER-14) can be reported with where it was called from. Stopped with the client.
@@ -1278,7 +1338,7 @@ async function buildLaunch(
       holdLoggedReport: nextTask,
       ...(fileEncoders !== undefined ? { fileEncoders } : {}),
       ...(streamEncoders !== undefined ? { streamEncoders } : {}),
-      ...(reportSnapshots !== undefined ? { reportSnapshots } : {}),
+      ...(reportSources.length > 0 ? { reportSnapshots: reportSources } : {}),
       ...(reportMarkers !== undefined
         ? { reportMarkers: { store: reportMarkers, generation: captureGeneration } }
         : {}),
@@ -1603,7 +1663,9 @@ async function buildLaunch(
           } catch {
             // A throwing host sink must never become an unhandled rejection.
           }
-        });
+        })
+        // Wired or failed, a held report stops waiting (a failed chunk has no replay to wait for).
+        .finally(settleReplay);
     }
 
     // Detection providers: window error → crash, unhandledrejection → error.
