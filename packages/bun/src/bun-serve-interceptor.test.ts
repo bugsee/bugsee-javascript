@@ -202,15 +202,17 @@ describe('createBunServeInterceptor: the patched serve is never the user frame',
 
 describe('createBunServeInterceptor — uninstall order with a foreign wrapper (issue #338)', () => {
   const setup = () => {
+    const shouldReport = vi.fn(() => true);
     const { client, startTransaction } = fakeClient(createNodeRequestContextStore());
+    const getClient = vi.fn(() => client);
     const { host, served } = fakeBunHost();
     const ic = createBunServeInterceptor({
       target: host,
-      getClient: () => client,
+      getClient,
       newContextId: () => 'cid',
-      shouldReport: () => true,
+      shouldReport,
     });
-    return { host, served, ic, startTransaction };
+    return { host, served, ic, startTransaction, shouldReport, getClient };
   };
   const foreignWrap = (host: ReturnType<typeof fakeBunHost>['host'], calls: string[]) => {
     const prev = host.Bun.serve;
@@ -247,15 +249,20 @@ describe('createBunServeInterceptor — uninstall order with a foreign wrapper (
     expect(host.Bun.serve).toBe(serve);
   });
 
-  it('a reinstall after a skipped restore instruments again', async () => {
-    const { host, served, ic, startTransaction } = setup();
+  it('a reinstall after a skipped restore wraps fetch exactly once: the stale layer stays inert', async () => {
+    const { host, served, ic, startTransaction, getClient } = setup();
     ic.install();
     foreignWrap(host, []);
     ic.uninstall();
     ic.install();
-    host.Bun.serve({ port: 0, fetch: async () => ({ status: 200 }) } as never);
+    const handler = vi.fn(async () => ({ status: 200 }));
+    host.Bun.serve({ port: 0, fetch: handler } as never);
     await served[0]?.fetch?.(makeReq('GET', '/x'));
     expect(startTransaction).toHaveBeenCalledTimes(1);
+    // A live stale layer would wrap fetch a second time (re-entrancy hides it from startTransaction): every wrapping layer
+    // resolves the client, so exactly one call means exactly one live layer.
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(getClient).toHaveBeenCalledTimes(1);
     ic.uninstall();
   });
 });

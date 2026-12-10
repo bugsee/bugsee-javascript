@@ -123,13 +123,14 @@ export function createHttpServerInterceptor(
   let installed = false;
   let patches: Patch[] = [];
 
-  // False once uninstalled: a layer another library stacked on top of ours cannot be unwound, so it keeps calling our wrapper, which
-  // must then be a pure pass-through.
-  let active = false;
+  // One liveness cell PER INSTALL, flipped off on uninstall: a layer another library stacked on top of ours cannot be unwound, so it
+  // keeps calling our wrapper, which must then be a pure pass-through. Per install (not per interceptor) so a reinstall never
+  // revives the stale wrapper of the previous one.
+  let live = { on: false };
 
-  const makePatched = (original: EmitFn): EmitFn =>
+  const makePatched = (original: EmitFn, cell: { on: boolean }): EmitFn =>
     function patchedEmit(this: unknown, event, ...rest): boolean {
-      if (!active || event !== 'request') {
+      if (!cell.on || event !== 'request') {
         return original.call(this, event, ...rest);
       }
       const req = rest[0] as ServerRequestLike | undefined;
@@ -193,12 +194,12 @@ export function createHttpServerInterceptor(
         return;
       }
       installed = true;
-      active = true;
+      live = { on: true };
       for (const ctor of [target.http.Server, target.https.Server]) {
         const proto = ctor.prototype;
         const hadOwn = Object.hasOwn(proto, 'emit');
         const original = proto.emit;
-        const patched = makePatched(original);
+        const patched = makePatched(original, live);
         patches.push({ proto, hadOwn, original, patched });
         proto.emit = patched;
       }
@@ -208,11 +209,11 @@ export function createHttpServerInterceptor(
         return;
       }
       installed = false;
-      active = false;
+      live.on = false;
       for (const { proto, hadOwn, original, patched } of patches) {
         if (proto.emit !== patched) {
           // Another library patched `emit` after us: restoring `original` would silently remove THEIR layer too. Leave the chain
-          // alone; our wrapper is inert (`active` is false) and drops out of the chain only when they unwind theirs.
+          // alone; our wrapper is inert (its install's cell is off) and drops out of the chain only when they unwind theirs.
           continue;
         }
         if (hadOwn) {

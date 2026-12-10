@@ -570,7 +570,7 @@ describe('createHttpServerInterceptor — uninstall order with a foreign patch (
     expect(Object.hasOwn(target.http.Server.prototype, 'emit')).toBe(false);
   });
 
-  it('a reinstall after a skipped restore instruments again through the leftover layer', () => {
+  it('a reinstall after a skipped restore instruments exactly once: the stale layer stays inert', () => {
     const { target, ic, startTransaction } = setup();
     ic.install();
     foreignWrap(target.http.Server.prototype, []);
@@ -578,8 +578,13 @@ describe('createHttpServerInterceptor — uninstall order with a foreign patch (
     ic.install();
     const server = new target.http.Server();
     server.requestHandler = vi.fn();
-    server.emit('request', { method: 'GET', url: '/x', headers: {} }, makeRes());
+    const res = makeRes();
+    const once = vi.spyOn(res, 'once');
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
     expect(startTransaction).toHaveBeenCalledTimes(1);
+    // First-owner-wins re-entrancy hides a second live layer from startTransaction, but every live layer still subscribes to
+    // 'close': exactly one subscription means exactly one live layer.
+    expect(once).toHaveBeenCalledTimes(1);
     ic.uninstall();
   });
 });
