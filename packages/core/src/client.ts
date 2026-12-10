@@ -524,7 +524,31 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    */
   setView(view: string | { name: string; type?: string } | null): void;
 
-  /** Capture an exception (instance-deduped + rate-limited) and trigger a report. */
+  /**
+   * Capture an exception (instance-deduped + rate-limited) and trigger a report.
+   *
+   * In a client that uploads itself (browser, Node, Bun, Electron main, workers, edge) the returned promise settles
+   * when the upload does, not when the report is queued. In an Electron renderer it settles once the report is handed
+   * to the main process (before the session handshake a report is held and resolves `{ ok: false }` after up to 10 s
+   * from the first held report, or at once if more than 10 are held); in a WebView, once it is handed to the native
+   * host. In a client that uploads itself, a retryable failure (the collector unreachable, a 5xx) is retried with
+   * back-off of about 10 s, 20 s and 40 s, so against a collector that cannot be reached it resolves `{ ok: false }`
+   * after about 70 s or longer: each request can itself take up to 30 s to time out, and a failure at the upload step
+   * after the session step succeeded adds its own back-off. That is by design. Do not `await` it on a path a user is
+   * waiting on (an error handler, a request, a navigation): call it without awaiting, or race it against your own
+   * deadline. A bounded `stop(timeout)` returns `false` at its deadline and then stops further retries; it does not abort a
+   * request already on the wire. This promise then settles once any attempt on the wire has finished (at once for a
+   * refused connection); `flush(timeout)` only bounds your own wait and does not end the retries. Where a durable queue
+   * keeps a copy (Node, Bun, browser), an `{ ok: false }` result carries `retained: true`; for a retained, non-permanent
+   * failure the next launch uploads it, so do not report the same error again (a permanent one is not retried). The same applies to `upload()` and to `send()` of `prepareUpload()`.
+   *
+   * In a client that uploads itself, the final failure is not reported through `onError`, apart from the collector
+   * disabling the SDK (reported once) and storage errors (a bundle or marker that could not be stored, including the
+   * "unrecoverable" message). Read the resolved result, or listen (`setLifecycleEventsListener`) for the
+   * `ReportUploadFailed` / `ReportUploadFailedWithFutureRetry` lifecycle events. An Electron renderer or a WebView
+   * fires no `ReportUploadFailed*` event; a renderer tells `onError` about a handshake that never came and about a
+   * dropped report.
+   */
   logException(error: unknown, options?: LogExceptionOptions): Promise<UploadResult>;
 
   /**
