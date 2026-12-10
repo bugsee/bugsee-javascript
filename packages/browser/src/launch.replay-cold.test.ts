@@ -1,6 +1,13 @@
 import 'fake-indexeddb/auto';
 import type { LockManagerLike } from '@bugsee/browser-utils';
-import { strFromU8, unzipSync } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  JSONParse,
+  JSONStringify,
+  ObjectSetPrototypeOf,
+  strFromU8,
+  unzipSync,
+} from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type DeviceIdLocalStorage, resetBrowserDeviceIdCache } from './device-id';
@@ -49,7 +56,7 @@ const deviceIdLocalStorage = (): DeviceIdLocalStorage => {
     removeItem: (k) => void data.delete(k),
   };
 };
-const json = (value: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
+const json = (value: unknown): Uint8Array => new TextEncoder().encode(JSONStringify(value));
 
 const clients: Bugsee[] = [];
 afterEach(async () => {
@@ -181,7 +188,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     gate.release();
     await reported;
     const files = unzipSync(puts[0] as Uint8Array);
-    const events = JSON.parse(strFromU8(files['events.user.json'] as Uint8Array)) as unknown[];
+    const events = JSONParse(strFromU8(files['events.user.json'] as Uint8Array)) as unknown[];
     expect(events).toHaveLength(1);
   });
 
@@ -256,7 +263,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
         return snap;
       },
     } as unknown as NonNullable<BugseeLaunchOptions['captureStore']>;
-    Object.setPrototypeOf(captureStore, real);
+    ObjectSetPrototypeOf(captureStore, real);
     const { client, puts } = await boot({ captureStore, captureViewHierarchy: true });
     await client.logException(new Error('edge'));
     expect(replayOf(puts[0])).toBe('R:1');
@@ -294,7 +301,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       // The replay source is the one that waits for the chunk (a viewtree source answers at once).
       const waiting = sources[0]?.(NOW);
       expect(waiting).toBeInstanceOf(Promise);
-      expect(Array.isArray(sources[1]?.(NOW))).toBe(true);
+      expect(ArrayIsArray(sources[1]?.(NOW))).toBe(true);
       await vi.advanceTimersByTimeAsync(3000); // the bound ends the wait: nothing is left pending
       expect(await waiting).toEqual([]);
       expect(vi.getTimerCount()).toBe(0);
