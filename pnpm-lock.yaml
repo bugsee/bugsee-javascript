@@ -536,8 +536,11 @@ importers:
         specifier: workspace:*
         version: link:../core
       hono:
-        specifier: ^4.13.23
-        version: 4.13.23
+        specifier: ^5.0.0
+        version: 5.0.0
+      hono4:
+        specifier: npm:hono@^4.13.23
+        version: hono@4.13.23
 
   packages/core:
     dependencies:

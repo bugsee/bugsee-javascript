@@ -1,7 +1,6 @@
 import { getCarrierClient, neverThrow } from '@bugsee/core';
 import { type Bugsee, runServerRequest, type ServerInstrumentOptions } from '@bugsee/node';
 import { randomId, readCallerOptions } from '@bugsee/util';
-import { routePath as honoRoutePath } from 'hono/route';
 
 // The Hono adapter.
 // Hono is a PEER (structural types only). A single middleware over the shared server-instrumentation core:
@@ -51,21 +50,59 @@ export interface HonoAdapterOptions {
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
 
+// `routePath` of `hono/route` — loaded LAZILY and guarded: the subpath only exists from Hono 4.8, so a static
+// import would throw ERR_PACKAGE_PATH_NOT_EXPORTED at module load on 4.0-4.7 (and the adapter must not need
+// `hono` at all to load). Failure to load is fine: Hono 4 keeps working through `req.routePath`.
+type RoutePathFn = (c: never, index?: number) => string;
+let honoRoutePath: RoutePathFn | undefined;
+let honoRouteLoad: Promise<void> | undefined;
+const loadHonoRoute = (): Promise<void> => {
+  honoRouteLoad ??= import('hono/route').then(
+    (m) => {
+      honoRoutePath = (m as { routePath?: RoutePathFn }).routePath;
+    },
+    () => undefined, // not resolvable (Hono < 4.8, or no `hono` here) → legacy / path
+  );
+  return honoRouteLoad;
+};
+
 /**
- * The matched route pattern (`/users/:id`). Hono 5 removed `req.routePath`; the public replacement is
- * `routePath()` from `hono/route` (also in Hono >= 4.8, so it is the primary source on both lines). The
- * last matched route (`-1`: by the time the middleware's `next()` resolves, that is the handler's pattern, as
- * `req.routePath` was in Hono 4). The legacy `req.routePath` stays as a fallback for a context that `hono/route` cannot read (a Hono 4 context
- * resolved against a different `hono` copy, or a structural stand-in), then the raw path.
+ * Hono 5 only: remember the DEEPEST route index the request reached. Hono 4's `req.routePath` ended up
+ * naming the last handler that actually ran (compose never restored the index), but Hono 5 restores
+ * `routeIndex` when `next()` returns, so after it the index points back at THIS middleware. The highest
+ * index ever assigned is the route that handled the request (a trailing catch-all that never ran is not
+ * counted, and an early-answering middleware is named after itself).
  */
-const routeOf = (c: HonoContextLike): string => {
+const trackDeepestRoute = (req: HonoRequestLike): (() => number) => {
+  const holder = req as { routeIndex?: number };
+  let current = holder.routeIndex ?? 0;
+  let deepest = current;
+  Object.defineProperty(req, 'routeIndex', {
+    configurable: true,
+    get: () => current,
+    set: (v: number) => {
+      current = v;
+      if (v > deepest) deepest = v;
+    },
+  });
+  return () => deepest;
+};
+
+/**
+ * The matched route pattern (`/users/:id`). Hono 4: the legacy `req.routePath` (exact historical behaviour).
+ * Hono 5 removed it, so the pattern comes from `routePath()` of `hono/route` at `index` (default: the
+ * current route index). Fallback: the raw path.
+ */
+const routeOf = (c: HonoContextLike, index?: () => number): string => {
+  const legacy = c.req.routePath;
+  if (typeof legacy === 'string') return legacy || c.req.path;
   let pattern: string | undefined;
   try {
-    pattern = honoRoutePath(c as never, -1);
+    pattern = honoRoutePath?.(c as never, index?.());
   } catch {
-    pattern = undefined; // not a context this copy of hono/route understands → legacy / path
+    pattern = undefined; // not a context this copy of hono/route understands → path
   }
-  return pattern || c.req.routePath || c.req.path;
+  return pattern || c.req.path;
 };
 
 export const requestName = (c: HonoContextLike): string => `${c.req.method} ${routeOf(c)}`;
@@ -108,6 +145,11 @@ export function bugseeHono(givenOptions: HonoAdapterOptions = {}): HonoMiddlewar
     // own `onError` installed it was handed the SDK's internal error while the app's handler never ran
     // Its structural peers hapi and elysia already guard
     // exactly these operations and returned 200 under the same probes.
+    await loadHonoRoute();
+    const deepest = neverThrow(
+      () => (typeof c.req.routePath === 'string' ? undefined : trackDeepestRoute(c.req)),
+      options.onError,
+    );
     const info = neverThrow(() => {
       const traceparent = c.req.header('traceparent');
       const user = options.user?.(c);
@@ -126,7 +168,7 @@ export function bugseeHono(givenOptions: HonoAdapterOptions = {}): HonoMiddlewar
         // The finally body is SDK work running after the app's; a throw here would replace the app's own
         // outcome (or its error) with ours.
         neverThrow(() => {
-          span.setRoute(routeOf(c)); // route is parametrized by here; refines the txn name
+          span.setRoute(routeOf(c, deepest)); // route is parametrized by here (deepest route reached on Hono 5); refines the txn name
           const err = c.error;
           if (err !== undefined && err !== null) {
             span.captureError(err); // per Hono's shouldReport (skips HTTPException); sets http.route

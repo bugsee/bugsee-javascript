@@ -43,9 +43,6 @@
     "hono": "^5.0.0",
     "hono4": "npm:hono@^4.13.23"
   },
-  "peerDependencies": {
-    "hono": ">=4.8.0"
-  },
   "publishConfig": {
     "main": "./dist/index.cjs",
     "module": "./dist/index.js",

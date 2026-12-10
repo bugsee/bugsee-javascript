@@ -112,6 +112,37 @@ describe.each([
     expect(setName).toHaveBeenLastCalledWith('GET /users/:id');
   });
 
+  it('names the handler route even when a trailing catch-all also matches', async () => {
+    const { client, setName } = clientWithTxn();
+    const app = new H();
+    app.use('*', bugseeHono({ getClient: () => client }) as never);
+    app.get('/api/users/:id', (c) =>
+      (c as unknown as { text: (s: string) => Response }).text('api'),
+    );
+    app.get('*', (c) => (c as unknown as { text: (s: string) => Response }).text('spa'));
+    expect(await (await app.request('/api/users/42')).text()).toBe('api');
+    expect(setName).toHaveBeenLastCalledWith('GET /api/users/:id');
+  });
+
+  it('names an early-answering middleware, not a handler that never ran', async () => {
+    const { client, setName } = clientWithTxn();
+    const app = new H();
+    app.use('*', bugseeHono({ getClient: () => client }) as never);
+    app.use('/admin/*', ((c: { text: (s: string, n: number) => Response }) =>
+      c.text('denied', 401)) as never);
+    app.get('/admin/:id', (c) => (c as unknown as { text: (s: string) => Response }).text('ok'));
+    expect((await app.request('/admin/1')).status).toBe(401);
+    expect(setName).toHaveBeenLastCalledWith('GET /admin/*');
+  });
+
+  it('falls back to the wildcard pattern when nothing else matches', async () => {
+    const { client, setName } = clientWithTxn();
+    const app = new H();
+    app.use('*', bugseeHono({ getClient: () => client }) as never);
+    expect((await app.request('/nothing')).status).toBe(404);
+    expect(setName).toHaveBeenLastCalledWith('GET /*');
+  });
+
   it('reports a handled error thrown by the handler', async () => {
     const { client } = clientWithTxn();
     const app = new H();
