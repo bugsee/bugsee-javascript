@@ -1385,14 +1385,17 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
         return replace.apply(this, args);
       } as typeof replace);
       try {
-        const location = `eval at f (${'(/a) '.repeat(40_000)}`; // a 160 KB line: every `(/` is a candidate origin
+        // A 160 KB line: every `(/` is a candidate origin, and a `), ` near the end of the first 4096 characters closes them all, so the
+        // whole clipped head reaches the passes (the assertion below pins the clip size itself, not just a shorter head).
+        const body = `eval at f (${'(/a) '.repeat(40_000)}`;
+        const location = `${body.slice(0, 4090)}), ${body.slice(4093)}`;
         parseLocation(location);
       } finally {
         spy.mockRestore();
       }
       // Unclipped, the passes rescan up to 4096 characters from every `(` of the line (~300 ms); a count of work, not a clock.
       expect(seen.length).toBeGreaterThan(0);
-      expect(Math.max(...seen)).toBeLessThanOrEqual(4096);
+      expect(Math.max(...seen)).toBe(4096);
     });
 
     it('a clipped line keeps what the clip leaves intact: no origin, and a last origin that ended before the cut', () => {
