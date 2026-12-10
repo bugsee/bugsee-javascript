@@ -10,7 +10,7 @@ import {
   type RequestContextStore,
   RequestContextStoreToken,
 } from '@bugsee/node';
-import { strFromU8, unzipSync } from '@bugsee/util';
+import { JSONParse, strFromU8, unzipSync } from '@bugsee/util';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { errorHandler, requestHandler, setupExpress } from './index';
@@ -276,7 +276,7 @@ describe('express adapter — real-server concurrency isolation (e2e)', () => {
       }
       expect(await client.flush(5000)).toBe(true);
       const parsed = bundles.map((zip) => {
-        const wire = JSON.parse(
+        const wire = JSONParse(
           strFromU8((unzipSync(zip) as Record<string, Uint8Array>)['request.json'] as Uint8Array),
         ) as { summary?: string; description?: string };
         return { ...parseBundle(zip), summary: wire.summary, description: wire.description };
