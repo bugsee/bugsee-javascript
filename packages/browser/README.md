@@ -55,7 +55,7 @@ By default the rolling capture window and the queue of reports waiting to upload
 
 Pass `persist: false` to keep everything in memory instead. The default applies only when the page exposes both an IndexedDB object and Web Locks (`navigator.locks`, which needs a secure `https://` context; Safari before 15.4 and some embedded WebViews lack it): without locks a previous visit's data can never be recovered or cleaned up, so the SDK stays in memory instead. Pass `persist: true` to store anyway. If the browser refuses to store data (over quota, some private modes), writes fail best-effort and are reported to `onError`; the SDK does not switch to memory at that point. Any `persist` value other than `true` or `false` counts as off and is reported.
 
-With `persist: false` the SDK opens no IndexedDB database at all, including the device-id one (`bugsee-device-id`), and creates no Cache API entry. The anonymous device id is then kept only in `localStorage` and a first-party cookie, so it still survives a reload; with both unavailable it is regenerated on every page load. With persistence on it is also mirrored into IndexedDB, the Cache API and the Cookie Store.
+With `persist: false` (set explicitly, or chosen automatically because the page has no IndexedDB or Web Locks) the SDK opens no IndexedDB database at all, including the device-id one (`bugsee-device-id`), and creates no Cache API entry. The anonymous device id is then kept only in `localStorage` and a first-party cookie, so it still survives a reload; with both unavailable it is regenerated on every page load. With persistence on it is also mirrored into IndexedDB, the Cache API and the Cookie Store.
 
 ## The `url` trace
 

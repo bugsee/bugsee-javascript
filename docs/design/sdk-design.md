@@ -845,7 +845,7 @@ JS `source.type` enum (to coordinate with backend, §18): `programmatic`, `uncau
 }
 ```
 
-`hardware.device_id` (as built, browser): generated on first launch and kept in `localStorage` + a first-party cookie, always, so reloads stay one device (Android likewise keeps its id in SharedPreferences regardless of capture persistence). Only when capture persistence is on (`persist`) is it also mirrored into IndexedDB, the Cache API and the Cookie Store; with `persist: false` no database is opened for it. There is no `persistDeviceId` option and no `sessionStorage` use. Node: fs.
+`hardware.device_id` (as built, browser): generated on first launch and kept in `localStorage` + a first-party cookie, always, so reloads stay one device (Android likewise keeps its id in SharedPreferences regardless of capture persistence). Only when capture persistence is on (`persist`) is it also mirrored into IndexedDB, the Cache API and the Cookie Store; with `persist: false` (explicit, or auto-selected when the page lacks IndexedDB or Web Locks) no database is opened for it. There is no `persistDeviceId` option and no `sessionStorage` use. Node: fs.
 
 ### 8.7 Network event (canonical wire shape — corrected)
 
