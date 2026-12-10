@@ -195,6 +195,26 @@ describe('createClient: a detected logException is flood-controlled', () => {
     expect(report).toHaveBeenCalledTimes(5);
   });
 
+  it('a ceiling of 10x the storm guard bounds the work before flood control decides: beyond it, dropped, counted and noted', async () => {
+    const { internal, report, errors, sent, fault, advance } = setup({
+      captureRateLimit: { limit: 2, windowMs: 1000 },
+    });
+    for (let i = 0; i < 25; i += 1) await internal.logException(fault(), DETECTED); // 20 pass the ceiling: 2 sent, 18 flood drops; 5 ceiling drops
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(errors.map(String).filter((e) => /storm ceiling/.test(e))).toHaveLength(1); // told once
+    advance(1001);
+    await internal.logException(new RangeError('another fault'), DETECTED);
+    expect(sent(2).report.description ?? '').toMatch(
+      /Not sent \(flood control\): 23 detected reports since the previous detected report sent/,
+    );
+  });
+
+  it('the ceiling defaults to 10x the default guard (1000), so a plain flood never meets it', async () => {
+    const { internal, errors, fault } = setup();
+    for (let i = 0; i < 150; i += 1) await internal.logException(fault(), DETECTED);
+    expect(errors.map(String).filter((e) => /storm ceiling/.test(e))).toEqual([]);
+  });
+
   it('a flood of one adapter error never hides a different error in the same window (review on #361)', async () => {
     const { internal, report, sent, fault } = setup({
       captureRateLimit: { limit: 3, windowMs: 1e9 },

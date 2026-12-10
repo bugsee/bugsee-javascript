@@ -264,6 +264,8 @@ class Veto {
     return new Veto(...this.#types, type);
   }
 }
+/** How many times the application's capture-storm guard a flood-controlled detected `logException` may take before it is dropped unasked. */
+const DETECTED_STORM_FACTOR = 10;
 /** Frames of an adapter-supplied stack string; the injected parser can throw, and that must cost the location, not the report. */
 function parseSupplied(stack: string, parse: (stack: string) => StackFrame[]): StackFrame[] {
   try {
@@ -2315,6 +2317,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     launchOptions.get<unknown>(DETECTED_REPORT_LIMIT_OPTION_KEY, true) === false
       ? false
       : resolveDetectedReportLimit(options.detectedReportLimit, onErrorSafe);
+  // The ceiling in front of the pre-flood-control work of detected `logException` reports (see there).
+  const detectedCeiling = createRateLimiter(clock, {
+    ...options.captureRateLimit,
+    limit: (options.captureRateLimit?.limit ?? 100) * DETECTED_STORM_FACTOR,
+  });
   const detectedLimiter = createDetectedReportLimiter(clock, detectedLimits, {
     onError: onErrorSafe,
   });
@@ -3080,17 +3087,26 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Storm self-protection: drop beyond the rolling capture rate. A dropped error is NOT recorded as
       // caught, so a detector that meets it next (a wrapper rethrew it) still reports it.
-      // A report flood control limits (`detected`, of a mechanism it limits) is asked of flood control INSTEAD: its budgets are its own, so
-      // a flood of one adapter error neither uses up the application's allowance nor hides a different error (review on #361). The work
-      // done before it can decide (report site, crash build) is bounded by the request rate only. With flood control off, or a mechanism it
-      // does not limit, the report keeps the application's guard.
+      // A report flood control limits (`detected`, of a mechanism it limits) is decided by flood control, not by the application's guard: a
+      // flood of one adapter error neither uses up the application's allowance nor hides a different error (review on #361). Only a CEILING
+      // of its own stands in front of the work done before flood control can decide (report site, crash build): DETECTED_STORM_FACTOR times
+      // the application's guard, so a different error is hidden only by a storm of that size; what it drops is counted and noted. With flood
+      // control off, or a mechanism it does not limit, the report keeps the application's guard.
       const floodControlled =
         exceptionOptions?.detected === true &&
         detectedLimits !== false &&
         (FLOOD_CONTROLLED_MECHANISMS as readonly unknown[]).includes(
           exceptionOptions.mechanism ?? 'programmatic',
         );
-      if (!floodControlled && !rateLimiter.tryAcquire()) {
+      if (floodControlled) {
+        if (!detectedCeiling.tryAcquire()) {
+          detectedLimiter.droppedUpstream(
+            1,
+            'dropping detected reports beyond the capture-storm ceiling',
+          );
+          return Promise.resolve({ ok: false });
+        }
+      } else if (!rateLimiter.tryAcquire()) {
         return Promise.resolve({ ok: false });
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
