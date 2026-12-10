@@ -160,6 +160,7 @@ import {
   type ReportingRequest,
   requestProblems,
   requestSkeleton,
+  settleEmail,
   settleLists,
   thrownValueOf,
   unassemblableProblems,
@@ -1074,6 +1075,14 @@ function arrayCapture(
     yield* entries;
   })();
   return stream;
+}
+
+/** What `applyReportBefore` learns about a request's email on the way through its filters (#335). */
+interface EmailProbe {
+  /** The request arrived already settled (an earlier pass of the filters: a crash upgrade). */
+  settled: boolean;
+  /** Its email as `before` was shown it (after the fill-in); filled in by the filters. */
+  email: unknown;
 }
 
 export function createClient(options: CreateClientOptions = {}): CreatedClient {
@@ -1991,6 +2000,24 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
    * it in AFTER the handlers, so deleting it in `before` (or a copy without it) still sent the user identifier. Now what `before` sees is
    * what is sent: delete, undefined or null sends none, leaving it alone keeps it. Guarded: a report that cannot take it is still sent.
    */
+  /** The request's email as the filters see it, or undefined; a request that cannot be read (a revoked Proxy) has none. */
+  const emailOf = (request: ReportingRequest): unknown => {
+    try {
+      return request.report.email;
+    } catch {
+      return undefined;
+    }
+  };
+  /**
+   * Mark `sent` as email-settled when these filters DECIDED its email (#335): the request arrived settled (an earlier pass), had an email
+   * (the user identifier filled in, or the report's own, `''` included) when `before` was shown it, or carries one after `before` (it set
+   * one). A forwarding client (Electron renderer) sends that on the wire so the receiving side does not fill in its own user identifier;
+   * a request that had none and still has none (never set, or removed by `before` from a report that had none) is left to the receiver.
+   * `before` removing an email the report HAD is a decision too, and is caught by the pre-`before` email.
+   */
+  const settleDecidedEmail = (probe: EmailProbe, sent: ReportingRequest): void => {
+    if (probe.settled || probe.email != null || emailOf(sent) != null) settleEmail(sent);
+  };
   const populateEmail = (request: ReportingRequest): void => {
     try {
       // Settled elsewhere (a renderer's filters, which may have REMOVED it): what arrived is what is sent.
@@ -2081,6 +2108,18 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
      */
     prefillEmail = true,
   ): ReportingRequest | null => {
+    // Whether THESE filters decided the email (#335): see `settleDecidedEmail`. Told apart from "never set" for a forwarding client.
+    const probe: EmailProbe = { settled: emailSettled(request), email: undefined };
+    const result = filterReport(request, admit, prefillEmail, probe);
+    if (result !== null) settleDecidedEmail(probe, result);
+    return result;
+  };
+  const filterReport = (
+    request: ReportingRequest,
+    admit: ((request: ReportingRequest) => (() => void) | false) | undefined,
+    prefillEmail: boolean,
+    probe: EmailProbe,
+  ): ReportingRequest | null => {
     const { report } = request;
     if (hasDefaultSeverity(report)) {
       if (report.type === 'crash') {
@@ -2092,6 +2131,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
     }
     if (prefillEmail) populateEmail(request);
+    probe.email = emailOf(request); // what `before` is shown
     // The filters run next, on the report as `before` will see it (configured default severity applied) and
     // before anything is persisted or uploaded, so a dropped report costs nothing. Both FAIL OPEN.
     if (shouldIgnoreReport(request)) {
