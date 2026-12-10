@@ -173,15 +173,16 @@ export interface DecodedReport {
    */
   floodNoted?: number;
   /**
-   * The renderer's filters SETTLED the report's email (round 15): it ran its own email fill and `before`, so an absent email was REMOVED,
-   * and main must not fill in its user identifier. Wire `es: 1`; absent from an older renderer, whose reports keep main's fill.
+   * The renderer's filters DECIDED the report's email (round 15, narrowed in #335): it had a user/email of its own, or its `before` set,
+   * changed or removed it, so an absent email was REMOVED and main must not fill in its user identifier. Wire `es: 1`; ABSENT when the
+   * renderer had none and left it alone (main fills in its own user identifier, as for its own reports) and from an older renderer.
    */
   emailSettled?: true;
 }
 
 /**
  * Encode a renderer incident for the main process; `floodNoted` (when positive) is the count its flood-control note reports, and
- * `emailSettled` says the renderer's filters already settled the email.
+ * `emailSettled` says the renderer's filters already decided the email (see {@link DecodedReport.emailSettled}).
  */
 export function encodeReport(
   source: unknown,
