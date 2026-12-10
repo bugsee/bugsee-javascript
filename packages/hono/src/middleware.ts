@@ -96,12 +96,14 @@ const routePathAt = (req: HonoRequestLike, index?: number): string | undefined =
  * index ever assigned is the route that handled the request (a trailing catch-all that never ran is not
  * counted, and an early-answering middleware is named after itself).
  */
-const deepestTrackers = new WeakMap<object, () => number>();
+// Keyed by a REGISTERED symbol on the request itself (not a module-level map): two loaded copies of this package
+// (ESM + CJS, or two installed versions) must still share ONE tracker per request.
+const DEEPEST_KEY = Symbol.for('bugsee.hono.deepestRoute');
 const trackDeepestRoute = (req: HonoRequestLike): (() => number) => {
   // ONE tracker per request: a second bugseeHono (sub-app, path-scoped install) must not replace the accessor,
   // or the outer middleware would lose every index assigned before the inner one ran.
-  const existing = deepestTrackers.get(req);
-  if (existing) return existing;
+  const existing = (req as unknown as Record<symbol, (() => number) | undefined>)[DEEPEST_KEY];
+  if (typeof existing === 'function') return existing;
   const holder = req as { routeIndex?: number };
   let current = holder.routeIndex ?? 0;
   let deepest = current;
@@ -114,7 +116,7 @@ const trackDeepestRoute = (req: HonoRequestLike): (() => number) => {
     },
   });
   const read = () => deepest;
-  deepestTrackers.set(req, read);
+  Object.defineProperty(req, DEEPEST_KEY, { value: read, enumerable: false, configurable: true });
   return read;
 };
 

@@ -211,3 +211,23 @@ describe('non-Error throw on real hono 5', () => {
     );
   });
 });
+
+describe('two loaded copies of the adapter (dual-package hazard)', () => {
+  it('share one deepest-route tracker per request on real Hono 5', async () => {
+    const first = await import('./middleware');
+    vi.resetModules();
+    const second = await import('./middleware');
+    expect(second.bugseeHono).not.toBe(first.bugseeHono); // really two copies
+    const outer = clientWithTxn();
+    const inner = clientWithTxn();
+    const app = new (Hono as unknown as LooseHono)();
+    app.use('*', first.bugseeHono({ getClient: () => outer.client }) as never);
+    app.use('/api/*', second.bugseeHono({ getClient: () => inner.client }) as never);
+    app.get('/api/users/:id', (c) =>
+      (c as unknown as { text: (s: string) => Response }).text('ok'),
+    );
+    expect((await app.request('/api/users/1')).status).toBe(200);
+    expect(outer.setName).toHaveBeenLastCalledWith('GET /api/users/:id');
+    expect(inner.setName).toHaveBeenLastCalledWith('GET /api/users/:id');
+  });
+});
