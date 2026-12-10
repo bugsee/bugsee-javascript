@@ -180,14 +180,22 @@ function sanitizeFrameUrl(frame: string): string {
 const EVAL_LOCAL_ORIGIN =
   /\(((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)(?:[^()]|\([^()]*\))*?)((?::\d+:\d+)?)\)/g;
 
+// The fallback for an origin the balanced pattern above cannot read: a directory with an UNBALANCED `(` (`/srv/lib (old/i.js:1:2`) leaves no
+// balanced reading, so the origin is delimited the way the URL form is (EVAL_WRAPPED_URL): it ends at the `)` that is followed by any
+// further `)`s and then `, ` or the end of the string, after an optional position; every other `)` belongs to the path. Capped at 4096
+// characters (EVAL_WRAPPER_MAX), which also bounds the rescan from each candidate `(`. Idempotent on an origin already scrubbed.
+const EVAL_LOCAL_ORIGIN_OPEN =
+  /\(((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)[^]{0,4096}?)((?::\d+:\d+)?)(?<!\))\)(?=\)*(?:,\s|$))/g;
+
 function scrubFramePath(path: string): string {
   // Round 15: the origin of an eval frame is a frame location of its own, scrubbed the same way (relative to the app root, a dependency
   // from node_modules): left absolute, the crash trace, data.source and the description changed with the install directory.
   if (path.startsWith('eval at ')) {
-    const local = path.replace(
-      EVAL_LOCAL_ORIGIN,
-      (_match, origin: string, position: string) => `(${scrubFramePath(origin)}${position})`,
-    );
+    const scrubOrigin = (_match: string, origin: string, position: string): string =>
+      `(${scrubFramePath(origin)}${position})`;
+    const local = path
+      .replace(EVAL_LOCAL_ORIGIN, scrubOrigin)
+      .replace(EVAL_LOCAL_ORIGIN_OPEN, scrubOrigin);
     return local.includes('://') ? sanitizeFrameUrl(local) : local;
   }
   let scrubbed = path;

@@ -1296,6 +1296,31 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
         '    at eval (eval at eval (eval at g (./(group)/x.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
       ],
       [
+        'a directory with an UNBALANCED opening parenthesis (delimited by the wrapper end, not a balanced reading)',
+        '    at eval (eval at f (/Users/jane/app/lib (old/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (./lib (old/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'a dependency below a directory with an unbalanced opening parenthesis',
+        '    at eval (eval at f (/opt/a(b/node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (node_modules/dep/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'an unbalanced opening parenthesis, nested',
+        '    at eval (eval at eval (eval at g (/Users/jane/app/(x/y.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+        '    at eval (eval at eval (eval at g (./(x/y.js:1:2), <anonymous>:3:4), <anonymous>:5:6)',
+      ],
+      [
+        'an unbalanced opening parenthesis and a `)` followed by a space in the path',
+        '    at eval (eval at f (/Users/jane/app/a(b) c/i.js:1:2), <anonymous>:1:1)',
+        '    at eval (eval at f (./a(b) c/i.js:1:2), <anonymous>:1:1)',
+      ],
+      [
+        'an unbalanced opening parenthesis in a file:// origin',
+        '    at evalFn (eval at evaled (file:///Users/jane/app/s(rc/app.mjs:14:30), <anonymous>:1:28)',
+        '    at evalFn (eval at evaled (./s(rc/app.mjs:14:30), <anonymous>:1:28)',
+      ],
+      [
         'Chromium eval of a URL (sanitized, unchanged)',
         '    at eval (eval at f (https://x.example/a.js?token=SECRET:1:2), <anonymous>:3:4)',
         `    at eval (eval at f (${parseLocation('https://x.example/a.js?token=SECRET:1:2').file}:1:2), <anonymous>:3:4)`,
@@ -1322,6 +1347,27 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       expect(scrubStackText(line)).toBe('    at eval (eval at f (./i.js:1:2), <anonymous>:1:1)');
       const outside = '    at eval (eval at f (\\\\other\\s\\i.js:1:2), <anonymous>:1:1)';
       expect(scrubStackText(outside)).toBe(outside); // not under the root: as it is
+    });
+
+    it('an unbalanced origin outside the app root is kept as it is (Windows and UNC too), and a frame after it is still scrubbed', () => {
+      setStackAppRoot('/Users/jane/app');
+      for (const origin of ['D:\\w\\a(b\\i.js:1:2', '\\\\other\\s(x\\i.js:1:2', '/opt/a(b/i.js:1:2']) {
+        const line = `    at eval (eval at f (${origin}), <anonymous>:1:1)`;
+        expect(scrubStackText(line)).toBe(line);
+      }
+      expect(
+        scrubStackText(
+          '    at eval (eval at f (/Users/jane/app/a(b/i.js:1:2), <anonymous>:1:1)\n    at run (/Users/jane/app/src/run.js:2:3)',
+        ),
+      ).toBe('    at eval (eval at f (./a(b/i.js:1:2), <anonymous>:1:1)\n    at run (./src/run.js:2:3)');
+    });
+
+    it('an unbalanced origin with no closing wrapper end is bounded and never hangs', () => {
+      setStackAppRoot('/Users/jane/app');
+      const line = `    at eval (eval at f (${'/a('.repeat(20_000)}`;
+      const started = Date.now();
+      expect(scrubStackText(line)).toBe(line); // no delimiter: nothing to scrub, as before
+      expect(Date.now() - started).toBeLessThan(2000);
     });
 
     it('the parsed frame and the crash trace are the same from two install directories', () => {

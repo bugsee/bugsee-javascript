@@ -4151,6 +4151,47 @@ describe('createClient — capture-store tick timer', () => {
       vi.useRealTimers();
     }
   });
+
+  // A browser timer has no unref: the flush / stop deadline must not stay pending after the drain won the race (issue #333).
+  it('flush(timeout) and stop(timeout) cancel their deadline timer once the drain has answered', async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = tickStore();
+      const client = createClient({
+        captureStore: store,
+        scheduler: fakeScheduler().scheduler,
+      });
+      client.launch();
+      const before = vi.getTimerCount();
+      await expect(client.flush(30_000)).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(before); // flush's 30 s deadline is gone
+      await expect(client.stop(30_000)).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(before); // and stop's
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a deadline that elapses first still answers false, and its timer is spent', async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = tickStore();
+      let release: (ok: boolean) => void = () => undefined;
+      const pending = new Promise<boolean>((resolve) => (release = resolve));
+      const client = createClient({
+        captureStore: store,
+        scheduler: fakeScheduler().scheduler,
+        uploadPipeline: { enqueue: vi.fn(), flush: () => pending } as never,
+      });
+      client.launch();
+      const answer = client.flush(50);
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(answer).resolves.toBe(false);
+      release(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // An incident drains only the faulting TENANT.
