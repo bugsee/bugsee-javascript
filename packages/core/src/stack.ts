@@ -196,8 +196,11 @@ const EVAL_LOCAL_ORIGIN_START = /\((?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/g;
  * it cannot be scrubbed and everything from its `(` is dropped, as a cut-open URL is.
  */
 function dropOpenLocalOrigin(text: string): string {
+  // One pass each (a start is closed when a `), ` follows it; the scan per start was quadratic in the head).
+  let lastClose = -1;
+  for (const match of text.matchAll(/\),\s/g)) lastClose = match.index;
   for (const match of text.matchAll(EVAL_LOCAL_ORIGIN_START)) {
-    if (!/\)\)*,\s/.test(text.slice(match.index))) return text.slice(0, match.index);
+    if (match.index > lastClose) return text.slice(0, match.index);
   }
   return text;
 }

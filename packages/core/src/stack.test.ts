@@ -1254,6 +1254,9 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
   // Round 15: Node's eval/new Function frames name the EVAL ORIGIN, `eval at fn (<origin>:l:c), <anonymous>:l:c`, and the origin kept the
   // absolute path (crash frame trace, data.source, description), so the signature changed with the install directory.
   describe('an eval origin is a frame location of its own: relative to the app root, a dependency from node_modules', () => {
+    const perfNow = (): number =>
+      (globalThis as unknown as { performance: { now(): number } }).performance.now();
+
     it.each([
       [
         'ESM eval',
@@ -1375,8 +1378,6 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
 
     it('a hostile long eval line is clipped before the fallback runs: its cost does not scale with the line length', () => {
       setStackAppRoot('/Users/jane/app');
-      const perfNow = (): number =>
-        (globalThis as unknown as { performance: { now(): number } }).performance.now();
       const time = (units: number): number => {
         const location = `eval at f (${'(/a) '.repeat(units)}`; // every `(/` is a candidate origin whose `)` never ends the wrapper
         const started = perfNow();
@@ -1428,6 +1429,25 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
         true,
       );
       expect(out.endsWith('…')).toBe(true);
+    });
+
+    it('the open-origin walk over a hostile clipped head is linear: many origin starts, each followed by a run of `)`', () => {
+      setStackAppRoot('/Users/jane/app');
+      const unit = `(/${')'.repeat(30)}x`; // every start is a candidate; no `), ` closes any of them until the very end
+      let hostile = 'eval at f ';
+      while (hostile.length < 4090) hostile += unit;
+      hostile = `${hostile.slice(0, 4093)}), ${'q'.repeat(500)}`;
+      const benign = `eval at f ${'q'.repeat(4093)}), ${'q'.repeat(500)}`; // the same length, no origin start
+      const perCall = (input: string): number => {
+        const started = perfNow();
+        for (let i = 0; i < 20; i += 1) parseLocation(input);
+        return (perfNow() - started) / 20;
+      };
+      perCall(hostile); // warm up
+      perCall(benign);
+      // A quadratic walk (a slice and a backtracking `)` run per start) costs ~8 ms a line here, ~700x the benign one; the single pass
+      // ~5x. A ratio with a small floor, not a wall-clock bound: CI machines differ.
+      expect(perCall(hostile)).toBeLessThan(perCall(benign) * 40 + 0.5);
     });
 
     it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
