@@ -541,10 +541,11 @@ export interface BugseeClient extends Client, ServiceResolver, ServiceRegistrar 
    * bounds your own wait and does not end them. The same applies to `upload()` and to `send()` of `prepareUpload()`.
    *
    * In a client that uploads itself, the final failure is not reported through `onError`, apart from the collector
-   * disabling the SDK (reported once). Read the resolved result, or listen (`setLifecycleEventsListener`) for the
-   * `ReportUploadFailed` / `ReportUploadFailedWithFutureRetry` lifecycle events; `onError` otherwise gets only an
-   * "unrecoverable" message when nothing could be stored durably. An Electron renderer or a WebView fires no
-   * `ReportUploadFailed*` event; a renderer tells `onError` about a handshake that never came and about a dropped report.
+   * disabling the SDK (reported once) and storage errors (a bundle or marker that could not be stored, including the
+   * "unrecoverable" message). Read the resolved result, or listen (`setLifecycleEventsListener`) for the
+   * `ReportUploadFailed` / `ReportUploadFailedWithFutureRetry` lifecycle events. An Electron renderer or a WebView
+   * fires no `ReportUploadFailed*` event; a renderer tells `onError` about a handshake that never came and about a
+   * dropped report.
    */
   logException(error: unknown, options?: LogExceptionOptions): Promise<UploadResult>;
 
