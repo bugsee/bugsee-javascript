@@ -271,7 +271,7 @@ Final state after 25 review rounds. The round-by-round history is in `docs/revie
   - FIXED (round 18): `setAttribute` with a list is bounded. A list over 1,000 entries, or one holding a non-string, is refused, told, and the attribute is left as it was (`attributeValue`); a kept list is copied.
   - `logException` with an unreachable endpoint resolves only after ~70 s.
   - WebKit reports an uncaught `JSON.parse` SyntaxError as `Script error.`.
-  - `unhandledRejections: 'strict'` is accepted silently.
+  - FIXED (#338): an invalid `unhandledRejections` (e.g. `'strict'`) is reported once through `onError` and falls back to `'preserve'` (`resolveUnhandledRejectionMode`). Likewise FIXED (#338): the `http(s).Server.prototype.emit` uninstall no longer restores over a patch another library stacked after ours; the foreign top layer is kept and our layer becomes an inert pass-through.
   - Electron renderer residuals: a committed report that never leaves loses its note's drop count.
   - Pnpm-layout webpack vendor chunks are not matched.
 

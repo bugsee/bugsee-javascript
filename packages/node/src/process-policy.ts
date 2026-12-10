@@ -243,6 +243,12 @@ const REJECTION_MODES: readonly string[] = ['preserve', 'warn', 'none'];
  * {@link UnhandledRejectionMode} (`'strict'` is Node's own CLI flag value, not an SDK mode) is NOT silently
  * accepted: it is reported once through `onError` and the safe default `preserve` applies.
  */
+// Never throws: JSON.stringify fails on BigInt, cycles, a revoked Proxy or a throwing toJSON. Only strings are echoed.
+const describeRejectionValue = (raw: unknown): string =>
+  typeof raw === 'string'
+    ? JSON.stringify(raw)
+    : `a value of type ${raw === null ? 'null' : typeof raw}`;
+
 export function resolveUnhandledRejectionMode(
   raw: unknown,
   onError: ((error: unknown) => void) | undefined,
@@ -255,7 +261,7 @@ export function resolveUnhandledRejectionMode(
   }
   onError?.(
     new Error(
-      `Bugsee: invalid unhandledRejections option ${JSON.stringify(raw) ?? String(raw)}; expected 'preserve' | 'warn' | 'none'. Using 'preserve'.`,
+      `Bugsee: invalid unhandledRejections option ${describeRejectionValue(raw)}; expected 'preserve' | 'warn' | 'none'. Using 'preserve'.`,
     ),
   );
   return 'preserve';
