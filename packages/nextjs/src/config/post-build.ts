@@ -78,12 +78,13 @@ async function postBuild(
   // The browser maps Bugsee itself turned on are public in `.next/static`: whatever is still there once the run is
   // over (an upload that failed or threw, a map that was never keyed so was kept) must not stay. Maps a confirmed
   // upload already deleted are simply gone. Not on a dry run, and not with `deleteMaps: false` (an explicit "keep").
+  const sweeps = context.forcedMaps === true && !resolved.dryRun && resolved.deleteMaps !== false;
   const discardForced = async (): Promise<void> => {
-    if (context.forcedMaps !== true || resolved.dryRun || resolved.deleteMaps === false) {
+    if (!sweeps) {
       return;
     }
     const remove = deps.remove ?? removeFile;
-    for (const map of [...client.maps, ...client.stylesheetMaps]) {
+    for (const map of [...client.maps, ...client.stylesheetMaps, ...(client.strayMaps ?? [])]) {
       try {
         await remove(map);
       } catch (error) {
@@ -107,10 +108,27 @@ async function postBuild(
       );
     }
 
-    const shared = (client.shared?.length ?? 0) + (server?.shared?.length ?? 0);
-    if (shared > 0) {
+    const sharedClient = client.shared?.length ?? 0;
+    const sharedServer = server?.shared?.length ?? 0;
+    // Removed only if the sweep runs AND it will reach the map (a shared map whose head was unreadable is kept).
+    const strays = new Set(client.strayMaps);
+    const sharedClientSwept = (client.sharedMaps ?? []).every((map) => strays.has(map));
+    if (sharedClient + sharedServer > 0) {
+      // What happens to a shared map is the sweep's own condition (`sweeps`), and only the browser output is swept.
+      const fate = [
+        ...(sharedClient > 0
+          ? [
+              sweeps && sharedClientSwept
+                ? 'the one in `.next/static` is removed with the other browser maps Bugsee turned on'
+                : "the one in `.next/static` is publicly served (it holds Turbopack's runtime source, not yours)",
+            ]
+          : []),
+        ...(sharedServer > 0
+          ? ['the one in `.next/server` stays there (server maps are not served)']
+          : []),
+      ].join('; ');
       context.say(
-        `${shared} bundle(s) share one source map with another bundle (Next 15's Turbopack does this for its runtime chunks), so they were left unstamped: a map carries one debug-ID. The shared map itself was neither uploaded nor deleted: if it is in \`.next/static\` it is publicly served (it holds Turbopack's runtime source, not yours).`,
+        `${sharedClient + sharedServer} bundle(s) share one source map with another bundle (Next 15's Turbopack does this for its runtime chunks), so they were left unstamped: a map carries one debug-ID. A shared map is never uploaded (no single bundle to key it to); ${fate}.`,
       );
     }
 

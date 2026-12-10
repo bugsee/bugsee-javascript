@@ -627,15 +627,20 @@ alike); otherwise webpack. `NEXT_RSPACK` (the experimental Rspack adapter) is no
 | min Next | any with `webpack()` | 15.4.0 (the first release with `compiler.runAfterProductionCompile`: present in the 15.4.0 types, schema and build, absent in 15.3.x, checked against the published tarballs); older Turbopack builds get a notice. `compiler.define` (the baked version/build) needs 15.1.0; below that it is not added |
 
 **Policy.** Browser maps live in `.next/static`, which `next start` and CDNs serve to every visitor: `deleteMaps`
-(default true) removes them after a *confirmed* upload, exactly as the plugins do (and, as there, a failed upload
-leaves them for a retry). `.next/server` is never served and a server run with source maps reads it, so server and
+(default true) removes them after a *confirmed* upload, exactly as the plugins do. The maps `withBugsee` itself forced
+on are also removed when the upload fails (the post-build sweep runs in a `finally`); a failed upload leaves only maps
+the app enabled itself, or any map on a dry run / with `deleteMaps: false`. `.next/server` is never served and a server run with source maps reads it, so server and
 edge maps stay unless `deleteServerMaps`. The build is registered once (browser run). The app version and build are baked
 through `compiler.define` (applies to all three runtimes; repeating the keys in `defineServer` is a Next error,
 measured). Only bundles that have a map are stamped on Turbopack, and bundles are paired with maps by the
 `sourceMappingURL` pointer inside each bundle: Turbopack does not name a map after its bundle (Next 16.4:
 `0ihtwxitjxx9w.js` points at `1wkfrb_3m2k-z.js.map`), and Next 15.5's Turbopack points two runtime chunks at ONE map.
 A map carries one debug-ID (the hash of bundle + map), so such bundles are left unstamped (a notice counts them) and
-their shared map stays on disk, unuploaded; they are Turbopack's runtime, not the app.
+their shared map is never uploaded; they are Turbopack's runtime, not the app. That map, and any other Turbopack
+script map no bundle owns alone (Next 16.4's `polyfill-nomodule.js` map is pointed at by nothing: `strayMaps` in
+`build-files.ts`, recognised by Turbopack's own `turbopack:///` `sources`, so a foreign `.js.map` is left alone), is
+public like the rest: when Bugsee turned browser maps on, the post-build sweep removes it with them (same guards as
+webpack: not on a dry run, not with `deleteMaps: false`; maps the app enabled itself stay). Issue #357.
 
 **SRI fallback guard.** A webpack in-build stamp that failed falls back (core) to stamping the written files; on an SRI build that rewrites bytes Next already pinned (measured: Chromium blocked every script). The per-compilation plugin therefore skips the fallback and the upload when `experimental.sri` is set or Next's integrity manifest sits next to the output (`sri.ts`, shared with the Turbopack step), with a notice. `productionBrowserSourceMaps` is forced on only when this build can upload (not Turbopack + SRI, not Turbopack < 15.4.0), so an upload that cannot happen never leaves Bugsee-requested public maps. On webpack, when no upload follows (an SRI build whose stamp failed, or an abandoned stamp), the browser maps Bugsee itself turned on are deleted from this compilation's own files; maps the app enabled stay and the notice says they are public. Every removal is attempted and each failure reported through `onError` (console warning without one; `failOnError` rethrows the first); a throwing `onError` aborts like the core's. Nothing is deleted on a dry run or with `deleteMaps: false` (the notice then says the maps stay public), and the same sweep runs when a later stage dropped the last client script but left its map. The reason a stamp did not apply is always reported through `onError`/console, never only through the (mutable) notice sink.
 
@@ -649,8 +654,10 @@ Turbopack hook does receive `metadata.projectDir` and says so when it differs fr
 resolved for (`next build <dir>` from a monorepo root); it does not re-resolve, so the baked define and the upload
 identity cannot disagree. Applying `withBugsee` twice is a no-op the second time (a WeakSet of extended configs). Any
 failure in the post-build hook is contained (reported, never thrown) unless `failOnError`, because Next fails the
-build on anything the hook throws. A failed upload leaves the browser maps in the public `.next/static` (forced on
-by `withBugsee`), and Next 15's shared Turbopack runtime map stays there too (unuploaded, not the app's code). A Turbopack SRI build
+build on anything the hook throws. A failed upload does not leave the browser maps Bugsee forced on in the public `.next/static`: the
+sweep runs in a `finally`, and it also removes Turbopack's stray maps (Next 15's shared runtime map, Next 16's polyfill
+map). They stay only when the sweep does not run (dry run, `deleteMaps: false`, maps the app enabled itself) or when a
+shared map's head could not be read (then it is not recognised as Turbopack's). A Turbopack SRI build
 cannot be symbolicated by upload (see the table); an in-hook alternative would have to re-hash the integrity
 manifests and the HTML Next writes later, which is Next's contract, not ours.
 

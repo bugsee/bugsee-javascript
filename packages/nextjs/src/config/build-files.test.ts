@@ -2,7 +2,13 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collectBuildFiles, mapPointerOf, pairByPointer, partitionBuildFiles } from './build-files';
+import {
+  collectBuildFiles,
+  mapPointerOf,
+  pairByPointer,
+  partitionBuildFiles,
+  readHead,
+} from './build-files';
 
 // `mapPointerOf` resolves against the host's path API, so the pointer fixtures use native absolute paths (win32: `C:\\o\\a.js`).
 const p = (path: string): string => resolve(path);
@@ -109,6 +115,8 @@ describe('pairByPointer', () => {
       maps: [p('/o/1wkfrb.js.map')],
       stylesheetMaps: [],
       shared: [],
+      sharedMaps: [],
+      strayMaps: [],
     });
   });
 
@@ -137,15 +145,17 @@ describe('pairByPointer', () => {
         [p('/o/b.js')]: code('shared.js.map'),
         [p('/o/c.js')]: code('c.js.map'),
       }),
+      async () => '',
     );
     expect(parts.scripts).toEqual([p('/o/c.js')]);
     expect(parts.maps).toEqual([p('/o/c.js.map')]);
     expect(parts.shared).toEqual([p('/o/a.js'), p('/o/b.js')]);
+    expect(parts.sharedMaps).toEqual([p('/o/shared.js.map')]);
   });
 
   it('does not read files that are not scripts', async () => {
     const read = vi.fn(async () => '');
-    await pairByPointer([p('/o/a.json'), p('/o/a.js.map'), p('/o/a.txt')], read);
+    await pairByPointer([p('/o/a.json'), p('/o/a.js.map'), p('/o/a.txt')], read, async () => '');
     expect(read).not.toHaveBeenCalled();
   });
 
@@ -177,6 +187,96 @@ describe('pairByPointer', () => {
       }),
     );
     expect(parts.stylesheetMaps).toEqual([]);
+  });
+
+  describe('stray maps (a Turbopack script map no bundle owns alone)', () => {
+    const head = (sources: Record<string, string>) => async (file: string) => sources[file] ?? '';
+    const turbo = '{"version":3,"sources":["turbopack:///[project]/x.js"],"sourcesContent":["x"]}';
+
+    it('lists a map nothing points at (Next 16 ships the nomodule polyfill so)', async () => {
+      const parts = await pairByPointer(
+        [p('/o/orphan.js.map')],
+        reader({}),
+        head({ [p('/o/orphan.js.map')]: turbo }),
+      );
+      expect(parts.strayMaps).toEqual([p('/o/orphan.js.map')]);
+      expect(parts.maps).toEqual([]);
+    });
+
+    it('lists a map two bundles share (Next 15 runtime chunks), but never one that is paired', async () => {
+      const parts = await pairByPointer(
+        [p('/o/a.js'), p('/o/b.js'), p('/o/shared.js.map'), p('/o/c.js'), p('/o/c.js.map')],
+        reader({
+          [p('/o/a.js')]: code('shared.js.map'),
+          [p('/o/b.js')]: code('shared.js.map'),
+          [p('/o/c.js')]: code('c.js.map'),
+        }),
+        head({ [p('/o/shared.js.map')]: turbo, [p('/o/c.js.map')]: turbo }),
+      );
+      expect(parts.strayMaps).toEqual([p('/o/shared.js.map')]);
+    });
+
+    it('leaves alone anything Turbopack did not write: a foreign script map, a stylesheet or declaration map', async () => {
+      const parts = await pairByPointer(
+        [p('/o/foreign.js.map'), p('/o/other.js.map'), p('/o/x.css.map'), p('/o/x.d.ts.map')],
+        reader({}),
+        head({
+          [p('/o/foreign.js.map')]: '{"version":3,"sources":["foreign.js"]}',
+          [p('/o/other.js.map')]: 'not json at all',
+          [p('/o/x.css.map')]: turbo,
+          [p('/o/x.d.ts.map')]: turbo,
+        }),
+      );
+      expect(parts.strayMaps).toEqual([]);
+    });
+
+    it('does not list a stylesheet map this build owns, and sorts the list', async () => {
+      const parts = await pairByPointer(
+        [p('/o/a.css'), p('/o/a.css.map'), p('/o/z.js.map'), p('/o/b.js.map')],
+        reader({ [p('/o/a.css')]: 'a{}\n/*# sourceMappingURL=a.css.map */' }),
+        head({ [p('/o/z.js.map')]: turbo, [p('/o/b.js.map')]: turbo, [p('/o/a.css.map')]: turbo }),
+      );
+      expect(parts.strayMaps).toEqual([p('/o/b.js.map'), p('/o/z.js.map')]);
+    });
+
+    it('a map that cannot be read is simply not stray (and never throws)', async () => {
+      const parts = await pairByPointer(
+        [p('/o/a.js.map'), p('/o/b.js.map')],
+        reader({}),
+        async (file) => {
+          if (file === p('/o/a.js.map')) throw new Error('EACCES');
+          return turbo;
+        },
+      );
+      expect(parts.strayMaps).toEqual([p('/o/b.js.map')]);
+    });
+
+    it('reads only the first 1024 bytes of a map', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bugsee-head-'));
+      try {
+        const file = join(dir, 'a.js.map');
+        writeFileSync(file, 'y'.repeat(5000));
+        expect(await readHead(file)).toBe('y'.repeat(1024));
+        writeFileSync(file, 'short');
+        expect(await readHead(file)).toBe('short');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('reads only the start of a stray map from disk by default', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bugsee-stray-'));
+      try {
+        const file = join(dir, 'a.js.map');
+        writeFileSync(file, `${turbo.slice(0, -1)},"pad":"${'x'.repeat(100_000)}"}`);
+        const small = join(dir, 'b.js.map');
+        writeFileSync(small, '{}');
+        const parts = await pairByPointer([file, small]);
+        expect(parts.strayMaps).toEqual([file]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it('sorts its output', async () => {
@@ -243,6 +343,8 @@ describe('collectBuildFiles', () => {
       maps: [],
       stylesheetMaps: [],
       shared: [],
+      sharedMaps: [],
+      strayMaps: [],
     });
   });
 

@@ -8,6 +8,23 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ---
 
+## 2026-12-10 — Turbopack builds no longer leave public `.map` files after the source-map upload (#357)
+
+Cause: the Turbopack post-build sweep (`packages/nextjs/src/config/post-build.ts` `discardForced`) removed only maps
+paired with a bundle by pointer, plus stylesheet maps. Next 16.4's `polyfill-nomodule.js` map (no bundle points at it)
+and Next 15.5's runtime map (two chunks share it) stayed in `.next/static`, and the real-Next e2e explicitly allowed
+that. Fix: `pairByPointer` now also returns `strayMaps` (`.js.map` no bundle owns alone), recognised by
+`turbopack:///` `sources` in the first 1 KiB so a foreign `.js.map` is left alone; an unreadable map is "not stray",
+never a failed collection. The sweep removes them with the other maps Bugsee forced on, under webpack's guards
+(not on a dry run, not with `deleteMaps: false`, not when the app enabled maps itself); server maps are untouched.
+The shared-map notice follows the same condition and names the client and server cases separately. The e2e is strict
+now: no `.map` in `.next/static` for next15/16 x webpack/turbopack (and in the upload-down case), a seeded foreign
+`.js.map` survives. Known limit: a sectioned map (`"sources":[],"sections":[...]`) is not recognised by the head
+check; none measured, and the strict e2e would catch one. The issue's replay-canvas map falls in the shared case
+(not reproduced in the fixtures). See `docs/design/source-maps.md` §7.3.
+
+---
+
 ## 2026-12-10 — `@bugsee/babel-plugin-component-annotate` supports Babel 7 AND 8
 
 Owner: "if there is a safe way to update to Babel 8, we should do it" (Dependabot #239 / #296, superseded). Decision:

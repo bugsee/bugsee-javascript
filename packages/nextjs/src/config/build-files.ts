@@ -12,8 +12,16 @@ export interface BuildFiles {
   maps: string[];
   /** Stylesheet maps: never sent, but deleted with the rest after a confirmed upload (they embed the source). */
   stylesheetMaps: string[];
+  /** The maps those {@link shared} bundles point at (each one is never uploaded; see {@link strayMaps}). */
+  sharedMaps?: string[];
   /** Bundles left out because their map is shared with another bundle (see {@link pairByPointer}). */
   shared?: string[];
+  /**
+   * Turbopack script maps (`*.js.map`, its own `turbopack:///` sources) that no bundle owns alone: one nothing
+   * points at (Next 16 ships its nomodule polyfill so) or one several bundles share (Next 15's runtime chunks).
+   * Never uploaded (no bundle to key them to), but as public as any other map, so they go with the rest.
+   */
+  strayMaps?: string[];
   /** Each script's map, where the caller knows the pairing (webpack: sibling name or recorded relationship). */
   pairs?: Record<string, string>;
 }
@@ -21,6 +29,10 @@ export interface BuildFiles {
 const SCRIPT = /\.[cm]?js$/i;
 /** How much of the END of a file is read to find its source-map comment (the comment is a line or two). */
 const TAIL_BYTES = 16 * 1024;
+/** How much of the START of a map is read to tell whether Turbopack wrote it (`sources` is the second key). */
+const HEAD_BYTES = 1024;
+/** What Turbopack's own maps open with: only these are ever treated as stray, never a foreign `.js.map`. */
+const TURBOPACK_MAP = /^\s*\{\s*"version"\s*:\s*3\s*,\s*"sources"\s*:\s*\[\s*"turbopack:\/\/\//;
 /** Directories that are never build output, wherever they appear (a route may well be called `cache`). */
 const SKIP = new Set(['node_modules']);
 
@@ -33,6 +45,18 @@ export async function readTail(file: string): Promise<string> {
     const buffer = Buffer.alloc(length);
     await handle.read(buffer, 0, length, size - length);
     return buffer.toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The first {@link HEAD_BYTES} of a file as text. */
+export async function readHead(file: string): Promise<string> {
+  const handle = await open(file, 'r');
+  try {
+    const buffer = Buffer.alloc(HEAD_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, HEAD_BYTES, 0);
+    return buffer.toString('utf8', 0, bytesRead);
   } finally {
     await handle.close();
   }
@@ -76,6 +100,18 @@ export function partitionBuildFiles(files: readonly string[]): BuildFiles {
   };
 }
 
+/** Whether Turbopack wrote the map. A map that cannot be read is not (it must never fail the collection): it stays. */
+async function isTurbopackMap(
+  file: string,
+  readStart: (file: string) => Promise<string>,
+): Promise<boolean> {
+  try {
+    return TURBOPACK_MAP.test(await readStart(file));
+  } catch {
+    return false;
+  }
+}
+
 /** A bundle's source-map pointer: the last `//# sourceMappingURL=` comment (a `/*# ... *\/` comment in a stylesheet). */
 const POINTER = /\/\/[#@] sourceMappingURL=([^\s'"]+)\s*$/;
 const CSS_POINTER = /\/\*[#@] sourceMappingURL=([^\s'"*]+)\s*\*\/\s*$/;
@@ -103,6 +139,7 @@ export function mapPointerOf(file: string, code: string): string | undefined {
 export async function pairByPointer(
   files: readonly string[],
   read: (file: string) => Promise<string> = readTail,
+  readStart: (file: string) => Promise<string> = readHead,
 ): Promise<BuildFiles> {
   const present = new Set(files);
   const pointers = new Map<string, string>();
@@ -128,6 +165,15 @@ export async function pairByPointer(
   // bundles pointing at the same map (Next 15.5's Turbopack does this for its runtime chunks, measured) cannot both
   // be keyed to it, so neither is paired: stamping one would leave the other with an id no map answers to.
   const paired = [...pointers].filter(([, map]) => users.get(map) === 1);
+  // Script maps of this build that no bundle owns alone. Only ones Turbopack wrote (its `turbopack:///` sources): a
+  // `.js.map` some other tool left beside the build is not ours to delete.
+  const owned = new Set(paired.map(([, map]) => map));
+  const strayMaps: string[] = [];
+  for (const file of files) {
+    if (file.endsWith('.js.map') && !owned.has(file) && (await isTurbopackMap(file, readStart))) {
+      strayMaps.push(file);
+    }
+  }
   return {
     scripts: paired.map(([file]) => file).sort(),
     maps: paired.map(([, map]) => map).sort(),
@@ -136,6 +182,11 @@ export async function pairByPointer(
       .filter(([, map]) => (users.get(map) as number) > 1)
       .map(([file]) => file)
       .sort(),
+    sharedMaps: [...users]
+      .filter(([, n]) => n > 1)
+      .map(([map]) => map)
+      .sort(),
+    strayMaps: strayMaps.sort(),
   };
 }
 
