@@ -74,6 +74,7 @@ export function reportServerError(error: unknown, options: ReportServerErrorOpti
     const callSiteStack = captureCallSiteStack(options.callSiteBoundary ?? reportServerError);
     void asInternalClient(client).logException(error, {
       mechanism: options.mechanism ?? 'http-error',
+      detected: true, // a request error the adapter caught: flood-controlled like an HTTP error (the app's own logException is not)
       ...(options.attribution !== undefined
         ? {
             extraDescription: renderAttribution(

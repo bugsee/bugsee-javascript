@@ -198,8 +198,7 @@ export interface BugseeEdgeLaunchOptions {
   ignoreErrors?: ReadonlyArray<string | RegExp | { source: string; flags: string }>;
   /**
    * Flood control of DETECTED errors: uncaught errors, unhandled rejections and detected HTTP errors. Never limited by
-   * it: `logException` (and so a server/edge framework adapter's request errors, which go through `logException` and
-   * its own storm guard), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
+   * it: your own `logException` (under its own storm guard; the errors a framework adapter or a server adapter reports for you, an Angular/React/Vue error hook or a request error, are DETECTED reports and are limited), a bug report or `upload()`, a hang, a native crash, and the FIRST report that ends a Node
    * process (its exiting `uncaughtException` / `unhandledRejection`; later errors thrown while it flushes before exiting
    * are limited like any other). An Electron renderer's detected errors are limited in the renderer and again in main,
    * whose budgets are shared by every window and survive a reload. Default ON, two SLIDING windows: at most

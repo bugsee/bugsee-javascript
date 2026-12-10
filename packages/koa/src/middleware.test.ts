@@ -181,6 +181,7 @@ describe('bugseeKoa', () => {
     await expect(bugseeKoa({ getClient: () => client })(c, errNext(err))).rejects.toBe(err);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
@@ -253,6 +254,7 @@ describe('bugseeKoa', () => {
     await expect(bugseeKoa({ getClient: () => client })(ctx(), errNext(err))).rejects.toBe(err);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -266,6 +268,7 @@ describe('bugseeKoa', () => {
     ).rejects.toBe(err);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -277,6 +280,7 @@ describe('bugseeKoa', () => {
     await expect(bugseeKoa({ getClient: () => client })(ctx(), errNext(err))).rejects.toBe(err);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -396,6 +400,7 @@ describe('refactor: route refinement + re-entrancy', () => {
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op

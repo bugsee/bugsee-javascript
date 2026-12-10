@@ -86,6 +86,7 @@ describe('runInEdgeContext', () => {
     ).rejects.toBe(boom);
     expect(logException).toHaveBeenCalledWith(boom, {
       mechanism: 'uncaught',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(typeof ctxIdAtLog).toBe('string'); // logException fired INSIDE the context (report stays correlated)

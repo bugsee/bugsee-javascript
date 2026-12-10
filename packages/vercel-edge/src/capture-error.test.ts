@@ -25,6 +25,7 @@ describe('captureEdgeError', () => {
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException).toHaveBeenCalledWith(error, {
       mechanism: 'uncaught',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -37,6 +38,7 @@ describe('captureEdgeError', () => {
     captureEdgeError(error, { carrier });
     expect(logException).toHaveBeenCalledWith(error, {
       mechanism: 'uncaught',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });

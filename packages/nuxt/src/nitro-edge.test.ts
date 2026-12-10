@@ -77,6 +77,7 @@ describe('installBugseeNitroEdge', () => {
     await wu.drain();
     expect(second.logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(second.flush).toHaveBeenCalledTimes(1);
@@ -161,6 +162,7 @@ describe('installBugseeNitroEdge', () => {
     await wu.drain(); // run the incident work the isolate was kept alive for
     expect(client.logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(client.flush).toHaveBeenCalledTimes(1);

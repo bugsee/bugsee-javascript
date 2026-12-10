@@ -234,6 +234,69 @@ describe('express adapter — real-server concurrency isolation (e2e)', () => {
     }
   });
 
+  // Flood control of the request errors an adapter reports (PR: detected-report flood bypass): the failing route is hit 30 times; the
+  // adapter's `http-error` is a DETECTED report, so only the per-signature budget (5) is uploaded, the drop is told once through
+  // `onError`, and the next report (another error) says how many were not sent. The application's own `client.logException` is not capped.
+  it('30 failing requests of one route upload 5 reports, say what was dropped, and leave logException uncapped', async () => {
+    const { transport, bundles } = recordingTransport();
+    const told: string[] = [];
+    const client = launch('tok', {
+      endpoint: 'https://api.test',
+      transport: transport as never,
+      process: fakeProcess(),
+      detectHangs: false,
+      captureNetwork: false,
+      capturedDataStore: 'memory',
+      recover: false,
+      onError: (e) => told.push(String(e)),
+    });
+    clients.push(client);
+    const app = express();
+    setupExpress(app);
+    app.get('/boom', (_req: Request, _res: Response, next: NextFunction) => {
+      next(new Error('the same failing route'));
+    });
+    app.get('/other', (_req: Request, _res: Response, next: NextFunction) => {
+      next(new RangeError('a different failure'));
+    });
+    app.get('/explicit', (_req: Request, res: Response) => {
+      void client.logException(new Error('the application logged this itself'));
+      res.send('ok');
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const port = (server.address() as AddressInfo).port;
+      for (let i = 0; i < 30; i += 1) {
+        await (await fetchWithDeadline(`http://127.0.0.1:${port}/boom`)).text();
+      }
+      await (await fetchWithDeadline(`http://127.0.0.1:${port}/other`)).text();
+      for (let i = 0; i < 8; i += 1) {
+        await (await fetchWithDeadline(`http://127.0.0.1:${port}/explicit`)).text();
+      }
+      expect(await client.flush(5000)).toBe(true);
+      const parsed = bundles.map((zip) => {
+        const wire = JSON.parse(
+          strFromU8((unzipSync(zip) as Record<string, Uint8Array>)['request.json'] as Uint8Array),
+        ) as { summary?: string; description?: string };
+        return { ...parseBundle(zip), summary: wire.summary, description: wire.description };
+      });
+      const boom = parsed.filter((p) => p.summary === 'the same failing route');
+      expect(boom).toHaveLength(5);
+      expect(boom.every((p) => p.request.source.mechanism === 'http-error')).toBe(true);
+      expect(parsed.filter((p) => p.summary === 'the application logged this itself')).toHaveLength(
+        8,
+      ); // explicit: the application's data, uncapped
+      const other = parsed.find((p) => p.summary === 'a different failure');
+      expect(other?.description ?? '').toMatch(
+        /Not sent \(flood control\): 25 detected reports since the previous detected report sent/,
+      );
+      expect(told.filter((t) => /flood control/.test(t))).toHaveLength(1);
+    } finally {
+      server.close();
+    }
+  });
+
   // Round 13 (async-origin-capture.md §15): a scrubbing `before` that returns something BROKEN never sends what it scrubbed, on the
   // adapter path too (an `http-error` report built by the error middleware). Each route's error carries the secret; the scrubber
   // replaces every field holding it and breaks one more field. The secret must be in no file of any bundle.

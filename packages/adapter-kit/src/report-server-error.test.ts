@@ -2,7 +2,12 @@ import { setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderAttribution, reportServerError } from './report-server-error';
 
-type Options = { mechanism?: string; callSiteStack?: string; extraDescription?: string };
+type Options = {
+  mechanism?: string;
+  detected?: boolean;
+  callSiteStack?: string;
+  extraDescription?: string;
+};
 
 function fakeClient() {
   return {
@@ -27,6 +32,7 @@ describe('reportServerError', () => {
     expect(client.logException).toHaveBeenCalledTimes(1);
     expect(client.logException.mock.calls[0]?.[0]).toBe(err);
     expect(optionsOf(client).mechanism).toBe('http-error');
+    expect(optionsOf(client).detected).toBe(true); // flood-controlled like an HTTP error
     expect(optionsOf(client).extraDescription).toBe(
       renderAttribution('svelte.request-error', { route: '/a/[id]', method: 'POST' }),
     );

@@ -59,6 +59,7 @@ describe('BugseeExceptionFilter', () => {
     filter.catch(err, h);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(superCatch).toHaveBeenCalledWith(err, h); // Nest still formats the response
@@ -108,7 +109,7 @@ describe('BugseeExceptionFilter', () => {
     filter.catch(httpErr, host(req()));
     expect(logException).toHaveBeenCalledWith(
       httpErr,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true }),
     );
   });
 
@@ -152,6 +153,7 @@ describe('BugseeExceptionCaptured (decorator escape hatch)', () => {
     );
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(original).toHaveBeenCalledWith(err, h);

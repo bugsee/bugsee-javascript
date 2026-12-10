@@ -120,7 +120,7 @@ describe('installBugseeNitro', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true }),
     );
     expect(descriptionOf(client)).toBe(
       renderAttribution(NAME, { method: 'POST', path: '/api/x', tags: ['request'] }),
@@ -200,7 +200,7 @@ describe('installBugseeNitro', () => {
 
     expect(client.logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true }),
     );
     expect(descriptionOf(client)).toBe(renderAttribution(NAME, { tags: ['unhandledRejection'] }));
   });
@@ -220,7 +220,11 @@ describe('installBugseeNitro', () => {
     expect(() => fireError(thrown)).not.toThrow();
     expect(client.logException).toHaveBeenCalledWith(
       thrown,
-      expect.objectContaining({ mechanism: 'http-error', callSiteStack: expect.any(String) }),
+      expect.objectContaining({
+        mechanism: 'http-error',
+        detected: true,
+        callSiteStack: expect.any(String),
+      }),
     );
   });
 

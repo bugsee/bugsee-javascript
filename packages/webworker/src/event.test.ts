@@ -41,6 +41,7 @@ describe('withBugseeEvent', () => {
     ).toThrow('sw boom');
     expect(logException).toHaveBeenCalledWith(boom, {
       mechanism: 'uncaught',
+      detected: true,
       uncaught: true,
       callSiteStack: expect.any(String),
     }); // rethrown: a crash
@@ -59,6 +60,7 @@ describe('withBugseeEvent', () => {
     await settle();
     expect(logException).toHaveBeenCalledWith(boom, {
       mechanism: 'uncaught',
+      detected: true,
       callSiteStack: expect.any(String),
     }); // swallowed: not a crash
     expect(flush).toHaveBeenCalledTimes(1); // flushed AFTER capturing the rejection

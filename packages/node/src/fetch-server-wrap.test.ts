@@ -329,6 +329,7 @@ describe('wrapFetchHandler', () => {
     await expect(handler(makeReq('GET', '/x'))).rejects.toBe(err);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(txn.setAttribute).toHaveBeenCalledWith('http.status_code', 500);
@@ -349,6 +350,7 @@ describe('wrapFetchHandler', () => {
     expect(() => handler(makeReq('GET', '/x'))).toThrow('sync-boom');
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(txn.finish).toHaveBeenCalledWith('ERROR');
