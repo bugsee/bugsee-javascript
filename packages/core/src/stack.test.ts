@@ -1254,9 +1254,6 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
   // Round 15: Node's eval/new Function frames name the EVAL ORIGIN, `eval at fn (<origin>:l:c), <anonymous>:l:c`, and the origin kept the
   // absolute path (crash frame trace, data.source, description), so the signature changed with the install directory.
   describe('an eval origin is a frame location of its own: relative to the app root, a dependency from node_modules', () => {
-    const perfNow = (): number =>
-      (globalThis as unknown as { performance: { now(): number } }).performance.now();
-
     it.each([
       [
         'ESM eval',
@@ -1376,20 +1373,26 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       );
     });
 
-    it('a hostile long eval line is clipped before the fallback runs: its cost does not scale with the line length', () => {
+    it('a hostile long eval line is clipped before the scrub passes run: no pass sees more than the clip', () => {
       setStackAppRoot('/Users/jane/app');
-      const time = (units: number): number => {
-        const location = `eval at f (${'(/a) '.repeat(units)}`; // every `(/` is a candidate origin whose `)` never ends the wrapper
-        const started = perfNow();
+      const seen: number[] = [];
+      const replace = String.prototype.replace;
+      const spy = vi.spyOn(String.prototype, 'replace').mockImplementation(function (
+        this: string,
+        ...args: Parameters<typeof replace>
+      ) {
+        seen.push(this.length);
+        return replace.apply(this, args);
+      } as typeof replace);
+      try {
+        const location = `eval at f (${'(/a) '.repeat(40_000)}`; // a 160 KB line: every `(/` is a candidate origin
         parseLocation(location);
-        return perfNow() - started;
-      };
-      time(1000); // warm up
-      const small = Math.max(time(2000), 1); // already over the clip
-      const large = time(40_000); // a 120 KB line
-      // Unclipped, the fallback rescans up to 4096 characters from every `(` of the line (~300 ms here, 60x the small line); clipped,
-      // both lines cost the same. A ratio, not a wall-clock bound: CI machines differ.
-      expect(large).toBeLessThan(small * 6 + 20);
+      } finally {
+        spy.mockRestore();
+      }
+      // Unclipped, the passes rescan up to 4096 characters from every `(` of the line (~300 ms); a count of work, not a clock.
+      expect(seen.length).toBeGreaterThan(0);
+      expect(Math.max(...seen)).toBeLessThanOrEqual(4096);
     });
 
     it('a clipped line keeps what the clip leaves intact: no origin, and a last origin that ended before the cut', () => {
@@ -1431,23 +1434,42 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       expect(out.endsWith('…')).toBe(true);
     });
 
-    it('the open-origin walk over a hostile clipped head is linear: many origin starts, each followed by a run of `)`', () => {
+    it('the open-origin walk over a hostile clipped head is linear: its work does not grow with the number of origin starts', () => {
       setStackAppRoot('/Users/jane/app');
       const unit = `(/${')'.repeat(30)}x`; // every start is a candidate; no `), ` closes any of them until the very end
       let hostile = 'eval at f ';
       while (hostile.length < 4090) hostile += unit;
       hostile = `${hostile.slice(0, 4093)}), ${'q'.repeat(500)}`;
       const benign = `eval at f ${'q'.repeat(4093)}), ${'q'.repeat(500)}`; // the same length, no origin start
-      const perCall = (input: string): number => {
-        const started = perfNow();
-        for (let i = 0; i < 20; i += 1) parseLocation(input);
-        return (perfNow() - started) / 20;
+      // Counted calls, not a clock: a walk that slices the rest of the head and runs a regex test PER START (~130 starts here, so ~260
+      // calls over the benign line) is quadratic; the single pass does the same few calls whatever the number of starts.
+      const calls = (input: string): number => {
+        let count = 0;
+        const slice = String.prototype.slice;
+        const test = RegExp.prototype.test;
+        const sliceSpy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+          this: string,
+          ...args: Parameters<typeof slice>
+        ) {
+          count += 1;
+          return slice.apply(this, args);
+        } as typeof slice);
+        const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+          this: RegExp,
+          ...args: Parameters<typeof test>
+        ) {
+          count += 1;
+          return test.apply(this, args);
+        } as typeof test);
+        try {
+          parseLocation(input);
+        } finally {
+          sliceSpy.mockRestore();
+          testSpy.mockRestore();
+        }
+        return count;
       };
-      perCall(hostile); // warm up
-      perCall(benign);
-      // A quadratic walk (a slice and a backtracking `)` run per start) costs ~8 ms a line here, ~700x the benign one; the single pass
-      // ~5x. A ratio with a small floor, not a wall-clock bound: CI machines differ.
-      expect(perCall(hostile)).toBeLessThan(perCall(benign) * 40 + 0.5);
+      expect(calls(hostile) - calls(benign)).toBeLessThanOrEqual(4);
     });
 
     it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
