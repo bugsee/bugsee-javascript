@@ -920,8 +920,6 @@ async function buildLaunch(
     );
     return { client: alreadyLaunched, internals: undefined };
   }
-  const deviceId = await resolveBrowserDeviceId(realDeviceIdEnv(options.deviceIdEnv ?? {}));
-
   // Resolve friendly options to canonical com.bugsee.option.* form once (the gate, the OptionsContainer,
   // and the wire-form record in environment.sdk.options).
   const resolved = resolveLaunchOptions(
@@ -961,6 +959,12 @@ async function buildLaunch(
   // The canonical record is what the client and `sdk.options` report as in effect: say what the capability
   // check decided instead of the static `false` default (for an explicit or invalid value this is a no-op).
   resolved.canonical[PERSIST_OPTION_KEY] = persist;
+  // `persist: false` means no databases: the device id then lives only in localStorage + the cookie (no IndexedDB,
+  // Cache API or Cookie Store entry), so it still survives a reload without creating storage the host opted out of.
+  const deviceId = await resolveBrowserDeviceId({
+    ...realDeviceIdEnv(options.deviceIdEnv ?? {}),
+    ...(persist ? {} : { durable: false }),
+  });
   const durableCapture = persist && options.captureStore === undefined;
   // The durable window is not in the heap: a host that did not choose a cap gets the larger durable default (and the
   // report's `sdk.options` says so, like `persist` above).

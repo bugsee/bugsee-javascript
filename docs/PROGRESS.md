@@ -29,6 +29,10 @@ check; none measured, and the strict e2e would catch one. The issue's replay-can
 
 ---
 
+## 2026-12-10 — browser `persist: false` no longer creates the `bugsee-device-id` IndexedDB database (#355)
+
+The browser device id was resolved before `persist` was decided and always mirrored into localStorage, cookie, Cookie Store, IndexedDB (`bugsee-device-id`) and the Cache API, so `persist: false` still created a database although the README promises in-memory operation. Now `launchCore` decides `persist` first and passes `durable: false` in `DeviceIdEnv`: only the synchronous stores (localStorage + cookie) are used, no IndexedDB / Cache API / Cookie Store entry is read or written, and the id still survives reloads (a new id per load would make every reload a new device on the backend; Android likewise keeps its id regardless of capture persistence). Persisted mode is unchanged. Tests: `device-id.test.ts`, and `device-id-launch.integration.test.ts` (a whole `persist:false` launch + stop never calls `indexedDB.open`, covering bundle queue, markers and capture too).
+
 ## 2026-12-10 — `@bugsee/babel-plugin-component-annotate` supports Babel 7 AND 8
 
 Owner: "if there is a safe way to update to Babel 8, we should do it" (Dependabot #239 / #296, superseded). Decision:

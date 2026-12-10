@@ -813,7 +813,7 @@ JS `source.type` enum (to coordinate with backend, §18): `programmatic`, `uncau
     "memory_total": <(navigator as any).deviceMemory * 1024^3 | os.totalmem()>,
     "screens": [{"width": ..., "height": ..., "pixel_ratio": ...}],   // browser/Electron only
     "gpu": "<WebGL renderer | null>",
-    "device_id": "<persisted UUID, sessionStorage on browser / fs on Node>",
+    "device_id": "<persisted UUID, localStorage + cookie on browser (+ IndexedDB/Cache API/Cookie Store when persisting) / fs on Node>",
     "device_id2": null,
     "device_id3": null,
     "battery": null,                          // omitted (Battery Status API deprecated)
@@ -845,7 +845,7 @@ JS `source.type` enum (to coordinate with backend, §18): `programmatic`, `uncau
 }
 ```
 
-`hardware.device_id`: generated on first launch, persisted in `Storage` (browser `sessionStorage` by default, NOT `localStorage` per **[R:sec MAJOR-6]** — opt-in to `localStorage` for cross-session continuity via `persistDeviceId: true`).
+`hardware.device_id` (as built, browser): generated on first launch and kept in `localStorage` + a first-party cookie, always, so reloads stay one device (Android likewise keeps its id in SharedPreferences regardless of capture persistence). Only when capture persistence is on (`persist`) is it also mirrored into IndexedDB, the Cache API and the Cookie Store; with `persist: false` (explicit, or auto-selected when the page lacks IndexedDB or Web Locks) no database is opened for it. There is no `persistDeviceId` option and no `sessionStorage` use. Node: fs.
 
 ### 8.7 Network event (canonical wire shape — corrected)
 
@@ -1058,7 +1058,6 @@ interface BugseeOptions {
 
   // ── Diagnostics ───────────────────────────────────────────────────
   debug?: boolean;                              // default false; if true, internal logs.json is bundled
-  persistDeviceId?: boolean;                    // default false; if true, device_id in localStorage instead of sessionStorage
   initialScope?: Partial<ScopeData> | ((s: Scope) => void);
 }
 
