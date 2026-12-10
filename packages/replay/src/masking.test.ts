@@ -1,5 +1,5 @@
 // @vitest-environment jsdom -- the selector guards are asserted against the real DOM matcher
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CANVAS_SELECTOR, MEDIA_SELECTOR, resolveReplayMaskingOptions } from './masking';
 
 describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
@@ -166,7 +166,10 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
     });
 
     it('honours a caller unblockSelector for canvas as well', () => {
-      const m = resolveReplayMaskingOptions({ blockAllCanvas: true, unblockSelector: '#opted, .rec' });
+      const m = resolveReplayMaskingOptions({
+        blockAllCanvas: true,
+        unblockSelector: '#opted, .rec',
+      });
       expect(blocks(m.blockSelector, '<canvas id="c" class="rec"></canvas>')).toBe(false);
       document.body.innerHTML = '<canvas id="opted"></canvas>';
       expect(document.getElementById('opted')?.matches(m.blockSelector)).toBe(false);
@@ -186,15 +189,18 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
 
     it('fails closed to a bare `canvas` when the composed selector cannot be parsed', () => {
       const original = Element.prototype.matches;
-      Element.prototype.matches = function (this: Element, selector: string): boolean {
+      const spy = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+        this: Element,
+        selector: string,
+      ) {
         if (selector.includes(':not(')) throw new SyntaxError('unsupported');
         return original.call(this, selector);
-      };
+      } as never);
       try {
         const m = resolveReplayMaskingOptions({ blockAllCanvas: true });
         expect(m.blockSelector.split(',')).toContain(CANVAS_SELECTOR);
       } finally {
-        Element.prototype.matches = original;
+        spy.mockRestore();
       }
     });
 
