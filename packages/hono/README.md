@@ -16,7 +16,7 @@ pnpm add @bugsee/hono
 yarn add @bugsee/hono
 ```
 
-Requires Node.js 18 or newer. No peer dependency is declared: the adapter only uses the shape of your `hono` app, so every Hono 4.x and 5.x works. Transactions are named by the route pattern that handled the request (`GET /users/:id`). On Hono 4 that comes from `req.routePath`. Hono 5 removed it, so the adapter reads `routePath()` from `hono/route` (loaded lazily; if it cannot be loaded the transaction name falls back to the request path). For Hono on edge runtimes, use the edge platform packages instead.
+Requires Node.js 18 or newer. No peer dependency is declared: the adapter only uses the shape of your `hono` app, so every Hono 4.x and 5.x works. Transactions are named by the route pattern that handled the request (`GET /users/:id`). On Hono 4 that comes from `req.routePath`. Hono 5 removed it, so the adapter reads the same match data structurally from your own request object (it imports nothing from `hono`, so it works the same when your app is bundled for the edge). If the data cannot be read, the transaction name falls back to the request path.
 
 ## Usage
 

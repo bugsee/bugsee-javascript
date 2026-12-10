@@ -50,20 +50,43 @@ export interface HonoAdapterOptions {
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
 
-// `routePath` of `hono/route` — loaded LAZILY and guarded: the subpath only exists from Hono 4.8, so a static
-// import would throw ERR_PACKAGE_PATH_NOT_EXPORTED at module load on 4.0-4.7 (and the adapter must not need
-// `hono` at all to load). Failure to load is fine: Hono 4 keeps working through `req.routePath`.
-type RoutePathFn = (c: never, index?: number) => string;
-let honoRoutePath: RoutePathFn | undefined;
-let honoRouteLoad: Promise<void> | undefined;
-const loadHonoRoute = (): Promise<void> => {
-  honoRouteLoad ??= import('hono/route').then(
-    (m) => {
-      honoRoutePath = (m as { routePath?: RoutePathFn }).routePath;
-    },
-    () => undefined, // not resolvable (Hono < 4.8, or no `hono` here) → legacy / path
-  );
-  return honoRouteLoad;
+// Hono 5 removed `req.routePath`; its public replacement, `routePath()` of `hono/route`, reads the match result
+// from a Symbol-keyed getter on the request prototype (`req[GET_MATCH_RESULT]`, a module-private `Symbol()`).
+// This adapter must import NOTHING from `hono`: the published package would inline a private copy of that module
+// (with its OWN symbol, so it can never read a user's request), a literal import fails webpack builds on Hono
+// < 4.8, and bundled edge workers have no node_modules to resolve it from. So the same data is found
+// structurally on the user's own request object, by SHAPE: a symbol-keyed accessor on the prototype chain whose
+// value is `[ [[handler, route], params][], ... ]` with `route.path` a string. Anything else → undefined → the raw
+// path (the caller falls back), never a throw.
+type MatchedRoute = { path?: unknown };
+const matchedRoutesOf = (req: object): MatchedRoute[] | undefined => {
+  for (
+    let proto = Object.getPrototypeOf(req);
+    proto !== null;
+    proto = Object.getPrototypeOf(proto)
+  ) {
+    for (const key of Object.getOwnPropertySymbols(proto)) {
+      if (typeof Object.getOwnPropertyDescriptor(proto, key)?.get !== 'function') continue;
+      const result = (req as Record<symbol, unknown>)[key];
+      const entries = Array.isArray(result) ? result[0] : undefined;
+      if (!Array.isArray(entries)) continue;
+      const routes = entries.map((e: unknown) =>
+        Array.isArray(e) && Array.isArray(e[0]) ? e[0][1] : undefined,
+      );
+      if (routes.every((r) => typeof (r as MatchedRoute | undefined)?.path === 'string')) {
+        return routes as MatchedRoute[];
+      }
+    }
+  }
+  return undefined;
+};
+
+/** `hono/route`'s `routePath(c, index)`, structurally: the pattern of matched route `index` (default: current). */
+const routePathAt = (req: HonoRequestLike, index?: number): string | undefined => {
+  const routes = matchedRoutesOf(req);
+  const at = index ?? (req as { routeIndex?: number }).routeIndex ?? 0;
+  const path = routes?.at(at)?.path;
+  return typeof path === 'string' ? path : undefined;
 };
 
 /**
@@ -90,18 +113,13 @@ const trackDeepestRoute = (req: HonoRequestLike): (() => number) => {
 
 /**
  * The matched route pattern (`/users/:id`). Hono 4: the legacy `req.routePath` (exact historical behaviour).
- * Hono 5 removed it, so the pattern comes from `routePath()` of `hono/route` at `index` (default: the
+ * Hono 5 removed it, so the pattern is read structurally (see `matchedRoutesOf`) at `index` (default: the
  * current route index). Fallback: the raw path.
  */
 const routeOf = (c: HonoContextLike, index?: () => number): string => {
   const legacy = c.req.routePath;
   if (typeof legacy === 'string') return legacy || c.req.path;
-  let pattern: string | undefined;
-  try {
-    pattern = honoRoutePath?.(c as never, index?.());
-  } catch {
-    pattern = undefined; // not a context this copy of hono/route understands → path
-  }
+  const pattern = neverThrow(() => routePathAt(c.req, index?.()));
   return pattern || c.req.path;
 };
 
@@ -145,7 +163,6 @@ export function bugseeHono(givenOptions: HonoAdapterOptions = {}): HonoMiddlewar
     // own `onError` installed it was handed the SDK's internal error while the app's handler never ran
     // Its structural peers hapi and elysia already guard
     // exactly these operations and returned 200 under the same probes.
-    await loadHonoRoute();
     const deepest = neverThrow(
       () => (typeof c.req.routePath === 'string' ? undefined : trackDeepestRoute(c.req)),
       options.onError,
