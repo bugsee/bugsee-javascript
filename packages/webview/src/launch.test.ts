@@ -24,6 +24,7 @@ import {
   setCarrierStatus,
   setProcessLifecycleEventsListener,
 } from '@bugsee/core';
+import { JSONStringify } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import bridgeSchema from '../bridge-protocol.schema.json' with { type: 'json' };
 import {
@@ -1906,6 +1907,31 @@ describe('launch (webview)', () => {
     expect(fake.msgs().some((m) => m.k === 'report')).toBe(false); // no native bug opened (gate off)
   });
 
+  // #336: a logged report waits one task before it crosses (the crash of the same task may upgrade it). The task NEVER comes here
+  // (a MessageChannel that delivers nothing), so only the flush that ends every hold can send it.
+  it('a logged report waits for the next task, and a flush sends it (the one-task hold, #336)', async () => {
+    const posted: string[] = [];
+    vi.stubGlobal(
+      'MessageChannel',
+      class {
+        port1 = { onmessage: null, close: () => {} };
+        port2 = { postMessage: () => posted.push('posted'), close: () => {} };
+      },
+    );
+    try {
+      const fake = fakeGlobal();
+      const client = track('tok', baseOptions({ global: fake.global }));
+      const pending = client.logException(new Error('held-wv'));
+      await vi.waitFor(() => expect(posted).toEqual(['posted']));
+      expect(JSONStringify(entriesOfType(fake.msgs(), 'crash'))).not.toContain('held-wv');
+      await client.flush();
+      expect(await pending).toEqual({ ok: true });
+      expect(JSONStringify(entriesOfType(fake.msgs(), 'crash'))).toContain('held-wv');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     [
       'JavaScriptCore (iOS WebView, recorded from jsc)',
@@ -2052,6 +2078,162 @@ describe('launch (webview)', () => {
     expect(
       entriesOfType(fake.msgs(), 'crash').some((e) => JSON.stringify(e.p).includes('detected-wv')),
     ).toBe(true);
+  });
+
+  // #336: catch + log + rethrow is ONE report on every engine (WebKit fires the window `error` event after the queued microtasks).
+  it('catch + logException + rethrow in one task is ONE crash entry: the detected crash upgrades the held logged report', async () => {
+    const fake = fakeGlobal();
+    const win = fakeEventTarget();
+    const client = track(
+      'tok',
+      baseOptions({ global: fake.global, window: win.target as unknown as WindowEvents }),
+    );
+    const error = new Error('rethrown-wv');
+    const pending = client.logException(error);
+    for (let i = 0; i < 50; i += 1) await Promise.resolve(); // WebKit: the queued microtasks run first
+    expect(JSONStringify(entriesOfType(fake.msgs(), 'crash'))).not.toContain('rethrown-wv'); // held
+    win.emit('error', { message: 'rethrown-wv', error, filename: 'a.js', lineno: 1, colno: 2 });
+    await pending;
+    const crashes = entriesOfType(fake.msgs(), 'crash').filter((e) =>
+      JSONStringify(e.p).includes('rethrown-wv'),
+    );
+    expect(crashes).toHaveLength(1);
+    expect(JSONStringify(crashes[0]?.p)).toContain('uncaught'); // the crash, not the handled report
+  });
+
+  // #336: nothing crosses behind `bye`, and nothing of the old session lands in the next one.
+  it('logException then stop() in one task: the held report crosses BEFORE bye, which is the last message', async () => {
+    const fake = fakeGlobal();
+    const client = track('tok', baseOptions({ global: fake.global, reportTrigger: true }));
+    void client.logException(new Error('before-bye'));
+    await client.stop();
+    const msgs = fake.msgs();
+    expect(msgs[msgs.length - 1]?.k).toBe('bye');
+    const at = msgs.findIndex((m) => JSONStringify(m).includes('before-bye'));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(msgs.findIndex((m) => m.k === 'bye'));
+  });
+
+  it('an `after` handler that calls stop() while stop() releases held reports: ONE bye, and it is the last message', async () => {
+    const fake = fakeGlobal();
+    const client = track('tok', baseOptions({ global: fake.global }));
+    client.setReportHandler({ after: () => void client.stop() });
+    void client.logException(new Error('reentrant-stop'));
+    await client.stop();
+    const kinds = fake.msgs().map((m) => m.k);
+    expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+    expect(kinds[kinds.length - 1]).toBe('bye');
+  });
+
+  it('an `after` handler that logs a NEW exception while stop() releases: nothing crosses after bye', async () => {
+    const fake = fakeGlobal();
+    const errors: unknown[] = [];
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        reportTrigger: true,
+        onError: (error: unknown) => errors.push(error),
+      }),
+    );
+    let logged = false;
+    client.setReportHandler({
+      after: () => {
+        if (!logged) {
+          logged = true;
+          void client.logException(new Error('logged-by-after'));
+        }
+      },
+    });
+    void client.logException(new Error('first-report'));
+    await client.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20)); // past the task a hold would wait for
+    const msgs = fake.msgs();
+    const kinds = msgs.map((m) => m.k);
+    expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+    expect(kinds[kinds.length - 1]).toBe('bye');
+    // The report the handler logged crosses BEFORE bye (not dropped), for an object (held again) as for a string.
+    const at = msgs.findIndex((m) => JSONStringify(m).includes('logged-by-after'));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(kinds.indexOf('bye'));
+    expect(errors).toEqual([]); // nothing was dropped
+  });
+
+  it('an `after` handler that logs an object AND flushes during stop(): stop() returns, one bye, the logged report crosses before it', async () => {
+    const fake = fakeGlobal();
+    const client = track('tok', baseOptions({ global: fake.global }));
+    let calls = 0;
+    client.setReportHandler({
+      after: () => {
+        calls += 1;
+        if (calls === 1) {
+          void client.logException(new Error('logged-and-flushed'));
+          void client.flush();
+        }
+      },
+    });
+    void client.logException(new Error('first-of-flush'));
+    await client.stop();
+    const msgs = fake.msgs();
+    const kinds = msgs.map((m) => m.k);
+    expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+    expect(kinds[kinds.length - 1]).toBe('bye');
+    const at = msgs.findIndex((m) => JSONStringify(m).includes('logged-and-flushed'));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(kinds.indexOf('bye'));
+  });
+
+  it('a handler that keeps logging past the bounded release: what arrives after bye is dropped and told to onError once (the backstop)', async () => {
+    const fake = fakeGlobal();
+    const errors: unknown[] = [];
+    const client = track(
+      'tok',
+      baseOptions({ global: fake.global, onError: (error: unknown) => errors.push(error) }),
+    );
+    // Two exceptions per call: the held reports double every round, so many are still held when the rounds run out.
+    let n = 0;
+    const late: Array<Promise<unknown>> = [];
+    client.setReportHandler({
+      after: () => {
+        for (let i = 0; i < 2; i += 1) {
+          n += 1;
+          late.push(client.logException(new Error(`endless-${n}`)));
+        }
+      },
+    });
+    void client.logException(new Error('endless-0'));
+    await client.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const msgs = fake.msgs();
+    const kinds = msgs.map((m) => m.k);
+    expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+    expect(kinds[kinds.length - 1]).toBe('bye'); // nothing behind it
+    // Several were dropped, told once: a told-every-time guard would report each of them.
+    const crossed = msgs.filter((m) => JSONStringify(m).includes('endless-')).length;
+    expect(late.length).toBeGreaterThan(crossed + 2);
+    expect(
+      errors.filter((e) => String((e as Error).message).includes('arrived after the WebView')),
+    ).toHaveLength(1);
+    // The last round's reports never crossed, and their promises settled { ok: false }.
+    expect(JSONStringify(msgs)).not.toContain(`endless-${n}"`);
+    expect(await late[late.length - 1]).toEqual({ ok: false });
+  });
+
+  it("logException, stop() and launch() in one task: the old incident is not in the new session's stream", async () => {
+    const fake = fakeGlobal();
+    const carrier = {};
+    const first = launch('tok', baseOptions({ global: fake.global, carrier }));
+    void first.logException(new Error('old-session-incident'));
+    void first.stop();
+    const second = track('tok', baseOptions({ global: fake.global, carrier }));
+    await new Promise((resolve) => setTimeout(resolve, 20)); // past the task the hold waited for
+    const msgs = fake.msgs();
+    const secondHello = msgs.map((m) => m.k).lastIndexOf('hello');
+    expect(secondHello).toBeGreaterThan(0);
+    expect(
+      msgs.slice(secondHello).some((m) => JSONStringify(m).includes('old-session-incident')),
+    ).toBe(false);
+    expect(second).not.toBe(first);
   });
 
   it('wires unhandledrejection detection — a rejection streams a crash entry', () => {
@@ -3661,6 +3843,29 @@ describe('a sub-frame contributes obscuring only (document-start step 1)', () =>
       baseOptions({ global: fake.global, window: win.target as unknown as WindowEvents }),
     );
     expect(fake.msgs().filter((m) => m.k === 'hello')).toHaveLength(0);
+  });
+
+  // #336: the report pipeline reads the stop() flags, which a sub-frame's early return must not leave in their temporal dead zone.
+  it.each([
+    ['an object', () => new Error('iframe-object')],
+    ['a string', () => 'iframe-string'],
+  ])('logException of %s in a sub-frame: no onError, one crash entry to native (as before the hold)', async (_name, make) => {
+    const fake = fakeGlobal();
+    const { win } = subFrameWindow();
+    const errors: unknown[] = [];
+    const client = track(
+      'tok',
+      baseOptions({
+        global: fake.global,
+        window: win.target as unknown as WindowEvents,
+        onError: (error: unknown) => errors.push(error),
+      }),
+    );
+    expect(await client.logException(make())).toEqual({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 20)); // past the task a hold would wait for
+    expect(errors).toEqual([]);
+    // Unchanged by #336: a sub-frame's explicit logException still reaches the host as one crash entry (no hello, no trigger).
+    expect(fake.msgs().map((m) => m.k)).toEqual(['entry']);
   });
 
   it('installs NO capture — a third-party iframe’s console is not the app’s session', () => {

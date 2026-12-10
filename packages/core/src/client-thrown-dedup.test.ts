@@ -1926,3 +1926,200 @@ describe('createClient — a marked detected report tells its onSent only when i
     expect(onSent).not.toHaveBeenCalled();
   });
 });
+
+// #336: the one-task hold must also work for an INJECTED trigger pipeline (the WebView, Electron renderer), which never goes through the
+// client's own assembly: without it the request reached the pipeline in the same turn and the crash of the task was filed beside it.
+describe('createClient — #336: a logged report held before an injected trigger pipeline', () => {
+  const deferred = () => {
+    let release: () => void = () => {};
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { promise, release };
+  };
+  const drainMicrotasks = async (): Promise<void> => {
+    for (let i = 0; i < 200; i += 1) await Promise.resolve();
+  };
+  const injected = (holdLoggedReport?: () => Promise<void>) => {
+    const reported: ReportingRequest[] = [];
+    const report = vi.fn<TriggerPipeline['report']>(async (request) => {
+      reported.push(request);
+      return { ok: true };
+    });
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    const client = createClient({
+      triggerPipeline: { report },
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      onError: () => {},
+      ...(holdLoggedReport !== undefined ? { holdLoggedReport } : {}),
+    });
+    client.addDetectionProvider({
+      name: 'global-error',
+      start: (_c, submit) => {
+        sink = submit;
+      },
+      stop: () => {},
+    });
+    client.launch();
+    const crashOf = (thrown: unknown): unknown =>
+      sink?.(createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown }));
+    return { client, crashOf, reported };
+  };
+
+  it('the crash of the same task upgrades the held report: ONE report, the crash', async () => {
+    const hold = deferred();
+    const { client, crashOf, reported } = injected(() => hold.promise);
+    const error = new Error('caught, logged, rethrown');
+    const pending = client.logException(error);
+    await drainMicrotasks();
+    expect(reported).toHaveLength(0); // held: not handed to the pipeline
+    crashOf(error);
+    hold.release();
+    await pending;
+    expect(reported.map((request) => request.source.type)).toEqual(['crash']);
+  });
+
+  it('without a hold the same order hands the pipeline TWO reports: the test discriminates', async () => {
+    const { client, crashOf, reported } = injected();
+    const error = new Error('caught, logged, rethrown');
+    const pending = client.logException(error);
+    await drainMicrotasks();
+    crashOf(error);
+    await pending;
+    expect(reported.map((request) => request.source.type)).toEqual(['error', 'crash']);
+  });
+
+  it('a report never rethrown reaches the pipeline once the hold ends; logException resolves with it', async () => {
+    const hold = deferred();
+    const { client, reported } = injected(() => hold.promise);
+    let settled = false;
+    const pending = client.logException(new Error('handled for good')).then((result) => {
+      settled = true;
+      return result;
+    });
+    await drainMicrotasks();
+    expect(settled).toBe(false);
+    expect(reported).toHaveLength(0);
+    hold.release();
+    expect(await pending).toEqual({ ok: true });
+    expect(reported.map((request) => request.source.type)).toEqual(['error']);
+  });
+
+  it.each([
+    ['flush()', (client: ReturnType<typeof injected>['client']) => client.flush()],
+    ['stop()', (client: ReturnType<typeof injected>['client']) => client.stop()],
+  ] as const)('%s releases a hold that never ends: the report reaches the pipeline', async (_name, release) => {
+    const { client, reported } = injected(() => new Promise<void>(() => {}));
+    const pending = client.logException(new Error('held at a page hide'));
+    await drainMicrotasks();
+    expect(reported).toHaveLength(0);
+    await release(client);
+    expect(await pending).toEqual({ ok: true });
+    expect(reported.map((request) => request.source.type)).toEqual(['error']);
+  });
+
+  it('flush() hands a held report to the pipeline in the SAME turn (nothing crosses behind what the caller posts next)', async () => {
+    const { client, reported } = injected(() => new Promise<void>(() => {}));
+    const pending = client.logException(new Error('held'));
+    await drainMicrotasks();
+    expect(reported).toHaveLength(0);
+    void client.flush();
+    expect(reported.map((request) => request.source.type)).toEqual(['error']); // no await in between
+    await pending;
+  });
+
+  it('a pipeline that throws on the held hand-off fails that report only: logException resolves { ok: false } and the error is told', async () => {
+    const hold = deferred();
+    const errors: unknown[] = [];
+    const client = createClient({
+      triggerPipeline: {
+        report: () => {
+          throw new Error('pipeline down');
+        },
+      },
+      holdLoggedReport: () => hold.promise,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      onError: (error) => errors.push(error),
+    });
+    client.launch();
+    const pending = client.logException(new Error('held'));
+    await drainMicrotasks();
+    hold.release();
+    expect(await pending).toEqual({ ok: false });
+    expect(errors.map((error) => (error as Error).message)).toContain('pipeline down');
+  });
+
+  it('an `after` handler that logs an object and flushes while a release runs does not recurse: the nested flush is a no-op, the new report waits for the next release', async () => {
+    const { client, reported } = injected(() => new Promise<void>(() => {}));
+    let calls = 0;
+    client.setReportHandler({
+      after: () => {
+        calls += 1;
+        if (calls > 50) throw new Error('runaway');
+        void client.logException(new Error(`nested-${calls}`));
+        void client.flush();
+      },
+    });
+    void client.logException(new Error('first'));
+    await drainMicrotasks();
+    void client.flush(); // (its drain waits for the still-held nested report: not awaited)
+    expect(calls).toBe(1); // the nested flush released nothing
+    expect(reported).toHaveLength(1);
+    await drainMicrotasks();
+    expect(reported).toHaveLength(1); // the nested report is still held
+    void client.flush(); // the next release hands it on (its own after logs one more, held again)
+    expect(reported).toHaveLength(2);
+    expect(calls).toBe(2);
+  });
+
+  it('the `after` handler of a held report is the one set when it was logged, not one swapped during the hold', async () => {
+    const hold = deferred();
+    const seen: string[] = [];
+    const { client } = injected(() => hold.promise);
+    client.setReportHandler({ after: () => void seen.push('first') });
+    const pending = client.logException(new Error('x'));
+    await drainMicrotasks();
+    client.setReportHandler({ after: () => void seen.push('second') });
+    hold.release();
+    await pending;
+    expect(seen).toEqual(['first']);
+  });
+
+  it('the report handler `after` runs once the hold ends, on the report the pipeline gets (the upgraded crash)', async () => {
+    const hold = deferred();
+    const seen: string[] = [];
+    const reported: ReportingRequest[] = [];
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    const client = createClient({
+      triggerPipeline: {
+        report: async (request) => {
+          reported.push(request);
+          return { ok: true };
+        },
+      },
+      holdLoggedReport: () => hold.promise,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      onError: () => {},
+    });
+    client.addDetectionProvider({
+      name: 'global-error',
+      start: (_c, submit) => {
+        sink = submit;
+      },
+      stop: () => {},
+    });
+    client.setReportHandler({ after: (request) => void seen.push(request.source.type) });
+    client.launch();
+    const error = new Error('x');
+    const pending = client.logException(error);
+    await drainMicrotasks();
+    expect(seen).toEqual([]); // not before the hold ends
+    sink?.(
+      createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown: error }),
+    );
+    hold.release();
+    await pending;
+    expect(seen).toEqual(['crash']);
+    expect(reported).toHaveLength(1);
+  });
+});

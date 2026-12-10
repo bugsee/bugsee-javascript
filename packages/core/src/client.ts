@@ -1321,19 +1321,32 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const heldReports = new WeakMap<ReportingRequest, number>();
   const holds = new Set<() => void>();
   let releases = 0;
+  let releasingHolds = false;
   const releaseHolds = (): void => {
-    releases += 1;
-    for (const release of [...holds]) release();
+    // Not re-entrant: a release hands a report on synchronously, which runs the application's `after`, which may flush(). The nested
+    // flush releases nothing (and must not bump `releases`, or a report it logged would skip the hold); what it logged stays held
+    // for the next release.
+    if (releasingHolds) return;
+    releasingHolds = true;
+    try {
+      releases += 1;
+      for (const release of [...holds]) release();
+    } finally {
+      releasingHolds = false;
+    }
   };
   /** The hold of `request`, once: `undefined` when it is not held. Ends when the platform's hold settles, or at a release. */
-  const holdOf = (request: ReportingRequest): Promise<void> | undefined => {
+  const holdOf = (request: ReportingRequest, onEnd?: () => void): Promise<void> | undefined => {
     const hold = options.holdLoggedReport;
     const loggedAt = heldReports.get(request);
     heldReports.delete(request);
     if (hold === undefined || loggedAt !== releases) return undefined; // not held, or released since it was logged
     return new Promise<void>((resolve) => {
       const release = (): void => {
-        if (holds.delete(release)) resolve();
+        if (holds.delete(release)) {
+          onEnd?.(); // synchronously, so a release (flush, stop) hands the report on in the same turn
+          resolve();
+        }
       };
       holds.add(release);
       try {
@@ -2727,15 +2740,40 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         markerDurable = false;
       }
     }
-    let forwarded = handled;
-    if (options.triggerPipeline !== undefined) {
+    const injectedPipeline = options.triggerPipeline;
+    const forward = (pipeline: TriggerPipeline): Promise<UploadResult> => {
       // An injected pipeline (Electron renderer, WebView) never goes through `assembleReport`, which is where
       // `after` runs for the built one. The report exists and `before` has had its say: same moment. It may
       // also SERIALIZE the request right here, so from now on an upgrade could not reach what is sent.
       assemblyStarted.add(handled);
-      forwarded = runReportAfter(handled, reportHook('after'));
+      // The handler captured at submit, as the built pipeline does: one swapped while the report was held does not apply to it.
+      return pipeline.report(
+        runReportAfter(handled, reportAfter.get(handled) ?? reportHook('after')),
+      );
+    };
+    let sent: Promise<UploadResult> | undefined;
+    if (injectedPipeline !== undefined) {
+      // A logged report is held for `holdLoggedReport` here too (#336), so the crash of the same task can still upgrade it.
+      // Handed on SYNCHRONOUSLY when the hold ends or is released (a WebView's stop posts its `bye` right after releasing: nothing may
+      // cross behind it, or into the next session of the same page).
+      let resolveSent!: (result: UploadResult | Promise<UploadResult>) => void; // set by the executor below, synchronously
+      const handedOn = new Promise<UploadResult>((resolve) => {
+        resolveSent = resolve;
+      });
+      const held = holdOf(handled, () => {
+        try {
+          resolveSent(forward(injectedPipeline));
+        } catch (error) {
+          onErrorSafe(error); // a throwing pipeline fails this report only: logException still resolves, never rejects
+          resolveSent({ ok: false });
+        }
+      });
+      // Not held: a throwing hand-off propagates to the submit, as before.
+      sent = held === undefined ? forward(injectedPipeline) : handedOn;
     }
-    const result = track(triggerPipeline?.report(forwarded) ?? Promise.resolve({ ok: false }));
+    const result = track(
+      sent ?? triggerPipeline?.report(handled) ?? Promise.resolve({ ok: false }),
+    );
     // Once the pipeline settles: tell the lifecycle listener how the upload went. Guarded — observing a
     // report must never be able to break it. (The report handler's `after` is NOT here: it runs before
     // assembly, see `assembleReport`.)

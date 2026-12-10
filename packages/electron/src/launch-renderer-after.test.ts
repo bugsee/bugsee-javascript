@@ -98,6 +98,30 @@ describe('launchRenderer — ReportHandler.after on the injected renderer pipeli
     expect(posted.some((raw) => raw.includes('stop boom'))).toBe(false);
   });
 
+  // #336: the renderer's launch holds a logged report for one task (the crash of the same task may upgrade it).
+  it('with a LIVE session a logged report is held for one task, then posted to main', async () => {
+    const { client, posted, handshake } = await launchReal();
+    handshake();
+    const pending = client.logException(new Error('live boom'));
+    for (let i = 0; i < 50; i += 1) await Promise.resolve();
+    expect(posted.some((raw) => raw.includes('live boom'))).toBe(false); // held: one task has not passed
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posted.some((raw) => raw.includes('live boom'))).toBe(true);
+    expect(await pending).toEqual({ ok: true });
+    await client.stop();
+  });
+
+  it('with a LIVE session, logException then stop() posts the held report to main before stop() returns', async () => {
+    const { client, posted, handshake } = await launchReal();
+    handshake();
+    const pending = client.logException(new Error('stop live boom'));
+    const stopping = client.stop();
+    // Released by stop() and handed on in the same turn: posted before anything is awaited.
+    expect(posted.some((raw) => raw.includes('stop live boom'))).toBe(true);
+    await stopping;
+    expect(await pending).toEqual({ ok: true });
+  });
+
   it('a main control stop before the handshake also fails the held incident at once', async () => {
     const { client, control } = await launchReal();
     const pending = client.logException(new Error('ctl boom'));

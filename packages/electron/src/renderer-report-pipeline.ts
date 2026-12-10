@@ -81,6 +81,7 @@ export function createElectronRendererReportPipeline(
   // Incidents reported before the handshake: held (not dropped) so an early `logException` still reaches main.
   let queue: Array<{ request: ReportingRequest; resolve: (r: UploadResult) => void }> = [];
   let timer: unknown;
+  let abandoned = false; // abandon() was called: an incident still waiting for the handshake fails at once
   let abandonedEpoch = 0; // bumped by abandon(): a flush already running must stop posting
 
   // A throwing host `onError` must never strand held incidents or abort a flush.
@@ -123,6 +124,10 @@ export function createElectronRendererReportPipeline(
       if (options.canDeliver()) {
         return Promise.resolve(send(request));
       }
+      if (abandoned) {
+        // The client stopped (the core may only now hand over a logged report it held for one task): nothing will complete the handshake.
+        return Promise.resolve({ ok: false });
+      }
       if (queue.length >= maxQueued) {
         notify(
           new Error(
@@ -152,6 +157,7 @@ export function createElectronRendererReportPipeline(
       });
     },
     abandon(): void {
+      abandoned = true;
       abandonedEpoch++;
       if (timer !== undefined) {
         clearTimer(timer);

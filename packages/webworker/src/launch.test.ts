@@ -39,7 +39,7 @@ import {
   serializeBundle,
 } from '@bugsee/core';
 import { Severity } from '@bugsee/protocol';
-import { strFromU8, unzipSync } from '@bugsee/util';
+import { JSONStringify, strFromU8, unzipSync } from '@bugsee/util';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type BugseeWorkerLaunchOptions, launch } from './launch';
@@ -279,6 +279,31 @@ describe('launch — capture recovery (persist the rolling buffer)', () => {
     const headers = (session?.[1] as HttpRequestOptions).headers as Record<string, string>;
     expect(headers['x-app-token']).toBe('tok');
     expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain('user-agent');
+  });
+
+  // #336: a logged report waits one task before assembly (the crash of the same task may upgrade it). The task NEVER comes here
+  // (a MessageChannel that delivers nothing), so only the flush that ends every hold can send it.
+  it('a logged report waits for the next task, and a flush sends it (the one-task hold, #336)', async () => {
+    const posted: string[] = [];
+    vi.stubGlobal(
+      'MessageChannel',
+      class {
+        port1 = { onmessage: null, close: () => {} };
+        port2 = { postMessage: () => posted.push('posted'), close: () => {} };
+      },
+    );
+    try {
+      const transport = uploadTransport();
+      const client = track('tok', baseOptions({ transport }));
+      const pending = client.logException(new Error('held-worker'));
+      await vi.waitFor(() => expect(posted).toEqual(['posted']));
+      expect(findPut(transport)).toBeUndefined();
+      await client.flush();
+      expect(await pending).toEqual({ ok: true });
+      await vi.waitFor(() => expect(findPut(transport)).toBeDefined());
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([
@@ -918,6 +943,22 @@ describe('launch (webworker)', () => {
     s.emit('error', { error: new Error('worker uncaught') });
     await client.flush();
     expect(JSON.stringify(issueJson(transport))).toContain('worker uncaught');
+  });
+
+  it('catch + logException + rethrow in one task is ONE crash report: the detected crash upgrades the held logged report (#336)', async () => {
+    const transport = uploadTransport();
+    const s = fakeScope();
+    const client = track('tok', baseOptions({ transport, globalScope: s.scope }));
+    const error = new Error('rethrown-worker');
+    const pending = client.logException(error);
+    for (let i = 0; i < 50; i += 1) await Promise.resolve(); // WebKit: the queued microtasks run first
+    s.emit('error', { error });
+    await pending;
+    await client.flush();
+    const issues = transport.mock.calls.filter(([url]) => String(url).includes('/v2/issues'));
+    expect(issues).toHaveLength(1);
+    expect(JSONStringify(issueJson(transport))).toContain('rethrown-worker');
+    expect((issueJson(transport) as { type?: string }).type).toBe('crash');
   });
 
   it('detects an unhandledrejection on the worker scope → uploads an error report', async () => {

@@ -93,6 +93,7 @@ export {
   type NavigationSource,
   type NavigationType,
 } from './navigation-source';
+export { type NextTaskGlobals, nextTask } from './next-task';
 export {
   DEFAULT_REPORT_DIALOG_STRINGS,
   type ReportDialogOptions,

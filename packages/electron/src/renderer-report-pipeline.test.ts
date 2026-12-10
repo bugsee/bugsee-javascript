@@ -417,6 +417,23 @@ describe('createElectronRendererReportPipeline', () => {
       expect(posts).toEqual([]);
     });
 
+    it('a report that arrives AFTER abandon (a logged one the core held for a task) fails at once instead of waiting out the handshake', async () => {
+      const t = timers();
+      const { p, posted, errors } = pipeline({ canDeliver: () => false, ...t });
+      p.abandon();
+      expect(await p.report(request())).toEqual({ ok: false });
+      expect(t.pending).toEqual([]); // no handshake timer was armed for it
+      expect(posted).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it('a report after abandon is still posted when the session is live', async () => {
+      const { p, posted } = pipeline({ canDeliver: () => true });
+      p.abandon();
+      expect(await p.report(request())).toEqual({ ok: true });
+      expect(posted).toHaveLength(1);
+    });
+
     it('abandon with nothing held is a no-op', () => {
       const t = timers();
       const { p } = pipeline({ ...t });
