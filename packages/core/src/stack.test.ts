@@ -429,6 +429,11 @@ describe('parseV8Stack', () => {
       expect(parseLocation(input).file).toBe(`${input.slice(0, 4096)}…`);
     });
 
+    it('a clipped line with a bare `://` but no scheme before it has no open URL to drop', () => {
+      const input = `eval at :// ${'q'.repeat(5000)}`;
+      expect(parseLocation(input).file).toBe(`${input.slice(0, 4096)}…`);
+    });
+
     it('a clip AFTER the last URL ended (whitespace follows it) keeps everything before the cut', () => {
       const input = `eval at (https://x.com/a.js:1:2), <anonymous> ${'q'.repeat(5000)}`;
       const out = parseLocation(input).file ?? '';
@@ -1370,11 +1375,13 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
 
     it('a hostile long eval line is clipped before the fallback runs: its cost does not scale with the line length', () => {
       setStackAppRoot('/Users/jane/app');
+      const perfNow = (): number =>
+        (globalThis as unknown as { performance: { now(): number } }).performance.now();
       const time = (units: number): number => {
         const location = `eval at f (${'(/a) '.repeat(units)}`; // every `(/` is a candidate origin whose `)` never ends the wrapper
-        const started = performance.now();
+        const started = perfNow();
         parseLocation(location);
-        return performance.now() - started;
+        return perfNow() - started;
       };
       time(1000); // warm up
       const small = Math.max(time(2000), 1); // already over the clip
@@ -1382,6 +1389,16 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       // Unclipped, the fallback rescans up to 4096 characters from every `(` of the line (~300 ms here, 60x the small line); clipped,
       // both lines cost the same. A ratio, not a wall-clock bound: CI machines differ.
       expect(large).toBeLessThan(small * 6 + 20);
+    });
+
+    it('a clipped line keeps what the clip leaves intact: no origin, and a last origin that ended before the cut', () => {
+      setStackAppRoot('/Users/jane/app');
+      const none = `eval at ${'q'.repeat(5000)}`;
+      expect(parseLocation(none).file).toBe(`${none.slice(0, 4096)}…`);
+      const closed = `eval at f (/Users/jane/app/a.js:1:2), <anonymous> ${'q'.repeat(5000)}`;
+      const out = parseLocation(closed).file ?? '';
+      expect(out.startsWith('eval at f (./a.js:1:2), <anonymous> qqq')).toBe(true);
+      expect(out.endsWith('…')).toBe(true);
     });
 
     it('an origin longer than the clip is cut at it, marked, and never shipped unscrubbed', () => {
