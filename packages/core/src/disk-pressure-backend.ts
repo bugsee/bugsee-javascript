@@ -1,4 +1,5 @@
 import { type FileType, TraceName } from '@bugsee/protocol';
+import { MathFloor, MathMax, MathMin } from '@bugsee/util';
 import { createRecordSnapshot, groupByType } from './capture-snapshot';
 import type { ChunkBackend, FrozenPart, PartMeta, PartRef } from './chunk-backend';
 import type { CaptureSnapshot, StoredEntry } from './contracts';
@@ -243,7 +244,7 @@ export function withDiskPressure(
     if (pinned) {
       probeEvery =
         releasedAt !== undefined && ticks - releasedAt <= FLAP_WINDOW
-          ? Math.min(probeEvery * 2, MAX_PROBE_EVERY)
+          ? MathMin(probeEvery * 2, MAX_PROBE_EVERY)
           : 1;
       nextProbeAt = ticks + probeEvery;
       probeReported = false;
@@ -274,7 +275,7 @@ export function withDiskPressure(
         try {
           durable.probeWrite(
             currentRef,
-            Math.min(Math.max(largestRecent, PROBE_MIN_BYTES), FILE_PROBE_MAX_BYTES),
+            MathMin(MathMax(largestRecent, PROBE_MIN_BYTES), FILE_PROBE_MAX_BYTES),
           );
         } catch (error) {
           // Only a part that has NO meta is re-created by the next durable write; any other failure (the padding itself
@@ -288,7 +289,7 @@ export function withDiskPressure(
       }
       // A throwaway part: a data record, then its removal (a buffered writer flushes on the way out).
       const ref: PartRef = { generation: durable.generation, number: PROBE_PART };
-      const size = Math.min(Math.max(largestRecent, PROBE_MIN_BYTES), PROBE_MAX_BYTES);
+      const size = MathMin(MathMax(largestRecent, PROBE_MIN_BYTES), PROBE_MAX_BYTES);
       durable.openPart(ref, 0);
       durable.appendEntry(ref, { type: 'log', timestamp: 0, serialized: 'x'.repeat(size) });
       durable.removePart(ref);
@@ -380,7 +381,7 @@ export function withDiskPressure(
         const timeout = new Promise<never>((_, reject) => {
           timer = timers.setTimeout(
             () => reject(overran),
-            degraded ? Math.min(DEGRADED_READ_TIMEOUT_MS, backstopMs) : backstopMs,
+            degraded ? MathMin(DEGRADED_READ_TIMEOUT_MS, backstopMs) : backstopMs,
           );
           timer.unref?.(); // never hold a process open for a read
         });
@@ -477,7 +478,7 @@ export function withDiskPressure(
 
     appendEntry(ref: PartRef, record: StoredEntry): number {
       const state = parts.get(keyOf(ref)) as PartState;
-      largestRecent = Math.max(largestRecent, record.serialized.length);
+      largestRecent = MathMax(largestRecent, record.serialized.length);
       if (persists(record)) {
         try {
           ensureOpened(ref, state);
@@ -528,7 +529,7 @@ export function withDiskPressure(
       lastTickEnd = end;
       ticks += 1;
       if (ticks % 60 === 0) {
-        largestRecent = Math.floor(largestRecent / 2);
+        largestRecent = MathFloor(largestRecent / 2);
       }
       // The probe is DUE now but runs once the NEXT part has opened (see openPart): this part is being closed, and
       // padding it would leave a file open (and a meta saying it never ended) that nothing would ever seal.

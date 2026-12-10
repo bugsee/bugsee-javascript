@@ -4,6 +4,7 @@ import {
   type ReportMarker,
   type ReportMarkerStore,
 } from '@bugsee/core';
+import { JSONParse, JSONStringify } from '@bugsee/util';
 import type { AsyncBlobStore, BlobLoad } from './idb';
 
 // The durable ReportMarkerStore for browser capture recovery (the detected-incident gap). Core's
@@ -33,9 +34,9 @@ export interface MarkerHydration {
 }
 
 const encode = (marker: ReportMarker): Uint8Array =>
-  new TextEncoder().encode(JSON.stringify(marker));
+  new TextEncoder().encode(JSONStringify(marker));
 const decode = (bytes: Uint8Array): ReportMarker =>
-  JSON.parse(new TextDecoder().decode(bytes)) as ReportMarker;
+  JSONParse(new TextDecoder().decode(bytes)) as ReportMarker;
 
 /**
  * Adapt an async {@link AsyncBlobStore} to the sync {@link ReportMarkerStore} contract. The mirror
@@ -78,7 +79,7 @@ export function createPersistentReportMarkerStore(
         marker = decode(bytes);
         if (typeof marker?.request !== 'object' || marker.request === null) {
           throw new Error(
-            `Bugsee: purged a report marker that holds no request: ${JSON.stringify(id)}`,
+            `Bugsee: purged a report marker that holds no request: ${JSONStringify(id)}`,
           );
         }
       } catch (error) {
@@ -128,7 +129,7 @@ export function createPersistentReportMarkerStore(
       // Stored only under a plain token: a marker without an id (or a shared one) could never be told apart, nor removed.
       if (!isReportId(id)) {
         throw new Error(
-          `Bugsee: a report marker needs an id that is a plain token, not ${JSON.stringify(id) ?? 'undefined'}`,
+          `Bugsee: a report marker needs an id that is a plain token, not ${JSONStringify(id) ?? 'undefined'}`,
         );
       }
       touched.add(id);

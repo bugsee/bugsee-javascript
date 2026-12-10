@@ -1,3 +1,5 @@
+import { MathAbs, MathSqrt, MathTan, NumberIsFinite } from '@bugsee/util';
+
 // Stylus orientation for pen input: `altitudeAngle` / `azimuthAngle`, in radians, with iOS's names and
 // conventions (`UITouch.altitudeAngle` / `azimuthAngle(in:)`) — which Pointer Events Level 3 shares, so a
 // browser's own values pass straight through:
@@ -22,7 +24,7 @@ export interface PenOrientationLike {
 }
 
 const inRange = (value: unknown, min: number, max: number): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+  typeof value === 'number' && NumberIsFinite(value) && value >= min && value <= max;
 
 /**
  * `tiltX`/`tiltY` (degrees, −90..90) → altitude/azimuth (radians). A transcription of the Pointer Events
@@ -32,7 +34,7 @@ const inRange = (value: unknown, min: number, max: number): value is number =>
 export function tiltToSpherical(tiltX: number, tiltY: number): PenAngles {
   const tiltXrad = (tiltX * Math.PI) / 180;
   const tiltYrad = (tiltY * Math.PI) / 180;
-  const flat = Math.abs(tiltX) === 90 || Math.abs(tiltY) === 90;
+  const flat = MathAbs(tiltX) === 90 || MathAbs(tiltY) === 90;
 
   let azimuthAngle = 0;
   if (tiltX === 0) {
@@ -41,15 +43,15 @@ export function tiltToSpherical(tiltX: number, tiltY: number): PenAngles {
   } else if (tiltY === 0) {
     if (tiltX < 0) azimuthAngle = Math.PI;
   } else if (!flat) {
-    azimuthAngle = Math.atan2(Math.tan(tiltYrad), Math.tan(tiltXrad));
+    azimuthAngle = Math.atan2(MathTan(tiltYrad), MathTan(tiltXrad));
     if (azimuthAngle < 0) azimuthAngle += TWO_PI;
   }
 
   let altitudeAngle: number;
   if (flat) altitudeAngle = 0;
-  else if (tiltX === 0) altitudeAngle = HALF_PI - Math.abs(tiltYrad);
-  else if (tiltY === 0) altitudeAngle = HALF_PI - Math.abs(tiltXrad);
-  else altitudeAngle = Math.atan(1 / Math.sqrt(Math.tan(tiltXrad) ** 2 + Math.tan(tiltYrad) ** 2));
+  else if (tiltX === 0) altitudeAngle = HALF_PI - MathAbs(tiltYrad);
+  else if (tiltY === 0) altitudeAngle = HALF_PI - MathAbs(tiltXrad);
+  else altitudeAngle = Math.atan(1 / MathSqrt(MathTan(tiltXrad) ** 2 + MathTan(tiltYrad) ** 2));
 
   return { altitudeAngle, azimuthAngle };
 }

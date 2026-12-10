@@ -1,3 +1,4 @@
+import { ObjectAssign } from '@bugsee/util';
 import type { HttpRequestOptions, HttpResponse, HttpTransport } from './transport';
 
 /**
@@ -12,6 +13,6 @@ export function withTransportHeaders(
   const wrapped = (url: string, options: HttpRequestOptions = {}): Promise<HttpResponse> =>
     transport(url, { ...options, headers: { ...options.headers, ...headers } });
   return transport.acceptsBundleBody === true
-    ? Object.assign(wrapped, { acceptsBundleBody: true as const })
+    ? ObjectAssign(wrapped, { acceptsBundleBody: true as const })
     : wrapped;
 }

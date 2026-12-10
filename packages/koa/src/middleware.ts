@@ -5,7 +5,7 @@ import {
   runServerRequest,
   type ServerInstrumentOptions,
 } from '@bugsee/node';
-import { randomId, readCallerOptions } from '@bugsee/util';
+import { ArrayIsArray, randomId, readCallerOptions } from '@bugsee/util';
 
 // The Koa adapter.
 // Koa is a PEER (structural types only). A single middleware over the shared server-instrumentation core:
@@ -50,7 +50,7 @@ const headerValue = (
   lowercaseName: string,
 ): string | undefined => {
   const value = headers[lowercaseName];
-  return Array.isArray(value) ? value[0] : value;
+  return ArrayIsArray(value) ? value[0] : value;
 };
 
 const matchedRoute = (ctx: KoaContextLike): string => ctx._matchedRoute || ctx.path;

@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import type { RegistrationVerifier } from '@bugsee/core';
+import { MathMin } from '@bugsee/util';
 import { resolveFramePath } from './source-context';
 
 // #185. Under `--enable-source-maps` a debug-ID registration's top frame may have been mapped to an ORIGINAL file
@@ -34,7 +35,7 @@ function readTail(path: string): string {
   const fd = openSync(path, 'r');
   try {
     const { size } = fstatSync(fd);
-    const length = Math.min(size, TAIL_BYTES);
+    const length = MathMin(size, TAIL_BYTES);
     const buffer = Buffer.alloc(length);
     readSync(fd, buffer, 0, length, size - length);
     return buffer.toString('utf8');

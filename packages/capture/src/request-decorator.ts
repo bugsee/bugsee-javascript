@@ -1,3 +1,4 @@
+import { ObjectEntries } from '@bugsee/util';
 // The interception-transformer seam. A capture
 // interceptor is OBSERVE-ONLY on its own; a request decorator is the explicit, opt-in way the data it
 // pipes through may be altered — today, adding headers to an outgoing request (the OTel `traceparent`
@@ -65,7 +66,7 @@ function additionsOf(
     if (out === null || typeof out !== 'object') {
       return undefined;
     }
-    entries = Object.entries(out);
+    entries = ObjectEntries(out);
   } catch {
     return undefined;
   }

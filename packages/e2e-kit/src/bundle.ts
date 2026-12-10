@@ -16,7 +16,14 @@
 // unit tests (bundle.test.ts), run in CI by the `test:unit` task — an assertion library that cannot fail is
 // precisely the theater this work removes, so every assertion has a negative test.
 import type { ManifestJson } from '@bugsee/protocol';
-import { gunzipSync, strFromU8, unzipSync } from '@bugsee/util';
+import {
+  gunzipSync,
+  JSONParse,
+  ObjectEntries,
+  ObjectKeys,
+  strFromU8,
+  unzipSync,
+} from '@bugsee/util';
 
 /** The subset of the mock collector this library needs — keeps it usable from every harness. */
 export interface UploadsSource {
@@ -41,7 +48,7 @@ export interface ParsedBundle {
 const STRUCTURAL_FILES = new Set(['request.json', 'manifest.json', 'apptoken']);
 
 const parseMaybe = <T>(bytes: Uint8Array | undefined): T | undefined =>
-  bytes === undefined ? undefined : (JSON.parse(strFromU8(bytes)) as T);
+  bytes === undefined ? undefined : (JSONParse(strFromU8(bytes)) as T);
 
 /** Unzip every captured upload and parse its root JSON files, preserving arrival order. */
 export function parseBundles(source: UploadsSource): ParsedBundle[] {
@@ -63,10 +70,10 @@ export function parseBundles(source: UploadsSource): ParsedBundle[] {
 export function readJson<T>(bundle: ParsedBundle, filename: string): T {
   const bytes = bundle.files[filename];
   if (bytes === undefined) {
-    const present = Object.keys(bundle.files).sort().join(', ');
+    const present = ObjectKeys(bundle.files).sort().join(', ');
     throw new Error(`bundle ${bundle.issueId}: no file "${filename}". Present: ${present}`);
   }
-  return JSON.parse(strFromU8(bytes)) as T;
+  return JSONParse(strFromU8(bytes)) as T;
 }
 
 /**
@@ -106,7 +113,7 @@ export function assertBundleIntegrity(bundle: ParsedBundle): void {
     if (bytes.length === 0) problems.push(`declared file is empty: ${entry.filename}`);
   }
 
-  for (const name of Object.keys(bundle.files)) {
+  for (const name of ObjectKeys(bundle.files)) {
     if (STRUCTURAL_FILES.has(name) || name.endsWith('/')) continue;
     if (!declared.has(name)) problems.push(`present in zip but not declared in manifest: ${name}`);
   }
@@ -183,7 +190,7 @@ export function assertNoSecrets(bundle: ParsedBundle, secrets: readonly string[]
   }
 
   const leaks: string[] = [];
-  for (const [name, bytes] of Object.entries(bundle.files)) {
+  for (const [name, bytes] of ObjectEntries(bundle.files)) {
     if (isStructuralAppToken(name) || name.endsWith('/')) continue;
     // Decode leniently: binary payloads still surface ASCII substrings, which is what a leak looks like.
     let text: string;

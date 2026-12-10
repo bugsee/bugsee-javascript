@@ -1,3 +1,4 @@
+import { ObjectEntries } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { RecordChildSpanOptions, Span, SpanStatus, Transaction } from './span';
 
@@ -79,7 +80,7 @@ export function createPerformanceFacade(
       if (api === undefined) return createNoopTransaction(name, operation);
       const transaction = api.startTransaction({ name, operation });
       if (attributes !== undefined) {
-        for (const [key, value] of Object.entries(attributes)) transaction.setAttribute(key, value);
+        for (const [key, value] of ObjectEntries(attributes)) transaction.setAttribute(key, value);
       }
       return transaction;
     },

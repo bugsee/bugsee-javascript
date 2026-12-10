@@ -2,7 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { readFileBytes } from '@bugsee/node-utils';
-import { strFromU8 } from '@bugsee/util';
+import { JSONParse, strFromU8 } from '@bugsee/util';
 import type { InstanceOwner } from './instance-layout';
 
 // Liveness detection for multi-instance recovery. Java's
@@ -48,7 +48,7 @@ export function readOwner(ownerFile: string): InstanceOwner | undefined {
     return undefined;
   }
   try {
-    const owner = JSON.parse(strFromU8(bytes)) as InstanceOwner;
+    const owner = JSONParse(strFromU8(bytes)) as InstanceOwner;
     return typeof owner?.pid === 'number' ? owner : undefined;
   } catch {
     return undefined;

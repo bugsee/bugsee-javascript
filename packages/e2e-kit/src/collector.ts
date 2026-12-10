@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 // the harness and the contract cannot drift. Mirrors how webview-conformance.e2e.ts consumes
 // packages/webview/bridge-protocol.schema.json.
 import uploadContract from '@bugsee/protocol/upload-contract.schema.json' with { type: 'json' };
-import { strFromU8, unzipSync } from '@bugsee/util';
+import { JSONParse, JSONStringify, strFromU8, unzipSync } from '@bugsee/util';
 import { Ajv, type ValidateFunction } from 'ajv';
 
 // Compiled once. `strict: false` because the schema uses `definitions` + a top-level oneOf purely as a
@@ -115,7 +115,7 @@ const corsHeaders = (): Record<string, string> => ({
 });
 
 const sendJson = (res: ServerResponse, status: number, payload: unknown): void => {
-  const body = Buffer.from(JSON.stringify(payload));
+  const body = Buffer.from(JSONStringify(payload));
   res.writeHead(status, { 'content-type': 'application/json', ...corsHeaders() });
   res.end(body);
 };
@@ -126,7 +126,7 @@ export async function startMockCollector(): Promise<MockCollector> {
   const check = (where: ContractViolation['where'], definition: string, value: unknown): void => {
     const validate = validator(definition);
     if (!validate(value)) {
-      violations.push({ where, errors: JSON.stringify(validate.errors, null, 2) });
+      violations.push({ where, errors: JSONStringify(validate.errors, null, 2) });
     }
   };
   const sessions: Array<Record<string, unknown>> = [];
@@ -160,7 +160,7 @@ export async function startMockCollector(): Promise<MockCollector> {
       try {
         if (method === 'POST' && url.endsWith('/v2/sessions')) {
           const body = await readBody(req);
-          const session = JSON.parse(Buffer.from(body).toString('utf8')) as Record<string, unknown>;
+          const session = JSONParse(Buffer.from(body).toString('utf8')) as Record<string, unknown>;
           sessions.push(session);
           // The session body NESTS the envelope under `environment` — it is not the envelope itself.
           // (Verified against the real payload: an earlier version of this check validated the whole
@@ -173,7 +173,7 @@ export async function startMockCollector(): Promise<MockCollector> {
         }
         if (method === 'POST' && url.endsWith('/v2/issues')) {
           const body = await readBody(req);
-          const issue = JSON.parse(Buffer.from(body).toString('utf8')) as Record<string, unknown>;
+          const issue = JSONParse(Buffer.from(body).toString('utf8')) as Record<string, unknown>;
           issues.push(issue);
           check('issue', 'requestJson', issue);
           issueSeq += 1;
@@ -200,7 +200,7 @@ export async function startMockCollector(): Promise<MockCollector> {
           try {
             const files = unzipSync(body) as Record<string, Uint8Array>;
             const parse = (n: string): unknown =>
-              files[n] === undefined ? undefined : JSON.parse(strFromU8(files[n] as Uint8Array));
+              files[n] === undefined ? undefined : JSONParse(strFromU8(files[n] as Uint8Array));
             const manifest = parse('manifest.json');
             if (manifest !== undefined) check('manifest', 'manifestJson', manifest);
             const request = parse('request.json');
@@ -228,7 +228,7 @@ export async function startMockCollector(): Promise<MockCollector> {
         }
         if (method === 'POST' && url.endsWith('/v2/performance/transactions')) {
           const body = await readBody(req);
-          const batch = JSON.parse(Buffer.from(body).toString('utf8')) as {
+          const batch = JSONParse(Buffer.from(body).toString('utf8')) as {
             transactions?: Array<Record<string, unknown>>;
           };
           transactions.push(...(batch.transactions ?? []));
@@ -238,9 +238,7 @@ export async function startMockCollector(): Promise<MockCollector> {
         if (method === 'POST' && url.endsWith('/v1/traces')) {
           // OTLP/HTTP-JSON. A real collector answers with an (empty) ExportTraceServiceResponse.
           const body = await readBody(req);
-          otlpTraces.push(
-            JSON.parse(Buffer.from(body).toString('utf8')) as Record<string, unknown>,
-          );
+          otlpTraces.push(JSONParse(Buffer.from(body).toString('utf8')) as Record<string, unknown>);
           sendJson(res, 200, {});
           return;
         }

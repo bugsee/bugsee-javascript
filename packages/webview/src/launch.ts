@@ -72,7 +72,14 @@ import {
   setCarrierStatus,
 } from '@bugsee/core';
 import { BugseeOption, TraceName } from '@bugsee/protocol';
-import { randomId, withGuardedOnError } from '@bugsee/util';
+import {
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectFreeze,
+  ObjectKeys,
+  randomId,
+  withGuardedOnError,
+} from '@bugsee/util';
 import { mintControlToken } from './control-token';
 import { createHostBridge, type HostBridgeTransport } from './host-bridge';
 import { createHostBridgeCaptureStore } from './host-bridge-capture-store';
@@ -417,12 +424,12 @@ function bridgeSlotFor(
     installed: false,
     auth: { authenticated: false },
   };
-  const api = Object.freeze({
+  const api = ObjectFreeze({
     control: (raw: string): void => slot.session.control(raw),
     snapshot: (): string => slot.session.snapshot(),
   });
   try {
-    Object.defineProperty(global, '__bugsee_bridge', {
+    ObjectDefineProperty(global, '__bugsee_bridge', {
       value: api,
       writable: false,
       configurable: false,
@@ -475,10 +482,10 @@ export function launch(appToken: string, options: BugseeWebViewLaunchOptions = {
   >;
   // A null-prototype bag: nothing planted on `Object.prototype` (a data property OR an accessor, and the
   // non-seam options `controlNonce` / `lifecycleEventsListener` too) can be inherited into the launch.
-  const safe: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  const safe: Record<string, unknown> = ObjectCreate(null) as Record<string, unknown>;
   // Guarded (round 20): a list that cannot be taken (a revoked Proxy) is no options, and an option that cannot be read is left out.
   try {
-    for (const key of Object.keys(given)) {
+    for (const key of ObjectKeys(given)) {
       if (PAGE_STRIPPED_SEAMS.includes(key)) continue;
       try {
         safe[key] = given[key];

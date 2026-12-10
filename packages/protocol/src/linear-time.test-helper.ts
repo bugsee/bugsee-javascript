@@ -1,3 +1,4 @@
+import { MathCeil, MathFloor, MathMax, MathMin, MathRound } from '@bugsee/util';
 import { expect } from 'vitest';
 
 /**
@@ -198,10 +199,10 @@ export const timePerCall = (
     if (iterations >= maxIterations) {
       break;
     }
-    iterations = Math.min(
+    iterations = MathMin(
       maxIterations,
       elapsed > 0
-        ? Math.max(iterations + 1, Math.ceil(iterations * (minSampleMs / elapsed)))
+        ? MathMax(iterations + 1, MathCeil(iterations * (minSampleMs / elapsed)))
         : iterations * 8,
     );
   }
@@ -249,9 +250,9 @@ export const measurePairs = (
       // Per-call cost of the large side; when it already exceeds the floor it ran ONCE, so this is also
       // how long that single sample lasted.
       const largeCost = timePerCall(work.large, clock);
-      slot.large = Math.min(slot.large, largeCost);
-      const matched = Math.min(MATCHED_SAMPLE_CAP_MS, Math.max(MIN_SAMPLE_MS, largeCost));
-      slot.small = Math.min(slot.small, timePerCall(work.small, clock, matched));
+      slot.large = MathMin(slot.large, largeCost);
+      const matched = MathMin(MATCHED_SAMPLE_CAP_MS, MathMax(MIN_SAMPLE_MS, largeCost));
+      slot.small = MathMin(slot.small, timePerCall(work.small, clock, matched));
     });
   }
   return best;
@@ -330,7 +331,7 @@ export const settleLinearity = (measure: () => Reading): Reading => {
     }
   }
   const sorted = [...results].sort((a, b) => a.verdict - b.verdict);
-  return sorted[Math.floor((sorted.length - 1) / 2)] as Reading;
+  return sorted[MathFloor((sorted.length - 1) / 2)] as Reading;
 };
 
 /**
@@ -379,8 +380,8 @@ export const controlFor = <T>(
   reference: (input: string) => void = referenceWork,
 ): SizedWork => {
   if (benign === undefined) {
-    const small = 'a'.repeat(Math.round(size / SIZE_SEPARATION));
-    const large = 'a'.repeat(Math.round(size));
+    const small = 'a'.repeat(MathRound(size / SIZE_SEPARATION));
+    const large = 'a'.repeat(MathRound(size));
     return { small: () => reference(small), large: () => reference(large) };
   }
   const small = benign(size / SIZE_SEPARATION);

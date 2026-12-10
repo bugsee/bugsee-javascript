@@ -1,3 +1,4 @@
+import { MathFloor, NumberIsFinite } from '@bugsee/util';
 // Wire units. The environment envelope's memory/disk figures are BINARY MEGABYTES on
 // every Bugsee SDK — Android's EnvironmentInfoProvider divides the raw byte count by 1024/1024 before
 // putting `platform.memory_total`/`memory_free` on the wire, and the viewer renders those fields by
@@ -12,8 +13,8 @@
  * NaN (which serializes to null and renders as a blank row) or a negative memory figure on the wire.
  */
 export function bytesToMegabytes(bytes: number): number {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
+  if (!NumberIsFinite(bytes) || bytes <= 0) {
     return 0;
   }
-  return Math.floor(bytes / 1024 / 1024);
+  return MathFloor(bytes / 1024 / 1024);
 }

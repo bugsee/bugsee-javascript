@@ -1,3 +1,4 @@
+import { ObjectCreate, ObjectEntries } from '@bugsee/util';
 // SDK option-key translation for `environment.sdk.options`. The mobile
 // contract uses colon-separated keys on the wire; SDK option keys are dotted, so dots become
 // colons. Applied only inside `environment.sdk.options`.
@@ -18,8 +19,8 @@ export function optionKeyFromWire(key: string): string {
  * corrupt a prototype.
  */
 export function optionsToWire<V>(options: Record<string, V>): Record<string, V> {
-  const out = Object.create(null) as Record<string, V>;
-  for (const [key, value] of Object.entries(options)) {
+  const out = ObjectCreate(null) as Record<string, V>;
+  for (const [key, value] of ObjectEntries(options)) {
     out[optionKeyToWire(key)] = value;
   }
   return out;

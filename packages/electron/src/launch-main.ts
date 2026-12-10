@@ -112,6 +112,7 @@ import type { CrashpadSessionMarker } from '@bugsee/core';
 import { TraceName } from '@bugsee/protocol';
 import { createReplayStreamEncoder } from '@bugsee/replay/stream-encoder';
 import {
+  NumberIsFinite,
   readCallerOptions,
   reportGuarded,
   reportOncePerMessage,
@@ -265,7 +266,7 @@ function ownerResolver(
   const fromWebContents = resolve;
   const idOf = (win: unknown): number | undefined => {
     const id = (win as { id?: unknown } | null | undefined)?.id;
-    return typeof id === 'number' && Number.isFinite(id) ? id : undefined;
+    return typeof id === 'number' && NumberIsFinite(id) ? id : undefined;
   };
   return (sender) =>
     idOf(fromWebContents(sender)) ??

@@ -1,4 +1,5 @@
 import type { FileType } from '@bugsee/protocol';
+import { JSONParse, JSONStringify } from '@bugsee/util';
 import type { CaptureDataEntry, CaptureEntryFactory } from './contracts';
 
 // The default JSON CaptureDataEntry (Android BugseeCaptureDataEntryBase parity). serialize() encodes
@@ -22,11 +23,11 @@ export class CaptureDataEntryBase implements CaptureDataEntry {
   lane?: string;
 
   serialize(): string {
-    return JSON.stringify({ timestamp: this.timestamp, data: this.data });
+    return JSONStringify({ timestamp: this.timestamp, data: this.data });
   }
 
   deserialize(serialized: string): void {
-    const parsed = JSON.parse(serialized) as { timestamp: number; data: unknown };
+    const parsed = JSONParse(serialized) as { timestamp: number; data: unknown };
     this.timestamp = parsed.timestamp;
     this.data = parsed.data;
   }

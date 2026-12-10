@@ -1,4 +1,12 @@
 import type { Clock } from '@bugsee/core';
+import {
+  ArrayFrom,
+  MathFloor,
+  MathMax,
+  MathRound,
+  ObjectFromEntries,
+  ObjectKeys,
+} from '@bugsee/util';
 
 // The APM Span/Transaction model (Android-canonical: contracts/performance/{Span,Transaction,SpanStatus}).
 // Runtime-portable (no DOM/process); timing comes from the injected core Clock — wallNow() anchors the
@@ -131,13 +139,13 @@ const randomBytes = (n: number): Uint8Array => {
     return bytes;
   }
   for (let i = 0; i < n; i++) {
-    bytes[i] = Math.floor(Math.random() * 256);
+    bytes[i] = MathFloor(Math.random() * 256);
   }
   return bytes;
 };
 
 const toHex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  ArrayFrom(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 /** A random 16-byte (32 hex char) trace id. */
 export const defaultTraceId = (): string => toHex(randomBytes(16));
@@ -237,9 +245,9 @@ class SpanImpl implements Span {
       status: 'OK',
       startTimestampMs: options.startTimestampMs,
       endTimestampMs: options.endTimestampMs,
-      durationNanos: Math.max(
+      durationNanos: MathMax(
         0,
-        Math.round((options.endTimestampMs - options.startTimestampMs) * 1_000_000),
+        MathRound((options.endTimestampMs - options.startTimestampMs) * 1_000_000),
       ),
     };
     if (options.description !== undefined) wire.description = options.description;
@@ -247,7 +255,7 @@ class SpanImpl implements Span {
       this.env.deviceId !== undefined && options.attributes?.device_id === undefined
         ? { device_id: this.env.deviceId, ...options.attributes }
         : options.attributes;
-    if (attributes !== undefined && Object.keys(attributes).length > 0) {
+    if (attributes !== undefined && ObjectKeys(attributes).length > 0) {
       wire.attributes = attributes;
     }
     this.env.spans.push(new RecordedSpan(wire));
@@ -268,7 +276,7 @@ class SpanImpl implements Span {
     return this.#description;
   }
   getAttributes(): Record<string, unknown> {
-    return Object.fromEntries(this.#attributes);
+    return ObjectFromEntries(this.#attributes);
   }
   isFinished(): boolean {
     return this.#finished;
@@ -279,9 +287,9 @@ class SpanImpl implements Span {
     this.#endTimestampMs = this.env.clock.wallNow();
     // Clamp to >=0: monotonicNow() falls back to the non-monotonic Date.now() on some runtimes, where a
     // backwards adjustment could otherwise put a negative duration on the wire.
-    this.#durationNanos = Math.max(
+    this.#durationNanos = MathMax(
       0,
-      Math.round((this.env.clock.monotonicNow() - this.#startMono) * 1_000_000),
+      MathRound((this.env.clock.monotonicNow() - this.#startMono) * 1_000_000),
     );
     this.#finished = true;
   }
@@ -298,7 +306,7 @@ class SpanImpl implements Span {
     if (this.#description !== undefined) wire.description = this.#description;
     if (this.#endTimestampMs !== undefined) wire.endTimestampMs = this.#endTimestampMs;
     if (this.#durationNanos !== undefined) wire.durationNanos = this.#durationNanos;
-    if (this.#attributes.size > 0) wire.attributes = Object.fromEntries(this.#attributes);
+    if (this.#attributes.size > 0) wire.attributes = ObjectFromEntries(this.#attributes);
     return wire;
   }
 }

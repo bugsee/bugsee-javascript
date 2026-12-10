@@ -1,4 +1,5 @@
 import type { CrashpadSessionMarker, HarvestedDump, HarvestedDumps } from '@bugsee/core';
+import { NumberIsFinite } from '@bugsee/util';
 
 // Renderer killed before it could report anything
 //
@@ -177,7 +178,7 @@ export function createRendererGoneHandler(
           reason: details.reason,
           windowId,
           // a finite number only (round 22): the details arrive through the app's own emitter
-          ...(typeof exitCode === 'number' && Number.isFinite(exitCode) ? { exitCode } : {}),
+          ...(typeof exitCode === 'number' && NumberIsFinite(exitCode) ? { exitCode } : {}),
         };
         const source = options.source;
         if (marker === undefined || source === undefined || !DUMP_REASONS.has(details.reason)) {

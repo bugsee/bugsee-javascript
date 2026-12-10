@@ -7,6 +7,7 @@ import {
   optionsToWire,
   type RuntimeType,
 } from '@bugsee/protocol';
+import { MathFloor, NumberIsFinite, ObjectKeys } from '@bugsee/util';
 
 // Builds the environment envelope for Node from process/os. System reads go through an
 // injectable SystemProbe so the mapping is testable deterministically; realSystemProbe is the
@@ -104,7 +105,7 @@ export function sanitizeHardwareGpu(raw: unknown): HardwareGpu | undefined {
     const cap = key === 'gl_extensions' ? MAX_GPU_EXTENSIONS_CHARS : MAX_GPU_FIELD_CHARS;
     gpu[key] = text.length > cap ? text.slice(0, cap) : text;
   }
-  return Object.keys(gpu).length > 0 ? gpu : undefined;
+  return ObjectKeys(gpu).length > 0 ? gpu : undefined;
 }
 
 // Reads the extras LIVE; never throws (a throwing extra is reported and contributes nothing).
@@ -165,8 +166,8 @@ export function osPlatformToWire(osPlatform: string): string {
 
 // `app.uptime_s`: whole seconds, absent (never 0) when the platform could not say.
 function uptimeField(seconds: number | undefined): { uptime_s?: number } {
-  return seconds !== undefined && Number.isFinite(seconds) && seconds >= 0
-    ? { uptime_s: Math.floor(seconds) }
+  return seconds !== undefined && NumberIsFinite(seconds) && seconds >= 0
+    ? { uptime_s: MathFloor(seconds) }
     : {};
 }
 

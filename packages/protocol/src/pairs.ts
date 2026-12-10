@@ -1,3 +1,4 @@
+import { MathMax, MathMin } from '@bugsee/util';
 import { isSensitiveKey, REDACTED_URL_ENCODED } from './sensitive';
 
 // The shared `key=value&key=value` scanner (Android
@@ -85,8 +86,8 @@ export function redactSensitivePairs(
   // out-of-range `start` spun forever. A SYNCHRONOUS infinite loop is unrecoverable — it wedged the test
   // runner through `--testTimeout`, and in the capture path it would hang the host application with no
   // watchdog able to interrupt it. NaN falls out through the `pos < end` comparison, which is false.
-  let pos = Math.max(0, start);
-  const stop = Math.min(input.length, end);
+  let pos = MathMax(0, start);
+  const stop = MathMin(input.length, end);
 
   while (pos < stop) {
     let eq = -1;

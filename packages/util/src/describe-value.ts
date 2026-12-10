@@ -1,3 +1,5 @@
+import { ArrayIsArray, JSONStringify } from './intrinsics';
+
 const MAX_STRING = 60;
 
 /**
@@ -9,7 +11,7 @@ export function describeValue(value: unknown): string {
   try {
     switch (typeof value) {
       case 'string':
-        return JSON.stringify(
+        return JSONStringify(
           value.length > MAX_STRING ? `${value.slice(0, MAX_STRING - 3)}...` : value,
         );
       case 'bigint':
@@ -22,7 +24,7 @@ export function describeValue(value: unknown): string {
         if (value === null) {
           return 'null';
         }
-        return Array.isArray(value)
+        return ArrayIsArray(value)
           ? `array(${value.length})`
           : Object.prototype.toString.call(value);
       default:

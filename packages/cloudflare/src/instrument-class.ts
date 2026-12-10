@@ -1,4 +1,9 @@
 import {
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetOwnPropertyNames,
+} from '@bugsee/util';
+import {
   type AttributeValue,
   type Bugsee,
   type EdgeExecutionContext,
@@ -37,11 +42,11 @@ const NON_RPC_NAMES = new Set(['constructor', 'dup', 'connect']);
 /** The arbitrary (RPC) method names on a class prototype: own functions, minus the constructor / reserved names
  *  + the methods already instrumented as lifecycle. */
 function rpcMethodNames(prototype: object, alreadyInstrumented: Set<string>): string[] {
-  return Object.getOwnPropertyNames(prototype).filter((name) => {
+  return ObjectGetOwnPropertyNames(prototype).filter((name) => {
     if (NON_RPC_NAMES.has(name) || alreadyInstrumented.has(name)) {
       return false;
     }
-    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+    const descriptor = ObjectGetOwnPropertyDescriptor(prototype, name);
     return typeof descriptor?.value === 'function'; // a plain method, not a getter/setter
   });
 }
@@ -118,7 +123,7 @@ export function instrumentEdgeClass<C extends AnyClass>(
       continue; // the method isn't defined on this class (e.g. no `alarm`) → nothing to wrap
     }
     const method = original as (...methodArgs: unknown[]) => unknown;
-    Object.defineProperty(Instrumented.prototype, name, {
+    ObjectDefineProperty(Instrumented.prototype, name, {
       // A function expression, not an arrow: `this` must be the instance the call was dispatched on.
       value: function instrumentedMethod(this: object, ...methodArgs: unknown[]): unknown {
         const state = instances.get(this);

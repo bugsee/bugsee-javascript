@@ -1,5 +1,5 @@
 import type { CaptureStore, Scheduler } from '@bugsee/core';
-import { reportGuarded } from '@bugsee/util';
+import { ReflectGet, reportGuarded } from '@bugsee/util';
 
 // workerd refuses timers (and random values, and I/O) in GLOBAL scope — "Disallowed operation called within
 // global scope" — and the Nuxt / SvelteKit / Astro edge adapters launch the SDK at module scope. The
@@ -149,7 +149,7 @@ export function createDeferredTimers(
 export function retryOnAdd(store: CaptureStore, hook: () => void): CaptureStore {
   return new Proxy(store, {
     get(target, property) {
-      const value: unknown = Reflect.get(target, property, target);
+      const value: unknown = ReflectGet(target, property, target);
       if (property === 'add') {
         return (record: Parameters<CaptureStore['add']>[0]): void => {
           hook();

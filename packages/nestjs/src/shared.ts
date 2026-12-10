@@ -7,6 +7,7 @@ import {
 } from '@bugsee/node';
 import type { PerformanceApi } from '@bugsee/performance';
 import { sanitizeUrl } from '@bugsee/protocol';
+import { ArrayIsArray } from '@bugsee/util';
 
 // Shared foundation for the @bugsee/nestjs seams (context middleware + interceptor + filter), over the
 // per-request context foundation. NestJS is a PEER; these
@@ -60,7 +61,7 @@ export const headerValue = (
   lowercaseName: string,
 ): string | undefined => {
   const value = headers[lowercaseName];
-  return Array.isArray(value) ? value[0] : value;
+  return ArrayIsArray(value) ? value[0] : value;
 };
 
 /** The matched route pattern (`/users/:id`) — express `route.path` or fastify `routeOptions.url`; undefined before routing. */

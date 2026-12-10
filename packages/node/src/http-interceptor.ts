@@ -9,6 +9,14 @@ import {
   messageText,
 } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage, NoBodyReason } from '@bugsee/protocol';
+import {
+  ArrayIsArray,
+  ObjectDefineProperty,
+  ObjectEntries,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectKeys,
+  ReflectApply,
+} from '@bugsee/util';
 
 // Node-native HTTP capture SOURCE (mechanism 'http'). Wraps node:http and node:https
 // `request`/`get`; libraries like axios / got / node-fetch issue requests through these and so bypass
@@ -64,8 +72,8 @@ const normalizeHeaders = (headers: unknown): Record<string, string> => {
   if (headers === null || typeof headers !== 'object') {
     return out;
   }
-  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-    out[key] = Array.isArray(value) ? value.map(String).join(', ') : String(value);
+  for (const [key, value] of ObjectEntries(headers as Record<string, unknown>)) {
+    out[key] = ArrayIsArray(value) ? value.map(String).join(', ') : String(value);
   }
   return out;
 };
@@ -119,12 +127,12 @@ const resolveRequest = (
 
 /** Default self-isolation: skip the SDK's own outbound requests, tagged X-Bugsee-Internal. */
 const hasInternalHeader = (headers: Record<string, string>): boolean =>
-  Object.keys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
+  ObjectKeys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
 
 /** Case-insensitive header lookup over a normalized record. */
 const headerValueCI = (headers: Record<string, string>, name: string): string | undefined => {
   const lower = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
+  for (const [key, value] of ObjectEntries(headers)) {
     if (key.toLowerCase() === lower) {
       return value;
     }
@@ -407,7 +415,7 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
               // uncaptured
             }
           }
-          return Reflect.apply(original, this, [event, ...args]);
+          return ReflectApply(original, this, [event, ...args]);
         },
       );
     } catch {
@@ -536,11 +544,11 @@ class NodeHttpInterceptor extends InterceptorBase<Record<NetworkStage, NetworkEv
  * read-only property, an object that cannot take a new one; every caller leaves that object uncaptured.
  */
 function setOwnMethod(owner: object, key: string, method: unknown): void {
-  if (Object.getOwnPropertyDescriptor(owner, key) !== undefined) {
+  if (ObjectGetOwnPropertyDescriptor(owner, key) !== undefined) {
     (owner as Record<string, unknown>)[key] = method;
     return;
   }
-  Object.defineProperty(owner, key, {
+  ObjectDefineProperty(owner, key, {
     value: method,
     writable: true,
     configurable: true,

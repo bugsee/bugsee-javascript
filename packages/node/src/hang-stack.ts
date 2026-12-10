@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { buildCrashJson, type CrashJson } from '@bugsee/core';
+import { MathMax } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 
 // The blocking stack of a hang (node diagnostics). A hang report carries no stack of its own — the event
@@ -144,7 +145,7 @@ export function hangCrashFromProfile(
   let elapsedUs = 0;
   if (timeDeltas !== undefined) {
     const sampledUs = timeDeltas.reduce((sum, delta) => sum + delta, 0);
-    elapsedUs = Math.max(0, profile.endTime - profile.startTime - sampledUs);
+    elapsedUs = MathMax(0, profile.endTime - profile.startTime - sampledUs);
   }
   for (let i = samples.length - 1; i >= 0 && elapsedUs < windowUs; i -= 1) {
     const site = callSite(samples[i] as number);

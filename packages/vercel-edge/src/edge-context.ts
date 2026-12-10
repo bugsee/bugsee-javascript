@@ -7,7 +7,7 @@ import {
   readField,
   stringField,
 } from '@bugsee/core';
-import { randomId, readCallerOptions } from '@bugsee/util';
+import { NumberIsFinite, randomId, readCallerOptions } from '@bugsee/util';
 import { type Bugsee, EdgeContextStoreToken } from './launch';
 import type { EdgeRequestContextStore } from './request-context-store';
 import { type EdgeExecutionContext, resolveWaitUntil } from './wait-until';
@@ -197,7 +197,7 @@ export async function runInEdgeContext<T>(
         // would abandon the flush at once — the exact opposite of the unbounded behaviour documented on
         // `flushTimeoutMs`. Passing `undefined` is what actually reaches the unbounded path.
         const delivered = await client.flush(
-          Number.isFinite(timeoutMs) ? timeoutMs : (undefined as unknown as number),
+          NumberIsFinite(timeoutMs) ? timeoutMs : (undefined as unknown as number),
         );
         if (delivered === false) {
           // `flush` ABANDONS on its deadline, it does not cancel — and this tier has no durable queue

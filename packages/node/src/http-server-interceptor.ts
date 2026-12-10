@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { BugseeClient } from '@bugsee/core';
+import { ObjectEntries, ObjectHasOwn } from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -69,7 +70,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
     if (res.headersSent) {
       return;
     }
-    for (const [name, value] of Object.entries(span.responseHeaders())) {
+    for (const [name, value] of ObjectEntries(span.responseHeaders())) {
       res.setHeader(name, value);
     }
   } catch {
@@ -197,7 +198,7 @@ export function createHttpServerInterceptor(
       live = { on: true };
       for (const ctor of [target.http.Server, target.https.Server]) {
         const proto = ctor.prototype;
-        const hadOwn = Object.hasOwn(proto, 'emit');
+        const hadOwn = ObjectHasOwn(proto, 'emit');
         const original = proto.emit;
         const patched = makePatched(original, live);
         patches.push({ proto, hadOwn, original, patched });

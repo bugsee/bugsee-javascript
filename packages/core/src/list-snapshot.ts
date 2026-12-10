@@ -1,3 +1,4 @@
+import { ArrayIsArray, MathMin, NumberIsSafeInteger } from '@bugsee/util';
 /**
  * One way to read a list the SDK did not build (a report list a handler left, an attachment list the application passed, a crash's frames):
  * ONCE, into a plain array. Round 17: every reader read `length` again (a check, then a walk, then a copy), and a Proxy can answer each read
@@ -19,7 +20,7 @@ export const tooLong = (cap: number): string => `is longer than ${cap} entries`;
  */
 export function arrayTag(value: unknown): boolean | undefined {
   try {
-    return Array.isArray(value);
+    return ArrayIsArray(value);
   } catch {
     return undefined;
   }
@@ -38,10 +39,10 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
  */
 export function listLength(value: unknown, cap: number): number {
   try {
-    if (!Array.isArray(value)) return 0;
+    if (!ArrayIsArray(value)) return 0;
     const length: unknown = value.length; // the ONE read
-    return typeof length === 'number' && Number.isSafeInteger(length) && length >= 0
-      ? Math.min(length, cap)
+    return typeof length === 'number' && NumberIsSafeInteger(length) && length >= 0
+      ? MathMin(length, cap)
       : 0;
   } catch {
     return 0;
@@ -56,13 +57,13 @@ export function listLength(value: unknown, cap: number): number {
  */
 export function snapshotList(value: unknown, cap: number, truncate = false): unknown[] | string {
   try {
-    if (!Array.isArray(value)) return NOT_A_LIST;
+    if (!ArrayIsArray(value)) return NOT_A_LIST;
     const length: unknown = value.length; // the ONE read
-    if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) {
+    if (typeof length !== 'number' || !NumberIsSafeInteger(length) || length < 0) {
       return LIST_UNREADABLE;
     }
     if (length > cap && !truncate) return tooLong(cap);
-    const count = Math.min(length, cap);
+    const count = MathMin(length, cap);
     const copy: unknown[] = new Array(count);
     for (let index = 0; index < count; index += 1) {
       if (index in value) copy[index] = value[index];

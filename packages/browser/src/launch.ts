@@ -94,7 +94,16 @@ import {
 } from '@bugsee/core';
 import { BugseeOption, type EnvironmentEnvelope, TraceName } from '@bugsee/protocol';
 import { applicationTrackerFor } from '@bugsee/trackers/browser';
-import { readCallerOptions, reportGuarded, withGuardedOnError } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  MathMax,
+  MathMin,
+  NumberIsFinite,
+  ObjectHasOwn,
+  readCallerOptions,
+  reportGuarded,
+  withGuardedOnError,
+} from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
 import type { WindowEvents } from './detection-providers';
 import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
@@ -947,7 +956,7 @@ async function buildLaunch(
   const durableCapture = persist && options.captureStore === undefined;
   // The durable window is not in the heap: a host that did not choose a cap gets the larger durable default (and the
   // report's `sdk.options` says so, like `persist` above).
-  if (durableCapture && !Object.hasOwn(resolved.host, BugseeOption.MaxDataSize)) {
+  if (durableCapture && !ObjectHasOwn(resolved.host, BugseeOption.MaxDataSize)) {
     resolved.canonical[BugseeOption.MaxDataSize] = DEFAULT_DURABLE_MAX_DATA_SIZE_MB;
   }
   const recoverEnabled = (options.recover ?? true) && durableCapture;
@@ -1349,7 +1358,7 @@ async function buildLaunch(
     let suppression: TraceSuppression | undefined;
     if (isTraceSuppression(rawHostOwned)) {
       suppression = rawHostOwned;
-    } else if (Array.isArray(rawHostOwned)) {
+    } else if (ArrayIsArray(rawHostOwned)) {
       const names = rawHostOwned.filter((n): n is string => typeof n === 'string');
       suppression = createTraceSuppression({ host: names });
       if (names.length !== rawHostOwned.length) reportInvalidHostOwned(options.onError);
@@ -1491,14 +1500,14 @@ async function buildLaunch(
       const replayOptions: ReplayLaunchOptions =
         typeof options.replay === 'object' &&
         options.replay !== null &&
-        !Array.isArray(options.replay)
+        !ArrayIsArray(options.replay)
           ? options.replay
           : {};
       const { canvas: canvasOption, ...replayMasking } = replayOptions;
       // Canvas pixels are recorded UNMASKED, so only boolean `true` or a plain object enables the add-on; anything
       // else (`0`, `null`, `''`, `'false'`, an array) is OFF and reported.
       const canvasIsBag =
-        typeof canvasOption === 'object' && canvasOption !== null && !Array.isArray(canvasOption);
+        typeof canvasOption === 'object' && canvasOption !== null && !ArrayIsArray(canvasOption);
       const canvasEnabled = canvasOption === true || canvasIsBag;
       if (canvasOption !== undefined && canvasOption !== false && !canvasEnabled) {
         reportGuarded(
@@ -1510,10 +1519,10 @@ async function buildLaunch(
       }
       // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at least
       // twice per window (a non-finite window falls back to the longest cadence).
-      const derivedCheckoutMs = Number.isFinite(maxRecordingTime)
-        ? Math.max(
+      const derivedCheckoutMs = NumberIsFinite(maxRecordingTime)
+        ? MathMax(
             REPLAY_CHECKOUT_MIN_MS,
-            Math.min(REPLAY_CHECKOUT_MAX_MS, (maxRecordingTime * 1000) / 2),
+            MathMin(REPLAY_CHECKOUT_MAX_MS, (maxRecordingTime * 1000) / 2),
           )
         : REPLAY_CHECKOUT_MAX_MS;
       void import('@bugsee/replay')

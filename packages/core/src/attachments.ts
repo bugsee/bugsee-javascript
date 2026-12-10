@@ -1,4 +1,12 @@
-import { fromBase64, toBase64 } from '@bugsee/util';
+import {
+  fromBase64,
+  JSONStringify,
+  MathFloor,
+  MathImul,
+  ObjectKeys,
+  StringFromCharCode,
+  toBase64,
+} from '@bugsee/util';
 import {
   attachmentData,
   byteView,
@@ -33,7 +41,7 @@ const FALLBACK_FILE_NAME = 'attachment';
 const ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyz0123456789';
 // ASCII control characters (U+0000-U+001F, U+007F); built from code points so the source has no literal controls.
 const CONTROL_CHARS = new RegExp(
-  `[${String.fromCharCode(0)}-${String.fromCharCode(31)}${String.fromCharCode(127)}]`,
+  `[${StringFromCharCode(0)}-${StringFromCharCode(31)}${StringFromCharCode(127)}]`,
   'g',
 );
 // Bidirectional controls (LRM/RLM/ALM, embeddings/overrides U+202A-202E, isolates U+2066-2069): they let a
@@ -72,7 +80,7 @@ export function sanitizeAttachmentFileName(raw: string): string {
 function randomBundleName(): string {
   let name = '';
   for (let i = 0; i < 20; i += 1) {
-    name += ALPHANUMERIC.charAt(Math.floor(Math.random() * ALPHANUMERIC.length));
+    name += ALPHANUMERIC.charAt(MathFloor(Math.random() * ALPHANUMERIC.length));
   }
   return name;
 }
@@ -256,7 +264,7 @@ export function limitAttachmentsForMarker(request: ReportingRequest): ReportingR
     return request; // null is absent (requestProblems)
   }
   const report = {} as Record<string, unknown>;
-  for (const key of Object.keys(request.report)) {
+  for (const key of ObjectKeys(request.report)) {
     if (key !== 'userAttachments') {
       report[key] = (request.report as unknown as Record<string, unknown>)[key];
     }
@@ -291,7 +299,7 @@ function contentHash(data: unknown): string {
   const length = content.length;
   for (let i = 0; i < length; i += 1) {
     const unit = typeof content === 'string' ? content.charCodeAt(i) : (content[i] as number);
-    hash = Math.imul(hash ^ unit, 0x01000193);
+    hash = MathImul(hash ^ unit, 0x01000193);
   }
   return `${length}:${(hash >>> 0).toString(36)}`;
 }
@@ -324,7 +332,7 @@ export function reportChangeSignature(request: ReportingRequest): string | undef
     const sdkAttachments = listed(report.attachments).map((a) => [a.name, contentHash(a.data)]);
     // In bounded work (`jsonTree`, round 15): a shared part of a crash or an attribute bag is re-expanded by JSON at every reference.
     // Over the budget throws: "changed", so the marker is rewritten (by `encodeRequestForMarker`, bounded too).
-    return JSON.stringify(
+    return JSONStringify(
       jsonTree([
         source,
         report.type,
@@ -374,7 +382,7 @@ function fieldsOf(
   const out: Record<string, unknown> = {};
   let keys: string[] = [];
   try {
-    keys = Object.keys(record as object);
+    keys = ObjectKeys(record as object);
   } catch {
     // its fields cannot be listed: none
   }

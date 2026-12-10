@@ -1,4 +1,19 @@
 import type { Mechanism } from '@bugsee/protocol';
+import {
+  ArrayIsArray,
+  JSONStringify,
+  MathImul,
+  MathMax,
+  MathMin,
+  NumberIsFinite,
+  NumberIsInteger,
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectEntries,
+  ObjectFreeze,
+  ObjectFromEntries,
+  ObjectGetPrototypeOf,
+} from '@bugsee/util';
 import type { Clock } from './clock';
 import type { CrashFrame } from './crash';
 import { createRateLimiter, type RateLimiter } from './rate-limiter';
@@ -35,7 +50,7 @@ import { sharedRegistry } from './shared-registry';
  * The capture mechanisms of a DETECTED in-page error: the only reports flood control limits.
  * @internal
  */
-export const FLOOD_CONTROLLED_MECHANISMS: readonly Mechanism[] = Object.freeze([
+export const FLOOD_CONTROLLED_MECHANISMS: readonly Mechanism[] = ObjectFreeze([
   'uncaught',
   'unhandledrejection',
   'http-error',
@@ -57,7 +72,7 @@ export interface DetectedReportLimitOptions {
 export type ResolvedDetectedReportLimit = Required<DetectedReportLimitOptions>;
 
 /** @internal */
-export const DETECTED_REPORT_LIMIT_DEFAULTS: Readonly<ResolvedDetectedReportLimit> = Object.freeze({
+export const DETECTED_REPORT_LIMIT_DEFAULTS: Readonly<ResolvedDetectedReportLimit> = ObjectFreeze({
   perSignature: 5,
   perSignatureWindowMs: 600_000,
   maxReports: 100,
@@ -82,11 +97,11 @@ export function hash53(text: string, seed: number): number {
   let h2 = 0x41c6ce57 ^ seed;
   for (let i = 0; i < text.length; i++) {
     const unit = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ unit, 2654435761);
-    h2 = Math.imul(h2 ^ unit, 1597334677);
+    h1 = MathImul(h1 ^ unit, 2654435761);
+    h2 = MathImul(h2 ^ unit, 1597334677);
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  h1 = MathImul(h1 ^ (h1 >>> 16), 2246822507) ^ MathImul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = MathImul(h2 ^ (h2 >>> 16), 2246822507) ^ MathImul(h1 ^ (h1 >>> 13), 3266489909);
   return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 
@@ -101,7 +116,7 @@ export function rememberedSignatureKey(signature: string): string {
 }
 
 const isBag = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+  typeof value === 'object' && value !== null && !ArrayIsArray(value);
 
 /**
  * The limits from the raw `limitDetectedReports` launch value: `false` turns flood control off; a bag overrides single fields (an
@@ -134,10 +149,10 @@ export function resolveDetectedReportLimit(
         );
       }
     };
-    field('perSignature', (n) => Number.isInteger(n) && n >= 1, 'a positive integer');
-    field('perSignatureWindowMs', (n) => Number.isFinite(n) && n > 0, 'a positive number of ms');
-    field('maxReports', (n) => Number.isInteger(n) && n >= 1, 'a positive integer');
-    field('maxReportsWindowMs', (n) => Number.isFinite(n) && n > 0, 'a positive number of ms');
+    field('perSignature', (n) => NumberIsInteger(n) && n >= 1, 'a positive integer');
+    field('perSignatureWindowMs', (n) => NumberIsFinite(n) && n > 0, 'a positive number of ms');
+    field('maxReports', (n) => NumberIsInteger(n) && n >= 1, 'a positive integer');
+    field('maxReportsWindowMs', (n) => NumberIsFinite(n) && n > 0, 'a positive number of ms');
   } catch (error) {
     onError(error);
     return { ...DETECTED_REPORT_LIMIT_DEFAULTS };
@@ -172,7 +187,7 @@ export function detectedReportSignature(request: ReportingRequest): string | und
     const crash = report.crash;
     if (crash == null) {
       // null is absent (requestProblems): forwarded JSON
-      return JSON.stringify([report.type, source.mechanism ?? null, clipPart(report.summary)]);
+      return JSONStringify([report.type, source.mechanism ?? null, clipPart(report.summary)]);
     }
     if (crash.exception_type !== 'error') return undefined; // native: no JS exception to sign
     const { name, reason, frames, cause } = crash.exception;
@@ -195,7 +210,7 @@ export function detectedReportSignature(request: ReportingRequest): string | und
       ]);
       link = link.cause;
     }
-    return JSON.stringify(key);
+    return JSONStringify(key);
   } catch {
     return undefined;
   }
@@ -246,7 +261,7 @@ export function floodNoteCount(request: ReportingRequest): number {
 
 /** A count from outside (another process, or a caller): a positive whole number, at most 1,000,000; anything else is 0. */
 const boundedCount = (count: number): number =>
-  Number.isInteger(count) && count > 0 ? Math.min(count, MAX_CARRIED_NOTE) : 0;
+  NumberIsInteger(count) && count > 0 ? MathMin(count, MAX_CARRIED_NOTE) : 0;
 
 /**
  * Mark a forwarded `request` as carrying a note of `count` drops that its sender already counted noted. Should it not be sent from here
@@ -286,13 +301,13 @@ const OWN_COPY_DEPTH = 8;
 /** `value` with every plain list and record down to `depth` levels copied; anything else (bytes, a class instance) as it is. May throw. */
 function ownCopy(value: unknown, depth: number): unknown {
   if (depth === 0 || typeof value !== 'object' || value === null) return value;
-  if (Array.isArray(value)) return value.map((entry) => ownCopy(entry, depth - 1));
-  const proto = Object.getPrototypeOf(value);
+  if (ArrayIsArray(value)) return value.map((entry) => ownCopy(entry, depth - 1));
+  const proto = ObjectGetPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return value;
-  const copy: Record<string, unknown> = proto === null ? Object.create(null) : {};
-  for (const [key, entry] of Object.entries(value)) {
+  const copy: Record<string, unknown> = proto === null ? ObjectCreate(null) : {};
+  for (const [key, entry] of ObjectEntries(value)) {
     // Defined, never set (an own `__proto__` key stays a key, as the spread kept it).
-    Object.defineProperty(copy, key, {
+    ObjectDefineProperty(copy, key, {
       value: ownCopy(entry, depth - 1),
       writable: true,
       enumerable: true,
@@ -310,8 +325,8 @@ function ownCopy(value: unknown, depth: number): unknown {
 export function resubmissionOf<T extends ReportingRequest>(request: T): T {
   // Every nested value a handler can edit in place is a copy of its own (review on #346: an `after` that pushed a label onto one submission
   // reached the other): plain lists and records, the crash's frames included. Bytes and class instances are kept as they are.
-  const fields = Object.fromEntries(
-    Object.entries(request).map(([key, value]) => [key, ownCopy(value, OWN_COPY_DEPTH)]),
+  const fields = ObjectFromEntries(
+    ObjectEntries(request).map(([key, value]) => [key, ownCopy(value, OWN_COPY_DEPTH)]),
   );
   // A report that is no plain record (a class instance) is still a report of its own, one level deep, as it always was.
   if (fields.report === request.report) fields.report = { ...request.report };
@@ -518,11 +533,11 @@ export function createDetectedReportLimiter(
       if (entry !== undefined) {
         entry.sent++;
         const was = entry.drops.noted;
-        entry.drops.noted = Math.max(was, repeatsThrough);
+        entry.drops.noted = MathMax(was, repeatsThrough);
         raisedRepeats = entry.drops.noted - was;
       }
       const was = drops.noted;
-      drops.noted = Math.max(was, droppedThrough);
+      drops.noted = MathMax(was, droppedThrough);
       raisedDropped = drops.noted - was;
     };
     const release = (): void => {

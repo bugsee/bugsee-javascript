@@ -1,5 +1,6 @@
 import type { ContextProvider, RequestContext } from '@bugsee/core';
 import type { ActiveSpanStore, Transaction } from '@bugsee/performance';
+import { ObjectDefineProperty } from '@bugsee/util';
 
 // The Node active-span store: the JS equivalent of Android's `ThreadLocal<Span>`
 // (`SpanContextHolder`). The performance controller's active transaction is keyed off the
@@ -127,7 +128,7 @@ export function createRequestScopedActiveSpanStore(
         return;
       }
       try {
-        Object.defineProperty(context, ACTIVE_TRANSACTION, {
+        ObjectDefineProperty(context, ACTIVE_TRANSACTION, {
           value: transaction,
           enumerable: false,
           configurable: true,

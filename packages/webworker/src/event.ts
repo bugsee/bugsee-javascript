@@ -1,5 +1,5 @@
 import { asInternalClient, captureCallSiteStack, neverThrow } from '@bugsee/core';
-import { readCallerOptions } from '@bugsee/util';
+import { NumberIsFinite, readCallerOptions } from '@bugsee/util';
 import type { Bugsee } from './launch';
 
 // Service Worker event flush (the SW analog of the edge ctx.waitUntil). A Service Worker is
@@ -100,7 +100,7 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
   const flushed = async (): Promise<void> => {
     try {
       const delivered = await client.flush(
-        Number.isFinite(flushTimeoutMs) ? flushTimeoutMs : (undefined as unknown as number),
+        NumberIsFinite(flushTimeoutMs) ? flushTimeoutMs : (undefined as unknown as number),
       );
       if (delivered === false) {
         // The flush ABANDONED on its deadline rather than completing. Persistence is on by default for

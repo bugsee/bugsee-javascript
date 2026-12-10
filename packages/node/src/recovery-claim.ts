@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { readFileBytes, remove, writeFileExclusive } from '@bugsee/node-utils';
-import { strFromU8 } from '@bugsee/util';
+import { JSONParse, JSONStringify, strFromU8 } from '@bugsee/util';
 import { isSiblingDead, pidAlive, readLiveMtimeMs } from './liveness';
 
 // The multi-instance recovery CLAIM (an item the original
@@ -69,7 +69,7 @@ function parseInstanceId(id: string): { pid: number; threadId: number } | undefi
  */
 function readClaim(claimFile: string): RecoveryClaim | undefined {
   try {
-    const claim = JSON.parse(
+    const claim = JSONParse(
       strFromU8(readFileBytes(claimFile) ?? new Uint8Array()),
     ) as RecoveryClaim;
     return typeof claim?.claimerId === 'string' ? claim : undefined;
@@ -110,7 +110,7 @@ function claimIsLive(claim: RecoveryClaim | undefined, options: ClaimOptions): b
  */
 export function claimSubtree(options: ClaimOptions): boolean {
   const claimFile = join(options.sub, CLAIM_FILE);
-  const mine = JSON.stringify({
+  const mine = JSONStringify({
     claimerId: options.ownInstanceId,
     claimedAt: options.now(),
   } satisfies RecoveryClaim);

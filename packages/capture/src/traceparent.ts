@@ -1,5 +1,11 @@
 import { w3cId } from '@bugsee/core';
-import { describeValue, reportGuarded } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  describeValue,
+  NumberParseInt,
+  ObjectKeys,
+  reportGuarded,
+} from '@bugsee/util';
 import type { OutgoingRequest, RequestDecorator } from './request-decorator';
 import {
   type BugseeTraceState,
@@ -90,7 +96,7 @@ export function parseTraceparent(header: string | undefined): ParsedTraceparent 
   if (!HEX2_RE.test(flags)) {
     return undefined;
   }
-  return { traceId, spanId, sampled: (Number.parseInt(flags, 16) & 1) === 1 };
+  return { traceId, spanId, sampled: (NumberParseInt(flags, 16) & 1) === 1 };
 }
 
 const defaultResolveOrigin = (url: string, base: string): string | undefined => {
@@ -108,13 +114,13 @@ const defaultResolveOrigin = (url: string, base: string): string | undefined => 
 };
 
 const hasHeader = (headers: Readonly<Record<string, string>>, lowercaseName: string): boolean =>
-  Object.keys(headers).some((key) => key.toLowerCase() === lowercaseName);
+  ObjectKeys(headers).some((key) => key.toLowerCase() === lowercaseName);
 
 const headerValue = (
   headers: Readonly<Record<string, string>>,
   lowercaseName: string,
 ): string | undefined => {
-  for (const key of Object.keys(headers)) {
+  for (const key of ObjectKeys(headers)) {
     if (key.toLowerCase() === lowercaseName) {
       return headers[key];
     }
@@ -141,7 +147,7 @@ function compileTargets(
   if (list === undefined) {
     return [];
   }
-  if (!Array.isArray(list)) {
+  if (!ArrayIsArray(list)) {
     report(
       `tracePropagationTargets must be an array of strings / RegExps (got ${describeValue(list)}); the trace is propagated to no cross-origin target`,
     );

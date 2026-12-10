@@ -5,6 +5,16 @@
 // debug-id registration global are injected seams (browser passes its multi-engine parser).
 
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
+import {
+  JSONStringify,
+  MathMax,
+  MathMin,
+  NumberIsInteger,
+  ObjectFreeze,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectKeys,
+  ReflectApply,
+} from '@bugsee/util';
 import { JsonLimitError, jsonTree, lenientJsonTree } from './bounded-json';
 import { applyDebugIds } from './debug-id';
 import {
@@ -231,7 +241,7 @@ function toCrashFrame(frame: StackFrame): CrashFrame {
     data.column = frame.column;
   }
   const crashFrame: CrashFrame = { trace: frameTrace(frame), user: isUserFrame(frame) };
-  if (Object.keys(data).length > 0) {
+  if (ObjectKeys(data).length > 0) {
     crashFrame.data = data;
   }
   if (frame.debugId !== undefined) {
@@ -363,7 +373,7 @@ interface WrapperProbe {
 const PENDING_WRAPPER_PROBES = sharedRegistry('pendingWrapperProbes', (): WrapperProbe[] => []);
 /** A probe that never resolves (an engine whose stack the parser cannot read) is kept, so their number is bounded. */
 const MAX_PENDING_WRAPPER_PROBES = 64;
-const PROBE_THROW: object = Object.freeze({});
+const PROBE_THROW: object = ObjectFreeze({});
 /**
  * The probes already taken (pending or resolved), by what is particular to each: its stack down to its caller. The same probe taken
  * again (every relaunch probes every wrapper again, from another call path) is a repeat: never pending twice, so repeats cannot fill
@@ -407,7 +417,7 @@ function keepProbe(outer: string, inner: string, skip: number): void {
 function readRejection(result: unknown, take: (reason: unknown) => void): void {
   if ((typeof result === 'object' && result !== null) || typeof result === 'function') {
     const then = (result as { then?: unknown }).then;
-    if (typeof then === 'function') Reflect.apply(then, result, [undefined, take]);
+    if (typeof then === 'function') ReflectApply(then, result, [undefined, take]);
   }
 }
 const ignore = (): void => undefined;
@@ -873,7 +883,7 @@ function selfName(value: object): string | undefined {
         ? name
         : undefined;
     }
-    const own = Object.getOwnPropertyDescriptor(value, 'name');
+    const own = ObjectGetOwnPropertyDescriptor(value, 'name');
     const name: unknown = own !== undefined && 'value' in own ? own.value : undefined;
     return typeof name === 'string' && name.length <= MAX_CLASS_NAME && ERROR_CLASS_NAME.test(name)
       ? name
@@ -898,7 +908,7 @@ function classOf(value: object): string {
 function nsresultOf(value: object): string | undefined {
   if (engineTag(value) !== '[object Exception]') return undefined;
   const result = readField(value, 'result');
-  return typeof result === 'number' && Number.isInteger(result)
+  return typeof result === 'number' && NumberIsInteger(result)
     ? `0x${(result >>> 0).toString(16).padStart(8, '0')}`
     : undefined;
 }
@@ -989,10 +999,10 @@ function renderThrowableUnbounded(value: unknown): string {
       // Over the budget, the part that fits, marked cut: the reason is clipped to REASON_LIMIT anyway.
       let json: string;
       try {
-        json = JSON.stringify(jsonTree(value, REASON_JSON_LIMITS));
+        json = JSONStringify(jsonTree(value, REASON_JSON_LIMITS));
       } catch (error) {
         if (!(error instanceof JsonLimitError)) throw error;
-        json = `${JSON.stringify(lenientJsonTree(value, REASON_JSON_LIMITS))}\u2026`;
+        json = `${JSONStringify(lenientJsonTree(value, REASON_JSON_LIMITS))}\u2026`;
       }
       return json === '{}' || json === '[]' ? '' : json;
     } catch {
@@ -1088,7 +1098,7 @@ export function applyExceptionOptions(
   }
   if (options.skipFrames !== undefined) {
     // Hiding every frame leaves the worker no location or signature, so one frame always stays visible.
-    const limit = Math.max(crash.exception.frames.length - 1, 0);
+    const limit = MathMax(crash.exception.frames.length - 1, 0);
     if (options.skipFrames > limit) {
       onError(
         new Error(
@@ -1096,7 +1106,7 @@ export function applyExceptionOptions(
         ),
       );
     }
-    for (const frame of crash.exception.frames.slice(0, Math.min(options.skipFrames, limit))) {
+    for (const frame of crash.exception.frames.slice(0, MathMin(options.skipFrames, limit))) {
       frame.hidden = true;
     }
   }

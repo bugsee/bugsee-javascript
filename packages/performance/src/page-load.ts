@@ -1,5 +1,5 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
-import { resolveTimeOrigin } from '@bugsee/util';
+import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { Span } from './span';
 import { onCLS } from './web-vitals/cls';
@@ -21,7 +21,7 @@ export function collectNavigationTiming(env: WebVitalsEnv, transaction: Span): v
   if (nav === undefined) return;
   const phase = (key: string, start: number | undefined, end: number | undefined): void => {
     if (start && end && end >= start) {
-      transaction.setAttribute(`nav.${key}_ms`, Math.round(end - start));
+      transaction.setAttribute(`nav.${key}_ms`, MathRound(end - start));
     }
   };
   phase('redirect', nav.redirectStart, nav.redirectEnd);
@@ -31,7 +31,7 @@ export function collectNavigationTiming(env: WebVitalsEnv, transaction: Span): v
   phase('request', nav.requestStart, nav.responseStart);
   phase('response', nav.responseStart, nav.responseEnd); // responseEnd 0 while streaming → skipped
   const milestone = (key: string, value: number | undefined): void => {
-    if (value) transaction.setAttribute(`nav.${key}_ms`, Math.round(value));
+    if (value) transaction.setAttribute(`nav.${key}_ms`, MathRound(value));
   };
   milestone('dom_interactive', nav.domInteractive);
   milestone('dom_content_loaded', nav.domContentLoadedEventEnd);

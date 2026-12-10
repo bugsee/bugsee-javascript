@@ -4,6 +4,7 @@
 
 import { BugseeOption, type FileType, type NetworkEvent } from '@bugsee/protocol';
 import { InterceptorBase } from '@bugsee/trackers';
+import { JSONStringify } from '@bugsee/util';
 import type {
   CaptureAggregator,
   CaptureDataEntry,
@@ -137,7 +138,7 @@ const networkProvider: CaptureProvider = {
       type: 'network',
       timestamp: event.timestamp,
       data: event,
-      serialize: () => JSON.stringify(event),
+      serialize: () => JSONStringify(event),
       deserialize: () => {},
     });
   },

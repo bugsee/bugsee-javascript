@@ -6,6 +6,7 @@ import {
   stringField,
 } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { ObjectKeys } from '@bugsee/util';
 import { readSyncRequestBody } from './network-body';
 
 // navigator.sendBeacon capture SOURCE. Its entries carry `mechanism: 'beacon'` — the upload contract's
@@ -59,7 +60,7 @@ const globalSendBeaconTarget: SendBeaconTarget = {
  *  A beacon carries no caller headers, so this default never fires in practice — the seam exists so a
  *  platform can self-isolate its own beacons by URL. */
 const hasInternalHeader = (headers: Record<string, string>): boolean =>
-  Object.keys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
+  ObjectKeys(headers).some((key) => key.toLowerCase() === 'x-bugsee-internal');
 
 /**
  * The Content-Type a Blob payload puts on the wire. sendBeacon sends a Blob's own `type` as the

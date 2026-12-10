@@ -1,5 +1,5 @@
 import { BugseeOption } from '@bugsee/protocol';
-import { reportGuarded } from '@bugsee/util';
+import { ArrayIsArray, NumberIsFinite, ObjectHasOwn, reportGuarded } from '@bugsee/util';
 import type { OptionGate } from './capture-coordinator';
 import type { OptionsContainer } from './contracts';
 import { parseLogLevelName } from './log-level';
@@ -13,10 +13,10 @@ import { parseSeverityName } from './reporting';
 export function createOptionsContainer(values: Record<string, unknown> = {}): OptionsContainer {
   return {
     get<T>(key: string, fallback: T): T {
-      return Object.hasOwn(values, key) ? (values[key] as T) : fallback;
+      return ObjectHasOwn(values, key) ? (values[key] as T) : fallback;
     },
     has(key: string): boolean {
-      return Object.hasOwn(values, key);
+      return ObjectHasOwn(values, key);
     },
   };
 }
@@ -56,7 +56,7 @@ const normalizeLogLevel = (value: unknown): unknown => parseLogLevelName(value);
 const normalizeSeverity = (value: unknown): unknown => parseSeverityName(value);
 
 const normalizeFlushDelay = (value: unknown): unknown =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  typeof value === 'number' && NumberIsFinite(value) && value >= 0 ? value : undefined;
 
 /**
  * A boolean option. An invalid value (anything but `true`/`false`) falls back to the DEFAULT and is
@@ -86,7 +86,7 @@ export const FAIL_ON_BOOLEAN_OPTION = {
 
 /** A plain option bag (`{...}`): an object that is neither `null` nor an array. */
 const isOptionBag = (value: unknown): boolean =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+  typeof value === 'object' && value !== null && !ArrayIsArray(value);
 // An option bag is reduced to `true` (it is the host's way to say "on, configured"): the resolved record stays
 // serialisable (it goes to the wire as sdk.options) and the launch code reads the bag itself from the host's options.
 const normalizeBooleanOrBag = (value: unknown): unknown =>
@@ -204,7 +204,7 @@ export function resolveLaunchOptions(
   for (const def of definitions) {
     // An option passed as `undefined` is NOT supplied (so `{ captureNetworkDefaultSanitizer: undefined }`
     // keeps the default-on redaction instead of storing `undefined`, which a consumer could read as off).
-    const supplied = Object.hasOwn(values, def.friendly) ? values[def.friendly] : undefined;
+    const supplied = ObjectHasOwn(values, def.friendly) ? values[def.friendly] : undefined;
     if (supplied === undefined) {
       canonical[def.key] = def.default;
       continue;

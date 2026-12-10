@@ -1,3 +1,4 @@
+import { ArrayIsArray } from '@bugsee/util';
 import { decodeRequestFromMarker } from './attachments';
 import type { BundleAssemblyContext } from './bundle-assembler';
 import { defaultEntryFactory } from './capture-data-entry';
@@ -101,7 +102,7 @@ export function createMarkerAwareBundleReplay(
   for (const marker of listed) pending.set(marker.request.id, marker.request.id);
   for (const marker of listed) {
     const { supersedes } = marker; // JSON read back: anything
-    const aliases: readonly unknown[] = Array.isArray(supersedes) ? supersedes : [supersedes];
+    const aliases: readonly unknown[] = ArrayIsArray(supersedes) ? supersedes : [supersedes];
     for (const alias of aliases) {
       if (typeof alias === 'string' && !pending.has(alias)) pending.set(alias, marker.request.id);
     }
@@ -193,7 +194,7 @@ function markerScope(
   const fixed: string[] = [];
   const attributes: unknown = marker.attributes;
   const isRecord =
-    typeof attributes === 'object' && attributes !== null && !Array.isArray(attributes);
+    typeof attributes === 'object' && attributes !== null && !ArrayIsArray(attributes);
   if (!isRecord && attributes !== undefined)
     fixed.push('its attributes are not an object: sent as {}');
   const userIdentifier: unknown = marker.userIdentifier;

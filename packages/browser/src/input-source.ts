@@ -6,6 +6,7 @@ import {
   InterceptorBase,
   isSensitiveInput,
 } from '@bugsee/core';
+import { MathRound, NumberIsFinite, ObjectKeys } from '@bugsee/util';
 import { componentNameFromElement } from './component-name';
 import { hostGlobal } from './host-global';
 import { androidKeyCode, androidMetaState } from './keycodes';
@@ -214,7 +215,7 @@ export function describeTarget(node: unknown, maskSelector: string): TargetDescr
  */
 function targetFields(desc: TargetDescriptor): Partial<InputEventDetail> {
   const { tag, id, class: cls, ...rest } = desc;
-  const extra = Object.keys(rest).length > 0 ? { target: rest as Record<string, unknown> } : {};
+  const extra = ObjectKeys(rest).length > 0 ? { target: rest as Record<string, unknown> } : {};
   return {
     ...(cls !== undefined ? { view: cls } : {}),
     ...(id !== undefined ? { view_id: id } : {}),
@@ -309,7 +310,7 @@ const SCROLL_UNIT_BY_MODE: Readonly<Record<number, string>> = { 0: 'pixel', 1: '
  *  is narrower: only a press or release changes a button, so a move or a wheel turn never carries one —
  *  see {@link mouseButtonFields}, used on `begin`/`end` only. */
 function buttonMaskFor(e: ButtonsEventLike): Partial<InputEventDetail> {
-  const mask = typeof e.buttons === 'number' && Number.isFinite(e.buttons) ? e.buttons : undefined;
+  const mask = typeof e.buttons === 'number' && NumberIsFinite(e.buttons) ? e.buttons : undefined;
   return mask !== undefined ? { buttonMask: mask } : {};
 }
 
@@ -355,7 +356,7 @@ const toolFor = (pointerType: unknown): InputTool => {
 
 /** Emit a rounded coordinate only when the event actually carried one. */
 const coord = (value: unknown, key: 'x' | 'y'): Partial<InputEventDetail> =>
-  typeof value === 'number' && Number.isFinite(value) ? { [key]: Math.round(value) } : {};
+  typeof value === 'number' && NumberIsFinite(value) ? { [key]: MathRound(value) } : {};
 
 // Is this keydown plain typed text (which must never be captured) rather than a navigation/control key
 // or a deliberate shortcut? A typed character is a SINGLE Unicode grapheme — [...key].length counts code
@@ -381,14 +382,14 @@ function contact(e: PointerEventLike, tool: InputTool): Partial<InputEventDetail
     tool !== InputTool.Mouse &&
     typeof e.width === 'number' &&
     typeof e.height === 'number' &&
-    Number.isFinite(e.width) &&
-    Number.isFinite(e.height)
+    NumberIsFinite(e.width) &&
+    NumberIsFinite(e.height)
       ? { majorRadius: e.width / 2, minorRadius: e.height / 2 }
       : {};
   return {
     ...coord(e.clientX, 'x'),
     ...coord(e.clientY, 'y'),
-    ...(typeof e.pressure === 'number' && Number.isFinite(e.pressure) ? { force: e.pressure } : {}),
+    ...(typeof e.pressure === 'number' && NumberIsFinite(e.pressure) ? { force: e.pressure } : {}),
     ...geometry,
     // Stylus orientation is a pen property; mouse and touch entries stay exactly as they were.
     ...(tool === InputTool.Pen ? penAngles(e) : {}),
@@ -661,8 +662,8 @@ class BrowserInputSource extends InterceptorBase<{ input: InputEventDetail }> {
     try {
       if (this.#blackout?.isActive() === true) return; // blackout: not collected at all
       const e = event as WheelEventLike;
-      const dx = typeof e.deltaX === 'number' && Number.isFinite(e.deltaX) ? e.deltaX : 0;
-      const dy = typeof e.deltaY === 'number' && Number.isFinite(e.deltaY) ? e.deltaY : 0;
+      const dx = typeof e.deltaX === 'number' && NumberIsFinite(e.deltaX) ? e.deltaX : 0;
+      const dy = typeof e.deltaY === 'number' && NumberIsFinite(e.deltaY) ? e.deltaY : 0;
       if (dx === 0 && dy === 0) return; // nothing to coalesce — also guards a hostile/empty event
       const unit =
         typeof e.deltaMode === 'number' ? (SCROLL_UNIT_BY_MODE[e.deltaMode] ?? 'pixel') : 'pixel';

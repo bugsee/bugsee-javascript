@@ -1,4 +1,4 @@
-import { readCallerOptions } from '@bugsee/util';
+import { ObjectEntries, readCallerOptions } from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -47,7 +47,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
     if (target === undefined) {
       return;
     }
-    for (const [name, value] of Object.entries(span.responseHeaders())) {
+    for (const [name, value] of ObjectEntries(span.responseHeaders())) {
       if (LIST_RESPONSE_HEADERS.has(name) && typeof target.append === 'function') {
         target.append(name, value);
       } else {

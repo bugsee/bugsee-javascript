@@ -1,4 +1,4 @@
-import { strToU8, zipSync } from '@bugsee/util';
+import { ObjectFromEntries, strToU8, zipSync } from '@bugsee/util';
 
 // Bundle ZIP assembly (trigger path, layout). Given the root-level files the
 // pipeline has already serialized (request.json, manifest.json, apptoken, and the typed buffer
@@ -24,5 +24,5 @@ export function writeBundleZip(files: readonly BundleFile[]): Uint8Array {
     }
     entries.set(file.name, typeof file.data === 'string' ? strToU8(file.data) : file.data);
   }
-  return zipSync(Object.fromEntries(entries));
+  return zipSync(ObjectFromEntries(entries));
 }

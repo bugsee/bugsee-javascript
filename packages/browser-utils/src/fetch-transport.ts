@@ -5,7 +5,7 @@ import {
   isBlobBundleBody,
   isBundleBody,
 } from '@bugsee/core';
-import { reportGuarded } from '@bugsee/util';
+import { ObjectAssign, ObjectEntries, ObjectFromEntries, reportGuarded } from '@bugsee/util';
 
 // The browser implementation of core's HttpTransport primitive — the fetch analog of
 // node-utils `httpRequest`. Wraps the platform `fetch`; non-2xx statuses RESOLVE (the caller maps
@@ -25,8 +25,8 @@ export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
  * whole request with "invalid content-length header", so every edge bundle upload failed (#258).
  */
 function withoutContentLength(headers: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'content-length'),
+  return ObjectFromEntries(
+    ObjectEntries(headers).filter(([name]) => name.toLowerCase() !== 'content-length'),
   );
 }
 
@@ -171,7 +171,7 @@ export function createFetchTransport(
       clearTimeout(timer);
     }
   };
-  return Object.assign(transport, { acceptsBundleBody: true as const });
+  return ObjectAssign(transport, { acceptsBundleBody: true as const });
 }
 
 /** The default browser transport, over `globalThis.fetch`. */

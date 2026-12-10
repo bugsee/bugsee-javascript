@@ -8,6 +8,7 @@ import {
   InterceptorBase,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
+import { MathMin, NumberIsFinite, ObjectKeys } from '@bugsee/util';
 import { hostGlobal } from './host-global';
 import { describeTarget } from './input-source';
 
@@ -144,15 +145,10 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
     // `origin === undefined` is redundant with `!Number.isFinite(origin)` at runtime (both are false for
     // `undefined`) but is what lets TS narrow `origin` to `number` below — `Number.isFinite` isn't a type
     // predicate, so without this disjunct the compiler can't see that a non-`undefined` origin survives.
-    if (
-      origin === undefined ||
-      !Number.isFinite(origin) ||
-      origin === 0 ||
-      !Number.isFinite(stamp)
-    ) {
+    if (origin === undefined || !NumberIsFinite(origin) || origin === 0 || !NumberIsFinite(stamp)) {
       return now;
     }
-    return Math.min(origin + (stamp as number), now);
+    return MathMin(origin + (stamp as number), now);
   }
 
   #build(event: Event, signal: keyof typeof SIGNALS): BreadcrumbInput | undefined {
@@ -185,7 +181,7 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
       timestamp: this.#eventTime(event),
       // Omitted rather than sent empty when the target is not an element (nothing describable), the way
       // Android omits each absent `view.*` key.
-      ...(Object.keys(data).length > 0 ? { data } : {}),
+      ...(ObjectKeys(data).length > 0 ? { data } : {}),
     };
   }
 
@@ -201,13 +197,13 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
   }
 
   protected onActivate(): void {
-    for (const type of Object.keys(SIGNALS) as (keyof typeof SIGNALS)[]) {
+    for (const type of ObjectKeys(SIGNALS) as (keyof typeof SIGNALS)[]) {
       this.#target?.addEventListener(type, this.#handlers[type], ADD_OPTIONS);
     }
   }
 
   protected override onDeactivate(): void {
-    for (const type of Object.keys(SIGNALS) as (keyof typeof SIGNALS)[]) {
+    for (const type of ObjectKeys(SIGNALS) as (keyof typeof SIGNALS)[]) {
       this.#target?.removeEventListener(type, this.#handlers[type], REMOVE_OPTIONS);
     }
   }

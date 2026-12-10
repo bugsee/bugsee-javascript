@@ -1,5 +1,6 @@
 import { serviceToken } from '@bugsee/core';
 import { type EnvironmentEnvelope, optionsToWire } from '@bugsee/protocol';
+import { MathFloor, NumberIsFinite } from '@bugsee/util';
 import {
   type AsyncEnvironment,
   architectureOf,
@@ -225,9 +226,9 @@ export function buildBrowserEnvironment(
         ? { permissions: input.asyncEnv.permissions }
         : {}),
       ...(input.uptimeSeconds !== undefined &&
-      Number.isFinite(input.uptimeSeconds) &&
+      NumberIsFinite(input.uptimeSeconds) &&
       input.uptimeSeconds >= 0
-        ? { uptime_s: Math.floor(input.uptimeSeconds) }
+        ? { uptime_s: MathFloor(input.uptimeSeconds) }
         : {}),
     },
     sdk: {

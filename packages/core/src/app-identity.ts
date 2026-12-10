@@ -1,3 +1,4 @@
+import { JSONParse } from '@bugsee/util';
 /** The application's own version and build, as reported in `environment.app`. */
 export interface AppIdentity {
   version?: string;
@@ -103,7 +104,7 @@ export const findNearestPackageVersion = (
   let dir = start;
   for (let depth = 0; depth < PACKAGE_VERSION_MAX_DEPTH; depth++) {
     try {
-      const parsed: unknown = JSON.parse(io.readFile(io.join(dir, 'package.json')));
+      const parsed: unknown = JSONParse(io.readFile(io.join(dir, 'package.json')));
       if (typeof parsed === 'object' && parsed !== null) {
         const { version, name } = parsed as { version?: unknown; name?: unknown };
         if (usable(version)) {

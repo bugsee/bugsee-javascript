@@ -4,6 +4,7 @@
 // `crash/managed/common.py` call `.get` on the exception and each cause, iterate the frames, and `.encode()` the name, the reason
 // and the frame trace: a string exception, a frame that is not an object or a numeric trace raised there, and the crash was never
 // processed). Runtime-portable, pure.
+import { ArrayIsArray } from '@bugsee/util';
 import { jsonTree } from './bounded-json';
 import type { CrashException, CrashFrame, CrashJson } from './crash';
 import { listLength } from './list-snapshot';
@@ -12,7 +13,7 @@ import { messageText } from './text-bound';
 /** Whether `value` is an array; a revoked Proxy counts (a list that cannot be read: its snapshot is none). Never throws. */
 const isArray = (value: unknown): boolean => {
   try {
-    return Array.isArray(value);
+    return ArrayIsArray(value);
   } catch {
     return true;
   }
@@ -249,10 +250,10 @@ function fitException(
   }
   fit(link, 'reason', isString, path, fixed);
   fit(link, 'domain', isString, path, fixed);
-  if ('frames' in link && !Array.isArray(link.frames)) {
+  if ('frames' in link && !ArrayIsArray(link.frames)) {
     link.frames = []; // `common._get_crash_location` iterates `exception.get('frames', [])`: null raises there too
     fixed.add(() => `${path()}.frames`);
-  } else if (Array.isArray(link.frames)) {
+  } else if (ArrayIsArray(link.frames)) {
     link.frames = fitList(
       link.frames,
       (frame, at) => {
@@ -281,7 +282,7 @@ function fitException(
     }
   }
   if (link.suppressed != null) {
-    if (!Array.isArray(link.suppressed)) {
+    if (!ArrayIsArray(link.suppressed)) {
       delete link.suppressed;
       fixed.add(() => `${path()}.suppressed`);
     } else {
@@ -336,7 +337,7 @@ export function wireCrash(
   fitException(copy.exception, () => 'exception', fixed, 0);
   if (
     copy.signatures != null &&
-    !(Array.isArray(copy.signatures) && copy.signatures.every(isString))
+    !(ArrayIsArray(copy.signatures) && copy.signatures.every(isString))
   ) {
     delete copy.signatures; // the worker appends its own to it: `crash.get('signatures', []) + signatures`
     fixed.add(() => 'signatures');

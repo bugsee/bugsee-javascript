@@ -1,6 +1,7 @@
 import type { VideoAuxEventDetail } from '@bugsee/capture';
 import { type Interceptor, InterceptorBase } from '@bugsee/core';
 import { type UiEnv, type UiTracker, uiTrackerFor } from '@bugsee/trackers/browser';
+import { NumberIsFinite } from '@bugsee/util';
 
 // The browser VIEWPORT SOURCE — the producer for the `video.aux` stream (version 2 of
 // bugsee/specs `sdk/reporting/bundle/video-aux.md`). It answers one question over time: what frame were
@@ -89,11 +90,11 @@ export type ViewportSource = Interceptor<{ viewport: VideoAuxEventDetail }>;
 
 /** A finite, positive reading; anything else means the browser could not tell us. */
 const isMeasured = (value: number | undefined): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0;
+  typeof value === 'number' && NumberIsFinite(value) && value > 0;
 
 /** A finite reading that may legitimately be zero (an offset). */
 const isFinitePosition = (value: number | undefined): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
+  typeof value === 'number' && NumberIsFinite(value);
 
 const sameGeometry = (a: VideoAuxEventDetail, b: VideoAuxEventDetail): boolean =>
   a.frameW === b.frameW &&

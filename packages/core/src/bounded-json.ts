@@ -1,3 +1,4 @@
+import { ArrayIsArray, NumberIsFinite, ObjectKeys } from '@bugsee/util';
 // A JSON copy in BOUNDED work. `JSON.stringify` re-expands an object every time it is referenced, so a value that shares its
 // parts (`suppressed: [e, e]` down a chain, `{ a: x, b: x }` 64 levels deep) is 2^64 nodes of JSON, and a getter that returns a fresh
 // object on every read is an infinite tree: round 15 took a Node host down with "JavaScript heap out of memory" from an `after` handler
@@ -85,7 +86,7 @@ function node(walk: Walk, key: string, input: unknown, depth: number): unknown {
   if (isObject(value)) value = unboxed(value);
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'string') return charge(walk, 0, value.length) ? value : OMIT;
-  if (typeof value === 'number') return Number.isFinite(value) ? value + 0 : null; // + 0: JSON writes -0 as 0
+  if (typeof value === 'number') return NumberIsFinite(value) ? value + 0 : null; // + 0: JSON writes -0 as 0
   if (typeof value === 'bigint') {
     if (walk.strict) throw new TypeError('Do not know how to serialize a BigInt');
     return OMIT;
@@ -114,7 +115,7 @@ function node(walk: Walk, key: string, input: unknown, depth: number): unknown {
 
 /** A list or a record, its entries through {@link node}. Once the budget is spent (lenient), the rest is left out. */
 function container(walk: Walk, value: object, depth: number): unknown {
-  if (Array.isArray(value)) {
+  if (ArrayIsArray(value)) {
     const out: unknown[] = [];
     for (let i = 0; i < value.length; i += 1) {
       const item = node(walk, String(i), (value as unknown[])[i], depth + 1);
@@ -124,7 +125,7 @@ function container(walk: Walk, value: object, depth: number): unknown {
     return out;
   }
   const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value)) {
+  for (const key of ObjectKeys(value)) {
     if (!charge(walk, 0, key.length)) break; // spent (by this key or the value before it): the rest left out
     const item = node(walk, key, (value as Record<string, unknown>)[key], depth + 1);
     if (item !== OMIT) out[key] = item;

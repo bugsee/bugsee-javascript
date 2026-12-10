@@ -1,4 +1,5 @@
 import type { FileType } from '@bugsee/protocol';
+import { JSONParse, JSONStringify, ObjectSetPrototypeOf } from '@bugsee/util';
 
 // The JSON intrinsics, captured at MODULE LOAD.
 //
@@ -13,8 +14,8 @@ import type { FileType } from '@bugsee/protocol';
 //
 // Capturing them here is not absolute — a script that runs before this module is evaluated still wins — but
 // this module is part of the SDK bundle, so it loads with the SDK rather than at first use.
-const jsonParse = JSON.parse;
-const jsonStringify = JSON.stringify;
+const jsonParse = JSONParse;
+const jsonStringify = JSONStringify;
 
 // The versioned wire protocol crossing the WebView boundary. A single,
 // transport-agnostic JSON envelope rides whichever channel is available (Android @JavascriptInterface /
@@ -385,10 +386,10 @@ export function parseControl(raw: string): ControlMessage | undefined {
   // `JSON.parse` never produces inherited own-properties, so nulling the prototype cannot discard anything
   // native actually sent. `config` is nulled too — `reportTrigger` is read off it, and it is the quiet half
   // of this attack (the WebView opens native bug reports at will, past the gate).
-  Object.setPrototypeOf(parsed, null);
+  ObjectSetPrototypeOf(parsed, null);
   const config = (parsed as { config?: unknown }).config;
   if (typeof config === 'object' && config !== null) {
-    Object.setPrototypeOf(config, null);
+    ObjectSetPrototypeOf(config, null);
   }
   const m = parsed as { k?: unknown; b?: unknown };
   if (m.k !== 'control' || typeof m.b !== 'number') {

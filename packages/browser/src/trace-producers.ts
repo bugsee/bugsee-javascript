@@ -31,6 +31,7 @@ import {
   type UserIdleState,
   uiTrackerFor,
 } from '@bugsee/trackers/browser';
+import { MathMax, MathRound } from '@bugsee/util';
 import { boundMatchMedia } from './host-global';
 import { chargingToWire, connectionTypeToWire, orientationToWire } from './system-trace-values';
 import { UrlProducer, type UrlProducerDeps } from './url-producer';
@@ -73,7 +74,7 @@ export class BatteryProducer extends TraceProducerBase {
     // Known edge: both are held, and the provider has no retract path, so a level that goes readable -> unreadable
     // mid-session leaves the last values being re-recorded (same as `battery` before). Unreachable in practice.
     if (s.level !== undefined) {
-      this.emitIfChanged(TraceName.BATTERY, Math.round(s.level * 100));
+      this.emitIfChanged(TraceName.BATTERY, MathRound(s.level * 100));
       this.emitIfChanged(
         TraceName.CHARGING,
         chargingToWire({ charging: s.charging, level: s.level }),
@@ -93,7 +94,7 @@ export class BatteryProducer extends TraceProducerBase {
       this.#lastTime.delete(name);
       return;
     }
-    const rounded = Math.round(seconds);
+    const rounded = MathRound(seconds);
     if (this.#lastTime.get(name) === rounded) return;
     this.#lastTime.set(name, rounded);
     this.emit(name, rounded);
@@ -183,7 +184,7 @@ export class MemoryProducer extends TraceProducerBase {
   #publish(m: HeapState): void {
     this.poll(() => {
       this.emit(TraceName.RAM_JS_HEAP_TOTAL, m.limit);
-      this.emit(TraceName.RAM_JS_HEAP_FREE, Math.max(m.limit - m.used, 0));
+      this.emit(TraceName.RAM_JS_HEAP_FREE, MathMax(m.limit - m.used, 0));
       this.emit(TraceName.RAM_JS_HEAP_USED, m.used);
     });
   }
@@ -246,11 +247,11 @@ export class ConnectionProducer extends TraceProducerBase {
         : {}),
       // Android reports bandwidth in kbps (`link_downstream_kbps`); `downlink` is Mbps.
       ...(reachable && connection?.downlink !== undefined
-        ? { link_downstream_kbps: Math.round(connection.downlink * 1000) }
+        ? { link_downstream_kbps: MathRound(connection.downlink * 1000) }
         : {}),
       // `downlinkMax` (the link's ceiling, Mbps) rides the same unit; the key is additive detail on the open object.
       ...(reachable && connection?.downlinkMax !== undefined
-        ? { link_downstream_max_kbps: Math.round(connection.downlinkMax * 1000) }
+        ? { link_downstream_max_kbps: MathRound(connection.downlinkMax * 1000) }
         : {}),
       ...(reachable && connection?.rtt !== undefined ? { rtt: connection.rtt } : {}),
       ...(connection?.saveData !== undefined ? { save_data: connection.saveData } : {}),
@@ -429,11 +430,11 @@ export class DisplaysProducer extends TraceProducerBase {
     if (s === undefined) return;
     // dpr / zoom when the page zoom is trusted (spec formula), else the pixel ratio alone
     const factor = s.deviceScale ?? s.dpr;
-    const width = Math.round(s.width * factor);
-    const height = Math.round(s.height * factor);
+    const width = MathRound(s.width * factor);
+    const height = MathRound(s.height * factor);
     if (!(width > 0) || !(height > 0)) return;
     // at most 2 decimals (zoom gives 1.100000023841858), like the Electron producer; the held value is the rounded one
-    const scale = Math.round(factor * 100) / 100 || factor;
+    const scale = MathRound(factor * 100) / 100 || factor;
     const angle = this.#tracker.current('orientation')?.angle;
     const turns =
       angle !== undefined && angle % 90 === 0 ? (((angle / 90) % 4) + 4) % 4 : undefined;

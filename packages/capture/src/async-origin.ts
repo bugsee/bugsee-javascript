@@ -10,6 +10,11 @@
 //
 // Runtime-portable: it reaches runtime globals only through the injected `global`; no DOM or `node:*` types.
 import {
+  ObjectDefineProperty,
+  ObjectGetOwnPropertyDescriptor,
+  ObjectGetPrototypeOf,
+} from '@bugsee/util';
+import {
   ASYNC_ORIGIN_EXTRAS,
   ASYNC_ORIGIN_TABLE,
   type AsyncOriginMode,
@@ -121,7 +126,7 @@ const isNative = (fn: unknown): boolean =>
  * `then` on a native promise throws.)
  */
 const defaultIntrinsicPromisePrototype = (): unknown =>
-  Object.getPrototypeOf((async () => undefined)());
+  ObjectGetPrototypeOf((async () => undefined)());
 
 function intrinsicThen(prototypeOf: () => unknown): ThenFn | undefined {
   try {
@@ -288,7 +293,7 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
   };
 
   function wrap(owner: Record<string, unknown>, name: string, api: string): Installed | undefined {
-    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    const descriptor = ObjectGetOwnPropertyDescriptor(owner, name);
     const original = descriptor?.value;
     if (
       descriptor === undefined ||
@@ -351,22 +356,22 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
     };
 
     const wrapper = createWrapper(original as (...args: unknown[]) => unknown, state, observe);
-    Object.defineProperty(wrapper, 'name', {
+    ObjectDefineProperty(wrapper, 'name', {
       value: (original as { name: string }).name,
       configurable: true,
     });
-    Object.defineProperty(wrapper, 'length', {
+    ObjectDefineProperty(wrapper, 'length', {
       value: (original as { length: number }).length,
       configurable: true,
     });
-    Object.defineProperty(wrapper, 'toString', {
+    ObjectDefineProperty(wrapper, 'toString', {
       value: () => Function.prototype.toString.call(original),
       configurable: true,
       writable: true,
     });
-    Object.defineProperty(wrapper, MARK, { value: true });
+    ObjectDefineProperty(wrapper, MARK, { value: true });
     try {
-      Object.defineProperty(owner, name, { ...descriptor, value: wrapper });
+      ObjectDefineProperty(owner, name, { ...descriptor, value: wrapper });
     } catch {
       return undefined; // frozen or sealed prototype
     }
@@ -461,7 +466,7 @@ export function installAsyncOrigins(options: InstallAsyncOriginsOptions = {}): A
         // replaced accessor can throw, and one bad entry must not strand the rest.
         try {
           if (entry.owner[entry.name] === entry.wrapper) {
-            Object.defineProperty(entry.owner, entry.name, {
+            ObjectDefineProperty(entry.owner, entry.name, {
               ...Object.getOwnPropertyDescriptor(entry.owner, entry.name),
               value: entry.original,
             });

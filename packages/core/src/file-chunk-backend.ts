@@ -1,5 +1,5 @@
 import type { FileType } from '@bugsee/protocol';
-import { utf8ByteLength } from '@bugsee/util';
+import { JSONParse, JSONStringify, MathMax, NumberIsFinite, utf8ByteLength } from '@bugsee/util';
 import { createRecordSnapshot } from './capture-snapshot';
 import type { ChunkBackend, FrozenPart, PartMeta, PartRef } from './chunk-backend';
 import type { ChunkStorage } from './chunk-storage';
@@ -67,7 +67,7 @@ export function createFileChunkBackend(
       b: byteSize,
       ...(lane !== undefined ? { l: lane } : {}),
     };
-    storage.write(gen, number, META_FILE, JSON.stringify(meta));
+    storage.write(gen, number, META_FILE, JSONStringify(meta));
   };
 
   // The part's start, kept only while it is open so closePart can rewrite a complete meta record. Keyed
@@ -81,7 +81,7 @@ export function createFileChunkBackend(
     const raw = storage.read(gen, number, META_FILE);
     if (raw !== undefined) {
       try {
-        const m = JSON.parse(raw) as StoredMeta;
+        const m = JSONParse(raw) as StoredMeta;
         return {
           generation: gen,
           number,
@@ -146,7 +146,7 @@ export function createFileChunkBackend(
       }
       // `#`-padding with NO tab, in a file of its own: `snapshot` skips a line that has no timestamp separator, and a
       // separate file cannot split a real record that a writer is still completing after a short write.
-      const padding = `${'#'.repeat(Math.max(bytes - 1, 0))}\n`;
+      const padding = `${'#'.repeat(MathMax(bytes - 1, 0))}\n`;
       if (storage.appendNow !== undefined) {
         storage.appendNow(ref.generation, ref.number, PROBE_FILE, padding);
         return;
@@ -196,7 +196,7 @@ export function createFileChunkBackend(
               continue; // a torn/foreign line with no timestamp separator — skip
             }
             const timestamp = Number(line.slice(0, tab));
-            if (!Number.isFinite(timestamp)) {
+            if (!NumberIsFinite(timestamp)) {
               continue; // skip a corrupt timestamp
             }
             frozen.push({

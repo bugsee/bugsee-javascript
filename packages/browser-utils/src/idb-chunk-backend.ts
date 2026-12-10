@@ -12,7 +12,7 @@ import {
   type StoredEntry,
 } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
-import { utf8ByteLength } from '@bugsee/util';
+import { JSONParse, JSONStringify, NumberIsInteger, utf8ByteLength } from '@bugsee/util';
 import type { AsyncKeyedStore } from './idb';
 
 // The durable IndexedDB ChunkBackend — the browser's persistent capture store, done durable-as-captured
@@ -70,7 +70,7 @@ const genOfMetaKey = (key: string): number => Number(key.slice(2, key.indexOf('/
 // how a chunk whose meta failed to parse keeps its identity.
 const numberOfMetaKey = (key: string): number | undefined => {
   const n = Number(key.slice(key.indexOf('/', 2) + 1));
-  return Number.isInteger(n) ? n : undefined;
+  return NumberIsInteger(n) ? n : undefined;
 };
 
 interface StoredMeta {
@@ -87,7 +87,7 @@ interface StoredData {
 }
 
 const enc = (value: StoredMeta | StoredData): Uint8Array =>
-  new TextEncoder().encode(JSON.stringify(value));
+  new TextEncoder().encode(JSONStringify(value));
 /**
  * Decode one stored record, or `undefined` if it is unreadable.
  *
@@ -107,7 +107,7 @@ const enc = (value: StoredMeta | StoredData): Uint8Array =>
  */
 const dec = <T>(bytes: Uint8Array | undefined): T | undefined => {
   try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+    return JSONParse(new TextDecoder().decode(bytes)) as T;
   } catch {
     return undefined;
   }
@@ -390,7 +390,7 @@ export function createIdbChunkBackend(
       const gens = new Set<number>();
       for (const [key] of metas) {
         const gen = genOfMetaKey(key);
-        if (Number.isInteger(gen) && gen !== generation) {
+        if (NumberIsInteger(gen) && gen !== generation) {
           gens.add(gen);
         }
       }
@@ -684,7 +684,7 @@ export function createIdbChunkBackend(
           const gens = new Set<number>();
           for (const [key] of entries) {
             const gen = genOfMetaKey(key);
-            if (Number.isInteger(gen)) {
+            if (NumberIsInteger(gen)) {
               gens.add(gen);
             }
           }

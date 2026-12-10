@@ -1,3 +1,4 @@
+import { NumberIsInteger } from '@bugsee/util';
 import type { Clock } from './clock';
 
 // Sustained-error-storm self-protection: at most `limit` captures per rolling
@@ -22,7 +23,7 @@ export interface RateLimiterOptions {
 export function createRateLimiter(clock: Clock, options?: RateLimiterOptions): RateLimiter {
   const limit = options?.limit ?? 100;
   const windowMs = options?.windowMs ?? 60_000;
-  if (!Number.isInteger(limit) || limit < 1) {
+  if (!NumberIsInteger(limit) || limit < 1) {
     throw new RangeError(`RateLimiter limit must be a positive integer, got ${limit}`);
   }
   if (!(windowMs > 0)) {

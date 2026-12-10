@@ -3,7 +3,9 @@
 // "capturePage + MediaRecorder" combination is composed INTO one source by the adapter (capturePage frames
 // → canvas → MediaRecorder → mp4), so the controller stays source-agnostic. `snapshot` is the
 // ReportSnapshotSource contract: given the report's wall-clock time, return the buffered `video` entries.
+
 import { type BlackoutGate, byteView, type CaptureDataEntry } from '@bugsee/core';
+import { ObjectAssign, ObjectCreate, ObjectGetPrototypeOf } from '@bugsee/util';
 import type { VideoCaptureSource } from './video-capture';
 
 export interface PixelVideoControllerOptions {
@@ -165,8 +167,8 @@ export function createPixelVideoController(
           }
           // A copy of the entry (its lane, the display it was read from, kept) holding the view; the source's own entry is untouched.
           entries.push(
-            Object.assign(
-              Object.create(Object.getPrototypeOf(entry) as object) as CaptureDataEntry,
+            ObjectAssign(
+              ObjectCreate(ObjectGetPrototypeOf(entry) as object) as CaptureDataEntry,
               entry,
               {
                 data: bytes,

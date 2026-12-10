@@ -1,3 +1,5 @@
+import { JSONStringify } from './intrinsics';
+
 /** What a value that cannot be serialized at all becomes. Valid JSON, so the result always parses. */
 const UNSERIALIZABLE = '"[Unserializable]"';
 
@@ -33,7 +35,7 @@ export function jsonSafeStringify(value: unknown, space?: string | number): stri
 }
 
 function stringify(value: unknown, seen: WeakSet<object>, space?: string | number): string {
-  const result = JSON.stringify(
+  const result = JSONStringify(
     value,
     (_key: string, val: unknown): unknown => {
       if (typeof val === 'bigint') {

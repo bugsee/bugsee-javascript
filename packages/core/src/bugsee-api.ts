@@ -1,6 +1,13 @@
 import type { EnvironmentEnvelope, RequestJson } from '@bugsee/protocol';
 import type { AccessToken, IssueId, RecordingId } from '@bugsee/types';
-import { randomId, strFromU8 } from '@bugsee/util';
+import {
+  JSONParse,
+  JSONStringify,
+  MathRound,
+  NumberIsFinite,
+  randomId,
+  strFromU8,
+} from '@bugsee/util';
 import { BugseeError } from './errors';
 import type {
   BugseeApi,
@@ -37,7 +44,7 @@ export interface BugseeApiOptions {
   sessionId?: string;
 }
 
-const decode = (body: Uint8Array): unknown => JSON.parse(strFromU8(body));
+const decode = (body: Uint8Array): unknown => JSONParse(strFromU8(body));
 const isOk = (status: number): boolean => status >= 200 && status < 300;
 
 /** The collector's v2 response envelope (appserver `app.utils.js` `success()`/`error()`). */
@@ -155,8 +162,8 @@ function retryAfterMs(response: HttpResponse): number | undefined {
     const header = response.headers['retry-after'];
     seconds = typeof header === 'string' && /^\d+$/.test(header) ? Number(header) : undefined;
   }
-  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0
-    ? Math.round(seconds * 1000)
+  return typeof seconds === 'number' && NumberIsFinite(seconds) && seconds >= 0
+    ? MathRound(seconds * 1000)
     : undefined;
 }
 
@@ -241,7 +248,7 @@ export function createBugseeApi(transport: HttpTransport, options: BugseeApiOpti
     const response = await transport(`${baseUrl}/v2/issues`, {
       method: 'POST',
       headers: { ...baseHeaders(), authorization: `Bearer ${accessToken}` },
-      body: JSON.stringify(body),
+      body: JSONStringify(body),
     });
     if (!isOk(response.status)) {
       throw httpFailure('issue create', response);
@@ -271,7 +278,7 @@ export function createBugseeApi(transport: HttpTransport, options: BugseeApiOpti
         method: 'POST',
         headers: baseHeaders(),
         // `session_id`: the client-minted correlation id the collector joins to traces.
-        body: JSON.stringify({ app_token: appToken, environment, session_id: getSessionId() }),
+        body: JSONStringify({ app_token: appToken, environment, session_id: getSessionId() }),
       });
       if (!isOk(response.status)) {
         throw httpFailure('session create', response);
@@ -312,7 +319,7 @@ export function createBugseeApi(transport: HttpTransport, options: BugseeApiOpti
         response = await transport(`${baseUrl}/v2/notifications`, {
           method: 'POST',
           headers: baseHeaders(),
-          body: JSON.stringify({ app_token: appToken, notifications: items }),
+          body: JSONStringify({ app_token: appToken, notifications: items }),
         });
       } catch {
         return { outcome: 'retry' }; // offline / DNS / aborted: the batch is still wanted

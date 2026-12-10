@@ -1,3 +1,5 @@
+import { MathMin } from '@bugsee/util';
+
 // Rate-limits "the store lost every visual base, restart the recorder". A restart costs a full-DOM snapshot; if one
 // snapshot does not fit the byte cap, every restart is followed by another reset, so resets that keep coming must back off
 // instead of snapshotting every few seconds. Shared by the browser launch (its own store) and the Electron main (whose
@@ -30,7 +32,7 @@ export function createVisualResetGate(options: VisualResetGateOptions): () => vo
     }
     // Resets that keep coming mean one snapshot does not fit the cap: back off (doubling) instead of snapshotting the whole
     // DOM every few seconds; a long quiet spell starts over from the base interval.
-    interval = at - last > QUIET_RESET_MS ? QUIET_MS : Math.min(interval * 2, MAX_INTERVAL_MS);
+    interval = at - last > QUIET_RESET_MS ? QUIET_MS : MathMin(interval * 2, MAX_INTERVAL_MS);
     last = at;
     options.restart();
   };

@@ -23,7 +23,22 @@ import type {
   NameExtensionMapping,
   SeverityName,
 } from '@bugsee/types';
-import { isThenable, reportGuarded } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  isThenable,
+  MathFloor,
+  NumberIsFinite,
+  NumberIsInteger,
+  ObjectCreate,
+  ObjectDefineProperty,
+  ObjectEntries,
+  ObjectFromEntries,
+  ObjectGetOwnPropertyNames,
+  ObjectGetPrototypeOf,
+  ObjectHasOwn,
+  ObjectKeys,
+  reportGuarded,
+} from '@bugsee/util';
 import {
   encodeRequestForMarker,
   limitAttachmentsForMarker,
@@ -678,17 +693,17 @@ function withoutWireOptions<T>(
   own: Record<string, unknown> = {},
 ): T | undefined {
   const given = typeof options === 'object' && options !== null;
-  if (!given && Object.keys(own).length === 0) {
+  if (!given && ObjectKeys(own).length === 0) {
     return undefined;
   }
-  const copy = Object.create(given ? options : null) as Record<string, unknown>;
+  const copy = ObjectCreate(given ? options : null) as Record<string, unknown>;
   optionWrappers.add(copy);
   for (const key of keys) {
-    Object.defineProperty(copy, key, { value: undefined });
+    ObjectDefineProperty(copy, key, { value: undefined });
   }
   // Defined, not assigned: an assignment walks the inherited chain for a setter, which is the app's object (a revoked Proxy throws).
-  for (const [key, value] of Object.entries(own)) {
-    Object.defineProperty(copy, key, { value, enumerable: true });
+  for (const [key, value] of ObjectEntries(own)) {
+    ObjectDefineProperty(copy, key, { value, enumerable: true });
   }
   return copy as T;
 }
@@ -706,10 +721,10 @@ function readOptions<K extends string>(
   if (typeof options === 'object' && options !== null) {
     // A wrapper's own keys are the SDK's (blanked wire keys, internal values); the rest are the APP's object, read with IT as `this`
     // (round 19: a getter reading a `#private` field ran on the wrapper, threw, and was told as unreadable).
-    const app: unknown = optionWrappers.has(options) ? Object.getPrototypeOf(options) : options;
+    const app: unknown = optionWrappers.has(options) ? ObjectGetPrototypeOf(options) : options;
     for (const key of keys) {
       try {
-        const own = Object.hasOwn(options, key); // for the app's own object both branches read the same
+        const own = ObjectHasOwn(options, key); // for the app's own object both branches read the same
         read[key] = own
           ? (options as Record<K, unknown>)[key]
           : app === null
@@ -755,7 +770,7 @@ function plainCopy(value: unknown): Record<string, unknown> | undefined {
 
 /** A time in ms: a finite number, else `undefined`. */
 function timeOf(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
 }
 
 /** A log message as text, turned into text ONCE (a value that answers differently each time is read once); `undefined` when it cannot be. */
@@ -1098,7 +1113,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // Own property only: a page that plants `lifecycleEventsListener` on `Object.prototype` must not be handed
   // the lifecycle stream through an options bag that simply omits it.
   if (
-    Object.hasOwn(options, 'lifecycleEventsListener') &&
+    ObjectHasOwn(options, 'lifecycleEventsListener') &&
     options.lifecycleEventsListener !== undefined
   ) {
     lifecycle.set(options.lifecycleEventsListener);
@@ -1378,9 +1393,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const notifyDelayOption = launchOptions.get<unknown>(BugseeOption.NotifyFlushDelay, 0);
   const notifyFlushDelayMs =
     typeof notifyDelayOption === 'number' &&
-    Number.isFinite(notifyDelayOption) &&
+    NumberIsFinite(notifyDelayOption) &&
     notifyDelayOption > 0
-      ? Math.floor(notifyDelayOption)
+      ? MathFloor(notifyDelayOption)
       : 0;
   const notifyRelay =
     options.notifySender === undefined
@@ -1918,7 +1933,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   /** A `flush` / `stop` timeout: a finite number of ms, else none (told) (round 19: a Symbol or a BigInt rejected the call). */
   const timeoutOf = (method: string, timeout: unknown): number | undefined => {
     if (timeout === undefined) return undefined;
-    if (typeof timeout === 'number' && Number.isFinite(timeout)) return timeout;
+    if (typeof timeout === 'number' && NumberIsFinite(timeout)) return timeout;
     onErrorSafe(
       new Error(
         `${method}: ignoring a timeout that is not a finite number (no timeout is applied)`,
@@ -1930,7 +1945,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // `ignoreErrors` (declarative) then `ReportHandler.ignore` (programmatic). Neither can throw out of here.
   const configuredIgnores = launchOptions.get<unknown>(IGNORE_ERRORS_OPTION_KEY, []);
   const ignoredByOption = createReportIgnorer(
-    Array.isArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
+    ArrayIsArray(configuredIgnores) ? (configuredIgnores as IgnoreErrorRule[]) : [],
   );
   const shouldIgnoreReport = (request: ReportingRequest): boolean => {
     // Every read of the (possibly hostile) request and every user callback is guarded: a filter that cannot
@@ -2323,8 +2338,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       const fields = report as unknown as Record<string, unknown>;
       // Every own field, a non-enumerable one included: the serializer reads them by name, so a crash-time scrub must
       // see (and be able to drop) each of them.
-      const own = Object.fromEntries(
-        Object.getOwnPropertyNames(fields).map((key) => [key, fields[key]]),
+      const own = ObjectFromEntries(
+        ObjectGetOwnPropertyNames(fields).map((key) => [key, fields[key]]),
       ) as unknown as typeof report;
       const { crash, severity } = report;
       const candidate: ReportingRequest = {
@@ -2361,7 +2376,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         return true; // the app drops this crash: the error stays exactly as it was
       }
       const write = (target: Record<string, unknown>, key: string, value: unknown): void => {
-        const had = Object.hasOwn(target, key);
+        const had = ObjectHasOwn(target, key);
         const previous = target[key];
         target[key] = value;
         reverts.push(() => {
@@ -2380,12 +2395,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         });
       };
       const next = accepted.report as unknown as Record<string, unknown>;
-      for (const key of Object.getOwnPropertyNames(fields)) {
-        if (!Object.hasOwn(next, key)) {
+      for (const key of ObjectGetOwnPropertyNames(fields)) {
+        if (!ObjectHasOwn(next, key)) {
           remove(fields, key);
         }
       }
-      for (const [key, value] of Object.entries(next)) {
+      for (const [key, value] of ObjectEntries(next)) {
         if (fields[key] !== value) {
           write(fields, key, value);
         }
@@ -2673,7 +2688,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       [BugseeOption.ReportingDefaultErrorPriority]: errorPriority,
       [BugseeOption.NotifyFlushDelay]: notifyFlushDelayMs,
     };
-    for (const [key, value] of Object.entries(applied)) {
+    for (const [key, value] of ObjectEntries(applied)) {
       if (key in out) {
         out[key] = value;
       }
@@ -3025,7 +3040,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         }
         const skipFrames = exceptionOptions?.skipFrames;
         if (skipFrames !== undefined) {
-          if (Number.isInteger(skipFrames) && skipFrames >= 0) {
+          if (NumberIsInteger(skipFrames) && skipFrames >= 0) {
             crashOptions.skipFrames = skipFrames;
           } else {
             onErrorSafe(

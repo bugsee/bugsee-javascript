@@ -9,7 +9,19 @@
 // every failure of our own degrades to the native behaviour.
 //
 // Runtime-portable: runtime globals are reached only through the injected `global`; no DOM or `node:*` types.
+
 import { markSdkWrapper } from '@bugsee/core';
+import {
+  MathMax,
+  ObjectDefineProperty,
+  ObjectFreeze,
+  ObjectGetPrototypeOf,
+  ObjectIsFrozen,
+  ReflectApply,
+  ReflectConstruct,
+  ReflectGet,
+  ReflectGetOwnPropertyDescriptor,
+} from '@bugsee/util';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
 
 type CaptureStackTrace = (target: object, constructorOpt: (...args: never[]) => unknown) => void;
@@ -63,9 +75,9 @@ export function installRejectionOrigins(
       return undefined;
     }
     // A frozen Promise (SES / lockdown) cannot be wrapped faithfully: a proxy may not report a different value for a read-only property.
-    if (Object.isFrozen(Native)) return undefined;
+    if (ObjectIsFrozen(Native)) return undefined;
     const intrinsic = (
-      options.intrinsicPromisePrototype ?? (() => Object.getPrototypeOf((async () => undefined)()))
+      options.intrinsicPromisePrototype ?? (() => ObjectGetPrototypeOf((async () => undefined)()))
     )();
     if (intrinsic === undefined || Native.prototype !== intrinsic) return undefined;
 
@@ -77,7 +89,7 @@ export function installRejectionOrigins(
           : null
         : options.captureStackTrace;
     const now = options.now ?? Date.now;
-    const ringSize = Math.max(1, options.ringSize ?? 64);
+    const ringSize = MathMax(1, options.ringSize ?? 64);
     const ringTtl = options.ringTtlMs ?? 30_000;
 
     const byReason = new WeakMap<object, AsyncOrigin>();
@@ -156,14 +168,14 @@ export function installRejectionOrigins(
     const makeReject = (impl: Fn): Fn =>
       function rejectWithOrigin(this: unknown, reason: unknown): unknown {
         const origin = record('Promise.reject', reason, rejectWithOrigin);
-        const promise = Reflect.apply(impl, receiver(this), [reason]);
+        const promise = ReflectApply(impl, receiver(this), [reason]);
         if (origin !== undefined && isObject(promise)) byPromise.set(promise, origin);
         return promise;
       };
     const reject = makeReject(nativeReject);
 
-    Object.defineProperty(reject, 'name', { value: 'reject', configurable: true });
-    Object.defineProperty(reject, 'length', { value: 1, configurable: true });
+    ObjectDefineProperty(reject, 'name', { value: 'reject', configurable: true });
+    ObjectDefineProperty(reject, 'length', { value: 1, configurable: true });
 
     const makeRejectResolver = (impl: (reason: unknown) => void, promise: unknown) =>
       function rejectResolver(reason: unknown): void {
@@ -173,7 +185,7 @@ export function installRejectionOrigins(
       };
     const makeWithResolvers = (impl: Fn): Fn =>
       function withResolversWithOrigin(this: unknown): unknown {
-        const resolvers = Reflect.apply(impl, receiver(this), []) as {
+        const resolvers = ReflectApply(impl, receiver(this), []) as {
           promise: unknown;
           reject: (reason: unknown) => void;
         };
@@ -187,17 +199,17 @@ export function installRejectionOrigins(
 
     const makeForwarder = (value: Fn): Fn =>
       function (this: unknown, ...args: unknown[]): unknown {
-        return Reflect.apply(value, receiver(this), args);
+        return ReflectApply(value, receiver(this), args);
       };
     const wrapped = new Map<PropertyKey, unknown>();
     const forward = (key: PropertyKey, value: Fn): Fn => {
       let f = wrapped.get(key) as Fn | undefined;
       if (f === undefined || (f as unknown as { target: Fn }).target !== value) {
         f = makeForwarder(value);
-        Object.defineProperty(f, 'target', { value, enumerable: false });
+        ObjectDefineProperty(f, 'target', { value, enumerable: false });
         // Look like the native static: `all.name === 'all'`, same arity.
-        Object.defineProperty(f, 'name', { value: String(key), configurable: true });
-        Object.defineProperty(f, 'length', { value: value.length, configurable: true });
+        ObjectDefineProperty(f, 'name', { value: String(key), configurable: true });
+        ObjectDefineProperty(f, 'length', { value: value.length, configurable: true });
         wrapped.set(key, f);
       }
       return f;
@@ -227,7 +239,7 @@ export function installRejectionOrigins(
           });
         // ONE construction site for every executor, so the probe below (which goes through it) registers it: the native constructor's
         // refusal of a non-function executor is raised right here too, and must not be the application's frame either.
-        promise = Reflect.construct(
+        promise = ReflectConstruct(
           target,
           instrument ? [instrumented, ...args.slice(1)] : args,
           newTarget,
@@ -237,9 +249,9 @@ export function installRejectionOrigins(
       },
       get(target, key, recv) {
         if (key === OURS) return true;
-        const value = Reflect.get(target, key, recv);
+        const value = ReflectGet(target, key, recv);
         // A proxy may not report a different value for a read-only, non-configurable own property (SES freezes the built-ins): answer truthfully.
-        const own = Reflect.getOwnPropertyDescriptor(target, key);
+        const own = ReflectGetOwnPropertyDescriptor(target, key);
         if (own !== undefined && own.configurable === false && own.writable === false) return value;
         // …and one the app has replaced (or spied on) since install is theirs, not ours.
         if (key === 'reject') return value === nativeReject ? reject : value;
@@ -259,7 +271,7 @@ export function installRejectionOrigins(
     // as the SDK's own (core's one wrapper-probe API), so a crash frame there is never the user's, even bundled with the application.
     markSdkWrapper((thrower) => {
       // The probe's promise rejects (the thrower throws in its executor): handled here, so it never reaches `unhandledrejection`.
-      Reflect.apply(Native.prototype.then, new proxy(thrower as never), [
+      ReflectApply(Native.prototype.then, new proxy(thrower as never), [
         undefined,
         () => undefined,
       ]);
@@ -268,15 +280,15 @@ export function installRejectionOrigins(
     // budget or the reason ring is touched: the probe leaves no trace.
     const probeReason = new Error('bugsee wrapper probe');
     markSdkWrapper((thrower) =>
-      Reflect.apply(makeReject(thrower as unknown as Fn), Native, [probeReason]),
+      ReflectApply(makeReject(thrower as unknown as Fn), Native, [probeReason]),
     );
     markSdkWrapper((thrower) =>
       makeRejectResolver(thrower as unknown as Fn, undefined)(probeReason),
     );
     markSdkWrapper((thrower) =>
-      Reflect.apply(makeWithResolvers(thrower as unknown as Fn), Native, []),
+      ReflectApply(makeWithResolvers(thrower as unknown as Fn), Native, []),
     );
-    markSdkWrapper((thrower) => Reflect.apply(makeForwarder(thrower as unknown as Fn), Native, []));
+    markSdkWrapper((thrower) => ReflectApply(makeForwarder(thrower as unknown as Fn), Native, []));
 
     const lookup = (reason: unknown): AsyncOrigin | undefined => {
       if (isObject(reason)) return byReason.get(reason);
@@ -328,7 +340,7 @@ export function installRejectionOrigins(
       },
       arm() {},
       probeStack: undefined,
-      installed: Object.freeze([
+      installed: ObjectFreeze([
         'Promise',
         'Promise.reject',
         ...(withResolvers !== undefined ? ['Promise.withResolvers'] : []),

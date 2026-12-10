@@ -20,6 +20,7 @@ import {
   withSuppressed,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
+import { ObjectAssign } from '@bugsee/util';
 import { describeModuleLoadFailure, withModuleLoadFrames } from './module-load-failure';
 import { markOwnHandler } from './process-policy';
 
@@ -98,7 +99,7 @@ export function createFatalLatch(): (isFatal: () => boolean) => FatalPredicate {
   const spend = (): void => {
     spent = true;
   };
-  return (isFatal) => Object.assign(() => !spent && isFatal(), { spend });
+  return (isFatal) => ObjectAssign(() => !spent && isFatal(), { spend });
 }
 
 abstract class NodeProcessDetectionProvider extends DetectionProviderBase {

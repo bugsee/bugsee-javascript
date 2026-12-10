@@ -10,7 +10,7 @@ import {
 } from '@bugsee/core';
 import type { PerformanceApi, Transaction } from '@bugsee/performance';
 import { NAME_SOURCE_ATTRIBUTE, sanitizeUrl } from '@bugsee/protocol';
-import { randomId } from '@bugsee/util';
+import { ObjectDefineProperty, ObjectFreeze, randomId } from '@bugsee/util';
 import { type RequestContextStore, RequestContextStoreToken } from './request-context-store';
 
 // Shared server-instrumentation core. Absorbed
@@ -115,7 +115,7 @@ interface StashedOwner {
 type ContextWithSpan = RequestContext & { [SERVER_SPAN]?: StashedOwner };
 
 const stashSpan = (context: RequestContext, span: ServerRequestSpan, runScoped: boolean): void => {
-  Object.defineProperty(context, SERVER_SPAN, {
+  ObjectDefineProperty(context, SERVER_SPAN, {
     value: { span, runScoped },
     enumerable: false,
     configurable: true,
@@ -290,7 +290,7 @@ const httpErrorStatus = (err: unknown): number | undefined => {
 };
 
 // Shared singleton for the no-client path; frozen so a caller can't corrupt the process-wide no-op.
-const NOOP_SPAN: ServerRequestSpan = Object.freeze({
+const NOOP_SPAN: ServerRequestSpan = ObjectFreeze({
   setRoute() {},
   captureError() {
     return false;

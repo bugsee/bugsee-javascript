@@ -1,4 +1,5 @@
 import type { NetworkEvent } from '@bugsee/protocol';
+import { ArrayIsArray, MathMax } from '@bugsee/util';
 
 // Best-effort ATTRIBUTION for an opaque cross-origin "Script error." (no `error`, no `filename`). The browser hides
 // everything about such an error on purpose, so the page cannot say which script threw. What it CAN do is list the
@@ -117,7 +118,7 @@ export function createFailureTracker(
       try {
         const at = now();
         return [...failures]
-          .map(([host, when]) => ({ host, ageMs: Math.max(0, at - when) }))
+          .map(([host, when]) => ({ host, ageMs: MathMax(0, at - when) }))
           .filter((f) => f.ageMs <= windowMs)
           .reverse();
       } catch {
@@ -150,7 +151,7 @@ export function crossOriginScripts(env: AttributionEnv): Map<string, boolean> {
   const origin = env.location?.origin;
   if (typeof origin !== 'string') return hosts;
   const entries = env.performance?.getEntriesByType('resource');
-  if (!Array.isArray(entries)) return hosts;
+  if (!ArrayIsArray(entries)) return hosts;
   for (const raw of entries) {
     const entry = raw as ResourceEntryLike | null;
     if (entry === null || typeof entry !== 'object' || entry.initiatorType !== 'script') continue;

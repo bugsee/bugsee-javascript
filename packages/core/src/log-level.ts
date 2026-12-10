@@ -1,5 +1,6 @@
 import { type LogLevel, logLevelToWire } from '@bugsee/protocol';
 import type { LogLevelName } from '@bugsee/types';
+import { NumberIsInteger } from '@bugsee/util';
 
 // `captureLogsLevel` (Android `Options.CaptureLogsLevel`): the minimum severity of a log record worth
 // capturing. Wire levels ascend in VERBOSITY (1=Error … 5=Verbose), so "at or above the threshold" is
@@ -13,7 +14,7 @@ const NAMES: readonly string[] = ['error', 'warning', 'info', 'debug', 'verbose'
  */
 export function parseLogLevelName(value: unknown): LogLevelName | undefined {
   if (typeof value === 'number') {
-    return Number.isInteger(value) ? (NAMES[value - 1] as LogLevelName | undefined) : undefined;
+    return NumberIsInteger(value) ? (NAMES[value - 1] as LogLevelName | undefined) : undefined;
   }
   if (typeof value !== 'string') {
     return undefined;

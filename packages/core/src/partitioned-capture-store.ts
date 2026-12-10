@@ -1,4 +1,5 @@
 import type { FileType } from '@bugsee/protocol';
+import { MathFloor, MathMax, NumberIsFinite } from '@bugsee/util';
 import type { CaptureSnapshot, CaptureStore, StoredEntry } from './contracts';
 
 // Per-tenant partitioned CaptureStore.
@@ -55,7 +56,7 @@ const EVICTED_TRACKING_FACTOR = 4;
  */
 export function resolveMaxPartitions(requested: number | undefined): number {
   const value = requested ?? DEFAULT_MAX_PARTITIONS;
-  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : DEFAULT_MAX_PARTITIONS;
+  return NumberIsFinite(value) && value >= 1 ? MathFloor(value) : DEFAULT_MAX_PARTITIONS;
 }
 
 export function createPartitionedCaptureStore(
@@ -74,7 +75,7 @@ export function createPartitionedCaptureStore(
   // first round of fixes introduced while removing another). Beyond the cap the oldest key is dropped: the
   // only loss is diagnostic precision for a long-departed tenant, which is worth far less than the memory.
   const evicted = new Set<string>();
-  const maxEvictedTracked = Math.max(1, maxPartitions) * EVICTED_TRACKING_FACTOR;
+  const maxEvictedTracked = MathMax(1, maxPartitions) * EVICTED_TRACKING_FACTOR;
   let defaultPartition: CaptureStore | undefined;
 
   const guard = (fn: () => void): void => {

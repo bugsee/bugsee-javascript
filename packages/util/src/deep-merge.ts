@@ -1,10 +1,11 @@
+import { ObjectGetPrototypeOf, ObjectKeys } from './intrinsics';
 export type PlainObject = Record<string, unknown>;
 
 function isPlainObject(value: unknown): value is PlainObject {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
+  const proto = ObjectGetPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
@@ -20,7 +21,7 @@ function isPlainObject(value: unknown): value is PlainObject {
  */
 export function deepMerge<T extends PlainObject>(target: T, source: PlainObject): T {
   const result: PlainObject = { ...target };
-  for (const key of Object.keys(source)) {
+  for (const key of ObjectKeys(source)) {
     if (key === '__proto__') {
       continue;
     }

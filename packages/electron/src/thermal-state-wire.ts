@@ -1,4 +1,5 @@
 import type { ElectronThermalState } from '@bugsee/trackers/electron';
+import { ObjectHasOwn } from '@bugsee/util';
 
 // The ONE place that decides what a thermal state looks like on the wire (`traces.system` `thermal_state`).
 //
@@ -22,5 +23,5 @@ export const THERMAL_STATE_WIRE: Readonly<
 
 /** The wire value of a thermal state, or undefined when it has none (a state this table has no row for included). */
 export function thermalStateWire(state: ElectronThermalState): number | string | undefined {
-  return Object.hasOwn(THERMAL_STATE_WIRE, state) ? THERMAL_STATE_WIRE[state] : undefined;
+  return ObjectHasOwn(THERMAL_STATE_WIRE, state) ? THERMAL_STATE_WIRE[state] : undefined;
 }

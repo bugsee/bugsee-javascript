@@ -10,7 +10,7 @@
 //     combination) → an encoded video blob.
 // The two can run together (the controller composes them); each emits an independent `video` entry.
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
-import { reportGuarded } from '@bugsee/util';
+import { MathFloor, MathRound, NumberIsFinite, reportGuarded } from '@bugsee/util';
 
 /** A single captured frame: the encoded image bytes (e.g. a JPEG/PNG from `capturePage`) + its capture time. */
 export interface VideoFrame {
@@ -93,7 +93,7 @@ export function createCapturePageVideoSource(
         () => {
           void tick();
         },
-        Math.round(1000 / fps),
+        MathRound(1000 / fps),
       );
     },
     stop(): void {
@@ -245,12 +245,12 @@ export interface DisplayVideoSourceOptions {
  */
 export function createDisplayVideoSource(options: DisplayVideoSourceOptions): VideoCaptureSource {
   const fps = options.fps ?? 1;
-  if (!Number.isFinite(fps) || fps <= 0) {
+  if (!NumberIsFinite(fps) || fps <= 0) {
     throw new RangeError(`fps must be a positive finite number, got ${fps}`);
   }
   const maxFrames = options.maxFrames ?? 300;
   const stuckMs = options.stuckMs ?? 10_000;
-  const layerTimeoutMs = options.layerTimeoutMs ?? Math.floor(stuckMs / 2);
+  const layerTimeoutMs = options.layerTimeoutMs ?? MathFloor(stuckMs / 2);
   for (const [name, ms] of [
     ['stuckMs', stuckMs],
     ['layerTimeoutMs', layerTimeoutMs],
@@ -396,7 +396,7 @@ export function createDisplayVideoSource(options: DisplayVideoSourceOptions): Vi
         return;
       }
       // The promise is returned (it never rejects: every failure is caught inside), so a scheduler or a test can await a tick.
-      handle = options.scheduler.setInterval(() => tick(), Math.round(1000 / fps));
+      handle = options.scheduler.setInterval(() => tick(), MathRound(1000 / fps));
     },
     stop(): void {
       if (handle !== undefined) {

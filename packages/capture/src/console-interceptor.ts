@@ -11,7 +11,7 @@ import {
   stringField,
 } from '@bugsee/core';
 import type { LogLevelName } from '@bugsee/types';
-import { jsonSafeStringify } from '@bugsee/util';
+import { jsonSafeStringify, ObjectEntries } from '@bugsee/util';
 
 // Cross-runtime console capture SOURCE: patches the global `console` methods, emits a
 // LogEvent to client.hubs.log on each call, and calls through to the original so the app's own
@@ -155,7 +155,7 @@ class ConsoleInterceptor extends InterceptorBase<ConsoleStageMap> {
     if (con === undefined) {
       return;
     }
-    for (const [method, level] of Object.entries(this.#levels)) {
+    for (const [method, level] of ObjectEntries(this.#levels)) {
       const original = con[method];
       if (typeof original !== 'function') {
         continue; // method not present in this runtime's console

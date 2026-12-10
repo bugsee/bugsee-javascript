@@ -1,4 +1,5 @@
 import { serviceToken } from '@bugsee/service';
+import { NumberIsFinite } from '@bugsee/util';
 
 // DISK PRESSURE (iOS `BGSTrackerDiskSpace` port; spec `traces.md#capture`, JavaScript C7): a tiny state machine over
 // "how much room is left where the capture store persists", with iOS's thresholds and hysteresis. The kernel owns
@@ -186,7 +187,7 @@ export function createDiskPressure(options: DiskPressureOptions = {}): DiskPress
       };
     },
     observe(freeBytes) {
-      if (typeof freeBytes !== 'number' || !Number.isFinite(freeBytes) || freeBytes < 0) {
+      if (typeof freeBytes !== 'number' || !NumberIsFinite(freeBytes) || freeBytes < 0) {
         return;
       }
       reading = nextLevel(freeBytes, reading);

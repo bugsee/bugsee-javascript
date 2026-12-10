@@ -1,3 +1,4 @@
+import { MathFloor } from '@bugsee/util';
 import type { PerformanceEntryLike } from './env';
 
 // The web-vitals Metric model + rating + reporter binder (reimplemented from Google's web-vitals
@@ -44,7 +45,7 @@ export function getRating(value: number, thresholds: readonly [number, number]):
 
 /** A per-metric-instance unique id (`v1-<timestamp>-<random>`); a fresh one per bfcache restore. */
 export function generateUniqueID(): string {
-  return `v1-${Date.now()}-${Math.floor(Math.random() * (9e12 - 1)) + 1e12}`;
+  return `v1-${Date.now()}-${MathFloor(Math.random() * (9e12 - 1)) + 1e12}`;
 }
 
 /**

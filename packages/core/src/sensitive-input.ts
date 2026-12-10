@@ -1,3 +1,4 @@
+import { ObjectFreeze } from '@bugsee/util';
 // THE single definition of "a form field whose CONTENT is secret".
 //
 // It used to exist twice — `@bugsee/replay`'s masking floor and `@bugsee/webview`'s obscuring source —
@@ -25,7 +26,7 @@
  * WebAuthn-assisted OTP autofill) must match; `=` did not. `[data-rr-is-password]` is rrweb's own memory
  * of a field whose `type` was flipped away from `password` by a show-password toggle.
  */
-export const SENSITIVE_INPUT_MATCHERS: readonly string[] = Object.freeze([
+export const SENSITIVE_INPUT_MATCHERS: readonly string[] = ObjectFreeze([
   '[type="password" i]',
   '[type="tel" i]',
   // CSRF / anti-forgery tokens and server state: never shown to the user, so nothing is lost by withholding

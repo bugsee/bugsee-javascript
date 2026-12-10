@@ -9,7 +9,7 @@ import {
 } from '@bugsee/core';
 import { EventName } from '@bugsee/protocol';
 import type { ProcessTracker } from '@bugsee/trackers/node';
-import { reportGuarded } from '@bugsee/util';
+import { MathRound, reportGuarded } from '@bugsee/util';
 import type { ProcessEvents } from './detection-providers';
 import { markOwnHandler, recordForeignListeners, releaseSignalToDefault } from './process-policy';
 
@@ -47,7 +47,7 @@ export interface NodeSystemEventsOptions {
 }
 
 // Pause figures are float noise past the microsecond (21.458208084106445): three decimals.
-const ms3 = (ms: number): number => Math.round(ms * 1000) / 1000;
+const ms3 = (ms: number): number => MathRound(ms * 1000) / 1000;
 
 // Round 22: read guarded and bounded. This is a listener on the application's process: a throwing getter or a revoked Proxy threw out
 // of `emit('warning')` (the listeners after it never ran; through `process.emitWarning`, an uncaught exception), and a 50 MB message

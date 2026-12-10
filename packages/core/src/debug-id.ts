@@ -3,6 +3,7 @@
 // bundle's own file, so we can build a `file → debugId` map and stamp `debugId` onto captured stack frames
 // (so a report carries the join key that ties each frame to its uploaded source-map). Runtime-portable:
 // reaches the global only via an injectable seam, never imports node/DOM.
+import { ArrayIsArray, ObjectEntries, ObjectKeys } from '@bugsee/util';
 import { sharedRegistry } from './shared-registry';
 import { parseV8Stack, type StackFrame } from './stack';
 
@@ -43,7 +44,7 @@ export function buildDebugIdMap(
   accept?: (file: string, debugId: string) => boolean,
 ): Map<string, string> {
   const map = new Map<string, string>();
-  for (const [stack, debugId] of Object.entries(debugIds)) {
+  for (const [stack, debugId] of ObjectEntries(debugIds)) {
     const file = parseStack(stack)[0]?.file;
     if (file !== undefined && (accept === undefined || accepts(accept, file, debugId))) {
       map.set(file, debugId);
@@ -101,7 +102,7 @@ function probe(proc: unknown): boolean {
   // Older Node (< 18.19 / 20.7) maps stacks under the flag but has no `process.sourceMapsEnabled`: read the launch flags.
   // Wrongly true here is harmless (the verifier then checks each registration); wrongly false is the #185 bug.
   // A runtime `process.setSourceMapsEnabled(true)` on those versions cannot be observed (documented limit).
-  if (Array.isArray(execArgv) && execArgv.some(isFlagOn)) {
+  if (ArrayIsArray(execArgv) && execArgv.some(isFlagOn)) {
     return true;
   }
   const options = env?.NODE_OPTIONS;
@@ -156,7 +157,7 @@ export function applyDebugIds(
 ): void {
   const globalObject = options.globalObject ?? (globalThis as unknown);
   const debugIds = readDebugIds(globalObject);
-  if (Object.keys(debugIds).length === 0) {
+  if (ObjectKeys(debugIds).length === 0) {
     return;
   }
   const parseStack = options.parseStack ?? parseV8Stack;

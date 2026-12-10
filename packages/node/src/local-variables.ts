@@ -9,7 +9,7 @@ import {
   type StackFrame,
 } from '@bugsee/core';
 import { isSensitiveKey, REDACTED } from '@bugsee/protocol';
-import { reportGuarded } from '@bugsee/util';
+import { MathMax, MathMin, ObjectKeys, reportGuarded } from '@bugsee/util';
 
 // Local variables at the moment of the throw (design reference: Sentry's LocalVariables integration;
 // Android has no analogue because a Java stack frame carries no locals). "It threw" becomes "it threw
@@ -414,7 +414,7 @@ export function createLocalVariablesCapture(
       backoffMs = BASE_BACKOFF_MS;
     }
     restoreAt = now + backoffMs;
-    backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
+    backoffMs = MathMin(backoffMs * 2, MAX_BACKOFF_MS);
     setPauseState('uncaught');
     recoveryTimer = scheduler.setInterval(() => {
       if (restoreAt !== undefined && clock.monotonicNow() >= restoreAt) {
@@ -480,7 +480,7 @@ export function createLocalVariablesCapture(
     // correctness one: alignment ignores unmatched top frames anyway, but a scope fetched for one of
     // them is a round-trip spent inside a stopped process, and one fewer application frame captured.
     // `isUserFrame` is core's, the same predicate that sets `user` on every wire frame.
-    const first = Math.max(
+    const first = MathMax(
       located.findIndex((frame) => isUserFrame(frame)),
       0,
     );
@@ -763,7 +763,7 @@ export function alignReportSite(
       return frame;
     }
     const scope = (live[anchor.live + offset] as ReportSiteFrame).locals;
-    return Object.keys(scope).length === 0 ? frame : { ...frame, variables: scope };
+    return ObjectKeys(scope).length === 0 ? frame : { ...frame, variables: scope };
   });
 }
 
@@ -784,7 +784,7 @@ export function attachLocals(
     const scope = locals[index];
     // An empty scope is not the same as no scope: a frame with genuinely no locals should not carry an
     // empty object onto the wire, so it is left alone.
-    return scope === undefined || Object.keys(scope).length === 0
+    return scope === undefined || ObjectKeys(scope).length === 0
       ? frame
       : { ...frame, variables: scope };
   });

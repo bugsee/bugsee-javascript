@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import type { FrameContext, StackFrame } from '@bugsee/core';
+import { MathMax } from '@bugsee/util';
 
 // Source context: the line that threw, plus a little either side, read from disk at report time.
 // Node-only by nature — core is runtime-portable and has no filesystem.
@@ -71,7 +72,7 @@ export function readContext(
   const clip = (value: string): string =>
     value.length > maxLineLength ? `${value.slice(0, maxLineLength)}…` : value;
   const context: FrameContext = { line: clip(lines[index] as string) };
-  const pre = lines.slice(Math.max(0, index - contextLines), index).map(clip);
+  const pre = lines.slice(MathMax(0, index - contextLines), index).map(clip);
   const post = lines.slice(index + 1, index + 1 + contextLines).map(clip);
   // Omitted rather than empty at the top or bottom of a file — an empty array on the wire says
   // "we looked and there was nothing", which is not the same as "there is no line 0".

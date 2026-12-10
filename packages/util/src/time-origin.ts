@@ -1,3 +1,4 @@
+import { NumberIsFinite } from './intrinsics';
 /**
  * Resolve a usable `performance.timeOrigin`.
  *
@@ -30,14 +31,14 @@ export function resolveTimeOrigin(
   // Each read guarded: `perf` is the host's (a render path passes `globalThis.performance`), and a throwing getter or a revoked
   // Proxy there must not take the render down. What cannot be read is unusable, like any other bad value.
   const origin = attempt(() => perf?.timeOrigin);
-  if (Number.isFinite(origin) && origin !== 0) {
+  if (NumberIsFinite(origin) && origin !== 0) {
     return origin as number;
   }
   const relativeNow = attempt(() => {
     const nowFn = perf?.now;
     return typeof nowFn === 'function' ? nowFn.call(perf) : undefined;
   });
-  const usableRelativeNow = typeof relativeNow === 'number' && Number.isFinite(relativeNow);
+  const usableRelativeNow = typeof relativeNow === 'number' && NumberIsFinite(relativeNow);
   return Date.now() - (usableRelativeNow ? relativeNow : 0);
 }
 
