@@ -40,6 +40,8 @@ bugsee.addBreadcrumb({ message: 'checkout started' });
 bugsee.logException(new Error('payment failed'));
 ```
 
+`logException()` returns a promise that settles when the report has been delivered (or has failed for good), not when it is queued. If the collector cannot be reached, the SDK retries with back-off of about 10 s, 20 s and 40 s, so the promise resolves `{ ok: false }` only after about 70 s. That is by design. Do not `await` it on a path a user is waiting on (an error handler, a request, a navigation); call it without awaiting, or race it against your own timeout. A bounded `await bugsee.stop(timeout)` that gives up ends the retries and settles it at once (`flush(timeout)` only bounds your own wait; it does not end them). The same applies to `upload()` and `send()`.
+
 ## Which package for which runtime
 
 | Where your code runs | Install | Launch from |
