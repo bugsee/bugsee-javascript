@@ -143,6 +143,68 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
     expect(m.unblockSelector).toContain('.bugsee-show'); // opted-in canvases un-block via the existing selector
   });
 
+  // rrweb's canvas observers test `blockSelector` ALONE (`isBlocked(el, blockClass, blockSelector, true)` is
+  // never handed the `unblockSelector`), so a bare `canvas` in the block set kills recording of an opted-in
+  // canvas too (issue #352). The opt-in therefore has to be part of the block selector itself.
+  describe('blockAllCanvas: the .bugsee-show opt-in lives INSIDE the block selector (#352)', () => {
+    const blocks = (selector: string, html: string): boolean => {
+      document.body.innerHTML = html;
+      const el = document.getElementById('c') as HTMLElement;
+      return el.matches(selector);
+    };
+
+    it.each([
+      ['a plain canvas', '<canvas id="c"></canvas>', true],
+      ['a .bugsee-show canvas', '<canvas id="c" class="bugsee-show"></canvas>', false],
+      ['a [data-bugsee-show] canvas', '<canvas id="c" data-bugsee-show></canvas>', false],
+      ['a canvas with an unrelated class', '<canvas id="c" class="other"></canvas>', true],
+      ['a .bugsee-block canvas', '<canvas id="c" class="bugsee-show bugsee-block"></canvas>', true],
+      ['a non-canvas element', '<div id="c"></div>', false],
+    ])('blockSelector, as rrweb tests it, matches %s: %s', (_name, html, expected) => {
+      const m = resolveReplayMaskingOptions({ blockAllCanvas: true });
+      expect(blocks(m.blockSelector, html)).toBe(expected);
+    });
+
+    it('honours a caller unblockSelector for canvas as well', () => {
+      const m = resolveReplayMaskingOptions({ blockAllCanvas: true, unblockSelector: '#opted, .rec' });
+      expect(blocks(m.blockSelector, '<canvas id="c" class="rec"></canvas>')).toBe(false);
+      document.body.innerHTML = '<canvas id="opted"></canvas>';
+      expect(document.getElementById('opted')?.matches(m.blockSelector)).toBe(false);
+      expect(blocks(m.blockSelector, '<canvas id="c" class="nope"></canvas>')).toBe(true);
+    });
+
+    it('an invalid caller unblockSelector is dropped and the canvas stays blocked unless opted in', () => {
+      const m = resolveReplayMaskingOptions({ blockAllCanvas: true, unblockSelector: 'div[' });
+      expect(blocks(m.blockSelector, '<canvas id="c"></canvas>')).toBe(true);
+      expect(blocks(m.blockSelector, '<canvas id="c" class="bugsee-show"></canvas>')).toBe(false);
+    });
+
+    it('does not weaken a caller blockSelector that names canvas', () => {
+      const m = resolveReplayMaskingOptions({ blockAllCanvas: true, blockSelector: 'canvas#c' });
+      expect(blocks(m.blockSelector, '<canvas id="c" class="bugsee-show"></canvas>')).toBe(true);
+    });
+
+    it('fails closed to a bare `canvas` when the composed selector cannot be parsed', () => {
+      const original = Element.prototype.matches;
+      Element.prototype.matches = function (this: Element, selector: string): boolean {
+        if (selector.includes(':not(')) throw new SyntaxError('unsupported');
+        return original.call(this, selector);
+      };
+      try {
+        const m = resolveReplayMaskingOptions({ blockAllCanvas: true });
+        expect(m.blockSelector.split(',')).toContain(CANVAS_SELECTOR);
+      } finally {
+        Element.prototype.matches = original;
+      }
+    });
+
+    it('is the same for an invalid blockAllCanvas value (fail closed, still honours the opt-in)', () => {
+      const m = resolveReplayMaskingOptions({ blockAllCanvas: 'yes' } as never);
+      expect(blocks(m.blockSelector, '<canvas id="c"></canvas>')).toBe(true);
+      expect(blocks(m.blockSelector, '<canvas id="c" data-bugsee-show></canvas>')).toBe(false);
+    });
+  });
+
   it('does NOT block canvas by default (blockAllCanvas off → the opted-in add-on records canvases)', () => {
     expect(resolveReplayMaskingOptions().blockSelector).not.toContain('canvas');
     expect(resolveReplayMaskingOptions({ blockAllCanvas: false }).blockSelector).not.toContain(

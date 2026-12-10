@@ -1071,6 +1071,101 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
     });
   }
 
+  // Issue #352: with `blockAllCanvas` the canvas the app opted in (`data-bugsee-show` / `.bugsee-show`) must
+  // still produce frames, and every other canvas must not. rrweb's canvas observer tests `blockSelector` alone.
+  describe('blockAllCanvas + canvas recording', () => {
+    const CANVAS = {
+      recordCanvas: true,
+      sampling: { canvas: 15 },
+      dataURLOptions: { type: 'image/jpeg' },
+    };
+
+    type Node = {
+      id: number;
+      tagName?: string;
+      attributes?: Record<string, unknown>;
+      childNodes?: Node[];
+    };
+    type Ev = { type: number; data: { node?: Node; source?: number; id?: number } };
+
+    /** Node ids (from the snapshot) by canvas element id, and the node ids that produced canvas mutations. */
+    async function canvasReport(): Promise<{
+      serialized: Record<string, number>;
+      recorded: Set<number>;
+    }> {
+      const events = JSON.parse(await dump()) as Ev[];
+      const serialized: Record<string, number> = {};
+      const walk = (n: Node | undefined): void => {
+        if (!n) return;
+        if (n.tagName === 'canvas') serialized[String(n.attributes?.id)] = n.id;
+        n.childNodes?.forEach(walk);
+      };
+      for (const e of events) if (e.type === 2) walk(e.data.node);
+      const recorded = new Set<number>();
+      for (const e of events)
+        if (e.type === 3 && e.data.source === 9 && e.data.id !== undefined) recorded.add(e.data.id);
+      return { serialized, recorded };
+    }
+
+    const mountCanvases = (attrs: Record<string, string>) =>
+      page.evaluate((a) => {
+        const mount = document.getElementById('mount') as HTMLElement;
+        for (const [id, extra] of Object.entries(a)) {
+          mount.insertAdjacentHTML(
+            'beforeend',
+            `<canvas id="${id}" width="40" height="40" ${extra}></canvas>`,
+          );
+        }
+      }, attrs);
+
+    const draw = () =>
+      page.evaluate(async () => {
+        for (let i = 0; i < 6; i++) {
+          for (const c of Array.from(document.querySelectorAll('canvas'))) {
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = i % 2 ? '#f00' : '#00f';
+              ctx.fillRect(0, 0, 40, 40);
+            }
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      });
+
+    for (const [label, shown] of [
+      ['data-bugsee-show', 'data-bugsee-show'],
+      ['.bugsee-show', 'class="bugsee-show"'],
+    ] as const) {
+      it(`records ONLY the ${label} canvas`, async () => {
+        await open();
+        await mountCanvases({ plain: '', shown });
+        await start('raw', { blockAllCanvas: true, __record: CANVAS });
+        await settle(400);
+        await draw();
+        await settle(600);
+        const { serialized, recorded } = await canvasReport();
+        expect(serialized.shown).toBeDefined(); // serialized, not a placeholder
+        expect(serialized.plain).toBeUndefined(); // blocked: replaced by a placeholder
+        expect(recorded.has(serialized.shown as number)).toBe(true);
+        expect(recorded.size).toBe(1); // nothing from the blocked one
+        await page.close();
+      });
+    }
+
+    it('control: without blockAllCanvas both canvases are recorded (the harness can see frames)', async () => {
+      await open();
+      await mountCanvases({ plain: '', shown: 'data-bugsee-show' });
+      await start('raw', { __record: CANVAS });
+      await settle(400);
+      await draw();
+      await settle(600);
+      const { serialized, recorded } = await canvasReport();
+      expect(recorded.has(serialized.plain as number)).toBe(true);
+      expect(recorded.has(serialized.shown as number)).toBe(true);
+      await page.close();
+    });
+  });
+
   it('control: with maskAllText and maskAllInputs switched off the same page DOES leak (the harness can fail)', async () => {
     await open();
     await mountFrames({ id: 'a', n: 3, attrs: 'class="bugsee-show"' });

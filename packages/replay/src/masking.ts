@@ -46,9 +46,24 @@ import type { recordOptions } from '@bugsee/rrweb';
 export const MEDIA_SELECTOR =
   'img,image,feImage,video,audio,object,picture,embed,map,source,iframe';
 
-/** All `<canvas>` elements — blocked (placeholder, contents not recorded) when `blockAllCanvas`, so canvas
- *  recording then captures ONLY canvases explicitly opted in via `.bugsee-show`/`[data-bugsee-show]`. */
+/** `<canvas>` elements — blocked (placeholder, contents not recorded) when `blockAllCanvas` (except opted-in ones,
+ *  see `blockAllCanvasSelector`), so canvas recording then captures ONLY canvases explicitly opted in via
+ *  `.bugsee-show`/`[data-bugsee-show]`. */
 export const CANVAS_SELECTOR = 'canvas';
+
+/**
+ * The `blockAllCanvas` block selector: every `<canvas>` EXCEPT those matching `unblockSelector`.
+ *
+ * The exception has to be spelled in the block selector itself. rrweb's canvas observers decide whether to
+ * record a canvas with `isBlocked(el, blockClass, blockSelector, true)`, which never sees the
+ * `unblockSelector`, so a bare `canvas` there blocked an opted-in `.bugsee-show` canvas too: it was
+ * serialized normally yet never produced a frame (#352). Element-only, like `unblockSelector` itself.
+ * Falls back to the bare, fail-closed `canvas` when the DOM cannot parse the composed selector.
+ */
+function blockAllCanvasSelector(unblockSelector: string): string {
+  const composed = `${CANVAS_SELECTOR}:not(${unblockSelector})`;
+  return isValidSelector(composed) ? composed : CANVAS_SELECTOR;
+}
 
 /** Bugsee-namespaced opt-in selectors, additive to rrweb's `rr-*` class defaults. */
 const BUGSEE_MASK = '.bugsee-mask,[data-bugsee-mask]';
@@ -546,6 +561,7 @@ export function resolveReplayMaskingOptions(
       new Error('Bugsee replay: `blockAllCanvas` must be a boolean; all canvas stays blocked.'),
     );
   }
+  const unblockSelector = joinSelectors(BUGSEE_SHOW, unblock.value);
 
   return {
     maskAllInputs,
@@ -570,11 +586,11 @@ export function resolveReplayMaskingOptions(
     unmaskTextSelector: joinSelectors(BUGSEE_UNMASK, unmaskText.value),
     // Inputs take Bugsee's marks ONLY, and only where the sensitive guard admits them.
     unmaskInputSelector: BUGSEE_UNMASK_INPUT,
-    unblockSelector: joinSelectors(BUGSEE_SHOW, unblock.value),
+    unblockSelector,
     blockSelector: joinSelectors(
       BUGSEE_BLOCK,
       blockAllMedia ? MEDIA_SELECTOR : undefined,
-      blockAllCanvas ? CANVAS_SELECTOR : undefined,
+      blockAllCanvas ? blockAllCanvasSelector(unblockSelector) : undefined,
       block.value,
     ),
     // Sensitive inputs also have their input EVENTS ignored. `maskInputOptions` is keyed by input TYPE, so
