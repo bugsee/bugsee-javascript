@@ -264,9 +264,9 @@ class Veto {
   vetoes(type: unknown): boolean {
     return this.#types.has(type);
   }
-  /** This veto plus `type`; `flood` ORs in, so merging an application veto into a flood drop (or the reverse) keeps both. */
-  with(type: unknown, flood = false): Veto {
-    return new Veto(this.flood || flood, ...this.#types, type);
+  /** This veto plus `type`; `flood` defaults to this veto's, so a merge never loses a flood drop. */
+  with(type: unknown, flood = this.flood): Veto {
+    return new Veto(flood, ...this.#types, type);
   }
 }
 /** How many times the application's capture-storm guard a flood-controlled detected `logException` may take before it is dropped unasked. */
