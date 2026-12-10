@@ -1,3 +1,4 @@
+import { MathMax } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   callSiteFrames,
@@ -1395,7 +1396,7 @@ describe('scrubStackText — the description gets the frame scrubbing the crash 
       }
       // Unclipped, the passes rescan up to 4096 characters from every `(` of the line (~300 ms); a count of work, not a clock.
       expect(seen.length).toBeGreaterThan(0);
-      expect(Math.max(...seen)).toBe(4096);
+      expect(MathMax(...seen)).toBe(4096);
     });
 
     it('a clipped line keeps what the clip leaves intact: no origin, and a last origin that ended before the cut', () => {
