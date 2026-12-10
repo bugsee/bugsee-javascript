@@ -1289,7 +1289,9 @@ async function buildLaunch(
         }
         // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest).
         const entries: CaptureDataEntry[] = [];
-        for await (const entry of createCaptureExporter(captureStore).stream()) {
+        for await (const entry of createCaptureExporter(captureStore, undefined, (error) =>
+          reportGuarded(options.onError, error),
+        ).stream()) {
           if (entry.type === 'replay') {
             entries.push(entry);
           }

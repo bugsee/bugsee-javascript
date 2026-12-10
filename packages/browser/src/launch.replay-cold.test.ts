@@ -564,4 +564,35 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       expect(puts).toHaveLength(2);
       expect(vi.getTimerCount()).toBe(before);
     }));
+
+  it('reports a torn record met while reading the replay back, and still ships the rest', async () => {
+    pendingGate();
+    const { core: c0 } = { core: await import('@bugsee/core') };
+    const real = c0.createMemoryCaptureStore();
+    let snapshots = 0;
+    const captureStore = {
+      ...real,
+      snapshot: (o?: { owner?: string }) => {
+        const snap = real.snapshot(o);
+        snapshots += 1;
+        if (snapshots === 1) return snap; // the report's own freeze
+        return {
+          ...snap,
+          stream: async function* () {
+            yield { type: 'replay', timestamp: NOW, serialized: '{torn' };
+            yield* snap.stream();
+          },
+          release: () => snap.release(),
+        };
+      },
+    } as unknown as NonNullable<BugseeLaunchOptions['captureStore']>;
+    ObjectSetPrototypeOf(captureStore, real);
+    const onError = vi.fn();
+    const { client, puts } = await boot({ captureStore, onError });
+    const reported = client.logException(new Error('early'));
+    gate.release();
+    await reported;
+    expect(replayOf(puts[0])).toBe('R:1');
+    expect(onError).toHaveBeenCalledWith(expect.any(SyntaxError));
+  });
 });
