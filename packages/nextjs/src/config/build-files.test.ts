@@ -2,7 +2,13 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { collectBuildFiles, mapPointerOf, pairByPointer, partitionBuildFiles } from './build-files';
+import {
+  collectBuildFiles,
+  mapPointerOf,
+  pairByPointer,
+  partitionBuildFiles,
+  readHead,
+} from './build-files';
 
 // `mapPointerOf` resolves against the host's path API, so the pointer fixtures use native absolute paths (win32: `C:\\o\\a.js`).
 const p = (path: string): string => resolve(path);
@@ -229,6 +235,31 @@ describe('pairByPointer', () => {
         head({ [p('/o/z.js.map')]: turbo, [p('/o/b.js.map')]: turbo, [p('/o/a.css.map')]: turbo }),
       );
       expect(parts.strayMaps).toEqual([p('/o/b.js.map'), p('/o/z.js.map')]);
+    });
+
+    it('a map that cannot be read is simply not stray (and never throws)', async () => {
+      const parts = await pairByPointer(
+        [p('/o/a.js.map'), p('/o/b.js.map')],
+        reader({}),
+        async (file) => {
+          if (file === p('/o/a.js.map')) throw new Error('EACCES');
+          return turbo;
+        },
+      );
+      expect(parts.strayMaps).toEqual([p('/o/b.js.map')]);
+    });
+
+    it('reads only the first 1024 bytes of a map', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bugsee-head-'));
+      try {
+        const file = join(dir, 'a.js.map');
+        writeFileSync(file, 'y'.repeat(5000));
+        expect(await readHead(file)).toBe('y'.repeat(1024));
+        writeFileSync(file, 'short');
+        expect(await readHead(file)).toBe('short');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it('reads only the start of a stray map from disk by default', async () => {

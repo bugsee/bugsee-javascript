@@ -98,6 +98,18 @@ export function partitionBuildFiles(files: readonly string[]): BuildFiles {
   };
 }
 
+/** Whether Turbopack wrote the map. A map that cannot be read is not (it must never fail the collection): it stays. */
+async function isTurbopackMap(
+  file: string,
+  readStart: (file: string) => Promise<string>,
+): Promise<boolean> {
+  try {
+    return TURBOPACK_MAP.test(await readStart(file));
+  } catch {
+    return false;
+  }
+}
+
 /** A bundle's source-map pointer: the last `//# sourceMappingURL=` comment (a `/*# ... *\/` comment in a stylesheet). */
 const POINTER = /\/\/[#@] sourceMappingURL=([^\s'"]+)\s*$/;
 const CSS_POINTER = /\/\*[#@] sourceMappingURL=([^\s'"*]+)\s*\*\/\s*$/;
@@ -156,7 +168,7 @@ export async function pairByPointer(
   const owned = new Set(paired.map(([, map]) => map));
   const strayMaps: string[] = [];
   for (const file of files) {
-    if (file.endsWith('.js.map') && !owned.has(file) && TURBOPACK_MAP.test(await readStart(file))) {
+    if (file.endsWith('.js.map') && !owned.has(file) && (await isTurbopackMap(file, readStart))) {
       strayMaps.push(file);
     }
   }

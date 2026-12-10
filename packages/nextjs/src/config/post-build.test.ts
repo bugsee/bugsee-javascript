@@ -152,15 +152,67 @@ describe('runPostBuild', () => {
     expect(expected.say).toHaveBeenCalledWith(expect.stringContaining('emitted no source maps'));
   });
 
-  it('says the shared map itself is not uploaded, and is public unless Bugsee removes it', async () => {
-    const ctx = context();
-    const d = deps({ [p('/app/.next/static')]: { ...files('c'), shared: ['/d/x.js'] } });
-    await runPostBuild(ctx, metadata, d);
-    expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining('never uploaded'));
-    expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining('publicly served'));
-    const forced = context({}, { forcedMaps: true });
-    await runPostBuild(forced, metadata, d);
-    expect(forced.say).toHaveBeenCalledWith(expect.stringContaining('removed with the other'));
+  describe('the shared-map notice says what really happens to the map', () => {
+    const said = async (
+      overrides: Record<string, unknown>,
+      extra: Partial<BugseeNextContext>,
+      shared: { client?: string[]; server?: string[] },
+    ): Promise<string> => {
+      const ctx = context(overrides, extra);
+      await runPostBuild(
+        ctx,
+        metadata,
+        deps({
+          [p('/app/.next/static')]: { ...files('c'), shared: shared.client ?? [] },
+          [p('/app/.next/server')]: { ...files('s'), shared: shared.server ?? [] },
+        }),
+      );
+      return (ctx.say as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0])).join('\n');
+    };
+
+    it('a client map is public unless Bugsee forced maps on and may delete them', async () => {
+      const client = { client: ['/d/x.js'] };
+      for (const [overrides, extra] of [
+        [{}, {}],
+        [{}, { forcedMaps: true }],
+      ] as const) {
+        const text = await said(overrides, extra, client);
+        expect(text).toContain('never uploaded');
+        if ('forcedMaps' in extra) {
+          expect(text).toContain('removed with the other');
+          expect(text).not.toContain('publicly served');
+        } else {
+          expect(text).toContain('publicly served');
+          expect(text).not.toContain('removed with the other');
+        }
+      }
+    });
+
+    it('forced maps with deleteMaps: false or a dry run are NOT removed, and the notice says so', async () => {
+      for (const overrides of [{ deleteMaps: false }, { dryRun: true }]) {
+        const text = await said(overrides, { forcedMaps: true }, { client: ['/d/x.js'] });
+        expect(text).toContain('publicly served');
+        expect(text).not.toContain('removed with the other');
+      }
+    });
+
+    it('a shared SERVER map is never swept: it is not said to be removed', async () => {
+      const text = await said({}, { forcedMaps: true }, { server: ['/d/y.js'] });
+      expect(text).toContain('`.next/server`');
+      expect(text).not.toContain('removed with the other');
+      expect(text).not.toContain('publicly served');
+    });
+
+    it('names both when client and server each share one', async () => {
+      const text = await said(
+        {},
+        { forcedMaps: true },
+        { client: ['/d/x.js'], server: ['/d/y.js'] },
+      );
+      expect(text).toContain('removed with the other');
+      expect(text).toContain('`.next/server`');
+      expect(text).toContain('2 bundle(s)');
+    });
   });
 
   it('registers the build from the server run when the browser had nothing to upload', async () => {
