@@ -1,3 +1,4 @@
+import { ObjectDefineProperty } from '@bugsee/util';
 import { describe, expect, it } from 'vitest';
 import { createClient } from './client';
 import { DetectionProviderBase } from './detection-provider-base';
@@ -84,7 +85,7 @@ describe('email decision marking', () => {
       let reads = 0;
       const { client, seen } = setup((request) => {
         const copy = { ...request };
-        Object.defineProperty(copy, 'report', {
+        ObjectDefineProperty(copy, 'report', {
           enumerable: true,
           get() {
             if (returned && ++reads >= from) throw new Error('hostile');

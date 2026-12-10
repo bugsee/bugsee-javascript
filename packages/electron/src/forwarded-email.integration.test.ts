@@ -5,6 +5,7 @@ import {
   type UploadPipeline,
   type UploadResult,
 } from '@bugsee/core';
+import { JSONParse, JSONStringify, ObjectFreeze } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
 import { decodeReport, encodeReport } from './protocol';
 import { RendererIncidentProvider } from './renderer-incident-provider';
@@ -205,7 +206,7 @@ describe('a forwarded report keeps the email its renderer settled', () => {
         'an `after` that freezes the report',
         (request) => {
           request.report.labels = [...request.report.labels];
-          Object.freeze(request.report);
+          ObjectFreeze(request.report);
         },
       ],
     ];
@@ -292,13 +293,13 @@ describe('a forwarded report keeps the email its renderer settled', () => {
       report: { id: 'r', type: 'error', labels: [], attributes: {}, signatures: [] },
     } as unknown as ReportingRequest;
     expect(((await pipeline.report(request)) as UploadResult).ok).toBe(true);
-    expect(JSON.parse(posted[0] as string)).not.toHaveProperty('es'); // nothing settled it
+    expect(JSONParse(posted[0] as string)).not.toHaveProperty('es'); // nothing settled it
     expect(decodeReport(posted[0] as string)?.emailSettled).toBeUndefined();
     settleEmail(request);
     await pipeline.report(request);
-    expect(JSON.parse(posted[1] as string).es).toBe(1);
+    expect(JSONParse(posted[1] as string).es).toBe(1);
     expect(decodeReport(posted[1] as string)?.emailSettled).toBe(true);
-    const other = JSON.stringify({ ...JSON.parse(posted[1] as string), es: true });
+    const other = JSONStringify({ ...JSONParse(posted[1] as string), es: true });
     expect(decodeReport(other)?.emailSettled).toBeUndefined();
     expect('emailSettled' in (decodeReport(encodeReport({}, {}, 1)) ?? {})).toBe(false);
   });
