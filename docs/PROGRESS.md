@@ -80,7 +80,7 @@ sanitizer matched `code` (exact) but deliberately NOT `key`.
   `Refresh` (delay incl. `.5`, optional `;`, optional `url=`, optionally quoted target; parsed by index, linear; a value with no delay is sanitized as a bare URL), `X-Original-URL`, `X-Rewrite-URL`, `X-Forwarded-URI`, `X-Original-URI`, `X-Envoy-Original-Path` values go through `sanitizeUrl`.
 - **Span attributes were a bypass.** `sanitizeSpan` (the default span filter, which sees OpenTelemetry spans) never
   URL-scrubbed a string attribute. It now runs `sanitizeUrl` on `http.url`/`url.full`/`http.target`/`url.path`/
-  `http.request.url`, on `url.query`/`url.fragment` (re-delimited), on any string starting with `scheme://`, and on strings
+  `http.request.url` (main's #362 rules decide the query keys: `http.target` / `url.path` / `next.span_name` lose their query and a scalar or array `url.query` is replaced WHOLE with `<redacted>`, so its non-sensitive parameters are not kept for diagnostics), on `url.fragment` (re-delimited), on any string starting with `scheme://`, and on strings
   under a URL key, in flat array attributes and in nested maps and arrays (a string under any other key is scrubbed only when it starts with `scheme://`), and runs the header rules (`sanitizeHeaders`: URL headers, Link, Refresh) on `http.request.header.<name>` / `http.response.header.<name>` attributes, and `sanitizeErrorMessage` on the span DESCRIPTION (so a
   transaction root name too): a full URL inside a name is scrubbed (a bare path with a matrix parameter and no `?` or
   scheme is not recognised as a URL there).

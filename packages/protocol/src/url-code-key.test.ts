@@ -257,6 +257,27 @@ describe('the network nested scan is bounded', () => {
     expect(out).not.toContain('SECRET1');
   });
 
+  it('an over-budget ENCODED address with no ? # or ; (userinfo only) fails closed too', () => {
+    const big = `${'a'.repeat(MAX_NESTED_INPUT_CHARS)}`;
+    const out = sanitizeUrl(`https://a.io/p?x=${encodeURIComponent(`https://u:pw@h/${big}`)}`);
+    expect(out).not.toContain('pw');
+    expect(out).toBe(`https://a.io/p?x=${R}`);
+  });
+
+  it('plain values never spend the budget (a harmless address after many long plain values is still scanned)', () => {
+    const pads = Array.from({ length: 6 }, (_, i) => `p${i}=${'x'.repeat(9000)}`).join('&');
+    const out = sanitizeUrl(
+      `https://a.io/p?${pads}&next=${encodeURIComponent('/cb?x=1&code=SECRET1')}`,
+    );
+    expect(out).not.toContain('SECRET1');
+    expect(out).toContain(`next=${encodeURIComponent(`/cb?x=1&code=${R}`)}`);
+  });
+
+  it('a dot-relative nested path is an address', () => {
+    expect(sanitizeUrl('https://a/?next=.%2Fcb%3Bcode%3DSECRET1')).not.toContain('SECRET1');
+    expect(sanitizeUrl('https://a/?next=..%2Fcb%3Fcode%3DSECRET1')).not.toContain('SECRET1');
+  });
+
   it('an address three levels down is not left in the clear (encoded and raw)', () => {
     const l1 = 'https://d.io/cb?code=SECRET1';
     const l2 = `https://h1.io/p?next=${encodeURIComponent(l1)}`;

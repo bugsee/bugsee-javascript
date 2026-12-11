@@ -112,6 +112,11 @@ describe('scrubEventUrls: FullSnapshot', () => {
     ],
     ['a root-relative meta content', { content: '/cb?code=SECRET1' }, { content: `/cb?code=${R}` }],
     [
+      'a URL-valued meta content with surrounding whitespace',
+      { content: ' https://alice:pw@a.test/p?key=SECRET1 ' },
+      { content: ` https://alice:${R}@a.test/p?key=${R} ` },
+    ],
+    [
       'a content attribute that is not a refresh',
       { content: 'width=device-width' },
       { content: 'width=device-width' },
@@ -381,6 +386,45 @@ describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
     ],
   ])('%s', (_label, input, expected) => {
     expect(scrubbed(input)).toBe(expected);
+  });
+
+  it.each([
+    [
+      'an escaped function name (url)',
+      'fill:u\\72l("/p?key=SECRET1")',
+      `fill:u\\72l("/p?key=${R}")`,
+    ],
+    [
+      'an escaped function name, upper hex and space',
+      'a:\\55\\52 l(/p?key=SECRET1)',
+      `a:\\55\\52 l(/p?key=${R})`,
+    ],
+    [
+      'an escaped image-set',
+      'a:\\69mage-set("/p?key=SECRET1" 1x)',
+      `a:\\69mage-set("/p?key=${R}" 1x)`,
+    ],
+    [
+      'a comment quote before the image-set string',
+      'a:image-set(/*"*/"/p?key=SECRET1" 1x)',
+      `a:image-set(/*"*/"/p?key=${R}" 1x)`,
+    ],
+    [
+      'an unterminated comment inside image-set ends the scan',
+      'a:image-set("/p?key=S1" 1x /* "/q?key=S2" 2x',
+      `a:image-set("/p?key=${R}" 1x /* "/q?key=S2" 2x`,
+    ],
+  ])('%s', (_label, input, expected) => {
+    expect(scrubbed(input)).toBe(expected);
+  });
+
+  it('an over-long quoted url() body with an embedded ) is replaced whole, not cut at the paren', () => {
+    const pad = 'x'.repeat(9000);
+    const out = scrubbed(`a:url("/p${pad})?key=SECRET1")`);
+    expect(out).not.toContain('SECRET1');
+    expect(out).toBe(`a:url("${R}")`);
+    // an unclosed over-long quoted body goes to the end of the text
+    expect(scrubbed(`a:url("/p${pad})?key=SECRET1`)).not.toContain('SECRET1');
   });
 
   it('replaces (never keeps) every over-long body, but keeps an over-long data: image', () => {

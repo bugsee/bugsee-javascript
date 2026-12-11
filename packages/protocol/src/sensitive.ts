@@ -231,6 +231,7 @@ const SECRET_KEY_WORDS = [
   'master',
   'ocpapimsubscription',
   'root',
+  'sas',
   'service',
   'session',
   'shared',
@@ -244,6 +245,7 @@ const SECRET_CODE_WORDS = [
   'access',
   'activation',
   'backup',
+  'client',
   'confirmation',
   'device',
   'email',
@@ -254,6 +256,7 @@ const SECRET_CODE_WORDS = [
   'magic',
   'mfa',
   'onetime',
+  'oob',
   'pairing',
   'recovery',
   'reset',
@@ -284,6 +287,11 @@ const MAX_COMPOUND_LENGTH = 48;
 export function isSensitiveUrlKey(name: string): boolean {
   const { base } = keyParts(name);
   if (isSensitiveUrlName(normalizeKey(base)) || isSensitiveKey(name)) {
+    return true;
+  }
+  // a dot-qualified name (`a.code`, `session.key`) is the last segment's credential
+  const dot = base.lastIndexOf('.');
+  if (dot >= 0 && isSensitiveUrlName(normalizeKey(base.slice(dot + 1)))) {
     return true;
   }
   return bracketNames(name).some((part) => isSensitiveUrlName(normalizeKey(part)));

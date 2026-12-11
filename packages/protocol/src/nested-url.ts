@@ -35,7 +35,7 @@ const NESTED_PAIR_START = /[?#;]|%(?:25)*(?:3F|23|3B)/i;
 
 /** A query value that is worth sanitizing as an address: an absolute or protocol-relative URL, a path, `scheme:`
  *  anything, or anything carrying a `?` or `#` (a relative return path with its own query, a bare `#access_token=…`). */
-const NESTED_RAW = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/)/;
+const NESTED_RAW = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/|\.{1,2}\/)/;
 
 /**
  * Decode percent-escapes TOLERANTLY: every maximal run of valid `%XX` escapes is decoded as UTF-8 when it is valid, and
@@ -69,11 +69,15 @@ const encodeSafe = (value: string): string =>
 const looksNested = (value: string): boolean =>
   NESTED_RAW.test(value) || value.includes('?') || value.includes('#');
 
-/** A value that cannot be scanned: kept when it cannot hold a nested address, replaced whole when it can (fail closed). */
-const unscannable = (value: string): string =>
-  looksNested(value.replace(LEADING_BLANKS, '')) || NESTED_PAIR_START.test(value)
-    ? REDACTED_URL_ENCODED
-    : value;
+/**
+ * Whether a nested value can carry an address: its raw or twice-decoded text starts like one (scheme, `/`, `./`), or holds a `?`, `#` or
+ * `;` (raw or percent-encoded). A value that cannot is neither scanned nor charged against the budget; one that can and is NOT scanned
+ * (over budget, or below the last level) is replaced whole (fail closed).
+ */
+const carriesAddress = (value: string): boolean =>
+  NESTED_PAIR_START.test(value) ||
+  looksNested(value.replace(LEADING_BLANKS, '')) ||
+  looksNested(decodeTolerant(decodeTolerant(value)).replace(LEADING_BLANKS, ''));
 
 /**
  * Sanitize each value of the `key=value` run in `[start, end)` that looks like a URL or a path with a query, to a
@@ -178,13 +182,13 @@ function sanitizeNestedValue(
   inner: InnerSanitizer,
   budget: { left: number },
 ): string {
-  // Below the last level the value is not scanned: an address in it would go out unread, so it is replaced (fail closed).
-  if (depth >= MAX_NESTED_DEPTH) {
-    const body = decodeTolerant(decodeTolerant(value)).replace(LEADING_BLANKS, '');
-    return looksNested(body) || NESTED_PAIR_START.test(value) ? REDACTED_URL_ENCODED : value;
+  // A value that cannot be an address is left as it is and costs nothing.
+  if (!carriesAddress(value)) {
+    return value;
   }
-  if (value.length > budget.left) {
-    return unscannable(value);
+  // Below the last level, or past the budget, the value is not scanned: an address in it would go out unread, so it is replaced (fail closed).
+  if (depth >= MAX_NESTED_DEPTH || value.length > budget.left) {
+    return REDACTED_URL_ENCODED;
   }
   budget.left -= value.length;
   if (!value.includes('%')) {

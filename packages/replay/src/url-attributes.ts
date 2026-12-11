@@ -68,6 +68,20 @@ const URL_SHAPED_CONTENT = /^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|\/)\S*\s*$/;
 const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
 
 /** What an over-long body that may carry a secret is replaced with (the scan is bounded; it fails CLOSED, never open). */
+/**
+ * A pattern for a CSS function NAME in which any letter may be written as a CSS escape (`u\72l(` is `url(`: a hex escape of 1-6 digits
+ * plus one optional blank, or a backslash before a non-hex letter). Case-insensitive; `(` is part of the match.
+ */
+function escapedOpener(name: string): RegExp {
+  const letter = (char: string): string => {
+    if (!/[a-z]/i.test(char)) return `\\\\?${char === '-' ? '\\-' : char}`;
+    const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})[ \\t\\n\\r\\f]?`;
+    return /[a-f]/i.test(char) ? `(?:${char}|${hex})` : `(?:${char}|\\\\${char}|${hex})`;
+  };
+  return new RegExp(`${[...name].map(letter).join('')}\\(`, 'gi');
+}
+const URL_OPENER = escapedOpener('url');
+const IMAGE_SET_OPENER = escapedOpener('image-set');
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
@@ -138,10 +152,14 @@ function scrubSrcset(value: string): string {
  */
 function scrubCssUrls(value: string): string {
   // case-insensitive WITHOUT lower-casing the text (some characters change length), one forward pass
-  const open = /url\(/gi;
+  const open = URL_OPENER;
+  open.lastIndex = 0;
+  let openLength = 4;
   const find = (position: number): number => {
     open.lastIndex = position;
-    return open.exec(value)?.index ?? -1;
+    const match = open.exec(value);
+    openLength = match?.[0].length ?? 4;
+    return match?.index ?? -1;
   };
   let from = find(0);
   if (from < 0) {
@@ -161,7 +179,7 @@ function scrubCssUrls(value: string): string {
     return nextClose;
   };
   while (from >= 0) {
-    const bodyStart = from + 4;
+    const bodyStart = from + openLength;
     let first = bodyStart;
     while (first < value.length && /\s/.test(value[first] as string)) first += 1;
     const quoteChar = value[first];
@@ -178,6 +196,17 @@ function scrubCssUrls(value: string): string {
         from = find(span.paren);
         continue;
       }
+      // a quoted body that is over-long or never closed: read to its closing quote (or the end), never to the first `)` inside it
+      const end = closingQuote(value, first);
+      const bodyEnd = end < 0 ? value.length : end;
+      const body = value.slice(first + 1, bodyEnd);
+      const next = scrubQuotedBody(body);
+      if (next !== body) {
+        out += `${value.slice(copied, first + 1)}${next}`;
+        copied = bodyEnd;
+      }
+      from = find(bodyEnd);
+      continue;
     }
     let close = closeParen(bodyStart);
     if (close === -1) {
@@ -190,12 +219,10 @@ function scrubCssUrls(value: string): string {
       const trimmed = raw.trim();
       const lead = raw.slice(0, raw.indexOf(trimmed === '' ? raw : trimmed));
       const trail = raw.slice(lead.length + trimmed.length);
-      const quote = trimmed[0] === '"' || trimmed[0] === "'" ? (trimmed[0] as string) : '';
-      const closed = quote !== '' && trimmed.length > 1 && trimmed.endsWith(quote);
-      const body = trimmed.slice(quote.length, closed ? trimmed.length - 1 : trimmed.length);
-      const scrubbed = scrubCssUrl(body);
-      if (scrubbed !== body) {
-        out += `${value.slice(copied, bodyStart)}${lead}${quote}${scrubbed}${closed ? quote : ''}${trail}`;
+      // an UNQUOTED body (a quoted one was read above, to its closing quote)
+      const scrubbed = scrubCssUrl(trimmed);
+      if (scrubbed !== trimmed) {
+        out += `${value.slice(copied, bodyStart)}${lead}${scrubbed}${trail}`;
         copied = close;
       }
       from = find(close);
@@ -224,7 +251,8 @@ function scrubCss(value: string): string {
  * characters, and the search for the next opener resumes where this scan stopped (nothing is read twice).
  */
 function scrubImageSets(value: string): string {
-  const open = /image-set\(/gi;
+  const open = IMAGE_SET_OPENER;
+  open.lastIndex = 0;
   let out = '';
   let copied = 0;
   for (let match = open.exec(value); match !== null; match = open.exec(value)) {
@@ -237,18 +265,18 @@ function scrubImageSets(value: string): string {
         const bodyEnd = end < 0 ? value.length : end; // unclosed: a string token at the end of the text is still a request
         const body = value.slice(at + 1, bodyEnd);
         // over the bound: not read, so not trusted (replaced whole; a `data:` / `blob:` image is kept)
-        const next =
-          bodyEnd - at - 1 > MAX_CSS_URL_CHARS
-            ? DATA_OR_BLOB.test(body.slice(0, 64))
-              ? body
-              : OVERSIZE_REPLACEMENT
-            : scrubCssUrl(body);
+        const next = scrubQuotedBody(body);
         if (next !== body) {
           out += `${value.slice(copied, at + 1)}${next}`;
           copied = bodyEnd;
         }
         at = bodyEnd;
         if (end < 0) break;
+      } else if (char === '/' && value[at + 1] === '*') {
+        // a comment is not CSS: its quotes pair with nothing
+        const endComment = value.indexOf('*/', at + 2);
+        if (endComment < 0) break;
+        at = endComment + 1;
       } else if (char === '(') {
         depth += 1;
       } else if (char === ')') {
@@ -260,6 +288,12 @@ function scrubImageSets(value: string): string {
     open.lastIndex = at;
   }
   return copied === 0 ? value : out + value.slice(copied);
+}
+
+/** The text of one quoted CSS string body, scrubbed: over-long is replaced whole (a `data:` / `blob:` image is kept). */
+function scrubQuotedBody(body: string): string {
+  if (body.length <= MAX_CSS_URL_CHARS) return scrubCssUrl(body);
+  return DATA_OR_BLOB.test(body.slice(0, 64)) ? body : OVERSIZE_REPLACEMENT;
 }
 
 /** The index of the unescaped `quote` that closes the string opened at `open`, or -1 when there is none. */
@@ -327,7 +361,16 @@ function scrubValue(name: string, value: unknown): unknown {
     if (CSS_ATTRIBUTES.has(name)) return scrubCss(value);
     if (name === 'content') {
       const prefix = REFRESH_PREFIX.exec(value)?.[0];
-      if (prefix === undefined) return URL_SHAPED_CONTENT.test(value) ? scrubUrl(value) : value;
+      if (prefix === undefined) {
+        if (!URL_SHAPED_CONTENT.test(value)) return value;
+        const lead = value.length - value.trimStart().length;
+        const trail = value.length - value.trimEnd().length;
+        return (
+          value.slice(0, lead) +
+          scrubUrl(value.slice(lead, value.length - trail)) +
+          value.slice(value.length - trail)
+        );
+      }
       // the matching closing quote of `url="..."` is not part of the URL (it would be swallowed by the last value)
       const quote = prefix.endsWith('"') || prefix.endsWith("'") ? (prefix.at(-1) as string) : '';
       const rest = value.slice(prefix.length);
