@@ -1346,8 +1346,8 @@ importers:
   packages/rrweb:
     devDependencies:
       '@bugsee/rrweb-record':
-        specifier: file:../../vendor/rrweb-record
-        version: file:vendor/rrweb-record(@rrweb/types@2.4.0)(rrweb@2.4.0)
+        specifier: workspace:*
+        version: link:../../vendor/rrweb-record
       '@rrweb/types':
         specifier: ^2.4.0
         version: 2.4.0
@@ -1611,6 +1611,15 @@ importers:
       fake-indexeddb:
         specifier: ^6.2.8
         version: 6.2.8
+
+  vendor/rrweb-record:
+    devDependencies:
+      '@rrweb/types':
+        specifier: ^2.4.0
+        version: 2.4.0
+      rrweb:
+        specifier: ^2.4.0
+        version: 2.4.0
 
 packages:
 
@@ -2321,17 +2330,6 @@ packages:
     resolution: {integrity: sha512-nbBd7hHRYxmAVRMLhQBA9ZePPs4NbR+ItHzf2KW2y8OTo+NtCDdxxT4aEDSCN4CyT0F41hkFCzKsXz2SbEgSsw==}
     engines: {node: '>=14.18'}
     hasBin: true
-
-  '@bugsee/rrweb-record@file:vendor/rrweb-record':
-    resolution: {directory: vendor/rrweb-record, type: directory}
-    peerDependencies:
-      '@rrweb/types': ^2.4.0
-      rrweb: ^2.4.0
-    peerDependenciesMeta:
-      '@rrweb/types':
-        optional: true
-      rrweb:
-        optional: true
 
   '@capsizecss/unpack@4.0.1':
     resolution: {integrity: sha512-CuNiSqg7+e1cO/GjffyMOm5Tt2jUF9CWHHnvQ/UkqvtkGfHdgwEC0wpmq7fkN3gxwpRnrAN0WzO3vREKmNolMQ==}
@@ -10372,11 +10370,6 @@ snapshots:
       '@bugsee/cli-linux-x64': 0.9.0
       '@bugsee/cli-win32-arm64': 0.9.0
       '@bugsee/cli-win32-x64': 0.9.0
-
-  '@bugsee/rrweb-record@file:vendor/rrweb-record(@rrweb/types@2.4.0)(rrweb@2.4.0)':
-    optionalDependencies:
-      '@rrweb/types': 2.4.0
-      rrweb: 2.4.0
 
   '@capsizecss/unpack@4.0.1':
     dependencies:

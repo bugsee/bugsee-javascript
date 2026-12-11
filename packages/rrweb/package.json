@@ -28,7 +28,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
-    "@bugsee/rrweb-record": "file:../../vendor/rrweb-record",
+    "@bugsee/rrweb-record": "workspace:*",
     "@rrweb/types": "^2.4.0",
     "esbuild": "^0.28.2",
     "jsdom": "^25.0.1",
