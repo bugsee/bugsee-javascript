@@ -301,15 +301,18 @@ describe('createBugseeMiddleware — properties', () => {
     );
   });
 
-  it('pins the #388 counterexample: a trailing `key=` path segment is redacted on purpose', async () => {
+  it.each([
+    // the #388 counterexample: a trailing `key=` segment is redacted ON PURPOSE (url.ts path pass)
+    ['http://a.aa/key=?token=s3cr3t', '/key=%3Credacted%3E'],
+    // `=` alone is not a secret: a non-sensitive key keeps its value
+    ['https://a.test/color=red/label?token=s3cr3t', '/color=red/label'],
+  ])('pins the exact reported path for %s', async (url, expectedPath) => {
     const client = {
       event: vi.fn(),
       logException: vi.fn(async () => ({ ok: true }) as const),
       getServiceProvider: vi.fn(() => ({ getImmediate: () => ({ getCurrent: () => undefined }) })),
     };
-    const context = {
-      request: { url: 'http://a.aa/key=?token=s3cr3t', method: 'GET' },
-    } as unknown as AstroMiddlewareContext;
+    const context = { request: { url, method: 'GET' } } as unknown as AstroMiddlewareContext;
     await expect(
       createBugseeMiddleware({ getClient: () => client as never })(context, async () => {
         throw new Error('boom');
@@ -318,8 +321,9 @@ describe('createBugseeMiddleware — properties', () => {
     const description = (
       client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }]
     )[1].extraDescription;
-    expect(description).toContain('  path: /key=%3Credacted%3E');
-    expect(description).not.toContain('s3cr3t');
+    expect(description).toBe(
+      `Server context (astro.request-error):\n  method: GET\n  path: ${expectedPath}`,
+    );
   });
 
   // The binding principle: the middleware sits in front of every route with `order: 'pre'`. Whatever the

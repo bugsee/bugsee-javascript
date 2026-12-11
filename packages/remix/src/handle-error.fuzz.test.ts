@@ -157,6 +157,7 @@ describe('createHandleError — pinned counterexamples', () => {
 
   it('keeps an ordinary path exactly, and a matrix-style secret is redacted', () => {
     expect(capturedPath('https://a.test/users/42/edit')).toBe('/users/42/edit');
+    expect(capturedPath('https://a.test/color=red/label')).toBe('/color=red/label'); // not a secret key
     expect(capturedPath('https://a.test/app;jsessionid=ABC/x')).toBe(
       `/app;jsessionid=${REDACTED}/x`,
     );
