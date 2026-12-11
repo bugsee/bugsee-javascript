@@ -903,12 +903,8 @@ export function removedAttributes(request: ReportingRequest): string[] {
   if (shown === undefined || shown.length === 0) return [];
   let present: Set<string>;
   try {
-    const attributes: unknown = request.report.attributes;
-    present = new Set(
-      typeof attributes === 'object' && attributes !== null && !ArrayIsArray(attributes)
-        ? ObjectKeys(attributes)
-        : [],
-    );
+    // `?? {}`: absent (a handler removed them) is none present; a list or a string has only index keys, which no shown name is
+    present = new Set(ObjectKeys(request.report.attributes ?? {}));
   } catch {
     return []; // unreadable: the report is neutralized elsewhere; nothing is claimed removed
   }

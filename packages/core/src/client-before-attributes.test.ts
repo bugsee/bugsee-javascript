@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createClient } from './client';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
 import {
-  attributesSettled,
   createReportingRequest,
   type ReportingRequest,
   removedAttributes,
@@ -229,6 +228,41 @@ describe('ReportHandler sees and edits the global attributes', () => {
     if (_name === 'frozen' || _name === 'sealed') expect(onError).not.toHaveBeenCalled();
     // A revoked object is told ONCE, by assembly (never a second time by the merge).
     if (_name === 'a revoked object') expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a report whose attributes refuse a property (a trap that throws) is still sent, the error told once', async () => {
+    const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const onError = vi.fn();
+    const client = createClient({
+      uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+      onError,
+    });
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    client.addDetectionProvider({
+      name: 'crash',
+      start: (_client: unknown, report: (request: ReportingRequest) => unknown) => {
+        sink = report;
+      },
+      stop: () => {},
+    } as never);
+    client.setReportHandler({ before: (request) => request });
+    client.launch();
+    client.setAttribute('tier', 'gold');
+    const request = createReportingRequest({ source: { type: 'crash' }, summary: 's' });
+    (request.report as unknown as Record<string, unknown>).attributes = new Proxy(
+      {},
+      {
+        defineProperty: () => {
+          throw new Error('refused');
+        },
+      },
+    );
+    sink?.(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]?.[0] as Error).message).toBe('refused');
   });
 
   it('a request-context binding that throws leaves the global attributes alone', async () => {
