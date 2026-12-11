@@ -118,9 +118,7 @@ the repo imports `@babel/*` directly.
 
 With `sampling.canvas: 'all'` the vendored rrweb recorded the property SETTERS (`fillStyle`, `font`, `globalAlpha`,
 WebGL colour-space accessors, …) of BLOCKED canvases: the 2D/WebGL method wrappers checked `isBlocked`, the
-`hookSetter` fallbacks did not. Fork fix on branch `fix/blocked-canvas-setters` of `bugsee/rrweb` (local,
-`fec17a107f38d26bbff94621a6836f2fec20fec5`, on top of `bugsee-port-2.4.0` `08e8efb6`; the code change is `4c088710`,
-`fec17a10` adds the `BUGSEE_PORT.md` P6 row): both setters now apply the same block check as the methods. Bundle
+`hookSetter` fallbacks did not. Fork fix on branch `fix/blocked-canvas-setters` of `bugsee/rrweb` (PR #6 into `bugsee-port-2.4.0`, `586b945f8a8f22be8bfe2de11a85e1e2271525fa`, on top of `bugsee-port-2.4.0` `08e8efb6`; the code change is `933241d8`, `586b945f` adds the `BUGSEE_PORT.md` P6 row; **that fork PR must be merged (merge commit) before the SDK PR for #379 merges**): both setters now apply the same block check as the methods. Bundle
 rebuilt with the fork's esbuild 0.21.5 (the unfixed source reproduced the old sha byte for byte first):
 `vendor/rrweb-record/record.js` 139691 B / 44086 B gzip (zlib -9), sha256 `bff8e5ad...054a` (was 139620 B,
 `c091eaae...c3af`); the README, pin in `packages/rrweb/src/index.test.ts` and `bugsee-port-2.4.0.record-path.patch`
