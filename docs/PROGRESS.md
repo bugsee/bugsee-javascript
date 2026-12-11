@@ -114,6 +114,22 @@ Babel 8 (`@babel/core`, `plugin-syntax-jsx`, `plugin-syntax-typescript`) plus `b
 (100% / 100% on each), and a `babel matrix` test asserts the run really is the selected major. No other package in
 the repo imports `@babel/*` directly.
 
+## 2026-12-11 — Blocked canvases record no property setters (#379, fork P6)
+
+With `sampling.canvas: 'all'` the vendored rrweb recorded the property SETTERS (`fillStyle`, `font`, `globalAlpha`,
+WebGL colour-space accessors, …) of BLOCKED canvases: the 2D/WebGL method wrappers checked `isBlocked`, the
+`hookSetter` fallbacks did not. Fork fix on branch `fix/blocked-canvas-setters` of `bugsee/rrweb` (local,
+`fec17a107f38d26bbff94621a6836f2fec20fec5`, on top of `bugsee-port-2.4.0` `08e8efb6`; the code change is `4c088710`,
+`fec17a10` adds the `BUGSEE_PORT.md` P6 row): both setters now apply the same block check as the methods. Bundle
+rebuilt with the fork's esbuild 0.21.5 (the unfixed source reproduced the old sha byte for byte first):
+`vendor/rrweb-record/record.js` 139691 B / 44086 B gzip (zlib -9), sha256 `bff8e5ad...054a` (was 139620 B,
+`c091eaae...c3af`); the README, pin in `packages/rrweb/src/index.test.ts` and `bugsee-port-2.4.0.record-path.patch`
+are updated. Real-browser e2e on Chromium/Firefox/WebKit: `packages/instrumentation-tests/test/replay-canvas-blocked.browser.e2e.ts`
+(block via selector / class / an ancestor blocked AFTER recording starts / all canvas, plus WebGL, each with an
+unblocked control; all 15 discriminating cases fail on the pre-fix bundle via `E2E_RRWEB_RECORD_BUNDLE`). The
+setter hook defers its callback by `setTimeout(0)`, so the block check runs after that tick (not covered: a canvas
+moved out of a blocked ancestor within it).
+
 ## 2026-12-08 — Replay moves onto upstream rrweb 2.4.0
 
 `rrweb` / `@rrweb/types` bumped to `^2.4.0` (the vendored `@bugsee/rrweb-record` is now labelled 2.4.0). Fork

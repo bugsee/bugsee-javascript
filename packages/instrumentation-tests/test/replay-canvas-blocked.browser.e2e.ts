@@ -7,6 +7,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { JSONStringify, ObjectValues } from '@bugsee/util';
 import { build } from 'esbuild';
 import { type Browser, chromium, firefox, type Page, webkit } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -21,8 +22,13 @@ const ENGINES = [
   { name: 'WebKit', launch: () => webkit.launch() }, // headless by default
 ];
 
+// Test a CANDIDATE rrweb record bundle (e.g. the pre-fix one, to prove this suite fails on it) without touching the
+// install: `E2E_RRWEB_RECORD_BUNDLE=/path/to/record.js pnpm test:e2e replay-canvas-blocked`.
+const recordBundleOverride = process.env.E2E_RRWEB_RECORD_BUNDLE;
+
 async function bundleScenario(): Promise<string> {
   const result = await build({
+    ...(recordBundleOverride ? { alias: { '@bugsee/rrweb-record': recordBundleOverride } } : {}),
     entryPoints: [scenarioPath],
     bundle: true,
     format: 'iife',
@@ -40,7 +46,7 @@ const INDEX = `<!doctype html><html><head><title>replay canvas blocked e2e</titl
 <canvas id="open" width="40" height="40"></canvas>
 <canvas id="bySelector" class="sel" width="40" height="40"></canvas>
 <canvas id="byClass" class="blk" width="40" height="40"></canvas>
-<div class="blk"><canvas id="byAncestor" width="40" height="40"></canvas></div>
+<div id="wrap"><canvas id="byAncestor" width="40" height="40"></canvas></div>
 <canvas id="glOpen" width="40" height="40"></canvas>
 <canvas id="glBlocked" class="sel" width="40" height="40"></canvas>
 <script src="/scenario.js"></script></body></html>`;
@@ -75,8 +81,10 @@ interface Rc {
 }
 
 // Each 2D canvas gets its OWN colour and font family, so what reached the events is attributable to a canvas
-// by VALUE (a blocked element is serialized without its attributes, and an element under a blocked ancestor
-// has no snapshot node at all, so node ids cannot be matched back to a canvas).
+// by VALUE (a blocked element is serialized without its attributes, so node ids cannot be matched back to a
+// canvas). `byAncestor` sits under a wrapper that is UNBLOCKED when recording starts and gets the block class
+// only afterwards: a canvas under an ALREADY-blocked ancestor is never serialized (no mirror id), so it could
+// never leak and would prove nothing. Here it keeps its mirror id and only the ancestor check can stop it.
 const MARKS: Record<string, { color: string; family: string }> = {
   open: { color: '#c0ffee', family: 'FaceOpen' },
   bySelector: { color: '#5e1ec7', family: 'FaceBySelector' },
@@ -102,7 +110,7 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
   /** Record with `sampling.canvas: 'all'`, draw on every canvas, and return the emitted events as JSON text. */
   async function recordAndDraw(
     options: Record<string, unknown>,
-  ): Promise<{ dump: string; glUnpack: boolean; glDrawing: boolean }> {
+  ): Promise<{ dump: string; glOpen: boolean; glBlocked: boolean }> {
     page = await browser.newPage();
     await page.goto(server.url);
     await page.evaluate((o) => (window as unknown as { __rc: Rc }).__rc.start(o), {
@@ -112,6 +120,9 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
     });
     // let rrweb finish the full snapshot and hook the canvases before the page draws
     await page.waitForTimeout(300);
+    // block the wrapper only now (see MARKS)
+    await page.evaluate(() => document.getElementById('wrap')?.classList.add('blk'));
+    await page.waitForTimeout(100);
     const gl = await page.evaluate((marks) => {
       for (const [id, m] of Object.entries(marks)) {
         const ctx = (document.getElementById(id) as HTMLCanvasElement).getContext('2d')!;
@@ -119,21 +130,18 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
         ctx.font = `13px ${m.family}`;
         ctx.fillRect(0, 0, 20, 20);
       }
-      const set = (id: string, prop: string): boolean => {
+      // the SAME setter on both WebGL canvases with different values, so a recorded one is attributable
+      const set = (id: string, value: string): boolean => {
         const ctx = (document.getElementById(id) as HTMLCanvasElement).getContext('webgl');
-        if (!ctx || !(prop in ctx)) return false;
-        (ctx as unknown as Record<string, string>)[prop] = 'display-p3';
+        if (!ctx || !('drawingBufferColorSpace' in ctx)) return false;
+        (ctx as unknown as Record<string, string>).drawingBufferColorSpace = value;
         ctx.clearColor(0.1, 0.2, 0.3, 1);
         return true;
       };
-      // a DIFFERENT setter on each, so a recorded one is attributable to its canvas
-      return {
-        glDrawing: set('glOpen', 'drawingBufferColorSpace'),
-        glUnpack: set('glBlocked', 'unpackColorSpace'),
-      };
+      return { glOpen: set('glOpen', 'display-p3'), glBlocked: set('glBlocked', 'srgb') };
     }, MARKS);
     await page.waitForTimeout(500);
-    const dump = JSON.stringify(
+    const dump = JSONStringify(
       await page.evaluate(() => (window as unknown as { __rc: Rc }).__rc.events),
     );
     await page.close();
@@ -162,7 +170,7 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
 
   it('blockAllCanvas-style selector: no canvas value of any canvas appears in the events', async () => {
     const { dump } = await recordAndDraw({ blockSelector: 'canvas' });
-    for (const m of Object.values(MARKS)) {
+    for (const m of ObjectValues(MARKS)) {
       expect(dump).not.toContain(m.color);
       expect(dump).not.toContain(m.family);
     }
@@ -170,9 +178,11 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
   });
 
   it('WebGL: a blocked canvas records no setter, an unblocked one still does', async () => {
-    const { dump, glDrawing, glUnpack } = await recordAndDraw(BLOCKING);
-    // not every headless engine has WebGL or these colour-space properties: assert what the engine supports
-    if (glDrawing) expect(dump).toContain('drawingBufferColorSpace');
-    if (glUnpack) expect(dump).not.toContain('unpackColorSpace');
+    const { dump, glOpen, glBlocked } = await recordAndDraw(BLOCKING);
+    // fail loudly if the engine has no WebGL / drawingBufferColorSpace: nothing would be asserted otherwise
+    expect(glOpen).toBe(true);
+    expect(glBlocked).toBe(true);
+    expect(dump).toContain('"args":["display-p3"]'); // the control: the unblocked canvas's setter
+    expect(dump).not.toContain('"args":["srgb"]'); // the blocked canvas's setter
   });
 });
