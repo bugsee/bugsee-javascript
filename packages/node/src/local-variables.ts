@@ -8,7 +8,12 @@ import {
   type Scheduler,
   type StackFrame,
 } from '@bugsee/core';
-import { isSensitiveKey, REDACTED } from '@bugsee/protocol';
+import {
+  isSensitiveKey,
+  REDACTED,
+  sanitizeErrorMessage,
+  unfinishedSecretStart,
+} from '@bugsee/protocol';
 import { MathMax, MathMin, ObjectKeys, reportGuarded } from '@bugsee/util';
 
 // Local variables at the moment of the throw (design reference: Sentry's LocalVariables integration;
@@ -141,17 +146,44 @@ interface ObjectPreview {
 }
 
 /**
+ * How far past the clip a string is read before it is scrubbed. V8 hands back the WHOLE string (a 5 MB local was
+ * measured), and scrubbing it ran inside `Debugger.paused`, with the application frozen (1.5-4.5 s for 10 MB). Only the
+ * first `maxLength` characters are ever kept, so the scrub sees a bounded window: the clip plus this margin, so a pair
+ * that straddles the clip is still whole and the redaction token cannot be cut away by it.
+ */
+const SCRUB_MARGIN = 8192;
+
+/** A string local's text, scrubbed over a bounded window and clipped to `maxLength` (`…` marks a cut). */
+function scrubString(text: string, maxLength: number): string {
+  const cut = text.length > maxLength + SCRUB_MARGIN;
+  // a cut that lands inside a secret shape (an AWS key id, a JWT) would leave a prefix no shape rule matches: back off before it
+  const window = cut ? text.slice(0, maxLength + SCRUB_MARGIN) : text;
+  const unfinished = cut ? unfinishedSecretStart(window) : -1;
+  const scrubbed = sanitizeErrorMessage(unfinished >= 0 ? window.slice(0, unfinished) : window);
+  if (scrubbed.length > maxLength) {
+    return `${scrubbed.slice(0, maxLength)}…`;
+  }
+  return cut ? `${scrubbed}…` : scrubbed;
+}
+
+/**
  * Render one previewed property. A sensitive NAME is redacted here exactly as it is at the top level —
  * `isSensitiveKey` is the SDK's single definition of sensitive and a secret does not stop being one a
  * level down. Strings are quoted so `{seats: 7}` and `{seats: '7'}` stay distinguishable.
  */
-function renderPreviewEntry(entry: PropertyPreview): string {
+function renderPreviewEntry(entry: PropertyPreview, maxLength: number): string {
   const name = typeof entry.name === 'string' ? entry.name : '?';
   if (isSensitiveKey(name)) {
     return `${name}: ${REDACTED}`;
   }
   const raw = typeof entry.value === 'string' ? entry.value : String(entry.value ?? 'undefined');
-  return `${name}: ${entry.type === 'string' ? `'${raw}'` : raw}`;
+  // A string VALUE is scrubbed like an error message: a URL in it (`const target = req.url`) goes through the shared
+  // URL sanitizer (`?code=`, `?key=`, userinfo) and secret shapes (a JWT) are redacted.
+  if (entry.type === 'string') {
+    return `${name}: '${scrubString(raw, maxLength)}'`;
+  }
+  // a nested Error is previewed as `{type: 'object', subtype: 'error', value: 'Error: <message>\n    at ...'}`: its message can hold a URL too
+  return `${name}: ${entry.type === 'object' || entry.type === 'function' ? scrubString(raw, maxLength) : raw}`;
 }
 
 /**
@@ -197,7 +229,7 @@ export function renderValue(description: unknown, maxLength: number): string {
   const entries = value.preview?.properties;
   if (entries !== undefined) {
     const isArray = value.subtype === 'array';
-    const parts = entries.map(renderPreviewEntry);
+    const parts = entries.map((entry) => renderPreviewEntry(entry, maxLength));
     if (value.preview?.overflow === true) {
       parts.push('…');
     }
@@ -215,7 +247,11 @@ export function renderValue(description: unknown, maxLength: number): string {
     value.value !== undefined && value.type !== 'object'
       ? String(value.value)
       : (value.description ?? String(value.type ?? 'unknown'));
-  return clip(rendered);
+  // Scrubbed BEFORE the clip (so a secret cut in half by the limit is not left as a prefix), over a bounded window.
+  // a function's `description` is its SOURCE text, which can hold a keyed URL
+  return value.type === 'string' || value.type === 'function'
+    ? scrubString(rendered, maxLength)
+    : clip(rendered);
 }
 
 /**
@@ -300,6 +336,15 @@ export function createLocalVariablesCapture(
   } = options;
   // Every report goes through the guard: a sink that throws (or rejects) must not break launch, nor a pause handler.
   const onError = (error: unknown): void => reportGuarded(options.onError, error);
+  /** The scope's locals, or none when reading them throws (reported): the callers MUST go on to settle the pause. */
+  const safeScope = (properties: readonly unknown[]): Record<string, string> => {
+    try {
+      return collectScope(properties, maxVariables, maxValueLength);
+    } catch (error) {
+      onError(error);
+      return {};
+    }
+  };
   // Both switches COLLECT data (a process pause per caught throw / per report), so only boolean `true` enables
   // them; any other non-undefined value (`'false'`, `1`, `null`) is OFF and reported, never truthy-ON.
   const readSwitch = (name: 'includeCaught' | 'reportSite', fallback: boolean): boolean => {
@@ -520,10 +565,9 @@ export function createLocalVariablesCapture(
             return;
           }
           const properties = (result as { result?: readonly unknown[] } | undefined)?.result ?? [];
-          settle(index, {
-            ...frame,
-            locals: collectScope(properties, maxVariables, maxValueLength),
-          });
+          // A throw while reading the scope must still settle this frame: `pending` would never reach 0 and the
+          // application would stay paused for ever.
+          settle(index, { ...frame, locals: safeScope(properties) });
         },
       );
     });
@@ -615,7 +659,7 @@ export function createLocalVariablesCapture(
             if (error === null) {
               const properties =
                 (result as { result?: readonly unknown[] } | undefined)?.result ?? [];
-              locals[index] = collectScope(properties, maxVariables, maxValueLength);
+              locals[index] = safeScope(properties);
             } else {
               onError(error);
             }

@@ -524,6 +524,27 @@ describe('openServerRequest', () => {
     expect(txn.setName).toHaveBeenCalledWith('GET /raw');
   });
 
+  it('redacts `code` / `key` (query, matrix, encoded name, nested URL) in http.url, the span name and http.route', () => {
+    const store = fakeStore();
+    const txn = fakeTxn();
+    const client = fakeClient({ store, perf: { startTransaction: vi.fn(() => txn) } });
+    const span = openServerRequest(
+      info({
+        method: 'GET',
+        url: '/cb;key=S1/x?code=S2&%6Bey=S3&next=https%3A%2F%2Fb%2F%3Fcode%3DS4&keyword=ok',
+      }),
+      { getClient: () => client, newContextId: () => 'cid-1' },
+    );
+    span.captureError(new Error('x'));
+    span.finish(500);
+    const [ctx] = store.enterWith.mock.calls[0] as [{ attributes: Record<string, string> }];
+    const url = ctx.attributes['http.url'] as string;
+    expect(url).not.toMatch(/S[1-4]/);
+    expect(url).toContain('keyword=ok');
+    expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/cb;key=%3Credacted%3E/x');
+    expect(txn.setName).toHaveBeenCalledWith('GET /cb;key=%3Credacted%3E/x');
+  });
+
   it('sanitizes the url path used for the span name and http.route', () => {
     // `http.url` was sanitized; the span NAME and `http.route` were derived from the same raw url through
     // `urlPath`, which only strips the query. So `GET /app;jsessionid=ABC` redacted one field and shipped

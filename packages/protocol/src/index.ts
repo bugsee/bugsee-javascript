@@ -55,10 +55,12 @@ export {
 export {
   isSensitiveHeader,
   isSensitiveKey,
+  isSensitiveUrlKey,
   REDACTED,
   REDACTED_URL_ENCODED,
   SENSITIVE_HEADERS,
   SENSITIVE_KEY_SUBSTRINGS,
+  SENSITIVE_URL_KEYS,
 } from './sensitive';
 export { redactShapes, type ShapeRedactionOptions, unfinishedSecretStart } from './shapes';
 export {

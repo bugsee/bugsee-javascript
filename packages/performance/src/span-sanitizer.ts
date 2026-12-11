@@ -5,6 +5,8 @@ import {
   REDACTED,
   redactShapes,
   routeQueryStart,
+  sanitizeErrorMessage,
+  sanitizeHeaders,
   sanitizeOriginFormPath,
   sanitizeUrl,
 } from '@bugsee/protocol';
@@ -379,7 +381,7 @@ const TARGET_KEYS = new Set(['http.target', 'url.path']);
 const NAME_KEYS = new Set(['next.span_name']);
 
 /** Attribute keys whose value is a full URL: the SDK's own URL policy (sensitive values redacted, userinfo password removed). */
-const URL_KEYS = new Set(['http.url', 'url.full', 'url.original']);
+const URL_KEYS = new Set(['http.url', 'url.full', 'url.original', 'http.request.url']);
 
 /** Attribute keys whose value IS a query string. */
 const QUERY_KEYS = new Set(['url.query']);
@@ -421,6 +423,34 @@ function stripAddressQuery(text: string, target = false): string {
 const OWN_SERVER_OPERATION = 'http.server';
 
 /**
+ * Attribute keys whose value is a URL (or a part of one), whatever shape it has: OpenTelemetry's HTTP conventions, old
+ * and new. `url.query` / `url.fragment` carry their part WITHOUT the `?` / `#`, so they are re-delimited for the scan.
+ * Any other string that STARTS with `scheme://` is also scanned (`db.connection_string`, a custom `callback_url`): the
+ * span carries what the instrumentation saw, and a request URL is not obscured by the library that recorded it.
+ */
+/** OpenTelemetry's `http.request.header.<name>` / `http.response.header.<name>` attributes. */
+const HTTP_HEADER_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/;
+const SCHEME_URL = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+/** The one place a span string is scrubbed as a URL: the shared network sanitizer (query, fragment, matrix, userinfo,
+ *  nested values; `code` / `key` included). Returns the same string when nothing needed changing. */
+function scrubUrlText(key: string | undefined, value: string): string {
+  // the request-address rules (query of a target / span name dropped; `url.query` is redacted whole by scrubAddress, before this): the same for a flat value, a nested
+  // one and an array ITEM, so a keyed array cannot slip past them
+  if (key !== undefined) {
+    if (TARGET_KEYS.has(key) || NAME_KEYS.has(key)) return stripAddressQuery(value, true);
+  }
+  if (key === 'url.fragment') return sanitizeUrl(`#${value}`).slice(1);
+  const header = HTTP_HEADER_ATTRIBUTE.exec(key ?? '');
+  // `http.response.header.location: ['/cb?code=S']`: the header rules (URL headers, Link, Refresh) decide, not a copy of them
+  if (header !== null)
+    return sanitizeHeaders({ [header[1] as string]: value })[header[1] as string] ?? value;
+  return (key !== undefined && URL_KEYS.has(key)) || SCHEME_URL.test(value)
+    ? sanitizeUrl(value)
+    : value;
+}
+
+/**
  * Scrub one span's attributes. Returns the SAME span when nothing needed changing, so the common case —
  * an SDK-produced span with no such attributes — copies nothing.
  *
@@ -433,9 +463,11 @@ export function sanitizeSpan(span: FilterableSpan): FilterableSpan {
   // false: a route pattern, scanned with router syntax in mind
   const target =
     span.operation !== OWN_SERVER_OPERATION && nameSource !== 'route' && nameSource !== 'custom';
+  // The description (a child span's, or the transaction root's NAME) is free text that instrumentations fill with whatever they saw
+  // (`GET https://api/x?code=…`): the address query is dropped, then every URL / `key=value` left in it goes through the shared URL rule.
   const description =
     typeof span.description === 'string'
-      ? stripAddressQuery(span.description, target)
+      ? sanitizeErrorMessage(stripAddressQuery(span.description, target))
       : span.description;
   // A recorded-external span may lack a string operation: that is not this sanitizer's to throw on.
   const operation =
@@ -478,10 +510,10 @@ const isComplex = (value: unknown): boolean =>
  * the flat keys `user.password` / `http.request.headers.authorization` are redacted for, and a rule that only
  * looked at the top-level key would let them through verbatim.
  */
-function sanitizeNested(value: unknown, depth: number, statement = false): unknown {
+function sanitizeNested(value: unknown, depth: number, statement = false, key?: string): unknown {
   if (typeof value === 'string') {
     // Under a statement key every string leaf is SQL: keep its shape, lose its literals.
-    return redactShapes(statement ? redactSqlLiterals(value) : value);
+    return redactShapes(statement ? redactSqlLiterals(value) : scrubUrlText(key, value));
   }
   if (value === null || typeof value !== 'object') {
     return value;
@@ -492,7 +524,7 @@ function sanitizeNested(value: unknown, depth: number, statement = false): unkno
   if (ArrayIsArray(value)) {
     let changed = false;
     const items = value.map((item) => {
-      const next = sanitizeNested(item, depth + 1, statement);
+      const next = sanitizeNested(item, depth + 1, statement, key);
       if (next !== item) changed = true;
       return next;
     });
@@ -535,7 +567,7 @@ function sanitizeMember(key: string, value: unknown, depth: number, statement: b
     // An inherited statement key: every string leaf under it is SQL, an address leaf included.
     return statement && typeof address === 'string' ? redactSqlLiterals(address) : address;
   }
-  return sanitizeNested(value, depth + 1, statement);
+  return sanitizeNested(value, depth + 1, statement, key);
 }
 
 function sanitizeAttribute(key: string, value: unknown): unknown {
@@ -564,6 +596,20 @@ function sanitizeAttribute(key: string, value: unknown): unknown {
   // `url.query` is the query itself. A non-string value of these keys is left to the generic rules below.
   const address = scrubAddress(key, value);
   if (address !== value) return address;
+  if (typeof value === 'string') {
+    return scrubUrlText(key, value);
+  }
+  // A flat array of strings (`http.request.header.referer: ['https://app/cb?code=S']`): each one, by the same rule.
+  if (ArrayIsArray(value) && value.some((item) => typeof item === 'string')) {
+    let arrayChanged = false;
+    const items = value.map((item) => {
+      if (typeof item !== 'string') return item;
+      const next = scrubUrlText(key, item);
+      if (next !== item) arrayChanged = true;
+      return next;
+    });
+    if (!isComplex(value)) return arrayChanged ? items : value;
+  }
   // A nested value gets the same rules on ITS keys (see sanitizeNested).
-  return isComplex(value) ? sanitizeNested(value, 0) : value;
+  return isComplex(value) ? sanitizeNested(value, 0, false, key) : value;
 }

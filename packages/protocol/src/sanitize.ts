@@ -7,8 +7,15 @@ import {
   utf8ByteLength,
 } from '@bugsee/util';
 import { redactFormBody } from './pairs';
-import { isSensitiveHeader, isSensitiveKey, REDACTED } from './sensitive';
+import {
+  isSensitiveHeader,
+  isSensitiveKey,
+  isSensitiveUrlKey,
+  isUrlCredentialName,
+  REDACTED,
+} from './sensitive';
 import { redactShapes, type ShapeRedactionOptions } from './shapes';
+import { sanitizeUrl } from './url';
 import type { NetworkEvent, NoBodyReason } from './wire';
 
 // Object/header/param sanitization: apply the key denylists (see ./sensitive) and the
@@ -34,6 +41,83 @@ function asText(value: unknown): string {
   }
 }
 
+/** Headers whose VALUE is (or carries) a URL: a redirect target, the page that linked here, an original-URL hint. */
+const URL_HEADERS: ReadonlySet<string> = new Set([
+  'location',
+  'content-location',
+  'referer',
+  'referrer',
+  'x-original-url',
+  'x-rewrite-url',
+  'x-forwarded-uri',
+  'x-forwarded-url',
+  'x-forwarded-path',
+  'x-forwarded-prefix',
+  'x-original-uri',
+  'x-envoy-original-path',
+]);
+
+/** `Link: <https://a/p?code=C>; rel="next", </x>; rel=prev` — every `<target>` is a URL. */
+const LINK_TARGET = /<([^<>]*)>/g;
+const isDigit = (char: string | undefined): boolean =>
+  char !== undefined && char >= '0' && char <= '9';
+const isBlank = (char: string | undefined): boolean => char !== undefined && /\s/.test(char);
+
+/**
+ * `Refresh: 5; url=https://a/p?code=C` (also `0; https://a/p?code=C`, `0;url='https://a/p?code=C'`): the delay, an optional
+ * `;`/`,`, an optional `url=` and an optionally quoted target. Parsed by index (no regex over the attacker's text, so a
+ * long run of blanks costs a single pass); the target goes through the URL sanitizer, everything else is kept.
+ */
+function sanitizeRefresh(value: string): string {
+  let i = 0;
+  const skipBlanks = (): void => {
+    while (isBlank(value[i])) i += 1;
+  };
+  skipBlanks();
+  const digitsStart = i;
+  while (isDigit(value[i])) i += 1;
+  if (value[i] === '.') {
+    i += 1;
+    while (isDigit(value[i])) i += 1;
+  }
+  // no delay at all (`https://a/p?code=C`): the whole value is the URL
+  if (i === digitsStart) return sanitizeUrl(value);
+  skipBlanks();
+  if (value[i] === ';' || value[i] === ',') i += 1;
+  skipBlanks();
+  if (value.slice(i, i + 3).toLowerCase() === 'url') {
+    let j = i + 3;
+    while (isBlank(value[j])) j += 1;
+    if (value[j] === '=') {
+      i = j + 1;
+      skipBlanks();
+    }
+  }
+  const quote = value[i] === '"' || value[i] === "'" ? (value[i] as string) : '';
+  const targetStart = i + quote.length;
+  let end = value.length;
+  while (end > targetStart && isBlank(value[end - 1])) end -= 1;
+  const closed = quote !== '' && end > targetStart && value[end - 1] === quote;
+  const targetEnd = closed ? end - 1 : end;
+  if (targetEnd <= targetStart) return value;
+  return `${value.slice(0, targetStart)}${sanitizeUrl(value.slice(targetStart, targetEnd))}${value.slice(targetEnd)}`;
+}
+
+/** The value of a URL-bearing header with the shared URL sanitizer applied, or the value unchanged for any other header. */
+function sanitizeHeaderUrls(name: string, value: string): string {
+  const lower = name.toLowerCase();
+  if (URL_HEADERS.has(lower)) {
+    return sanitizeUrl(value);
+  }
+  if (lower === 'link') {
+    return value.replace(LINK_TARGET, (_m, target: string) => `<${sanitizeUrl(target)}>`);
+  }
+  if (lower === 'refresh') {
+    return sanitizeRefresh(value);
+  }
+  return value;
+}
+
 /**
  * Redacts sensitive header values entirely; shape-scans the rest. Header names/casing preserved.
  *
@@ -50,7 +134,11 @@ export function sanitizeHeaders(
 ): Record<string, string> {
   const out: Record<string, string> = ObjectCreate(null);
   for (const [name, value] of ObjectEntries(headers)) {
-    out[name] = isSensitiveHeader(name) ? REDACTED : redactShapes(asText(value), options);
+    // `X-Key`, `X-Code`, `Ocp-Apim-Subscription-Key`: the same credential names the URL rule redacts
+    out[name] =
+      isSensitiveHeader(name) || isUrlCredentialName(name)
+        ? REDACTED
+        : redactShapes(sanitizeHeaderUrls(name, asText(value)), options);
   }
   return out;
 }
@@ -63,7 +151,7 @@ export function sanitizeParams(
 ): Record<string, string> {
   const out: Record<string, string> = ObjectCreate(null);
   for (const [key, value] of ObjectEntries(params)) {
-    out[key] = isSensitiveKey(key) ? REDACTED : redactShapes(asText(value), options);
+    out[key] = isSensitiveUrlKey(key) ? REDACTED : redactShapes(asText(value), options);
   }
   return out;
 }
@@ -380,7 +468,7 @@ function redactMultipart(body: string, contentType: string | undefined): string 
     }
     const gap = sep === crlf ? 4 : 2;
     const name = partName(part.slice(0, sep));
-    if (name === undefined || !isSensitiveKey(name)) {
+    if (name === undefined || !isSensitiveUrlKey(name)) {
       return part;
     }
     changed = true;
@@ -429,7 +517,9 @@ export function sanitizeBody(
       // the form and colon passes, because a body can arrive under a JSON Content-Type and be neither
       // (`password=hunter2` sent as `application/json` is real, and only the form pass reads it).
       return redactShapes(
-        redactSensitiveColonLines(redactFormBody(redactJsonPairs(body))),
+        redactSensitiveColonLines(
+          redactFormBody(redactJsonPairs(body), isFormContentType(contentType)),
+        ),
         options,
       );
     }
@@ -448,7 +538,19 @@ export function sanitizeBody(
     }
   }
   const multipart = redactMultipart(body, contentType) ?? body;
-  return redactShapes(redactSensitiveColonLines(redactFormBody(multipart)), options);
+  // `code=` / `key=` are credentials in a declared form body (an OAuth token exchange), but only text elsewhere.
+  return redactShapes(
+    redactSensitiveColonLines(redactFormBody(multipart, isFormContentType(contentType))),
+    options,
+  );
+}
+
+/** A declared `application/x-www-form-urlencoded` body (`;`-parameters ignored). */
+function isFormContentType(contentType: string | undefined): boolean {
+  return (
+    contentType !== undefined &&
+    contentType.split(';')[0]?.trim().toLowerCase() === 'application/x-www-form-urlencoded'
+  );
 }
 
 /** Find a header's value case-insensitively (header maps preserve the producer's casing). */

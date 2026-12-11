@@ -40,6 +40,10 @@ The `replay` option takes `false`, `true` or an object. Masking is fail-closed: 
 
 Replay needs a DOM. During server rendering nothing is recorded, whatever the option says.
 
+## URLs in the recording
+
+rrweb records `href`, `src`, `srcset`, `action` and similar attributes without consulting the masking function, so the recorder's output is scrubbed afterwards with the SDK's shared URL sanitizer: the values of `code`, `key`, tokens, signatures and other sensitive parameters, userinfo and nested URLs (`?next=https%3A%2F%2F...%3Fcode%3D...`) in those attributes (including `rr_src`, which rrweb records instead of a cross-origin iframe's `src`) and in `style` `url()` values and the quoted strings of `image-set()`. A keyed resource (a maps tile, a script with `?key=`) is therefore replayed with `?key=%3Credacted%3E` and may render broken. Not covered: stylesheet rule events, `<style>` text, text nodes, and `data:` / `blob:` values.
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/replay

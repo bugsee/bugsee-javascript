@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_FILENAMES } from './constants';
 import {
   isSensitiveKey,
+  isSensitiveUrlKey,
   redactShapes,
   SENSITIVE_HEADERS,
   SENSITIVE_KEY_SUBSTRINGS,
@@ -343,6 +344,7 @@ describe('sanitizeHeaders / sanitizeParams / sanitizeJson (fuzz)', () => {
     fc.assert(
       fc.property(sensitiveKey, secret, benignKey, (key, value, keep) => {
         fc.pre(key !== keep);
+        fc.pre(!isSensitiveUrlKey(keep)); // params use the URL rule: a benign key that is `code` / `key` is redacted too
         const out = sanitizeParams({ [key]: value, [keep]: 'kept' });
         expect(JSON.stringify(out)).not.toContain(value);
         expect(out[keep]).toBe('kept');

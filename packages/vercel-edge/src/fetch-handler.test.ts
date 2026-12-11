@@ -59,6 +59,16 @@ describe('withBugseeFetch', () => {
     expect(attrs?.['http.url']).toBe('/orders/7'); // PATH only — the ?token=secret query is dropped (PII-safe)
   });
 
+  it('redacts a `;key=` / `;code=` matrix parameter that survives the pathname reduction', async () => {
+    const { client, store } = fakeClient();
+    let attrs: Record<string, unknown> | undefined;
+    await withBugseeFetch(client, async (..._a: unknown[]) => {
+      attrs = store.getCurrent()?.attributes;
+      return new Response('ok');
+    })(new Request('https://x.test/a;key=S1;code=S2/b?key=S3&code=S4'), {}, { waitUntil: vi.fn() });
+    expect(attrs?.['http.url']).toBe('/a;key=%3Credacted%3E;code=%3Credacted%3E/b');
+  });
+
   it('requestAttributes is defensive: omits an absent method/url, keeps a malformed URL raw', async () => {
     const { client, store } = fakeClient();
     const read = async (req: unknown): Promise<Record<string, unknown> | undefined> => {

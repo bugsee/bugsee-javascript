@@ -676,3 +676,35 @@ describe('registerReplay carries the caller’s masking all the way to rrweb', (
     expect(json).toContain('KEEPME');
   });
 });
+
+describe('URL attributes against REAL rrweb: key / code never reach the recording', () => {
+  it('a keyed map image, embed, script and a code callback link are scrubbed in the snapshot and in later mutations', async () => {
+    const events: unknown[] = [];
+    document.body.innerHTML =
+      '<img id="m" src="https://maps.googleapis.com/maps/api/staticmap?size=1x1&key=AIzaSECRETKEY1">' +
+      '<iframe src="https://www.google.com/maps/embed/v1/place?key=AIzaSECRETKEY2&q=x"></iframe>' +
+      '<script src="https://maps.googleapis.com/maps/api/js?key=AIzaSECRETKEY3"></script>' +
+      '<a id="cb" href="/cb?code=SECRETCODE1&ok=1">go</a>';
+    const { createReplayCaptureProvider } = await import('./recorder');
+    const added: Array<{ data: unknown }> = [];
+    const provider = createReplayCaptureProvider({
+      record: (o) => record(o as never),
+      masking: resolveReplayMaskingOptions({ blockAllMedia: false }),
+    });
+    provider.init({
+      captureAggregator: { addEntry: (e: { data: unknown }) => added.push(e) },
+    } as never);
+    provider.start({} as never);
+    document
+      .getElementById('m')
+      ?.setAttribute('src', 'https://maps.googleapis.com/maps/api/staticmap?key=AIzaSECRETKEY4');
+    document.body.insertAdjacentHTML('beforeend', '<img src="/t.png?code=SECRETCODE2">');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    provider.stop();
+    events.push(...added.map((e) => e.data));
+    const json = JSON.stringify(events);
+    expect(json).toContain('staticmap'); // anti-vacuity: the snapshot reached us
+    expect(json).toContain('%3Credacted%3E');
+    expect(json).not.toMatch(/SECRETKEY|SECRETCODE/);
+  });
+});

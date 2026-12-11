@@ -1,5 +1,5 @@
 import { MathMax, MathMin } from '@bugsee/util';
-import { isSensitiveKey, REDACTED_URL_ENCODED } from './sensitive';
+import { isSensitiveKey, isSensitiveUrlKey, REDACTED_URL_ENCODED } from './sensitive';
 
 // The shared `key=value&key=value` scanner (Android
 // `NetworkDataSanitizer.redactSensitivePairs` parity). ONE implementation serves both places the shape
@@ -18,7 +18,7 @@ import { isSensitiveKey, REDACTED_URL_ENCODED } from './sensitive';
 //     1 KB, 2.3 s at 4 KB, 117 s at 16 KB, on the application's own thread, plus a RangeError past ~16 KB
 //     that escaped into the app. It was REMOTELY reachable through `req.url`, with incoming-server
 //     instrumentation on by default — a denial of service from one crafted GET. Nested URLs are not
-//     handled here; that is a deliberate gap, not an oversight.
+//     handled HERE: `nested-url.ts` scans them to a constant depth, from outside this scanner.
 //
 //  2. ONLY SEGMENTS THAT CARRY `=` ARE TOUCHED. Normalising a valueless `?token` to `token=<redacted>`
 //     also meant a `;`-delimited value list (`?tags=running;shipping;food`) had its fragments read as
@@ -38,6 +38,8 @@ import { isSensitiveKey, REDACTED_URL_ENCODED } from './sensitive';
  * contains `ein`.) Commas are NOT separators on the URL path, where they are ordinary value characters.
  */
 const BODY_SEPARATORS = /[&;\n\r,]/;
+/** A DECLARED form body has one separator: a `,` / newline / `;` is part of a value (`code=a,SECRET`). */
+const DECLARED_FORM_SEPARATOR = /&/;
 
 /** Decode a percent-encoded key for matching. Malformed escapes are common in the wild and
  *  `decodeURIComponent` throws on them — a URL we merely observed must never break capture. */
@@ -79,7 +81,14 @@ export function redactSensitivePairs(
   splitOnSlash = false,
   /** An ADDITIONAL key test (on the decoded key), for callers with a larger denylist than the network one. */
   extraKey?: (decodedKey: string) => boolean,
+  /** Use the URL-parameter rule (`isSensitiveUrlKey`: exact `code`/`key`, credential compounds). `false` is the plain
+   *  denylist (`isSensitiveKey`), for free text and non-form bodies where `code=ECONNRESET` is diagnostics. */
+  urlKeys = true,
+  /** A declared form body: `;` `,` and newline still START a new pair (legacy separators: `a=1,password=S`), but once a pair is
+   *  sensitive its value runs to the next `&` (`code=a;SECRET` is ONE secret). */
+  declaredForm = false,
 ): string {
+  const isSensitive = urlKeys ? isSensitiveUrlKey : isSensitiveKey;
   let out: string | undefined;
   let copyFrom = 0;
   // Clamp into the string. `pos = pairEnd + 1` does not advance when `pairEnd` is -Infinity, so an
@@ -94,7 +103,12 @@ export function redactSensitivePairs(
     let pairEnd = pos;
     for (; pairEnd < stop; pairEnd += 1) {
       const c = input[pairEnd];
-      if (c === '&' || c === ';' || (splitOnSlash && c === '/')) {
+      if (
+        c === '&' ||
+        c === ';' ||
+        (declaredForm && (c === ',' || c === '\n' || c === '\r')) ||
+        (splitOnSlash && c === '/')
+      ) {
         break; // separators, spelled out so the scan stays a single character walk
       }
       if (eq < 0 && c === '=') {
@@ -105,7 +119,11 @@ export function redactSensitivePairs(
     // Rule 2: a segment carrying no `=` is not a key/value pair, so it is left exactly as it is.
     if (eq >= 0) {
       const key = decodeKey(input.slice(pos, eq));
-      if (isSensitiveKey(key) || extraKey?.(key) === true) {
+      if (isSensitive(key) || extraKey?.(key) === true) {
+        // in a DECLARED form a sensitive value runs to the next `&`: a `;`, `,` or newline inside it is part of the value
+        if (declaredForm) {
+          while (pairEnd < stop && input[pairEnd] !== '&') pairEnd += 1;
+        }
         out ??= '';
         out += `${input.slice(copyFrom, eq)}=${REDACTED_URL_ENCODED}`;
         copyFrom = pairEnd;
@@ -145,9 +163,15 @@ export function redactSensitiveFragmentPairs(
   extraKey?: (decodedKey: string) => boolean,
 ): string {
   const pieces = input.slice(start, end).split(FRAGMENT_PIECE_BOUNDARY);
-  const redacted = pieces.map((piece) =>
-    redactSensitivePairs(piece, 0, piece.length, false, extraKey),
-  );
+  const redacted = pieces.map((piece) => {
+    const once = redactSensitivePairs(piece, 0, piece.length, false, extraKey);
+    // A hash-router route carries its own query (`#/callback?code=C`): the first key would read as `/callback?code`
+    // and miss an exact match, so the pairs after the route's `?` are scanned as well.
+    const question = once.indexOf('?');
+    return question < 0
+      ? once
+      : redactSensitivePairs(once, question + 1, once.length, false, extraKey);
+  });
   return input.slice(0, start) + redacted.join('#') + input.slice(end);
 }
 
@@ -206,8 +230,11 @@ export function isFormSegment(segment: string): boolean {
  * `.env` file, a SQL statement or an HTML fragment keeps every byte — including the newline-separated and
  * comma-separated forms an earlier whole-body guard still destroyed — while `username=bob&password=x` is
  * redacted even when a neighbouring segment is unparseable.
+ *
+ * `urlKeys` picks the key rule: true for a body declared `application/x-www-form-urlencoded` or multipart (`code=` is an
+ * OAuth authorization code there), false for any other text (`code=404`, `grpc error code=14 key=users/42`).
  */
-export function redactFormBody(body: string): string {
+export function redactFormBody(body: string, urlKeys = true): string {
   if (!body.includes('=')) {
     return body;
   }
@@ -215,11 +242,20 @@ export function redactFormBody(body: string): string {
   let changed = false;
   let pos = 0;
   for (;;) {
-    const sepOffset = body.slice(pos).search(BODY_SEPARATORS);
+    const sepOffset = body.slice(pos).search(urlKeys ? DECLARED_FORM_SEPARATOR : BODY_SEPARATORS);
     const segEnd = sepOffset === -1 ? body.length : pos + sepOffset;
     const segment = body.slice(pos, segEnd);
-    if (isFormSegment(segment)) {
-      const redacted = redactSensitivePairs(segment, 0, segment.length);
+    // a DECLARED form is a form whatever its segments look like (`flag;password=x` has a `;` in its first key)
+    if (urlKeys || isFormSegment(segment)) {
+      const redacted = redactSensitivePairs(
+        segment,
+        0,
+        segment.length,
+        false,
+        undefined,
+        urlKeys,
+        urlKeys,
+      );
       changed ||= redacted !== segment;
       out += redacted;
     } else {

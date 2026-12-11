@@ -224,9 +224,9 @@ describe('sanitizeLocationUrl: the rule table', () => {
       'https://a.com/?encoding=utf8&barcode=1&zipcode=9&country_code=US&states=2',
     ],
     [
-      '`key` and `t` are NOT redacted (too common; documented)',
+      '`key` is redacted (shared URL-parameter rule); `t` is NOT (too common; documented)',
       'https://a.com/?key=K&t=T',
-      'https://a.com/?key=K&t=T',
+      `https://a.com/?key=${R}&t=T`,
     ],
     [
       'extended keys in the fragment (implicit flow)',
@@ -404,9 +404,9 @@ describe('sanitizeLocationUrl: the rule table', () => {
       `https://a.com/?code[x[y]=${R}`,
     ],
     [
-      'only ONE trailing bracket group is dropped (code[0][1] is not code)',
+      'every bracket segment counts (code[0][1] is still code)',
       'https://a.com/?code[0][1]=S',
-      'https://a.com/?code[0][1]=S',
+      `https://a.com/?code[0][1]=${R}`,
     ],
     ['single quotes around the key', "https://a.com/?'code'=S", `https://a.com/?'code'=${R}`],
     [
@@ -524,9 +524,11 @@ describe('sanitizeLocationUrl: the rule table', () => {
     expect(sanitizeLocationUrl(input)).toBe(expected);
   });
 
-  it('stops at two nested levels (a third is a documented gap, bounded so the scan stays linear)', () => {
+  it('scans two nested levels and fails closed on a third (bounded, linear)', () => {
     const url = 'https://x.com/l?a=https://y.com/?b=https://z.com/?c=https://w.com/?token=S';
-    expect(sanitizeLocationUrl(url)).toBe(url);
+    expect(sanitizeLocationUrl(url)).toBe(
+      'https://x.com/l?a=https://y.com/?b=https://z.com/?c=%3Credacted%3E',
+    );
   });
 
   describe('input cap', () => {
@@ -582,11 +584,11 @@ describe('sanitizeLocationUrl: the rule table', () => {
   });
 
   describe('nested values: tolerant reading', () => {
-    it('a nested file: address two levels down is not scanned (the documented depth)', () => {
+    it('a nested file: address two levels down fails closed (the depth limit)', () => {
       const url = 'https://x.com/l?a=https://y.com/?b=file:///x/y.html?next=https://z.com/?token=S';
       expect(sanitizeLocationUrl(url)).toBe(
-        'https://x.com/l?a=https://y.com/?b=file:///…/y.html?next=https://z.com/?token=S',
-      ); // the file: path is shortened, the third-level nested query is not scanned
+        'https://x.com/l?a=https://y.com/?b=file:///…/y.html?next=%3Credacted%3E',
+      ); // the file: path is shortened, the third-level address is replaced
     });
     it('an invalid UTF-8 escape beside a valid ASCII one still decodes the ASCII (a hidden key letter)', () => {
       expect(
@@ -683,10 +685,12 @@ describe('sanitizeLocationUrl: the rule table', () => {
   });
 
   it('otherwise leaves the network sanitizer untouched', () => {
-    expect(sanitizeUrl('data:text/plain;token=abc,hello')).toBe(`data:text/plain;token=${R}`);
+    expect(sanitizeUrl('data:text/plain;token=abc,hello')).toBe(`data:${R}`);
     expect(sanitizeUrl('file:///Users/bob/x')).toBe('file:///Users/bob/x');
-    const nested = 'https://x.com/a?next=https://y.com/?token=SECRET';
-    expect(sanitizeUrl(nested)).toBe(nested);
+    // (the nested scan is shared with the network sanitizer since the code/key hardening; see url.test.ts)
+    expect(sanitizeUrl('https://x.com/a?next=https://y.com/?token=SECRET')).toBe(
+      `https://x.com/a?next=https://y.com/?token=${R}`,
+    );
   });
 
   it('passes the shape options through (credit cards are an opt-in shape)', () => {
