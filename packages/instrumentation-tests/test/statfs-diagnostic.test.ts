@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { StorageTracker } from '../../trackers/src/node/storage-tracker';
 import {
   SLOW_STATFS_DIAGNOSTIC,
   unexpectedErrors,
 } from '../../nextjs-e2e/test/support/tolerated-diagnostics';
+import { StorageTracker } from '../../trackers/src/node/storage-tracker';
 
 // Issue #384: a slow `statfs` under load made the nextjs clean-install e2e fail on its "onError stays empty" assertion.
 // The SDK side is already quiet (one non-fatal onError per hang, sample skipped); the harness tolerates exactly that text.
@@ -39,7 +39,9 @@ describe('nextjs-e2e tolerated slow-statfs diagnostic', () => {
 
   it('tolerates ONLY that diagnostic: anything else still fails the assertion', () => {
     const other = 'Error: bugsee: could not read the disk';
-    expect(unexpectedErrors([other, SLOW_STATFS_DIAGNOSTIC, `Error: ${SLOW_STATFS_DIAGNOSTIC}`])).toEqual([other]);
+    expect(
+      unexpectedErrors([other, SLOW_STATFS_DIAGNOSTIC, `Error: ${SLOW_STATFS_DIAGNOSTIC}`]),
+    ).toEqual([other]);
     expect(unexpectedErrors([`${SLOW_STATFS_DIAGNOSTIC} (extra)`])).toHaveLength(1);
     expect(unexpectedErrors([])).toEqual([]);
   });

@@ -10,5 +10,7 @@ export const SLOW_STATFS_DIAGNOSTIC =
 
 /** The `onError` reports that are NOT the tolerated slow-disk diagnostic (an `Error:`-prefixed `String(e)` is accepted). */
 export function unexpectedErrors(errors: readonly string[]): string[] {
-  return errors.filter((e) => e !== SLOW_STATFS_DIAGNOSTIC && e !== `Error: ${SLOW_STATFS_DIAGNOSTIC}`);
+  return errors.filter(
+    (e) => e !== SLOW_STATFS_DIAGNOSTIC && e !== `Error: ${SLOW_STATFS_DIAGNOSTIC}`,
+  );
 }

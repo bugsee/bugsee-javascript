@@ -4,7 +4,7 @@
 // e2e fixtures cannot see this: they resolve @bugsee/nextjs from the workspace, whose devDependencies install the
 // OTel packages. Here the packages are PACKED (pnpm applies `publishConfig`, so `exports` point at `dist`) and
 // unpacked into an app that links ONLY what each packed manifest declares as a dependency.
-import { unexpectedErrors } from './support/tolerated-diagnostics';
+
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { unexpectedErrors } from './support/tolerated-diagnostics';
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(pkgDir, '..', '..');
