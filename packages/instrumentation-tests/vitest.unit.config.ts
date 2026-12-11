@@ -14,6 +14,8 @@ const DIST_INLINING = fileURLToPath(
 const TOLERATED_DIAGNOSTICS = fileURLToPath(
   new URL('../nextjs-e2e/test/support/tolerated-diagnostics.ts', import.meta.url),
 );
+// The release's second dist-tag (`also_latest`): it moves a tag on every published package, so it carries the gate.
+const DIST_TAG_ALL = fileURLToPath(new URL('../../scripts/dist-tag-all.mjs', import.meta.url));
 // The PR-metrics comment (coverage + size deltas): it is a report people trust, and its poster runs with write access, so the
 // untrusted-input handling carries the gate too.
 const PR_METRICS = [
@@ -62,6 +64,7 @@ export default defineConfig({
         ...PR_METRICS,
         'test/support/spec-drift-lib.ts',
         TOLERATED_DIAGNOSTICS,
+        DIST_TAG_ALL,
       ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
