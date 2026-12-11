@@ -154,6 +154,9 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
   // their attached documents belongs to. They exist so that an iframe that BECOMES blocked (an attribute
   // mutation) can be recognised, and everything recorded under it from then on removed.
   const openIframes = new Map<number, Record<string, unknown>>();
+  // What an open iframe's attributes were when it was closed, so that the recorder's unblock signal can reopen it
+  // with them (the guard cannot see the attribute changes the recorder dropped, but it must not lose the rest).
+  const closedAttrs = new Map<number, Record<string, unknown>>();
   const ownerOf = new Map<number, number>();
   // The children of every owned node (and of each open iframe), so that a removed subtree can be forgotten:
   // the maps then hold what the recorded iframes hold NOW, not everything they ever held.
@@ -239,6 +242,7 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
       ownerOf.delete(next);
       parentOf.delete(next);
       openIframes.delete(next);
+      closedAttrs.delete(next);
       for (const kid of kidsOf.get(next) ?? []) {
         stack.push(kid);
       }
@@ -257,6 +261,10 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
 
   /** An open iframe turned out to be blocked: everything recorded under it (nested iframes included) is tainted. */
   const closeIframe = (id: number): void => {
+    const known = openIframes.get(id);
+    if (known !== undefined) {
+      closedAttrs.set(id, known);
+    }
     openIframes.delete(id);
     blockedIframes.add(id);
     for (const [nodeId, owner] of ownerOf) {
@@ -376,7 +384,7 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
    * attribute entry when the mutation is exactly that (an `isAttachIframe` mutation whose only attribute entry is
    * the unmarker of the one iframe that its only add, a document, attaches to), and the iframe is one the guard
    * holds closed by itself: an iframe inside a closed one is tainted and never reopens. A reopened iframe keeps
-   * what the guard knows about it (a re-added iframe's attributes), and no block rule is re-run: the guard cannot
+   * what the guard knows about it (the attributes it had when it was closed, or a re-added iframe's), and no block rule is re-run: the guard cannot
    * see the attribute changes the recorder dropped, so the signal is the authority (which is also why the entry
    * must not go through `reclassify`: a detached probe of a bare `<iframe>` matches the default `iframe` block
    * selector and would close it again).
@@ -414,8 +422,9 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
     }
     blockedIframes.delete(entry.id);
     if (!openIframes.has(entry.id)) {
-      openIframes.set(entry.id, {});
+      openIframes.set(entry.id, closedAttrs.get(entry.id) ?? {});
     }
+    closedAttrs.delete(entry.id);
     return entry;
   };
 
@@ -526,6 +535,7 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
       blockedIframes.clear();
       tainted.clear();
       openIframes.clear();
+      closedAttrs.clear();
       ownerOf.clear();
       kidsOf.clear();
       parentOf.clear();
@@ -614,6 +624,7 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
   };
   guard.tracked = (): number =>
     openIframes.size +
+    closedAttrs.size +
     ownerOf.size +
     kidsOf.size +
     parentOf.size +

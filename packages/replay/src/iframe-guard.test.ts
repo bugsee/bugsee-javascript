@@ -1235,6 +1235,60 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
     expect(onViolation).toHaveBeenCalledTimes(1);
   });
 
+  it('a reopened iframe keeps the attributes it had when it was closed: a later attribute change does not close it again', () => {
+    // `iframe:not(.ok)`: the unblock is the class `ok`; the recorder reports other attribute changes (src) of the open iframe
+    const { guard, onViolation, frame } = blockedFrame(
+      { blockSelector: 'iframe:not(.ok)' },
+      { class: 'ok' },
+      { rr_width: '1px', rr_height: '1px' },
+    );
+    guard(signalled(frame.id, el('p', {})));
+    guard(mutation({ attributes: [{ id: frame.id, attributes: { src: '/next' } }] }));
+    const later = attach(frame.id, el('p', {}, [text('next page')]));
+    expect(guard(later)).toBe(later);
+    expect(onViolation).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same amount of state across close and reopen (nothing is left behind)', () => {
+    const t = make({ blockSelector: 'iframe:not(.ok)' });
+    const frame = el('iframe', { class: 'ok' });
+    t.guard(snapshot(doc([frame])));
+    const open = t.guard.tracked();
+    t.guard(
+      mutation({
+        attributes: [{ id: frame.id, attributes: { rr_width: '1px', rr_height: '1px' } }],
+      }),
+    );
+    expect(t.guard.tracked()).toBe(open); // the attributes it had are kept while it is closed
+    t.guard(signalled(frame.id, el('p', {})));
+    // after the reopen it holds what a never-blocked iframe with the same attach holds
+    const control = make({ blockSelector: 'iframe:not(.ok)' });
+    const sameFrame = el('iframe', { class: 'ok' });
+    control.guard(snapshot(doc([sameFrame])));
+    control.guard(attach(sameFrame.id, el('p', {})));
+    expect(t.guard.tracked()).toBe(control.guard.tracked());
+    t.guard(mutation({ removes: [{ parentId: 1, id: frame.id }] }));
+    t.guard(snapshot(doc([])));
+    expect(t.guard.tracked()).toBe(0);
+  });
+
+  it('forgets what it kept about a closed iframe when the iframe is removed or a new snapshot starts', () => {
+    const closedFrame = () =>
+      blockedFrame(
+        { blockSelector: 'iframe:not(.ok)' },
+        { class: 'ok' },
+        { rr_width: '1px', rr_height: '1px' },
+      );
+    const removed = closedFrame();
+    const kept = removed.guard.tracked();
+    removed.guard(mutation({ removes: [{ parentId: 1, id: removed.frame.id }] }));
+    expect(removed.guard.tracked()).toBeLessThan(kept);
+    expect(removed.guard.tracked()).toBe(0);
+    const fresh = closedFrame();
+    fresh.guard(snapshot(doc([])));
+    expect(fresh.guard.tracked()).toBe(0);
+  });
+
   describe('what is NOT a signal', () => {
     const closed = (t: ReturnType<typeof blockedFrame>) => {
       expect(t.guard(attach(t.frame.id, el('p', {})))).toBeUndefined();
