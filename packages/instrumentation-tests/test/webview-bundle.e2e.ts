@@ -161,7 +161,9 @@ const KB = 1024;
 // and probes the pass-through call (capture), resubmissions that share no nested value, the async `after` detached and told, the
 // fatal exemption spent on send and the waiter's process hold (all shared core). About 2.1 KiB of headroom on raw, 0.8 KiB on gzip.
 // The artifact size stays logged by the test below.
-const GZIP_BUDGET = 92 * KB;
+// Raised again, on purpose, to 94 KiB gzip (96,256 B; raw unchanged): owner-approved 2026-12-10: covers #361, #362, #369, #366; trimming
+// tracked in #354. Measured with #362 on main cb13dbf7: 274,459 raw / 94,247 gzip.
+const GZIP_BUDGET = 94 * KB;
 const RAW_BUDGET = 270 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
