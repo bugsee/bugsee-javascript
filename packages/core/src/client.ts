@@ -1364,15 +1364,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   };
   const derivedAtSubmit = new WeakSet<ReportingRequest>();
   const upgrading = new WeakSet<ReportingRequest>(); // an upgrade decision is open (its filters are running)
-  /** `attributes` without the keys in `keys`. */
-  const without = <V>(
-    attributes: Record<string, V>,
-    keys: readonly string[],
-  ): Record<string, V> => {
-    if (keys.length === 0) return attributes;
-    const omit = new Set(keys);
-    return ObjectFromEntries(ObjectEntries(attributes).filter(([key]) => !omit.has(key)));
-  };
   const liveIdentity = (): ReportIdentity => ({ attributes: environment.getAllAttributes() });
   /** The request context assembly reads (its id, trace and attributes) without its user: that is the report's email already. */
   const withoutUser = ({
@@ -2136,7 +2127,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     try {
       if (attributesSettled(request)) return;
       let own: Record<string, unknown>;
-      let owned: Set<string>;
       try {
         const attributes: unknown = request.report.attributes;
         if (typeof attributes !== 'object' || attributes === null || ArrayIsArray(attributes))
@@ -2144,7 +2134,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // A frozen or sealed object cannot take them: the old way (assembly adds the layers), silently.
         if (!ObjectIsExtensible(attributes)) return;
         own = attributes as Record<string, unknown>;
-        owned = new Set(ObjectKeys(own)); // once: a rescan per global key was quadratic in the number of attributes
       } catch {
         return; // unreadable (a revoked Proxy): assembly tells it, once; the old way
       }
@@ -2161,7 +2150,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // The receiving side of a forwarded report leaves out the global attributes the sender's handler removed.
       const withheld = new Set(withheldAttributes(request));
       for (const key of ObjectKeys(below)) {
-        if (owned.has(key) || withheld.has(key)) continue;
+        if (ObjectHasOwn(own, key) || withheld.has(key)) continue;
         // defined as an own property: a `__proto__` attribute stays a key, never a prototype
         ObjectDefineProperty(own, key, {
           value: below[key],
@@ -2297,7 +2286,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     // A forwarding client (an Electron renderer, a WebView) carries its own global attributes in the report even with no handler, so a
     // `setAttribute` there never silently vanishes. What its handlers REMOVED crosses the wire (`removedAttributes`) so the receiving side
     // does not add its own global attribute of that name back; the rest of the receiver's globals are added under the report's.
-    if (hasHandler || options.triggerPipeline !== undefined) populateAttributes(request);
+    if (
+      hasHandler ||
+      options.triggerPipeline !== undefined ||
+      withheldAttributes(request).length > 0
+    )
+      populateAttributes(request);
     if (before == null) {
       commit?.();
       return request;
@@ -2769,24 +2763,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (contextProblems.length > 0) onErrorSafe(new Error(contextProblems.join('; ')));
     // A request whose `report.attributes` already hold the global and context layers (`populateAttributes`) adds neither again.
     const settled = attributesSettled(handled);
-    // A forwarded report's sender removed some global attributes (`withholdAttributes`): the receiver's of those names are not added.
-    const withheld = withheldAttributes(handled);
     if (captured !== undefined) {
-      reportContexts.set(
-        handled,
-        settled
-          ? { ...captured, attributes: {} }
-          : captured.attributes === undefined
-            ? captured
-            : { ...captured, attributes: without(captured.attributes, withheld) },
-      );
+      reportContexts.set(handled, settled ? { ...captured, attributes: {} } : captured);
     }
     // Snapshot the global identity NOW, for the same reason and in the same turn as the context above.
     // The marker and the bundle read this ONE snapshot, so a recovered report and a live upload of the
     // same incident can never disagree.
-    const identity = settled
-      ? { attributes: {} }
-      : { attributes: without(liveIdentity().attributes, withheld) };
+    const identity = settled ? { attributes: {} } : liveIdentity();
     reportIdentity.set(handled, identity);
     const submittedAfter = reportHook('after');
     if (submittedAfter !== undefined) {
