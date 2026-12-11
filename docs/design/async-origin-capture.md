@@ -962,7 +962,7 @@ crash and relaunch). Two bounds, both SLIDING windows on `createRateLimiter`: pe
   request-context attributes, so the HTTP-error detector's `http_*` attributes were lost too). Owner decision 2026-12-06: they are
   written into the manifest `attrs` OVER both (global < request context < report), as the report handlers left them: attribute
   values only (a string, a finite number, a boolean, a list of strings), the rest left out and told once by COUNT (the names are the
-  application's); absent or null means none, untold (`attributes` is now an optional field), never restored. The worker reads
+  application's); absent or null means none, untold (`attributes` is now an optional field), never restored. #337 (Android parity: `IssueReportingRequest.initializeReport` copies the global attributes into the report before its handlers run): when a `before` or `after` handler is set, the global and request-context attributes are merged INTO `report.attributes` first (the report's own winning), so a handler sees them and a key it deletes is not sent; such a request is marked, and assembly and the recovery marker add neither layer again. The worker reads
   `attrs` as an object and only special-cases `bugsee.device_name`; its size limits (1 KB a pair, 25 KB in all) apply. Marker and
   recovery keep them; the leak fuzz plants a secret in them. E2E: a real 503's `http_status_code` / `http_method` / `http_url` /
   `http_status_text` reach the uploaded manifest on node, bun and Chromium (`instrumentation.e2e.ts`,

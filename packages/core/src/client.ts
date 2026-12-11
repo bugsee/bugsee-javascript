@@ -150,6 +150,7 @@ import { createRateLimiter, type RateLimiterOptions } from './rate-limiter';
 import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from './report-ignore';
 import type { ReportMarkerStore } from './report-marker-store';
 import {
+  attributesSettled,
   createReportingRequest,
   describeNonRequest,
   emailSettled,
@@ -162,6 +163,7 @@ import {
   type ReportingRequest,
   requestProblems,
   requestSkeleton,
+  settleAttributes,
   settleEmail,
   settleLists,
   thrownValueOf,
@@ -1297,6 +1299,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (!submittedRequests.has(request)) return request;
     const copy = resubmissionOf(request);
     if (emailSettled(request)) settleEmail(copy); // the copy keeps the email decision (#335)
+    if (attributesSettled(request)) settleAttributes(copy); // and the attributes the handlers saw
     if (descriptionsBeforeNote.has(request)) {
       copy.report.description = descriptionsBeforeNote.get(request);
     }
@@ -2104,6 +2107,41 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   };
 
   /**
+   * The global attributes, then the request context's over them, merged into the report's own (which win) BEFORE the handlers run
+   * (Android `IssueReportingRequest.initializeReport` copies the global attributes into the report first): `before` and `after` are shown
+   * what is sent, and a key one removes is not sent. The request is marked (`settleAttributes`) so assembly adds neither layer again.
+   * Done in place, so a handler holding `report.attributes` edits the object the report sends. Guarded: a report that cannot take them
+   * is sent the old way (assembly adds the layers).
+   */
+  const populateAttributes = (request: ReportingRequest): void => {
+    try {
+      if (attributesSettled(request)) return;
+      const own: unknown = request.report.attributes;
+      if (typeof own !== 'object' || own === null || ArrayIsArray(own)) return;
+      let context: Record<string, AttributeValue> | undefined;
+      try {
+        context = snapshotRequestContext(contextProvider?.getCurrent(), () => {})?.attributes;
+      } catch {
+        // a broken binding: the global attributes alone
+      }
+      const below = { ...environment.getAllAttributes(), ...context };
+      for (const key of ObjectKeys(below)) {
+        if (ObjectKeys(own).includes(key)) continue;
+        // defined as an own property: a `__proto__` attribute stays a key, never a prototype
+        ObjectDefineProperty(own, key, {
+          value: below[key],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      settleAttributes(request);
+    } catch (error) {
+      onErrorSafe(error);
+    }
+  };
+
+  /**
    * Run `after` on `request` (Android `onAfterReportCreated`). It may edit the request; what it BREAKS that assembly cannot handle (a
    * deleted report or source, a source type that is not a string) is sent neutralized, like a broken `before` (round 14: such a report
    * was lost): a minimal report, a minimal crash (round 17: nothing of the original; round 18: one constant marker frame), the skeleton's source; never content put back. Told once. Every other
@@ -2187,6 +2225,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     const probe: EmailProbe = { settled: emailSettled(request), email: undefined };
     const result = filterReport(request, admit, prefillEmail, probe);
     if (result !== null) settleDecidedEmail(probe, result);
+    // The handlers were shown the attributes (`populateAttributes` marked `request`): what is returned stands for them, a copy included.
+    if (result !== null && attributesSettled(request)) settleAttributes(result);
     return result;
   };
   const filterReport = (
@@ -2217,6 +2257,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return null;
     }
     const before = reportHook('before');
+    if (before != null || reportHook('after') != null) populateAttributes(request);
     if (before == null) {
       commit?.();
       return request;
@@ -2673,13 +2714,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       captured = undefined;
     }
     if (contextProblems.length > 0) onErrorSafe(new Error(contextProblems.join('; ')));
+    // A request whose `report.attributes` already hold the global and context layers (`populateAttributes`) adds neither again.
+    const settled = attributesSettled(handled);
     if (captured !== undefined) {
-      reportContexts.set(handled, captured);
+      reportContexts.set(handled, settled ? { ...captured, attributes: {} } : captured);
     }
     // Snapshot the global identity NOW, for the same reason and in the same turn as the context above.
     // The marker and the bundle read this ONE snapshot, so a recovered report and a live upload of the
     // same incident can never disagree.
-    const identity = liveIdentity();
+    const identity = settled ? { attributes: {} } : liveIdentity();
     reportIdentity.set(handled, identity);
     const submittedAfter = reportHook('after');
     if (submittedAfter !== undefined) {

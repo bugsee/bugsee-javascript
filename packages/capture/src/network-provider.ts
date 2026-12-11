@@ -20,7 +20,7 @@ import {
 import { ObjectFreeze } from '@bugsee/util';
 
 import { absolutizeUrl } from './absolutize-url';
-import { sanitizeStatusText } from './status-text';
+import { sanitizeServerText } from './server-text';
 
 // Runtime-agnostic network capture CONSUMER: subscribes to one or more network SOURCES
 // (the fetch interceptor, and later xhr/ws/webtransport/sse) and routes every NetworkEvent — at any
@@ -43,7 +43,7 @@ export type NetworkSource = EventSubscribable<Record<NetworkStage, NetworkEvent>
 /** Optional free text: sanitized when present, passed through untouched (and identity-preserving) when not,
  *  so the unchanged-checks below still short-circuit on an event that carried none of these fields. */
 const sanitizeText = (value: string | undefined): string | undefined =>
-  typeof value === 'string' ? sanitizeErrorMessage(value) : value;
+  typeof value === 'string' ? sanitizeServerText(value) : value;
 
 // Make the captured URL absolute (protocol + host + port) — the single point that covers every
 // mechanism, since they all funnel through this provider. Applied to the RAW event, BEFORE the
@@ -82,15 +82,14 @@ const sanitize = (event: NetworkEvent): NetworkEvent => {
   // SSE event name. All three were copied through untouched — under a comment calling this the single
   // redaction point for every transport — because the field list was written from the fields that HAD
   // secrets in the review that prompted it, not from the event shape.
-  const statusText =
-    typeof event.statusText === 'string' ? sanitizeStatusText(event.statusText) : event.statusText;
+  const statusText = sanitizeText(event.statusText);
   const reason = sanitizeText(event.reason);
   const channel = sanitizeText(event.channel);
   // The failure message quotes the URL back on most transports, so redacting `url` alone leaves the same
   // secret one field over — proven by the privacy e2e with the url fix already in place.
   const customError =
     typeof event.customError === 'string'
-      ? sanitizeErrorMessage(event.customError)
+      ? sanitizeServerText(event.customError)
       : event.customError;
   const topUnchanged =
     url === event.url &&
@@ -111,8 +110,7 @@ const sanitize = (event: NetworkEvent): NetworkEvent => {
     typeof custom.body === 'string'
       ? sanitizeBody(custom.body, contentTypeOf(headers))
       : custom.body;
-  const error =
-    typeof custom.error === 'string' ? sanitizeErrorMessage(custom.error) : custom.error;
+  const error = typeof custom.error === 'string' ? sanitizeServerText(custom.error) : custom.error;
   if (
     topUnchanged &&
     headers === custom.headers &&

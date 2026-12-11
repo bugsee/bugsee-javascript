@@ -316,18 +316,35 @@ describe('createNetworkCaptureProvider', () => {
     expect(captured[field]).toContain('redacted');
   });
 
-  it('redacts an e-mail address in the status text (an error page names the user)', async () => {
+  it.each([
+    ['statusText', 'Forbidden for alice@example.com'],
+    ['reason', 'closing: alice@example.com is not allowed'],
+    ['channel', 'user-alice@example.com'],
+    ['customError', 'rejected for alice@example.com'],
+  ])('redacts an e-mail address in the server-chosen text `%s`', async (field, raw) => {
+    const store = mkStore();
+    const source = mkSource();
+    const p = createNetworkCaptureProvider(source);
+    p.init(buildInit(store));
+    p.start(options);
+    source.emit('complete', netEvent({ type: 'complete', [field]: raw }));
+    const captured = (await drainNetwork(store))?.[0]?.data as unknown as Record<string, string>;
+    expect(captured[field]).not.toContain('alice@example.com');
+    expect(captured[field]).toContain('<redacted>');
+  });
+
+  it('redacts an e-mail address in the failure message under custom.error', async () => {
     const store = mkStore();
     const source = mkSource();
     const p = createNetworkCaptureProvider(source);
     p.init(buildInit(store));
     p.start(options);
     source.emit(
-      'complete',
-      netEvent({ type: 'complete', statusText: 'Forbidden for alice@example.com' }),
+      'error',
+      netEvent({ type: 'error', custom: { error: 'no account for alice@example.com' } }),
     );
     const captured = (await drainNetwork(store))?.[0]?.data as NetworkEvent;
-    expect(captured.statusText).toBe('Forbidden for <redacted>');
+    expect(captured.custom?.error).toBe('no account for <redacted>');
   });
 
   it('leaves an ordinary status phrase byte-for-byte alone', async () => {

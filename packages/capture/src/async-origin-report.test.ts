@@ -184,6 +184,20 @@ describe('describeOriginTarget', () => {
     expect(text).not.toMatch(/SECRET|S3|S4/);
   });
 
+  it('redacts an e-mail address in the page-controlled error message', () => {
+    const text = describeOriginTarget(
+      origin({
+        target: {
+          tagName: 'VIDEO',
+          networkState: 3,
+          error: { code: 4, message: 'cannot open for alice@example.com' },
+        },
+      }),
+    );
+    expect(text).not.toContain('alice@example.com');
+    expect(text).toContain('cannot open for <redacted>');
+  });
+
   it('redacts credentials and path secrets in the source, not only the query', () => {
     const text = describeOriginTarget(
       origin({

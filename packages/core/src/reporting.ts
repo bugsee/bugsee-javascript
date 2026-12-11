@@ -828,6 +828,25 @@ export function emailSettled(request: ReportingRequest): boolean {
   return settledEmail.has(request);
 }
 
+// Requests whose `report.attributes` already hold the global (and request-context) attributes, merged in before the handlers ran (Android
+// copies them into the report first): a key a handler removed from them must stay removed, so assembly does not add the layers again.
+const settledAttributes = sharedRegistry('settledAttributes', () => new WeakSet<object>());
+
+/**
+ * Mark `request` as one whose `report.attributes` already carry the global and request-context attributes (the handlers saw them and
+ * decided what stays): assembly adds neither layer again. Returns it.
+ * @internal
+ */
+export function settleAttributes<T extends ReportingRequest>(request: T): T {
+  settledAttributes.add(request);
+  return request;
+}
+
+/** Whether {@link settleAttributes} marked `request`. @internal */
+export function attributesSettled(request: ReportingRequest): boolean {
+  return settledAttributes.has(request);
+}
+
 /** True when the report's severity is the built-in per-type default, not one a caller asked for. */
 export function hasDefaultSeverity(report: Report): boolean {
   return derivedSeverity.has(report);
