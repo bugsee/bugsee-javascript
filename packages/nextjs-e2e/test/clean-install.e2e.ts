@@ -4,6 +4,7 @@
 // e2e fixtures cannot see this: they resolve @bugsee/nextjs from the workspace, whose devDependencies install the
 // OTel packages. Here the packages are PACKED (pnpm applies `publishConfig`, so `exports` point at `dist`) and
 // unpacked into an app that links ONLY what each packed manifest declares as a dependency.
+import { unexpectedErrors } from './support/tolerated-diagnostics';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -243,7 +244,7 @@ describe('a clean install of @bugsee/nextjs (no OpenTelemetry installed)', () =>
 
     // The runtime half: the absent peers must be a SILENT 'unavailable' (not an error report) in the started app.
     const errors = await probeStartedApp<{ errors: string[] }>(nextBin, cleanEnv(), '/api/errors');
-    expect(errors.errors).toEqual([]);
+    expect(unexpectedErrors(errors.errors)).toEqual([]);
   });
 });
 

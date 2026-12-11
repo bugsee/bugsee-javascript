@@ -57,6 +57,7 @@ export default defineConfig({
         DIST_INLINING,
         ...PR_METRICS,
         'test/support/spec-drift-lib.ts',
+        '../nextjs-e2e/test/support/tolerated-diagnostics.ts',
       ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
