@@ -127,7 +127,10 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
         return true;
       };
       // a DIFFERENT setter on each, so a recorded one is attributable to its canvas
-      return { glDrawing: set('glOpen', 'drawingBufferColorSpace'), glUnpack: set('glBlocked', 'unpackColorSpace') };
+      return {
+        glDrawing: set('glOpen', 'drawingBufferColorSpace'),
+        glUnpack: set('glBlocked', 'unpackColorSpace'),
+      };
     }, MARKS);
     await page.waitForTimeout(500);
     const dump = JSON.stringify(
@@ -146,15 +149,16 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
     expect(dump).toContain('"fillRect"');
   });
 
-  it.each(['bySelector', 'byClass', 'byAncestor'])(
-    'a canvas blocked via %s records NO canvas mutation, setters included',
-    async (id) => {
-      const { dump } = await recordAndDraw(BLOCKING);
-      expect(dump).toContain(MARKS.open!.color); // the harness does see canvas events
-      expect(dump).not.toContain(MARKS[id]!.color);
-      expect(dump).not.toContain(MARKS[id]!.family);
-    },
-  );
+  it.each([
+    'bySelector',
+    'byClass',
+    'byAncestor',
+  ])('a canvas blocked via %s records NO canvas mutation, setters included', async (id) => {
+    const { dump } = await recordAndDraw(BLOCKING);
+    expect(dump).toContain(MARKS.open!.color); // the harness does see canvas events
+    expect(dump).not.toContain(MARKS[id]!.color);
+    expect(dump).not.toContain(MARKS[id]!.family);
+  });
 
   it('blockAllCanvas-style selector: no canvas value of any canvas appears in the events', async () => {
     const { dump } = await recordAndDraw({ blockSelector: 'canvas' });
