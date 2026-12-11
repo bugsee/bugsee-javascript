@@ -1,12 +1,11 @@
 import type { EnvironmentEnvelope } from '@bugsee/protocol';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
-import type { Bundle } from './bundle-assembler';
 import { createClient } from './client';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
 import { createReportingRequest, type ReportingRequest, settleAttributes } from './reporting';
 import type { RequestContext } from './request-context';
-import type { UploadPipeline } from './upload-pipeline';
+import type { Bundle, UploadPipeline } from './transport';
 
 // Android parity (IssueReportingRequest.initializeReport copies the global attributes into the report BEFORE any handler runs): a
 // `ReportHandler` sees the global (and request-context) attributes in `report.attributes`, and a key it removes is not sent.
