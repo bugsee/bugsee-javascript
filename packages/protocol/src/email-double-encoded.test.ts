@@ -17,7 +17,13 @@ describe('double-percent-encoded address (#381)', () => {
   });
 
   it('does not take a version, a scope or a short suffix for an address', () => {
-    for (const t of ['react%2540 18.2.0', 'a%2540b', 'b%2540c.d', 'pkg%2540 1.2.3', '%2540handle']) {
+    for (const t of [
+      'react%2540 18.2.0',
+      'a%2540b',
+      'b%2540c.d',
+      'pkg%2540 1.2.3',
+      '%2540handle',
+    ]) {
       expect(redactEmails(t)).toBe(t);
     }
   });
