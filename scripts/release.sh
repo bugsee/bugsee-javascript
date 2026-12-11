@@ -3,6 +3,8 @@
 #
 #   scripts/release.sh                 # preflight → bootstrap new packages → Release workflow → verify → tag
 #   scripts/release.sh --tag beta      # npm dist-tag to publish under (default: latest)
+#   scripts/release.sh --tag beta --also-latest   # ...and point `latest` at it too. Needs "Allow npm
+#                                      dist-tag" on each package's trusted publisher on npmjs.com.
 #   scripts/release.sh --yes           # no confirmation prompts
 #   scripts/release.sh --skip-github-release   # stop after npm verification: no git tag, no GitHub release
 #
@@ -21,12 +23,14 @@ cd "$(dirname "$0")/.."
 TAG=latest
 ASSUME_YES=0
 GH_RELEASE=1
+ALSO_LATEST=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="$2"; shift ;;
     --yes) ASSUME_YES=1 ;;
     --skip-github-release) GH_RELEASE=0 ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    --also-latest) ALSO_LATEST=true ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -49,7 +53,7 @@ dispatch_and_wait() {
   git fetch -q origin main
   [ "$(git rev-parse origin/main)" = "$sha" ] || die "origin/main moved since preflight — pull and re-run"
   before=$(gh run list --workflow release.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // 0')
-  gh workflow run release.yml --ref main -f tag="$TAG" -f dry_run="$dry"
+  gh workflow run release.yml --ref main -f tag="$TAG" -f dry_run="$dry" -f also_latest="$ALSO_LATEST"
   run=0
   for _ in $(seq 1 30); do
     run=$(gh run list --workflow release.yml --event workflow_dispatch --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // 0')
@@ -158,6 +162,14 @@ count=$(node scripts/check-publishable.mjs --list | wc -l | tr -d ' ')
 wrong=$(npm view @bugsee/bugsee "dist-tags.$TAG" --prefer-online 2>/dev/null || true)
 [ "$wrong" = "$version" ] || die "dist-tag '$TAG' on @bugsee/bugsee is '$wrong', expected $version"
 echo "all $count packages readable at $version; dist-tag $TAG -> $version"
+if [ "$ALSO_LATEST" = true ] && [ "$TAG" != latest ]; then
+  stale=()
+  while read -r name; do
+    [ "$(npm view "$name" dist-tags.latest --prefer-online 2>/dev/null || true)" = "$version" ] || stale+=("$name")
+  done < <(node scripts/check-publishable.mjs --list)
+  [ "${#stale[@]}" = 0 ] || die "dist-tag 'latest' is not $version on: ${stale[*]} — re-run to resume"
+  echo "dist-tag latest -> $version on all $count packages"
+fi
 
 if [ "$GH_RELEASE" = 0 ]; then
   echo "skipping tag and GitHub release (--skip-github-release)."

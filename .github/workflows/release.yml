@@ -21,6 +21,10 @@ on:
         description: Pack and `npm publish --dry-run` only — publishes nothing
         type: boolean
         default: true
+      also_latest:
+        description: Also point `latest` at this version (for a tag other than latest, e.g. a beta). Needs "Allow npm dist-tag" on each package's trusted publisher
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,6 +69,15 @@ jobs:
       - name: Dist survives source-map-comment stripping
         run: pnpm check:dist-sourcemaps
 
+      # Moving a dist-tag through OIDC needs npm >= 11.21.0 (12.x: >= 12.2.0); publishing alone needs 11.5.1.
+      - name: Upgrade npm for dist-tag over OIDC
+        if: ${{ inputs.also_latest && inputs.tag != 'latest' }}
+        run: |
+          ok='const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>12||(a===12&&b>=2)||(a===11&&b>=21)?0:1)'
+          node -e "$ok" "$(npm --version)" || npm install -g npm@11
+          npm --version
+          node -e "$ok" "$(npm --version)" || { echo "npm >= 11.21.0 required for dist-tag over OIDC" >&2; exit 1; }
+
       # Inputs go in through the environment, never interpolated into the script text: a `${{ }}` inside
       # `run:` is textually pasted into the shell, so a crafted tag could execute commands with the
       # job's id-token.
@@ -77,4 +90,17 @@ jobs:
             node scripts/publish-all.mjs --tag "$NPM_TAG" --dry-run
           else
             node scripts/publish-all.mjs --tag "$NPM_TAG"
+          fi
+
+      # The second dist-tag. Runs after a dry run too (as a dry run), and on a re-run after the packages
+      # were already published, so `latest` can be moved for a version released earlier under `beta`.
+      - name: Also point latest at this version
+        if: ${{ inputs.also_latest && inputs.tag != 'latest' }}
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            node scripts/dist-tag-all.mjs --tag latest --dry-run
+          else
+            node scripts/dist-tag-all.mjs --tag latest
           fi
