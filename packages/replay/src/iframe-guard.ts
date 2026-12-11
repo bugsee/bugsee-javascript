@@ -409,11 +409,7 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
       return undefined;
     }
     const names = ObjectKeys(changes);
-    if (
-      names.length !== 2 ||
-      changes.rr_width !== null ||
-      changes.rr_height !== null
-    ) {
+    if (names.length !== 2 || changes.rr_width !== null || changes.rr_height !== null) {
       return undefined;
     }
     blockedIframes.delete(entry.id);
@@ -430,7 +426,10 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
     removes?: Array<{ parentId: number; id: number }>;
   }
 
-  const guardMutation = (event: eventWithTime, data: Mut & { isAttachIframe?: unknown }): eventWithTime | undefined => {
+  const guardMutation = (
+    event: eventWithTime,
+    data: Mut & { isAttachIframe?: unknown },
+  ): eventWithTime | undefined => {
     const { adds, texts, attributes, removes } = data;
     if (
       !Array.isArray(adds) ||

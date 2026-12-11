@@ -1062,7 +1062,7 @@ describe('legitimate iframe flows are not violations (#124)', () => {
     expect(onViolation).toHaveBeenCalledTimes(1);
   });
 
-  it('LIMIT: without the recorder\'s unblock signal a blocked iframe stays closed, even when it is unblocked and navigated', () => {
+  it("LIMIT: without the recorder's unblock signal a blocked iframe stays closed, even when it is unblocked and navigated", () => {
     const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
     const frame = el('iframe', {});
     guard(snapshot(doc([frame])));
@@ -1138,7 +1138,7 @@ describe('legitimate iframe flows are not violations (#124)', () => {
   });
 });
 
-describe('iframe guard: the recorder\'s unblock signal reopens a blocked iframe (bugsee-javascript#147)', () => {
+describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (bugsee-javascript#147)", () => {
   const marker = (id: number) =>
     mutation({ attributes: [{ id, attributes: { rr_width: '1px', rr_height: '1px' } }] });
   const unmarker = (id: number) => ({ id, attributes: { rr_width: null, rr_height: null } });
@@ -1168,7 +1168,9 @@ describe('iframe guard: the recorder\'s unblock signal reopens a blocked iframe 
     const event = signalled(frame.id, inner);
     expect(guard(event)).toBe(event); // untouched: the signal itself reaches the replay
     expect(onViolation).not.toHaveBeenCalled();
-    const edit = mutation({ texts: [{ id: (inner.childNodes[0] as { id: number }).id, value: 'edited' }] });
+    const edit = mutation({
+      texts: [{ id: (inner.childNodes[0] as { id: number }).id, value: 'edited' }],
+    });
     expect(guard(edit)).toBe(edit);
     expect(onViolation).not.toHaveBeenCalled();
   });
@@ -1220,7 +1222,11 @@ describe('iframe guard: the recorder\'s unblock signal reopens a blocked iframe 
     const frame = el('iframe', { class: 'private', title: 't' });
     guard(snapshot(doc([el('body', {}, [frame])])));
     // moved into its unblock context: re-added without the class
-    guard(mutation({ adds: [{ parentId: 1, nextId: null, node: { ...frame, attributes: { title: 't' } } }] }));
+    guard(
+      mutation({
+        adds: [{ parentId: 1, nextId: null, node: { ...frame, attributes: { title: 't' } } }],
+      }),
+    );
     expect(guard(signalled(frame.id, el('p', {})))).toBeDefined();
     expect(onViolation).not.toHaveBeenCalled();
     // the stored attributes are the re-added ones: a class change on them blocks it by the rules
@@ -1235,42 +1241,79 @@ describe('iframe guard: the recorder\'s unblock signal reopens a blocked iframe 
       expect(t.onViolation).toHaveBeenCalledTimes(1);
     };
     const cases: Array<[string, (frameId: number) => unknown]> = [
-      ['only rr_height removed (rr_width kept)', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }])],
-      ['only rr_width removed (rr_height kept)', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, rr_height: '1px' } }])],
-      ['rr_width and a different attribute removed', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, title: null } }])],
-      ['without isAttachIframe', (id) =>
-        mutation({ attributes: [unmarker(id)], adds: [{ parentId: id, nextId: null, node: doc([el('p', {})]) }] })],
+      [
+        'only rr_height removed (rr_width kept)',
+        (id) =>
+          signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }]),
+      ],
+      [
+        'only rr_width removed (rr_height kept)',
+        (id) =>
+          signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, rr_height: '1px' } }]),
+      ],
+      [
+        'rr_width and a different attribute removed',
+        (id) => signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, title: null } }]),
+      ],
+      [
+        'without isAttachIframe',
+        (id) =>
+          mutation({
+            attributes: [unmarker(id)],
+            adds: [{ parentId: id, nextId: null, node: doc([el('p', {})]) }],
+          }),
+      ],
       ['an unmarker alone, with no attach', (id) => mutation({ attributes: [unmarker(id)] })],
-      ['only rr_width removed', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null } }])],
-      ['with a real value instead of null', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }])],
-      ['with an extra attribute', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, rr_height: null, title: 'x' } }])],
-      ['mixed with another attribute entry', (id) =>
-        signalled(id, el('p', {}), [unmarker(id), { id: id + 1000, attributes: { title: 'x' } }])],
-      ['for another id than the attach parent', (id) =>
-        signalled(id, el('p', {}), [unmarker(id + 1000)])],
-      ['with two adds', (id) =>
-        mutation({
-          isAttachIframe: true,
-          attributes: [unmarker(id)],
-          adds: [
-            { parentId: id, nextId: null, node: doc([el('p', {})]) },
-            { parentId: id, nextId: null, node: doc([el('p', {})]) },
-          ],
-        })],
-      ['whose attributes entry is null', (id) =>
-        signalled(id, el('p', {}), [{ id, attributes: null }])],
-      ['whose add is not a document', (id) =>
-        mutation({
-          isAttachIframe: true,
-          attributes: [unmarker(id)],
-          adds: [{ parentId: id, nextId: null, node: el('p', {}) }],
-        })],
+      [
+        'only rr_width removed',
+        (id) => signalled(id, el('p', {}), [{ id, attributes: { rr_width: null } }]),
+      ],
+      [
+        'with a real value instead of null',
+        (id) =>
+          signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }]),
+      ],
+      [
+        'with an extra attribute',
+        (id) =>
+          signalled(id, el('p', {}), [
+            { id, attributes: { rr_width: null, rr_height: null, title: 'x' } },
+          ]),
+      ],
+      [
+        'mixed with another attribute entry',
+        (id) =>
+          signalled(id, el('p', {}), [unmarker(id), { id: id + 1000, attributes: { title: 'x' } }]),
+      ],
+      [
+        'for another id than the attach parent',
+        (id) => signalled(id, el('p', {}), [unmarker(id + 1000)]),
+      ],
+      [
+        'with two adds',
+        (id) =>
+          mutation({
+            isAttachIframe: true,
+            attributes: [unmarker(id)],
+            adds: [
+              { parentId: id, nextId: null, node: doc([el('p', {})]) },
+              { parentId: id, nextId: null, node: doc([el('p', {})]) },
+            ],
+          }),
+      ],
+      [
+        'whose attributes entry is null',
+        (id) => signalled(id, el('p', {}), [{ id, attributes: null }]),
+      ],
+      [
+        'whose add is not a document',
+        (id) =>
+          mutation({
+            isAttachIframe: true,
+            attributes: [unmarker(id)],
+            adds: [{ parentId: id, nextId: null, node: el('p', {}) }],
+          }),
+      ],
     ];
     for (const [name, build] of cases) {
       it(`${name}: the iframe stays closed`, () => {
@@ -1300,7 +1343,14 @@ describe('iframe guard: the recorder\'s unblock signal reopens a blocked iframe 
       guard(snapshot(doc([a, b])));
       guard(attach(a.id, el('p', {})));
       guard(attach(b.id, el('p', {})));
-      guard(mutation({ attributes: [{ id: a.id, attributes: { rr_width: '1px' } }, { id: b.id, attributes: { rr_width: '1px' } }] }));
+      guard(
+        mutation({
+          attributes: [
+            { id: a.id, attributes: { rr_width: '1px' } },
+            { id: b.id, attributes: { rr_width: '1px' } },
+          ],
+        }),
+      );
       guard(signalled(b.id, el('p', {}), [unmarker(a.id)]));
       expect(guard(attach(a.id, el('p', {})))).toBeUndefined();
       expect(guard(attach(b.id, el('p', {})))).toBeUndefined();

@@ -460,8 +460,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         e.data.source === 0 &&
         e.data.attributes?.length === 1 &&
         // the placeholder marker (string sizes), not the recorder's unblock signal (null values, sent with an attach)
-        typeof (e.data.attributes[0]?.attributes as { rr_width?: unknown } | undefined)?.rr_width ===
-          'string',
+        typeof (e.data.attributes[0]?.attributes as { rr_width?: unknown } | undefined)
+          ?.rr_width === 'string',
     ).length;
 
   for (const mode of ['raw', 'provider'] as const) {
