@@ -8,7 +8,7 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-11 — A blocked, unblocked and navigated iframe no longer produces a false guard violation (#147)
 
-Case 2 of #124. Fork `bugsee/rrweb` P7 (`iframe-manager.ts`, commit `3fb64e2e` on `fix/iframe-unblock-signal`, fork PR bugsee/rrweb#7, to be merged with a merge commit; built on `eb882705` = P6 canvas setter guards): when an
+Case 2 of #124. Fork `bugsee/rrweb` P7 (`iframe-manager.ts`, commit `3fb64e2e` on `fix/iframe-unblock-signal`, fork PR bugsee/rrweb#7, to be merged with a merge commit; built on `eb882705` = P6 canvas setter guards, #380): when an
 iframe that was announced as blocked (placeholder marker) is attached again (unblocked, document replaced), the same
 mutation that attaches it carries the reverse marker (`{rr_width: null, rr_height: null}`), sent only behind the
 recorder's live block checks; an iframe inside a released document is refused. `@bugsee/replay` `iframe-guard.ts`
@@ -1904,8 +1904,8 @@ recorded" was false.
   to the recorder and the guard's own block rules are not applied to it; value selectors like
   `iframe#x` keep the full fail-closed check: #123 fixed; the guard still reports once per session, but the recorder's marker on a
   nested iframe whose outer frame was already blocked is removed silently so those flows no longer use the report up (#124;
-  an iframe blocked, unblocked and navigated is still dropped and reported until the next full snapshot: the fork has to
-  emit an unblock signal, #147); Font/CustomElement events carry no node id, the marker is the only ancestor signal, entries of an iframe added after the snapshot are
+  an iframe blocked, unblocked and navigated was dropped and reported until the next full snapshot: fixed by the fork's
+  unblock signal, #147, 2026-12-11); Font/CustomElement events carry no node id, the marker is the only ancestor signal, entries of an iframe added after the snapshot are
   released by the next full snapshot rather than by removing its container).
 - **Real-browser masking e2e** (#120, partially): `packages/instrumentation-tests/test/replay-masking.browser.e2e.ts`
   (headless Chromium, runs in `test:e2e`/CI) — iframes (default, `.bugsee-block`, `maskAllText:false`, explicitly
