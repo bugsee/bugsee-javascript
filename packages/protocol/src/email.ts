@@ -12,12 +12,16 @@ export const EMAIL_ADDRESS =
   /(?<![^\s/@:?#,;<>()[\]"'])[^\s/@:?#,;<>()[\]"']+(?:@|%40)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
 /**
- * `text` with every e-mail address replaced by `replacement` (the SDK's redaction marker by default). A whitespace-delimited token that
- * holds `://` is a URL and is left alone: its credentials are `sanitizeUrl`'s, and the marker it leaves in userinfo
- * (`http://alice:%3Credacted%3E@host.example.com`) reads as an address, so redacting it here would eat the host.
+ * A URL's `scheme://authority` (`https://alice:%3Credacted%3E@host.example.com`): protected, because the marker `sanitizeUrl` leaves in
+ * userinfo reads as an address and redacting it would eat the host. Only the authority: an address in a URL's path or query, or glued
+ * to a URL, is still an address. The lookbehind starts a scheme at the start of a run only (linear, like the address pattern).
  */
+const URL_AUTHORITY = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/?#]*/;
+const PROTECTED_OR_ADDRESS = new RegExp(`(${URL_AUTHORITY.source})|${EMAIL_ADDRESS.source}`, 'gu');
+
+/** `text` with every e-mail address replaced by `replacement` (the SDK's redaction marker by default), a URL's authority left alone. */
 export function redactEmails(text: string, replacement: string = REDACTED): string {
-  return text.replace(/\S+/g, (token) =>
-    token.includes('://') ? token : token.replace(EMAIL_ADDRESS, replacement),
+  return text.replace(PROTECTED_OR_ADDRESS, (match, url?: string) =>
+    url === undefined ? replacement : match,
   );
 }

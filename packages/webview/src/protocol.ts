@@ -134,6 +134,12 @@ export interface ReportMessage {
   readonly mono: number;
   readonly o: number;
   readonly red: boolean;
+  /**
+   * `1` when a JS report handler DECIDED the report's attributes: `p`'s `report.attributes` already holds the WebView's global attributes
+   * and what the handler removed stays removed, so native adds none of its own global attributes back. ABSENT when no handler ran
+   * (native adds its own under them) and from an older bridge. Only on the report trigger, as `es` is on Electron's report envelope.
+   */
+  readonly as?: 1;
   readonly tr?: TraceRef;
   /** The serialized report metadata (the `ReportingRequest`). */
   readonly p: string;
@@ -272,6 +278,8 @@ export function reportMessage(opts: {
   timeOrigin: number;
   payload: string;
   redacted: boolean;
+  /** A JS report handler decided the attributes (wire `as: 1`). */
+  attributesSettled?: boolean;
   trace?: TraceRef;
 }): ReportMessage {
   return {
@@ -283,6 +291,7 @@ export function reportMessage(opts: {
     mono: opts.mono,
     o: opts.timeOrigin,
     red: opts.redacted,
+    ...(opts.attributesSettled === true ? { as: 1 as const } : {}),
     ...(opts.trace !== undefined ? { tr: opts.trace } : {}),
     p: opts.payload,
   };

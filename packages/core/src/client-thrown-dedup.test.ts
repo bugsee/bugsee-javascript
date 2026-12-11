@@ -1715,6 +1715,31 @@ describe('createClient — round 15: the upgrade and the forgotten claim, throug
     expect(sent()).toEqual([['crash', undefined]]);
   });
 
+  it("an attribute the error's `before` removed stays removed on the crash upgrade (not merged in again)", async () => {
+    const { client, crashOf, bundles } = realClient();
+    client.setAttribute('secret', 's3');
+    client.setAttribute('kept', 'k');
+    client.setReportHandler({
+      before: (request) => {
+        if (request.report.type === 'error') delete request.report.attributes.secret; // scrub only the error
+        return request;
+      },
+    });
+    const error = new Error('logged then rethrown');
+    const pending = client.logException(error);
+    crashOf(error);
+    await pending;
+    await client.flush();
+    const manifest = (bundle: Bundle) =>
+      (
+        JSON.parse(
+          strFromU8(unzipSync(bundle.body as Uint8Array)['manifest.json'] as Uint8Array),
+        ) as { attrs: Record<string, unknown> }
+      ).attrs;
+    expect(bundles).toHaveLength(1);
+    expect(manifest(bundles[0] as Bundle)).toEqual({ kept: 'k' });
+  });
+
   it('a crash detected while the error bundle is being enqueued (assembled, not settled) is filed, never lost', async () => {
     let open: () => void = () => {};
     const gate = new Promise<void>((resolve) => {

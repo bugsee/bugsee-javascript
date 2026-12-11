@@ -97,6 +97,21 @@ describe('reportMessage', () => {
     expect('tr' in m).toBe(false);
   });
 
+  it('`as: 1` is set only when attributesSettled is true', () => {
+    const base = {
+      type: 'crash' as const,
+      seq: 1,
+      timestamp: 1,
+      mono: 1,
+      timeOrigin: 0,
+      payload: 'p',
+      redacted: false,
+    };
+    expect(reportMessage({ ...base, attributesSettled: true }).as).toBe(1);
+    expect(reportMessage({ ...base, attributesSettled: false })).not.toHaveProperty('as');
+    expect(reportMessage(base)).not.toHaveProperty('as');
+  });
+
   it('includes the trace join only when provided on a crash report', () => {
     const m = reportMessage({
       type: 'crash',

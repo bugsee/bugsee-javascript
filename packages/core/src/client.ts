@@ -36,6 +36,7 @@ import {
   ObjectGetOwnPropertyNames,
   ObjectGetPrototypeOf,
   ObjectHasOwn,
+  ObjectIsExtensible,
   ObjectKeys,
   reportGuarded,
 } from '@bugsee/util';
@@ -2111,9 +2112,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
    * (Android `IssueReportingRequest.initializeReport` copies the global attributes into the report first): `before` and `after` are shown
    * what is sent, and a key one removes is not sent. The request is marked (`settleAttributes`) so assembly adds neither layer again.
    * Done in place, so a handler holding `report.attributes` edits the object the report sends. Guarded: a report that cannot take them
-   * is sent the old way (assembly adds the layers).
+   * is sent the old way (assembly adds the layers). `settle` false (a forwarding client with no handler): merged, not marked, so the
+   * receiving side still adds its own global attributes under them.
    */
-  const populateAttributes = (request: ReportingRequest): void => {
+  const populateAttributes = (request: ReportingRequest, settle: boolean): void => {
     try {
       if (attributesSettled(request)) return;
       const own: unknown = request.report.attributes;
@@ -2124,9 +2126,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } catch {
         // a broken binding: the global attributes alone
       }
+      // A frozen or sealed object cannot take them: the old way (assembly adds the layers), silently.
+      if (!ObjectIsExtensible(own)) return;
       const below = { ...environment.getAllAttributes(), ...context };
+      const owned = new Set(ObjectKeys(own)); // once: a rescan per global key was quadratic in the number of attributes
       for (const key of ObjectKeys(below)) {
-        if (ObjectKeys(own).includes(key)) continue;
+        if (owned.has(key)) continue;
         // defined as an own property: a `__proto__` attribute stays a key, never a prototype
         ObjectDefineProperty(own, key, {
           value: below[key],
@@ -2135,7 +2140,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           configurable: true,
         });
       }
-      settleAttributes(request);
+      if (settle) settleAttributes(request);
     } catch (error) {
       onErrorSafe(error);
     }
@@ -2156,6 +2161,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     // request it stands for (#335, else a forwarding renderer would let the receiver fill in the user a `before` removed). An email
     // `after` itself set needs no mark: a report that has one is never filled in.
     if (sent !== request && emailSettled(request)) settleEmail(sent);
+    if (sent !== request && attributesSettled(request)) settleAttributes(sent); // the forwarded copy carries it over the wire
     return sent;
   };
   const runAfterHandler = (
@@ -2257,7 +2263,12 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       return null;
     }
     const before = reportHook('before');
-    if (before != null || reportHook('after') != null) populateAttributes(request);
+    const hasHandler = before != null || reportHook('after') != null;
+    // A forwarding client (an Electron renderer, a WebView) carries its own global attributes in the report even with no handler, so a
+    // `setAttribute` there never silently vanishes; it SETTLES them only when a handler decided them, since the receiving side
+    // otherwise adds its own globals below (see `attributesSettled` on the wire).
+    if (hasHandler || options.triggerPipeline !== undefined)
+      populateAttributes(request, hasHandler);
     if (before == null) {
       commit?.();
       return request;
@@ -2570,6 +2581,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         },
       };
       read = true;
+      if (attributesSettled(taken)) settleAttributes(candidate); // the error's `before` decided the attributes: a key it deleted stays deleted
       // A fresh object, so the default-severity stamp does not re-apply: the severity is settled above. Not asked of flood
       // control (the one report already spent its budget when an adapter's `detected` logException filed it; the application's own
       // logException is its data and needs none) and the email is not filled in

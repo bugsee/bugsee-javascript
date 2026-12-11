@@ -10,6 +10,7 @@ import {
   type ReportingRequest,
   requestProblems,
   requestSkeleton,
+  settleAttributes,
   settleEmail,
   unassemblableProblems,
 } from '@bugsee/core';
@@ -173,6 +174,8 @@ export class RendererIncidentProvider extends DetectionProviderBase {
       // The drops this report's note reports were counted noted in the renderer: should main drop the report, they stay owed here.
       // The renderer's filters settled the email (it may have REMOVED it): main fills in no user identifier. An older renderer's: it does.
       if (report.emailSettled === true) settleEmail(forwarded);
+      // Likewise the attributes: the renderer's handler decided them, so main's global attributes are not added back (a key it deleted).
+      if (report.attributesSettled === true) settleAttributes(forwarded);
       this.handleReportingRequest(carryFloodNote(forwarded, report.floodNoted ?? 0));
     } catch (error) {
       this.#onError(error);

@@ -46,10 +46,22 @@ describe('redactEmails', () => {
     );
   });
 
+  it.each([
+    ['alice@example.com,https://x.example.com', '<redacted>,https://x.example.com'],
+    ['contact:alice@example.com;https://h.example.com', 'contact:<redacted>;https://h.example.com'],
+    ['user=alice@example.com&next=https://a.example.com', '<redacted>&next=https://a.example.com'],
+    ['url:https://x.example.com/,alice@example.com', 'url:https://x.example.com/,<redacted>'],
+    ['see https://x.example.com/a?u=bob@example.com', 'see https://x.example.com/a?<redacted>'],
+  ])('redacts an address next to, or inside the path or query of, a URL: %j', (raw, expected) => {
+    expect(redactEmails(raw)).toBe(expected);
+  });
+
   it('is linear on a long run with no address', () => {
     const started = Date.now();
     redactEmails('a'.repeat(200_000));
     redactEmails('a@'.repeat(50_000));
+    redactEmails('a'.repeat(100_000) + '://x');
+    redactEmails('a://'.repeat(50_000));
     expect(Date.now() - started).toBeLessThan(2000);
   });
 

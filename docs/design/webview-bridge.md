@@ -105,6 +105,7 @@ detection, user-input, viewtree, `@bugsee/performance`) and **replaces the stora
   "o": 1719000000000,         // performance.timeOrigin (also sent in hello)
   "tr": { "t": "<traceId>", "s": "<spanId>" },  // optional trace join (FE↔native↔backend)
   "red": false,      // redaction provenance: did a JS filter pass run? (D3)
+  // report trigger only, optional: "as": 1  // a JS report handler decided report.attributes (it holds the WebView's global attributes; a key it deleted stays deleted) -> native adds none of its own; absent -> native adds its own under them (#337)
   "p": { ... } }     // the entry's payload INLINE as a JSON value (serialize ONCE on JS, ONE parse on native) — see below
 ```
 

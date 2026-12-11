@@ -158,6 +158,10 @@
         "red": {
           "type": "boolean"
         },
+        "as": {
+          "const": 1,
+          "description": "A JS report handler decided the report's attributes (report.attributes holds the WebView's globals; what it deleted stays deleted): native adds none of its own global attributes. Absent: native adds its own under them."
+        },
         "tr": {
           "$ref": "#/definitions/traceRef"
         },

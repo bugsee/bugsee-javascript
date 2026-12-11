@@ -1,4 +1,4 @@
-import { createReportingRequest, type ReportingRequest } from '@bugsee/core';
+import { createReportingRequest, type ReportingRequest, settleAttributes } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { HostBridge } from './host-bridge';
 import type { EntryMessage, ReportMessage } from './protocol';
@@ -93,6 +93,19 @@ describe('createWebViewReportPipeline', () => {
     const m = msgs();
     expect(m.find((x): x is EntryMessage => x.k === 'entry')?.red).toBe(true); // a report handler ran
     expect(m.find((x): x is ReportMessage => x.k === 'report')?.red).toBe(true);
+  });
+
+  it('stamps `as: 1` on the report trigger only (not the crash entry) when a handler settled the attributes', async () => {
+    const { bridge, msgs } = recordingBridge();
+    const pipe = createWebViewReportPipeline(opts(bridge, true));
+    await pipe.report(aRequest('plain'));
+    expect(msgs().find((x): x is ReportMessage => x.k === 'report')).not.toHaveProperty('as');
+    const settled = aRequest('settled');
+    settleAttributes(settled);
+    await pipe.report(settled);
+    const all = msgs();
+    expect(all.filter((x): x is ReportMessage => x.k === 'report')[1]?.as).toBe(1);
+    expect(all.filter((x): x is EntryMessage => x.k === 'entry')[1]).not.toHaveProperty('as');
   });
 
   it('defaults `red` to false when no redacted is injected (native redacts the report)', async () => {

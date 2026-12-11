@@ -178,11 +178,18 @@ export interface DecodedReport {
    * renderer had none and left it alone (main fills in its own user identifier, as for its own reports) and from an older renderer.
    */
   emailSettled?: true;
+  /**
+   * The renderer's report handler(s) DECIDED the report's attributes: `report.attributes` already holds the renderer's global attributes
+   * and what its handler removed from them stays removed, so main adds none of ITS global attributes back. Wire `as: 1`; ABSENT when no
+   * handler ran (main adds its own global attributes under the renderer's, as for its own reports) and from an older renderer.
+   */
+  attributesSettled?: true;
 }
 
 /**
  * Encode a renderer incident for the main process; `floodNoted` (when positive) is the count its flood-control note reports, and
- * `emailSettled` says the renderer's filters already decided the email (see {@link DecodedReport.emailSettled}).
+ * `emailSettled` says the renderer's filters already decided the email (see {@link DecodedReport.emailSettled}), `attributesSettled` the
+ * attributes (see {@link DecodedReport.attributesSettled}).
  */
 export function encodeReport(
   source: unknown,
@@ -190,6 +197,7 @@ export function encodeReport(
   timestamp: number,
   floodNoted = 0,
   emailSettled = false,
+  attributesSettled = false,
 ): string {
   return JSONStringify({
     k: 'report',
@@ -197,6 +205,7 @@ export function encodeReport(
     ts: timestamp,
     ...(floodNoted > 0 ? { fn: floodNoted } : {}),
     ...(emailSettled ? { es: 1 } : {}),
+    ...(attributesSettled ? { as: 1 } : {}),
   });
 }
 
@@ -211,7 +220,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  * dropped rather than submitted, since a malformed incident has no correct interpretation.
  */
 export function decodeReport(raw: string): DecodedReport | undefined {
-  let message: { k?: string; p?: unknown; ts?: unknown; fn?: unknown; es?: unknown };
+  let message: { k?: string; p?: unknown; ts?: unknown; fn?: unknown; es?: unknown; as?: unknown };
   try {
     message = JSONParse(raw) as typeof message;
   } catch {
@@ -242,6 +251,7 @@ export function decodeReport(raw: string): DecodedReport | undefined {
       ? { floodNoted: noted }
       : {}),
     ...(message.es === 1 ? { emailSettled: true as const } : {}), // anything else: an older renderer's, main fills it
+    ...(message.as === 1 ? { attributesSettled: true as const } : {}), // anything else: main adds its global attributes
   };
 }
 

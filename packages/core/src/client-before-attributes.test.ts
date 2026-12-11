@@ -3,7 +3,12 @@ import { strFromU8, unzipSync } from '@bugsee/util';
 import { describe, expect, it, vi } from 'vitest';
 import { createClient } from './client';
 import type { ReportMarker, ReportMarkerStore } from './report-marker-store';
-import { createReportingRequest, type ReportingRequest, settleAttributes } from './reporting';
+import {
+  attributesSettled,
+  createReportingRequest,
+  type ReportingRequest,
+  settleAttributes,
+} from './reporting';
 import type { RequestContext } from './request-context';
 import type { Bundle, UploadPipeline } from './transport';
 
@@ -176,6 +181,8 @@ describe('ReportHandler sees and edits the global attributes', () => {
 
   it.each([
     ['not an object (a list)', () => ['nope']],
+    ['frozen', () => Object.freeze({})],
+    ['sealed', () => Object.seal({})],
     [
       'a revoked object',
       () => {
@@ -216,6 +223,8 @@ describe('ReportHandler sees and edits the global attributes', () => {
       ),
     ) as { attrs: Record<string, unknown> };
     expect(manifest.attrs).toEqual({ tier: 'gold' });
+    // A frozen object is an ordinary case, not an internal error told with every report.
+    if (_name === 'frozen' || _name === 'sealed') expect(onError).not.toHaveBeenCalled();
   });
 
   it('a request-context binding that throws leaves the global attributes alone', async () => {
@@ -351,5 +360,89 @@ describe('ReportHandler sees and edits the global attributes', () => {
       ) as { attrs: Record<string, unknown> };
       expect(manifest.attrs).toEqual({});
     }
+  });
+
+  it('merging is linear in the number of attributes: the report own keys are read once, not once per global', async () => {
+    const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+    });
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    client.addDetectionProvider({
+      name: 'crash',
+      start: (_client: unknown, report: (request: ReportingRequest) => unknown) => {
+        sink = report;
+      },
+      stop: () => {},
+    } as never);
+    client.setReportHandler({ before: (request) => request });
+    client.launch();
+    for (let i = 0; i < 300; i++) client.setAttribute(`k${i}`, i);
+    let ownKeysReads = 0;
+    const counted = new Proxy(
+      {},
+      {
+        ownKeys: (target) => {
+          ownKeysReads += 1;
+          return Reflect.ownKeys(target);
+        },
+      },
+    );
+    const request = createReportingRequest({ source: { type: 'crash' }, summary: 's' });
+    (request.report as unknown as Record<string, unknown>).attributes = counted;
+    sink?.(request);
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect(Object.keys(counted)).toHaveLength(300);
+    // ONE read to merge (a constant number more for the assembly), never one per attribute (300 here).
+    expect(ownKeysReads).toBeLessThan(20);
+  });
+
+  describe('a forwarding client (an Electron renderer, a WebView)', () => {
+    const forwarding = (
+      handler?: Parameters<ReturnType<typeof createClient>['setReportHandler']>[0],
+    ) => {
+      const seen: ReportingRequest[] = [];
+      const client = createClient({
+        triggerPipeline: {
+          report: async (request: ReportingRequest) => {
+            seen.push(request);
+            return { ok: true };
+          },
+          accepts: () => true,
+        } as never,
+        scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      });
+      client.launch();
+      if (handler !== undefined) client.setReportHandler(handler);
+      client.setAttribute('tier', 'gold');
+      return { client, seen };
+    };
+
+    it('with no handler: its own globals are carried in the report, NOT settled (the receiver adds its own under them)', async () => {
+      const { client, seen } = forwarding();
+      await client.logException(new Error('x'));
+      expect((seen[0] as ReportingRequest).report.attributes).toEqual({ tier: 'gold' });
+      expect(attributesSettled(seen[0] as ReportingRequest)).toBe(false);
+    });
+
+    it('an ASYNC `after` makes the pipeline send a detached copy: it is settled too', async () => {
+      const { client, seen } = forwarding({ after: async () => {} });
+      await client.logException(new Error('x'));
+      expect(attributesSettled(seen[0] as ReportingRequest)).toBe(true);
+    });
+
+    it('with a handler: settled, and what it removed stays removed', async () => {
+      const { client, seen } = forwarding({
+        before: (request) => {
+          delete request.report.attributes.tier;
+          return request;
+        },
+      });
+      await client.logException(new Error('x'));
+      expect((seen[0] as ReportingRequest).report.attributes).toEqual({});
+      expect(attributesSettled(seen[0] as ReportingRequest)).toBe(true);
+    });
   });
 });

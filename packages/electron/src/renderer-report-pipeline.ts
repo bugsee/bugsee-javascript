@@ -1,4 +1,5 @@
 import {
+  attributesSettled,
   emailSettled,
   encodeRequestForMarker,
   floodNoteCount,
@@ -109,6 +110,8 @@ export function createElectronRendererReportPipeline(
           // Only when this renderer's filters DECIDED the email (it had a user of its own, or its `before` set/changed/removed it, #335):
           // main then fills in none. A renderer that had no user and left it alone says nothing, and main fills in its own identifier.
           emailSettled(request),
+          // Only when a handler of this renderer decided the attributes it carries (its global ones merged in; a key it deleted stays deleted).
+          attributesSettled(request),
         ),
       );
     } catch (error) {

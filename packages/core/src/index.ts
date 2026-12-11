@@ -374,6 +374,7 @@ export {
   ReportMarkerStoreToken,
 } from './report-marker-store';
 export {
+  attributesSettled,
   createReportingRequest,
   emailSettled,
   generateReportId,
@@ -391,6 +392,7 @@ export {
   type RequestSkeleton,
   requestProblems,
   requestSkeleton,
+  settleAttributes,
   settleEmail,
   thrownValueOf,
   unassemblableProblems,
