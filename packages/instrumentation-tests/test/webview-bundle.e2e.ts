@@ -165,9 +165,9 @@ const KB = 1024;
 // tracked in #354. Raw raised to 272 KiB for the code/key URL privacy hardening in the shared @bugsee/protocol tier (closed compound
 // lists, header / Refresh scanning, the bounded nested scan, bracket segments) plus its replay / node-locals / span surfaces.
 const GZIP_BUDGET = 96 * KB;
-// Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry, the forwarded
-// removed-attributes list and the shared e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,467 B with it (272 KiB
-// was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,533 B.
+// Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
+// e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
+// was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
 const RAW_BUDGET = 276 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
