@@ -316,6 +316,93 @@ describe('tagAll', () => {
     ]);
   });
 
+  // The registry accepts a publish and only makes it readable minutes later, and this step runs right
+  // after publish-all: a real run waits for the version instead of calling it "not on npm".
+  it('waits, polling, for a just-published version to become readable, then tags it', () => {
+    const r = registry({ tags: {} });
+    let polls = 0;
+    const lagging = (args: string[]): string => {
+      if (args[0] === 'view' && args[2] === 'version' && ++polls < 3) return '';
+      if (args[0] === 'view' && args[2] === 'version') return A.version;
+      return r.npm(args);
+    };
+    const slept: number[] = [];
+    const o = io();
+    expect(
+      tagAll({
+        tag: 'latest',
+        dryRun: false,
+        packages: [A],
+        npm: lagging,
+        sleep: (ms: number) => slept.push(ms),
+        maxWaitMs: 60_000,
+        pollMs: 20_000,
+        ...o,
+      }),
+    ).toBe(0);
+    expect(slept).toEqual([20_000, 20_000]);
+    expect(o.out.filter((t) => t.startsWith('waiting'))).toEqual([
+      `waiting for the registry: ${A.name}@${A.version} is not readable yet`,
+      `waiting for the registry: ${A.name}@${A.version} is not readable yet`,
+    ]);
+    expect(r.tags[A.name]?.latest).toBe(A.version);
+  });
+
+  it('gives up after the wait budget and says how long it waited', () => {
+    const r = registry();
+    const slept: number[] = [];
+    const o = io();
+    expect(
+      tagAll({
+        tag: 'latest',
+        dryRun: false,
+        packages: [A],
+        npm: r.npm,
+        sleep: (ms: number) => slept.push(ms),
+        maxWaitMs: 50_000,
+        pollMs: 20_000,
+        ...o,
+      }),
+    ).toBe(1);
+    expect(slept).toEqual([20_000, 20_000, 20_000]);
+    expect(o.err).toEqual([
+      `${A.name}@${A.version} is not on npm (waited 60 s); publish it before tagging it 'latest'.`,
+    ]);
+    expect(r.calls.filter((c) => c[2] === 'version')).toHaveLength(4);
+  });
+
+  it('without an injected sleep it still polls up to the budget (no pause)', () => {
+    const r = registry();
+    const o = io();
+    expect(
+      tagAll({
+        tag: 'latest',
+        dryRun: false,
+        packages: [A],
+        npm: r.npm,
+        maxWaitMs: 2,
+        pollMs: 1,
+        ...o,
+      }),
+    ).toBe(1);
+    expect(r.calls.filter((c) => c[2] === 'version')).toHaveLength(3);
+  });
+
+  it('a dry run never waits for the registry', () => {
+    const r = registry();
+    const slept: number[] = [];
+    tagAll({
+      tag: 'latest',
+      dryRun: true,
+      packages: [A],
+      npm: r.npm,
+      sleep: (ms: number) => slept.push(ms),
+      maxWaitMs: 60_000,
+      ...io(),
+    });
+    expect(slept).toEqual([]);
+  });
+
   it('rejects an invalid tag before touching the registry', () => {
     const r = registry();
     const o = io();

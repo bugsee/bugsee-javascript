@@ -12,7 +12,8 @@
 // Run locally, it uses your `npm login`.
 //
 // It is idempotent: a package whose tag already points at the version is skipped, so a re-run after a
-// partial failure finishes the rest. It refuses to tag a version that is not on npm (a dry run, which
+// partial failure finishes the rest. A real run waits up to 15 minutes for a just-published version
+// to become readable (the registry lags behind a publish). It refuses to tag a version that is not on npm (a dry run, which
 // comes before the publish, previews it instead), and stops at the first failure. It never moves a tag
 // to a version lower than the one it points at (a hot fix on an older line must not replace a newer
 // `latest`) unless `--allow-downgrade` is given; a dry run checks this too, so the release stops
@@ -68,7 +69,18 @@ const notFound = (failure) =>
  * Move `tag` to each package's version. `npm(args)` runs npm and returns its trimmed stdout, throwing
  * on a non-zero exit (the error carries `stdout`/`stderr`). Returns the process exit code.
  */
-export function tagAll({ tag, dryRun, allowDowngrade = false, packages, npm, log, error }) {
+export function tagAll({
+  tag,
+  dryRun,
+  allowDowngrade = false,
+  packages,
+  npm,
+  log,
+  error,
+  sleep = () => {},
+  maxWaitMs = 0,
+  pollMs = 20_000,
+}) {
   if (!validTagName(tag)) {
     error('usage: node scripts/dist-tag-all.mjs --tag <dist-tag> [--dry-run] [--allow-downgrade]');
     return 2;
@@ -88,8 +100,19 @@ export function tagAll({ tag, dryRun, allowDowngrade = false, packages, npm, log
   for (const { name, version } of packages) {
     let onRegistry;
     let current;
+    let waited = 0;
     try {
-      onRegistry = quiet(['view', `${name}@${version}`, 'version', '--prefer-online']) === version;
+      const readable = () =>
+        quiet(['view', `${name}@${version}`, 'version', '--prefer-online']) === version;
+      onRegistry = readable();
+      // A publish is accepted at once but readable only minutes later, and this runs straight after
+      // publish-all, so a real run waits for it. A dry run comes before the publish: nothing to wait for.
+      for (waited = 0; !onRegistry && !dryRun && waited < maxWaitMs; ) {
+        log(`waiting for the registry: ${name}@${version} is not readable yet`);
+        sleep(pollMs);
+        waited += pollMs;
+        onRegistry = readable();
+      }
       current = quiet(['view', name, `dist-tags.${tag}`, '--prefer-online']);
     } catch (failure) {
       error(`${failure.stdout ?? ''}${failure.stderr ?? ''}`);
@@ -108,7 +131,8 @@ export function tagAll({ tag, dryRun, allowDowngrade = false, packages, npm, log
     }
     // A dry run comes before the publish, so the version not being on npm yet is expected there.
     if (action === 'missing' && !dryRun) {
-      error(`${name}@${version} is not on npm; publish it before tagging it '${tag}'.`);
+      const after = waited ? ` (waited ${Math.round(waited / 1000)} s)` : '';
+      error(`${name}@${version} is not on npm${after}; publish it before tagging it '${tag}'.`);
       return 1;
     }
     if (action === 'skip') {
@@ -150,6 +174,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       tag: i === -1 ? undefined : argv[i + 1],
       dryRun: argv.includes('--dry-run'),
       allowDowngrade: argv.includes('--allow-downgrade'),
+      // Same 15-minute budget as release.sh's registry check; a synchronous sleep between polls.
+      maxWaitMs: 15 * 60_000,
+      sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
       packages: loadPackages().map(({ json }) => ({ name: json.name, version: json.version })),
       npm: (args) =>
         execFileSync('npm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(),

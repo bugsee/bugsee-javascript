@@ -14,4 +14,7 @@ export function tagAll(options: {
   npm(args: string[]): string;
   log(text: string): void;
   error(text: string): void;
+  sleep?(ms: number): void;
+  maxWaitMs?: number;
+  pollMs?: number;
 }): number;
