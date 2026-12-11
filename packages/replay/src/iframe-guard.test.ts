@@ -1243,8 +1243,7 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
     const cases: Array<[string, (frameId: number) => unknown]> = [
       [
         'only rr_height removed (rr_width kept)',
-        (id) =>
-          signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }]),
+        (id) => signalled(id, el('p', {}), [{ id, attributes: { rr_height: null } }]),
       ],
       [
         'only rr_width removed (rr_height kept)',
@@ -1269,9 +1268,14 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
         (id) => signalled(id, el('p', {}), [{ id, attributes: { rr_width: null } }]),
       ],
       [
-        'with a real value instead of null',
+        'rr_width as a real value, rr_height null',
         (id) =>
           signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }]),
+      ],
+      [
+        'with a real value instead of null',
+        (id) =>
+          signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: '1px' } }]),
       ],
       [
         'with an extra attribute',
@@ -1302,10 +1306,6 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
           }),
       ],
       [
-        'whose attributes entry is null',
-        (id) => signalled(id, el('p', {}), [{ id, attributes: null }]),
-      ],
-      [
         'whose add is not a document',
         (id) =>
           mutation({
@@ -1334,6 +1334,19 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
       expect(guard(signalled(nested.id, el('p', {})))).toBeUndefined();
       expect(guard(attach(nested.id, el('p', {})))).toBeUndefined();
       expect(onViolation).toHaveBeenCalled();
+    });
+
+    it('whose attributes entry is null: the attach is removed and reported as a leak, the guard does not fail', () => {
+      const t = blockedFrame({ blockSelector: 'iframe.private' });
+      const result = t.guard(
+        signalled(t.frame.id, el('p', {}), [{ id: t.frame.id, attributes: null }]),
+      );
+      // the event comes back with its add stripped (the attribute entry is not the iframe's content)
+      expect((result as unknown as { data: { adds: unknown[] } }).data.adds).toEqual([]);
+      expect(t.onViolation).toHaveBeenCalledTimes(1);
+      expect(String(t.onViolation.mock.calls[0]?.[0])).toBe(
+        'Error: replay: a document was attached to a blocked iframe and was removed',
+      );
     });
 
     it('for another blocked iframe than the one the document attaches to: neither is reopened', () => {

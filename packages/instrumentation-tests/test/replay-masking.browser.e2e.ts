@@ -515,7 +515,8 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
 
       // #147 (case 2 of #124): blocked, unblocked, then navigated, under the DEFAULT masking (bare `iframe` in the block
       // selector, so the recorder drops the unblock itself): the recorder's unblock signal reopens the guard.
-      it('an iframe that is blocked, unblocked and navigated is recorded again, with no guard violation (#147)', async () => {
+      // Only `provider` mode (the SDK guard in the path) discriminates; `raw` has no guard and is a CONTROL for the recorder.
+      it('an iframe that is blocked, unblocked and navigated is recorded again, with no guard violation (#147; raw mode is a control, provider discriminates)', async () => {
         await open();
         await mountRecorded(false, 'class="bugsee-show"');
         await start(mode);

@@ -8,7 +8,7 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-11 — A blocked, unblocked and navigated iframe no longer produces a false guard violation (#147)
 
-Case 2 of #124. Fork `bugsee/rrweb` P7 (`iframe-manager.ts`, commit `3fb64e2e` on `fix/iframe-unblock-signal`, not pushed yet): when an
+Case 2 of #124. Fork `bugsee/rrweb` P7 (`iframe-manager.ts`, commit `3fb64e2e` on `fix/iframe-unblock-signal`, fork PR bugsee/rrweb#7, to be merged with a merge commit; built on `eb882705` = P6 canvas setter guards): when an
 iframe that was announced as blocked (placeholder marker) is attached again (unblocked, document replaced), the same
 mutation that attaches it carries the reverse marker (`{rr_width: null, rr_height: null}`), sent only behind the
 recorder's live block checks; an iframe inside a released document is refused. `@bugsee/replay` `iframe-guard.ts`
@@ -18,8 +18,8 @@ loop, so the default `iframe` block selector cannot close it again through a det
 of a re-added iframe and re-runs no rule (the same signal also fixes the "moved into its unblock context" LIMIT). Without the
 signal (older pins) behaviour is unchanged. The reopen trusts the live check of whichever recorder instance sent it.
 `replay-masking.browser.e2e.ts`: real-recorder cases under the default masking, and `markers()` counts string-sized
-markers only. Bundle rebuilt with the fork's esbuild 0.21.5 (the unchanged fork tip reproduced `c091eaae...` byte for
-byte first): 139909 B, sha256 `a3ddbc58...f0eb`, `.patch` regenerated.
+markers only. Bundle rebuilt with the fork's esbuild 0.21.5 (the unchanged fork tip `eb882705` reproduced `bff8e5ad...054a`,
+139691 B, byte for byte first): 139909 B, sha256 `a3ddbc58...f0eb`, `.patch` regenerated over the 15-file record path (P6 included).
 
 ## 2026-12-10 — `blockAllCanvas` records the `.bugsee-show` canvases again (#352)
 
