@@ -100,6 +100,8 @@ import {
 import {
   createDetectedReportLimiter,
   type DetectedReportAdmission,
+  FLOOD_CONTROLLED_MECHANISMS,
+  floodControlExemption,
   inheritFloodNote,
   resolveDetectedReportLimit,
   resubmissionOf,
@@ -253,16 +255,22 @@ const MAX_CAUSE_DEPTH = 5;
  */
 class Veto {
   readonly #types: ReadonlySet<unknown>;
-  constructor(...types: unknown[]) {
+  /** Flood control DROPPED a report of this object (see `upgradeToCrash`): carried through every merge so no later veto loses it. */
+  readonly flood: boolean;
+  constructor(flood: boolean, ...types: unknown[]) {
+    this.flood = flood;
     this.#types = new Set(types);
   }
   vetoes(type: unknown): boolean {
     return this.#types.has(type);
   }
-  with(type: unknown): Veto {
-    return new Veto(...this.#types, type);
+  /** This veto plus `type`; `flood` defaults to this veto's, so a merge never loses a flood drop. */
+  with(type: unknown, flood = this.flood): Veto {
+    return new Veto(flood, ...this.#types, type);
   }
 }
+/** How many times the application's capture-storm guard a flood-controlled detected `logException` may take before it is dropped unasked. */
+const DETECTED_STORM_FACTOR = 10;
 /** Frames of an adapter-supplied stack string; the injected parser can throw, and that must cost the location, not the report. */
 function parseSupplied(stack: string, parse: (stack: string) => StackFrame[]): StackFrame[] {
   try {
@@ -374,6 +382,13 @@ export interface InternalLogExceptionOptions extends LogExceptionOptions {
    * crash detection is off (`detectCrashes: false`): the report keeps the handled error shape.
    */
   uncaught?: boolean;
+  /**
+   * The SDK or an adapter DETECTED this error (a framework error hook, a server adapter's request error), as opposed to the
+   * application asking for it: the report is flood-controlled like a window `error` / `unhandledrejection` (a per-signature budget and
+   * a long-window cap, see `limitDetectedReports`), and a later detection of the same thrown object is the one incident, not a second
+   * report. Never set by the public `logException` (it is stripped there): the application's own calls are its data and are not capped.
+   */
+  detected?: boolean;
 }
 
 /**
@@ -841,6 +856,7 @@ const EXCEPTION_OPTION_KEYS = [
   'extraDescription',
   'displayContext',
   'uncaught',
+  'detected',
 ] as const;
 const UPLOAD_OPTION_KEYS = [
   'summary',
@@ -884,7 +900,7 @@ function exposePublicSurface(
       // `sdkFrames: 2` remove the application frame in the fallback path.
       const result = internal.logException(
         error,
-        withoutWireOptions(options, ['mechanism'], {
+        withoutWireOptions(options, ['mechanism', 'detected'], {
           callSite: { boundary: logException, sdkFrames: 2 },
         }),
       );
@@ -2306,6 +2322,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     launchOptions.get<unknown>(DETECTED_REPORT_LIMIT_OPTION_KEY, true) === false
       ? false
       : resolveDetectedReportLimit(options.detectedReportLimit, onErrorSafe);
+  // The ceiling in front of the pre-flood-control work of detected `logException` reports (see there).
+  const detectedCeiling = createRateLimiter(clock, {
+    ...options.captureRateLimit,
+    limit: (options.captureRateLimit?.limit ?? 100) * DETECTED_STORM_FACTOR,
+  });
   const detectedLimiter = createDetectedReportLimiter(clock, detectedLimits, {
     onError: onErrorSafe,
   });
@@ -2326,6 +2347,45 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
     }
     return admission;
+  };
+  /**
+   * The flood-control gate of ONE detected report, for `applyReportBefore`: the admission it decided (`false`: dropped), and whether the
+   * report queue would refuse it. A report flood control LIMITS is asked about the report queue in the same turn as the submit that
+   * follows, so the answer holds: one it would refuse as an overflow is never committed (no budget spent, its note stays owed, no marker
+   * written) and is counted as a drop. Every other report (exempt, or flood control off) keeps the path it always had: its recovery
+   * marker is written first and the queue's overflow keeps it for the next launch.
+   */
+  const floodGate = (): {
+    admit: (request: ReportingRequest) => (() => void) | false;
+    admission: DetectedReportAdmission | false | undefined;
+    refused: boolean;
+  } => {
+    const gate: {
+      admit: (request: ReportingRequest) => (() => void) | false;
+      admission: DetectedReportAdmission | false | undefined;
+      refused: boolean;
+    } = {
+      admission: undefined,
+      refused: false,
+      admit: (r) => {
+        const admission = admitDetected(r);
+        gate.admission = admission;
+        if (admission === false) return false;
+        const { commit, exemption } = admission;
+        return () => {
+          if (
+            detectedLimits !== false &&
+            exemption === undefined &&
+            triggerPipeline?.accepts?.() === false
+          ) {
+            gate.refused = true;
+            return;
+          }
+          commit();
+        };
+      },
+    };
+    return gate;
   };
 
   // Submit a finalized (post-before-filter) report. When a capture-recovery marker hook is present,
@@ -2394,6 +2454,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (taken instanceof Veto) {
       // Only an explicit null from `before` vetoes THAT report (round 15, owner rule): a report of a type it vetoed stays quiet
       // behind it; one of another type (the crash the vetoed error turned out to be) is filed through its own filters.
+      // A flood-control drop is quiet for the crash detector, EXCEPT the report flood control exempts (the first one that ends the
+      // process): that one is the report the exemption exists to keep, and it is filed through its own filters (review on #361).
+      if (taken.flood && floodControlExemption(detected) === 'marked') return false;
       return taken.vetoes(detected.report.type);
     }
     if (detected.source.type !== 'crash') {
@@ -2454,7 +2517,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       };
       read = true;
       // A fresh object, so the default-severity stamp does not re-apply: the severity is settled above. Not asked of flood
-      // control (the one report already spent its budget, or a logException report needs none) and the email is not filled in
+      // control (the one report already spent its budget when an adapter's `detected` logException filed it; the application's own
+      // logException is its data and needs none) and the email is not filled in
       // again (the error's `before` may have removed it). `before` fails open here as everywhere (round 13/14): what it breaks
       // is left out (neutralized), never restored from the pending error.
       const accepted = applyReportBefore(candidate, undefined, false);
@@ -2531,6 +2595,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   // so a repeat detection within the window files its own report instead of reading an earlier occurrence's entry (or a veto), and the
   // claim itself is let go: the application's own logException of the object (not flood-controlled) files it (review on #346).
   const forget = (thrown: unknown, held: object | undefined): void => {
+    // The incident flood control already DROPPED (an adapter's report, a veto with `flood` set) stays one incident: another detection of the same
+    // object that is dropped too must not lift the veto and the claim, or its crash would be filed as a second report (review on #361).
+    if (identifiable(thrown) && (takenReports.get(thrown) as Veto | undefined)?.flood === true)
+      return;
     if (heldBy(thrown, held)) {
       takenReports.delete(thrown);
     }
@@ -2540,7 +2608,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   const takeVeto = (thrown: unknown, held: object | undefined, type: unknown): void => {
     if (heldBy(thrown, held)) {
       const prior = takenReports.get(thrown);
-      takenReports.set(thrown, prior instanceof Veto ? prior.with(type) : new Veto(type));
+      takenReports.set(thrown, prior instanceof Veto ? prior.with(type) : new Veto(false, type));
     }
   };
   // The report now filed for a thrown object, so a crash detector meeting the object later can upgrade it (or, too
@@ -3031,7 +3099,26 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       }
       // Storm self-protection: drop beyond the rolling capture rate. A dropped error is NOT recorded as
       // caught, so a detector that meets it next (a wrapper rethrew it) still reports it.
-      if (!rateLimiter.tryAcquire()) {
+      // A report flood control limits (`detected`, of a mechanism it limits) is decided by flood control, not by the application's guard: a
+      // flood of one adapter error neither uses up the application's allowance nor hides a different error (review on #361). Only a CEILING
+      // of its own stands in front of the work done before flood control can decide (report site, crash build): DETECTED_STORM_FACTOR times
+      // the application's guard, so a different error is hidden only by a storm of that size; what it drops is counted and noted. With flood
+      // control off, or a mechanism it does not limit, the report keeps the application's guard.
+      const floodControlled =
+        exceptionOptions?.detected === true &&
+        detectedLimits !== false &&
+        (FLOOD_CONTROLLED_MECHANISMS as readonly unknown[]).includes(
+          exceptionOptions.mechanism ?? 'programmatic',
+        );
+      if (floodControlled) {
+        if (!detectedCeiling.tryAcquire()) {
+          detectedLimiter.droppedUpstream(
+            1,
+            'dropping detected reports beyond the capture-storm ceiling',
+          );
+          return Promise.resolve({ ok: false });
+        }
+      } else if (!rateLimiter.tryAcquire()) {
         return Promise.resolve({ ok: false });
       }
       // Marked from here on, so nothing below may throw out of logException: the rethrow's detector would
@@ -3154,7 +3241,29 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           onErrorSafe,
         );
         const derived = hasDefaultSeverity(request.report);
-        const handled = applyReportBefore(request);
+        // A DETECTED error (a framework hook, a server adapter) is flood-controlled like a window `error`; the application's own call is
+        // its data and is not (see `InternalLogExceptionOptions.detected`).
+        const flood = exceptionOptions?.detected === true ? floodGate() : undefined;
+        const handled = applyReportBefore(request, flood?.admit);
+        if (
+          flood !== undefined &&
+          (flood.refused || (handled === null && flood.admission === false))
+        ) {
+          // Not sent, and counted (a drop, or a report the full queue refuses). The one thrown object is ONE incident: the crash detector
+          // that meets it next (the window `error` of a rethrow) must not file it as a second report, so it stays quiet behind the veto
+          // of a crash. Only that: the application's own logException of the object is its data and files it (review on #346), and a
+          // rejection of it is a detected `error` of the same signature, which flood control drops again.
+          if (flood.refused) detectedLimiter.refused(request);
+          if (heldBy(error, held)) {
+            // merged into a veto the application's `before` left, never replacing it (review on #361)
+            const prior = takenReports.get(error);
+            takenReports.set(
+              error,
+              prior instanceof Veto ? prior.with('crash', true) : new Veto(true, 'crash'),
+            );
+          }
+          return Promise.resolve({ ok: false });
+        }
         if (handled === null) {
           takeVeto(error, held, request.report.type); // a report of this type meeting the object stays quiet behind the veto
           return Promise.resolve({ ok: false }); // vetoed by the report handler
@@ -3163,7 +3272,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         // (applyReportBefore hands a re-returned one on as its own copy, `ownSubmission`), so it IS the one in flight.
         takeReport(error, held, handled, derived);
         if (!uncaught && identifiable(error)) heldReports.set(handled, releases); // a crash of the same task may still upgrade it
-        return submitReport(handled);
+        try {
+          return submitReport(handled);
+        } catch (failure) {
+          // Never reached the pipeline: the drops its note reported are owed again (the budgets stay spent).
+          if (flood?.admission) flood.admission.release();
+          throw failure;
+        }
       }
     },
 
@@ -3367,29 +3482,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           }
           const request = ownSubmission(incoming); // admitted below: what it writes is this submission's alone
           const derived = hasDefaultSeverity(request.report);
-          let admission: DetectedReportAdmission | false | undefined;
-          let refused = false;
-          const handled = applyReportBefore(request, (r) => {
-            admission = admitDetected(r);
-            if (admission === false) return false;
-            const { commit, exemption } = admission;
-            return () => {
-              // A report flood control LIMITS is asked about the report queue in the same turn as the submit below, so the answer holds:
-              // one it would refuse as an overflow is never committed (no budget spent, its note stays owed, no marker written) and is
-              // counted as a drop. Every other report (exempt, or flood control off) keeps the path it always had: its recovery marker is
-              // written first and the queue's overflow keeps it for the next launch.
-              if (
-                detectedLimits !== false &&
-                exemption === undefined &&
-                triggerPipeline?.accepts?.() === false
-              ) {
-                refused = true;
-                return;
-              }
-              commit();
-            };
-          });
-          if (refused) {
+          const flood = floodGate();
+          const handled = applyReportBefore(request, flood.admit);
+          if (flood.refused) {
             detectedLimiter.refused(request);
             forget(thrown, held); // no report stands for the object: a repeat detection files (and asks flood control) again
             return false;
@@ -3397,7 +3492,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           // `false` tells the detector flood control dropped it (it may report that failure again); a filtered report is final, and
           // the note it CARRIED in from another client is owed here again.
           if (handled === null) {
-            if (admission === false) {
+            if (flood.admission === false) {
               forget(thrown, held);
               return false;
             }
@@ -3412,7 +3507,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
             void submitReport(handled);
           } catch (error) {
             // Never reached the pipeline: the drops its note reported are owed again. A report that got here was admitted.
-            (admission as DetectedReportAdmission).release();
+            (flood.admission as DetectedReportAdmission).release();
             forget(thrown, held);
             throw error;
           }

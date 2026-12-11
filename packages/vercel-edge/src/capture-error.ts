@@ -43,6 +43,7 @@ export function captureEdgeError(error: unknown, givenOptions: CaptureEdgeErrorO
     () =>
       asInternalClient(client).logException(error, {
         mechanism: 'uncaught',
+        detected: true, // a framework error hook's report: flood-controlled like a detected error
         ...(callSiteStack !== undefined ? { callSiteStack } : {}),
       }),
     options.onError,

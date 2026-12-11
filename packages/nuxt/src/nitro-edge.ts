@@ -121,6 +121,7 @@ export function installBugseeNitroEdge(
           const target = current();
           await asInternalClient(target).logException(error, {
             mechanism: 'http-error',
+            detected: true, // a request error the hook caught: flood-controlled like an HTTP error
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
           });
           // A non-finite deadline means NO deadline: `flush` races `sleep(timeout)`, and

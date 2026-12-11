@@ -241,6 +241,7 @@ export function reportServerThrown(
   const callSiteStack = captureCallSiteStack(boundary);
   void asInternalClient(client).logException(err, {
     mechanism: 'http-error',
+    detected: true, // a request error the adapter caught: flood-controlled like an HTTP error (the app's own logException is not)
     ...(callSiteStack !== undefined ? { callSiteStack } : {}),
   });
 }

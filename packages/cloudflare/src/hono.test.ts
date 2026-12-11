@@ -48,6 +48,7 @@ describe('honoOnError', () => {
     expect((logException.mock.calls[0]?.[0] as Error).message).toBe('route failed');
     expect(logException.mock.calls[0]?.[1]).toEqual({
       mechanism: 'uncaught',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(typeof contextId).toBe('string');
@@ -338,6 +339,7 @@ describe('honoOnError HTTPException detection', () => {
     expect(res.status).toBe(500);
     expect(logException).toHaveBeenCalledWith(error, {
       mechanism: 'uncaught',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });

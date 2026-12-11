@@ -274,6 +274,7 @@ export function reportError(error: unknown, givenOptions: ReportErrorOptions = {
         () =>
           asInternalClient(client).logException(error, {
             mechanism: options.mechanism ?? 'uncaught',
+            detected: true, // a framework hook's report: flood-controlled like a window error (the app's own logException is not)
             ...(options.labels !== undefined ? { labels: options.labels } : {}),
             ...(callSiteStack !== undefined ? { callSiteStack } : {}),
             ...(options.extraDescription !== undefined

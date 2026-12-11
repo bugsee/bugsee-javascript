@@ -135,6 +135,7 @@ describe('reportServerThrown', () => {
     reportServerThrown(client, err, reportServerThrown);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -406,6 +407,7 @@ describe('openServerRequest', () => {
     expect(reported).toBe(true);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
@@ -429,6 +431,7 @@ describe('openServerRequest', () => {
     span.captureError(new Error('real'));
     expect(logException.mock.calls[1]?.[1]).toEqual({
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -453,7 +456,7 @@ describe('openServerRequest', () => {
     expect(reported).toBe(true);
     expect(logException).toHaveBeenCalledWith(
       err,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true }),
     );
   });
 
@@ -802,6 +805,7 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
     expect(startTransaction).toHaveBeenCalledTimes(1); // ONE transaction for the request
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     // owner finished OK (200); the refiner's finish(500) did NOT flip it to ERROR
@@ -844,6 +848,7 @@ describe('runServerRequest (run-scoped owner/refiner)', () => {
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     // the refiner's finish(503)/cancel() were true no-ops — the owner txn was never finished by it
@@ -973,6 +978,7 @@ describe('getActiveServerSpan', () => {
     });
     expect(logException).toHaveBeenCalledWith(expect.any(Error), {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });

@@ -40,8 +40,12 @@ import { sharedRegistry } from './shared-registry';
 // reached the client (`droppedUpstream`: Electron main's per-window rate on what a renderer forwards). The two lines overlap: a dropped repeat
 // is counted in both. A FORWARDED report may carry a note its sender counted noted (`carryFloodNote`): whatever keeps it from being sent
 // from here (dropped, refused, filtered out or vetoed, released) owes those drops here again, once.
-// EXEMPT (`floodControlExemption`): a bug report (the user asking), a report that is not a detected in-page error (`logException`, a hang,
-// a dialog), a native crash, and any request marked with `exemptFromFloodControl` (the FIRST report that ends the process: Node marks it
+// A report an adapter files through `logException` with `detected: true` (a framework error hook, a server adapter's request error) is a
+// DETECTED report too: it is asked here like the window `error` (the client's logException path), and the one thrown object stays ONE
+// incident (a drop leaves it vetoed for both report types, so the rethrow's window `error` is not a second report). The application's own
+// `logException` never says `detected`: it is its data, and not limited.
+// EXEMPT (`floodControlExemption`): a bug report (the user asking), a report that is not a detected in-page error (the application's own
+// `logException`, a hang, a dialog), a native crash, and any request marked with `exemptFromFloodControl` (the FIRST report that ends the process: Node marks it
 // behind a once-only latch, because the exit waits out a flush window and later uncaught errors in it are limited like any other; an
 // Electron renderer that is gone, a process crash with its minidump). A MARKED detected report is never limited but does carry (and, once committed, clear)
 // the drop note: a process-fatal crash after a flood is often the only chance left to say what was dropped. `relaunch()` builds a new client, so it starts every budget over.

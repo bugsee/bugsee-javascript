@@ -110,7 +110,7 @@ describe('setupNest', () => {
       .subscribe({ error: () => undefined });
     expect(logException).toHaveBeenCalledWith(
       httpErr,
-      expect.objectContaining({ mechanism: 'http-error' }),
+      expect.objectContaining({ mechanism: 'http-error', detected: true }),
     );
   });
 

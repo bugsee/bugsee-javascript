@@ -520,6 +520,7 @@ describe('pre-launch buffering (issue #253)', () => {
     expect(logException.mock.calls[0]?.[0]).toBe(err);
     expect(logException.mock.calls[0]?.[1]).toEqual({
       mechanism: 'uncaught',
+      detected: true,
       labels: ['App'],
       callSiteStack: expect.any(String),
     });

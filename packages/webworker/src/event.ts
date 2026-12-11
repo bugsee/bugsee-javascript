@@ -90,6 +90,7 @@ export function withBugseeEvent<E extends ExtendableEventLike>(
       () =>
         asInternalClient(client).logException(error, {
           mechanism: 'uncaught',
+          detected: true, // the wrapper's own capture: flood-controlled like a detected error
           ...(rethrown ? { uncaught: true } : {}),
           ...(callSiteStack !== undefined ? { callSiteStack } : {}),
         }),

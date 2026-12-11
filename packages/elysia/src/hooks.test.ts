@@ -256,6 +256,7 @@ describe('setupElysia hooks', () => {
     cap.onError?.(c);
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/x/:id');
@@ -369,6 +370,7 @@ describe('setupElysia hooks', () => {
     cap.onError?.(errCtx({ code: 'NOT_FOUND', error: err }));
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
   });
@@ -507,6 +509,7 @@ describe('refactor: mapResponse guard + re-entrancy', () => {
     expect(startTransaction).toHaveBeenCalledTimes(1); // owner only
     expect(logException).toHaveBeenCalledWith(err, {
       mechanism: 'http-error',
+      detected: true,
       callSiteStack: expect.any(String),
     });
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
