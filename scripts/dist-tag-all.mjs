@@ -11,8 +11,8 @@
 // Run locally, it uses your `npm login`.
 //
 // It is idempotent: a package whose tag already points at the version is skipped, so a re-run after a
-// partial failure finishes the rest. It refuses to tag a version that is not on npm, and stops at the
-// first failure.
+// partial failure finishes the rest. It refuses to tag a version that is not on npm (a dry run, which
+// comes before the publish, previews it instead), and stops at the first failure.
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadPackages } from './check-publishable.mjs';
@@ -51,7 +51,8 @@ export function tagAll({ tag, dryRun, packages, npm, log, error }) {
       quiet(['view', `${name}@${version}`, 'version', '--prefer-online']) === version;
     const current = quiet(['view', name, `dist-tags.${tag}`, '--prefer-online']);
     const action = plan({ version, onRegistry, current });
-    if (action === 'missing') {
+    // A dry run comes before the publish, so the version not being on npm yet is expected there.
+    if (action === 'missing' && !dryRun) {
       error(`${name}@${version} is not on npm; publish it before tagging it '${tag}'.`);
       return 1;
     }
@@ -61,7 +62,7 @@ export function tagAll({ tag, dryRun, packages, npm, log, error }) {
       continue;
     }
     log(
-      `${dryRun ? 'dry-run ' : 'tag     '} ${name}: '${tag}' ${current || '(none)'} -> ${version}`,
+      `${dryRun ? 'dry-run ' : 'tag     '} ${name}: '${tag}' ${current || '(none)'} -> ${version}${action === 'missing' ? ' (not published yet)' : ''}`,
     );
     if (dryRun) {
       moved++;

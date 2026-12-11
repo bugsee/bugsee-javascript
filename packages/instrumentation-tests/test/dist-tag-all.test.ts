@@ -135,6 +135,21 @@ describe('tagAll', () => {
     expect(o.out.at(-1)).toBe("\nwould move 1, 1 already 'latest', of 2.");
   });
 
+  // The workflow's dry run runs before anything is published, so the version is not on npm yet: the
+  // preview must pass and say what it would do, or `release.sh --also-latest` never reaches the publish.
+  it('a dry run of a not-yet-published version previews it and succeeds', () => {
+    const r = registry({ tags: { [B.name]: { latest: '1.0.0-beta.1' } } });
+    const o = io();
+    expect(tagAll({ tag: 'latest', dryRun: true, packages: [A, B], npm: r.npm, ...o })).toBe(0);
+    expect(r.calls.some((c) => c[0] === 'dist-tag')).toBe(false);
+    expect(o.err).toEqual([]);
+    expect(o.out).toEqual([
+      `dry-run  ${A.name}: 'latest' (none) -> ${A.version} (not published yet)`,
+      `dry-run  ${B.name}: 'latest' 1.0.0-beta.1 -> ${B.version} (not published yet)`,
+      "\nwould move 2, 0 already 'latest', of 2.",
+    ]);
+  });
+
   it('refuses to tag a version that is not on npm and stops before later packages', () => {
     const r = registry({ versions: { [B.name]: [B.version] } });
     const o = io();
