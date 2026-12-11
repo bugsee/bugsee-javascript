@@ -70,9 +70,10 @@ sanitizer matched `code` (exact) but deliberately NOT `key`.
   shared rule (one definition).
 - **Nested URLs in network URLs.** The bounded nested-value scan (extracted from `location-url.ts` to `nested-url.ts`; the
   caller injects what a nested value is sanitized with) now also runs in the network `sanitizeUrl`, to a CONSTANT depth
-  (`MAX_NESTED_DEPTH`=2, so three addresses deep; a fourth is the documented gap) and only when the FLAT-REDACTED
-  URL is at most `MAX_NESTED_INPUT_CHARS` (16384 characters; redaction tokens are longer than the short values they replace, so this is a bound on the redacted length, not on the input; the flat pass is uncapped, a nested secret inside a longer URL is a documented gap; at
-  1 MB the nested pass cost 231 ms against 20 ms). `linear-time.test.ts`-style ratio tests cover the network path
+  (`MAX_NESTED_DEPTH`=2, so three addresses deep) and with a per-level budget of `MAX_NESTED_INPUT_CHARS` (16384) characters of nested
+  VALUES (not of the URL): one long unrelated parameter no longer switches the scan off for a short `redirect_uri` next to it. FAIL
+  CLOSED: a value over the budget, or an address-looking value below the last level, is replaced with `%3Credacted%3E` unless it cannot
+  hold a nested address (no `?`/`#`/`;`, no scheme or path start); plain values cost nothing against the budget. The flat pass is uncapped. `linear-time.test.ts`-style ratio tests cover the network path
   (`url-code-key.test.ts`).
 - **`data:` URLs** in `sanitizeUrl` are reduced to `data:%3Credacted%3E` (their payload was read as pairs and half-eaten).
 - **Headers that carry a URL** (`sanitizeHeaders`): `Location`, `Content-Location`, `Referer`, `Link` (each `<target>`),

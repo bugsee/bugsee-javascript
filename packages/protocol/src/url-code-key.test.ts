@@ -227,14 +227,50 @@ describe('headers that carry a URL', () => {
 });
 
 describe('the network nested scan is bounded', () => {
-  it('skips the nested pass past MAX_NESTED_INPUT_CHARS while the flat pass still redacts', () => {
-    const pad = 'a'.repeat(MAX_NESTED_INPUT_CHARS);
-    const url = `https://a/?code=SECRET1&n=${pad}&next=https%3A%2F%2Fb%2F%3Fcode%3DSECRET2`;
-    const out = sanitizeUrl(url);
-    expect(out).toContain(`code=${R}`);
-    expect(out).toContain('SECRET2'); // the documented gap: nested value of a URL this long is not scanned
-    expect(sanitizeUrl('https://a/?next=https%3A%2F%2Fb%2F%3Fcode%3DSECRET2')).not.toContain(
-      'SECRET2',
+  it('a long unrelated parameter does not switch the nested scan off for the others', () => {
+    const pad = 'x'.repeat(20_000);
+    const next = encodeURIComponent('https://d.io/cb?code=SECRET1&x=1');
+    for (const url of [
+      `https://a.io/p?pad=${pad}&next=${next}`,
+      `https://a.io/p?next=${next}&pad=${pad}`,
+    ]) {
+      const out = sanitizeUrl(url);
+      expect(out).not.toContain('SECRET1');
+      expect(out).toContain(pad); // the unrelated value is kept
+    }
+  });
+
+  it('a nested value too long to scan fails closed when it looks like an address, and is kept when it does not', () => {
+    const long = `https://d.io/cb?code=SECRET1&p=${'y'.repeat(MAX_NESTED_INPUT_CHARS)}`;
+    const out = sanitizeUrl(`https://a.io/p?next=${encodeURIComponent(long)}&k=1`);
+    expect(out).not.toContain('SECRET1');
+    expect(out).toBe(`https://a.io/p?next=${R}&k=1`);
+    const plain = sanitizeUrl(`https://a.io/p?note=${'z'.repeat(MAX_NESTED_INPUT_CHARS + 5)}`);
+    expect(plain).toContain('z'.repeat(MAX_NESTED_INPUT_CHARS + 5));
+  });
+
+  it('the scan budget is shared by the values of one level: later address values fail closed once it is spent', () => {
+    const v = encodeURIComponent(`https://d.io/cb?a=${'q'.repeat(9000)}`);
+    const out = sanitizeUrl(
+      `https://a.io/p?n1=${v}&n2=${v}&n3=${encodeURIComponent('https://d.io/cb?code=SECRET1')}`,
+    );
+    expect(out).not.toContain('SECRET1');
+  });
+
+  it('an address three levels down is not left in the clear (encoded and raw)', () => {
+    const l1 = 'https://d.io/cb?code=SECRET1';
+    const l2 = `https://h1.io/p?next=${encodeURIComponent(l1)}`;
+    const l3 = `https://h2.io/p?next=${encodeURIComponent(l2)}`;
+    const deep = `https://h3.io/p?next=${encodeURIComponent(l3)}`;
+    expect(sanitizeUrl(deep)).not.toContain('SECRET1');
+    expect(
+      sanitizeUrl(
+        `https://h3.io/p?next=https://h2.io/p?next=https://h1.io/p?next=https://d.io/cb?code=SECRET1`,
+      ),
+    ).not.toContain('SECRET1');
+    // two levels keep working as before
+    expect(sanitizeUrl(l2)).toBe(
+      `https://h1.io/p?next=${encodeURIComponent('https://d.io/cb?code=%3Credacted%3E')}`,
     );
   });
 

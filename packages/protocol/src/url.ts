@@ -1,4 +1,7 @@
-import { MAX_NESTED_DEPTH, sanitizeNestedQueryUrls } from './nested-url';
+import { MAX_NESTED_INPUT_CHARS, sanitizeNestedQueryUrls } from './nested-url';
+
+export { MAX_NESTED_INPUT_CHARS };
+
 import { isFormSegment, redactSensitiveFragmentPairs, redactSensitivePairs } from './pairs';
 import { REDACTED_URL_ENCODED } from './sensitive';
 import { redactShapes, type ShapeRedactionOptions } from './shapes';
@@ -139,15 +142,6 @@ const DATA_URL = /^\s*data:/i;
 const DATA_URL_SHAPE = /^\s*data:[^,;]*[;,]/i;
 
 /**
- * Longest FLAT-REDACTED URL the NESTED pass reads (the guard compares the length after the flat pass: a redaction token is longer than
- * the short value it replaces, so this bounds the redacted text, not the input). The flat pass (userinfo, matrix, query, fragment) is
- * uncapped, so a long URL is still redacted key by key; the nested scan, which decodes and re-scans each value (~3x its input), is
- * skipped past this.
- * Measured at 1 MB: 231 ms with it, 20 ms without. A secret inside a nested address of a URL this long is a documented gap.
- */
-export const MAX_NESTED_INPUT_CHARS = 16_384;
-
-/**
  * The flat scan, then the BOUNDED nested scan: a query or fragment value that is itself an address
  * (`?redirect=https%3A%2F%2Fx%2Fcb%3Fcode%3DC`, the OAuth `redirect_uri` / `returnTo` shape) is sanitized as one,
  * raw and percent-decoded, to {@link MAX_NESTED_DEPTH} levels. This replaces the unbounded recursion that was a
@@ -165,9 +159,7 @@ function sanitizeUrlNested(
     return `data:${REDACTED_URL_ENCODED}`;
   }
   const flat = sanitizeUrlCore(url, options, undefined);
-  return depth < MAX_NESTED_DEPTH && flat.length <= MAX_NESTED_INPUT_CHARS
-    ? sanitizeNestedQueryUrls(flat, options, depth, sanitizeUrlNested)
-    : flat;
+  return sanitizeNestedQueryUrls(flat, options, depth, sanitizeUrlNested);
 }
 
 /**

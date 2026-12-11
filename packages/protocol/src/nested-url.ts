@@ -1,5 +1,6 @@
 import { NumberParseInt, StringFromCharCode } from '@bugsee/util';
 import { isFragmentPieceBoundary } from './pairs';
+import { REDACTED_URL_ENCODED } from './sensitive';
 import type { ShapeRedactionOptions } from './shapes';
 
 // The bounded scan of a URL NESTED in a query or fragment value (`?next=https://x/?token=…`,
@@ -19,6 +20,18 @@ export type InnerSanitizer = (
 /** How many levels of URL-inside-a-query are scanned. A constant: each level costs at most ~3x its input (raw, decoded
  *  once and decoded twice are each tried), so two levels bound the work at a small constant multiple of the length. */
 export const MAX_NESTED_DEPTH = 2;
+
+/**
+ * The scan budget of ONE level of nesting, in characters of nested VALUES (not of the URL): a value that does not fit is not scanned and
+ * FAILS CLOSED (see {@link unscannable}), the others still are. The flat pass (userinfo, matrix, query, fragment) is uncapped. The
+ * budget bounds the work (the nested scan decodes and re-scans each value, ~3x its input) without letting one long unrelated parameter
+ * switch the scan off for a short `redirect_uri` next to it. Plain values that cannot be addresses cost nothing against it.
+ */
+export const MAX_NESTED_INPUT_CHARS = 16_384;
+
+/** What a value that cannot be scanned (over budget, or below the last level) must not carry unredacted: a `?`, `#` or `;` (raw or
+ *  percent-encoded, once or twice) is where a nested pair would start. */
+const NESTED_PAIR_START = /[?#;]|%(?:25)*(?:3F|23|3B)/i;
 
 /** A query value that is worth sanitizing as an address: an absolute or protocol-relative URL, a path, `scheme:`
  *  anything, or anything carrying a `?` or `#` (a relative return path with its own query, a bare `#access_token=…`). */
@@ -56,6 +69,12 @@ const encodeSafe = (value: string): string =>
 const looksNested = (value: string): boolean =>
   NESTED_RAW.test(value) || value.includes('?') || value.includes('#');
 
+/** A value that cannot be scanned: kept when it cannot hold a nested address, replaced whole when it can (fail closed). */
+const unscannable = (value: string): string =>
+  looksNested(value.replace(LEADING_BLANKS, '')) || NESTED_PAIR_START.test(value)
+    ? REDACTED_URL_ENCODED
+    : value;
+
 /**
  * Sanitize each value of the `key=value` run in `[start, end)` that looks like a URL or a path with a query, to a
  * fixed depth. `sanitizeUrl` scans only the first `?`'s own pairs, so a secret one level down (`?next=https://x/?token=…`,
@@ -70,6 +89,7 @@ function sanitizeNestedRun(
   options: ShapeRedactionOptions | undefined,
   depth: number,
   inner: InnerSanitizer,
+  budget: { left: number },
   /** A fragment: a `#` that starts a `key=` also ends a pair (`#/cb?x=1#access_token=…`). */
   splitHash = false,
 ): string {
@@ -95,7 +115,7 @@ function sanitizeNestedRun(
     }
     if (eq >= 0) {
       const value = url.slice(eq + 1, segEnd);
-      const replacement = sanitizeNestedValue(value, options, depth, inner);
+      const replacement = sanitizeNestedValue(value, options, depth, inner, budget);
       if (replacement !== value) {
         pieces.push(url.slice(copyFrom, eq + 1), replacement);
         copyFrom = segEnd;
@@ -156,7 +176,17 @@ function sanitizeNestedValue(
   options: ShapeRedactionOptions | undefined,
   depth: number,
   inner: InnerSanitizer,
+  budget: { left: number },
 ): string {
+  // Below the last level the value is not scanned: an address in it would go out unread, so it is replaced (fail closed).
+  if (depth >= MAX_NESTED_DEPTH) {
+    const body = decodeTolerant(decodeTolerant(value)).replace(LEADING_BLANKS, '');
+    return looksNested(body) || NESTED_PAIR_START.test(value) ? REDACTED_URL_ENCODED : value;
+  }
+  if (value.length > budget.left) {
+    return unscannable(value);
+  }
+  budget.left -= value.length;
   if (!value.includes('%')) {
     return sanitizeNestedText(value, options, depth, inner); // plain text: sanitize it as it is
   }
@@ -194,6 +224,7 @@ export function sanitizeNestedQueryUrls(
   inner: InnerSanitizer,
 ): string {
   let url = input;
+  const budget = { left: MAX_NESTED_INPUT_CHARS };
   const hash = url.indexOf('#');
   const queryStart = url.indexOf('?');
   if (queryStart >= 0 && (hash < 0 || queryStart < hash)) {
@@ -204,13 +235,14 @@ export function sanitizeNestedQueryUrls(
       options,
       depth,
       inner,
+      budget,
     );
   }
   // The WHOLE fragment is scanned as pairs: `#next=https%3A%2F%2F…`, `#/route?next=…` and an implicit-flow `#a=1&next=…`
   // all carry a nested address, and a route prefix before the first `=` is not part of any value.
   const fragment = url.indexOf('#');
   if (fragment >= 0) {
-    url = sanitizeNestedRun(url, fragment + 1, url.length, options, depth, inner, true);
+    url = sanitizeNestedRun(url, fragment + 1, url.length, options, depth, inner, budget, true);
   }
   return url;
 }

@@ -524,9 +524,11 @@ describe('sanitizeLocationUrl: the rule table', () => {
     expect(sanitizeLocationUrl(input)).toBe(expected);
   });
 
-  it('stops at two nested levels (a third is a documented gap, bounded so the scan stays linear)', () => {
+  it('scans two nested levels and fails closed on a third (bounded, linear)', () => {
     const url = 'https://x.com/l?a=https://y.com/?b=https://z.com/?c=https://w.com/?token=S';
-    expect(sanitizeLocationUrl(url)).toBe(url);
+    expect(sanitizeLocationUrl(url)).toBe(
+      'https://x.com/l?a=https://y.com/?b=https://z.com/?c=%3Credacted%3E',
+    );
   });
 
   describe('input cap', () => {
@@ -582,11 +584,11 @@ describe('sanitizeLocationUrl: the rule table', () => {
   });
 
   describe('nested values: tolerant reading', () => {
-    it('a nested file: address two levels down is not scanned (the documented depth)', () => {
+    it('a nested file: address two levels down fails closed (the depth limit)', () => {
       const url = 'https://x.com/l?a=https://y.com/?b=file:///x/y.html?next=https://z.com/?token=S';
       expect(sanitizeLocationUrl(url)).toBe(
-        'https://x.com/l?a=https://y.com/?b=file:///…/y.html?next=https://z.com/?token=S',
-      ); // the file: path is shortened, the third-level nested query is not scanned
+        'https://x.com/l?a=https://y.com/?b=file:///…/y.html?next=%3Credacted%3E',
+      ); // the file: path is shortened, the third-level address is replaced
     });
     it('an invalid UTF-8 escape beside a valid ASCII one still decodes the ASCII (a hidden key letter)', () => {
       expect(

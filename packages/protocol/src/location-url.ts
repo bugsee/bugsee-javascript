@@ -96,10 +96,7 @@ function sanitizeFileUrl(
     keptFragment === undefined ? '' : `#${keptFragment}`
   }`;
   // A `file:` page (an Electron renderer) carries the same return-URL query as any other, so it gets the nested scan too.
-  return redactShapes(
-    depth < MAX_NESTED_DEPTH ? sanitizeNestedQueryUrls(built, options, depth) : built,
-    options,
-  );
+  return redactShapes(sanitizeNestedQueryUrls(built, options, depth), options);
 }
 
 /** Strip the browser-ignored characters, skip leading C0/space, and normalise the slashes of a special scheme. */
@@ -177,7 +174,7 @@ function sanitizeBounded(
     }
   }
   const flat = sanitizeUrlCore(url, options, isLocationKey);
-  return depth < MAX_NESTED_DEPTH ? sanitizeNestedQueryUrls(flat, options, depth) : flat;
+  return sanitizeNestedQueryUrls(flat, options, depth);
 }
 
 /**

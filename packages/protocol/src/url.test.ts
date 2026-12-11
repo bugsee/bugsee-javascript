@@ -399,9 +399,11 @@ describe('sanitizeUrl — separators, nesting, and bounds', () => {
     expect(sanitizeUrl('https://x.com/?a=https://y.com/?b=https://z.com/?token=SECRET')).toBe(
       'https://x.com/?a=https://y.com/?b=https://z.com/?token=%3Credacted%3E',
     );
-    // ... and the level after that is the documented gap
+    // ... and an address on the level after that is replaced whole (fail closed), not left in the clear
     const deep = 'https://x.com/?a=https://y.com/?b=https://z.com/?c=https://w.com/?token=SECRET';
-    expect(sanitizeUrl(deep)).toBe(deep);
+    expect(sanitizeUrl(deep)).toBe(
+      'https://x.com/?a=https://y.com/?b=https://z.com/?c=%3Credacted%3E',
+    );
   });
 
   it('stays fast on a hostile query, and never throws', () => {
