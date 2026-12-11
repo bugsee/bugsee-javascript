@@ -10,6 +10,10 @@ const RUNTIME_DEPS = fileURLToPath(
 const DIST_INLINING = fileURLToPath(
   new URL('../../scripts/check-dist-inlining.mjs', import.meta.url),
 );
+// The nextjs-e2e harness helper that tolerates the slow-statfs diagnostic (#384); it lives in another package.
+const TOLERATED_DIAGNOSTICS = fileURLToPath(
+  new URL('../nextjs-e2e/test/support/tolerated-diagnostics.ts', import.meta.url),
+);
 // The PR-metrics comment (coverage + size deltas): it is a report people trust, and its poster runs with write access, so the
 // untrusted-input handling carries the gate too.
 const PR_METRICS = [
@@ -57,6 +61,7 @@ export default defineConfig({
         DIST_INLINING,
         ...PR_METRICS,
         'test/support/spec-drift-lib.ts',
+        TOLERATED_DIAGNOSTICS,
       ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },
