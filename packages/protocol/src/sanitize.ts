@@ -50,6 +50,9 @@ const URL_HEADERS: ReadonlySet<string> = new Set([
   'x-original-url',
   'x-rewrite-url',
   'x-forwarded-uri',
+  'x-forwarded-url',
+  'x-forwarded-path',
+  'x-forwarded-prefix',
   'x-original-uri',
   'x-envoy-original-path',
 ]);

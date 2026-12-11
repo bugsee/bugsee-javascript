@@ -484,6 +484,17 @@ describe('Refresh and the other URL headers (round 3)', () => {
     expect(out['x-envoy-original-path']).toBe(`/p?key=${R}`);
   });
 
+  it('the X-Forwarded-Url / -Path / -Prefix proxy hints are URL headers', () => {
+    const out = sanitizeHeaders({
+      'X-Forwarded-Url': 'https://a/?code=S1',
+      'X-Forwarded-Path': '/x?code=S2',
+      'x-forwarded-prefix': '/app;key=S3',
+    });
+    expect(out['X-Forwarded-Url']).toBe(`https://a/?code=${R}`);
+    expect(out['X-Forwarded-Path']).toBe(`/x?code=${R}`);
+    expect(out['x-forwarded-prefix']).toBe(`/app;key=${R}`);
+  });
+
   it(
     'Refresh is linear in the number of blanks (ratio, not wall clock)',
     () => {
