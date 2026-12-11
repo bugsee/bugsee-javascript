@@ -1163,6 +1163,7 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         );
       });
       await start('raw', {
+        maskAllText: false, // else an unblocked .secret would still be masked and the assertion below vacuous
         blockAllCanvas: true,
         unblockSelector: '.x:not(.y',
         blockSelector: '.secret',
