@@ -214,6 +214,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/browser:generateDeviceId#env',
     '@bugsee/browser:navigationSourceFor#options',
     '@bugsee/browser:navigationSourceFor#win',
+    '@bugsee/browser:nextTask#globals',
     '@bugsee/browser:readMetaTraceContinuation#env',
     '@bugsee/browser:realDeviceIdEnv#overrides',
     '@bugsee/browser:resolveBrowserDeviceId#env',

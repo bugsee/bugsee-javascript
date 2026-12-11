@@ -2,6 +2,7 @@ import {
   createBrowserFrameEnricher,
   createUnhandledRejectionProvider,
   createWindowErrorProvider,
+  nextTask,
   parseStack,
   respectingNetworkFilter,
   type WindowEvents,
@@ -427,6 +428,8 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
       // A failed dynamic import has no stack frames in any browser engine: the shared enricher names the module instead of
       // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
       enrichFrames: createBrowserFrameEnricher(originReporting?.enrichFrames),
+      // A logged report waits one task before assembly (#336), as in the page: catch + log + rethrow is ONE report, the crash.
+      holdLoggedReport: nextTask,
       ...(options.lifecycleEventsListener !== undefined
         ? { lifecycleEventsListener: options.lifecycleEventsListener }
         : {}),

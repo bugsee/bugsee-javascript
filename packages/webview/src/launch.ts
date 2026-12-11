@@ -16,6 +16,7 @@ import {
   defaultBrowserTraceEnv,
   hostGlobal,
   hostRead,
+  nextTask,
   parseStack,
   type UrlProducerDeps,
   urlProducerDepsFor,
@@ -456,6 +457,9 @@ const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
 /** The launched WebView client — the public SDK surface. */
 export type Bugsee = BugseeClient;
 
+/** Bound on stop()'s repeated release of held reports (each round can hand on the reports a handler logged in the round before). */
+const MAX_RELEASE_ROUNDS = 5;
+
 const PAGE_STRIPPED_SEAMS: readonly string[] = [
   'global',
   'carrier',
@@ -583,6 +587,9 @@ export function launchWithSeams(
   // rects via the obscuring channel (assigned below; native usually PULLS them synchronously via
   // `__bugsee_bridge.snapshot()`, but the command path lets it request an async refresh).
   let paused = false;
+  // Declared before the capture store and the report pipeline (and before the sub-frame return below), which read them.
+  let releasing = false; // stop() is handing the held reports on (its release runs the application's handlers)
+  let byePosted = false; // `bye` finalized this stream: a report that arrives later (held, or logged by a handler) is dropped, not posted behind it
   let publicClient: Bugsee;
   let obscuring: ObscuringChannel | undefined; // TOP frame: the native I/O channel
   // Set once the probe has run (below). Read by BOTH the start() path and the native snapshot command.
@@ -659,17 +666,42 @@ export function launchWithSeams(
     createHostBridgeCaptureStore({
       bridge,
       seq,
-      paused: () => paused,
+      // After `bye` nothing crosses: not a report, and not a capture entry an application handler writes while stop() releases.
+      paused: () => paused || byePosted,
       redactedFor: provenance.forEntry,
     });
   // The report path replaces bundle-assembly+upload: every detected incident / logException streams up as
   // a `crash` entry (always), plus a report TRIGGER gated on `reportTrigger` (read dynamically).
-  const triggerPipeline = createWebViewReportPipeline({
+  const reportPipeline = createWebViewReportPipeline({
     bridge,
     reportTriggerEnabled: () => control.config.reportTrigger,
     seq,
     redacted: provenance.forReport,
   });
+  let handedOn = 0; // reports the pipeline has taken: stop() repeats its release while that still grows
+  let toldDropped = false;
+  const triggerPipeline: typeof reportPipeline = {
+    report: (request) => {
+      if (byePosted) {
+        // Backstop: stop() releases until nothing more is handed on, so this is a report logged after the stream ended. Told once.
+        if (!toldDropped) {
+          toldDropped = true;
+          neverThrow(
+            () =>
+              options.onError?.(
+                new Error(
+                  'Bugsee: a report arrived after the WebView stream ended (bye) and was dropped',
+                ),
+              ),
+            undefined,
+          );
+        }
+        return Promise.resolve({ ok: false });
+      }
+      handedOn += 1;
+      return reportPipeline.report(request);
+    },
+  };
 
   const client = createClient({
     // Process-level state (the lifecycle listener, the blackout flag) lives on the carrier, so the listener is
@@ -685,6 +717,9 @@ export function launchWithSeams(
     // A failed dynamic import has no stack frames in any browser engine: the shared enricher names the module instead of
     // shipping `frames: []` (the detection providers imported above already use it; this is the logException path).
     enrichFrames: createBrowserFrameEnricher(),
+    // A logged report waits one task before it crosses (#336): the application's `catch (e) { logException(e); throw e }` is ONE report,
+    // the crash, on WebKit too (it fires the window `error` event after the queued microtasks). flush() / stop() end the wait.
+    holdLoggedReport: nextTask,
     ...(options.lifecycleEventsListener !== undefined
       ? { lifecycleEventsListener: options.lifecycleEventsListener }
       : {}),
@@ -1106,9 +1141,31 @@ export function launchWithSeams(
   publicClient = {
     ...client,
     stop(timeout?: number): Promise<boolean> {
+      // Re-entrant (an application `after` handler, run while the release below hands the held reports on, called stop()): the outer call
+      // posts the one `bye` and does the teardown.
+      if (releasing) {
+        return stopCore(timeout);
+      }
       torn = true;
       judgeNativeBlackout?.(); // a judgement still waiting for a reply that never came is made now
       obscuring?.stop(); // detach the secure-area observers/listeners
+      // A logged report the core still holds for one task (#336) crosses NOW, before `bye`: nothing may follow it, and a stop followed by a
+      // launch in the same task must not leak the old incident into the new session's stream. Releasing hands it on synchronously.
+      releasing = true;
+      try {
+        // Repeat while the release still hands a report on: an `after` handler may log another one, and that must cross before `bye` too.
+        for (let round = 0; round < MAX_RELEASE_ROUNDS; round += 1) {
+          const before = handedOn;
+          void client.flush();
+          // Stops early: without it the remaining rounds are no-op flushes (equivalent behaviour, only cheaper).
+          if (handedOn === before) {
+            break;
+          }
+        }
+      } finally {
+        releasing = false;
+      }
+      byePosted = true; // from here nothing reports across (see the report pipeline's guard)
       bridge.post(encode(byeMessage())); // signal teardown so native can finalize this WebView's stream
       // Ownership-checked: a late or duplicate stop from a stale handle must not clear the slot, or
       // the module's `launchedClients` entry, of a NEWER launch that has since taken them.
