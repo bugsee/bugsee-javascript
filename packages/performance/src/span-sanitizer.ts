@@ -435,10 +435,9 @@ const SCHEME_URL = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 /** The one place a span string is scrubbed as a URL: the shared network sanitizer (query, fragment, matrix, userinfo,
  *  nested values; `code` / `key` included). Returns the same string when nothing needed changing. */
 function scrubUrlText(key: string | undefined, value: string): string {
-  // the request-address rules (query of a target / span name dropped, `url.query` redacted whole): the same for a flat value, a nested
+  // the request-address rules (query of a target / span name dropped; `url.query` is redacted whole by scrubAddress, before this): the same for a flat value, a nested
   // one and an array ITEM, so a keyed array cannot slip past them
   if (key !== undefined) {
-    if (QUERY_KEYS.has(key)) return REDACTED;
     if (TARGET_KEYS.has(key) || NAME_KEYS.has(key)) return stripAddressQuery(value, true);
   }
   if (key === 'url.fragment') return sanitizeUrl(`#${value}`).slice(1);
