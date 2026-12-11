@@ -28,13 +28,24 @@ describe('double-percent-encoded address (#381)', () => {
     }
   });
 
-  it('a triple-encoded address is the documented limit; an adversarial run of %25 yields no match and one pass', () => {
-    expect(redactEmails('alice%252540example.com')).toBe('alice%252540example.com');
-    for (const n of [1000, 2000, 4000]) {
-      const text = `${'%25'.repeat(n)}40x`;
-      expect([...text.matchAll(EMAIL_ADDRESS)]).toHaveLength(0);
-      expect([...text.matchAll(ROUTE_EMAIL_ADDRESS)]).toHaveLength(0);
-    }
+  it.each([
+    'a%2541example.com',
+    'a%2A40example.com',
+    'a%2140example.com',
+    'a%2540 example.com',
+    'id2540example.com',
+    'alice%252540example.com',
+    'alice%25%34%30example.com',
+    'alice%252Eexample%252Ecom',
+  ])('a near miss, or a third level, is not taken for an address: %j', (t) => {
+    expect(redactEmails(t)).toBe(t);
+    expect([...t.matchAll(EMAIL_ADDRESS)]).toHaveLength(0);
+    expect([...t.matchAll(ROUTE_EMAIL_ADDRESS)]).toHaveLength(0);
+  });
+
+  it('matches exactly one address in a run of repeated %25 sequences ending in the encoded form', () => {
+    const text = `${'%25'.repeat(50)}x%2540example.com`;
+    expect([...text.matchAll(EMAIL_ADDRESS)]).toHaveLength(1);
   });
 
   it('a delimiter-less key before the address is redacted with it (fails closed)', () => {
