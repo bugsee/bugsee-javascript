@@ -1,9 +1,4 @@
-import {
-  encodeRequestForMarker,
-  type ReportingRequest,
-  removedAttributes,
-  type UploadResult,
-} from '@bugsee/core';
+import { encodeRequestForMarker, type ReportingRequest, type UploadResult } from '@bugsee/core';
 import { JSONStringify } from '@bugsee/util';
 import type { HostBridge } from './host-bridge';
 import { encode, entryMessage, reportMessage } from './protocol';
@@ -67,15 +62,7 @@ export function createWebViewReportPipeline(
       bridge.post(encode(entryMessage({ ...frame, seq: seq() })));
       // The report TRIGGER (open a native bug) is emitted only when the gate is open.
       if (reportTriggerEnabled()) {
-        bridge.post(
-          encode(
-            reportMessage({
-              ...frame,
-              seq: seq(),
-              removedAttributes: removedAttributes(request),
-            }),
-          ),
-        );
+        bridge.post(encode(reportMessage({ ...frame, seq: seq() })));
       }
       return Promise.resolve({ ok: true });
     },

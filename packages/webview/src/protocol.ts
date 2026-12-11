@@ -134,13 +134,6 @@ export interface ReportMessage {
   readonly mono: number;
   readonly o: number;
   readonly red: boolean;
-  /**
-   * The attribute names a JS report handler REMOVED (keys it was shown in `p`'s `report.attributes` and took out: the page's own, its
-   * context's and its global ones). At most 1000 names of at most 256 characters; ABSENT when none were removed and from an older bridge.
-   * Native IGNORES a name that is one of ITS OWN global attributes (the page is a lower layer: it can neither override nor suppress the
-   * app's native attributes) and adds the rest of its globals, its own value winning over the page's of the same name.
-   */
-  readonly ad?: readonly string[];
   readonly tr?: TraceRef;
   /** The serialized report metadata (the `ReportingRequest`). */
   readonly p: string;
@@ -279,8 +272,6 @@ export function reportMessage(opts: {
   timeOrigin: number;
   payload: string;
   redacted: boolean;
-  /** The global attributes a JS report handler removed (wire `ad`); omitted when empty. */
-  removedAttributes?: readonly string[];
   trace?: TraceRef;
 }): ReportMessage {
   return {
@@ -292,9 +283,6 @@ export function reportMessage(opts: {
     mono: opts.mono,
     o: opts.timeOrigin,
     red: opts.redacted,
-    ...(opts.removedAttributes !== undefined && opts.removedAttributes.length > 0
-      ? { ad: opts.removedAttributes }
-      : {}),
     ...(opts.trace !== undefined ? { tr: opts.trace } : {}),
     p: opts.payload,
   };

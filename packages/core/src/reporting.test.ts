@@ -986,7 +986,7 @@ describe('the attribute decision a request carries (handlers saw the global attr
     const { proxy, revoke } = Proxy.revocable({}, {});
     revoke();
     (r.report as unknown as Record<string, unknown>).attributes = proxy;
-    expect(removedAttributes(r)).toEqual([]);
+    expect(removedAttributes(r)).toEqual(['a', 'b', 'c']); // unreadable: nothing is present
     const empty = request();
     settleAttributes(empty, []);
     expect(removedAttributes(empty)).toEqual([]);
@@ -1011,7 +1011,25 @@ describe('the attribute decision a request carries (handlers saw the global attr
         throw new Error('getter');
       },
     });
-    expect(removedAttributes(getter)).toEqual([]); // unreadable: nothing is claimed
+    expect(removedAttributes(getter)).toEqual(['g']); // unreadable: none present, as the wire has none
+  });
+
+  it('judged on `sent` (the encoded request): values the encoding drops count as removed, a readable copy is trusted over the live object', () => {
+    const r = request();
+    r.report.attributes.keep = 'k';
+    r.report.attributes.big = BigInt(1) as never;
+    settleAttributes(r, ['keep', 'big']);
+    expect(removedAttributes(r)).toEqual([]); // live: both present
+    const sent = request();
+    sent.report.attributes.keep = 'k'; // what the JSON encoding left of them
+    expect(removedAttributes(r, sent)).toEqual(['big']);
+    const hostile = request();
+    Object.defineProperty(hostile.report, 'attributes', {
+      get() {
+        throw new Error('getter');
+      },
+    });
+    expect(removedAttributes(r, hostile)).toEqual(['keep', 'big']);
   });
 
   it('the removed list is bounded: a key over the length limit is left out, the list stops at the count limit', () => {

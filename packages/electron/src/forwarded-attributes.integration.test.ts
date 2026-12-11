@@ -79,6 +79,46 @@ describe('a forwarded report: what the renderer removed stays removed, main keep
     await main.stop();
   });
 
+  it("a renderer global the JSON encoding drops (BigInt, function, symbol) is listed too: main's of that name is not added back", async () => {
+    const { main, receive, attrs } = mainSide();
+    const renderer = rendererSide(receive);
+    renderer.setAttribute('kept', 'k');
+    for (const name of ['secret', 'shared', 'main_only']) renderer.setAttribute(name, 'r');
+    renderer.setReportHandler({
+      before: (request: ReportingRequest) => {
+        const a = request.report.attributes as Record<string, unknown>;
+        a.secret = BigInt(1);
+        a.shared = () => 1;
+        a.main_only = Symbol('s');
+        return request;
+      },
+    });
+    await renderer.logException(new Error('renderer error'));
+    await main.flush();
+    expect(attrs()).toEqual({ kept: 'k' });
+    await main.stop();
+  });
+
+  it('a throwing attributes getter on the report loses no deletion: every shown key is listed', async () => {
+    const { main, receive, attrs } = mainSide();
+    const renderer = rendererSide(receive);
+    renderer.setAttribute('secret', 'renderer-secret');
+    renderer.setReportHandler({
+      before: (request: ReportingRequest) => {
+        Object.defineProperty(request.report, 'attributes', {
+          get() {
+            throw new Error('getter');
+          },
+        });
+        return request;
+      },
+    });
+    await renderer.logException(new Error('renderer error'));
+    await main.flush();
+    expect(attrs().secret).toBeUndefined();
+    await main.stop();
+  });
+
   it('a renderer handler that removes nothing (a URL scrubber) does not cost main its globals', async () => {
     const { main, receive, attrs } = mainSide();
     const renderer = rendererSide(receive);

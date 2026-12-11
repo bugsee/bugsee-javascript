@@ -256,7 +256,7 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     rx.assertAllConform();
   });
 
-  it('a report handler that removes a global attribute: the trigger carries the schema-valid `ad` list, the attributes the page keeps', async () => {
+  it("a report handler that removes a global attribute: the page's result is final, the trigger carries no removal list", async () => {
     const { client, rx } = track(boot({ reportTrigger: true }));
     client.setAttribute('secret', 's');
     client.setAttribute('kept', 'k');
@@ -268,12 +268,11 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     });
     await client.logException(new Error('conformance-attrs'));
     const report = rx.byKind('report')[0] as {
-      ad?: string[];
       p?: { report?: { attributes?: Record<string, unknown> } };
     };
-    expect(report.ad).toEqual(['secret']);
+    expect(report).not.toHaveProperty('ad');
     expect(report.p?.report?.attributes).toEqual({ kept: 'k' });
-    rx.assertAllConform(); // `ad` is part of the schema: a non-array or an over-long name would be rejected
+    rx.assertAllConform();
   });
 
   it('streams a schema-valid secure message + answers the native snapshot pull (obscuring)', () => {

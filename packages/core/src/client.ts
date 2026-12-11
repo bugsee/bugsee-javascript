@@ -2610,7 +2610,6 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         },
       };
       read = true;
-      carryAttributeDecision(taken, candidate); // the error's `before` decided the attributes: a key it deleted stays deleted
       upgradeBelow.set(candidate, {
         ...reportIdentity.get(taken)?.attributes,
         ...reportContexts.get(taken)?.attributes,

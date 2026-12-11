@@ -97,21 +97,6 @@ describe('reportMessage', () => {
     expect('tr' in m).toBe(false);
   });
 
-  it('`ad` is set only for a non-empty removedAttributes', () => {
-    const base = {
-      type: 'crash' as const,
-      seq: 1,
-      timestamp: 1,
-      mono: 1,
-      timeOrigin: 0,
-      payload: 'p',
-      redacted: false,
-    };
-    expect(reportMessage({ ...base, removedAttributes: ['a', 'b'] }).ad).toEqual(['a', 'b']);
-    expect(reportMessage({ ...base, removedAttributes: [] })).not.toHaveProperty('ad');
-    expect(reportMessage(base)).not.toHaveProperty('ad');
-  });
-
   it('includes the trace join only when provided on a crash report', () => {
     const m = reportMessage({
       type: 'crash',

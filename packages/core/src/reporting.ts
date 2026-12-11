@@ -895,25 +895,29 @@ export function withheldAttributes(request: ReportingRequest): readonly string[]
 }
 
 /**
- * The keys the handlers were shown in `request.report.attributes` that are no longer there: what they REMOVED (deleted, or replaced the
- * object). Bounded for the wire (count and key length), never throws; `[]` when no decision was made. @internal
+ * The keys the handlers were shown that are no longer in `sent.report.attributes` (`sent`: what actually crosses the wire, the request
+ * encoded; default `request`): what they REMOVED (deleted, replaced the object) or what the encoding dropped (a BigInt, a function, a
+ * symbol, or an attributes object that cannot be read). Bounded for the wire (count and key length), never throws; `[]` when no decision was made. @internal
  */
-export function removedAttributes(request: ReportingRequest): string[] {
+export function removedAttributes(
+  request: ReportingRequest,
+  sent: ReportingRequest = request,
+): string[] {
   const shown = attributeDecisions.get(request)?.shown;
   if (shown === undefined || shown.length === 0) return [];
-  let present: Set<string>;
+  let present = new Set<string>();
   try {
-    // A key whose value is `undefined` is gone too: locally it is left out, and JSON drops it. Absent, a list or a string: none present.
-    const attributes: unknown = request.report.attributes;
-    present = new Set(
-      typeof attributes === 'object' && attributes !== null && !ArrayIsArray(attributes)
-        ? ObjectKeys(attributes).filter(
-            (key) => (attributes as Record<string, unknown>)[key] !== undefined,
-          )
-        : [],
-    );
+    // A key whose value is `undefined` is gone too: locally it is left out, and JSON drops it. Absent, a list, a string or unreadable (a
+    // throwing getter, a revoked Proxy): none present, so every shown key is removed (what crosses the wire has no attributes).
+    const attributes: unknown = sent.report.attributes;
+    if (typeof attributes === 'object' && attributes !== null && !ArrayIsArray(attributes))
+      present = new Set(
+        ObjectKeys(attributes).filter(
+          (key) => (attributes as Record<string, unknown>)[key] !== undefined,
+        ),
+      );
   } catch {
-    return []; // unreadable: the report is neutralized elsewhere; nothing is claimed removed
+    // unreadable: nothing is present
   }
   const removed: string[] = [];
   for (const key of shown) {
