@@ -22,7 +22,7 @@ describe('@bugsee/rrweb wrapper', () => {
   });
 
   // Dev-env guard (#383): a `file:` dependency is installed as a COPY, so editing/pulling a change to the
-  // vendored recorder left the old record.js running until a clean reinstall. `link:` makes it a symlink;
+  // vendored recorder left the old record.js running until a clean reinstall. `workspace:*` (vendor/* is a workspace package) makes it a symlink;
   // this fails loudly (instead of as confusing e2e failures) if it ever resolves to a copy again.
   it('resolves @bugsee/rrweb-record to the vendored file, not a stale copy', () => {
     const resolved = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');

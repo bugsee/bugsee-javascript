@@ -22,7 +22,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * Inlined ON PURPOSE (the package's tsup config lists it in `noExternal`), with the reason. Nothing stateful of the SDK may be here.
  */
 const INLINED_ON_PURPOSE = {
-  // The vendored rrweb recorder (`file:../../vendor/rrweb-record`): not a published package, it exists only to be bundled.
+  // The vendored rrweb recorder (`workspace:*`): not a published package, it exists only to be bundled.
   '@bugsee/rrweb': ['@bugsee/rrweb-record'],
 };
 
