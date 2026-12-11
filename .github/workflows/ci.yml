@@ -235,7 +235,7 @@ jobs:
   # turbo reported `<NONEXISTENT>` and skipped them silently. An adversarial review
   # identified that as the root cause of most of its ~90 severe findings surviving ~100% unit coverage.
   #
-  # Sharded by package and, for the two long packages, by test FILE (measured 2026-12-06): `args` go to the
+  # Sharded by package and, for the two long packages, by test FILE (measured 2026-12-06, re-split 2026-12-11): `args` go to the
   # package's `vitest run` — a list of files, or `--exclude` of the files its sibling shards take (the package's
   # `rest`). ci-shards.test.ts holds every test:e2e package in the table and every rest's exclusions equal to its
   # siblings' files. File paths only: `args` is pasted into the shell command, so a glob would be expanded there.
@@ -265,6 +265,16 @@ jobs:
               test/stackless.browser.e2e.ts test/sw-event.browser.e2e.ts test/send-beacon.browser.e2e.ts
               test/concurrent-launch.browser.e2e.ts
             browsers: chromium firefox webkit
+          # The two longest files of the rest (measured 2026-12-11 on main: 222 s and 125 s of its 647 s, which ran
+          # 12-14 min with the runner setup), each in its own job so the rest is no longer the gate's long pole.
+          - shard: instrumentation-marker-journal
+            package: '@bugsee/instrumentation-tests'
+            args: test/marker-journal-recovery.browser.e2e.ts
+            browsers: chromium firefox webkit
+          - shard: instrumentation-stackless-followup
+            package: '@bugsee/instrumentation-tests'
+            args: test/stackless-followup.browser.e2e.ts
+            browsers: chromium firefox webkit
           - shard: instrumentation-rest
             package: '@bugsee/instrumentation-tests'
             args: >-
@@ -274,6 +284,7 @@ jobs:
               --exclude test/async-origin.promise-libs.browser.e2e.ts --exclude test/rejection-origin.promise-libs.browser.e2e.ts
               --exclude test/stackless.browser.e2e.ts --exclude test/sw-event.browser.e2e.ts --exclude test/send-beacon.browser.e2e.ts
               --exclude test/concurrent-launch.browser.e2e.ts
+              --exclude test/marker-journal-recovery.browser.e2e.ts --exclude test/stackless-followup.browser.e2e.ts
             # all three, not just what its files launch today: a NEW multi-engine file lands here first
             browsers: chromium firefox webkit
           - shard: nextjs-source-maps
