@@ -1680,7 +1680,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // Read ONCE, guarded, into plain objects (round 18): a `before` that kept the request may have edited it since (a revoked Proxy, a
       // throwing getter); the marker and the bundle are both written from this one read. What could not be read is told by assembly.
       const sent = readableRequest(afterSent);
-      const captured = reportContext;
+      // Read again HERE, as the identity below is: a crash upgrade may have settled the attributes since `assembleReport` took it (the
+      // drain it awaited is where a handler installed in the meantime decides them).
+      const captured = reportContexts.get(request) ?? reportContext;
       // Submit-time identity (see reportIdentity). Absent only on a hypothetical assembly that did not
       // come through submitReport, where reading the Environment live is the previous behaviour and a
       // strictly better degrade than shipping no attributes at all.

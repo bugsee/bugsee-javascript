@@ -265,6 +265,52 @@ describe('ReportHandler sees and edits the global attributes', () => {
     expect((onError.mock.calls[0]?.[0] as Error).message).toBe('refused');
   });
 
+  it("a handler installed after the error was logged, in a request context: the crash upgrade's decision covers the context attributes too", async () => {
+    const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+    const client = createClient({
+      uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+      appToken: 'tok',
+      getEnvironment,
+      scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+      onError: () => {},
+      contextProvider: {
+        getCurrent: () => ({ contextId: 'c', attributes: { secret: 'ctx', other: 'o' } }),
+      },
+    });
+    let sink: ((request: ReportingRequest) => unknown) | undefined;
+    client.addDetectionProvider({
+      name: 'global-error',
+      start: (_client: unknown, report: (request: ReportingRequest) => unknown) => {
+        sink = report;
+      },
+      stop: () => {},
+    } as never);
+    client.launch();
+    client.setAttribute('secret', 'global');
+    const error = new Error('logged, then a handler, then rethrown');
+    const pending = client.logException(error);
+    client.setReportHandler({
+      before: (request) => {
+        delete request.report.attributes.secret;
+        return request;
+      },
+    });
+    sink?.(
+      createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown: error }),
+    );
+    await pending;
+    await client.flush();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const attrs = JSON.parse(
+      strFromU8(
+        unzipSync((enqueue.mock.calls[0]?.[0] as Bundle).body as Uint8Array)[
+          'manifest.json'
+        ] as Uint8Array,
+      ),
+    ).attrs;
+    expect(attrs).toEqual({ other: 'o' });
+  });
+
   it('a request-context binding that throws leaves the global attributes alone', async () => {
     const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
     const client = createClient({
