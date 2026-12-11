@@ -10,7 +10,11 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertNoContractViolations } from '@bugsee/e2e-kit';
+import {
+  assertNoContractViolations,
+  assertNoSecrets,
+  parseBundles as parseKitBundles,
+} from '@bugsee/e2e-kit';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
@@ -119,6 +123,27 @@ describe('@bugsee/astro — real Astro boot e2e', () => {
     expect(collector.sessions.length).toBeGreaterThan(0);
     expect(collector.issues.length).toBeGreaterThan(0);
   });
+
+  // PRIVACY regression guard (this adapter reports `url.pathname`, so it never leaked; the guard keeps it so): no request query value (a canary) may reach ANY file of an uploaded bundle (the path attribution
+  // in request.json, http.url, transaction names, logs). Next and Nuxt once wrote the raw `path?query` into the description.
+  it('never carries the request query (a canary token) anywhere in the uploaded bundle', async () => {
+    const canary = 'secret-canary-4f9a';
+    const canaryQ = 'secret-canary-q-7c1d';
+    const before = collector.uploads.length;
+    // `q` is NOT a denylisted key: `http.url` legitimately keeps its value, so the path-derived fields (request.json) are checked for it
+    // separately below; `token` is denylisted, so the whole-bundle grep for `canary` covers every field.
+    const res = await fetch(`${base}/api/boom?token=${canary}&q=${canaryQ}`);
+    expect(res.status).toBe(500);
+    expect(await waitFor(() => collector.uploads.length > before, 30_000)).toBe(true);
+    const bundles = parseKitBundles(collector).slice(before);
+    expect(bundles.length).toBeGreaterThan(0);
+    for (const bundle of bundles) assertNoSecrets(bundle, [canary]);
+    const description = JSON.stringify(bundles.map((b) => b.request));
+    // not vacuous: a report of THIS request arrived, attributed to its path, and request.json carries no query value of any key
+    expect(description).toContain('astro.request-error');
+    expect(description).toContain('/api/boom');
+    expect(description).not.toContain(canaryQ);
+  }, 60_000);
 
   it('injects the trace <meta> into the SSR HTML of a page (middleware response-rewrite)', async () => {
     const html = await (await fetch(`${base}/`)).text();

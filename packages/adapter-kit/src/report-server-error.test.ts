@@ -149,6 +149,42 @@ describe('reportServerError', () => {
 });
 
 describe('renderAttribution', () => {
+  const CANARY = 'secret-canary-4f9a';
+
+  it.each([
+    ['a query', `/api/boom?token=${CANARY}&foo=bar`, '/api/boom'],
+    ['an empty query', '/api/boom?', '/api/boom'],
+    ['repeated question marks', `/a??x=${CANARY}?y=${CANARY}`, '/a'],
+    ['a fragment', `/p#access_token=${CANARY}`, '/p'],
+    ['userinfo in an absolute URL', `https://u:${CANARY}@h.example/p?q=1`, '/p'],
+    ['a matrix parameter', `/app;jsessionid=${CANARY}/x`, '/app;jsessionid=%3Credacted%3E/x'],
+  ])('keeps the request path of %s to the bare path', (_name, raw, expected) => {
+    for (const key of ['path', 'pathname']) {
+      const text = renderAttribution('x', { method: 'GET', [key]: raw });
+      expect(text).toBe(`Server context (x):\n  method: GET\n  ${key}: ${expected}`);
+      expect(text).not.toContain(CANARY);
+    }
+  });
+
+  it('sanitizes BEFORE clipping: a long path with a query past the clip point never leaks its cut', () => {
+    const text = renderAttribution('x', { path: `/${'a'.repeat(300)}?token=${CANARY}` });
+    expect(text).not.toContain(CANARY);
+    expect(text).not.toContain('token');
+    expect(text).toContain('\u2026');
+  });
+
+  it('leaves a `path`-keyed non-string alone (it is rendered as JSON)', () => {
+    expect(renderAttribution('x', { path: ['/a', '/b'] })).toBe(
+      'Server context (x):\n  path: ["/a","/b"]',
+    );
+  });
+
+  it('does not rewrite other params (a route template with brackets stays)', () => {
+    expect(renderAttribution('x', { routePath: '/api/users/[id]?x=1' })).toBe(
+      'Server context (x):\n  routePath: /api/users/[id]?x=1',
+    );
+  });
+
   it('is a header line plus one `key: value` line per param, strings as they are, others as JSON', () => {
     expect(
       renderAttribution('next.request-error', { method: 'GET', status: 500, params: { id: '7' } }),

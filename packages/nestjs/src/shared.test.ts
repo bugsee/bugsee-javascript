@@ -81,8 +81,12 @@ describe('requestName', () => {
     );
   });
   it('falls back to originalUrl then url when no route matched', () => {
-    expect(requestName(req({ method: 'GET', originalUrl: '/raw?q=1' }))).toBe('GET /raw?q=1');
+    expect(requestName(req({ method: 'GET', originalUrl: '/raw?q=1#f' }))).toBe('GET /raw');
     expect(requestName(req({ method: 'GET', url: '/u' }))).toBe('GET /u');
+    expect(requestName(req({ method: 'GET', url: '/u?t=secret-canary-4f9a#f' }))).toBe('GET /u');
+    expect(requestName(req({ method: 'GET', originalUrl: 'http://u:pw@h.example/x?q=1' }))).toBe(
+      'GET /x',
+    );
   });
   it('defaults the method to GET and the path to empty', () => {
     expect(requestName(req())).toBe('GET ');

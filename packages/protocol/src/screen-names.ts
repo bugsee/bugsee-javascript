@@ -44,7 +44,13 @@ const isWord = (c: string | undefined): boolean => /\w/.test(c ?? '');
 
 /** A `?` found by the scan: `at` (the backslash of an escaped `\?`), whether it is escaped, directly follows a bare param
  *  token (`:` after a non-word, then only word characters), and the index of the innermost open `(` (or -1). */
-type Candidate = readonly [at: number, escaped: boolean, afterParam: boolean, group: number];
+type Candidate = readonly [
+  at: number,
+  escaped: boolean,
+  afterParam: boolean,
+  group: number,
+  inBrace: boolean,
+];
 
 /**
  * Where the query of a route string starts, or its length when there is none. A `?` is router PATTERN syntax, not a query, when
@@ -56,7 +62,7 @@ type Candidate = readonly [at: number, escaped: boolean, afterParam: boolean, gr
  * or an escaped `\?` followed by `=` or `&`. An unbalanced paren is not trusted: the group rule is then dropped, so a `(`
  * cannot hide a query. One pass, then one check per `?`: linear.
  */
-function queryStart(route: string): number {
+export function queryStart(route: string): number {
   const n = route.length;
   // nextKv[i]: the index of the first `=` or `&` at or after i (n when none), so "any `=`/`&` in a range" is O(1)
   const nextKv = new Int32Array(n + 2).fill(n);
@@ -67,15 +73,18 @@ function queryStart(route: string): number {
   const open: number[] = [];
   let balanced = true;
   let param = false; // inside a bare param token (`:name`) of the current segment
+  let inBrace = false; // inside an open `{…` parameter (hapi `{id?}`)
   for (let i = 0; i < n; i++) {
     const c = route[i];
     const group = open.length ? (open[open.length - 1] as number) : -1;
     if (c === '\\') {
-      if (route[i + 1] === '?') found.push([i, true, false, group]);
+      if (route[i + 1] === '?') found.push([i, true, false, group, inBrace]);
       param = false;
       i += 1;
-    } else if (c === '?') found.push([i, false, param, group]);
+    } else if (c === '?') found.push([i, false, param, group, inBrace]);
     else {
+      if (c === '{') inBrace = true;
+      else if (c === '}') inBrace = false;
       if (c === ':') param = !isWord(route[i - 1]);
       else if (!isWord(c)) param = false;
       if (c === '(') open.push(i);
@@ -87,7 +96,7 @@ function queryStart(route: string): number {
     }
   }
   for (let k = 0; k < found.length; k++) {
-    const [at, escaped, afterParam, group] = found[k] as Candidate;
+    const [at, escaped, afterParam, group, braced] = found[k] as Candidate;
     const grouped = balanced && !open.length && group !== -1;
     const prev = route[at - 1] ?? '';
     // a literal `\?` inside a group is regexp; outside, `\?` followed by `key=value` is a query written to look like one
@@ -99,9 +108,15 @@ function queryStart(route: string): number {
       if ((nextKv[at + 1] as number) < (closeOf[group] as number)) return at;
     } else if (
       !(
-        (afterParam || /[)}\]*]/.test(prev)) &&
-        (nextKv[at + 1] as number) >= (found[k + 1]?.[0] ?? n) &&
-        FOLLOWER.test(route.slice(at + 1, at + 9))
+        // hapi's optional parameter: the `?` is the last character of an open `{id?` (`{id?}`, `{id?}/x`)
+        (
+          (braced &&
+            route[at + 1] === '}' &&
+            (nextKv[at + 1] as number) >= (found[k + 1]?.[0] ?? n)) ||
+          ((afterParam || /[)}\]*]/.test(prev)) &&
+            (nextKv[at + 1] as number) >= (found[k + 1]?.[0] ?? n) &&
+            FOLLOWER.test(route.slice(at + 1, at + 9)))
+        )
       )
     )
       return at;

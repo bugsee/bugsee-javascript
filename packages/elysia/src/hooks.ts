@@ -9,6 +9,7 @@ import {
   type ServerInstrumentOptions,
   type ServerRequestSpan,
 } from '@bugsee/node';
+import { sanitizeUrlPath } from '@bugsee/protocol';
 import { randomId, readCallerOptions } from '@bugsee/util';
 
 // The Elysia adapter.
@@ -108,9 +109,9 @@ export const isElysiaServerError = (code: unknown): boolean => {
 
 const requestPath = (c: ElysiaContextLike): string => {
   try {
-    return new URL(c.request.url).pathname;
+    return sanitizeUrlPath(new URL(c.request.url).pathname);
   } catch {
-    return c.request.url; // defensive: a malformed URL still yields something
+    return sanitizeUrlPath(c.request.url); // defensive: a malformed URL still yields something, without a query
   }
 };
 

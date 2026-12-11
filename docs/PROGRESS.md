@@ -72,6 +72,32 @@ Uncapped BY DESIGN (owner constraint): the application's own `client.logExceptio
 
 Tests: `packages/core/src/client-detected-logexception.test.ts` (loop caps at the budget through the real trigger pipeline, dropped incident quiet for both types, note convention, queue refusal, failed hand-off releases, veto spends nothing, `detected: false` and the public call uncapped, flood off), every adapter's logException-argument assertion, real Express + real `@bugsee/node` (`express-integration.test.ts`: 30 requests -> 5 uploads, note on the next, `logException` 8 of 8), real-browser e2e in Chromium/Firefox/WebKit (`detected-adapter-flood.browser.e2e.ts`: listener and rethrow shapes 25 -> 5 + note + `onError` once; explicit loop 25 of 25). Mutator loop: 8 mutations over the new code, 1 equivalent survivor (the public strip of `detected` is unobservable while `mechanism` is also stripped).
 
+## 2026-12-10 — Server request QUERY STRING never reaches a bundle (live-verification D1)
+
+Found by the pre-release live run (`/Volumes/External2TB/tmp-claude/beta-live/meta/REPORT.md` D1): Next.js and Nuxt SERVER error
+reports carried `path: /api/boom?token=…` in `request.json`'s description. Root cause: `onRequestError` hands the adapter
+`request.path` and Nitro's `event.path`, BOTH INCLUDING the query string, and `@bugsee/adapter-kit` `renderAttribution` wrote the
+value verbatim; SvelteKit / Astro / React Router pass `url.pathname` (query already stripped) so they never leaked. The canary
+`secret-canary-4f9a` was then grep-asserted over the WHOLE uploaded bundle in a real Next server, which exposed a SECOND leak of
+the same class: on Next 15 the consumed OpenTelemetry `BaseServer.handleRequest` span is named `GET /api/boom?token=…` and carries
+`http.target` / `next.span_name` with the query, shipped in `performance.json` (the default span sanitizer only scrubbed attributes).
+
+One definition: `sanitizeUrlPath` in `@bugsee/protocol` (`url.ts`) = the bare request PATH (query, fragment and any
+`scheme://user:pass@host` authority dropped; a scheme-less leading `//` is an origin-form path and stays; matrix parameters
+redacted through `sanitizeUrl`; an encoded `%3F` is path data and stays). Consumers: `@bugsee/adapter-kit` `renderAttribution` reduces every `path` / `pathname` param to it (so Next, Nuxt and any
+future adapter are covered at the one choke point), `@bugsee/node` `urlPath` (the `http.server` transaction name and `http.route`
+fallback; it used to keep a fragment and the authority of an absolute-form target), `@bugsee/nestjs` `requestName` (pre-routing name
+was the raw `originalUrl`), `@bugsee/elysia` (malformed-URL fallback). `@bugsee/performance` `sanitizeSpan` (the default span
+sanitizer, applied to every consumed OTel transaction) now strips the query/fragment of an address in a span name/operation and in
+`http.target` / `url.path` / `next.span_name`, redacts `url.query`, and gives `http.url` / `url.full` the SDK URL policy.
+KEPT BY DESIGN (observed, not changed): `http.url` keeps a redacted query (`?token=<redacted>&foo=bar`: only denylisted values are
+replaced, a non-denylisted value or key stays; Android parity), as does the network capture URL. Client side checked, no leak:
+`sanitizeLocationUrl` guards the page address (window-error location, navigation breadcrumbs, replay Meta href); outgoing node
+`http` capture goes through `sanitizeUrl` (same keep-redacted-query policy). Tests: protocol hostile-input unit table, adapter-kit
+unit, Next / Nuxt adapter integration, node / nestjs / elysia / performance units, and canary-in-whole-bundle real-framework e2e
+(Next 15 + 16 webpack `server-error-privacy.e2e.ts`, Nuxt, SvelteKit, Astro; there is no Remix e2e package, its adapter is covered by
+the shared `renderAttribution` guard). Mutator loops: every mutation killed after one survivor (operation-only change) got a test.
+
 ## 2026-12-10 — `@bugsee/babel-plugin-component-annotate` supports Babel 7 AND 8
 
 Owner: "if there is a safe way to update to Babel 8, we should do it" (Dependabot #239 / #296, superseded). Decision:

@@ -55,6 +55,21 @@ describe('createOnRequestError', () => {
     expect(client.event).not.toHaveBeenCalled();
   });
 
+  it('never writes the request query (or a fragment / userinfo) into the report description', () => {
+    const canary = 'secret-canary-4f9a';
+    const client = fakeClient();
+    const bridge = createOnRequestError({ getClient: () => client as never });
+    bridge(
+      new Error('x'),
+      { ...request, path: `/api/boom?token=${canary}&foo=bar#f=${canary}` },
+      context,
+    );
+    const description = String(optionsOf(client).extraDescription);
+    expect(description).not.toContain(canary);
+    expect(description).not.toContain('token');
+    expect(description).toContain('path: /api/boom');
+  });
+
   it('includes renderSource when present', () => {
     const client = fakeClient();
     const bridge = createOnRequestError({ getClient: () => client as never });

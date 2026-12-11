@@ -3,7 +3,70 @@ import { describe, expect, it } from 'vitest';
 import { expectLinearIn, LINEARITY_TEST_TIMEOUT_MS, measure } from './linear-time.test-helper';
 import { FRAGMENT_PIECE_BOUNDARY, redactFormBody, redactSensitivePairs } from './pairs';
 import { redactShapes } from './shapes';
-import { sanitizeErrorMessage, sanitizeUrl } from './url';
+import { sanitizeErrorMessage, sanitizeOriginFormPath, sanitizeUrl, sanitizeUrlPath } from './url';
+
+describe('sanitizeUrlPath — the path of a request target, nothing else', () => {
+  const CANARY = 'secret-canary-4f9a';
+  const hostile: Array<[string, string, string]> = [
+    ['a query', `/api/boom?token=${CANARY}&foo=bar`, '/api/boom'],
+    ['a non-sensitive query key', `/search?q=${CANARY}`, '/search'],
+    ['a valueless query', `/api/boom?${CANARY}`, '/api/boom'],
+    ['an empty query', '/api/boom?', '/api/boom'],
+    ['repeated question marks', `/api/boom??token=${CANARY}?x=${CANARY}`, '/api/boom'],
+    ['a fragment', `/page#access_token=${CANARY}`, '/page'],
+    ['a query then a fragment', `/page?a=${CANARY}#b=${CANARY}`, '/page'],
+    ['a fragment then a query', `/page#frag?a=${CANARY}`, '/page'],
+    [
+      'an absolute URL with userinfo',
+      `https://user:${CANARY}@host.example/p/q?x=${CANARY}`,
+      '/p/q',
+    ],
+    ['an absolute URL with token userinfo', `https://${CANARY}@host.example/p`, '/p'],
+    ['an authority-only URL with a fragment', 'https://host.example#frag', '/'],
+    ['userinfo with a raw @', `https://a@b:${CANARY}@h.example/p`, '/p'],
+    ['an encoded delimiter then a real query', `/a%3Fb?x=${CANARY}`, '/a%3Fb'],
+    ['an authority-only URL', `https://u:${CANARY}@host.example`, '/'],
+    ['an authority-only URL with a query', `https://host.example?x=${CANARY}`, '/'],
+    ['a matrix parameter', `/app;jsessionid=${CANARY}/x?y=1`, '/app;jsessionid=%3Credacted%3E/x'],
+  ];
+  it.each(hostile)('drops %s', (_name, input, expected) => {
+    const out = sanitizeUrlPath(input);
+    expect(out).toBe(expected);
+    expect(out).not.toContain(CANARY);
+  });
+
+  it('keeps a plain path and a route template byte-for-byte', () => {
+    expect(sanitizeUrlPath('/api/users/[id]/posts')).toBe('/api/users/[id]/posts');
+    expect(sanitizeUrlPath('/')).toBe('/');
+    expect(sanitizeUrlPath('')).toBe('');
+  });
+
+  it('keeps a leading // of an origin-form path (it is not an authority), still dropping its query', () => {
+    expect(sanitizeUrlPath('//api/users?x=1')).toBe('//api/users');
+    expect(sanitizeUrlPath('//')).toBe('//');
+  });
+
+  it('reads a leading // as an origin-form PATH, never as a protocol-relative authority (the pathname `//@` is not rewritten)', () => {
+    expect(sanitizeUrlPath('//@')).toBe('//@');
+    expect(sanitizeUrlPath('//a@b/c?x=1')).toBe('//a@b/c');
+    expect(sanitizeUrlPath('//;jsessionid=abc/x')).toBe('//;jsessionid=%3Credacted%3E/x');
+  });
+
+  it('sanitizeOriginFormPath guards a leading // for the matrix scan and the userinfo rule', () => {
+    expect(sanitizeOriginFormPath('//;jsessionid=abc/x')).toBe('//;jsessionid=%3Credacted%3E/x');
+    expect(sanitizeOriginFormPath('//a@b/c')).toBe('//a@b/c');
+    expect(sanitizeOriginFormPath('/p;jsessionid=abc')).toBe('/p;jsessionid=%3Credacted%3E');
+  });
+
+  it('keeps an ENCODED delimiter: it is path data, not a query', () => {
+    expect(sanitizeUrlPath('/a%3Fb%23c/d')).toBe('/a%3Fb%23c/d');
+  });
+
+  it('returns an empty string for a non-string and never throws', () => {
+    expect(sanitizeUrlPath(undefined as unknown as string)).toBe('');
+    expect(sanitizeUrlPath(42 as unknown as string)).toBe('');
+  });
+});
 
 // Captured URLs reached disk verbatim: `?api_key=…`, `?token=…` and — node-only, because
 // browsers strip it — `http://user:password@host/`. Both were recovered from a real on-disk capture.

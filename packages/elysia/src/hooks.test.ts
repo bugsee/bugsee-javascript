@@ -153,6 +153,17 @@ describe('requestName', () => {
   });
   it('degrades to the raw url when it is not parseable', () => {
     expect(requestName(ctx({ method: 'GET', url: 'not-a-valid-url' }))).toBe('GET not-a-valid-url');
+    // a parsed pathname keeps no matrix-parameter secret either (it becomes the route name and http.route)
+    expect(
+      requestName(ctx({ method: 'GET', url: 'http://x/app;jsessionid=secret-canary-4f9a/i' })),
+    ).toBe('GET /app;jsessionid=%3Credacted%3E/i');
+    // the fallback must not carry a query / fragment either
+    expect(requestName(ctx({ method: 'GET', url: '/x?token=secret-canary-4f9a#f' }))).toBe(
+      'GET /x',
+    );
+    expect(
+      requestName(ctx({ method: 'GET', url: 'http:/u:secret-canary-4f9a@h/x' })),
+    ).not.toContain('secret-canary-4f9a');
   });
 });
 

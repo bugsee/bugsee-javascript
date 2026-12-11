@@ -129,6 +129,19 @@ describe('installBugseeNitro', () => {
     expect(client.event).not.toHaveBeenCalled();
   });
 
+  it('never writes the request query (or a fragment / userinfo) into the report description', () => {
+    const canary = 'secret-canary-4f9a';
+    const client = fakeClient();
+    const { nitroApp, fireError } = fakeNitro();
+    installBugseeNitro(nitroApp, { appToken: 'tok', launch: () => client as never });
+    fireError(new Error('boom'), {
+      event: { method: 'GET', path: `/api/boom?token=${canary}&foo=bar#f=${canary}` },
+    });
+    const description = descriptionOf(client);
+    expect(description).not.toContain(canary);
+    expect(description).toContain('path: /api/boom');
+  });
+
   // Round 22: the hook read `error.statusCode` and the context's event / tags as arguments, before reportServerError's own guard: a
   // throwing getter threw out of Nitro's `error` hook (the hooks after it skipped). It reports with what it can read.
   it('an unreadable error / context never throws out of the hook: the error is reported', () => {

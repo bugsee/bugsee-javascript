@@ -172,3 +172,20 @@ describe('applySpanFilter — the optional fields survive the root projection', 
     });
   });
 });
+
+describe('applySpanFilter: the built-in sanitizer strips a query from a consumed root name', () => {
+  it('rewrites the transaction name, operation and http.target (a consumed Next.js span)', () => {
+    const out = applySpanFilter(
+      txn({
+        name: 'GET /api/boom?token=secret-canary-4f9a&foo=bar',
+        operation: 'GET /api/boom?token=secret-canary-4f9a&foo=bar',
+        attributes: { 'http.target': '/api/boom?token=secret-canary-4f9a&foo=bar' },
+      }),
+      null,
+      () => {},
+    );
+    expect(out?.name).toBe('GET /api/boom');
+    expect(out?.operation).toBe('GET /api/boom');
+    expect(JSON.stringify(out)).not.toContain('secret-canary-4f9a');
+  });
+});

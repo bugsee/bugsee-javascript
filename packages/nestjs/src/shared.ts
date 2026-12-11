@@ -6,7 +6,7 @@ import {
   reportServerThrown,
 } from '@bugsee/node';
 import type { PerformanceApi } from '@bugsee/performance';
-import { sanitizeUrl } from '@bugsee/protocol';
+import { sanitizeUrl, sanitizeUrlPath } from '@bugsee/protocol';
 import { ArrayIsArray } from '@bugsee/util';
 
 // Shared foundation for the @bugsee/nestjs seams (context middleware + interceptor + filter), over the
@@ -68,10 +68,10 @@ export const headerValue = (
 export const matchedRoute = (req: NestHttpRequest): string | undefined =>
   req.route?.path ?? req.routeOptions?.url;
 
-/** A human transaction name: `METHOD route` (or the raw URL before routing). */
+/** A human transaction name: `METHOD route` (or the bare request path before routing: never the query). */
 export const requestName = (req: NestHttpRequest): string => {
   const method = req.method ?? 'GET';
-  const path = matchedRoute(req) ?? req.originalUrl ?? req.url ?? '';
+  const path = matchedRoute(req) ?? sanitizeUrlPath(req.originalUrl ?? req.url ?? '');
   return `${method} ${path}`;
 };
 
