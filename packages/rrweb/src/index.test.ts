@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { record } from './index';
 
@@ -19,6 +19,20 @@ describe('@bugsee/rrweb wrapper', () => {
       readFileSync(join(dirname(require.resolve('@bugsee/rrweb-record')), 'package.json'), 'utf8'),
     ) as { version: string };
     expect(pkg.version).toBe('2.4.0');
+  });
+
+  // Dev-env guard (#383): a `file:` dependency is installed as a COPY, so editing/pulling a change to the
+  // vendored recorder left the old record.js running until a clean reinstall. `link:` makes it a symlink;
+  // this fails loudly (instead of as confusing e2e failures) if it ever resolves to a copy again.
+  it('resolves @bugsee/rrweb-record to the vendored file, not a stale copy', () => {
+    const resolved = join(dirname(require.resolve('@bugsee/rrweb-record')), 'record.js');
+    const vendored = resolve(__dirname, '../../../vendor/rrweb-record/record.js');
+    const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
+    expect(
+      sha(resolved),
+      'node_modules holds a stale copy of vendor/rrweb-record: run a clean reinstall ' +
+        '(rm -rf node_modules packages/rrweb/node_modules && pnpm install)',
+    ).toBe(sha(vendored));
   });
 
   // Provenance pin: the vendored bundle is the ONLY copy until bugsee/rrweb has a bugsee-dist branch, so a

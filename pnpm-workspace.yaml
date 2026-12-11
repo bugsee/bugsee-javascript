@@ -1,6 +1,8 @@
 packages:
   - 'packages/*'
   - 'dev-packages/*'
+  # The vendored, prebuilt rrweb record bundle: a workspace package so consumers LINK it (edits apply at once).
+  - 'vendor/*'
 
 # esbuild (via tsup/vitest) needs its postinstall to fetch its native binary.
 allowBuilds:

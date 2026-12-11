@@ -19,6 +19,11 @@
     "index.d.ts",
     "LICENSE"
   ],
+  "private": true,
+  "devDependencies": {
+    "@rrweb/types": "^2.4.0",
+    "rrweb": "^2.4.0"
+  },
   "peerDependencies": {
     "@rrweb/types": "^2.4.0",
     "rrweb": "^2.4.0"
