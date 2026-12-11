@@ -114,6 +114,20 @@ Babel 8 (`@babel/core`, `plugin-syntax-jsx`, `plugin-syntax-typescript`) plus `b
 (100% / 100% on each), and a `babel matrix` test asserts the run really is the selected major. No other package in
 the repo imports `@babel/*` directly.
 
+## 2026-12-11 — Blocked canvases record no property setters (#379, fork P6)
+
+With `sampling.canvas: 'all'` the vendored rrweb recorded the property SETTERS (`fillStyle`, `font`, `globalAlpha`,
+WebGL colour-space accessors, …) of BLOCKED canvases: the 2D/WebGL method wrappers checked `isBlocked`, the
+`hookSetter` fallbacks did not. Fork fix on branch `fix/blocked-canvas-setters` of `bugsee/rrweb` (PR #6 into `bugsee-port-2.4.0`, `586b945f8a8f22be8bfe2de11a85e1e2271525fa`, on top of `bugsee-port-2.4.0` `08e8efb6`; the code change is `933241d8`, `586b945f` adds the `BUGSEE_PORT.md` P6 row; merged in bugsee/rrweb#6 (merge commit `eb882705`)): both setters now apply the same block check as the methods. Bundle
+rebuilt with the fork's esbuild 0.21.5 (the unfixed source reproduced the old sha byte for byte first):
+`vendor/rrweb-record/record.js` 139691 B raw (44086 B with macOS/BSD `gzip -9`; the raw size and sha256 are the pins), sha256 `bff8e5ad...054a` (was 139620 B,
+`c091eaae...c3af`); the README, pin in `packages/rrweb/src/index.test.ts` and `bugsee-port-2.4.0.record-path.patch`
+are updated. Real-browser e2e on Chromium/Firefox/WebKit: `packages/instrumentation-tests/test/replay-canvas-blocked.browser.e2e.ts`
+(block via selector / class / an ancestor blocked AFTER recording starts / all canvas, plus WebGL, each with an
+unblocked control; all 15 discriminating cases fail on the pre-fix bundle via `E2E_RRWEB_RECORD_BUNDLE`). The
+setter hook defers its callback by `setTimeout(0)`, so the block check runs after that tick (not covered: a canvas
+moved out of a blocked ancestor within it).
+
 ## 2026-12-08 — Replay moves onto upstream rrweb 2.4.0
 
 `rrweb` / `@rrweb/types` bumped to `^2.4.0` (the vendored `@bugsee/rrweb-record` is now labelled 2.4.0). Fork
@@ -126,7 +140,7 @@ iframe-block and the `AUDIO`/`VIDEO` `nodeName` media guard are kept. `@bugsee/r
 `<video>` media case, and a blocked-iframe document that must not leak (plus an unblocked control so a harness
 gap cannot pass the block test).
 Record-only bundle rebuilt (vite `dist/rrweb-record.js` via `vite.config.entries.js`, then `esbuild --bundle --minify
---format=esm`): 139620 B / ~44.1 KB gzip (gzip via zlib level 9: 44066 B; GNU `gzip -9` 44016 B, BSD 44076 B, Node `zlib` 44193 B: deflate implementations differ by up to ~200 B, raw size + sha256 are the pins), sha256 `c091eaae...c3af` (without P5 it was 139432 B, `e54d950e...29a6`, independently reproduced).
+--format=esm`): 139620 B raw (the raw size + sha256 are the pins; gzip sizes differ between deflate implementations), sha256 `c091eaae...c3af` (without P5 it was 139432 B, `e54d950e...29a6`, independently reproduced).
 Smaller than the 2.3.1/2.2.2 bundle (198460 B) because #2024 stopped bundling rrdom into the recorder. Other
 record-path 2.4.0 changes in this bundle: StyleSheetMirror WeakMap-only (#1987), `getUntaintedPrototype` iframe
 cleanup (#1770), skip inlining blocked images (#1965), CSSOM style-diff under `style-src-attr 'none'` (#2027).

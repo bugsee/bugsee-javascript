@@ -1543,6 +1543,37 @@ index 755cef93..46ed276a 100644
          mediaInteractionCb({
            type,
            id: mirror.getId(target as Node),
+diff --git a/packages/rrweb/src/record/observers/canvas/2d.ts b/packages/rrweb/src/record/observers/canvas/2d.ts
+index ce1332a8..f1d7ebda 100644
+--- a/packages/rrweb/src/record/observers/canvas/2d.ts
++++ b/packages/rrweb/src/record/observers/canvas/2d.ts
+@@ -64,6 +64,8 @@ export default function initCanvas2DMutationObserver(
+         prop,
+         {
+           set(v) {
++            // A blocked canvas records nothing, property setters included (same check as the method wrapper).
++            if (isBlocked(this.canvas, blockClass, blockSelector, true)) return;
+             // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
+             cb(this.canvas, {
+               type: CanvasContext['2D'],
+diff --git a/packages/rrweb/src/record/observers/canvas/webgl.ts b/packages/rrweb/src/record/observers/canvas/webgl.ts
+index 3a2bb362..fa3f117f 100644
+--- a/packages/rrweb/src/record/observers/canvas/webgl.ts
++++ b/packages/rrweb/src/record/observers/canvas/webgl.ts
+@@ -70,6 +70,13 @@ function patchGLPrototype(
+     } catch {
+       const hookHandler = hookSetter<typeof prototype>(prototype, prop, {
+         set(v) {
++          // A blocked canvas records nothing, property setters included (same check as the method wrapper).
++          // An OffscreenCanvas (no `tagName`) is not in the DOM, so it cannot be blocked.
++          if (
++            'tagName' in this.canvas &&
++            isBlocked(this.canvas, blockClass, blockSelector, true)
++          )
++            return;
+           // TODO: this could potentially also be an OffscreenCanvas as well as HTMLCanvasElement
+           // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+           cb(this.canvas as HTMLCanvasElement, {
 diff --git a/packages/rrweb/src/record/shadow-dom-manager.ts b/packages/rrweb/src/record/shadow-dom-manager.ts
 index 94dd5084..187f0479 100644
 --- a/packages/rrweb/src/record/shadow-dom-manager.ts
@@ -1634,7 +1665,7 @@ index 8656c09c..34db59d1 100644
        this.mutationCb({
          adds: [],
 diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
-index 0bd68c0..6f174c7 100644
+index 0bd68c06..6f174c75 100644
 --- a/packages/rrweb/src/types.ts
 +++ b/packages/rrweb/src/types.ts
 @@ -4,6 +4,7 @@ import type {
