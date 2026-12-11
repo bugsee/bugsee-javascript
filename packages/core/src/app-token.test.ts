@@ -129,12 +129,15 @@ describe('createDisabledClientForMissingToken', () => {
     expect(onError).not.toHaveBeenCalled();
     // the relaunch's OWN launch is not deferred to
     expect(
-      runOwnRelaunchLaunch(carrier, () =>
-        createDisabledClientForMissingToken(
-          undefined,
-          { onError, carrier },
-          { waitsForRelaunch: true },
-        ),
+      runOwnRelaunchLaunch(
+        carrier,
+        () =>
+          createDisabledClientForMissingToken(
+            undefined,
+            { onError, carrier },
+            { waitsForRelaunch: true },
+          ),
+        claim,
       ),
     ).toBeDefined();
     release();

@@ -546,27 +546,39 @@ describe('relaunch claim (#326)', () => {
   it("is not foreign to the relaunch's own launch call: only during its synchronous part, whatever it returns or throws", async () => {
     const g = {};
     const { claim, release } = openCarrierRelaunchClaim(g);
-    const seen = runOwnRelaunchLaunch(g, () => getForeignCarrierRelaunchClaim(g));
+    const seen = runOwnRelaunchLaunch(g, () => getForeignCarrierRelaunchClaim(g), claim);
     expect(seen).toBeUndefined();
     expect(getForeignCarrierRelaunchClaim(g)).toBe(claim);
     expect(() =>
-      runOwnRelaunchLaunch(g, () => {
-        throw new Error('boom');
-      }),
+      runOwnRelaunchLaunch(
+        g,
+        () => {
+          throw new Error('boom');
+        },
+        claim,
+      ),
     ).toThrow('boom');
     expect(getForeignCarrierRelaunchClaim(g)).toBe(claim);
     // an async launch: what it reads AFTER its first await is no longer the relaunch's own call
     let later: unknown = 'unset';
-    await runOwnRelaunchLaunch(g, async () => {
-      await Promise.resolve();
-      later = getForeignCarrierRelaunchClaim(g);
-    });
+    await runOwnRelaunchLaunch(
+      g,
+      async () => {
+        await Promise.resolve();
+        later = getForeignCarrierRelaunchClaim(g);
+      },
+      claim,
+    );
     expect(later).toBe(claim);
     // nested: the outer mark is restored, not cleared
-    runOwnRelaunchLaunch(g, () => {
-      runOwnRelaunchLaunch(g, () => undefined);
-      expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
-    });
+    runOwnRelaunchLaunch(
+      g,
+      () => {
+        runOwnRelaunchLaunch(g, () => undefined, claim);
+        expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+      },
+      claim,
+    );
     release();
   });
 
@@ -577,17 +589,39 @@ describe('relaunch claim (#326)', () => {
     let captured: unknown;
     let later: unknown = 'unset';
     let laterForOthers: unknown = 'unset';
-    await runOwnRelaunchLaunch(g, async () => {
-      captured = getCarrierOwnRelaunchClaim(g);
-      const own = getCarrierOwnRelaunchClaim(g);
-      await Promise.resolve();
-      later = getForeignCarrierRelaunchClaim(g, own);
-      laterForOthers = getForeignCarrierRelaunchClaim(g);
-    });
+    await runOwnRelaunchLaunch(
+      g,
+      async () => {
+        captured = getCarrierOwnRelaunchClaim(g);
+        const own = getCarrierOwnRelaunchClaim(g);
+        await Promise.resolve();
+        later = getForeignCarrierRelaunchClaim(g, own);
+        laterForOthers = getForeignCarrierRelaunchClaim(g);
+      },
+      claim,
+    );
     expect(captured).toBe(claim);
     expect(later).toBeUndefined();
     expect(laterForOthers).toBe(claim);
     release();
+  });
+
+  it('the own claim is the one the relaunch filed, not whatever overlapping claim is on top of the carrier', () => {
+    const g = {};
+    const mine = openCarrierRelaunchClaim(g);
+    const other = openCarrierRelaunchClaim(g); // an overlapping relaunch opened after mine: on top
+    let seen: unknown;
+    runOwnRelaunchLaunch(
+      g,
+      () => {
+        seen = getCarrierOwnRelaunchClaim(g);
+      },
+      mine.claim,
+    );
+    expect(seen).toBe(mine.claim);
+    expect(seen).not.toBe(other.claim);
+    other.release();
+    mine.release();
   });
 
   it('releasing the newer of two overlapping claims restores the older one while it is open (it keeps its protection)', () => {

@@ -112,11 +112,11 @@ export interface BugseeCarrier {
    * The `relaunch()` in progress, published BEFORE it waits for a launch in flight or stops the old client (`stop()` frees the
    * client slot synchronously, so without it a plain `launch()` arriving during the stop drain found the slot free and built the
    * client the relaunch was about to build, with ITS options). A plain launch waits for it ({@link CarrierRelaunchClaim}); the
-   * relaunch's own launch call is told apart by {@link BugseeCarrier.relaunchOwnLaunch}.
+   * relaunch's own launch call is told apart by {@link BugseeCarrier.relaunchOwnLaunch}, which names ITS claim.
    */
   relaunchClaim?: CarrierRelaunchClaim;
-  /** True only during the SYNCHRONOUS call of the relaunch's own launch: a launch that starts then is the relaunch, not a rival. */
-  relaunchOwnLaunch?: boolean;
+  /** The claim of the relaunch whose own launch is being called, set only during the SYNCHRONOUS call: a launch that starts then is that relaunch, not a rival. */
+  relaunchOwnLaunch?: CarrierRelaunchClaim;
   /**
    * Node: how many LIVE launches write into each on-disk subtree root, keyed by root path. On the
    * carrier (not module state) so the ESM and CJS copies of `@bugsee/node` count the same launches.
@@ -540,7 +540,8 @@ export function openCarrierRelaunchClaim(globalObj: object = globalThis): {
 }
 
 /**
- * The claim of the relaunch whose OWN launch call is running right now (synchronously), else `undefined`. A launch captures it at entry
+ * The claim of the relaunch whose OWN launch call is running right now (synchronously), else `undefined`. It is the claim that relaunch
+filed, NOT whatever claim is on top of the carrier (an overlapping relaunch's may be). A launch captures it at entry
  * and passes it to {@link getForeignCarrierRelaunchClaim} for every later check: own-ness is a property of the claim, not of the call
  * stack, because the launch waits (awaits) and must still not take its own claim for a rival's.
  */
@@ -548,7 +549,7 @@ export function getCarrierOwnRelaunchClaim(
   globalObj: object = globalThis,
 ): CarrierRelaunchClaim | undefined {
   const carrier = getCarrier(globalObj);
-  return carrier.relaunchOwnLaunch === true ? carrier.relaunchClaim : undefined;
+  return carrier.relaunchOwnLaunch;
 }
 
 /**
@@ -560,15 +561,19 @@ export function getForeignCarrierRelaunchClaim(
   own?: CarrierRelaunchClaim,
 ): CarrierRelaunchClaim | undefined {
   const carrier = getCarrier(globalObj);
-  if (carrier.relaunchOwnLaunch === true) return undefined;
+  if (carrier.relaunchOwnLaunch !== undefined) return undefined;
   return carrier.relaunchClaim === own ? undefined : carrier.relaunchClaim;
 }
 
-/** Run the relaunch's own launch call, marked as such for the SYNCHRONOUS part of it (what it reads before its first await). */
-export function runOwnRelaunchLaunch<T>(globalObj: object, call: () => T): T {
+/** Run the relaunch's own launch call, marked as that relaunch's (`claim`) for the SYNCHRONOUS part of it (what it reads before its first await). */
+export function runOwnRelaunchLaunch<T>(
+  globalObj: object,
+  call: () => T,
+  claim: CarrierRelaunchClaim,
+): T {
   const carrier = getCarrier(globalObj);
   const outer = carrier.relaunchOwnLaunch;
-  carrier.relaunchOwnLaunch = true;
+  carrier.relaunchOwnLaunch = claim;
   try {
     return call();
   } finally {

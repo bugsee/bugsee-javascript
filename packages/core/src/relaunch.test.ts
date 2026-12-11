@@ -742,7 +742,7 @@ describe('launch during a relaunch: what a synchronous plain launch is told and 
     expect(clientBeingRelaunched(g)).toBeUndefined(); // nothing was running
     claim.previous = old;
     expect(clientBeingRelaunched(g)).toBe(old);
-    expect(runOwnRelaunchLaunch(g, () => clientBeingRelaunched(g))).toBeUndefined(); // the relaunch's own launch
+    expect(runOwnRelaunchLaunch(g, () => clientBeingRelaunched(g), claim)).toBeUndefined(); // the relaunch's own launch
     const fresh = { stop: vi.fn() };
     setCarrierClient(fresh, g);
     expect(clientBeingRelaunched(g)).toBeUndefined(); // a client holds the slot: an ordinary repeat

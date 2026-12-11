@@ -198,13 +198,16 @@ export async function relaunchWith<
         await bounded(running.stop(timeout), timeout);
       }
       // The launch's synchronous part is marked as the relaunch's own, so it is not mistaken for a rival and made to wait for itself.
-      return await runOwnRelaunchLaunch(globalObj, () =>
-        launch(last.appToken, {
-          ...keptOptions(last.options),
-          ...options,
-          // the ignored host is not handed on: the launch runs on the host this relaunch found
-          ...(ignored ? { carrier: globalObj } : {}),
-        } as Options),
+      return await runOwnRelaunchLaunch(
+        globalObj,
+        () =>
+          launch(last.appToken, {
+            ...keptOptions(last.options),
+            ...options,
+            // the ignored host is not handed on: the launch runs on the host this relaunch found
+            ...(ignored ? { carrier: globalObj } : {}),
+          } as Options),
+        claim, // THIS relaunch's claim: another overlapping relaunch's may be the one on top of the carrier
       );
     } catch (error) {
       // The new client never came up, so nothing will adopt what the old one handed over: do not leave user-identifying

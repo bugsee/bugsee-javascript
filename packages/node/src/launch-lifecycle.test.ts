@@ -413,6 +413,18 @@ describe('relaunch', () => {
     expect(launch('tok-1', opts())).toBe(second); // an ordinary repeat again once the relaunch is over
   });
 
+  // Documented gap (docs/PROGRESS.md, #326): overlapping relaunches are not joined as on Android; on node the FIRST TO LAUNCH wins.
+  it('two overlapping relaunches: the one that launches first (the later call) builds, the other is its repeat and both resolve to that client', async () => {
+    launch('tok-1', opts());
+    const a = relaunch(opts({ maxRecordingTime: 15 }));
+    const b = relaunch(opts({ maxRecordingTime: 30 }));
+    const [ra, rb] = await Promise.all([a, b]);
+    live.push(ra, rb);
+    expect(ra).toBe(rb);
+    expect(rb.getLaunchOptions()[BugseeOption.Duration]).toBe(30);
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+  });
+
   it('launch(undefined) during the relaunch stop drain takes the relaunch-in-progress path, not the disabled client (#326)', async () => {
     const first = launch('tok-1', opts());
     const plainError = vi.fn();
