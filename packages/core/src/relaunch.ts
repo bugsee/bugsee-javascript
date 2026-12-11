@@ -4,6 +4,7 @@ import {
   getCarrier,
   getCarrierClient,
   getCarrierPendingLaunch,
+  getForeignCarrierRelaunchClaim,
   openCarrierRelaunchClaim,
   RELAUNCH_KEPT_OPTIONS,
   runOwnRelaunchLaunch,
@@ -11,6 +12,24 @@ import {
 } from './carrier';
 
 export { RELAUNCH_KEPT_OPTIONS };
+
+/**
+ * What a SYNCHRONOUS plain `launch()` tells `onError` when it is made while a `relaunch()` is replacing the client (#326). Shared by every
+ * synchronous platform, so the wording is one place. The handle it returns is the client being stopped: it records nothing.
+ */
+export const LAUNCH_DURING_RELAUNCH_MESSAGE =
+  "Bugsee.launch() was called while relaunch() is replacing the client: this call and its options are IGNORED (the relaunch's options apply). " +
+  'The client returned here is the one being stopped and will not record (logException() and upload() on it are dropped): ' +
+  'use the client relaunch() resolves to, or the static API of the umbrella package';
+
+/**
+ * The client a relaunch is stopping, when a plain launch arrives while the relaunch owns the slot and no client is registered (the stop
+ * freed it). `undefined` otherwise (no relaunch in progress, a client present, the relaunch's own launch, or nothing was running).
+ */
+export function clientBeingRelaunched<Client>(carrier?: object): Client | undefined {
+  if (getCarrierClient(carrier) !== undefined) return undefined;
+  return getForeignCarrierRelaunchClaim(carrier)?.previous as Client | undefined;
+}
 
 /** How long `relaunch()` waits for the previous client to drain (and for an in-flight launch to finish). */
 const DEFAULT_RELAUNCH_STOP_TIMEOUT_MS = 5000;

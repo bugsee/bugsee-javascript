@@ -12,6 +12,7 @@ import {
   asInternalClient,
   BlackoutToken,
   CaptureStoreToken,
+  clientBeingRelaunched,
   createDisabledClientForMissingToken,
   createDiskPressure,
   createSystemClock,
@@ -380,7 +381,10 @@ export function launchMain(appToken: string, rawOptions: LaunchMainOptions): Bug
   // first would rebind the shared trackers' onError/scheduler and tear down the live launch's timer and listener. So a
   // repeat is detected up front (the carrier already holds a client, exactly `launchCore`'s own test) and touches
   // nothing.
-  const repeat = getCarrierClient(nodeOptions.carrier) !== undefined;
+  // A launch made while a relaunch is replacing the client (the stop freed the slot) is a repeat too: node hands it the stopping client back.
+  const repeat =
+    getCarrierClient(nodeOptions.carrier) !== undefined ||
+    clientBeingRelaunched(nodeOptions.carrier) !== undefined;
   const tracker =
     app !== undefined && !repeat
       ? electronProcessTrackerFor(

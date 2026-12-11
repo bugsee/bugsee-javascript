@@ -36,6 +36,7 @@ import {
   type Clock,
   COMMON_OPTION_DEFINITIONS,
   clearCarrierClient,
+  clientBeingRelaunched,
   createBugseeApi,
   createBundleUploader,
   createClient,
@@ -50,10 +51,10 @@ import {
   FAIL_CLOSED_BOOLEAN_OPTION,
   getCarrierClient,
   getCarrierStatus,
-  getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getServiceManifests,
   type HttpTransport,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
   LifecycleEvents,
   type LifecycleEventsListener,
   type OptionDefinition,
@@ -260,7 +261,8 @@ export type Bugsee = BugseeClient;
 const internalTagged = (transport: HttpTransport): HttpTransport =>
   withTransportHeaders(transport, { 'x-bugsee-internal': '1' });
 
-/** Launch the Bugsee worker SDK. A per-worker singleton (a repeat call is ignored). Returns the started client. */
+/** Launch the Bugsee worker SDK. A per-worker singleton (a repeat call is ignored). Returns the started client.
+ * A `launch()` made WHILE `relaunch()` is replacing the client (during its stop drain) is ignored and its options are dropped; the relaunch's options apply. This function is synchronous and cannot wait, so it returns the client being stopped, which will not record (`logException()` and `upload()` on it are dropped), and tells `onError` so. Use the client `relaunch()` resolves to, or the umbrella's static API. */
 export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions = {}): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
@@ -281,10 +283,14 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
   const scope = options.globalScope ?? (globalThis as { self?: WindowEvents }).self;
 
   // A relaunch in progress owns the slot while the old client drains (#326): a synchronous launch cannot wait for it, so it gets
-  // the client being replaced back as the ignored repeat, and the relaunch's own options apply (Android refuses such a launch).
-  const alreadyLaunched =
-    getCarrierClient<Bugsee>(carrier) ??
-    (getForeignCarrierRelaunchClaim(carrier)?.previous as Bugsee | undefined);
+  // the client being replaced back (it records nothing) with its own message, and the relaunch's options apply (Android refuses
+  // such a launch).
+  const replaced = clientBeingRelaunched<Bugsee>(carrier);
+  if (replaced !== undefined) {
+    options.onError?.(new Error(LAUNCH_DURING_RELAUNCH_MESSAGE));
+    return replaced;
+  }
+  const alreadyLaunched = getCarrierClient<Bugsee>(carrier);
   if (alreadyLaunched !== undefined) {
     options.onError?.(
       new Error('Bugsee.launch() called more than once in this worker; the repeat call is ignored'),

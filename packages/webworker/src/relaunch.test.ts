@@ -5,6 +5,7 @@ import {
   getProcessStatus,
   type HttpResponse,
   type HttpTransport,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
 } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type Bugsee, type BugseeWorkerLaunchOptions, launch } from './launch';
@@ -60,7 +61,7 @@ describe('webworker relaunch', () => {
     const plain = launch('tok', { ...opts(carrier), onError: plainError });
     expect(plain).toBe(first); // the client being replaced, handed back as the ignored repeat
     expect(plainError).toHaveBeenCalledTimes(1);
-    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    expect((plainError.mock.calls[0]?.[0] as Error).message).toBe(LAUNCH_DURING_RELAUNCH_MESSAGE);
     const second = await relaunching;
     live.push(second);
     expect(second).not.toBe(first);

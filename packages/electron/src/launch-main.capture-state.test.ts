@@ -3,6 +3,7 @@ import {
   BlackoutToken,
   CaptureStoreToken,
   createBlackoutState,
+  openCarrierRelaunchClaim,
   setCarrierClient,
 } from '@bugsee/core';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
@@ -145,6 +146,23 @@ describe('launchMain — the capture trace producer (C7)', () => {
     });
     expect(repeat.options.systemTraceProducers).toBeUndefined();
     expect(repeat.options.diskPressure).toBeUndefined();
+  });
+
+  it('is not built on a launch made during a relaunch drain either (the carrier slot is empty, but the call is a repeat) (#326)', () => {
+    const carrier = {};
+    const { claim, release } = openCarrierRelaunchClaim(carrier);
+    claim.previous = fakeLaunch().client; // the client being stopped, the slot itself already freed
+    const repeat = fakeLaunch({ internals: false });
+    launchMain('tok', {
+      ipcMain,
+      launch: repeat.launch,
+      carrier,
+      captureDiskSpace: true,
+      video: { source: source() },
+    });
+    expect(repeat.options.systemTraceProducers).toBeUndefined();
+    expect(repeat.options.diskPressure).toBeUndefined();
+    release();
   });
 
   it('writes nothing after stop (the controller is down: no new claim)', async () => {

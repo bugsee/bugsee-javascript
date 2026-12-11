@@ -358,7 +358,13 @@ export {
   rejectionOf,
   unlocatedRejectionLine,
 } from './rejection';
-export { RELAUNCH_KEPT_OPTIONS, relaunchHost, relaunchWith } from './relaunch';
+export {
+  clientBeingRelaunched,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
+  RELAUNCH_KEPT_OPTIONS,
+  relaunchHost,
+  relaunchWith,
+} from './relaunch';
 export type { IgnoreErrorRule } from './report-ignore';
 export {
   legacyMarkerKey,

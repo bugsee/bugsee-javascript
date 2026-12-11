@@ -10,6 +10,7 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   type HttpTransport,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
   LifecycleEvents,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
@@ -402,7 +403,7 @@ describe('relaunch', () => {
     const plain = launch('tok-1', opts({ maxRecordingTime: 30, onError: plainError }));
     expect(plain).toBe(first); // the client being replaced, handed back as the ignored repeat
     expect(plainError).toHaveBeenCalledTimes(1);
-    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    expect((plainError.mock.calls[0]?.[0] as Error).message).toBe(LAUNCH_DURING_RELAUNCH_MESSAGE);
     const second = await relaunching;
     live.push(second);
     expect(second).not.toBe(first);

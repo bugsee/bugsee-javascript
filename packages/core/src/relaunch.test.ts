@@ -2,11 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   getCarrier,
   getForeignCarrierRelaunchClaim,
+  openCarrierRelaunchClaim,
+  runOwnRelaunchLaunch,
   setCarrierClient,
   setCarrierLastLaunch,
   setCarrierPendingLaunch,
 } from './carrier';
-import { RELAUNCH_KEPT_OPTIONS, relaunchHost, relaunchWith } from './relaunch';
+import {
+  clientBeingRelaunched,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
+  RELAUNCH_KEPT_OPTIONS,
+  relaunchHost,
+  relaunchWith,
+} from './relaunch';
 
 describe('relaunchWith', () => {
   it('rejects when nothing was ever launched', async () => {
@@ -711,5 +719,36 @@ describe('relaunchWith — the claim a plain launch defers to (#326)', () => {
       ),
     ).rejects.toThrow('launch failed');
     expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+  });
+});
+
+describe('launch during a relaunch: what a synchronous plain launch is told and handed (#326)', () => {
+  it('the message says a relaunch is in progress, that this call is ignored, that the handle is the stopping client and what to use', () => {
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('relaunch() is replacing the client');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('IGNORED');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('being stopped');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('will not record');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('relaunch() resolves to');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('static API');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).not.toContain('more than once');
+  });
+
+  it('clientBeingRelaunched: the stopping client while a relaunch owns an empty slot, otherwise undefined', () => {
+    const g = {};
+    expect(clientBeingRelaunched(g)).toBeUndefined(); // no relaunch
+    const old = { stop: vi.fn() };
+    const { claim, release } = openCarrierRelaunchClaim(g);
+    expect(clientBeingRelaunched(g)).toBeUndefined(); // nothing was running
+    claim.previous = old;
+    expect(clientBeingRelaunched(g)).toBe(old);
+    expect(runOwnRelaunchLaunch(g, () => clientBeingRelaunched(g))).toBeUndefined(); // the relaunch's own launch
+    const fresh = { stop: vi.fn() };
+    setCarrierClient(fresh, g);
+    expect(clientBeingRelaunched(g)).toBeUndefined(); // a client holds the slot: an ordinary repeat
+    release();
+  });
+
+  it('defaults to the real carrier', () => {
+    expect(clientBeingRelaunched()).toBeUndefined();
   });
 });

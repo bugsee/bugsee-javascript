@@ -32,6 +32,7 @@ import {
   type Clock,
   COMMON_OPTION_DEFINITIONS,
   clearCarrierClient,
+  clientBeingRelaunched,
   composeFrameEnrichers,
   createBugseeApi,
   createBundleUploader,
@@ -50,11 +51,11 @@ import {
   defineService,
   getCarrierClient,
   getCarrierStatus,
-  getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
   type HttpTransport,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
   LifecycleEvents,
   type LifecycleEventsListener,
   type NativeCrashSource,
@@ -747,10 +748,14 @@ function buildLaunch(
   // the process Carrier), warn and return it rather than building a second client / second handler set.
   const carrier = options.carrier;
   // A relaunch in progress owns the slot while the old client drains (#326): a synchronous launch cannot wait for it, so it gets
-  // the client being replaced back as the ignored repeat, and the relaunch's own options apply (Android refuses such a launch).
-  const alreadyLaunched =
-    getCarrierClient<Bugsee>(carrier) ??
-    (getForeignCarrierRelaunchClaim(carrier)?.previous as Bugsee | undefined);
+  // the client being replaced back (it records nothing) with its own message, and the relaunch's options apply (Android refuses
+  // such a launch).
+  const replaced = clientBeingRelaunched<Bugsee>(carrier);
+  if (replaced !== undefined) {
+    options.onError?.(new Error(LAUNCH_DURING_RELAUNCH_MESSAGE));
+    return { client: replaced, internals: undefined };
+  }
+  const alreadyLaunched = getCarrierClient<Bugsee>(carrier);
   if (alreadyLaunched !== undefined) {
     options.onError?.(
       new Error(
@@ -1822,6 +1827,10 @@ export function relaunch(givenOptions?: BugseeLaunchOptions): Promise<Bugsee> {
 // The public composition root: the launched client. Equivalent to `launchCore(...).client` — `launchCore`
 // additionally surfaces the internal wiring (`LaunchInternals`) the `bugsee` umbrella uses to wire
 // on-by-default extensions; bare `@bugsee/node` callers use this and never see the internals.
+/**
+ * Launch the Node SDK. A per-process singleton (a repeat call is ignored). Returns the started client.
+ * A `launch()` made WHILE `relaunch()` is replacing the client (during its stop drain) is ignored and its options are dropped; the relaunch's options apply. This function is synchronous and cannot wait, so it returns the client being stopped, which will not record (`logException()` and `upload()` on it are dropped), and tells `onError` so. Use the client `relaunch()` resolves to, or the umbrella's static API.
+ */
 export function launch(appToken: string, options: BugseeLaunchOptions = {}): Bugsee {
   return launchCore(appToken, options).client;
 }

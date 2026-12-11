@@ -11,6 +11,7 @@ import {
   relaunch as umbrellaRelaunch,
 } from '@bugsee/bugsee';
 import {
+  clientBeingRelaunched,
   getCarrier,
   getCarrierClient,
   getCarrierPendingLaunch,
@@ -228,8 +229,8 @@ export async function registerClient(
     options,
     () => options.carrier ?? globalThis, // the carrier the launch would look at
     (host) =>
-      // a client already live there: core ignores this call
-      getCarrierClient(host) !== undefined
+      // a client already live there, or one a relaunch is stopping (the stop freed the slot): core ignores this call
+      getCarrierClient(host) !== undefined || clientBeingRelaunched(host) !== undefined
         ? { base: recordedBy(host), repeat: true }
         : { base: {}, repeat: false },
     () => launch(appToken, options),
