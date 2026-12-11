@@ -1,19 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CrashJson } from './crash';
 import {
+  attributesSettled,
+  carryAttributeDecision,
   createReportingRequest,
   describeNonRequest,
   generateReportId,
   hasDefaultSeverity,
   isReportId,
   MAX_REPORT_LIST,
+  MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH,
+  MAX_WITHHELD_ATTRIBUTE_KEYS,
   neutralizeRequest,
   parseSeverityName,
   type ReportingTriggerType,
+  readAttributeKeyList,
+  removedAttributes,
   requestProblems,
   requestSkeleton,
+  settleAttributes,
   thrownValueOf,
   unassemblableProblems,
+  withheldAttributes,
+  withholdAttributes,
 } from './reporting';
 
 // Round 18: `Array.isArray` throws on a revoked Proxy, `Object.getPrototypeOf` on a Proxy whose trap throws. Every predicate the report
@@ -949,5 +958,99 @@ describe('thrownValueOf', () => {
   it('keeps a primitive thrown value too', () => {
     const request = createReportingRequest({ source: { type: 'crash' }, thrown: 'boom' });
     expect(thrownValueOf(request)).toBe('boom');
+  });
+});
+
+describe('the attribute decision a request carries (handlers saw the global attributes)', () => {
+  const request = () => createReportingRequest({ source: { type: 'error' }, summary: 's' });
+
+  it('a request with no decision: not settled, nothing withheld, nothing removed', () => {
+    const r = request();
+    expect(attributesSettled(r)).toBe(false);
+    expect(withheldAttributes(r)).toEqual([]);
+    expect(removedAttributes(r)).toEqual([]);
+  });
+
+  it('removed = shown and no longer present; present, empty-shown and unreadable ones claim nothing', () => {
+    const r = request();
+    r.report.attributes.a = 1;
+    r.report.attributes.b = 2;
+    settleAttributes(r, ['a', 'b', 'c']);
+    expect(removedAttributes(r)).toEqual(['c']);
+    delete r.report.attributes.a;
+    expect(removedAttributes(r)).toEqual(['a', 'c']);
+    (r.report as unknown as Record<string, unknown>).attributes = undefined;
+    expect(removedAttributes(r)).toEqual(['a', 'b', 'c']);
+    (r.report as unknown as Record<string, unknown>).attributes = ['list'];
+    expect(removedAttributes(r)).toEqual(['a', 'b', 'c']);
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    (r.report as unknown as Record<string, unknown>).attributes = proxy;
+    expect(removedAttributes(r)).toEqual([]);
+    const empty = request();
+    settleAttributes(empty, []);
+    expect(removedAttributes(empty)).toEqual([]);
+  });
+
+  it('the removed list is bounded: a key over the length limit is left out, the list stops at the count limit', () => {
+    const r = request();
+    const keys = Array.from({ length: MAX_WITHHELD_ATTRIBUTE_KEYS + 50 }, (_, i) => `k${i}`);
+    settleAttributes(r, [...keys, 'x'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH + 1)]);
+    const removed = removedAttributes(r);
+    expect(removed).toHaveLength(MAX_WITHHELD_ATTRIBUTE_KEYS);
+    expect(removed[0]).toBe('k0');
+    const long = request();
+    settleAttributes(long, [
+      'x'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH + 1),
+      'y'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH),
+    ]);
+    expect(removedAttributes(long)).toEqual(['y'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH)]);
+  });
+
+  it('readAttributeKeyList accepts a bounded list of strings and ignores anything else', () => {
+    expect(readAttributeKeyList(['a', 'b'])).toEqual(['a', 'b']);
+    expect(readAttributeKeyList([])).toEqual([]);
+    for (const bad of [
+      undefined,
+      null,
+      'a',
+      { 0: 'a', length: 1 },
+      [1],
+      ['a', null],
+      Array.from({ length: MAX_WITHHELD_ATTRIBUTE_KEYS + 1 }, () => 'k'),
+      ['x'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH + 1)],
+    ]) {
+      expect(readAttributeKeyList(bad)).toBeUndefined();
+    }
+    expect(
+      readAttributeKeyList(Array.from({ length: MAX_WITHHELD_ATTRIBUTE_KEYS }, () => 'k')),
+    ).toHaveLength(MAX_WITHHELD_ATTRIBUTE_KEYS);
+  });
+
+  it('withholding keeps the settled mark and the shown keys, and settling keeps what was withheld', () => {
+    const r = request();
+    withholdAttributes(r, ['w']);
+    expect(attributesSettled(r)).toBe(false);
+    settleAttributes(r, ['a']);
+    expect(withheldAttributes(r)).toEqual(['w']);
+    withholdAttributes(r, ['v']);
+    expect(attributesSettled(r)).toBe(true);
+    expect(withheldAttributes(r)).toEqual(['v']);
+    r.report.attributes.z = 1;
+    expect(removedAttributes(r)).toEqual(['a']);
+  });
+
+  it('a copy carries the whole decision; carrying from an undecided request changes nothing', () => {
+    const from = request();
+    settleAttributes(from, ['a']);
+    withholdAttributes(from, ['w']);
+    const to = request();
+    carryAttributeDecision(from, to);
+    expect(attributesSettled(to)).toBe(true);
+    expect(withheldAttributes(to)).toEqual(['w']);
+    expect(removedAttributes(to)).toEqual(['a']);
+    const other = request();
+    carryAttributeDecision(request(), other);
+    expect(attributesSettled(other)).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { EMAIL_ADDRESS } from './email';
+import { ROUTE_EMAIL_ADDRESS } from './email';
 import { sanitizeLocationUrl, TRUNCATED_URL_MARKER } from './location-url';
 import { REDACTED_URL_ENCODED } from './sensitive';
 
@@ -133,7 +133,7 @@ function withoutPersonalData(route: string): string {
   return route
     .replace(USERINFO_URL, '$1//')
     .replace(USERINFO_BARE, '')
-    .replace(EMAIL_ADDRESS, REDACTED_URL_ENCODED);
+    .replace(ROUTE_EMAIL_ADDRESS, REDACTED_URL_ENCODED);
 }
 
 /**

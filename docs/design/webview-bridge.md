@@ -105,7 +105,10 @@ detection, user-input, viewtree, `@bugsee/performance`) and **replaces the stora
   "o": 1719000000000,         // performance.timeOrigin (also sent in hello)
   "tr": { "t": "<traceId>", "s": "<spanId>" },  // optional trace join (FE↔native↔backend)
   "red": false,      // redaction provenance: did a JS filter pass run? (D3)
-  // report trigger only, optional: "as": 1  // a JS report handler decided report.attributes (it holds the WebView's global attributes; a key it deleted stays deleted) -> native adds none of its own; absent -> native adds its own under them (#337)
+  // report trigger only, optional: "ad": ["secret"]  // the global attributes a JS report handler REMOVED (names it was shown in
+  //   p.report.attributes and took out; <= 1000 names, <= 256 chars each): native does not add its own global attribute of those names back.
+  //   Native adds the rest of its globals, and ITS value WINS over the page's of the same name. TRUST BOUNDARY: p.report.attributes are the
+  //   page's (the WebView may host remote content), a lower layer than the app's native attributes, never able to override them (#337).
   "p": { ... } }     // the entry's payload INLINE as a JSON value (serialize ONCE on JS, ONE parse on native) — see below
 ```
 

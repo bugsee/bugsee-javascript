@@ -152,6 +152,7 @@ import { createReportIgnorer, type IgnoreErrorRule, isFilterableReport } from '.
 import type { ReportMarkerStore } from './report-marker-store';
 import {
   attributesSettled,
+  carryAttributeDecision,
   createReportingRequest,
   describeNonRequest,
   emailSettled,
@@ -169,6 +170,7 @@ import {
   settleLists,
   thrownValueOf,
   unassemblableProblems,
+  withheldAttributes,
 } from './reporting';
 import {
   type ContextProvider,
@@ -1300,7 +1302,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (!submittedRequests.has(request)) return request;
     const copy = resubmissionOf(request);
     if (emailSettled(request)) settleEmail(copy); // the copy keeps the email decision (#335)
-    if (attributesSettled(request)) settleAttributes(copy); // and the attributes the handlers saw
+    carryAttributeDecision(request, copy); // and what the handlers decided about the attributes
     if (descriptionsBeforeNote.has(request)) {
       copy.report.description = descriptionsBeforeNote.get(request);
     }
@@ -1362,6 +1364,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   };
   const derivedAtSubmit = new WeakSet<ReportingRequest>();
   const upgrading = new WeakSet<ReportingRequest>(); // an upgrade decision is open (its filters are running)
+  /** `attributes` without the keys in `keys`. */
+  const without = <V>(
+    attributes: Record<string, V>,
+    keys: readonly string[],
+  ): Record<string, V> => {
+    if (keys.length === 0) return attributes;
+    const omit = new Set(keys);
+    return ObjectFromEntries(ObjectEntries(attributes).filter(([key]) => !omit.has(key)));
+  };
   const liveIdentity = (): ReportIdentity => ({ attributes: environment.getAllAttributes() });
   /** The request context assembly reads (its id, trace and attributes) without its user: that is the report's email already. */
   const withoutUser = ({
@@ -2115,23 +2126,33 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
    * is sent the old way (assembly adds the layers). `settle` false (a forwarding client with no handler): merged, not marked, so the
    * receiving side still adds its own global attributes under them.
    */
-  const populateAttributes = (request: ReportingRequest, settle: boolean): void => {
+  const populateAttributes = (request: ReportingRequest): void => {
     try {
       if (attributesSettled(request)) return;
-      const own: unknown = request.report.attributes;
-      if (typeof own !== 'object' || own === null || ArrayIsArray(own)) return;
+      let own: Record<string, unknown>;
+      let owned: Set<string>;
+      try {
+        const attributes: unknown = request.report.attributes;
+        if (typeof attributes !== 'object' || attributes === null || ArrayIsArray(attributes))
+          return;
+        // A frozen or sealed object cannot take them: the old way (assembly adds the layers), silently.
+        if (!ObjectIsExtensible(attributes)) return;
+        own = attributes as Record<string, unknown>;
+        owned = new Set(ObjectKeys(own)); // once: a rescan per global key was quadratic in the number of attributes
+      } catch {
+        return; // unreadable (a revoked Proxy): assembly tells it, once; the old way
+      }
       let context: Record<string, AttributeValue> | undefined;
       try {
         context = snapshotRequestContext(contextProvider?.getCurrent(), () => {})?.attributes;
       } catch {
         // a broken binding: the global attributes alone
       }
-      // A frozen or sealed object cannot take them: the old way (assembly adds the layers), silently.
-      if (!ObjectIsExtensible(own)) return;
       const below = { ...environment.getAllAttributes(), ...context };
-      const owned = new Set(ObjectKeys(own)); // once: a rescan per global key was quadratic in the number of attributes
+      // The receiving side of a forwarded report leaves out the global attributes the sender's handler removed.
+      const withheld = new Set(withheldAttributes(request));
       for (const key of ObjectKeys(below)) {
-        if (owned.has(key)) continue;
+        if (owned.has(key) || withheld.has(key)) continue;
         // defined as an own property: a `__proto__` attribute stays a key, never a prototype
         ObjectDefineProperty(own, key, {
           value: below[key],
@@ -2140,7 +2161,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           configurable: true,
         });
       }
-      if (settle) settleAttributes(request);
+      settleAttributes(request, ObjectKeys(own)); // what the handlers are shown
     } catch (error) {
       onErrorSafe(error);
     }
@@ -2161,7 +2182,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     // request it stands for (#335, else a forwarding renderer would let the receiver fill in the user a `before` removed). An email
     // `after` itself set needs no mark: a report that has one is never filled in.
     if (sent !== request && emailSettled(request)) settleEmail(sent);
-    if (sent !== request && attributesSettled(request)) settleAttributes(sent); // the forwarded copy carries it over the wire
+    if (sent !== request) carryAttributeDecision(request, sent); // the forwarded copy carries the attribute decision over the wire
     return sent;
   };
   const runAfterHandler = (
@@ -2232,7 +2253,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     const result = filterReport(request, admit, prefillEmail, probe);
     if (result !== null) settleDecidedEmail(probe, result);
     // The handlers were shown the attributes (`populateAttributes` marked `request`): what is returned stands for them, a copy included.
-    if (result !== null && attributesSettled(request)) settleAttributes(result);
+    if (result !== null) carryAttributeDecision(request, result);
     return result;
   };
   const filterReport = (
@@ -2265,10 +2286,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     const before = reportHook('before');
     const hasHandler = before != null || reportHook('after') != null;
     // A forwarding client (an Electron renderer, a WebView) carries its own global attributes in the report even with no handler, so a
-    // `setAttribute` there never silently vanishes; it SETTLES them only when a handler decided them, since the receiving side
-    // otherwise adds its own globals below (see `attributesSettled` on the wire).
-    if (hasHandler || options.triggerPipeline !== undefined)
-      populateAttributes(request, hasHandler);
+    // `setAttribute` there never silently vanishes. What its handlers REMOVED crosses the wire (`removedAttributes`) so the receiving side
+    // does not add its own global attribute of that name back; the rest of the receiver's globals are added under the report's.
+    if (hasHandler || options.triggerPipeline !== undefined) populateAttributes(request);
     if (before == null) {
       commit?.();
       return request;
@@ -2581,7 +2601,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         },
       };
       read = true;
-      if (attributesSettled(taken)) settleAttributes(candidate); // the error's `before` decided the attributes: a key it deleted stays deleted
+      carryAttributeDecision(taken, candidate); // the error's `before` decided the attributes: a key it deleted stays deleted
       // A fresh object, so the default-severity stamp does not re-apply: the severity is settled above. Not asked of flood
       // control (the one report already spent its budget when an adapter's `detected` logException filed it; the application's own
       // logException is its data and needs none) and the email is not filled in
@@ -2624,6 +2644,14 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       write(taken as unknown as Record<string, unknown>, 'source', accepted.source);
       // The handler whose `before` accepted the crash is the one whose `after` runs at assembly (none, if it has none).
       reportAfter.set(taken, reportHook('after') ?? noAfter);
+      // A handler installed AFTER the error was logged decided the crash's attributes (the global ones merged into the copy, what it deleted
+      // gone): the report they now sit on adds neither layer again, from its submit-time snapshot either, and the marker says so.
+      if (attributesSettled(accepted) && !attributesSettled(taken)) {
+        carryAttributeDecision(accepted, taken);
+        reportIdentity.set(taken, { attributes: {} });
+        const context = reportContexts.get(taken);
+        if (context !== undefined) reportContexts.set(taken, { ...context, attributes: {} });
+      }
       rewriteMarker(taken);
       return true;
     } catch (error) {
@@ -2728,13 +2756,24 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     if (contextProblems.length > 0) onErrorSafe(new Error(contextProblems.join('; ')));
     // A request whose `report.attributes` already hold the global and context layers (`populateAttributes`) adds neither again.
     const settled = attributesSettled(handled);
+    // A forwarded report's sender removed some global attributes (`withholdAttributes`): the receiver's of those names are not added.
+    const withheld = withheldAttributes(handled);
     if (captured !== undefined) {
-      reportContexts.set(handled, settled ? { ...captured, attributes: {} } : captured);
+      reportContexts.set(
+        handled,
+        settled
+          ? { ...captured, attributes: {} }
+          : captured.attributes === undefined
+            ? captured
+            : { ...captured, attributes: without(captured.attributes, withheld) },
+      );
     }
     // Snapshot the global identity NOW, for the same reason and in the same turn as the context above.
     // The marker and the bundle read this ONE snapshot, so a recovered report and a live upload of the
     // same incident can never disagree.
-    const identity = settled ? { attributes: {} } : liveIdentity();
+    const identity = settled
+      ? { attributes: {} }
+      : { attributes: without(liveIdentity().attributes, withheld) };
     reportIdentity.set(handled, identity);
     const submittedAfter = reportHook('after');
     if (submittedAfter !== undefined) {

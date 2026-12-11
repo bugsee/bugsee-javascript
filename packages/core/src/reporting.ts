@@ -828,23 +828,116 @@ export function emailSettled(request: ReportingRequest): boolean {
   return settledEmail.has(request);
 }
 
-// Requests whose `report.attributes` already hold the global (and request-context) attributes, merged in before the handlers ran (Android
-// copies them into the report first): a key a handler removed from them must stay removed, so assembly does not add the layers again.
-const settledAttributes = sharedRegistry('settledAttributes', () => new WeakSet<object>());
+// What the report handlers decided about a request's attributes. A request whose `report.attributes` already hold the global and
+// request-context attributes (`settled`: Android copies the global attributes into the report before its handlers run) adds neither layer
+// again at assembly, so a key a handler removed stays removed. `shown` is every key the handlers were shown (the merged attributes);
+// `removedAttributes` is what of it they took out, which a forwarding client (an Electron renderer, a WebView) sends to the receiving side so
+// IT does not add its own global attribute of that name back. `withheld` is that list on the receiving side: its global attributes of those
+// names are not added. Out-of-band, like the email mark; carried to the copies a request becomes (`carryAttributeDecision`).
+interface AttributeDecision {
+  readonly settled: boolean;
+  readonly shown: readonly string[];
+  readonly withheld: readonly string[];
+}
+const attributeDecisions = sharedRegistry(
+  'attributeDecisions',
+  () => new WeakMap<object, AttributeDecision>(),
+);
+const NO_KEYS: readonly string[] = [];
+
+/** The most keys a forwarded removed-attributes list carries (a longer list is cut: the cut keys are not withheld on the other side). */
+export const MAX_WITHHELD_ATTRIBUTE_KEYS = 1000;
+/** The longest key a forwarded removed-attributes list carries (a longer key is left out of it). */
+export const MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH = 256;
 
 /**
  * Mark `request` as one whose `report.attributes` already carry the global and request-context attributes (the handlers saw them and
- * decided what stays): assembly adds neither layer again. Returns it.
+ * decided what stays): assembly adds neither layer again. `shown`: the keys the handlers were shown. Returns it.
  * @internal
  */
-export function settleAttributes<T extends ReportingRequest>(request: T): T {
-  settledAttributes.add(request);
+export function settleAttributes<T extends ReportingRequest>(
+  request: T,
+  shown: readonly string[] = NO_KEYS,
+): T {
+  attributeDecisions.set(request, {
+    settled: true,
+    shown,
+    withheld: attributeDecisions.get(request)?.withheld ?? NO_KEYS,
+  });
   return request;
 }
 
 /** Whether {@link settleAttributes} marked `request`. @internal */
 export function attributesSettled(request: ReportingRequest): boolean {
-  return settledAttributes.has(request);
+  return attributeDecisions.get(request)?.settled === true;
+}
+
+/**
+ * Mark `request` as one whose global attributes of these names are NOT to be added (the renderer's handler removed them, see
+ * {@link removedAttributes}). Returns it. @internal
+ */
+export function withholdAttributes<T extends ReportingRequest>(
+  request: T,
+  keys: readonly string[],
+): T {
+  const decision = attributeDecisions.get(request);
+  attributeDecisions.set(request, {
+    settled: decision?.settled === true,
+    shown: decision?.shown ?? NO_KEYS,
+    withheld: keys,
+  });
+  return request;
+}
+
+/** The names of the global attributes {@link withholdAttributes} kept out of `request`. @internal */
+export function withheldAttributes(request: ReportingRequest): readonly string[] {
+  return attributeDecisions.get(request)?.withheld ?? NO_KEYS;
+}
+
+/**
+ * The keys the handlers were shown in `request.report.attributes` that are no longer there: what they REMOVED (deleted, or replaced the
+ * object). Bounded for the wire (count and key length), never throws; `[]` when no decision was made. @internal
+ */
+export function removedAttributes(request: ReportingRequest): string[] {
+  const shown = attributeDecisions.get(request)?.shown;
+  if (shown === undefined || shown.length === 0) return [];
+  let present: Set<string>;
+  try {
+    const attributes: unknown = request.report.attributes;
+    present = new Set(
+      typeof attributes === 'object' && attributes !== null && !ArrayIsArray(attributes)
+        ? ObjectKeys(attributes)
+        : [],
+    );
+  } catch {
+    return []; // unreadable: the report is neutralized elsewhere; nothing is claimed removed
+  }
+  const removed: string[] = [];
+  for (const key of shown) {
+    if (present.has(key) || key.length > MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH) continue;
+    if (removed.length >= MAX_WITHHELD_ATTRIBUTE_KEYS) break;
+    removed.push(key);
+  }
+  return removed;
+}
+
+/**
+ * A removed-attributes list read from the wire: the names, or `undefined` for a list that is not one (not an array, a name that is not a
+ * string, too many names, a name too long). Untrusted input (a renderer, a page): a malformed list is IGNORED, so the receiving side merges
+ * every global attribute (the behaviour without the list). @internal
+ */
+export function readAttributeKeyList(value: unknown): string[] | undefined {
+  if (!ArrayIsArray(value) || value.length > MAX_WITHHELD_ATTRIBUTE_KEYS) return undefined;
+  for (const key of value) {
+    if (typeof key !== 'string' || key.length > MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH) return undefined;
+  }
+  return value as string[];
+}
+
+/** `to` stands for `from` (a copy the request became): it carries what the handlers decided. @internal */
+export function carryAttributeDecision(from: ReportingRequest, to: ReportingRequest): void {
+  const decision = attributeDecisions.get(from);
+  if (decision !== undefined) attributeDecisions.set(to, decision);
 }
 
 /** True when the report's severity is the built-in per-type default, not one a caller asked for. */

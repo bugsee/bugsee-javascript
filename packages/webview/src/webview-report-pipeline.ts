@@ -1,7 +1,7 @@
 import {
-  attributesSettled,
   encodeRequestForMarker,
   type ReportingRequest,
+  removedAttributes,
   type UploadResult,
 } from '@bugsee/core';
 import { JSONStringify } from '@bugsee/util';
@@ -72,7 +72,7 @@ export function createWebViewReportPipeline(
             reportMessage({
               ...frame,
               seq: seq(),
-              attributesSettled: attributesSettled(request),
+              removedAttributes: removedAttributes(request),
             }),
           ),
         );

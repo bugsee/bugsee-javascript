@@ -1740,6 +1740,30 @@ describe('createClient — round 15: the upgrade and the forgotten claim, throug
     expect(manifest(bundles[0] as Bundle)).toEqual({ kept: 'k' });
   });
 
+  it('a handler installed AFTER the error was logged and BEFORE the crash upgrade decides the crash attributes for the one report', async () => {
+    const { client, crashOf, bundles } = realClient();
+    client.setAttribute('secret', 's3');
+    client.setAttribute('kept', 'k');
+    const error = new Error('logged, then a handler, then rethrown');
+    const pending = client.logException(error); // no handler yet: its submit-time snapshot holds `secret`
+    client.setReportHandler({
+      before: (request) => {
+        delete request.report.attributes.secret;
+        return request;
+      },
+    });
+    crashOf(error);
+    await pending;
+    await client.flush();
+    expect(bundles).toHaveLength(1);
+    const attrs = (
+      JSON.parse(
+        strFromU8(unzipSync(bundles[0]?.body as Uint8Array)['manifest.json'] as Uint8Array),
+      ) as { attrs: Record<string, unknown> }
+    ).attrs;
+    expect(attrs).toEqual({ kept: 'k' });
+  });
+
   it('a crash detected while the error bundle is being enqueued (assembled, not settled) is filed, never lost', async () => {
     let open: () => void = () => {};
     const gate = new Promise<void>((resolve) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMAIL_ADDRESS, redactEmails } from './email';
+import { EMAIL_ADDRESS, ROUTE_EMAIL_ADDRESS, redactEmails } from './email';
 import { REDACTED } from './sensitive';
 
 describe('redactEmails', () => {
@@ -54,6 +54,23 @@ describe('redactEmails', () => {
     ['see https://x.example.com/a?u=bob@example.com', 'see https://x.example.com/a?<redacted>'],
   ])('redacts an address next to, or inside the path or query of, a URL: %j', (raw, expected) => {
     expect(redactEmails(raw)).toBe(expected);
+  });
+
+  it.each([
+    [
+      'ftp://bob@corp.io:%3Credacted%3E@files.corp.io/x',
+      'ftp://<redacted>:%3Credacted%3E@files.corp.io/x',
+    ],
+    [
+      'https://alice%40example.com:%3Credacted%3E@host.com/',
+      'https://<redacted>:%3Credacted%3E@host.com/',
+    ],
+  ])('an e-mail address as the user name of a URL whose password was redacted is redacted, the host stays: %j', (raw, expected) => {
+    expect(redactEmails(raw)).toBe(expected);
+  });
+
+  it('the route pattern takes the whole segment, punctuation included', () => {
+    expect('/u/john(work)@example.com/x'.replace(ROUTE_EMAIL_ADDRESS, 'R')).toBe('/u/R/x');
   });
 
   it('is linear on a long run with no address', () => {

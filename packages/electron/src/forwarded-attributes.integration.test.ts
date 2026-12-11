@@ -61,8 +61,8 @@ function rendererSide(receive: (raw: string) => void) {
   return renderer;
 }
 
-describe('a forwarded report keeps the attributes its renderer settled', () => {
-  it('a key the renderer `before` deleted stays deleted: main does not add its own global attribute of that name back', async () => {
+describe('a forwarded report: what the renderer removed stays removed, main keeps adding its own globals', () => {
+  it("a key the renderer `before` deleted stays deleted though main sets it too; main's other globals are still added", async () => {
     const { main, receive, attrs } = mainSide();
     const renderer = rendererSide(receive);
     renderer.setAttribute('secret', 'renderer-secret');
@@ -75,12 +75,22 @@ describe('a forwarded report keeps the attributes its renderer settled', () => {
     });
     await renderer.logException(new Error('renderer error'));
     await main.flush();
-    // The renderer decided: main's `secret` and the rest of main's globals are not added.
-    expect(attrs()).toEqual({ kept: 'k' });
+    expect(attrs()).toEqual({ kept: 'k', main_only: 'm', shared: 'main' });
     await main.stop();
   });
 
-  it("with no handler the renderer's own globals reach the report, and main's go under them", async () => {
+  it('a renderer handler that removes nothing (a URL scrubber) does not cost main its globals', async () => {
+    const { main, receive, attrs } = mainSide();
+    const renderer = rendererSide(receive);
+    renderer.setAttribute('kept', 'k');
+    renderer.setReportHandler({ before: (request: ReportingRequest) => request });
+    await renderer.logException(new Error('renderer error'));
+    await main.flush();
+    expect(attrs()).toEqual({ secret: 'main-secret', main_only: 'm', shared: 'main', kept: 'k' });
+    await main.stop();
+  });
+
+  it("with no handler the renderer's own globals reach the report ABOVE main's of the same name, and main's others are added", async () => {
     const { main, receive, attrs } = mainSide();
     const renderer = rendererSide(receive);
     renderer.setAttribute('shared', 'renderer');
@@ -96,7 +106,7 @@ describe('a forwarded report keeps the attributes its renderer settled', () => {
     await main.stop();
   });
 
-  it("an OLDER renderer's envelope (no `as`): main adds its global attributes, as before", async () => {
+  it("an OLDER renderer's envelope (no `ad`): main adds its global attributes, as before", async () => {
     const { main, receive, attrs } = mainSide();
     receive(
       encodeReport(
@@ -118,7 +128,7 @@ describe('a forwarded report keeps the attributes its renderer settled', () => {
     await main.stop();
   });
 
-  it('the envelope flag is exactly `as: 1` and only when the renderer settled the attributes; read only as 1', async () => {
+  it('the envelope carries `ad` only when something was removed; a malformed list is ignored on decode', async () => {
     const posted: string[] = [];
     const pipeline = createElectronRendererReportPipeline({
       post: (raw) => posted.push(raw),
@@ -126,17 +136,49 @@ describe('a forwarded report keeps the attributes its renderer settled', () => {
     });
     const request = {
       source: { type: 'error', mechanism: 'programmatic' },
-      report: { id: 'r', type: 'error', labels: [], attributes: {}, signatures: [] },
+      report: { id: 'r', type: 'error', labels: [], attributes: { kept: 1 }, signatures: [] },
     } as unknown as ReportingRequest;
     expect(((await pipeline.report(request)) as UploadResult).ok).toBe(true);
-    expect(JSONParse(posted[0] as string)).not.toHaveProperty('as');
-    expect(decodeReport(posted[0] as string)?.attributesSettled).toBeUndefined();
-    settleAttributes(request);
+    expect(JSONParse(posted[0] as string)).not.toHaveProperty('ad');
+    expect(decodeReport(posted[0] as string)?.removedAttributes).toBeUndefined();
+    settleAttributes(request, ['kept', 'gone']);
     await pipeline.report(request);
-    expect(JSONParse(posted[1] as string).as).toBe(1);
-    expect(decodeReport(posted[1] as string)?.attributesSettled).toBe(true);
-    const other = JSONStringify({ ...JSONParse(posted[1] as string), as: true });
-    expect(decodeReport(other)?.attributesSettled).toBeUndefined();
-    expect('attributesSettled' in (decodeReport(encodeReport({}, {}, 1)) ?? {})).toBe(false);
+    expect(JSONParse(posted[1] as string).ad).toEqual(['gone']);
+    expect(decodeReport(posted[1] as string)?.removedAttributes).toEqual(['gone']);
+    const base = JSONParse(posted[1] as string);
+    for (const bad of [
+      'gone',
+      [1],
+      ['x'.repeat(257)],
+      Array.from({ length: 1001 }, () => 'k'),
+      null,
+      { 0: 'a' },
+    ]) {
+      expect(decodeReport(JSONStringify({ ...base, ad: bad }))?.removedAttributes).toBeUndefined();
+    }
+    expect(decodeReport(JSONStringify({ ...base, ad: [] }))?.removedAttributes).toBeUndefined();
+    expect('removedAttributes' in (decodeReport(encodeReport({}, {}, 1)) ?? {})).toBe(false);
+  });
+
+  it('a hostile `ad` does not stop main merging its globals', async () => {
+    const { main, receive, attrs } = mainSide();
+    const sent: string[] = [];
+    const pipeline = createElectronRendererReportPipeline({
+      post: (raw) => sent.push(raw),
+      canDeliver: () => true,
+    });
+    await pipeline.report({
+      source: { type: 'error', mechanism: 'programmatic' },
+      report: { id: 'r', type: 'error', labels: [], attributes: {}, signatures: [], summary: 's' },
+    } as unknown as ReportingRequest);
+    receive(
+      JSONStringify({
+        ...JSONParse(sent[0] as string),
+        ad: Array.from({ length: 5000 }, (_, i) => `k${i}`),
+      }),
+    );
+    await main.flush();
+    expect(attrs()).toEqual({ secret: 'main-secret', main_only: 'm', shared: 'main' });
+    await main.stop();
   });
 });

@@ -95,17 +95,18 @@ describe('createWebViewReportPipeline', () => {
     expect(m.find((x): x is ReportMessage => x.k === 'report')?.red).toBe(true);
   });
 
-  it('stamps `as: 1` on the report trigger only (not the crash entry) when a handler settled the attributes', async () => {
+  it('sends the removed global attributes as `ad` on the report trigger only (not the crash entry), when a handler removed some', async () => {
     const { bridge, msgs } = recordingBridge();
     const pipe = createWebViewReportPipeline(opts(bridge, true));
     await pipe.report(aRequest('plain'));
-    expect(msgs().find((x): x is ReportMessage => x.k === 'report')).not.toHaveProperty('as');
-    const settled = aRequest('settled');
-    settleAttributes(settled);
-    await pipe.report(settled);
+    expect(msgs().find((x): x is ReportMessage => x.k === 'report')).not.toHaveProperty('ad');
+    const decided = aRequest('decided');
+    decided.report.attributes.kept = 1;
+    settleAttributes(decided, ['kept', 'gone']);
+    await pipe.report(decided);
     const all = msgs();
-    expect(all.filter((x): x is ReportMessage => x.k === 'report')[1]?.as).toBe(1);
-    expect(all.filter((x): x is EntryMessage => x.k === 'entry')[1]).not.toHaveProperty('as');
+    expect(all.filter((x): x is ReportMessage => x.k === 'report')[1]?.ad).toEqual(['gone']);
+    expect(all.filter((x): x is EntryMessage => x.k === 'entry')[1]).not.toHaveProperty('ad');
   });
 
   it('defaults `red` to false when no redacted is injected (native redacts the report)', async () => {

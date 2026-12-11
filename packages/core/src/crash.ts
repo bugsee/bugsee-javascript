@@ -4,7 +4,7 @@
 // `applyDebugIds` primitives into that container. Runtime-portable: the runtime-specific stack parser +
 // debug-id registration global are injected seams (browser passes its multi-engine parser).
 
-import { type EnvironmentEnvelope, redactEmails } from '@bugsee/protocol';
+import { type EnvironmentEnvelope, redactEmails, sanitizeErrorMessage } from '@bugsee/protocol';
 import {
   JSONStringify,
   MathMax,
@@ -990,7 +990,7 @@ function renderThrowableUnbounded(value: unknown): string {
       if (engineTag(value) === '[object Response]') {
         const { status, statusText } = value as { status?: unknown; statusText?: unknown };
         if (typeof status === 'number') {
-          return `HTTP ${status}${typeof statusText === 'string' && statusText !== '' ? ` ${redactEmails(statusText)}` : ''}`;
+          return `HTTP ${status}${typeof statusText === 'string' && statusText !== '' ? ` ${redactEmails(sanitizeErrorMessage(statusText))}` : ''}`;
         }
       }
       // A circular or getter-throwing object must not take the report down with it. An empty `{}` / `[]` (a class instance whose fields

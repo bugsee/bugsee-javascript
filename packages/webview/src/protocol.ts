@@ -135,11 +135,12 @@ export interface ReportMessage {
   readonly o: number;
   readonly red: boolean;
   /**
-   * `1` when a JS report handler DECIDED the report's attributes: `p`'s `report.attributes` already holds the WebView's global attributes
-   * and what the handler removed stays removed, so native adds none of its own global attributes back. ABSENT when no handler ran
-   * (native adds its own under them) and from an older bridge. Only on the report trigger, as `es` is on Electron's report envelope.
+   * The global attributes a JS report handler REMOVED (keys it was shown in `p`'s `report.attributes` and took out): native does not add its
+   * own global attribute of those names back. At most 1000 names of at most 256 characters; ABSENT when none were removed and from an
+   * older bridge. Native adds the rest of its global attributes, and its own value WINS over the page's of the same name: `report.attributes`
+   * here are the page's (a lower layer), never able to override the app's native attributes (the page is not trusted like native code).
    */
-  readonly as?: 1;
+  readonly ad?: readonly string[];
   readonly tr?: TraceRef;
   /** The serialized report metadata (the `ReportingRequest`). */
   readonly p: string;
@@ -278,8 +279,8 @@ export function reportMessage(opts: {
   timeOrigin: number;
   payload: string;
   redacted: boolean;
-  /** A JS report handler decided the attributes (wire `as: 1`). */
-  attributesSettled?: boolean;
+  /** The global attributes a JS report handler removed (wire `ad`); omitted when empty. */
+  removedAttributes?: readonly string[];
   trace?: TraceRef;
 }): ReportMessage {
   return {
@@ -291,7 +292,9 @@ export function reportMessage(opts: {
     mono: opts.mono,
     o: opts.timeOrigin,
     red: opts.redacted,
-    ...(opts.attributesSettled === true ? { as: 1 as const } : {}),
+    ...(opts.removedAttributes !== undefined && opts.removedAttributes.length > 0
+      ? { ad: opts.removedAttributes }
+      : {}),
     ...(opts.trace !== undefined ? { tr: opts.trace } : {}),
     p: opts.payload,
   };

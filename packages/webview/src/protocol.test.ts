@@ -97,7 +97,7 @@ describe('reportMessage', () => {
     expect('tr' in m).toBe(false);
   });
 
-  it('`as: 1` is set only when attributesSettled is true', () => {
+  it('`ad` is set only for a non-empty removedAttributes', () => {
     const base = {
       type: 'crash' as const,
       seq: 1,
@@ -107,9 +107,9 @@ describe('reportMessage', () => {
       payload: 'p',
       redacted: false,
     };
-    expect(reportMessage({ ...base, attributesSettled: true }).as).toBe(1);
-    expect(reportMessage({ ...base, attributesSettled: false })).not.toHaveProperty('as');
-    expect(reportMessage(base)).not.toHaveProperty('as');
+    expect(reportMessage({ ...base, removedAttributes: ['a', 'b'] }).ad).toEqual(['a', 'b']);
+    expect(reportMessage({ ...base, removedAttributes: [] })).not.toHaveProperty('ad');
+    expect(reportMessage(base)).not.toHaveProperty('ad');
   });
 
   it('includes the trace join only when provided on a crash report', () => {

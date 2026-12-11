@@ -12,16 +12,27 @@ export const EMAIL_ADDRESS =
   /(?<![^\s/@:?#,;<>()[\]"'])[^\s/@:?#,;<>()[\]"']+(?:@|%40)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
 /**
- * A URL's `scheme://authority` (`https://alice:%3Credacted%3E@host.example.com`): protected, because the marker `sanitizeUrl` leaves in
- * userinfo reads as an address and redacting it would eat the host. Only the authority: an address in a URL's path or query, or glued
- * to a URL, is still an address. The lookbehind starts a scheme at the start of a run only (linear, like the address pattern).
+ * The e-mail rule for a ROUTE (`screen-names.ts`): the same address, but a local part runs from the previous whitespace, `/`, `@`, `:`,
+ * `?` or `#` and takes any other character, `(`, `[`, `'` and `,` included (`/u/john(work)@example.com`, `/u/o'brien@example.com`),
+ * so the whole segment goes, not the tail after a punctuation mark. GLOBAL, like {@link EMAIL_ADDRESS}.
  */
-const URL_AUTHORITY = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/?#]*/;
-const PROTECTED_OR_ADDRESS = new RegExp(`(${URL_AUTHORITY.source})|${EMAIL_ADDRESS.source}`, 'gu');
+export const ROUTE_EMAIL_ADDRESS =
+  /(?<![^\s/@:?#])[^\s/@:?#]+(?:@|%40)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
-/** `text` with every e-mail address replaced by `replacement` (the SDK's redaction marker by default), a URL's authority left alone. */
+/**
+ * What `sanitizeUrl` leaves where a URL's password was (`https://alice:%3Credacted%3E@host.example.com`) followed by the host: it reads as
+ * an address (`%3Credacted%3E@host.example.com`), and redacting it would eat the host. Only THAT: a user name that is an address
+ * (`ftp://bob@corp.io:%3Credacted%3E@files.corp.io`) is still redacted, as is one glued to or inside a URL.
+ */
+const PASSWORD_MARKER_AND_HOST = /%3Credacted%3E@[\p{L}\p{N}.-]+/u;
+const PROTECTED_OR_ADDRESS = new RegExp(
+  `(${PASSWORD_MARKER_AND_HOST.source})|${EMAIL_ADDRESS.source}`,
+  'gu',
+);
+
+/** `text` with every e-mail address replaced by `replacement` (the SDK's redaction marker by default), a redacted password's host left alone. */
 export function redactEmails(text: string, replacement: string = REDACTED): string {
-  return text.replace(PROTECTED_OR_ADDRESS, (match, url?: string) =>
-    url === undefined ? replacement : match,
+  return text.replace(PROTECTED_OR_ADDRESS, (match, kept?: string) =>
+    kept === undefined ? replacement : match,
   );
 }

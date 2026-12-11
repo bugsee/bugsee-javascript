@@ -256,6 +256,26 @@ describe('WebView bridge protocol conformance (the native-team reference spec)',
     rx.assertAllConform();
   });
 
+  it('a report handler that removes a global attribute: the trigger carries the schema-valid `ad` list, the attributes the page keeps', async () => {
+    const { client, rx } = track(boot({ reportTrigger: true }));
+    client.setAttribute('secret', 's');
+    client.setAttribute('kept', 'k');
+    client.setReportHandler({
+      before: (request) => {
+        delete request.report.attributes.secret;
+        return request;
+      },
+    });
+    await client.logException(new Error('conformance-attrs'));
+    const report = rx.byKind('report')[0] as {
+      ad?: string[];
+      p?: { report?: { attributes?: Record<string, unknown> } };
+    };
+    expect(report.ad).toEqual(['secret']);
+    expect(report.p?.report?.attributes).toEqual({ kept: 'k' });
+    rx.assertAllConform(); // `ad` is part of the schema: a non-array or an over-long name would be rejected
+  });
+
   it('streams a schema-valid secure message + answers the native snapshot pull (obscuring)', () => {
     const { rx } = track(boot());
     const input = document.createElement('input');

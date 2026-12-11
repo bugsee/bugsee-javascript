@@ -199,6 +199,15 @@ describe('sanitizeRoutePattern: credentials and personal data', () => {
     expect(sanitizeRoutePattern('/verify/alice@example.com/done')).toBe(`/verify/${R}/done`);
     expect(sanitizeRoutePattern('/u/a.b+c@x-y.co.uk')).toBe(`/u/${R}`);
   });
+
+  it.each([
+    '/u/john(work)@example.com',
+    '/u/x[1]@example.com',
+    "/u/o'brien@example.com",
+    '/u/last,first@example.com',
+  ])('redacts the WHOLE segment of an address with punctuation in its local part: %s', (route) => {
+    expect(sanitizeRoutePattern(route)).toBe(`/u/${R}`);
+  });
 });
 
 describe('sanitizeRoutePattern: a secret is never half-kept at the length limit', () => {

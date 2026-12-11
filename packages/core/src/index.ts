@@ -375,11 +375,14 @@ export {
 } from './report-marker-store';
 export {
   attributesSettled,
+  carryAttributeDecision,
   createReportingRequest,
   emailSettled,
   generateReportId,
   hasDefaultSeverity,
   isReportId,
+  MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH,
+  MAX_WITHHELD_ATTRIBUTE_KEYS,
   neutralizeRequest,
   parseSeverityName,
   type Report,
@@ -390,12 +393,16 @@ export {
   type ReportingSource,
   type ReportingTriggerType,
   type RequestSkeleton,
+  readAttributeKeyList,
+  removedAttributes,
   requestProblems,
   requestSkeleton,
   settleAttributes,
   settleEmail,
   thrownValueOf,
   unassemblableProblems,
+  withheldAttributes,
+  withholdAttributes,
 } from './reporting';
 export {
   type ContextProvider,

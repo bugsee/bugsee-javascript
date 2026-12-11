@@ -7,7 +7,9 @@ import {
   attributesSettled,
   createReportingRequest,
   type ReportingRequest,
+  removedAttributes,
   settleAttributes,
+  withholdAttributes,
 } from './reporting';
 import type { RequestContext } from './request-context';
 import type { Bundle, UploadPipeline } from './transport';
@@ -225,6 +227,8 @@ describe('ReportHandler sees and edits the global attributes', () => {
     expect(manifest.attrs).toEqual({ tier: 'gold' });
     // A frozen object is an ordinary case, not an internal error told with every report.
     if (_name === 'frozen' || _name === 'sealed') expect(onError).not.toHaveBeenCalled();
+    // A revoked object is told ONCE, by assembly (never a second time by the merge).
+    if (_name === 'a revoked object') expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('a request-context binding that throws leaves the global attributes alone', async () => {
@@ -417,32 +421,123 @@ describe('ReportHandler sees and edits the global attributes', () => {
       client.launch();
       if (handler !== undefined) client.setReportHandler(handler);
       client.setAttribute('tier', 'gold');
+      client.setAttribute('plan', 'pro');
       return { client, seen };
     };
 
-    it('with no handler: its own globals are carried in the report, NOT settled (the receiver adds its own under them)', async () => {
+    it('with no handler: its own globals are carried in the report and nothing is reported removed', async () => {
       const { client, seen } = forwarding();
       await client.logException(new Error('x'));
-      expect((seen[0] as ReportingRequest).report.attributes).toEqual({ tier: 'gold' });
-      expect(attributesSettled(seen[0] as ReportingRequest)).toBe(false);
+      expect((seen[0] as ReportingRequest).report.attributes).toEqual({
+        tier: 'gold',
+        plan: 'pro',
+      });
+      expect(removedAttributes(seen[0] as ReportingRequest)).toEqual([]);
     });
 
-    it('an ASYNC `after` makes the pipeline send a detached copy: it is settled too', async () => {
-      const { client, seen } = forwarding({ after: async () => {} });
+    it('a handler that only scrubs something else removes no attribute', async () => {
+      const { client, seen } = forwarding({ before: (request) => request });
       await client.logException(new Error('x'));
-      expect(attributesSettled(seen[0] as ReportingRequest)).toBe(true);
+      expect(removedAttributes(seen[0] as ReportingRequest)).toEqual([]);
     });
 
-    it('with a handler: settled, and what it removed stays removed', async () => {
-      const { client, seen } = forwarding({
+    it('the keys a handler deleted (or dropped with a replaced object, or a returned copy) are the removed ones', async () => {
+      const deleted = forwarding({
         before: (request) => {
           delete request.report.attributes.tier;
           return request;
         },
       });
+      await deleted.client.logException(new Error('x'));
+      expect(removedAttributes(deleted.seen[0] as ReportingRequest)).toEqual(['tier']);
+
+      const replaced = forwarding({
+        before: (request) => {
+          request.report.attributes = { plan: 'pro' };
+          return request;
+        },
+      });
+      await replaced.client.logException(new Error('x'));
+      expect(removedAttributes(replaced.seen[0] as ReportingRequest)).toEqual(['tier']);
+
+      const copied = forwarding({
+        before: (request) => {
+          const { plan: _p, ...rest } = request.report.attributes;
+          return { ...request, report: { ...request.report, attributes: rest } };
+        },
+      });
+      await copied.client.logException(new Error('x'));
+      expect(removedAttributes(copied.seen[0] as ReportingRequest)).toEqual(['plan']);
+    });
+
+    it('an ASYNC `after` makes the pipeline send a detached copy: what it removed before its first await is reported', async () => {
+      const { client, seen } = forwarding({
+        after: async (request) => {
+          delete request.report.attributes.plan;
+        },
+      });
       await client.logException(new Error('x'));
-      expect((seen[0] as ReportingRequest).report.attributes).toEqual({});
-      expect(attributesSettled(seen[0] as ReportingRequest)).toBe(true);
+      expect(removedAttributes(seen[0] as ReportingRequest)).toEqual(['plan']);
+    });
+  });
+
+  describe('a request whose sender withheld some global attributes (a forwarded report)', () => {
+    const fire = async (
+      withheld: string[] | undefined,
+      handler?: Parameters<ReturnType<typeof createClient>['setReportHandler']>[0],
+    ) => {
+      const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+      const client = createClient({
+        uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+        appToken: 'tok',
+        getEnvironment,
+        contextProvider: {
+          getCurrent: () => ({ contextId: 'c', attributes: { secret: 'ctx', other: 'o' } }),
+        },
+      });
+      let sink: ((request: ReportingRequest) => unknown) | undefined;
+      client.addDetectionProvider({
+        name: 'crash',
+        start: (_client: unknown, report: (request: ReportingRequest) => unknown) => {
+          sink = report;
+        },
+        stop: () => {},
+      } as never);
+      if (handler !== undefined) client.setReportHandler(handler);
+      client.launch();
+      client.setAttribute('secret', 'main-secret');
+      client.setAttribute('main_only', 'm');
+      const request = createReportingRequest({ source: { type: 'crash' }, summary: 's' });
+      if (withheld !== undefined) withholdAttributes(request, withheld);
+      sink?.(request);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      return JSON.parse(
+        strFromU8(
+          unzipSync((enqueue.mock.calls[0]?.[0] as Bundle).body as Uint8Array)[
+            'manifest.json'
+          ] as Uint8Array,
+        ),
+      ).attrs as Record<string, unknown>;
+    };
+
+    it('its own globals (and the context) are added except the withheld names, with or without a handler', async () => {
+      expect(await fire(['secret'])).toEqual({ main_only: 'm', other: 'o' });
+      expect(await fire(['secret'], { before: (request) => request })).toEqual({
+        main_only: 'm',
+        other: 'o',
+      });
+      expect(await fire(undefined)).toEqual({ secret: 'ctx', main_only: 'm', other: 'o' });
+    });
+
+    it('a handler of this side is not shown the withheld names', async () => {
+      let seen: Record<string, unknown> | undefined;
+      await fire(['secret', 'other'], {
+        before: (request) => {
+          seen = { ...request.report.attributes };
+          return request;
+        },
+      });
+      expect(seen).toEqual({ main_only: 'm' });
     });
   });
 });
