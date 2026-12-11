@@ -72,16 +72,16 @@ const REFRESH_PREFIX = /^\s*\d+(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?['"]?/i;
  * A pattern for a CSS function NAME in which any letter may be written as a CSS escape (`u\72l(` is `url(`: a hex escape of 1-6 digits
  * plus one optional blank, or a backslash before a non-hex letter). Case-insensitive; `(` is part of the match.
  */
-function escapedOpener(name: string): RegExp {
+function escapedOpener(letters: readonly string[]): RegExp {
   const letter = (char: string): string => {
     if (!/[a-z]/i.test(char)) return `\\\\?${char === '-' ? '\\-' : char}`;
     const hex = `\\\\0{0,4}(?:${char.toLowerCase().charCodeAt(0).toString(16)}|${char.toUpperCase().charCodeAt(0).toString(16)})[ \\t\\n\\r\\f]?`;
     return /[a-f]/i.test(char) ? `(?:${char}|${hex})` : `(?:${char}|\\\\${char}|${hex})`;
   };
-  return new RegExp(`${[...name].map(letter).join('')}\\(`, 'gi');
+  return new RegExp(`${letters.map(letter).join('')}\\(`, 'gi');
 }
-const URL_OPENER = escapedOpener('url');
-const IMAGE_SET_OPENER = escapedOpener('image-set');
+const URL_OPENER = escapedOpener(['u', 'r', 'l']);
+const IMAGE_SET_OPENER = escapedOpener(['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']);
 const OVERSIZE_REPLACEMENT = '%3Credacted%3E';
 const DATA_OR_BLOB = /^\s*['"]?\s*(?:data|blob):/i;
 /** The longest `url(...)` body read. A longer one is replaced, not read, when it may carry a secret (and kept if `data:`/`blob:`). */
