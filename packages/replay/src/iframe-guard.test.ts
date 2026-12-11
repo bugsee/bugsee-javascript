@@ -1,6 +1,7 @@
 import type { eventWithTime } from '@bugsee/rrweb';
 import { describe, expect, it, vi } from 'vitest';
 import { createIframeGuard } from './iframe-guard';
+import { resolveReplayMaskingOptions } from './masking';
 
 // Node shapes as the recorder emits them. Types: 0 document, 2 element, 3 text.
 let nextId = 1;
@@ -1061,14 +1062,16 @@ describe('legitimate iframe flows are not violations (#124)', () => {
     expect(onViolation).toHaveBeenCalledTimes(1);
   });
 
-  it('LIMIT: a blocked iframe is never reopened, even when it is unblocked and navigated', () => {
+  it('LIMIT: without the recorder\'s unblock signal a blocked iframe stays closed, even when it is unblocked and navigated', () => {
     const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
-    const frame = el('iframe', { class: 'private' });
+    const frame = el('iframe', {});
     guard(snapshot(doc([frame])));
-    guard(classChange(frame.id, null)); // unblocked
+    guard(attach(frame.id, el('p', {})));
+    guard(classChange(frame.id, 'private'));
     guard(marker(frame.id));
+    guard(classChange(frame.id, null)); // unblocked
     expect(onViolation).not.toHaveBeenCalled(); // neither the unblock nor the marker is the report
-    // the guard cannot tell an own block from an ancestor's: it fails closed (and reports) until the next snapshot
+    // an older recorder (no signal): the guard cannot tell an own block from an ancestor's and fails closed
     expect(guard(attach(frame.id, el('p', {})))).toBeUndefined();
     expect(onViolation).toHaveBeenCalledTimes(1);
     expect(String(onViolation.mock.calls[0]?.[0])).toMatch(/blocked iframe/);
@@ -1124,7 +1127,7 @@ describe('legitimate iframe flows are not violations (#124)', () => {
     expect(guard(mutation({ texts: [{ id: t.id, value: SECRET }] }))).toBeUndefined();
     expect(onViolation).toHaveBeenCalledTimes(1);
   });
-  it('LIMIT: a blocked iframe re-added without the marker (moved into its unblock context) stays closed', () => {
+  it('LIMIT: a blocked iframe re-added without the marker (moved into its unblock context) stays closed without the signal', () => {
     const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
     const frame = el('iframe', { class: 'private' });
     guard(snapshot(doc([el('body', {}, [frame])])));
@@ -1132,5 +1135,209 @@ describe('legitimate iframe flows are not violations (#124)', () => {
     expect(onViolation).not.toHaveBeenCalled(); // the re-add itself is silent; the attach is what is reported
     expect(guard(attach(frame.id, el('p', {})))).toBeUndefined();
     expect(onViolation).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('iframe guard: the recorder\'s unblock signal reopens a blocked iframe (bugsee-javascript#147)', () => {
+  const marker = (id: number) =>
+    mutation({ attributes: [{ id, attributes: { rr_width: '1px', rr_height: '1px' } }] });
+  const unmarker = (id: number) => ({ id, attributes: { rr_width: null, rr_height: null } });
+  const signalled = (frameId: number, inner: unknown, entries: unknown[] = [unmarker(frameId)]) =>
+    mutation({
+      isAttachIframe: true,
+      attributes: entries,
+      adds: [{ parentId: frameId, nextId: null, node: doc([inner]) }],
+    });
+  /** A recorded iframe that was then blocked (class + marker), unblocked again (the recorder dropped that change). */
+  const blockedFrame = (
+    overrides: Parameters<typeof make>[0] = {},
+    attrs: Record<string, unknown> = {},
+    block: Record<string, unknown> = { class: 'private', rr_width: '1px' },
+  ) => {
+    const t = make(overrides);
+    const frame = el('iframe', attrs);
+    t.guard(snapshot(doc([frame])));
+    t.guard(attach(frame.id, el('p', {})));
+    t.guard(mutation({ attributes: [{ id: frame.id, attributes: block }] }));
+    return { ...t, frame };
+  };
+
+  it('blocked, unblocked and navigated: the signalled attach passes and the content flows', () => {
+    const { guard, onViolation, frame } = blockedFrame({ blockSelector: 'iframe.private' });
+    const inner = el('p', {}, [text('hello')]);
+    const event = signalled(frame.id, inner);
+    expect(guard(event)).toBe(event); // untouched: the signal itself reaches the replay
+    expect(onViolation).not.toHaveBeenCalled();
+    const edit = mutation({ texts: [{ id: (inner.childNodes[0] as { id: number }).id, value: 'edited' }] });
+    expect(guard(edit)).toBe(edit);
+    expect(onViolation).not.toHaveBeenCalled();
+  });
+
+  it('works under the REAL default selectors (bare `iframe` in the block selector, `.bugsee-show` unblock)', () => {
+    const resolved = resolveReplayMaskingOptions({});
+    // recorded because it carries `.bugsee-show`; the recorder then reports its block as the marker alone (the class
+    // change that blocked it was dropped)
+    const { guard, onViolation, frame } = blockedFrame(
+      {
+        blockSelector: resolved.blockSelector as string,
+        unblockSelector: resolved.unblockSelector as string,
+        blockClass: 'rr-block',
+      },
+      { class: 'bugsee-show' },
+      { rr_width: '1px', rr_height: '1px' },
+    );
+    // the unblocked iframe carries no rule the detached copy could match: the signal is the authority
+    const event = signalled(frame.id, el('p', {}, [text('hello')]));
+    expect(guard(event)).toBe(event);
+    expect(onViolation).not.toHaveBeenCalled();
+    const later = attach(frame.id, el('p', {}));
+    expect(guard(later)).toBe(later); // reopened: a later navigation attaches without a signal too
+  });
+
+  it('a reopened iframe that is blocked again is closed again by its marker', () => {
+    const { guard, onViolation, frame } = blockedFrame({ blockSelector: 'iframe.private' });
+    const inner = el('p', {}, [text('hello')]);
+    guard(signalled(frame.id, inner));
+    guard(marker(frame.id));
+    expect(guard(attach(frame.id, el('p', {})))).toBeUndefined();
+    expect(onViolation).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a content leak from the OLD document dropped after the reopen (ids stay tainted)', () => {
+    const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
+    const frame = el('iframe', {});
+    guard(snapshot(doc([frame])));
+    const oldText = text('old');
+    guard(attach(frame.id, el('p', {}, [oldText])));
+    guard(mutation({ attributes: [{ id: frame.id, attributes: { rr_width: '1px' } }] }));
+    guard(signalled(frame.id, el('p', {})));
+    expect(guard(mutation({ texts: [{ id: oldText.id, value: SECRET }] }))).toBeUndefined();
+    expect(onViolation).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the attributes of an iframe that was re-added (scan stored them) instead of resetting them', () => {
+    const { guard, onViolation } = make({ blockSelector: 'iframe.private[title="t"]' });
+    const frame = el('iframe', { class: 'private', title: 't' });
+    guard(snapshot(doc([el('body', {}, [frame])])));
+    // moved into its unblock context: re-added without the class
+    guard(mutation({ adds: [{ parentId: 1, nextId: null, node: { ...frame, attributes: { title: 't' } } }] }));
+    expect(guard(signalled(frame.id, el('p', {})))).toBeDefined();
+    expect(onViolation).not.toHaveBeenCalled();
+    // the stored attributes are the re-added ones: a class change on them blocks it by the rules
+    guard(classChange(frame.id, 'private'));
+    expect(guard(attach(frame.id, el('p', {})))).toBeUndefined();
+    expect(onViolation).toHaveBeenCalledTimes(1);
+  });
+
+  describe('what is NOT a signal', () => {
+    const closed = (t: ReturnType<typeof blockedFrame>) => {
+      expect(t.guard(attach(t.frame.id, el('p', {})))).toBeUndefined();
+      expect(t.onViolation).toHaveBeenCalledTimes(1);
+    };
+    const cases: Array<[string, (frameId: number) => unknown]> = [
+      ['only rr_height removed (rr_width kept)', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }])],
+      ['only rr_width removed (rr_height kept)', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, rr_height: '1px' } }])],
+      ['rr_width and a different attribute removed', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, title: null } }])],
+      ['without isAttachIframe', (id) =>
+        mutation({ attributes: [unmarker(id)], adds: [{ parentId: id, nextId: null, node: doc([el('p', {})]) }] })],
+      ['an unmarker alone, with no attach', (id) => mutation({ attributes: [unmarker(id)] })],
+      ['only rr_width removed', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null } }])],
+      ['with a real value instead of null', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: { rr_width: '1px', rr_height: null } }])],
+      ['with an extra attribute', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: { rr_width: null, rr_height: null, title: 'x' } }])],
+      ['mixed with another attribute entry', (id) =>
+        signalled(id, el('p', {}), [unmarker(id), { id: id + 1000, attributes: { title: 'x' } }])],
+      ['for another id than the attach parent', (id) =>
+        signalled(id, el('p', {}), [unmarker(id + 1000)])],
+      ['with two adds', (id) =>
+        mutation({
+          isAttachIframe: true,
+          attributes: [unmarker(id)],
+          adds: [
+            { parentId: id, nextId: null, node: doc([el('p', {})]) },
+            { parentId: id, nextId: null, node: doc([el('p', {})]) },
+          ],
+        })],
+      ['whose attributes entry is null', (id) =>
+        signalled(id, el('p', {}), [{ id, attributes: null }])],
+      ['whose add is not a document', (id) =>
+        mutation({
+          isAttachIframe: true,
+          attributes: [unmarker(id)],
+          adds: [{ parentId: id, nextId: null, node: el('p', {}) }],
+        })],
+    ];
+    for (const [name, build] of cases) {
+      it(`${name}: the iframe stays closed`, () => {
+        const t = blockedFrame({ blockSelector: 'iframe.private' });
+        t.guard(build(t.frame.id) as eventWithTime);
+        closed(t); // (the first report may already come from the attempt itself; there is only ever one)
+      });
+    }
+
+    it('on an iframe inside a closed iframe (its id is tainted): ignored', () => {
+      const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
+      const outer = el('iframe', {});
+      guard(snapshot(doc([outer])));
+      const nested = el('iframe', {});
+      guard(attach(outer.id, el('div', {}, [nested])));
+      guard(mutation({ attributes: [{ id: outer.id, attributes: { class: 'private' } }] }));
+      guard(marker(nested.id));
+      expect(guard(signalled(nested.id, el('p', {})))).toBeUndefined();
+      expect(guard(attach(nested.id, el('p', {})))).toBeUndefined();
+      expect(onViolation).toHaveBeenCalled();
+    });
+
+    it('for another blocked iframe than the one the document attaches to: neither is reopened', () => {
+      const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
+      const a = el('iframe', {});
+      const b = el('iframe', {});
+      guard(snapshot(doc([a, b])));
+      guard(attach(a.id, el('p', {})));
+      guard(attach(b.id, el('p', {})));
+      guard(mutation({ attributes: [{ id: a.id, attributes: { rr_width: '1px' } }, { id: b.id, attributes: { rr_width: '1px' } }] }));
+      guard(signalled(b.id, el('p', {}), [unmarker(a.id)]));
+      expect(guard(attach(a.id, el('p', {})))).toBeUndefined();
+      expect(guard(attach(b.id, el('p', {})))).toBeUndefined();
+      expect(onViolation).toHaveBeenCalledTimes(1);
+    });
+
+    it('a nested iframe that was blocked by itself and then by its outer frame stays closed (tainted)', () => {
+      const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
+      const outer = el('iframe', {});
+      guard(snapshot(doc([outer])));
+      const nested = el('iframe', {});
+      guard(attach(outer.id, el('div', {}, [nested])));
+      guard(marker(nested.id)); // its own block: closed, and listed as blocked
+      guard(mutation({ attributes: [{ id: outer.id, attributes: { class: 'private' } }] })); // then the outer one's
+      const before = guard.tracked();
+      const event = signalled(nested.id, el('p', {}));
+      expect(guard(event)).toBeUndefined();
+      expect(guard.tracked()).toBe(before); // nothing was registered for it
+      expect(guard(attach(nested.id, el('p', {})))).toBeUndefined();
+      expect(onViolation).toHaveBeenCalled();
+    });
+
+    it('for a node the guard does not hold closed: nothing is remembered', () => {
+      const { guard } = make({ blockSelector: 'iframe.private' });
+      guard(snapshot(doc([el('div', {})])));
+      const before = guard.tracked();
+      guard(signalled(777, el('p', {})));
+      expect(guard.tracked()).toBe(before);
+    });
+
+    it('on an iframe that is not blocked: harmless, the iframe simply stays open', () => {
+      const { guard, onViolation } = make({ blockSelector: 'iframe.private' });
+      const frame = el('iframe', {});
+      guard(snapshot(doc([frame])));
+      const event = signalled(frame.id, el('p', {}));
+      expect(guard(event)).toBe(event);
+      expect(onViolation).not.toHaveBeenCalled();
+    });
   });
 });

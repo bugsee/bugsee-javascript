@@ -459,7 +459,9 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         e.type === 3 &&
         e.data.source === 0 &&
         e.data.attributes?.length === 1 &&
-        'rr_width' in (e.data.attributes[0]?.attributes ?? {}),
+        // the placeholder marker (string sizes), not the recorder's unblock signal (null values, sent with an attach)
+        typeof (e.data.attributes[0]?.attributes as { rr_width?: unknown } | undefined)?.rr_width ===
+          'string',
     ).length;
 
   for (const mode of ['raw', 'provider'] as const) {
@@ -508,6 +510,50 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
         expect(events).not.toContain('SHADOW_SECRET_LATE');
         expect(events).not.toContain('FRAME2_SECRET');
         expect(await markers()).toBe(1);
+        await page.close();
+      });
+
+      // #147 (case 2 of #124): blocked, unblocked, then navigated, under the DEFAULT masking (bare `iframe` in the block
+      // selector, so the recorder drops the unblock itself): the recorder's unblock signal reopens the guard.
+      it('an iframe that is blocked, unblocked and navigated is recorded again, with no guard violation (#147)', async () => {
+        await open();
+        await mountRecorded(false, 'class="bugsee-show"');
+        await start(mode);
+        await settle(400);
+        const count = async () => (await dump()).split('CONTROL_FRAME1').length - 1;
+        expect(await count()).toBe(1); // recorded while unblocked (control)
+        await page.evaluate(() =>
+          (document.getElementById('a') as HTMLElement).classList.remove('bugsee-show'),
+        );
+        await settle();
+        expect(await markers()).toBe(1);
+        await page.evaluate(() =>
+          (document.getElementById('a') as HTMLElement).classList.add('bugsee-show'),
+        );
+        await settle();
+        await navigate('a', 1);
+        await settle(400);
+        expect(await count()).toBe(2); // the new document's content flows again
+        expect(await markers()).toBe(1); // the unblock signal is not a marker
+        expect(leaks(await dump())).toEqual([]);
+        const errors = await page.evaluate(() => (window as unknown as { __rm: Rm }).__rm.errors);
+        expect(errors).toEqual([]);
+        await page.close();
+      });
+
+      it('an iframe that is blocked and navigated while still blocked stays a placeholder (#147 control)', async () => {
+        await open();
+        await mountRecorded(false, 'class="bugsee-show"');
+        await start(mode);
+        await settle(400);
+        await page.evaluate(() =>
+          (document.getElementById('a') as HTMLElement).classList.remove('bugsee-show'),
+        );
+        await settle();
+        await navigate('a', 2);
+        await settle(400);
+        expect(await dump()).not.toContain('CONTROL_FRAME2');
+        expect(await dump()).not.toContain('FRAME2_SECRET');
         await page.close();
       });
 

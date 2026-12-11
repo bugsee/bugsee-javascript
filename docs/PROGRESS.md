@@ -6,6 +6,21 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-11 — A blocked, unblocked and navigated iframe no longer produces a false guard violation (#147)
+
+Case 2 of #124. Fork `bugsee/rrweb` P7 (`iframe-manager.ts`, commit `3fb64e2e` on `fix/iframe-unblock-signal`, not pushed yet): when an
+iframe that was announced as blocked (placeholder marker) is attached again (unblocked, document replaced), the same
+mutation that attaches it carries the reverse marker (`{rr_width: null, rr_height: null}`), sent only behind the
+recorder's live block checks; an iframe inside a released document is refused. `@bugsee/replay` `iframe-guard.ts`
+(`unblockSignal`) reopens a blocked iframe on exactly that shape (an `isAttachIframe` mutation, the unmarker as its only
+attribute entry, one add of a document for that iframe, the iframe closed by itself and not tainted) before the attribute
+loop, so the default `iframe` block selector cannot close it again through a detached probe; it keeps what the guard knows
+of a re-added iframe and re-runs no rule (the same signal also fixes the "moved into its unblock context" LIMIT). Without the
+signal (older pins) behaviour is unchanged. The reopen trusts the live check of whichever recorder instance sent it.
+`replay-masking.browser.e2e.ts`: real-recorder cases under the default masking, and `markers()` counts string-sized
+markers only. Bundle rebuilt with the fork's esbuild 0.21.5 (the unchanged fork tip reproduced `c091eaae...` byte for
+byte first): 139909 B, sha256 `a3ddbc58...f0eb`, `.patch` regenerated.
+
 ## 2026-12-10 — `blockAllCanvas` records the `.bugsee-show` canvases again (#352)
 
 Found by the pre-release live verification (D1): with `replay.blockAllCanvas: true` + `canvas`, the opted-in canvas was serialized but never produced a frame in Chromium/Firefox/WebKit. Cause: the vendored rrweb canvas observer decides with `isBlocked(el, blockClass, blockSelector, true)` and is never handed the `unblockSelector`, so a bare `canvas` in `blockSelector` blocked it too (fail-closed, feature dead). Fixed SDK-side, no fork rebuild: `masking.ts` now emits `canvas:not(.bugsee-show):not([data-bugsee-show])[:not(<caller unblockSelector>)]` (chained, so no selector-list `:not()` is needed), validated through `matches()`: a caller part invalid inside `:not()` is dropped and reported, and only if the built-in part cannot parse either does it fall back to the bare fail-closed `canvas`. **Also fixed (review):** browsers auto-close an unclosed `(`/`[`/string at the END of a selector, so a malformed caller `unblockSelector` such as `.x:not(.y` swallowed the caller `blockSelector` joined after the canvas fragment (it stopped blocking, no error; Chromium, Firefox, WebKit). Invariant: every caller-derived fragment is the LAST part of its joined selector, so only the canvas fragment (`canvas:not(…)`, the one thing followed by something) needs a self-containment probe (`<selector>,.<probe>` must still match a probe element; the `canvas` type prefix makes a swallow fail it; it is NOT a general proof, an unclosed `:is(`/`:where(` still passes). `readSelector` stays parse-only: an end-auto-closed `blockSelector` such as `.card, [data-pii` worked before, and dropping it would fail OPEN. Pinned by a unit test of the invariant and real-browser e2e cases for both. `@bugsee/replay` now depends on `@bugsee/util` (`JSONStringify`; external in the build, already a dependency of core). Element-only, like `unblockSelector`. Pinned by unit tests (selector semantics, caller unblock, invalid selector, fallback; mutants killed 4/4) and a real-Chromium e2e in `replay-masking.browser.e2e.ts` that fails without the fix (only the opted-in canvas yields `source:9` frames; a no-`blockAllCanvas` control records both).
