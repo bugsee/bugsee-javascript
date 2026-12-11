@@ -135,10 +135,10 @@ export interface ReportMessage {
   readonly o: number;
   readonly red: boolean;
   /**
-   * The global attributes a JS report handler REMOVED (keys it was shown in `p`'s `report.attributes` and took out): native does not add its
-   * own global attribute of those names back. At most 1000 names of at most 256 characters; ABSENT when none were removed and from an
-   * older bridge. Native adds the rest of its global attributes, and its own value WINS over the page's of the same name: `report.attributes`
-   * here are the page's (a lower layer), never able to override the app's native attributes (the page is not trusted like native code).
+   * The attribute names a JS report handler REMOVED (keys it was shown in `p`'s `report.attributes` and took out: the page's own, its
+   * context's and its global ones). At most 1000 names of at most 256 characters; ABSENT when none were removed and from an older bridge.
+   * Native IGNORES a name that is one of ITS OWN global attributes (the page is a lower layer: it can neither override nor suppress the
+   * app's native attributes) and adds the rest of its globals, its own value winning over the page's of the same name.
    */
   readonly ad?: readonly string[];
   readonly tr?: TraceRef;

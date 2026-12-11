@@ -2123,11 +2123,15 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
   /**
    * The global attributes, then the request context's over them, merged into the report's own (which win) BEFORE the handlers run
    * (Android `IssueReportingRequest.initializeReport` copies the global attributes into the report first): `before` and `after` are shown
-   * what is sent, and a key one removes is not sent. The request is marked (`settleAttributes`) so assembly adds neither layer again.
-   * Done in place, so a handler holding `report.attributes` edits the object the report sends. Guarded: a report that cannot take them
-   * is sent the old way (assembly adds the layers). `settle` false (a forwarding client with no handler): merged, not marked, so the
-   * receiving side still adds its own global attributes under them.
+   * what is sent, and a key one removes is not sent. The request is marked (`settleAttributes`, with the keys shown) so assembly adds
+   * neither layer again, and a forwarding client reads what was removed (`removedAttributes`). Done in place, so a handler holding
+   * `report.attributes` edits the object the report sends. A forwarding client (an Electron renderer, a WebView) always merges, handler or
+   * not. Guarded: a report that cannot take them (not an object, frozen, unreadable) is sent the old way (assembly adds the layers).
+   * The layers are the LIVE ones, except for a crash upgrade of an error logged earlier (`upgradeBelow`): the ones of that report's submit.
    */
+  // The attributes a crash upgrade's candidate merges: the logged report's own submit-time snapshots (global, then request context), not the
+  // live ones of the crash (a crash detector usually runs outside the request, and the globals may have changed since the log).
+  const upgradeBelow = new WeakMap<ReportingRequest, Record<string, AttributeValue>>();
   const populateAttributes = (request: ReportingRequest): void => {
     try {
       if (attributesSettled(request)) return;
@@ -2144,13 +2148,16 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       } catch {
         return; // unreadable (a revoked Proxy): assembly tells it, once; the old way
       }
-      let context: Record<string, AttributeValue> | undefined;
-      try {
-        context = snapshotRequestContext(contextProvider?.getCurrent(), () => {})?.attributes;
-      } catch {
-        // a broken binding: the global attributes alone
+      let below = upgradeBelow.get(request);
+      if (below === undefined) {
+        let context: Record<string, AttributeValue> | undefined;
+        try {
+          context = snapshotRequestContext(contextProvider?.getCurrent(), () => {})?.attributes;
+        } catch {
+          // a broken binding: the global attributes alone
+        }
+        below = { ...environment.getAllAttributes(), ...context };
       }
-      const below = { ...environment.getAllAttributes(), ...context };
       // The receiving side of a forwarded report leaves out the global attributes the sender's handler removed.
       const withheld = new Set(withheldAttributes(request));
       for (const key of ObjectKeys(below)) {
@@ -2604,6 +2611,10 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       };
       read = true;
       carryAttributeDecision(taken, candidate); // the error's `before` decided the attributes: a key it deleted stays deleted
+      upgradeBelow.set(candidate, {
+        ...reportIdentity.get(taken)?.attributes,
+        ...reportContexts.get(taken)?.attributes,
+      });
       // A fresh object, so the default-severity stamp does not re-apply: the severity is settled above. Not asked of flood
       // control (the one report already spent its budget when an adapter's `detected` logException filed it; the application's own
       // logException is its data and needs none) and the email is not filled in

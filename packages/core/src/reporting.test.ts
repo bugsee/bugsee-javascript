@@ -992,6 +992,28 @@ describe('the attribute decision a request carries (handlers saw the global attr
     expect(removedAttributes(empty)).toEqual([]);
   });
 
+  it('a list or a string for the attributes has no names (an index key such as `0` is not an attribute), an undefined value is a removal', () => {
+    const r = request();
+    settleAttributes(r, ['0', 'a', 'u', 'b']);
+    r.report.attributes.a = 1;
+    r.report.attributes.u = undefined as never; // locally `undefined` means left out; JSON drops it
+    r.report.attributes.b = null as never;
+    expect(removedAttributes(r)).toEqual(['0', 'u']);
+    (r.report as unknown as Record<string, unknown>).attributes = ['x'];
+    expect(removedAttributes(r)).toEqual(['0', 'a', 'u', 'b']);
+    (r.report as unknown as Record<string, unknown>).attributes = '123';
+    expect(removedAttributes(r)).toEqual(['0', 'a', 'u', 'b']);
+    const getter = request();
+    settleAttributes(getter, ['g']);
+    Object.defineProperty(getter.report.attributes, 'g', {
+      enumerable: true,
+      get() {
+        throw new Error('getter');
+      },
+    });
+    expect(removedAttributes(getter)).toEqual([]); // unreadable: nothing is claimed
+  });
+
   it('the removed list is bounded: a key over the length limit is left out, the list stops at the count limit', () => {
     const r = request();
     const keys = Array.from({ length: MAX_WITHHELD_ATTRIBUTE_KEYS + 50 }, (_, i) => `k${i}`);
@@ -1022,6 +1044,9 @@ describe('the attribute decision a request carries (handlers saw the global attr
     ]) {
       expect(readAttributeKeyList(bad)).toBeUndefined();
     }
+    expect(readAttributeKeyList(['x'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH)])).toEqual([
+      'x'.repeat(MAX_WITHHELD_ATTRIBUTE_KEY_LENGTH),
+    ]); // exactly the limit is accepted
     expect(
       readAttributeKeyList(Array.from({ length: MAX_WITHHELD_ATTRIBUTE_KEYS }, () => 'k')),
     ).toHaveLength(MAX_WITHHELD_ATTRIBUTE_KEYS);

@@ -22,6 +22,8 @@ const getEnvironment = (): EnvironmentEnvelope => ({
   sdk: { version: '0', type: 'javascript' },
 });
 
+type ReportHandlerArg = Parameters<ReturnType<typeof createClient>['setReportHandler']>[0];
+
 function setup(
   handler?: Parameters<ReturnType<typeof createClient>['setReportHandler']>[0],
   context?: RequestContext,
@@ -309,6 +311,67 @@ describe('ReportHandler sees and edits the global attributes', () => {
       ),
     ).attrs;
     expect(attrs).toEqual({ other: 'o' });
+  });
+
+  it("a late handler's crash upgrade merges the attributes as they were when the error was LOGGED (the context and globals of that moment), not the crash-time ones", async () => {
+    const run = async (handler: ReportHandlerArg) => {
+      const enqueue = vi.fn<UploadPipeline['enqueue']>(async () => ({ ok: true }));
+      let context: RequestContext | undefined = {
+        contextId: 'c',
+        attributes: { route: '/orders', secret: 'ctx' },
+      };
+      const client = createClient({
+        uploadPipeline: { enqueue, flush: vi.fn(async () => true), drop: vi.fn() },
+        appToken: 'tok',
+        getEnvironment,
+        scheduler: { setInterval: () => 'h', clearInterval: () => {} },
+        onError: () => {},
+        contextProvider: { getCurrent: () => context },
+      });
+      let sink: ((request: ReportingRequest) => unknown) | undefined;
+      client.addDetectionProvider({
+        name: 'global-error',
+        start: (_client: unknown, report: (request: ReportingRequest) => unknown) => {
+          sink = report;
+        },
+        stop: () => {},
+      } as never);
+      client.launch();
+      client.setAttribute('tier', 'gold');
+      const error = new Error('logged, then a handler, then rethrown outside the request');
+      const pending = client.logException(error);
+      client.setReportHandler(handler);
+      client.setAttribute('tier', 'platinum'); // changed after the log
+      context = undefined; // a crash detector runs outside the request
+      sink?.(
+        createReportingRequest({ source: { type: 'crash', mechanism: 'uncaught' }, thrown: error }),
+      );
+      await pending;
+      await client.flush();
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      return JSON.parse(
+        strFromU8(
+          unzipSync((enqueue.mock.calls[0]?.[0] as Bundle).body as Uint8Array)[
+            'manifest.json'
+          ] as Uint8Array,
+        ),
+      ).attrs as Record<string, unknown>;
+    };
+    // a handler that touches nothing: the report keeps what it had when it was logged
+    expect(await run({ before: (request) => request })).toEqual({
+      route: '/orders',
+      secret: 'ctx',
+      tier: 'gold',
+    });
+    // one that deletes a key: only that key goes
+    expect(
+      await run({
+        before: (request) => {
+          delete request.report.attributes.secret;
+          return request;
+        },
+      }),
+    ).toEqual({ route: '/orders', tier: 'gold' });
   });
 
   it('a request-context binding that throws leaves the global attributes alone', async () => {

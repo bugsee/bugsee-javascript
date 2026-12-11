@@ -162,7 +162,7 @@
           "type": "array",
           "maxItems": 1000,
           "items": { "type": "string", "maxLength": 256 },
-          "description": "The global attributes a JS report handler REMOVED (keys it was shown in p.report.attributes and took out): native does not add its own global attribute of those names back. Native adds the rest of its global attributes and its own value WINS over the page's of the same name (the page is a lower layer, never able to override the app's native attributes). Absent: none removed."
+          "description": "The attribute names a JS report handler REMOVED (keys it was shown in p.report.attributes and took out: the page's own, its context's and its global ones): native does not add the page-layer value of those names. Native IGNORES a name that is one of ITS OWN global attributes: the app's native attributes cannot be suppressed by the page (the page is a lower layer, and native's value wins on a conflict). Native adds the rest of its global attributes. At most 1000 names of at most 256 characters. Absent: none removed."
         },
         "tr": {
           "$ref": "#/definitions/traceRef"

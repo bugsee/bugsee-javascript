@@ -69,7 +69,7 @@ export interface ReportHandler {
    * before its handlers run), and is what the manifest sends: change a value, add one, or DELETE a key
    * (`delete request.report.attributes.plan`) to send none of it; replacing the object with `{}`, deleting it or setting it to `null`
    * sends none at all. Deleting is the way to remove one (a value that is not a string, a finite number, a boolean or a list of strings
-   * is left out and told). What a handler removes is never put back; `after` sees the same attributes. Only when a `before` or `after` handler is set (without one, assembly merges the layers as before). A report that does not go through the
+   * is left out and told). What a handler removes is never put back (but see below for a forwarded report); `after` sees the same attributes. A forwarding client (an Electron renderer, a WebView) always merges its own, handler or not, and sends the names a handler removed (the report's, the context's and the global ones) to the receiving side, which does not add its own global attribute of those names back: a name over 256 characters, or past the 1000th, is not sent and so can come back, and a malformed list is ignored (every global is added). A WebView's native side ignores a name it owns itself. Only when a `before` or `after` handler is set (without one, assembly merges the layers as before). A report that does not go through the
    * handlers (a native crash recovered on the next launch) still gets the global ones at assembly.
    *
    * FAILS OPEN (owner decision 2026-12-06, the Android SDK's behaviour: its `BugseeIssueReportingCoordinator` wraps each
