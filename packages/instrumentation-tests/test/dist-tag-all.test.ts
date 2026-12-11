@@ -110,6 +110,14 @@ describe('plan', () => {
       'move',
     );
   });
+  // The pre-publish dry run sees the new version as not on npm yet; the downgrade must still be caught
+  // there, or it only surfaces after the real publish.
+  it('checks for a downgrade before checking whether the version is published', () => {
+    expect(plan({ version: '1.0.0', onRegistry: false, current: '2.0.0' })).toBe('downgrade');
+    expect(
+      plan({ version: '1.0.0', onRegistry: false, current: '2.0.0', allowDowngrade: true }),
+    ).toBe('missing');
+  });
   it('moves back only when the downgrade is explicitly allowed', () => {
     expect(
       plan({ version: '1.1.1', onRegistry: true, current: '1.2.0', allowDowngrade: true }),
@@ -248,6 +256,15 @@ describe('tagAll', () => {
       expect(r.calls.some((c) => c[0] === 'dist-tag')).toBe(false);
       expect(r.calls.some((c) => c[1] === B.name)).toBe(false);
     }
+  });
+
+  it('a pre-publish dry run (version not on npm yet) still refuses a downgrade', () => {
+    const r = registry({ tags: { [A.name]: { latest: '2.0.0' } } });
+    const o = io();
+    expect(tagAll({ tag: 'latest', dryRun: true, packages: [A], npm: r.npm, ...o })).toBe(1);
+    expect(o.err).toEqual([
+      `${A.name}: 'latest' is 2.0.0, newer than ${A.version}; refusing to move it back. Pass --allow-downgrade if that is intended.`,
+    ]);
   });
 
   it('moves a tag backwards when allowDowngrade is set', () => {

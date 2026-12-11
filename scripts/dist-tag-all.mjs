@@ -55,9 +55,11 @@ export function compareVersions(a, b) {
 
 /** What to do for one package, from the registry's current answers. */
 export function plan({ version, onRegistry, current, allowDowngrade = false }) {
+  // Before the publish check: the pre-publish dry run sees every new version as missing, and must
+  // still stop a downgrade before anything is published.
+  if (!allowDowngrade && (compareVersions(current, version) ?? 0) > 0) return 'downgrade';
   if (!onRegistry) return 'missing';
   if (current === version) return 'skip';
-  if (!allowDowngrade && (compareVersions(current, version) ?? 0) > 0) return 'downgrade';
   return 'move';
 }
 
