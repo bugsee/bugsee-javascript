@@ -136,7 +136,7 @@ not budgets.
 pnpm install                              # install workspace dependencies
 ```
 
-**Vendored rrweb recorder.** `vendor/rrweb-record` is a workspace package (`pnpm-workspace.yaml`), and `@bugsee/rrweb` depends on it as `workspace:*`, so `node_modules` holds a SYMLINK to it: editing, pulling or rebasing a change to `vendor/rrweb-record/record.js` takes effect at once, with no reinstall. (It used to be a `file:` dependency, which pnpm installs as a stale COPY; see issue #383.) The published `@bugsee/rrweb` is unaffected: tsup bundles the recorder into `dist`. A guard test in `packages/rrweb/src/index.test.ts` compares the resolved `record.js` with the vendored file and fails with a "run a clean reinstall" hint if a copy ever sneaks back in (`rm -rf node_modules packages/rrweb/node_modules && pnpm install`).
+**Vendored rrweb recorder.** `vendor/rrweb-record` is a workspace package (`pnpm-workspace.yaml`), and `@bugsee/rrweb` depends on it as `workspace:*`, so `node_modules` holds a SYMLINK to it (its `rrweb` / `@rrweb/types` devDependencies exist only so its typings resolve through the symlink): editing, pulling or rebasing a change to `vendor/rrweb-record/record.js` takes effect at once, with no reinstall. (It used to be a `file:` dependency, which pnpm installs as a stale COPY; see issue #383.) The published `@bugsee/rrweb` is unaffected: tsup bundles the recorder into `dist`. A guard test in `packages/rrweb/src/index.test.ts` compares the resolved `record.js` with the vendored file and fails with a "run a clean reinstall" hint if a copy ever sneaks back in (`rm -rf node_modules packages/rrweb/node_modules && pnpm install`).
 
 ### Build
 
