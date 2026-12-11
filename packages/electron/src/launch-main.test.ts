@@ -7,6 +7,7 @@ import {
   createBlackoutState,
   createReportingRequest,
   InterceptorBase,
+  openCarrierRelaunchClaim,
 } from '@bugsee/core';
 import type { Bugsee, BugseeLaunchOptions } from '@bugsee/node';
 import { resetProcessTracker } from '@bugsee/node';
@@ -125,6 +126,23 @@ describe('launchMain', () => {
     expect(client.isLaunched()).toBe(false);
     expect(f.received).toBeUndefined();
     expect(ipc.has(BUGSEE_STREAM_CHANNEL)).toBe(false);
+  });
+
+  it('a missing app token while a relaunch owns an empty slot (no client to hand back) is still the disabled client (#326)', () => {
+    const carrier = {};
+    const { release } = openCarrierRelaunchClaim(carrier);
+    const f = fakeLaunch();
+    const onError = vi.fn();
+    const client = launchMain(undefined as unknown as string, {
+      ipcMain: fakeIpcMain().ipcMain,
+      launch: f.launch,
+      onError,
+      carrier,
+    });
+    expect((onError.mock.calls[0]?.[0] as Error).message).toMatch(/app token is missing/);
+    expect(client.isLaunched()).toBe(false);
+    expect(f.received).toBeUndefined();
+    release();
   });
 
   it('hands node launch a GUARDED onError: a throwing or rejecting application sink is contained wherever it is called', async () => {

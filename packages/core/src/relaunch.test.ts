@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  clearCarrierClient,
   getCarrier,
   getForeignCarrierRelaunchClaim,
   openCarrierRelaunchClaim,
@@ -750,5 +751,38 @@ describe('launch during a relaunch: what a synchronous plain launch is told and 
 
   it('defaults to the real carrier', () => {
     expect(clientBeingRelaunched()).toBeUndefined();
+  });
+});
+
+describe('relaunchWith — overlapping relaunches (#326)', () => {
+  it("a second relaunch that fails does not drop the first one's protection: a plain launch still defers to the first", async () => {
+    const g = {};
+    let finishStop!: () => void;
+    const previous = {
+      stop: vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            clearCarrierClient(previous, g); // like the client's stop(): the slot is freed at once, the drain takes its time
+            finishStop = () => resolve(true);
+          }),
+      ),
+    };
+    setCarrierClient(previous, g);
+    setCarrierLastLaunch('tok', {}, g);
+    const next = { stop: vi.fn() };
+    const first = relaunchWith(() => next, undefined, g);
+    const second = relaunchWith(
+      () => {
+        throw new Error('second failed');
+      },
+      undefined,
+      g,
+    );
+    await expect(second).rejects.toThrow('second failed');
+    const claim = getForeignCarrierRelaunchClaim(g);
+    expect(claim?.previous).toBe(previous); // the first relaunch's claim, still published
+    finishStop();
+    expect(await first).toBe(next);
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
   });
 });

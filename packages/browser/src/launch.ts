@@ -67,6 +67,7 @@ import {
   FAIL_ON_BOOLEAN_OPTION,
   type FileStreamEncoder,
   getCarrierClient,
+  getCarrierOwnRelaunchClaim,
   getCarrierPendingLaunch,
   getCarrierStatus,
   getForeignCarrierRelaunchClaim,
@@ -817,7 +818,9 @@ export async function launchCore(
   // cannot be read is told to `onError`), never a rejection of the application's startup.
   const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
-  const disabled = createDisabledClientForMissingToken(appToken, options);
+  const disabled = createDisabledClientForMissingToken(appToken, options, {
+    waitsForRelaunch: true,
+  });
   if (disabled !== undefined) {
     return disabledResult(disabled);
   }
@@ -848,8 +851,11 @@ export async function launchCore(
   // launch that claimed it then would build the client the relaunch is about to build, with the plain call's options. Behind it the
   // relaunch's own client is there, and this call is the warned repeat (Android: a launch during a relaunch's stop is refused).
   // The relaunch's OWN launch is never made to wait for itself ({@link getForeignCarrierRelaunchClaim}).
+  // Own-ness is the CLAIM this call started under, captured now (while still synchronously inside the relaunch's launch call): after
+  // an await below the call is no longer "inside" it, and it must still not wait for its own relaunch.
+  const ownClaim = getCarrierOwnRelaunchClaim(carrier);
   const blocker = (): Promise<unknown> | undefined =>
-    getCarrierPendingLaunch(carrier) ?? getForeignCarrierRelaunchClaim(carrier)?.done;
+    getCarrierPendingLaunch(carrier) ?? getForeignCarrierRelaunchClaim(carrier, ownClaim)?.done;
   let waited: Promise<unknown> | undefined;
   for (let pending = blocker(); pending !== undefined && pending !== waited; pending = blocker()) {
     waited = pending;

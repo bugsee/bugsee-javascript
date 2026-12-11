@@ -8,6 +8,7 @@ import {
   getCarrierBlackout,
   getCarrierClient,
   getCarrierLifecycleSlot,
+  getCarrierOwnRelaunchClaim,
   getCarrierPendingLaunch,
   getCarrierStatus,
   getFilters,
@@ -567,5 +568,48 @@ describe('relaunch claim (#326)', () => {
       expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
     });
     release();
+  });
+
+  it('own-ness is a property of the claim: a launch that captured it at entry still skips it after an await, others do not', async () => {
+    const g = {};
+    const { claim, release } = openCarrierRelaunchClaim(g);
+    expect(getCarrierOwnRelaunchClaim(g)).toBeUndefined();
+    let captured: unknown;
+    let later: unknown = 'unset';
+    let laterForOthers: unknown = 'unset';
+    await runOwnRelaunchLaunch(g, async () => {
+      captured = getCarrierOwnRelaunchClaim(g);
+      const own = getCarrierOwnRelaunchClaim(g);
+      await Promise.resolve();
+      later = getForeignCarrierRelaunchClaim(g, own);
+      laterForOthers = getForeignCarrierRelaunchClaim(g);
+    });
+    expect(captured).toBe(claim);
+    expect(later).toBeUndefined();
+    expect(laterForOthers).toBe(claim);
+    release();
+  });
+
+  it('releasing the newer of two overlapping claims restores the older one while it is open (it keeps its protection)', () => {
+    const g = {};
+    const first = openCarrierRelaunchClaim(g);
+    const second = openCarrierRelaunchClaim(g);
+    second.release();
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(first.claim);
+    first.release();
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+  });
+
+  it('a claim restored from the chain skips the ones already released', () => {
+    const g = {};
+    const a = openCarrierRelaunchClaim(g);
+    const b = openCarrierRelaunchClaim(g);
+    const c = openCarrierRelaunchClaim(g);
+    b.release(); // not the current one
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(c.claim);
+    c.release(); // restores a, skipping the released b
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(a.claim);
+    a.release();
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
   });
 });

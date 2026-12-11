@@ -499,41 +499,69 @@ export interface CarrierRelaunchClaim {
    * (stopped, or stopping) client back as the ignored repeat, the way Android refuses a launch made during a relaunch's stop.
    */
   previous?: unknown;
+  /** False once the relaunch ended. Internal: lets a release restore the claim this one replaced. */
+  open: boolean;
+  /** The claim this one replaced on the carrier (an overlapping relaunch); restored when this one ends while that one is still open. */
+  readonly replaced?: CarrierRelaunchClaim;
 }
 
 /**
- * Publish a relaunch claim on the carrier. `release()` ends it (idempotent; clears the slot only while it still holds THIS claim,
- * so an overlapping relaunch's claim is never wiped) and wakes every launch that waited for it.
+ * Publish a relaunch claim on the carrier. `release()` ends it (idempotent) and wakes every launch that waited for it. If this claim
+ * is the published one, the claim it REPLACED (an overlapping relaunch still draining) is published again, so a second relaunch ending
+ * (a failed one included) never drops the first one's protection; a replaced claim that already ended is skipped.
  */
 export function openCarrierRelaunchClaim(globalObj: object = globalThis): {
   readonly claim: CarrierRelaunchClaim;
   release(): void;
 } {
-  let release!: () => void;
+  let wake!: () => void;
   const done = new Promise<void>((resolve) => {
-    release = resolve;
+    wake = resolve;
   });
-  const claim: CarrierRelaunchClaim = { done };
   const carrier = getCarrier(globalObj);
+  const claim: CarrierRelaunchClaim = {
+    done,
+    open: true,
+    ...(carrier.relaunchClaim !== undefined ? { replaced: carrier.relaunchClaim } : {}),
+  };
   carrier.relaunchClaim = claim;
   return {
     claim,
     release: () => {
-      if (carrier.relaunchClaim === claim) carrier.relaunchClaim = undefined;
-      release();
+      claim.open = false;
+      if (carrier.relaunchClaim === claim) {
+        let older = claim.replaced;
+        while (older !== undefined && !older.open) older = older.replaced;
+        carrier.relaunchClaim = older;
+      }
+      wake();
     },
   };
 }
 
 /**
- * The relaunch a plain `launch()` must defer to: `undefined` when none is in progress, and while the relaunch's OWN launch is
- * being called (it would otherwise wait for itself).
+ * The claim of the relaunch whose OWN launch call is running right now (synchronously), else `undefined`. A launch captures it at entry
+ * and passes it to {@link getForeignCarrierRelaunchClaim} for every later check: own-ness is a property of the claim, not of the call
+ * stack, because the launch waits (awaits) and must still not take its own claim for a rival's.
  */
-export function getForeignCarrierRelaunchClaim(
+export function getCarrierOwnRelaunchClaim(
   globalObj: object = globalThis,
 ): CarrierRelaunchClaim | undefined {
   const carrier = getCarrier(globalObj);
-  return carrier.relaunchOwnLaunch === true ? undefined : carrier.relaunchClaim;
+  return carrier.relaunchOwnLaunch === true ? carrier.relaunchClaim : undefined;
+}
+
+/**
+ * The relaunch a plain `launch()` must defer to: `undefined` when none is in progress, while the relaunch's own launch call is running
+ * synchronously, and, given `own` (what {@link getCarrierOwnRelaunchClaim} answered at the launch's entry), for that claim.
+ */
+export function getForeignCarrierRelaunchClaim(
+  globalObj: object = globalThis,
+  own?: CarrierRelaunchClaim,
+): CarrierRelaunchClaim | undefined {
+  const carrier = getCarrier(globalObj);
+  if (carrier.relaunchOwnLaunch === true) return undefined;
+  return carrier.relaunchClaim === own ? undefined : carrier.relaunchClaim;
 }
 
 /** Run the relaunch's own launch call, marked as such for the SYNCHRONOUS part of it (what it reads before its first await). */

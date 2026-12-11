@@ -109,18 +109,32 @@ describe('createDisabledClientForMissingToken', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it('defers to a relaunch in progress (its stop freed the slot): the platform waits for it or hands the stopping client back (#326)', () => {
+  it('defers to a relaunch in progress only when there is a client to hand back (sync platforms), or when the platform asks to wait (#326)', () => {
     const carrier = {};
     const onError = vi.fn();
     const { claim, release } = openCarrierRelaunchClaim(carrier);
-    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
+    // no client to hand back: a sync platform must not defer (it would build with the bad token, or throw hashing it)
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeDefined();
+    onError.mockClear();
+    // a platform that waits for the relaunch (async) and re-judges the token afterwards defers to any claim
+    expect(
+      createDisabledClientForMissingToken(
+        undefined,
+        { onError, carrier },
+        { waitsForRelaunch: true },
+      ),
+    ).toBeUndefined();
     claim.previous = {};
     expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
-    // the relaunch's OWN launch is not deferred to (it never carries a bad token, but a rival-free call is judged on its own)
+    // the relaunch's OWN launch is not deferred to
     expect(
       runOwnRelaunchLaunch(carrier, () =>
-        createDisabledClientForMissingToken(undefined, { onError, carrier }),
+        createDisabledClientForMissingToken(
+          undefined,
+          { onError, carrier },
+          { waitsForRelaunch: true },
+        ),
       ),
     ).toBeDefined();
     release();

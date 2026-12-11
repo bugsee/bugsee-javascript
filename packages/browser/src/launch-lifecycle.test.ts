@@ -957,6 +957,26 @@ describe('relaunch', () => {
     expect(getCarrier().client).toBeUndefined();
   });
 
+  // The relaunch's own launch awaits a launch in flight in its wait loop; after that await it is no longer "synchronously inside" the
+  // relaunch call, and used to take ITS OWN claim for a rival's and wait for it forever (so did every later launch of the page).
+  it('two relaunches queued behind a launch in flight that FAILS both settle: the own launch never waits for its own claim (#326)', async () => {
+    const first = await launch('tok', opts());
+    await first.stop();
+    const failing = opts();
+    const arm = failsAfterClaim(failing);
+    const inFlight = launch('tok', failing);
+    arm();
+    const a = relaunch(opts({ maxRecordingTime: 15 }));
+    const b = relaunch(opts({ maxRecordingTime: 30 }));
+    await expect(inFlight).rejects.toThrow('no idb');
+    const [ra, rb] = await Promise.all([a, b]);
+    live.push(ra, rb);
+    expect(getCarrier().client).toBe(rb);
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+    const later = await launch('tok', opts()); // and the page's later launches are not stuck behind a claim
+    expect(later).toBe(rb);
+  });
+
   it('a plain launch() made while a launch is still in flight, with a relaunch behind it, also waits for the relaunch (#326)', async () => {
     const inFlight = launch('tok', opts());
     const relaunching = relaunch(opts({ maxRecordingTime: 15 }));

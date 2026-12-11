@@ -110,6 +110,7 @@ export {
   getCarrierBlackout,
   getCarrierClient,
   getCarrierLifecycleSlot,
+  getCarrierOwnRelaunchClaim,
   getCarrierPendingLaunch,
   getCarrierStatus,
   getFilters,
