@@ -72,6 +72,24 @@ describe('ReportHandler sees and edits the global attributes', () => {
     expect(attrs()).toEqual({ plan: 'ctx', region: 'eu', tier: 'gold' });
   });
 
+  it('a list value is handed over as a COPY: a handler editing it in place leaves the global (and the next report) alone', async () => {
+    const { client, attrs } = setup(
+      {
+        before: (request) => {
+          (request.report.attributes.flags as string[]).push('added');
+          return request;
+        },
+      },
+      { contextId: 'c', attributes: { ctxList: ['x'] } },
+    );
+    client.setAttribute('flags', ['a']);
+    await client.logException(new Error('first'));
+    expect(client.getAttribute('flags')).toEqual(['a']);
+    expect(attrs(0)).toEqual({ flags: ['a', 'added'], ctxList: ['x'] });
+    await client.logException(new Error('second'));
+    expect(attrs(1).flags).toEqual(['a', 'added']); // not ['a', 'added', 'added']
+  });
+
   it('a key `before` deletes is not sent, whichever layer it came from', async () => {
     const { client, attrs } = setup(
       {

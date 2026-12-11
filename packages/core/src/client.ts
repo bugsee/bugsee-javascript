@@ -2164,7 +2164,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         if (owned.has(key) || withheld.has(key)) continue;
         // defined as an own property: a `__proto__` attribute stays a key, never a prototype
         ObjectDefineProperty(own, key, {
-          value: below[key],
+          value: ArrayIsArray(below[key]) ? [...(below[key] as string[])] : below[key], // a list is a COPY: an in-place edit stays the handler's
           enumerable: true,
           writable: true,
           configurable: true,
