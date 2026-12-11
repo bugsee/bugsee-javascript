@@ -50,6 +50,7 @@ import {
   FAIL_CLOSED_BOOLEAN_OPTION,
   getCarrierClient,
   getCarrierStatus,
+  getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getServiceManifests,
   type HttpTransport,
@@ -279,7 +280,11 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
   // The worker global (`self` === globalThis in a worker) is the detection event target.
   const scope = options.globalScope ?? (globalThis as { self?: WindowEvents }).self;
 
-  const alreadyLaunched = getCarrierClient<Bugsee>(carrier);
+  // A relaunch in progress owns the slot while the old client drains (#326): a synchronous launch cannot wait for it, so it gets
+  // the client being replaced back as the ignored repeat, and the relaunch's own options apply (Android refuses such a launch).
+  const alreadyLaunched =
+    getCarrierClient<Bugsee>(carrier) ??
+    (getForeignCarrierRelaunchClaim(carrier)?.previous as Bugsee | undefined);
   if (alreadyLaunched !== undefined) {
     options.onError?.(
       new Error('Bugsee.launch() called more than once in this worker; the repeat call is ignored'),

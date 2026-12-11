@@ -48,4 +48,24 @@ describe('webworker relaunch', () => {
     expect(getCarrierClient(carrier)).toBe(second);
     expect(getProcessStatus(carrier)).toBe(BugseeStatus.Launched);
   });
+
+  // #326: a plain launch during the relaunch's stop drain built the client itself and the relaunch resolved to it with its options dropped.
+  it('a plain launch during the relaunch stop drain is the ignored repeat: the relaunch builds its client (#326)', async () => {
+    const carrier = {};
+    const first = launch('tok', opts(carrier));
+    live.push(first);
+    const relaunchError = vi.fn();
+    const plainError = vi.fn();
+    const relaunching = relaunch({ ...opts(carrier), onError: relaunchError });
+    const plain = launch('tok', { ...opts(carrier), onError: plainError });
+    expect(plain).toBe(first); // the client being replaced, handed back as the ignored repeat
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    const second = await relaunching;
+    live.push(second);
+    expect(second).not.toBe(first);
+    expect(getCarrierClient(carrier)).toBe(second);
+    expect(relaunchError).not.toHaveBeenCalled();
+    expect(launch('tok', opts(carrier))).toBe(second); // an ordinary repeat again once the relaunch is over
+  });
 });

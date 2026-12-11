@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   getCarrier,
+  getForeignCarrierRelaunchClaim,
   setCarrierClient,
   setCarrierLastLaunch,
   setCarrierPendingLaunch,
@@ -632,5 +633,83 @@ describe('relaunchWith — a stop() that rejects', () => {
     const launch = vi.fn(() => ({ stop: vi.fn() }));
     await relaunchWith(launch, undefined, g);
     expect(launch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('relaunchWith — the claim a plain launch defers to (#326)', () => {
+  it('is published before the old client is stopped, carries it, and is released after the launch settled', async () => {
+    const g = {};
+    const seen: unknown[] = [];
+    const previous = {
+      stop: vi.fn(async () => {
+        seen.push(getForeignCarrierRelaunchClaim(g));
+      }),
+    };
+    setCarrierClient(previous, g);
+    setCarrierLastLaunch('tok', {}, g);
+    const next = { stop: vi.fn() };
+    const launch = vi.fn(async () => {
+      await Promise.resolve();
+      seen.push(getForeignCarrierRelaunchClaim(g)); // after its first await: the claim is foreign again
+      return next;
+    });
+    const result = await relaunchWith(launch, undefined, g);
+    expect(result).toBe(next);
+    const claim = seen[0] as { previous: unknown };
+    expect(claim.previous).toBe(previous);
+    expect(seen[1]).toBe(claim);
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+    expect(getCarrier(g).relaunchClaim).toBeUndefined();
+  });
+
+  it("the relaunch's own launch call does not see it as a rival", async () => {
+    const g = {};
+    setCarrierLastLaunch('tok', {}, g);
+    let during: unknown = 'unset';
+    const launch = vi.fn(() => {
+      during = getForeignCarrierRelaunchClaim(g);
+      return { stop: vi.fn() };
+    });
+    await relaunchWith(launch, undefined, g);
+    expect(during).toBeUndefined();
+  });
+
+  it('is already published while a launch in flight is awaited, and its `done` settles only after the relaunch', async () => {
+    const g = {};
+    let finish!: () => void;
+    setCarrierPendingLaunch(new Promise<void>((r) => (finish = r)), g);
+    setCarrierLastLaunch('tok', {}, g);
+    const launch = vi.fn(() => ({ stop: vi.fn() }));
+    const relaunching = relaunchWith(launch, undefined, g);
+    const claim = getForeignCarrierRelaunchClaim(g);
+    expect(claim).toBeDefined();
+    let done = false;
+    void claim?.done.then(() => {
+      done = true;
+    });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    setCarrierPendingLaunch(undefined, g);
+    finish();
+    await relaunching;
+    await claim?.done;
+    expect(done).toBe(true);
+  });
+
+  it('is released when the relaunch fails: before launch(), and when the new launch throws', async () => {
+    const g = {};
+    await expect(relaunchWith(vi.fn(), undefined, g)).rejects.toThrow(/before launch/);
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+    setCarrierLastLaunch('tok', {}, g);
+    await expect(
+      relaunchWith(
+        () => {
+          throw new Error('launch failed');
+        },
+        undefined,
+        g,
+      ),
+    ).rejects.toThrow('launch failed');
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
   });
 });

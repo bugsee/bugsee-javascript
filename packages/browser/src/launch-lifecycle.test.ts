@@ -903,6 +903,55 @@ describe('relaunch', () => {
     expect(second.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
   });
 
+  // #326: `stop()` frees the slot synchronously, so a plain launch() during the relaunch's stop drain used to build the client
+  // itself and the relaunch resolved to it as the warned repeat, its options dropped. Android parity: the relaunch's own
+  // launch wins, the call made meanwhile is the ignored one.
+  it('a plain launch() during the relaunch stop drain waits for the relaunch: ITS options win, the plain call is the warned repeat (#326)', async () => {
+    const first = await launch('tok', opts());
+    const relaunchError = vi.fn();
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts({ maxRecordingTime: 15, onError: relaunchError }));
+    const plain = launch('tok', opts({ maxRecordingTime: 30, onError: plainError }));
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(r);
+    expect(r).not.toBe(first);
+    expect(first.getStatus()).toBe(BugseeStatus.Stopped);
+    expect(p).toBe(r);
+    expect(r.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+    expect(relaunchError).not.toHaveBeenCalled(); // the relaunch is not the repeat
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    expect(getCarrier().relaunchClaim).toBeUndefined(); // released once the relaunch ends
+    expect(getStatus()).toBe(BugseeStatus.Launched);
+  });
+
+  it('a plain launch() made while a launch is still in flight, with a relaunch behind it, also waits for the relaunch (#326)', async () => {
+    const inFlight = launch('tok', opts());
+    const relaunching = relaunch(opts({ maxRecordingTime: 15 }));
+    const plain = launch('tok', opts({ maxRecordingTime: 30 }));
+    const first = await inFlight;
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(r);
+    expect(first.getStatus()).toBe(BugseeStatus.Stopped);
+    expect(p).toBe(r);
+    expect(r.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+  });
+
+  it('a relaunch that fails releases its claim: the plain launch that waited builds its own client (#326)', async () => {
+    live.push(await launch('tok', opts()));
+    const failing = opts({ maxRecordingTime: 15 });
+    const arm = failsAfterClaim(failing);
+    const relaunching = relaunch(failing);
+    arm(); // the relaunch's launch breaks once the old client is gone
+    const plain = launch('tok', opts({ maxRecordingTime: 30 }));
+    await expect(relaunching).rejects.toThrow('no idb');
+    const p = await plain;
+    live.push(p);
+    expect(p.getStatus()).toBe(BugseeStatus.Launched);
+    expect(p.getLaunchOptions()[BugseeOption.Duration]).toBe(30);
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+  });
+
   it('records the build as in flight while it runs, clears it when it settles, and ignores a repeat launch', async () => {
     const building = launch('tok', opts());
     expect(getCarrier().pendingLaunch).toBeDefined();

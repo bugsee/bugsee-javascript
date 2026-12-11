@@ -109,6 +109,15 @@ export interface BugseeCarrier {
   /** The launch currently being built (async platforms), so `relaunch()` can wait for it. */
   pendingLaunch?: Promise<unknown>;
   /**
+   * The `relaunch()` in progress, published BEFORE it waits for a launch in flight or stops the old client (`stop()` frees the
+   * client slot synchronously, so without it a plain `launch()` arriving during the stop drain found the slot free and built the
+   * client the relaunch was about to build, with ITS options). A plain launch waits for it ({@link CarrierRelaunchClaim}); the
+   * relaunch's own launch call is told apart by {@link BugseeCarrier.relaunchOwnLaunch}.
+   */
+  relaunchClaim?: CarrierRelaunchClaim;
+  /** True only during the SYNCHRONOUS call of the relaunch's own launch: a launch that starts then is the relaunch, not a rival. */
+  relaunchOwnLaunch?: boolean;
+  /**
    * Node: how many LIVE launches write into each on-disk subtree root, keyed by root path. On the
    * carrier (not module state) so the ESM and CJS copies of `@bugsee/node` count the same launches.
    */
@@ -479,6 +488,64 @@ export function setCarrierPendingLaunch(
   globalObj: object = globalThis,
 ): void {
   getCarrier(globalObj).pendingLaunch = pending;
+}
+
+/** A `relaunch()` in progress, as a plain `launch()` sees it. */
+export interface CarrierRelaunchClaim {
+  /** Settles (never rejects) when the relaunch ended, successfully or not. */
+  readonly done: Promise<void>;
+  /**
+   * The client the relaunch is stopping, once known. A SYNCHRONOUS launch cannot wait for the relaunch, so it hands this
+   * (stopped, or stopping) client back as the ignored repeat, the way Android refuses a launch made during a relaunch's stop.
+   */
+  previous?: unknown;
+}
+
+/**
+ * Publish a relaunch claim on the carrier. `release()` ends it (idempotent; clears the slot only while it still holds THIS claim,
+ * so an overlapping relaunch's claim is never wiped) and wakes every launch that waited for it.
+ */
+export function openCarrierRelaunchClaim(globalObj: object = globalThis): {
+  readonly claim: CarrierRelaunchClaim;
+  release(): void;
+} {
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const claim: CarrierRelaunchClaim = { done };
+  const carrier = getCarrier(globalObj);
+  carrier.relaunchClaim = claim;
+  return {
+    claim,
+    release: () => {
+      if (carrier.relaunchClaim === claim) carrier.relaunchClaim = undefined;
+      release();
+    },
+  };
+}
+
+/**
+ * The relaunch a plain `launch()` must defer to: `undefined` when none is in progress, and while the relaunch's OWN launch is
+ * being called (it would otherwise wait for itself).
+ */
+export function getForeignCarrierRelaunchClaim(
+  globalObj: object = globalThis,
+): CarrierRelaunchClaim | undefined {
+  const carrier = getCarrier(globalObj);
+  return carrier.relaunchOwnLaunch === true ? undefined : carrier.relaunchClaim;
+}
+
+/** Run the relaunch's own launch call, marked as such for the SYNCHRONOUS part of it (what it reads before its first await). */
+export function runOwnRelaunchLaunch<T>(globalObj: object, call: () => T): T {
+  const carrier = getCarrier(globalObj);
+  const outer = carrier.relaunchOwnLaunch;
+  carrier.relaunchOwnLaunch = true;
+  try {
+    return call();
+  } finally {
+    carrier.relaunchOwnLaunch = outer;
+  }
 }
 
 /** Whether `relaunch()` is in progress on this carrier (the old client hands its notify backlog over). */

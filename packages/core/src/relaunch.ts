@@ -4,7 +4,9 @@ import {
   getCarrier,
   getCarrierClient,
   getCarrierPendingLaunch,
+  openCarrierRelaunchClaim,
   RELAUNCH_KEPT_OPTIONS,
+  runOwnRelaunchLaunch,
   setCarrierRelaunching,
 } from './carrier';
 
@@ -152,36 +154,49 @@ export async function relaunchWith<
     );
   }
   const globalObj = host;
-  const pending = getCarrierPendingLaunch(globalObj);
-  if (pending !== undefined) {
-    // Wait for the launch in flight for as long as it takes: the bound is for the OLD client's
-    // drain. Giving up here either rejected "before launch()" or raced a second build against it.
-    await pending.then(undefined, () => undefined);
-  }
-  const last = getCarrier(globalObj).lastLaunch;
-  if (last === undefined) {
-    throw new Error('Bugsee.relaunch() called before launch(); there is no app token to reuse');
-  }
-  // The old client hands what it could not deliver (queued notifications) to the new one while this is set.
-  setCarrierRelaunching(true, globalObj);
+  // Published BEFORE anything is awaited (#326): `stop()` frees the client slot synchronously, so a plain `launch()` made while the
+  // old client drains (or while a launch in flight is awaited) found the slot free and built the client THIS relaunch was about to
+  // build, with the wrong options. It now waits for this claim (async launches) or gets the stopping client back as the ignored
+  // repeat (synchronous ones); Android refuses such a launch the same way. Released on every exit.
+  const { claim, release } = openCarrierRelaunchClaim(globalObj);
   try {
-    const running = getCarrierClient<Client>(globalObj);
-    if (running !== undefined) {
-      await bounded(running.stop(timeout), timeout);
+    const pending = getCarrierPendingLaunch(globalObj);
+    if (pending !== undefined) {
+      // Wait for the launch in flight for as long as it takes: the bound is for the OLD client's
+      // drain. Giving up here either rejected "before launch()" or raced a second build against it.
+      await pending.then(undefined, () => undefined);
     }
-    return await launch(last.appToken, {
-      ...keptOptions(last.options),
-      ...options,
-      // the ignored host is not handed on: the launch runs on the host this relaunch found
-      ...(ignored ? { carrier: globalObj } : {}),
-    } as Options);
-  } catch (error) {
-    // The new client never came up, so nothing will adopt what the old one handed over: do not leave user-identifying
-    // notifications parked on `globalThis` until some later, unrelated launch.
-    getCarrier(globalObj).notifyBacklog = undefined;
-    bumpCarrierRelaunchEpoch(globalObj); // …and a hand-back still in flight is now stale: dropped, not parked
-    throw error;
+    const last = getCarrier(globalObj).lastLaunch;
+    if (last === undefined) {
+      throw new Error('Bugsee.relaunch() called before launch(); there is no app token to reuse');
+    }
+    // The old client hands what it could not deliver (queued notifications) to the new one while this is set.
+    setCarrierRelaunching(true, globalObj);
+    try {
+      const running = getCarrierClient<Client>(globalObj);
+      if (running !== undefined) {
+        claim.previous = running;
+        await bounded(running.stop(timeout), timeout);
+      }
+      // The launch's synchronous part is marked as the relaunch's own, so it is not mistaken for a rival and made to wait for itself.
+      return await runOwnRelaunchLaunch(globalObj, () =>
+        launch(last.appToken, {
+          ...keptOptions(last.options),
+          ...options,
+          // the ignored host is not handed on: the launch runs on the host this relaunch found
+          ...(ignored ? { carrier: globalObj } : {}),
+        } as Options),
+      );
+    } catch (error) {
+      // The new client never came up, so nothing will adopt what the old one handed over: do not leave user-identifying
+      // notifications parked on `globalThis` until some later, unrelated launch.
+      getCarrier(globalObj).notifyBacklog = undefined;
+      bumpCarrierRelaunchEpoch(globalObj); // …and a hand-back still in flight is now stale: dropped, not parked
+      throw error;
+    } finally {
+      setCarrierRelaunching(false, globalObj);
+    }
   } finally {
-    setCarrierRelaunching(false, globalObj);
+    release();
   }
 }

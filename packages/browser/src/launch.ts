@@ -69,6 +69,7 @@ import {
   getCarrierClient,
   getCarrierPendingLaunch,
   getCarrierStatus,
+  getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
@@ -843,12 +844,14 @@ export async function launchCore(
   // slot (this call builds). A loop, so of several callers waiting on a failed launch only the first to resume builds.
   // Each pending launch is waited for once: one left on the carrier after it settled must not spin this loop forever
   // on microtasks (that would freeze the page).
+  // A `relaunch()` in progress is waited for the same way (#326): its `stop()` frees the slot while the old client drains, and a plain
+  // launch that claimed it then would build the client the relaunch is about to build, with the plain call's options. Behind it the
+  // relaunch's own client is there, and this call is the warned repeat (Android: a launch during a relaunch's stop is refused).
+  // The relaunch's OWN launch is never made to wait for itself ({@link getForeignCarrierRelaunchClaim}).
+  const blocker = (): Promise<unknown> | undefined =>
+    getCarrierPendingLaunch(carrier) ?? getForeignCarrierRelaunchClaim(carrier)?.done;
   let waited: Promise<unknown> | undefined;
-  for (
-    let pending = getCarrierPendingLaunch(carrier);
-    pending !== undefined && pending !== waited;
-    pending = getCarrierPendingLaunch(carrier)
-  ) {
+  for (let pending = blocker(); pending !== undefined && pending !== waited; pending = blocker()) {
     waited = pending;
     await pending.then(noop, noop);
   }

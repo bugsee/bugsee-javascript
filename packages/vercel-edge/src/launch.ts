@@ -30,6 +30,7 @@ import {
   defineService,
   getCarrierClient,
   getCarrierStatus,
+  getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getServiceManifests,
   type HttpTransport,
@@ -290,7 +291,11 @@ export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions
   const baseUrl = options.endpoint ?? DEFAULT_ENDPOINT;
   const carrier = options.carrier;
 
-  const alreadyLaunched = getCarrierClient<Bugsee>(carrier);
+  // A relaunch in progress owns the slot while the old client drains (#326): a synchronous launch cannot wait for it, so it gets
+  // the client being replaced back as the ignored repeat, and the relaunch's own options apply (Android refuses such a launch).
+  const alreadyLaunched =
+    getCarrierClient<Bugsee>(carrier) ??
+    (getForeignCarrierRelaunchClaim(carrier)?.previous as Bugsee | undefined);
   if (alreadyLaunched !== undefined) {
     reportGuarded(
       options.onError,

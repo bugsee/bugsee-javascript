@@ -392,6 +392,26 @@ describe('relaunch', () => {
     // ...and the integration seams are kept (see the transport test below).
   });
 
+  // #326: `stop()` frees the slot synchronously, so a plain launch() during the relaunch's stop drain built the client itself and the
+  // relaunch resolved to it as the warned repeat, its options dropped. Android refuses a launch made while a relaunch is stopping.
+  it('a plain launch() during the relaunch stop drain is the ignored repeat: the relaunch builds its client with ITS options (#326)', async () => {
+    const first = launch('tok-1', opts());
+    const relaunchError = vi.fn();
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts({ maxRecordingTime: 15, onError: relaunchError }));
+    const plain = launch('tok-1', opts({ maxRecordingTime: 30, onError: plainError }));
+    expect(plain).toBe(first); // the client being replaced, handed back as the ignored repeat
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    const second = await relaunching;
+    live.push(second);
+    expect(second).not.toBe(first);
+    expect(second.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+    expect(relaunchError).not.toHaveBeenCalled();
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+    expect(launch('tok-1', opts())).toBe(second); // an ordinary repeat again once the relaunch is over
+  });
+
   it('keeps the injected transport across a no-options relaunch (the seam, not a Bugsee option)', async () => {
     const transport = okTransport();
     launch('tok-1', opts({ transport }));

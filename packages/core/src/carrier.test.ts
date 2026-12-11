@@ -11,10 +11,13 @@ import {
   getCarrierPendingLaunch,
   getCarrierStatus,
   getFilters,
+  getForeignCarrierRelaunchClaim,
   getInternal,
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
+  openCarrierRelaunchClaim,
+  runOwnRelaunchLaunch,
   type ServiceManifest,
   sealCarrierLifecycleSlot,
   setCarrierBlackout,
@@ -505,5 +508,64 @@ describe('in-flight launch', () => {
     expect(getCarrierPendingLaunch({})).toBeUndefined();
     setCarrierPendingLaunch(undefined, g);
     expect(getCarrierPendingLaunch(g)).toBeUndefined();
+  });
+});
+
+describe('relaunch claim (#326)', () => {
+  it('is published per host, seen by a plain launch, and released once (waking what waited)', async () => {
+    const g = {};
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+    const { claim, release } = openCarrierRelaunchClaim(g);
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(claim);
+    expect(getForeignCarrierRelaunchClaim({})).toBeUndefined();
+    let woke = false;
+    void claim.done.then(() => {
+      woke = true;
+    });
+    await Promise.resolve();
+    expect(woke).toBe(false);
+    release();
+    release(); // idempotent
+    await claim.done;
+    expect(woke).toBe(true);
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+    expect(getCarrier(g).relaunchClaim).toBeUndefined();
+  });
+
+  it('releasing a claim that was replaced by an overlapping relaunch leaves the newer claim in place', () => {
+    const g = {};
+    const first = openCarrierRelaunchClaim(g);
+    const second = openCarrierRelaunchClaim(g);
+    first.release();
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(second.claim);
+    second.release();
+    expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+  });
+
+  it("is not foreign to the relaunch's own launch call: only during its synchronous part, whatever it returns or throws", async () => {
+    const g = {};
+    const { claim, release } = openCarrierRelaunchClaim(g);
+    const seen = runOwnRelaunchLaunch(g, () => getForeignCarrierRelaunchClaim(g));
+    expect(seen).toBeUndefined();
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(claim);
+    expect(() =>
+      runOwnRelaunchLaunch(g, () => {
+        throw new Error('boom');
+      }),
+    ).toThrow('boom');
+    expect(getForeignCarrierRelaunchClaim(g)).toBe(claim);
+    // an async launch: what it reads AFTER its first await is no longer the relaunch's own call
+    let later: unknown = 'unset';
+    await runOwnRelaunchLaunch(g, async () => {
+      await Promise.resolve();
+      later = getForeignCarrierRelaunchClaim(g);
+    });
+    expect(later).toBe(claim);
+    // nested: the outer mark is restored, not cleared
+    runOwnRelaunchLaunch(g, () => {
+      runOwnRelaunchLaunch(g, () => undefined);
+      expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
+    });
+    release();
   });
 });
