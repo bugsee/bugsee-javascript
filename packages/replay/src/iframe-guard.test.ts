@@ -1252,8 +1252,7 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
       ],
       [
         'only rr_width missing (rr_height and another attribute removed)',
-        (id) =>
-          signalled(id, el('p', {}), [{ id, attributes: { rr_height: null, title: null } }]),
+        (id) => signalled(id, el('p', {}), [{ id, attributes: { rr_height: null, title: null } }]),
       ],
       [
         'rr_width and a different attribute removed',
