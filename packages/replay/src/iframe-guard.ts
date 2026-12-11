@@ -378,6 +378,12 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
     return names.length > 0 && names.every((n) => n === 'rr_width' || n === 'rr_height');
   };
 
+  /** The attributes a reopened iframe keeps: what was kept while it was closed, without the placeholder marker. */
+  const withoutMarker = (kept: Record<string, unknown> | undefined): Record<string, unknown> => {
+    const { rr_width: _width, rr_height: _height, ...rest } = kept ?? {};
+    return rest;
+  };
+
   /**
    * The recorder's word that it serializes a blocked iframe again: the reverse of its placeholder marker
    * (`rr_width`/`rr_height` removed), sent in the SAME mutation as the attach it legitimises. Returns the
@@ -422,7 +428,7 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
     }
     blockedIframes.delete(entry.id);
     if (!openIframes.has(entry.id)) {
-      openIframes.set(entry.id, closedAttrs.get(entry.id) ?? {});
+      openIframes.set(entry.id, withoutMarker(closedAttrs.get(entry.id)));
     }
     closedAttrs.delete(entry.id);
     return entry;
@@ -460,6 +466,11 @@ export function createIframeGuard(options: IframeGuardOptions): IframeGuard {
     for (const entry of attributes) {
       if (entry === signal) {
         continue;
+      }
+      const kept = closedAttrs.get(entry.id);
+      if (kept !== undefined) {
+        // a closed iframe keeps up to date with what the recorder still reports about it (removals included)
+        closedAttrs.set(entry.id, mergeAttributes(kept, entry.attributes));
       }
       const current = openIframes.get(entry.id);
       if (current !== undefined) {

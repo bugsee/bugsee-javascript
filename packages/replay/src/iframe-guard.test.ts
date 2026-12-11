@@ -1249,6 +1249,45 @@ describe("iframe guard: the recorder's unblock signal reopens a blocked iframe (
     expect(onViolation).not.toHaveBeenCalled();
   });
 
+  it('attribute changes that arrive while the iframe is closed are merged into what it keeps (removals included)', () => {
+    // `iframe:not([data-open])`: open while it carries data-open. While closed (say by an ancestor), data-open is removed.
+    const run = (change: Record<string, unknown>) => {
+      const { guard, onViolation, frame } = blockedFrame(
+        { blockSelector: 'iframe:not([data-open])' },
+        { 'data-open': '1' },
+        { rr_width: '1px', rr_height: '1px' },
+      );
+      guard(mutation({ attributes: [{ id: frame.id, attributes: change }] }));
+      guard(signalled(frame.id, el('p', {})));
+      guard(mutation({ attributes: [{ id: frame.id, attributes: { src: '/next' } }] }));
+      return { later: guard(attach(frame.id, el('p', {}))), onViolation };
+    };
+    const kept = run({ 'data-open': '2' }); // a changed value stays unblocked
+    expect(kept.later).toBeDefined();
+    expect(kept.onViolation).not.toHaveBeenCalled();
+    const removed = run({ 'data-open': null }); // the removal is not restored by the reopen
+    expect(removed.later).toBeUndefined();
+    expect(removed.onViolation).toHaveBeenCalledTimes(1);
+  });
+
+  it('the placeholder marker is not kept as an attribute of the reopened iframe', () => {
+    const { guard, onViolation, frame } = blockedFrame(
+      { blockSelector: 'iframe:not(.ok)' },
+      { class: 'ok' },
+      { rr_width: '1px', rr_height: '1px' },
+    );
+    guard(
+      mutation({
+        attributes: [{ id: frame.id, attributes: { rr_width: '2px', rr_height: '2px' } }],
+      }),
+    );
+    guard(signalled(frame.id, el('p', {})));
+    guard(mutation({ attributes: [{ id: frame.id, attributes: { src: '/next' } }] }));
+    const later = attach(frame.id, el('p', {}));
+    expect(guard(later)).toBe(later); // a kept marker would close it again
+    expect(onViolation).not.toHaveBeenCalled();
+  });
+
   it('keeps the same amount of state across close and reopen (nothing is left behind)', () => {
     const t = make({ blockSelector: 'iframe:not(.ok)' });
     const frame = el('iframe', { class: 'ok' });
