@@ -1316,6 +1316,9 @@ importers:
       '@bugsee/rrweb':
         specifier: workspace:*
         version: link:../rrweb
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
       fflate:
         specifier: ^0.8.2
         version: 0.8.3

@@ -1071,6 +1071,143 @@ describe('replay masking — REAL Chromium + REAL rrweb bundle', () => {
     });
   }
 
+  // Issue #352: with `blockAllCanvas` the canvas the app opted in (`data-bugsee-show` / `.bugsee-show`) must
+  // still produce frames, and every other canvas must not. rrweb's canvas observer tests `blockSelector` alone.
+  describe('blockAllCanvas + canvas recording', () => {
+    const CANVAS = {
+      recordCanvas: true,
+      sampling: { canvas: 15 },
+      dataURLOptions: { type: 'image/jpeg' },
+    };
+
+    type Node = {
+      id: number;
+      tagName?: string;
+      attributes?: Record<string, unknown>;
+      childNodes?: Node[];
+    };
+    type Ev = { type: number; data: { node?: Node; source?: number; id?: number } };
+
+    /** Node ids (from the snapshot) by canvas element id, and the node ids that produced canvas mutations. */
+    async function canvasReport(): Promise<{
+      serialized: Record<string, number>;
+      recorded: Set<number>;
+    }> {
+      const events = JSON.parse(await dump()) as Ev[];
+      const serialized: Record<string, number> = {};
+      const walk = (n: Node | undefined): void => {
+        if (!n) return;
+        if (n.tagName === 'canvas') serialized[String(n.attributes?.id)] = n.id;
+        n.childNodes?.forEach(walk);
+      };
+      for (const e of events) if (e.type === 2) walk(e.data.node);
+      const recorded = new Set<number>();
+      for (const e of events)
+        if (e.type === 3 && e.data.source === 9 && e.data.id !== undefined) recorded.add(e.data.id);
+      return { serialized, recorded };
+    }
+
+    const mountCanvases = (attrs: Record<string, string>) =>
+      page.evaluate((a) => {
+        const mount = document.getElementById('mount') as HTMLElement;
+        for (const [id, extra] of Object.entries(a)) {
+          mount.insertAdjacentHTML(
+            'beforeend',
+            `<canvas id="${id}" width="40" height="40" ${extra}></canvas>`,
+          );
+        }
+      }, attrs);
+
+    const draw = () =>
+      page.evaluate(async () => {
+        for (let i = 0; i < 6; i++) {
+          for (const c of Array.from(document.querySelectorAll('canvas'))) {
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = i % 2 ? '#f00' : '#00f';
+              ctx.fillRect(0, 0, 40, 40);
+            }
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      });
+
+    for (const [label, shown] of [
+      ['data-bugsee-show', 'data-bugsee-show'],
+      ['.bugsee-show', 'class="bugsee-show"'],
+    ] as const) {
+      it(`records ONLY the ${label} canvas`, async () => {
+        await open();
+        await mountCanvases({ plain: '', shown });
+        await start('raw', { blockAllCanvas: true, __record: CANVAS });
+        await settle(400);
+        await draw();
+        await settle(600);
+        const { serialized, recorded } = await canvasReport();
+        expect(serialized.shown).toBeDefined(); // serialized, not a placeholder
+        expect(serialized.plain).toBeUndefined(); // blocked: replaced by a placeholder
+        expect(recorded.has(serialized.shown as number)).toBe(true);
+        expect(recorded.size).toBe(1); // nothing from the blocked one
+        await page.close();
+      });
+    }
+
+    // A browser auto-closes an unclosed `(` at the end of a selector, so a malformed caller `unblockSelector`
+    // used to swallow the caller's `blockSelector` that was joined after it (jsdom does not do this).
+    it('a malformed unblockSelector cannot swallow the caller blockSelector; it is reported', async () => {
+      await open();
+      await page.evaluate(() => {
+        (document.getElementById('mount') as HTMLElement).insertAdjacentHTML(
+          'beforeend',
+          '<div class="secret">SECRET_SWALLOWED</div><canvas id="plain" width="4" height="4"></canvas>',
+        );
+      });
+      await start('raw', {
+        maskAllText: false, // else an unblocked .secret would still be masked and the assertion below vacuous
+        blockAllCanvas: true,
+        unblockSelector: '.x:not(.y',
+        blockSelector: '.secret',
+        __record: CANVAS,
+      });
+      await settle(400);
+      expect(await dump()).not.toContain('SECRET_SWALLOWED');
+      const errors = await page.evaluate(() => (window as unknown as { __rm: Rm }).__rm.errors);
+      expect(errors.some((e) => e.includes('unblockSelector'))).toBe(true);
+      await page.close();
+    });
+
+    // The browser auto-closes this selector, and it blocked both elements before the canvas fix. Rejecting it
+    // would FAIL OPEN (both recorded), so caller selectors are only parsed, never probed, outside the canvas.
+    it('a blockSelector malformed only at its end still blocks its elements', async () => {
+      await open();
+      await page.evaluate(() => {
+        (document.getElementById('mount') as HTMLElement).insertAdjacentHTML(
+          'beforeend',
+          '<div class="card">CARD_SECRET_E</div><div data-pii>PII_SECRET_E</div>',
+        );
+      });
+      await start('raw', { maskAllText: false, blockSelector: '.card, [data-pii' });
+      await settle(400);
+      const events = await dump();
+      expect(events).not.toContain('CARD_SECRET_E');
+      expect(events).not.toContain('PII_SECRET_E');
+      await page.close();
+    });
+
+    it('control: without blockAllCanvas both canvases are recorded (the harness can see frames)', async () => {
+      await open();
+      await mountCanvases({ plain: '', shown: 'data-bugsee-show' });
+      await start('raw', { __record: CANVAS });
+      await settle(400);
+      await draw();
+      await settle(600);
+      const { serialized, recorded } = await canvasReport();
+      expect(recorded.has(serialized.plain as number)).toBe(true);
+      expect(recorded.has(serialized.shown as number)).toBe(true);
+      await page.close();
+    });
+  });
+
   it('control: with maskAllText and maskAllInputs switched off the same page DOES leak (the harness can fail)', async () => {
     await open();
     await mountFrames({ id: 'a', n: 3, attrs: 'class="bugsee-show"' });

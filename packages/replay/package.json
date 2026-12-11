@@ -35,6 +35,7 @@
     "@bugsee/core": "workspace:*",
     "@bugsee/protocol": "workspace:*",
     "@bugsee/rrweb": "workspace:*",
+    "@bugsee/util": "workspace:*",
     "fflate": "^0.8.2"
   },
   "devDependencies": {

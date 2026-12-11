@@ -36,6 +36,7 @@ import {
   SENSITIVE_INPUT_SELECTOR as CORE_SENSITIVE_INPUT_SELECTOR,
 } from '@bugsee/core';
 import type { recordOptions } from '@bugsee/rrweb';
+import { JSONStringify } from '@bugsee/util';
 
 /** Media/embedded elements blocked (rendered as same-size placeholders, contents not recorded) when
  * `blockAllMedia`. Inline `<svg>` is deliberately NOT here: it is vector DOM (icons, charts), and blocking it
@@ -46,9 +47,50 @@ import type { recordOptions } from '@bugsee/rrweb';
 export const MEDIA_SELECTOR =
   'img,image,feImage,video,audio,object,picture,embed,map,source,iframe';
 
-/** All `<canvas>` elements — blocked (placeholder, contents not recorded) when `blockAllCanvas`, so canvas
- *  recording then captures ONLY canvases explicitly opted in via `.bugsee-show`/`[data-bugsee-show]`. */
+/** `<canvas>` elements — blocked (placeholder, contents not recorded) when `blockAllCanvas` (except opted-in ones,
+ *  see `blockAllCanvasSelector`), so canvas recording then captures ONLY canvases explicitly opted in via
+ *  `.bugsee-show`/`[data-bugsee-show]`. */
 export const CANVAS_SELECTOR = 'canvas';
+
+/**
+ * The `blockAllCanvas` block selector: every `<canvas>` EXCEPT the opted-in ones (`.bugsee-show`,
+ * `[data-bugsee-show]`, and the caller's `unblockSelector`).
+ *
+ * The exception has to be spelled in the block selector itself. rrweb's canvas observers decide whether to
+ * record a canvas with `isBlocked(el, blockClass, blockSelector, true)`, which never sees the
+ * `unblockSelector`, so a bare `canvas` there blocked an opted-in `.bugsee-show` canvas too: it was
+ * serialized normally yet never produced a frame (#352). Element-only, like `unblockSelector` itself.
+ *
+ * The built-in marks are CHAINED `:not()`s, not one selector list, so browsers without selector-list `:not()`
+ * (Chromium < 88, Firefox < 84) keep them. A caller selector can be valid alone yet invalid inside `:not()`
+ * (a pseudo-element such as `div::before`, or an unclosed bracket the browser would auto-close over the
+ * fragments joined after this one); it is then dropped and reported, and the built-in marks stay.
+ *
+ * INVARIANT: every caller-derived fragment is the LAST part of its joined selector (see `resolve…` below), so
+ * it can only swallow what follows it, and the canvas fragment is the one thing that is followed by something.
+ * Only if even those cannot be parsed does it fall back to the bare, fail-closed `canvas`.
+ */
+function blockAllCanvasSelector(
+  callerUnblock: string | undefined,
+  onError: ((error: unknown) => void) | undefined,
+): string {
+  const builtIn = `${CANVAS_SELECTOR}:not(.bugsee-show):not([data-bugsee-show])`;
+  if (callerUnblock === undefined) {
+    return isValidSelector(builtIn, true) ? builtIn : CANVAS_SELECTOR;
+  }
+  const withCaller = `${builtIn}:not(${callerUnblock})`;
+  if (isValidSelector(withCaller, true)) {
+    return withCaller;
+  }
+  onError?.(
+    new Error(
+      `Bugsee replay: \`unblockSelector\` ${JSONStringify(callerUnblock)} cannot be used to opt a canvas ` +
+        'back in under `blockAllCanvas` (it is not valid inside `:not()`); only `.bugsee-show` / ' +
+        '`[data-bugsee-show]` opt a canvas in.',
+    ),
+  );
+  return isValidSelector(builtIn, true) ? builtIn : CANVAS_SELECTOR;
+}
 
 /** Bugsee-namespaced opt-in selectors, additive to rrweb's `rr-*` class defaults. */
 const BUGSEE_MASK = '.bugsee-mask,[data-bugsee-mask]';
@@ -472,9 +514,13 @@ function readBoolean(source: object, key: string, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-/** Whether the DOM can parse `selector`. Without a DOM nothing can be validated — and rrweb cannot run
+/** Class of the throwaway element `isValidSelector` probes with when asked for self-containment. */
+const SELECTOR_PROBE_CLASS = '__bugsee_selector_probe';
+
+/** Whether the DOM can parse `selector`; with `selfContained`, also that nothing appended after it can be
+ *  absorbed into it (see below). Without a DOM nothing can be validated — and rrweb cannot run
  *  either — so the selector is passed through untouched. */
-function isValidSelector(selector: string): boolean {
+function isValidSelector(selector: string, selfContained = false): boolean {
   const doc = (globalThis as { document?: Document }).document;
   /* v8 ignore next 3 -- unreachable: `registerReplay` self-skips before resolving any masking when there
      is no `document` (register.ts), so the DOM-less tests never reach here, and every other test in this
@@ -488,8 +534,18 @@ function isValidSelector(selector: string): boolean {
     // `matches()`, not `querySelector()` — that is the API rrweb consumes (`isBlocked`/`serializeElement`),
     // and its parser is not guaranteed identical. Measured divergence in jsdom: `div:has(:has(div))` passes
     // querySelector and THROWS in matches().
-    doc.createElement('div').matches(selector);
-    return true;
+    const probe = doc.createElement('div');
+    if (!selfContained) {
+      probe.matches(selector);
+      return true;
+    }
+    // Browsers auto-close an unclosed `(`, `[` or string at the END of a selector, so `.x:not(.y` parses alone
+    // yet swallows whatever is joined after it (`.x:not(.y,.secret`). Only the canvas fragment is ever
+    // followed by something (see `blockAllCanvasSelector`), and it starts with the `canvas` type selector,
+    // so a swallow turns the trailing probe alternative into part of a `:not()` and the probe stops matching.
+    // (This is NOT a general proof: an unclosed `:is(`/`:where(` is a forgiving list and still passes.)
+    probe.className = SELECTOR_PROBE_CLASS;
+    return probe.matches(`${selector},.${SELECTOR_PROBE_CLASS}`);
   } catch {
     return false;
   }
@@ -511,7 +567,7 @@ function readSelector(
   }
   onError?.(
     new Error(
-      `Bugsee replay: ignoring invalid \`${key}\` CSS selector ${JSON.stringify(raw)} — ` +
+      `Bugsee replay: ignoring invalid \`${key}\` CSS selector ${JSONStringify(raw)} — ` +
         'left in place it would disable masking or blocking for the whole page.',
     ),
   );
@@ -546,6 +602,7 @@ export function resolveReplayMaskingOptions(
       new Error('Bugsee replay: `blockAllCanvas` must be a boolean; all canvas stays blocked.'),
     );
   }
+  const unblockSelector = joinSelectors(BUGSEE_SHOW, unblock.value);
 
   return {
     maskAllInputs,
@@ -570,11 +627,11 @@ export function resolveReplayMaskingOptions(
     unmaskTextSelector: joinSelectors(BUGSEE_UNMASK, unmaskText.value),
     // Inputs take Bugsee's marks ONLY, and only where the sensitive guard admits them.
     unmaskInputSelector: BUGSEE_UNMASK_INPUT,
-    unblockSelector: joinSelectors(BUGSEE_SHOW, unblock.value),
+    unblockSelector,
     blockSelector: joinSelectors(
       BUGSEE_BLOCK,
       blockAllMedia ? MEDIA_SELECTOR : undefined,
-      blockAllCanvas ? CANVAS_SELECTOR : undefined,
+      blockAllCanvas ? blockAllCanvasSelector(unblock.value, onError) : undefined,
       block.value,
     ),
     // Sensitive inputs also have their input EVENTS ignored. `maskInputOptions` is keyed by input TYPE, so
