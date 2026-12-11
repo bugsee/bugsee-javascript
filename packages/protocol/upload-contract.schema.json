@@ -323,14 +323,14 @@
           "type": "string",
           "enum": [
             "before",
-            "after",
+            "complete",
+            "redirect",
             "error",
-            "create",
+            "abort",
+            "timing",
             "open",
             "message",
-            "close",
-            "complete",
-            "cancel"
+            "close"
           ]
         },
         "size": {

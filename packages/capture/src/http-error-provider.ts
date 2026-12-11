@@ -13,12 +13,12 @@ import {
   BugseeOption,
   type NetworkEvent,
   type NetworkMechanism,
-  sanitizeErrorMessage,
   sanitizeUrl,
 } from '@bugsee/protocol';
 
 import { sanitizeDetectorUrl } from './detector-url-sanitizer';
 import type { NetworkSource } from './network-provider';
+import { sanitizeServerText } from './server-text';
 
 // `detectHttpErrors` (Android `DetectAndReportHttpErrors`, iOS `BGSDetectionProviderHttpError`): an HTTP
 // SERVER error — a response with status 500-599 — becomes an `error` report with mechanism `http-error`.
@@ -130,7 +130,8 @@ class HttpErrorDetectionProvider extends DetectionProviderBase {
     }
     this.#reported.add(label);
 
-    const statusText = event.statusText ? sanitizeErrorMessage(event.statusText) : '';
+    const statusText =
+      typeof event.statusText === 'string' ? sanitizeServerText(event.statusText) : '';
     const summary = statusText === '' ? `HTTP ${status}` : `HTTP ${status} ${statusText}`;
     const crash: CrashJson = {
       exception_type: 'error',

@@ -64,9 +64,13 @@ export interface ReportHandler {
    * vetoes. It must be synchronous.
    *
    * What it sees is what is sent: `report.email` already holds the user identifier (the request context's user, else the
-   * global one), so deleting it or setting it to `null` sends no email; `report.attributes` are written into the manifest
-   * over the global and request-context attributes, so deleting them or setting them to `null` sends none of the report's
-   * own (the global ones still go). Neither is ever put back.
+   * global one), so deleting it or setting it to `null` sends no email. `report.attributes` already holds the global attributes
+   * (`setAttribute`) and the request context's, the report's own over them (Android copies the global attributes into the report
+   * before its handlers run), and is what the manifest sends: change a value, add one, or DELETE a key
+   * (`delete request.report.attributes.plan`) to send none of it; replacing the object with `{}`, deleting it or setting it to `null`
+   * sends none at all. Deleting is the way to remove one (a value that is not a string, a finite number, a boolean or a list of strings
+   * is left out and told). What a handler removes is never put back (but see below for a forwarded report); `after` sees the same attributes. A forwarding client (an Electron renderer, a WebView) always merges its own, handler or not. An Electron renderer also sends the names a handler removed, or the JSON encoding dropped (the report's, the context's and the global ones), to main, which does not add its own global attribute of those names back: a name over 256 characters, or past the 1000th, is not sent and so can come back, and a malformed list is ignored (every global is added). A WebView sends no list: its handler's result is final for the page's own attributes, and native's global attributes always apply and win. Only when a `before` or `after` handler is set (without one, assembly merges the layers as before). A report that does not go through the
+   * handlers (a native crash recovered on the next launch) still gets the global ones at assembly.
    *
    * FAILS OPEN (owner decision 2026-12-06, the Android SDK's behaviour: its `BugseeIssueReportingCoordinator` wraps each
    * handler so a failing one never loses the report): a crash or error report is rare, and dropping it would leave the

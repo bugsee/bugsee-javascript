@@ -8,7 +8,7 @@
 //   `hello`   renderer→main: the handshake request that prompts the main's `session` reply.
 
 import { sanitizeTraceNames } from '@bugsee/capture';
-import type { StreamingCaptureEntry } from '@bugsee/core';
+import { readAttributeKeyList, type StreamingCaptureEntry } from '@bugsee/core';
 import { DEFAULT_FILENAMES, type FileType } from '@bugsee/protocol';
 import {
   ArrayIsArray,
@@ -178,11 +178,18 @@ export interface DecodedReport {
    * renderer had none and left it alone (main fills in its own user identifier, as for its own reports) and from an older renderer.
    */
   emailSettled?: true;
+  /**
+   * The global attributes the renderer's report handler REMOVED (keys it was shown in `report.attributes` and took out): main does not add ITS
+   * global attribute of those names back, and adds the rest of its globals under the report's. Wire `ad` (a list of names, bounded);
+   * ABSENT when it removed none, from an older renderer, or when the list is malformed (ignored: main adds every global attribute).
+   */
+  removedAttributes?: string[];
 }
 
 /**
  * Encode a renderer incident for the main process; `floodNoted` (when positive) is the count its flood-control note reports, and
- * `emailSettled` says the renderer's filters already decided the email (see {@link DecodedReport.emailSettled}).
+ * `emailSettled` says the renderer's filters already decided the email (see {@link DecodedReport.emailSettled}), `removedAttributes` the
+ * global attributes it removed (see {@link DecodedReport.removedAttributes}).
  */
 export function encodeReport(
   source: unknown,
@@ -190,6 +197,7 @@ export function encodeReport(
   timestamp: number,
   floodNoted = 0,
   emailSettled = false,
+  removedAttributes: readonly string[] = [],
 ): string {
   return JSONStringify({
     k: 'report',
@@ -197,6 +205,7 @@ export function encodeReport(
     ts: timestamp,
     ...(floodNoted > 0 ? { fn: floodNoted } : {}),
     ...(emailSettled ? { es: 1 } : {}),
+    ...(removedAttributes.length > 0 ? { ad: removedAttributes } : {}),
   });
 }
 
@@ -211,7 +220,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  * dropped rather than submitted, since a malformed incident has no correct interpretation.
  */
 export function decodeReport(raw: string): DecodedReport | undefined {
-  let message: { k?: string; p?: unknown; ts?: unknown; fn?: unknown; es?: unknown };
+  let message: { k?: string; p?: unknown; ts?: unknown; fn?: unknown; es?: unknown; ad?: unknown };
   try {
     message = JSONParse(raw) as typeof message;
   } catch {
@@ -234,6 +243,7 @@ export function decodeReport(raw: string): DecodedReport | undefined {
   }
   // A count that is not a positive safe integer is ignored, never the incident (core bounds what it keeps of it too).
   const noted = message.fn;
+  const removed = readAttributeKeyList(message.ad);
   return {
     source,
     report,
@@ -242,6 +252,7 @@ export function decodeReport(raw: string): DecodedReport | undefined {
       ? { floodNoted: noted }
       : {}),
     ...(message.es === 1 ? { emailSettled: true as const } : {}), // anything else: an older renderer's, main fills it
+    ...(removed !== undefined && removed.length > 0 ? { removedAttributes: removed } : {}), // malformed: ignored, main adds its globals
   };
 }
 

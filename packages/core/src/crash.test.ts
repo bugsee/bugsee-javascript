@@ -3212,6 +3212,23 @@ describe('stack headers and bounded cause text (round 2)', () => {
     const fake = { [Symbol.toStringTag]: 'Response', status: '5' };
     expect(describeThrown(fake)).not.toContain('HTTP');
     expect(describeThrown(new ResponseCtor(null, { status: 404 }))).toBe('Response: HTTP 404');
+    // The reason phrase is the server's: an address in it is redacted.
+    const named = new ResponseCtor(null, {
+      status: 403,
+      statusText: 'No access for alice@example.com',
+    });
+    expect(describeThrown(named)).toBe('Response: HTTP 403 No access for <redacted>');
+    expect(buildCrashJson(named, { parseStack: parseV8Stack })?.exception.reason).toBe(
+      'HTTP 403 No access for <redacted>',
+    );
+    // ... and a URL with credentials in it, which the message sanitizer redacts first.
+    const url = new ResponseCtor(null, {
+      status: 401,
+      statusText: 'see http://alice@example.com/login',
+    });
+    expect(describeThrown(url)).toBe(
+      'Response: HTTP 401 see http://%3Credacted%3E@example.com/login',
+    );
   });
 
   it('markerLeads puts the marker before the supplied frames; without it the frames alone locate', () => {

@@ -3,6 +3,7 @@ import {
   encodeRequestForMarker,
   floodNoteCount,
   type ReportingRequest,
+  removedAttributes,
   type UploadResult,
 } from '@bugsee/core';
 import { encodeReport } from './protocol';
@@ -100,15 +101,18 @@ export function createElectronRendererReportPipeline(
       // destroy it.
       // Binary user attachments do not survive JSON as typed arrays, so they cross as base64 (main decodes). The flood-control note's
       // count goes along: this renderer counted those drops noted, and main may still drop the report (its limiter bounds the session).
+      const wire = encodeRequestForMarker(request);
       options.post(
         encodeReport(
           request.source,
-          encodeRequestForMarker(request).report,
+          wire.report,
           wallNow(),
           floodNoteCount(request),
           // Only when this renderer's filters DECIDED the email (it had a user of its own, or its `before` set/changed/removed it, #335):
           // main then fills in none. A renderer that had no user and left it alone says nothing, and main fills in its own identifier.
           emailSettled(request),
+          // The global attributes this renderer's handler removed, or the encoding dropped (judged on what is sent): main does not add its own of those names back (the rest it adds).
+          removedAttributes(request, wire),
         ),
       );
     } catch (error) {

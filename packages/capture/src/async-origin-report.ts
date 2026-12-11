@@ -2,7 +2,7 @@
 // `buildCrashJson` through `enrichFrames`) and a one-line description of the TARGET the call was made on, read at REPORT time
 // (docs/design/async-origin-capture.md §4.3, §4.5). Runtime-portable: the target is read by duck typing, never by a DOM type.
 import type { FrameEnricher, StackFrame } from '@bugsee/core';
-import { sanitizeErrorMessage, sanitizeUrl } from '@bugsee/protocol';
+import { redactEmails, sanitizeErrorMessage, sanitizeUrl } from '@bugsee/protocol';
 import type { AsyncOrigin, AsyncOriginRecorder } from './async-origin';
 
 /**
@@ -74,10 +74,10 @@ type Probe = Record<string, unknown>;
 const FIELD_LIMIT = 80;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control characters is the point
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069"]+/g;
-// Page-controlled text is redacted (`sanitizeErrorMessage`: emails, tokens, URL credentials) BEFORE it is clipped, so a secret cannot
+// Page-controlled text is redacted (`sanitizeErrorMessage`: tokens, URL credentials; `redactEmails`: e-mail addresses) BEFORE it is clipped, so a secret cannot
 // survive by being cut in half, and then stripped of control characters.
 const field = (raw: string): string =>
-  sanitizeErrorMessage(raw).replace(UNSAFE, ' ').slice(0, FIELD_LIMIT);
+  redactEmails(sanitizeErrorMessage(raw)).replace(UNSAFE, ' ').slice(0, FIELD_LIMIT);
 
 // A URL for a report: no query, no fragment (tokens live there), userinfo and path secrets redacted (`sanitizeUrl`), and a
 // data:/blob: URL is only its scheme (it can be megabytes).

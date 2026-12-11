@@ -1,3 +1,4 @@
+import { ROUTE_EMAIL_ADDRESS } from './email';
 import { sanitizeLocationUrl, TRUNCATED_URL_MARKER } from './location-url';
 import { REDACTED_URL_ENCODED } from './sensitive';
 
@@ -128,21 +129,11 @@ export function queryStart(route: string): number {
 const USERINFO_URL = /^([A-Za-z][A-Za-z0-9+.-]*:|(?=[/\\]{2}))[/\\]+(?:[^/\\?#@]*@)+/;
 const USERINFO_BARE = /^[^/\\?#@:]+:[^/\\?#@]*@/;
 
-/**
- * An e-mail address in a path segment (`/verify/alice@example.com`, or `alice%40example.com` as a router leaves it): a local
- * part, `@` or `%40`, then a domain whose LAST label is alphabetic with 2+ letters (any script: `/u/алиса@пример.рф`), so
- * `react@18.2.0`, `pkg@1.2.3` and `b@c.d` are not addresses. The lookbehind anchors the match to the start of a run, which
- * keeps it linear (unanchored, every start offset rescanned the run: 170 ms at 8192 characters). Known limit: `logo@2x.png`
- * has an alphabetic extension and is redacted. `/@handle` and `/:name@:domain` have none.
- */
-const EMAIL =
-  /(?<![^\s/@:?#])[^\s/@:?#]+(?:@|%40)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
-
 function withoutPersonalData(route: string): string {
   return route
     .replace(USERINFO_URL, '$1//')
     .replace(USERINFO_BARE, '')
-    .replace(EMAIL, REDACTED_URL_ENCODED);
+    .replace(ROUTE_EMAIL_ADDRESS, REDACTED_URL_ENCODED);
 }
 
 /**

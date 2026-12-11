@@ -1,4 +1,4 @@
-import { createReportingRequest, type ReportingRequest } from '@bugsee/core';
+import { createReportingRequest, type ReportingRequest, settleAttributes } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { HostBridge } from './host-bridge';
 import type { EntryMessage, ReportMessage } from './protocol';
@@ -93,6 +93,16 @@ describe('createWebViewReportPipeline', () => {
     const m = msgs();
     expect(m.find((x): x is EntryMessage => x.k === 'entry')?.red).toBe(true); // a report handler ran
     expect(m.find((x): x is ReportMessage => x.k === 'report')?.red).toBe(true);
+  });
+
+  it('the report trigger carries no attribute-removal list, even when a handler removed attributes (the page result is final)', async () => {
+    const { bridge, msgs } = recordingBridge();
+    const pipe = createWebViewReportPipeline(opts(bridge, true));
+    const decided = aRequest('decided');
+    decided.report.attributes.kept = 1;
+    settleAttributes(decided, ['kept', 'gone']);
+    await pipe.report(decided);
+    for (const m of msgs()) expect(m).not.toHaveProperty('ad');
   });
 
   it('defaults `red` to false when no redacted is injected (native redacts the report)', async () => {

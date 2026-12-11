@@ -408,6 +408,18 @@ describe('createHttpErrorDetectionProvider (Android BugseeDetectionHttpError par
     expect(JSON.stringify(first(report).report)).not.toContain('SECRET');
   });
 
+  it('redacts an e-mail address in the status text: the summary, the crash reason and http_status_text', () => {
+    const { source, report } = setup();
+    source.emit(
+      'complete',
+      netEvent({ statusText: 'Unavailable for alice@example.com', status: 503 }),
+    );
+    const request = first(report);
+    expect(JSON.stringify(request)).not.toContain('alice@example.com');
+    expect(request.report.summary).toBe('HTTP 503 Unavailable for <redacted>');
+    expect(request.report.attributes.http_status_text).toBe('Unavailable for <redacted>');
+  });
+
   it('strips a query string and credentials from the URL', () => {
     const { source, report } = setup();
     source.emit(

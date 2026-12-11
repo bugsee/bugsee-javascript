@@ -688,7 +688,8 @@ describe('setAttribute with a value an attribute cannot be (round 18 item 6)', (
     expect(JSON.stringify(manifest).length).toBeLessThan(5_000);
     expect(errors).toEqual([
       'Request context attributes left out (longer than 1024 characters): 2 of 3',
-      'Report attributes left out (longer than 1024 characters): 1 of 2',
+      // the report now holds the context's valid `tenant` too (merged in before `before`)
+      'Report attributes left out (longer than 1024 characters): 1 of 3',
     ]);
   });
 

@@ -4548,7 +4548,10 @@ describe('createClient — upload (manual report)', () => {
     expect(recovered.report.labels).toEqual(live.labels);
     expect(recovered.report.userAttachments?.map((a) => a.name)).toEqual(['late.bin']);
     expect(last.attributes).toEqual(markers[0]?.attributes);
-    expect(last.attributes).toEqual({ k: 1 });
+    // `after` was shown the global attributes inside `report.attributes`, so the marker carries them THERE, and its own global layer is empty
+    // (a key `after` removed must not come back on recovery).
+    expect(last.attributes).toEqual({});
+    expect(recovered.report.attributes).toEqual({ k: 1 });
     expect(last.userIdentifier).toBeNull();
     expect(recovered.report.email).toBe('u@e.com');
     expect(markers[0]?.request.report.summary).toBe('original'); // what was persisted FIRST
@@ -8271,7 +8274,7 @@ describe('createClient — round 14: handlers never lose a report nor bring back
           (r.report as unknown as Record<string, unknown>).attributes = null;
         },
       ],
-    ])('a `before` that %s sends none of them, untold, never restored', async (_n, scrub) => {
+    ])('a `before` that %s sends none of them, the global ones included, untold, never restored', async (_n, scrub) => {
       const { uploadPipeline, enqueue } = fakeUpload();
       const onError = vi.fn();
       const client = createClient({ uploadPipeline, appToken: 'tok', getEnvironment, onError });
@@ -8287,7 +8290,7 @@ describe('createClient — round 14: handlers never lose a report nor bring back
       fireOn(client, request);
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
       const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
-      expect(attrsOf(bundle)).toEqual({ app: 'a' });
+      expect(attrsOf(bundle)).toEqual({});
       expect(sentTexts(enqueue).some((text) => text.includes(SECRET))).toBe(false);
       expect(messages(onError)).toEqual([]);
     });
