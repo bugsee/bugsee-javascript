@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { isSensitiveHeader, isSensitiveKey, REDACTED, REDACTED_URL_ENCODED } from './index';
+import {
+  isSensitiveHeader,
+  isSensitiveKey,
+  isSensitiveUrlKey,
+  REDACTED,
+  REDACTED_URL_ENCODED,
+} from './index';
+import { plainKey } from './sensitive';
 
 describe('redaction tokens', () => {
   it('match the mobile wire contract byte-for-byte', () => {
@@ -157,5 +164,182 @@ describe('isSensitiveKey (case-insensitive substring match)', () => {
     'cookies_accepted',
   ])('does not flag %s — an exact header name is not a substring rule', (name) => {
     expect(isSensitiveKey(name)).toBe(false);
+  });
+});
+
+describe('isSensitiveUrlKey (URL / form parameter names)', () => {
+  it.each([
+    'code',
+    'key',
+    'Key',
+    'CODE',
+    'code[]',
+    'code[0]',
+    '+code',
+    ' "key" ',
+    // closed compound list: <credential word> + key
+    'access_key',
+    'accessKey',
+    'AWSAccessKeyId',
+    'aws_access_key_id',
+    'X-Access-Key',
+    'Ocp-Apim-Subscription-Key',
+    'subscription-key',
+    'signing_key',
+    'client_key',
+    'license_key',
+    'licence_key',
+    'encryption_key',
+    'decryption_key',
+    'master_key',
+    'service_key',
+    'shared_access_key',
+    'SharedAccessKey',
+    'account_key',
+    'storage_key',
+    'admin_key',
+    'root_key',
+    'deploy_key',
+    // closed compound list: <credential word> + code
+    'device_code',
+    'user_code',
+    'verification_code',
+    'confirmation_code',
+    'activation_code',
+    'reset_code',
+    'recovery_code',
+    'backup_code',
+    'invite_code',
+    'login_code',
+    'magic_code',
+    'sms_code',
+    'mfa_code',
+    '2fa_code',
+    'twoFactorCode',
+    'security_code',
+    'access_code',
+    'onetime_code',
+    // privacy-conservative additions
+    'app_key',
+    'appKey',
+    'user_key',
+    'application_key',
+    'session_key',
+    'consumer_key',
+    'device_key',
+    'email_code',
+    'email_verification_code',
+    'x-key',
+    'x_code',
+    'sig',
+    'Sig',
+    // the name inside the last bracket group
+    'params[code]',
+    'user[key]',
+    'a[b][access_key]',
+    // every segment counts, not only the last group
+    'x[code][]',
+    'code[0][]',
+    'a[code][0]',
+    'a[b][key][c][d]',
+    'a [ code ] [0]',
+    // already substring-caught (kept as a regression check on the union)
+    'auth_code',
+    'authorization_code',
+    'secret_key',
+    'api_key',
+    'x-api-key',
+    'private_key',
+    'otp_code',
+    'code_verifier',
+  ])('flags %s', (name) => {
+    expect(isSensitiveUrlKey(name)).toBe(true);
+  });
+
+  it.each([
+    'keyword',
+    'keywords',
+    'items[0][]',
+    'a[sortKey][0]',
+    'filter[statusCode][]',
+    '[][]',
+    'x[',
+    'sortKey',
+    'sort_key',
+    'cacheKey',
+    'idempotencyKey',
+    'idempotency-key',
+    'public_key',
+    'publicKey',
+    'site_key',
+    'primaryKey',
+    'partition_key',
+    'foreign_key',
+    'keyId',
+    'key_name',
+    'statusCode',
+    'status_code',
+    'countryCode',
+    'country_code',
+    'langCode',
+    'zipcode',
+    'barcode',
+    'encoding',
+    'promo_code',
+    'coupon_code',
+    'referral_code',
+    'discount_code',
+    'error_code',
+    'tracking_code',
+    'service_code', // `service` is a key word, not a code word: an airline/product service code is not a credential
+    'userx',
+    'signal',
+    'design',
+    'phone_code',
+    'sortKey[]',
+    'params[keyword]',
+    'a[b][statusCode]',
+    'x',
+    '',
+  ])('does not flag %s', (name) => {
+    expect(isSensitiveUrlKey(name)).toBe(false);
+  });
+
+  it('does not run the compound rule past 48 characters (bounded work on a hostile key)', () => {
+    expect(isSensitiveUrlKey(`${'access'.repeat(8)}key`)).toBe(false); // 51 chars
+    expect(isSensitiveUrlKey(`${'access'.repeat(6)}key`)).toBe(true); // 39 chars
+    expect(isSensitiveUrlKey(`${'sign'.repeat(2000)}x`)).toBe(false);
+  });
+
+  it('applies the compound rule up to exactly 48 normalised characters', () => {
+    const at48 = `${'access'.repeat(7)}appkey`; // 42 + 3 + 3
+    const at49 = `${'access'.repeat(7)}userkey`; // 42 + 4 + 3
+    expect([at48.length, at49.length]).toEqual([48, 49]);
+    expect(isSensitiveUrlKey(at48)).toBe(true);
+    expect(isSensitiveUrlKey(at49)).toBe(false);
+  });
+
+  it('is a superset of isSensitiveKey but isSensitiveKey itself leaves code/key alone', () => {
+    // JSON bodies, span attributes and local variables keep `{"code":404}` / `for (const key …)`
+    expect(isSensitiveKey('code')).toBe(false);
+    expect(isSensitiveKey('key')).toBe(false);
+    expect(isSensitiveKey('access_key')).toBe(false);
+    expect(isSensitiveUrlKey('password')).toBe(true);
+  });
+});
+
+describe('plainKey', () => {
+  it.each([
+    ['code', 'code'],
+    ['+code+', 'code'],
+    ['  "key"  ', 'key'],
+    ['code[]', 'code'],
+    ['code[0]', 'code'],
+    ['code[x[y]', 'code'],
+    ['a]b', 'a]b'],
+    ['[]', ''],
+    ['params[code]', 'params'],
+  ])('%j -> %j', (raw, expected) => {
+    expect(plainKey(raw)).toBe(expected);
   });
 });

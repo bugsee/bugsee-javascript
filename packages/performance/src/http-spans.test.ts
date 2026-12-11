@@ -66,6 +66,23 @@ describe('collectHttpSpans', () => {
     ]);
   });
 
+  it('never carries `key` / `code` into the span description (query dropped, matrix redacted)', () => {
+    const { source, emit } = fakeNetworkSource();
+    const { span, calls } = fakeActive();
+    collectHttpSpans({ source, getActiveSpan: () => span as never });
+    emit(
+      'before',
+      netEvent({
+        id: 'r1',
+        timestamp: 1000,
+        method: 'GET',
+        url: 'https://x/a;key=S1?key=S2&code=S3#code=S4',
+      }),
+    );
+    emit('complete', netEvent({ id: 'r1', timestamp: 1080, status: 200, mechanism: 'fetch' }));
+    expect(calls[0]?.opts.description).toBe('GET https://x/a;key=%3Credacted%3E');
+  });
+
   it('redacts URL userinfo credentials from the span description', () => {
     // Stripping `?…` removes query secrets but leaves `user:pass@` completely intact, and the span
     // description is uploaded like any other attribute. node:http supports userinfo and it is routine for

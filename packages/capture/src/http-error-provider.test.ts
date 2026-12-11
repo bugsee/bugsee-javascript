@@ -95,6 +95,19 @@ describe('createHttpErrorDetectionProvider (Android BugseeDetectionHttpError par
     expect(JSON.stringify(r)).not.toContain('pw@');
   });
 
+  it('never reports `key` / `code` from the URL (matrix, query, fragment)', () => {
+    const { source, report } = setup();
+    source.emit(
+      'complete',
+      netEvent({
+        status: 500,
+        url: 'https://api.example.com/v1;key=KEYSECRET/items?code=CODESECRET&key=K2#code=C3',
+      }),
+    );
+    const out = JSON.stringify(first(report).report);
+    expect(out).not.toMatch(/KEYSECRET|CODESECRET|K2|C3/);
+  });
+
   it('omits the method and URL attributes when the event has none', () => {
     const { source, report } = setup();
     source.emit(

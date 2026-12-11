@@ -142,14 +142,16 @@ describe('createEdgeMiddleware', () => {
     // Astro hands us the FULL request URL, query included — unlike vercel-edge, which reduces it to a
     // pathname. So this is the one edge adapter where a `?token=` reaches the attribute intact.
     await createEdgeMiddleware({ getClient: () => ({ id: 'c' }) as never })(
-      req({ url: 'https://x.test/cb?code=A&id_token=SECRET' }),
+      req({ url: 'https://x.test/cb;key=K?code=A&id_token=SECRET&keyword=k' }),
       vi.fn(async () => new Response('x')),
     );
     expect(
       (runInEdgeContext.mock.calls[0]?.[1] as { attributes: Record<string, string> }).attributes[
         'http.url'
       ],
-    ).toBe('https://x.test/cb?code=A&id_token=%3Credacted%3E');
+    ).toBe(
+      'https://x.test/cb;key=%3Credacted%3E?code=%3Credacted%3E&id_token=%3Credacted%3E&keyword=k',
+    );
   });
 
   it('passes ctx undefined on Vercel Edge (no locals.runtime)', async () => {

@@ -118,6 +118,21 @@ describe('createReplayCaptureProvider', () => {
     });
   });
 
+  it('redacts `key` and `code` in the opening Meta href (query, fragment, matrix, nested URL)', () => {
+    const { record, emit } = fakeRecord();
+    const { init, added } = fakeInit();
+    const provider = createReplayCaptureProvider({
+      record,
+      masking: resolveReplayMaskingOptions(),
+    });
+    provider.init(init);
+    provider.start(options());
+    emit(meta('https://a.com/p;key=S1?KEY=S2&next=https%3A%2F%2Fb.com%2F%3Fcode%3DS3#code=S4'));
+    const href = (added[0]?.data as { data: { href: string } }).data.href;
+    expect(href).not.toMatch(/S[1-4]/);
+    expect(href).toContain('%3Credacted%3E');
+  });
+
   it('marks only an ACCEPTED FullSnapshot as an anchor (the base the store keeps), never Meta or an incremental', () => {
     const { record, emit } = fakeRecord();
     const { init, added } = fakeInit();
@@ -951,5 +966,100 @@ describe('createReplayCaptureProvider: probing the rrweb patches once the record
       expect(() => provider.checkout()).not.toThrow();
       expect(f.record).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe('createReplayCaptureProvider: URL attributes (key / code) in the recording', () => {
+  const R = '%3Credacted%3E';
+  const start = () => {
+    const f = fakeRecord();
+    const { init, added } = fakeInit();
+    const errors: unknown[] = [];
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+      onError: (e) => errors.push(e),
+    });
+    provider.init(init);
+    provider.start(options());
+    return { f, added, errors };
+  };
+
+  it('scrubs a FullSnapshot and a Mutation before they are captured', () => {
+    const { f, added } = start();
+    f.emit({
+      type: 2,
+      timestamp: 1,
+      data: {
+        node: {
+          type: 2,
+          id: 1,
+          tagName: 'img',
+          attributes: { src: 'https://maps.googleapis.com/staticmap?key=AIzaSECRET1' },
+          childNodes: [],
+        },
+      },
+    } as never);
+    f.emit({
+      type: 3,
+      timestamp: 2,
+      data: {
+        source: 0,
+        texts: [],
+        removes: [],
+        adds: [],
+        attributes: [{ id: 1, attributes: { href: '/cb?code=SECRET2' } }],
+      },
+    } as never);
+    const json = JSON.stringify(added.map((e) => e.data));
+    expect(json).not.toMatch(/SECRET/);
+    expect(json).toContain(`staticmap?key=${R}`);
+  });
+
+  it('drops an event the pass cannot read and reports it', () => {
+    const { f, added, errors } = start();
+    const hostile = {
+      type: 2,
+      timestamp: 1,
+      data: {
+        node: {
+          type: 2,
+          get attributes(): never {
+            throw new Error('boom');
+          },
+        },
+      },
+    } as never;
+    f.emit(hostile);
+    expect(real(added)).toEqual([]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a throwing onError sink never reaches the recorder', () => {
+    const f = fakeRecord();
+    const { init, added } = fakeInit();
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+      onError: () => {
+        throw new Error('sink');
+      },
+    });
+    provider.init(init);
+    provider.start(options());
+    expect(() =>
+      f.emit({
+        type: 2,
+        timestamp: 1,
+        data: {
+          node: {
+            get attributes(): never {
+              throw new Error('x');
+            },
+          },
+        },
+      } as never),
+    ).not.toThrow();
+    expect(real(added)).toEqual([]);
   });
 });

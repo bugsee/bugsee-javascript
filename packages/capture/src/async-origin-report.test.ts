@@ -171,6 +171,19 @@ describe('describeOriginTarget', () => {
     expect(text).not.toContain('SECRET');
   });
 
+  it('redacts a `;key=` / `;code=` matrix parameter in the source path (query and fragment are dropped)', () => {
+    const text = describeOriginTarget(
+      origin({
+        target: {
+          tagName: 'IMG',
+          currentSrc: 'https://cdn.test/a;key=SECRET1;code=SECRET2/p.png?key=S3#code=S4',
+        },
+      }),
+    );
+    expect(text).toContain('https://cdn.test/a;key=%3Credacted%3E;code=%3Credacted%3E/p.png');
+    expect(text).not.toMatch(/SECRET|S3|S4/);
+  });
+
   it('redacts credentials and path secrets in the source, not only the query', () => {
     const text = describeOriginTarget(
       origin({

@@ -80,7 +80,7 @@ describe('sanitizeUrl — query strings', () => {
 
   it('redacts the OAuth callback params that arrive on a redirect', () => {
     expect(sanitizeUrl('https://app/cb?code=AUTH&id_token=JWT&state=xyz')).toBe(
-      'https://app/cb?code=AUTH&id_token=%3Credacted%3E&state=xyz',
+      'https://app/cb?code=%3Credacted%3E&id_token=%3Credacted%3E&state=xyz',
     );
   });
 
@@ -389,11 +389,19 @@ describe('sanitizeUrl — separators, nesting, and bounds', () => {
     );
   });
 
-  it('does NOT scan into a nested URL value — an accepted gap, because the fix was a DoS', () => {
-    // Handling it required recursion, which measured 2.3 s at 4 KB and 117 s at 16 KB on the app's thread
-    // and threw past ~16 KB, reachable remotely via `req.url`. Documented as a limitation instead.
-    const url = 'https://x.com/a?next=https://y.com/?token=SECRET';
-    expect(sanitizeUrl(url)).toBe(url);
+  it('scans a nested URL value to a BOUNDED depth (not by unbounded recursion, which was a DoS)', () => {
+    // The unbounded version measured 2.3 s at 4 KB and 117 s at 16 KB and threw past ~16 KB, reachable remotely via
+    // `req.url`. The shared nested scan is constant depth (2); linear-time.test.ts holds the timing line.
+    expect(sanitizeUrl('https://x.com/a?next=https://y.com/?token=SECRET')).toBe(
+      'https://x.com/a?next=https://y.com/?token=%3Credacted%3E',
+    );
+    // a nested address inside a nested address inside a nested address is still scanned ...
+    expect(sanitizeUrl('https://x.com/?a=https://y.com/?b=https://z.com/?token=SECRET')).toBe(
+      'https://x.com/?a=https://y.com/?b=https://z.com/?token=%3Credacted%3E',
+    );
+    // ... and the level after that is the documented gap
+    const deep = 'https://x.com/?a=https://y.com/?b=https://z.com/?c=https://w.com/?token=SECRET';
+    expect(sanitizeUrl(deep)).toBe(deep);
   });
 
   it('stays fast on a hostile query, and never throws', () => {

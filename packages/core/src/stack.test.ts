@@ -22,6 +22,14 @@ describe('parseV8Stack', () => {
     );
   });
 
+  it('redacts `key` / `code` in a script URL (query, fragment, matrix, nested URL)', () => {
+    const file = parseLocation(
+      'https://app.test/a;key=S1/x.js?code=S2&key=S3&v=1&next=https%3A%2F%2Fb%2F%3Fcode%3DS4#code=S5:1:1',
+    ).file;
+    expect(file).not.toMatch(/S[1-5]/);
+    expect(file).toContain('v=1');
+  });
+
   it('returns the same sanitized URL for repeated frames, and survives more distinct URLs than the cache holds', () => {
     const one = parseLocation('https://app.test/a.js?token=S:1:1').file;
     expect(parseLocation('https://app.test/a.js?token=S:2:2').file).toBe(one);

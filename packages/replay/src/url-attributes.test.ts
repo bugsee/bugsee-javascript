@@ -1,0 +1,487 @@
+import type { eventWithTime } from '@bugsee/rrweb';
+import { describe, expect, it } from 'vitest';
+import { scrubEventUrls } from './url-attributes';
+
+const R = '%3Credacted%3E';
+
+const el = (attributes: Record<string, unknown>, childNodes: unknown[] = []) => ({
+  type: 2,
+  tagName: 'x',
+  id: 1,
+  attributes,
+  childNodes,
+});
+const snapshot = (node: unknown): eventWithTime =>
+  ({ type: 2, timestamp: 1, data: { node, initialOffset: { top: 0, left: 0 } } }) as never;
+const mutation = (data: Record<string, unknown>): eventWithTime =>
+  ({ type: 3, timestamp: 1, data: { source: 0, texts: [], removes: [], ...data } }) as never;
+const attrsOf = (event: eventWithTime) =>
+  (event as never as { data: { node: { attributes: Record<string, unknown> } } }).data.node
+    .attributes;
+
+describe('scrubEventUrls: FullSnapshot', () => {
+  it.each([
+    [
+      'img src (static maps)',
+      { src: 'https://maps.googleapis.com/maps/api/staticmap?size=1x1&key=AIzaSECRET1' },
+      { src: `https://maps.googleapis.com/maps/api/staticmap?size=1x1&key=${R}` },
+    ],
+    [
+      'cross-origin iframe: rrweb records its src as rr_src (maps embed)',
+      {
+        rr_src: 'https://www.google.com/maps/embed/v1/place?key=AIzaSECRET1&q=x',
+        rr_width: '10px',
+      },
+      { rr_src: `https://www.google.com/maps/embed/v1/place?key=${R}&q=x`, rr_width: '10px' },
+    ],
+    [
+      'script src',
+      { src: 'https://maps.googleapis.com/maps/api/js?key=AIzaSECRET1&callback=i' },
+      { src: `https://maps.googleapis.com/maps/api/js?key=${R}&callback=i` },
+    ],
+    [
+      'a href with code',
+      { href: 'https://a/cb?code=SECRET1&x=1#code=SECRET2' },
+      { href: `https://a/cb?code=${R}&x=1#code=${R}` },
+    ],
+    [
+      'form action',
+      { action: '/pay;key=SECRET1?code=SECRET2' },
+      { action: `/pay;key=${R}?code=${R}` },
+    ],
+    [
+      'formaction, poster, data, xlink:href',
+      {
+        formaction: '/a?key=SECRET1',
+        poster: '/p?code=SECRET2',
+        data: '/d?key=SECRET3',
+        'xlink:href': '/x?code=SECRET4',
+      },
+      {
+        formaction: `/a?key=${R}`,
+        poster: `/p?code=${R}`,
+        data: `/d?key=${R}`,
+        'xlink:href': `/x?code=${R}`,
+      },
+    ],
+    ['mixed-case attribute name', { SRC: '/a?key=SECRET1' }, { SRC: `/a?key=${R}` }],
+    [
+      'nested URL in a value',
+      { href: '/go?next=https%3A%2F%2Fb%2F%3Fcode%3DSECRET1&ok=1' },
+      undefined,
+    ],
+    [
+      'srcset candidates',
+      { srcset: '/a.png?key=SECRET1 1x, /b.png?code=SECRET2 2x,/c.png' },
+      { srcset: `/a.png?key=${R} 1x, /b.png?code=${R} 2x,/c.png` },
+    ],
+    [
+      'srcset with no space after the comma',
+      { srcset: '/a.png?v=1 1x,/b.png?key=SECRET1 2x,/c.png?code=SECRET2' },
+      { srcset: `/a.png?v=1 1x,/b.png?key=${R} 2x,/c.png?code=${R}` },
+    ],
+    [
+      'srcset: userinfo of a candidate after a bare comma',
+      { srcset: '/a.png 1x,https://u:pw@h/b.png 2x' },
+      { srcset: `/a.png 1x,https://u:${R}@h/b.png 2x` },
+    ],
+    [
+      'imagesrcset',
+      { imagesrcset: '/p?key=SECRET1 1x, /q?code=SECRET2 2x' },
+      { imagesrcset: `/p?key=${R} 1x, /q?code=${R} 2x` },
+    ],
+    [
+      'meta refresh content',
+      { 'http-equiv': 'refresh', content: '0; url=/p?code=SECRET1' },
+      { 'http-equiv': 'refresh', content: `0; url=/p?code=${R}` },
+    ],
+    [
+      'meta refresh content without url=',
+      { content: '5,/p?key=SECRET1' },
+      { content: `5,/p?key=${R}` },
+    ],
+    [
+      'a URL-valued meta content (og:image with a keyed static map)',
+      { property: 'og:image', content: 'https://maps.example/s?size=1&key=SECRET1' },
+      { property: 'og:image', content: `https://maps.example/s?size=1&key=${R}` },
+    ],
+    [
+      'a protocol-relative meta content',
+      { content: '//maps.example/s?key=SECRET1' },
+      { content: `//maps.example/s?key=${R}` },
+    ],
+    ['a root-relative meta content', { content: '/cb?code=SECRET1' }, { content: `/cb?code=${R}` }],
+    [
+      'a content attribute that is not a refresh',
+      { content: 'width=device-width' },
+      { content: 'width=device-width' },
+    ],
+    [
+      'SVG fill url()',
+      { fill: 'url(https://maps.example/s?key=SECRET1&size=1)' },
+      { fill: `url(https://maps.example/s?key=${R}&size=1)` },
+    ],
+    [
+      'SVG filter, clip-path and mask url()',
+      {
+        filter: 'url(/f.svg?key=SECRET1#blur)',
+        'clip-path': 'url(/c?code=SECRET2)',
+        mask: "url('/m?sig=SECRET3')",
+      },
+      {
+        filter: `url(/f.svg?key=${R}#blur)`,
+        'clip-path': `url(/c?code=${R})`,
+        mask: `url('/m?sig=${R}')`,
+      },
+    ],
+    [
+      'a credential in a PATH (no query): the shape pass applies',
+      {
+        href: 'https://api.example.com/verify/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl/next',
+      },
+      { href: 'https://api.example.com/verify/<redacted>/next' },
+    ],
+    [
+      'srcset with a comma inside a URL and a trailing comma after one',
+      { srcset: '/a.png?k=1,2&key=SECRET1, /b.png?code=SECRET2 2w' },
+      { srcset: `/a.png?k=1,2&key=${R}, /b.png?code=${R} 2w` },
+    ],
+    [
+      'style url()',
+      { style: "background:url('/b.png?key=SECRET1') no-repeat; color:red" },
+      { style: `background:url('/b.png?key=${R}') no-repeat; color:red` },
+    ],
+    [
+      'inlined stylesheet',
+      { _cssText: '.a{background:url(/b.png?code=SECRET1)}' },
+      { _cssText: `.a{background:url(/b.png?code=${R})}` },
+    ],
+  ])('%s', (_label, attributes, expected) => {
+    const out = scrubEventUrls(snapshot(el(attributes)));
+    if (expected === undefined) {
+      expect(JSON.stringify(attrsOf(out))).not.toContain('SECRET1');
+    } else {
+      expect(attrsOf(out)).toEqual(expected);
+    }
+  });
+
+  it('walks child nodes and keeps untouched nodes and the same event object when nothing changed', () => {
+    const untouched = el({ src: '/assets/a.png', class: 'x' }, [
+      { type: 3, id: 9, textContent: 'hi' },
+    ]);
+    const event = snapshot({ type: 0, id: 0, childNodes: [untouched] });
+    expect(scrubEventUrls(event)).toBe(event);
+
+    const deep = snapshot({
+      type: 0,
+      id: 0,
+      childNodes: [untouched, el({}, [el({ href: '/a?key=SECRET1' })])],
+    });
+    const out = scrubEventUrls(deep) as never as { data: { node: { childNodes: unknown[] } } };
+    expect(out).not.toBe(deep);
+    expect(JSON.stringify(out)).not.toContain('SECRET1');
+    expect(out.data.node.childNodes[0]).toBe(untouched); // shared, not copied
+  });
+
+  it('leaves data:, blob:, mailto: and plain values alone', () => {
+    const attributes = {
+      srcset: '/a.png 1x, /b.png 2x',
+      src: 'data:image/png;base64,iVBORw0KGgo=;a=b',
+      href: 'mailto:a@b.com',
+      poster: 'blob:https://a/uuid?x=1',
+      alt: 'key=SECRET1',
+      title: 'https://a/?code=SECRET2',
+    };
+    const event = snapshot(el(attributes));
+    expect(scrubEventUrls(event)).toBe(event);
+  });
+
+  it('copes with a node with no attributes or children, and a snapshot with no node', () => {
+    const bare = snapshot({ type: 3, id: 4 });
+    expect(scrubEventUrls(bare)).toBe(bare);
+    const none = { type: 2, timestamp: 1, data: {} } as never as eventWithTime;
+    expect(scrubEventUrls(none)).toBe(none);
+  });
+});
+
+describe('scrubEventUrls: Mutation', () => {
+  it('scrubs added nodes and attribute changes (including an object style change)', () => {
+    const out = scrubEventUrls(
+      mutation({
+        adds: [
+          { parentId: 1, nextId: null, node: el({ src: '/m?key=SECRET1' }) },
+          { parentId: 1, nextId: null, node: { type: 3, id: 5, textContent: 'x' } },
+          { parentId: 1, nextId: null },
+        ],
+        attributes: [
+          { id: 2, attributes: { href: '/cb?code=SECRET2', class: 'k' } },
+          {
+            id: 3,
+            attributes: { style: { background: 'url(/b.png?key=SECRET3)', color: 'red', n: 1 } },
+          },
+          { id: 4, attributes: { style: { color: 'red' }, title: null } },
+          { id: 5 },
+        ],
+      }),
+    );
+    const json = JSON.stringify(out);
+    expect(json).not.toMatch(/SECRET/);
+    expect(json).toContain(`/m?key=${R}`);
+    expect(json).toContain(`"class":"k"`);
+  });
+
+  it('scrubs an iframe rr_src change and an !important [value, priority] style tuple, keeping the priority', () => {
+    const out = scrubEventUrls(
+      mutation({
+        attributes: [
+          { id: 1, attributes: { rr_src: 'https://www.google.com/maps/embed?key=SECRET1' } },
+          {
+            id: 2,
+            attributes: {
+              style: {
+                'background-image': ['url(https://x/t.png?key=SECRET2)', 'important'],
+                color: ['red', 'important'],
+              },
+            },
+          },
+        ],
+      }),
+    ) as never as { data: { attributes: Array<{ attributes: Record<string, unknown> }> } };
+    expect(JSON.stringify(out)).not.toMatch(/SECRET/);
+    expect(out.data.attributes[0]?.attributes.rr_src).toBe(
+      `https://www.google.com/maps/embed?key=${R}`,
+    );
+    expect(out.data.attributes[1]?.attributes.style).toEqual({
+      'background-image': [`url(https://x/t.png?key=${R})`, 'important'],
+      color: ['red', 'important'],
+    });
+  });
+
+  it('returns the same event when nothing changed, or the lists are absent', () => {
+    const same = mutation({
+      adds: [{ parentId: 1, nextId: null, node: el({ src: '/a.png' }) }],
+      attributes: [{ id: 1, attributes: { class: 'a' } }],
+    });
+    expect(scrubEventUrls(same)).toBe(same);
+    const bare = mutation({});
+    expect(scrubEventUrls(bare)).toBe(bare);
+  });
+
+  it('passes every other event through, including one without data', () => {
+    for (const event of [
+      { type: 3, timestamp: 1, data: { source: 1, positions: [] } },
+      { type: 4, timestamp: 1, data: { href: 'https://a/?key=S' } },
+      { type: 5, timestamp: 1 },
+    ] as never as eventWithTime[]) {
+      expect(scrubEventUrls(event)).toBe(event);
+    }
+  });
+});
+
+describe('scrubEventUrls: CSS url() scanning is linear and exact', () => {
+  const styleOf = (style: string) =>
+    scrubEventUrls(snapshot(el({ style }))) as never as {
+      data: { node: { attributes: { style: string } } };
+    };
+  const scrubbed = (style: string): string => styleOf(style).data.node.attributes.style;
+
+  it.each([
+    ['unquoted', 'a:url(/b.png?key=S1)', `a:url(/b.png?key=${R})`],
+    ['double quoted with blanks', 'a:url( "/b.png?key=S1" )', `a:url( "/b.png?key=${R}" )`],
+    ['single quoted, upper case', "a:URL('/b.png?code=S1')", `a:URL('/b.png?code=${R}')`],
+    ['two urls', 'a:url(/x?key=S1),url(/y?code=S2)', `a:url(/x?key=${R}),url(/y?code=${R})`],
+    ['nothing to scrub', 'a:url(/b.png?v=2)', 'a:url(/b.png?v=2)'],
+    ['empty body', 'a:url()', 'a:url()'],
+    ['blank-only body', 'a:url(   )', 'a:url(   )'],
+    ['unclosed (still a request)', 'a:url(/b.png?key=S1', `a:url(/b.png?key=${R}`],
+    ['unclosed with a quote', 'a:url("/b.png?key=S1', `a:url("/b.png?key=${R}`],
+    ['unclosed then a closed one', 'a:url( b:url(/y?key=S1)', `a:url( b:url(/y?key=${R})`],
+    ['a lone opening quote', 'a:url("/b.png?key=S1)', 'a:url("/b.png?key=S1)'],
+  ])('%s', (_label, input, expected) => {
+    const out = scrubbed(input);
+    // a lone opening quote is read as a quoted-open body; only the secret-bearing ones change
+    if (_label === 'a lone opening quote') {
+      expect(out).not.toContain('S1');
+    } else {
+      expect(out).toBe(expected);
+    }
+  });
+
+  it.each([
+    ['a CSS-escaped parameter name', 'a:url("/p?\\6b ey=SECRET1")'],
+    ['an escaped name after a normal secret', 'a:url("/p?code=SECRET2&\\6b ey=SECRET1")'],
+    ['an escaped name in image-set', 'a:image-set("/p?\\6b ey=SECRET1" 1x)'],
+    ['a 4-digit escape ending the name', 'a:url(/p?\\006b ey=SECRET1)'],
+  ])('%s is read decoded, and the body replaced when its decoded name is sensitive', (_label, input) => {
+    expect(scrubbed(input)).not.toContain('SECRET1');
+    expect(scrubbed(input)).toContain('%3Credacted%3E');
+  });
+
+  it('a CSS escape that hides nothing keeps the original text', () => {
+    expect(scrubbed('a:url("/i?a=\\"&n=1")')).toBe('a:url("/i?a=\\"&n=1")');
+    expect(scrubbed('a:url("/p\\20x.png?v=\\110000")')).toBe('a:url("/p\\20x.png?v=\\110000")');
+  });
+
+  it('a quoted meta refresh URL keeps its quote and loses its password', () => {
+    const out = attrsOf(
+      scrubEventUrls(
+        snapshot(
+          el({
+            'http-equiv': 'refresh',
+            content: '0; url="https://alice:pw@a.test/p?key=SECRET1"',
+          }),
+        ),
+      ),
+    );
+    expect(out.content).toBe(`0; url="https://alice:${R}@a.test/p?key=${R}"`);
+  });
+
+  it('scrubs every URL of a ping list on its own', () => {
+    const ping = 'https://a/p?x=1 https://b/p?x=1 https://c/p?x=1 https://d/p?key=SECRET1';
+    const out = attrsOf(scrubEventUrls(snapshot(el({ ping }))));
+    expect(out.ping).toBe(`https://a/p?x=1 https://b/p?x=1 https://c/p?x=1 https://d/p?key=${R}`);
+  });
+
+  it.each([
+    [
+      'image-set quoted strings',
+      'a:image-set("/p?key=S1" 1x, "/q?code=S2" 2x)',
+      `a:image-set("/p?key=${R}" 1x, "/q?code=${R}" 2x)`,
+    ],
+    [
+      '-webkit-image-set, single quotes',
+      "a:-webkit-image-set('/p?key=S1' 1x)",
+      `a:-webkit-image-set('/p?key=${R}' 1x)`,
+    ],
+    [
+      'image-set with a url() inside',
+      'a:image-set(url("/p?key=S1") 1x)',
+      `a:image-set(url("/p?key=${R}") 1x)`,
+    ],
+    [
+      'image-set with a nested function and an escaped quote',
+      'a:image-set(foo(1) "/p?a=\\"&key=S1" 1x)',
+      `a:image-set(foo(1) "/p?a=\\"&key=${R}" 1x)`,
+    ],
+    [
+      'two image-sets',
+      'a:image-set("/p?key=S1" 1x),image-set("/q?key=S2" 1x)',
+      `a:image-set("/p?key=${R}" 1x),image-set("/q?key=${R}" 1x)`,
+    ],
+    ['nothing to scrub', 'a:image-set("/p.png" 1x)', 'a:image-set("/p.png" 1x)'],
+    [
+      'an unclosed string is still a request',
+      'a:image-set("/p?key=S1 1x)',
+      `a:image-set("/p?key=${R}`,
+    ],
+    [
+      'a string after the closing paren is not in the set',
+      'a:image-set(x) "/p?key=S1"',
+      'a:image-set(x) "/p?key=S1"',
+    ],
+  ])('%s', (_label, input, expected) => {
+    expect(scrubbed(input)).toBe(expected);
+  });
+
+  it('replaces (never keeps) every over-long body, but keeps an over-long data: image', () => {
+    const pad = 'x'.repeat(9000);
+    expect(scrubbed(`a:url(/p?key=SECRET1${pad})`)).toBe('a:url(%3Credacted%3E)');
+    expect(scrubbed(`a:url(/p?key=SECRET1${pad}`)).toBe('a:url(%3Credacted%3E');
+    // nothing in it looks like a query: a path JWT, which the short form redacts, must not survive being long
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
+    expect(scrubbed(`a:url(/v/${jwt}${pad})`)).toBe('a:url(%3Credacted%3E)');
+    expect(scrubbed(`a:url(/p.png${pad})`)).toBe('a:url(%3Credacted%3E)');
+    const data = `a:url(data:image/png;base64,${pad}?;)`;
+    expect(scrubbed(data)).toBe(data);
+  });
+
+  it('image-set: an over-long string is replaced whole (also its tail), a later candidate past the old bound is still scrubbed', () => {
+    const pad = 'x'.repeat(9000);
+    const long = scrubbed(`a:image-set("/p?key=SECRET1${pad}" 1x)`);
+    expect(long).toContain('image-set("%3Credacted%3E');
+    expect(long).not.toContain('SECRET1');
+    expect(long).not.toContain('xxxx');
+    const late = scrubbed(`a:image-set("/a.png" 1x, ${' '.repeat(9000)} "/b?key=SECRET2" 2x)`);
+    expect(late).not.toContain('SECRET2');
+    const data = `a:image-set("data:image/png;base64,${pad}" 1x)`;
+    expect(scrubbed(data)).toBe(data);
+  });
+
+  // One body of at most 8192 characters (the bound) can still go through the full sanitizer once, whose ~25 shape patterns each
+  // read it: a constant, not a function of the input length. A quadratic scan is hundreds of millions above 4n + this (measured 441M before the span cache).
+  const SHAPE_PASS_ALLOWANCE = 25 * 8192;
+  /**
+   * Characters the scan can have read for `style`: every `indexOf(')')` from its start to where it found a match (or to the
+   * end), and every advance of the `url(` pattern. COUNTED, not timed, so a loaded CI box cannot flake it; an uncached
+   * `indexOf` per `url(` makes the sum quadratic and the assertion below fails by orders of magnitude.
+   */
+  const scannedChars = (style: string): number => {
+    const event = snapshot(el({ style }));
+    let total = 0;
+    const indexOf = String.prototype.indexOf;
+    const exec = RegExp.prototype.exec;
+    String.prototype.indexOf = function (this: string, search: string, position?: number): number {
+      const found = indexOf.call(this, search, position);
+      if (this.length >= 1000) total += (found < 0 ? this.length : found) - (position ?? 0);
+      return found;
+    };
+    RegExp.prototype.exec = function (this: RegExp, input: string): RegExpExecArray | null {
+      const start = this.lastIndex;
+      const match = exec.call(this, input);
+      if (input.length >= 1000) total += (match === null ? input.length : match.index) - start;
+      return match;
+    };
+    try {
+      scrubEventUrls(event);
+    } finally {
+      String.prototype.indexOf = indexOf;
+      RegExp.prototype.exec = exec;
+    }
+    return total;
+  };
+
+  it.each([
+    ['an unclosed url( followed by blanks', `background:url(${' '.repeat(60_000)}`],
+    ['many url( with no )', 'url('.repeat(15_000)],
+    ['many url( and one far )', `${'url('.repeat(15_000)})`],
+    ['many url( and escaped )', `${'url(\\)'.repeat(8_000)}`],
+    ['many quoted url( with no closing quote', `${'url("'.repeat(12_000)}`],
+    ['one long quoted body with no closing quote', `a:url("${'x'.repeat(60_000)}`],
+    ['many image-set( with an open string', `${'image-set("'.repeat(8_000)}`],
+  ])('%s: the characters searched stay a small multiple of the input (count, not time)', (_label, style) => {
+    const scanned = scannedChars(style);
+    expect(scanned).toBeGreaterThan(0);
+    expect(scanned).toBeLessThanOrEqual(4 * style.length + SHAPE_PASS_ALLOWANCE);
+  });
+
+  it.each([
+    [
+      'a ) inside a double-quoted file name',
+      'a:url("/u/photo%20(1).jpg?sig=S1")',
+      `a:url("/u/photo%20(1).jpg?sig=${R}")`,
+    ],
+    [
+      'a ) inside a single-quoted query value',
+      "a:url('/i?a=)&key=S1')",
+      `a:url('/i?a=)&key=${R}')`,
+    ],
+    ['an escaped ) in an unquoted url', 'a:url(/i?a=\\)&key=S1)', `a:url(/i?a=\\)&key=${R})`],
+    [
+      'an escaped quote inside a quoted url',
+      'a:url("/i?a=\\"&key=S1")',
+      `a:url("/i?a=\\"&key=${R}")`,
+    ],
+    [
+      'blanks around a quoted body with a )',
+      "a:url(  '/p(1)?code=S1'  )",
+      `a:url(  '/p(1)?code=${R}'  )`,
+    ],
+    [
+      'two quoted urls, the first holding a )',
+      'a:url("/a(1)?key=S1"),url("/b?code=S2")',
+      `a:url("/a(1)?key=${R}"),url("/b?code=${R}")`,
+    ],
+  ])('%s', (_label, input, expected) => {
+    expect(scrubbed(input)).toBe(expected);
+  });
+});

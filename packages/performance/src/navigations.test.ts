@@ -142,6 +142,12 @@ describe('collectNavigations', () => {
       );
     });
 
+    it('redacts `;key=` / `;code=` matrix parameters in the path, and never names the query', () => {
+      expect(nameFor({ to: '/app;key=S1;code=S2/orders?code=S3&key=S4#code=S5' })).toBe(
+        '/app;key=%3Credacted%3E;code=%3Credacted%3E/orders',
+      );
+    });
+
     it('redacts a secret-shaped token in a path segment', () => {
       const name = nameFor({ to: `/verify/${JWT}` });
       expect(name).not.toContain(JWT);

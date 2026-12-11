@@ -1,3 +1,4 @@
+import { MAX_NESTED_DEPTH, sanitizeNestedQueryUrls } from './nested-url';
 import { isFormSegment, redactSensitiveFragmentPairs, redactSensitivePairs } from './pairs';
 import { REDACTED_URL_ENCODED } from './sensitive';
 import { redactShapes, type ShapeRedactionOptions } from './shapes';
@@ -96,8 +97,20 @@ function redactUserinfo(url: string): string {
  */
 export function sanitizeErrorMessage(message: string, options?: ShapeRedactionOptions): string {
   const scrubbed = message.replace(/\S+/g, (token) => {
+    // a fragment alone (`/cb#code=S`, `(/cb#code=S)`, `#code=S`: the implicit-flow callback) is an address too
     if (token.includes('://') || token.includes('?')) {
       return sanitizeUrl(token, options);
+    }
+    // a fragment-only or matrix-only address (`/cb#code=S`, `(/cb;code=S;key=S/x)`, `x=/cb;code=S`) is read as one, and a form-shaped token is
+    // ALSO read as a form field (`password=p#ss` has a `#` that is a value character there, not a fragment start)
+    if (
+      token.includes('#') ||
+      (token.includes('/') && token.includes(';') && token.includes('='))
+    ) {
+      const url = sanitizeUrl(token, options);
+      return token.includes('=') && isFormSegment(token)
+        ? redactSensitivePairs(url, 0, url.length, false, undefined, false)
+        : url;
     }
     // A form payload quoted into the message. NOTE: a SCHEMELESS `user:pw@host` is deliberately NOT handled
     // — the branch that did corrupted 7 of 7 probed diagnostics (`npm:express@4.18.2`, `mailto:`,
@@ -105,7 +118,8 @@ export function sanitizeErrorMessage(message: string, options?: ShapeRedactionOp
     // Gated on segment SHAPE, so `expect(a==b&&pass)` is untouched; `config auth=off` IS redacted, which is
     // over-redaction of a non-secret and the safe direction (asserted by name in url.test.ts).
     if (token.includes('=') && isFormSegment(token)) {
-      return redactSensitivePairs(token, 0, token.length);
+      // The plain denylist, not the URL rule: a bare `code=ECONNRESET` / `key=users/42` in a message is diagnostics.
+      return redactSensitivePairs(token, 0, token.length, false, undefined, false);
     }
     return token;
   });
@@ -117,7 +131,43 @@ export function sanitizeErrorMessage(message: string, options?: ShapeRedactionOp
  * credential. Returns the original string when there is nothing to redact.
  */
 export function sanitizeUrl(url: string, options?: ShapeRedactionOptions): string {
-  return sanitizeUrlCore(url, options, undefined);
+  return sanitizeUrlNested(url, options, 0);
+}
+
+const DATA_URL = /^\s*data:/i;
+/** A NESTED value is dropped as a data URL only when it has the `data:<type>[;params],` shape: `?topic=data:science` is a plain value. */
+const DATA_URL_SHAPE = /^\s*data:[^,;]*[;,]/i;
+
+/**
+ * Longest FLAT-REDACTED URL the NESTED pass reads (the guard compares the length after the flat pass: a redaction token is longer than
+ * the short value it replaces, so this bounds the redacted text, not the input). The flat pass (userinfo, matrix, query, fragment) is
+ * uncapped, so a long URL is still redacted key by key; the nested scan, which decodes and re-scans each value (~3x its input), is
+ * skipped past this.
+ * Measured at 1 MB: 231 ms with it, 20 ms without. A secret inside a nested address of a URL this long is a documented gap.
+ */
+export const MAX_NESTED_INPUT_CHARS = 16_384;
+
+/**
+ * The flat scan, then the BOUNDED nested scan: a query or fragment value that is itself an address
+ * (`?redirect=https%3A%2F%2Fx%2Fcb%3Fcode%3DC`, the OAuth `redirect_uri` / `returnTo` shape) is sanitized as one,
+ * raw and percent-decoded, to {@link MAX_NESTED_DEPTH} levels. This replaces the unbounded recursion that was a
+ * remote DoS (`pairs.ts` rule 1): constant depth, each level scanning only its own sub-string, so the total work
+ * stays a small multiple of the input length (asserted in linear-time.test.ts).
+ */
+function sanitizeUrlNested(
+  url: string,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string {
+  // A `data:` URL is a payload, not an address: its `;key=value` media-type parameters and its body would be read as pairs
+  // and half-eaten. Nothing of it is kept (the page-address sanitizer does the same); a NESTED one (`?next=data%3A...`) too.
+  if ((depth === 0 ? DATA_URL : DATA_URL_SHAPE).test(url)) {
+    return `data:${REDACTED_URL_ENCODED}`;
+  }
+  const flat = sanitizeUrlCore(url, options, undefined);
+  return depth < MAX_NESTED_DEPTH && flat.length <= MAX_NESTED_INPUT_CHARS
+    ? sanitizeNestedQueryUrls(flat, options, depth, sanitizeUrlNested)
+    : flat;
 }
 
 /**
@@ -178,8 +228,8 @@ export function sanitizeUrlCore(
     out = redactSensitivePairs(out, pathStart, pathEnd, true, extraKey);
   }
 
-  // The FIRST `?` only. A nested query (`?next=https://y/?token=SECRET`) is deliberately NOT scanned — the
-  // version that did was mutually recursive and became a remote DoS. Asserted as a known gap in url.test.ts.
+  // The FIRST `?` only. A nested query (`?next=https://y/?token=SECRET`) is NOT scanned by this flat pass — the
+  // version that did was mutually recursive and became a remote DoS. `sanitizeUrl` adds the bounded nested scan on top.
   const query = out.indexOf('?');
   if (query >= 0) {
     const hash = out.indexOf('#', query);

@@ -404,13 +404,12 @@ const STRUCTURAL_PREFIXES = ['data-bugsee-', 'data-rr', 'rr_', '_'];
  * Fail-closed attribute masker: passes rendering-critical attributes through and masks every other value,
  * preserving its length so layout is unaffected.
  *
- * KNOWN RESIDUAL — URL attributes never reach here. Measured against the fork: recording a page with
- * `<a href="/reset?token=…">` and `<img src="/p.png?sig=…">` under an instrumented `maskAttributeFn` shows
- * ONLY `data-x` arriving; rrweb resolves and absolutizes `href`/`src`/`srcset`/`style` on its own path and
- * never consults this function for them. So PII embedded in a URL (a signed link, a path segment carrying an
- * email) is recorded verbatim and CANNOT be scrubbed from this seam — closing it needs a change in the rrweb
- * fork. The previous comment here said these were "handled by rrweb", which read as "made safe"; they are
- * handled in the sense of being rewritten, not redacted.
+ * URL attributes never reach here (measured against the fork: `<a href="/reset?token=…">`, `<img src="/p.png?sig=…">`
+ * arrive neither as `maskAttributeFn` calls nor masked); rrweb resolves and absolutizes `href`/`src`/`srcset`/`style` on
+ * its own path. They are scrubbed AFTER the recorder instead, event by event, by `url-attributes.ts` with the shared URL
+ * sanitizer (`code`/`key`/tokens/userinfo/nested URLs). What that pass does not cover is listed there; a signed or keyed
+ * resource is replayed with its secret replaced, so it may render broken. A path segment carrying an email is still not
+ * redacted (only keys are).
  */
 function maskAttribute(key: string, value: string): string {
   if (typeof value !== 'string') {

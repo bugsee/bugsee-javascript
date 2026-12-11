@@ -806,3 +806,162 @@ describe('sanitizeSpan: request addresses in a span name and attributes', () => 
     }
   });
 });
+
+describe('sanitizeSpan: URLs carried in attributes (code / key / tokens in the query, fragment, matrix, nested)', () => {
+  const R = '%3Credacted%3E';
+  const attrs = (a: Record<string, unknown>) => sanitizeSpan(span(a)).attributes;
+
+  it.each([
+    ['http.url', 'https://a.com/cb?code=S1&x=1', `https://a.com/cb?code=${R}&x=1`],
+    ['url.full', 'https://a.com/m?key=S1&keyword=k', `https://a.com/m?key=${R}&keyword=k`],
+    ['http.url', 'https://a.com/m?token=S1', `https://a.com/m?token=${R}`],
+    ['http.target', '/cb?code=S1', '/cb'],
+    ['url.path', '/app;key=S1/x', `/app;key=${R}/x`],
+    ['http.url', 'https://u:pw@a.com/', `https://u:${R}@a.com/`],
+    ['http.url', 'https://a.com/cb#code=S1', `https://a.com/cb#code=${R}`],
+    ['http.url', 'https://a.com/?%6Bey=S1&C%6Fde=S2', `https://a.com/?%6Bey=${R}&C%6Fde=${R}`],
+    ['db.connection_string', 'postgres://h/db?password=S1', `postgres://h/db?password=${R}`],
+    ['custom.callback', 'https://a.com/?KEY=S1&CODE=S2', `https://a.com/?KEY=${R}&CODE=${R}`],
+  ])('flat %s %s', (key, input, expected) => {
+    expect(attrs({ [key]: input })?.[key]).toBe(expected);
+  });
+
+  it('url.query and url.fragment hold a query / fragment WITHOUT their delimiter', () => {
+    // url.query is the query itself: dropped whole (the stricter rule), so no code / key survives
+    expect(attrs({ 'url.query': 'x=1&code=S1&key=S2' })?.['url.query']).toBe('<redacted>');
+    expect(attrs({ 'url.fragment': 'code=S1&a=2' })?.['url.fragment']).toBe(`code=${R}&a=2`);
+  });
+
+  it('a URL nested inside another parameter value, raw and encoded', () => {
+    const out = attrs({
+      'http.url': 'https://a.com/?redirect=https%3A%2F%2Fb.com%2Fcb%3Fcode%3DS1%26ok%3D1',
+    })?.['http.url'] as string;
+    expect(out).not.toContain('S1');
+    expect(out).toContain('redirect=https%3A%2F%2Fb.com%2Fcb%3Fcode%3D');
+    expect(out).toContain('ok%3D1');
+  });
+
+  it('a URL inside a nested attribute map or array', () => {
+    const out = attrs({
+      'http.request': { url: 'https://a.com/?key=S1&n=1', list: ['https://a.com/#code=S2'] },
+    })?.['http.request'] as { url: string; list: string[] };
+    expect(out.url).toBe(`https://a.com/?key=${R}&n=1`);
+    expect(out.list).toEqual([`https://a.com/#code=${R}`]);
+  });
+
+  it('leaves ordinary text and URLs without secrets alone (same span back)', () => {
+    const s = span({
+      'http.url': 'https://a.com/p?page=2&keyword=x',
+      note: 'what is the key? code=red',
+      'http.target': '/p',
+    });
+    expect(sanitizeSpan(s)).toBe(s);
+  });
+});
+
+describe('sanitizeSpan: array attributes and descriptions (code / key)', () => {
+  const R = '%3Credacted%3E';
+
+  it('scrubs every URL in a flat array of strings, keeping non-strings and untouched items', () => {
+    const out = sanitizeSpan(
+      span({
+        'http.request.header.referer': [
+          'https://app/cb?code=S1',
+          'plain',
+          7,
+          'https://a/?key=S2&k=1',
+        ],
+        tags: ['a', 'b'],
+      }),
+    ).attributes;
+    expect(out?.['http.request.header.referer']).toEqual([
+      `https://app/cb?code=${R}`,
+      'plain',
+      7,
+      `https://a/?key=${R}&k=1`,
+    ]);
+    expect(out?.tags).toEqual(['a', 'b']);
+  });
+
+  it('returns the same array when no item needed changing', () => {
+    const tags = ['https://a/?page=2'];
+    const s = span({ tags });
+    expect(sanitizeSpan(s)).toBe(s);
+  });
+
+  it('scrubs URLs in an array that also holds objects (the nested walk)', () => {
+    const out = sanitizeSpan(
+      span({ mixed: ['https://a/?code=S1', { u: 'https://a/?key=S2' }] }),
+    ).attributes;
+    expect(JSON.stringify(out)).not.toMatch(/S[12]/);
+  });
+
+  it('a mixed string/object array under a URL key keeps scrubbing its strings', () => {
+    const out = sanitizeSpan({
+      ...span(),
+      attributes: { 'http.url': ['/x?code=S1', { a: 1 }] },
+    });
+    expect(out.attributes?.['http.url']).toEqual([`/x?code=${R}`, { a: 1 }]);
+  });
+
+  it.each([
+    ['http.response.header.location', ['/cb?code=S1'], [`/cb?code=${R}`]],
+    ['http.request.header.referer', ['/p?key=S1&a=1'], [`/p?key=${R}&a=1`]],
+    ['http.response.header.Location', '/cb;key=S1', `/cb;key=${R}`],
+    [
+      'http.response.header.link',
+      ['</n?code=S1>; rel="next"'],
+      [`<${'/n?code='}${R}>; rel="next"`],
+    ],
+    ['http.response.header.content-type', ['text/html'], ['text/html']],
+  ])('header attribute %s is scanned with the header rules', (key, value, expected) => {
+    const out = sanitizeSpan({ ...span(), attributes: { [key]: value } });
+    expect(out.attributes?.[key]).toEqual(expected);
+  });
+
+  it('a non-string description (plain JS) is passed through, not thrown on', () => {
+    const odd = { ...span(), description: 42 as never };
+    expect(() => sanitizeSpan(odd)).not.toThrow();
+    expect(sanitizeSpan(odd).description).toBe(42);
+  });
+
+  it('scrubs a fragment-only path in a description', () => {
+    expect(sanitizeSpan({ ...span(), description: 'GET /cb#code=S1&state=2' }).description).toBe(
+      `GET /cb#code=${R}&state=2`,
+    );
+  });
+
+  it('scrubs URLs in a span description (and so a transaction root name), leaving plain names alone', () => {
+    const named = (description: string) => ({ ...span(), description });
+    expect(sanitizeSpan(named('GET https://api/x?code=S1&key=S2&page=2')).description).toBe(
+      'GET https://api/x',
+    );
+    expect(sanitizeSpan(named('GET https://a/orders;key=S3/42')).description).toBe(
+      `GET https://a/orders;key=${R}/42`,
+    );
+    const plain = named('GET /orders/:id');
+    expect(sanitizeSpan(plain)).toBe(plain);
+    const noDescription = span();
+    expect(sanitizeSpan(noDescription)).toBe(noDescription);
+  });
+});
+
+describe('sanitizeSpan: arrays inside a nested attribute keep their key (round 3)', () => {
+  const R = '%3Credacted%3E';
+  it('a keyed array under a nested map is scrubbed by the key rule', () => {
+    const out = sanitizeSpan(
+      span({
+        nested: {
+          'http.target': ['/cb?code=S1'],
+          'url.query': ['code=S2&a=1'],
+          'url.fragment': ['code=S3'],
+          plain: ['/cb?code=kept'],
+        },
+      }),
+    ).attributes?.nested as Record<string, string[]>;
+    expect(out['http.target']).toEqual(['/cb']);
+    expect(out['url.query']).toBe('<redacted>');
+    expect(out['url.fragment']).toEqual([`code=${R}`]);
+    expect(out.plain).toEqual(['/cb?code=kept']);
+  });
+});

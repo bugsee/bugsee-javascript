@@ -32,6 +32,76 @@ check; none measured, and the strict e2e would catch one. The issue's replay-can
 (not reproduced in the fixtures). See `docs/design/source-maps.md` §7.3.
 
 ---
+## 2026-12-10 — privacy: `code` and `key` (and credential compounds) are redacted in every captured URL
+
+Owner: "harden the URL obscuring in system traces and make sure params `code` and `key` are also redacted and not
+exposed" (`fix/url-redact-code-key`). Before: the network `sanitizeUrl` matched neither (an OAuth `?code=`, a Google
+`?key=AIza…` shipped in plaintext in `network.json`, `http.url`, stack frames, span descriptions); the page-address
+sanitizer matched `code` (exact) but deliberately NOT `key`.
+
+- **One definition** in `@bugsee/protocol` `sensitive.ts`: `isSensitiveUrlKey` = the shared substring list
+  (`isSensitiveKey`) + EXACT names (`SENSITIVE_URL_KEYS`: `code`, `key`, `xkey`, `xcode`, `sig`) + a closed compound list
+  (one or more credential words + `key`/`code`, matched against the whole separator-normalised name, capped at 48
+  characters; the head and EVERY bracketed `[...]` segment name are tested too, one linear pass: `params[code]`, `user[key]`, `x[code][]`, `code[0][]`, `a[code][0]`). It drives the
+  shared pair scanner (`pairs.ts`), so it covers query, #fragment (including a hash-router route query after a real
+  query, `?x=1#/cb?code=S`), matrix `;key=`, percent-encoded names (`%6Bey`), repeated and mixed-case params, `code[]` /
+  `+code`. `isSensitiveKey` itself is UNCHANGED: JSON bodies, XML names, span-attribute keys and captured local-variable
+  names keep `{"code":404}`, S3's `<Key>`/`<Code>` and `for (const key …)`.
+- **Redacted names.** Exact: `code`, `key`, `x-key`, `x-code`, `sig` (Azure SAS; `signal`, `design` are kept). Key
+  compounds (any of these words, repeated: `shared_access_key`, then optional `x`/`aws`/`amz` prefix and `id` suffix):
+  `access account admin app application client consumer decryption deploy deployment device encryption license licence
+  master ocpapimsubscription root service session shared signing sign storage subscription user`. Code compounds (any of
+  these, repeated: `email_verification_code`): `access activation backup confirmation device email invite license licence
+  login magic mfa onetime pairing recovery reset security sms tfa twofactor 2fa user verification verify`. Already caught
+  by the substring list: `secret_key`, `api_key`, `x-api-key`, `private_key`, `auth_code`, `authorization_code`,
+  `otp_code`, `code_verifier`.
+- **Deliberately NOT redacted:** `keyword`, `sortKey`, `cacheKey`, `idempotencyKey` (a random request id),
+  `publicKey`/`public_key`, `siteKey`, `primaryKey`, `partitionKey`, `keyId`; `statusCode`, `countryCode`, `langCode`,
+  `zipcode`, `barcode`, `error_code`, `tracking_code`, `service_code`, `phone_code` (a dialing code), and the marketing
+  codes `promo_code`/`coupon_code`/`referral_code`/`discount_code`. Privacy-conservative otherwise: `app_key` IS redacted
+  (3scale/Laravel secrets; Pusher's public one is merely redacted too). Adding a word to the closed lists is a deliberate
+  privacy decision.
+- **Where the URL rule applies, and where it does not.** URL query/fragment/matrix scans, flat `sanitizeParams`, declared
+  `application/x-www-form-urlencoded` bodies, and multipart form-field names use `isSensitiveUrlKey`. Any other text body
+  (`text/plain`, an unparsable JSON-ish body, no Content-Type) and the bare `key=value` tokens of an error message use the
+  plain denylist, so `request failed code=ECONNRESET`, `grpc error code=14 key=users/42` and a `code=404` text body keep
+  their diagnostics. XML keeps the plain rule (`<Code>NoSuchKey</Code>`, `<Key>a/b</Key>` are structure, not credentials).
+- **Location denylist** keeps `state`, `session`, `sid`, `ticket` (page address only); `code`, `key` and `sig` live in the
+  shared rule (one definition).
+- **Nested URLs in network URLs.** The bounded nested-value scan (extracted from `location-url.ts` to `nested-url.ts`; the
+  caller injects what a nested value is sanitized with) now also runs in the network `sanitizeUrl`, to a CONSTANT depth
+  (`MAX_NESTED_DEPTH`=2, so three addresses deep; a fourth is the documented gap) and only when the FLAT-REDACTED
+  URL is at most `MAX_NESTED_INPUT_CHARS` (16384 characters; redaction tokens are longer than the short values they replace, so this is a bound on the redacted length, not on the input; the flat pass is uncapped, a nested secret inside a longer URL is a documented gap; at
+  1 MB the nested pass cost 231 ms against 20 ms). `linear-time.test.ts`-style ratio tests cover the network path
+  (`url-code-key.test.ts`).
+- **`data:` URLs** in `sanitizeUrl` are reduced to `data:%3Credacted%3E` (their payload was read as pairs and half-eaten).
+- **Headers that carry a URL** (`sanitizeHeaders`): `Location`, `Content-Location`, `Referer`, `Link` (each `<target>`),
+  `Refresh` (delay incl. `.5`, optional `;`, optional `url=`, optionally quoted target; parsed by index, linear; a value with no delay is sanitized as a bare URL), `X-Original-URL`, `X-Rewrite-URL`, `X-Forwarded-URI`, `X-Original-URI`, `X-Envoy-Original-Path` values go through `sanitizeUrl`.
+- **Span attributes were a bypass.** `sanitizeSpan` (the default span filter, which sees OpenTelemetry spans) never
+  URL-scrubbed a string attribute. It now runs `sanitizeUrl` on `http.url`/`url.full`/`http.target`/`url.path`/
+  `http.request.url`, on `url.query`/`url.fragment` (re-delimited), on any string starting with `scheme://`, and on strings
+  under a URL key, in flat array attributes and in nested maps and arrays (a string under any other key is scrubbed only when it starts with `scheme://`), and runs the header rules (`sanitizeHeaders`: URL headers, Link, Refresh) on `http.request.header.<name>` / `http.response.header.<name>` attributes, and `sanitizeErrorMessage` on the span DESCRIPTION (so a
+  transaction root name too): a full URL inside a name is scrubbed (a bare path with a matrix parameter and no `?` or
+  scheme is not recognised as a URL there).
+- **Captured local variables** (`@bugsee/node`): string VALUES (and previewed string properties) go through
+  `sanitizeErrorMessage` before the clip, over a bounded window (the clip plus 8192 characters; V8 returns whole strings and
+  the scrub runs inside `Debugger.paused`), and a throw while reading a scope is reported and still settles the pause, so
+  the process is never left paused: `const target = req.url` no longer ships `?code=`.
+- **Replay DOM attributes** (`@bugsee/replay` `url-attributes.ts`, no rrweb fork change): after the recorder, a FullSnapshot's
+  node tree and a Mutation's `adds[].node` / `attributes[].attributes` are scrubbed with the shared URL sanitizer for `href`,
+  `src`, `rr_src` (rrweb's name for a cross-origin iframe's `src`, in snapshots and mutations), `srcset` (each candidate), `action`, `formaction`, `poster`, `data`, `xlink:href`, `cite`, `background`,
+  `manifest`, `ping`, `codebase`, `longdesc`, `data-src`, `data-href`, `data-srcset`, and the `url()` of `style` /
+  `_cssText` (a linear scan, bodies up to 8192 characters; a quoted body ends at its matching unescaped quote and an unquoted one at the first unescaped `)`, so `url("photo%20(1).jpg?sig=S")` is read whole; an unclosed `url(` at the end of the text is read to the end (a browser still requests it) within the same bound; a body over the bound is replaced whole with `%3Credacted%3E` (a `data:`/`blob:` body is kept); `srcset` is parsed per the HTML algorithm, so candidates need no space after the comma; the quoted strings of `image-set(` / `-webkit-image-set(` are scrubbed the same way) (including rrweb's `[value, priority]` tuples for `!important` properties). Copy-on-write; an unreadable event is dropped and reported. Cost: a keyed map tile or script is replayed with
+  `?key=%3Credacted%3E` and may render broken. NOT covered: stylesheet rule events (`StyleSheetRule`, adopted
+  stylesheets), `<style>` text, text nodes, `data:`/`blob:` values. Bundle delta of `@bugsee/replay` `dist/index.js`:
+  +4378 B raw, +1091 B gzip.
+- **Audit (every path a URL reaches a captured stream)** is in the PR description; each has a code/key test (query,
+  fragment, matrix, encoded name, repeated, mixed case, nested). **Known residuals:** app-written text (console,
+  `logException` messages, user breadcrumbs, `event()`/`trace()`) is the application's data and is not URL-scrubbed; a path
+  segment carrying an email/id is not redacted (only keys are); a form-shaped body sent as `text/plain` or with no Content-Type keeps `code=`/`key=` (only a declared `application/x-www-form-urlencoded` body uses the URL rule; `URLSearchParams` bodies imply it); JSON body URL values and exception message text are not scrubbed; a local variable named `code`/`key` is kept; replay `<style>` text, stylesheet events and `srcdoc` documents are not scrubbed. The replay pass also covers `imagesrcset`, `<meta http-equiv=refresh content>`, SVG `fill`/`stroke`/`filter`/`clip-path`/`mask`/`marker-*` `url()` values, and runs the full URL sanitizer (shape pass included) on every listed attribute.
+- **Mobile parity:** the tokens are unchanged (`<redacted>` / `%3Credacted%3E`). Android `DefaultNetworkDataSanitizer`'s list
+  does not contain `code`/`key` (it has `sig`, `sid`, `signature`, `session*`, `token*`, `password*`, `secret*`, `apikey`); this
+  is a JS superset, to be backported with the rest of the superset (sdk-design decision 9).
 
 ## 2026-12-10 — browser `persist: false` no longer creates the `bugsee-device-id` IndexedDB database (#355)
 

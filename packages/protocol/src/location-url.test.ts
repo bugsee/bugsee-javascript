@@ -224,9 +224,9 @@ describe('sanitizeLocationUrl: the rule table', () => {
       'https://a.com/?encoding=utf8&barcode=1&zipcode=9&country_code=US&states=2',
     ],
     [
-      '`key` and `t` are NOT redacted (too common; documented)',
+      '`key` is redacted (shared URL-parameter rule); `t` is NOT (too common; documented)',
       'https://a.com/?key=K&t=T',
-      'https://a.com/?key=K&t=T',
+      `https://a.com/?key=${R}&t=T`,
     ],
     [
       'extended keys in the fragment (implicit flow)',
@@ -404,9 +404,9 @@ describe('sanitizeLocationUrl: the rule table', () => {
       `https://a.com/?code[x[y]=${R}`,
     ],
     [
-      'only ONE trailing bracket group is dropped (code[0][1] is not code)',
+      'every bracket segment counts (code[0][1] is still code)',
       'https://a.com/?code[0][1]=S',
-      'https://a.com/?code[0][1]=S',
+      `https://a.com/?code[0][1]=${R}`,
     ],
     ['single quotes around the key', "https://a.com/?'code'=S", `https://a.com/?'code'=${R}`],
     [
@@ -683,10 +683,12 @@ describe('sanitizeLocationUrl: the rule table', () => {
   });
 
   it('otherwise leaves the network sanitizer untouched', () => {
-    expect(sanitizeUrl('data:text/plain;token=abc,hello')).toBe(`data:text/plain;token=${R}`);
+    expect(sanitizeUrl('data:text/plain;token=abc,hello')).toBe(`data:${R}`);
     expect(sanitizeUrl('file:///Users/bob/x')).toBe('file:///Users/bob/x');
-    const nested = 'https://x.com/a?next=https://y.com/?token=SECRET';
-    expect(sanitizeUrl(nested)).toBe(nested);
+    // (the nested scan is shared with the network sanitizer since the code/key hardening; see url.test.ts)
+    expect(sanitizeUrl('https://x.com/a?next=https://y.com/?token=SECRET')).toBe(
+      `https://x.com/a?next=https://y.com/?token=${R}`,
+    );
   });
 
   it('passes the shape options through (credit cards are an opt-in shape)', () => {

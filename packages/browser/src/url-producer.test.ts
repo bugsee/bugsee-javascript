@@ -70,6 +70,21 @@ describe('UrlProducer', () => {
     ]);
   });
 
+  it('redacts `code` and `key` in the query, fragment, matrix, encoded names and a nested URL (the `url` trace)', () => {
+    const R = '%3Credacted%3E';
+    const { producer, emits, sink, navigate } = setup();
+    producer.start(sink);
+    navigate('https://a.com/cb?Code=S1&%6Bey=S2&keyword=ok#code=S3&access_token=S4');
+    navigate('https://a.com/p;key=S5/x?redirect=https%3A%2F%2Fb.com%2Fcb%3Fcode%3DS6%26ok%3D1');
+    const written = emits.map((e) => e.value as string).slice(1);
+    expect(written[0]).toBe(
+      `https://a.com/cb?Code=${R}&%6Bey=${R}&keyword=ok#code=${R}&access_token=${R}`,
+    );
+    expect(written[1]).toContain(`/p;key=${R}/x`);
+    expect(written[1]).toContain('ok%3D1');
+    expect(written.join('')).not.toMatch(/S[1-6]/);
+  });
+
   it('applies scheme handling (a data: location is never written)', () => {
     const { producer, emits, sink } = setup({ initial: 'data:text/plain;token=abc,hello' });
     producer.start(sink);

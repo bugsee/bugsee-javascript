@@ -11,6 +11,7 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import type { eventWithTime, listenerHandler, recordOptions } from '@bugsee/rrweb';
 import { createIframeGuard } from './iframe-guard';
 import type { ResolvedReplayMasking } from './masking';
+import { scrubEventUrls } from './url-attributes';
 
 /** The rrweb `record` function shape (from `@bugsee/rrweb`). */
 export type ReplayRecordFn = (options: recordOptions<eventWithTime>) => listenerHandler | undefined;
@@ -239,7 +240,20 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             // synchronously together at the start and at each checkout): flag it so the store keeps the newest base at
             // the window start (StoredEntry.anchor). Flagging the FullSnapshot, not the Meta, means a snapshot the
             // guard dropped never leaves a base that has no snapshot.
-            this.capture('replay', safe.timestamp, withSafeHref(safe), safe.type === 2);
+            let clean: eventWithTime;
+            try {
+              // URL attributes (`href`/`src`/`srcset`/…) never reach `maskAttributeFn`: scrub them here (url-attributes.ts).
+              clean = withSafeHref(scrubEventUrls(safe));
+            } catch (error) {
+              // An event this pass cannot read is dropped, never captured unscrubbed (fail closed), and reported.
+              try {
+                this.#onError?.(error);
+              } catch {
+                /* a throwing sink is the host's problem, never the recording's */
+              }
+              return;
+            }
+            this.capture('replay', safe.timestamp, clean, safe.type === 2);
           }
         }
       },

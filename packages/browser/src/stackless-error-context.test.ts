@@ -455,6 +455,22 @@ describe('hostile inputs never throw', () => {
     expect(leaked).not.toContain('access_token');
   });
 
+  it('redacts a `;key=` / `;code=` matrix parameter in the page path', () => {
+    const out = describeStacklessContext(
+      safari(),
+      env([], {
+        location: {
+          href: '',
+          origin: ORIGIN,
+          pathname: '/app;key=SECRET1;code=SECRET2/x',
+          hash: '',
+        },
+      }),
+    );
+    expect(out).toContain(`Page: ${ORIGIN}/app;key=%3Credacted%3E;code=%3Credacted%3E/x`);
+    expect(out).not.toContain('SECRET');
+  });
+
   it('survives global getters that throw while the environment is acquired', () => {
     const keys = ['performance', 'location', 'navigator'] as const;
     const saved = keys.map((k) => Object.getOwnPropertyDescriptor(globalThis, k));

@@ -1,7 +1,14 @@
 import type { StackFrame } from '@bugsee/core';
-import { REDACTED } from '@bugsee/protocol';
+import { REDACTED, sanitizeErrorMessage } from '@bugsee/protocol';
 import { resetProcessTracker } from '@bugsee/trackers/node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// Pass-through spy: lets a test see how much text the scrub was handed (a count, not a wall clock).
+vi.mock('@bugsee/protocol', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@bugsee/protocol')>();
+  return { ...actual, sanitizeErrorMessage: vi.fn(actual.sanitizeErrorMessage) };
+});
+
 import {
   alignReportSite,
   attachLocals,
@@ -72,6 +79,15 @@ describe('renderValue', () => {
     expect(renderValue({ type: 'object', description: 'Array(3)' }, 120)).toBe('Array(3)');
   });
 
+  it('scrubs a function local description (its source text can hold a keyed URL)', () => {
+    const out = renderValue(
+      { type: 'function', description: "() => fetch('https://m.example/s?key=SECRET1&z=1')" },
+      500,
+    );
+    expect(out).not.toContain('SECRET1');
+    expect(out).toContain('key=%3Credacted%3E');
+  });
+
   it('truncates a long value and marks it', () => {
     expect(renderValue({ type: 'string', value: 'x'.repeat(200) }, 10)).toBe(`${'x'.repeat(10)}…`);
   });
@@ -85,7 +101,7 @@ describe('renderValue — one-level unrolling', () => {
   // V8 hands back an ObjectPreview in the SAME `Runtime.getProperties` response when
   // `generatePreview` is set, so the contents cost no extra round-trip and no extra pause time.
   const preview = (
-    properties: Array<{ name: string; type: string; value: string }>,
+    properties: Array<{ name: string; type: string; value: string; subtype?: string }>,
     overflow = false,
   ) => ({ overflow, properties });
 
@@ -165,6 +181,25 @@ describe('renderValue — one-level unrolling', () => {
         120,
       ),
     ).toBe('{nested: Object}');
+  });
+
+  it('scrubs the text of a nested Error preview (type object, subtype error), not only strings', () => {
+    const out = renderValue(
+      {
+        type: 'object',
+        description: 'Object',
+        preview: preview([
+          {
+            name: 'error',
+            type: 'object',
+            subtype: 'error',
+            value: 'Error: GET /x?key=SECRET1&a=1',
+          },
+        ]),
+      },
+      200,
+    );
+    expect(out).toBe('{error: Error: GET /x?key=%3Credacted%3E&a=1}');
   });
 
   it('still honours maxValueLength once unrolled', () => {
@@ -1454,5 +1489,166 @@ describe('createLocalVariablesCapture — a session that fails only later', () =
     expect(() => onPaused?.({ params: { callFrames: [], data: { objectId: 'b' } } })).not.toThrow();
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
     expect(posts).toContain('Debugger.resume');
+  });
+});
+
+describe('string VALUES are scrubbed (code / key in a captured URL)', () => {
+  it('renderValue: a URL held in a string local', () => {
+    const out = renderValue({ type: 'string', value: '/cb?code=SECRET1&key=SECRET2&page=2' }, 200);
+    expect(out).toBe('/cb?code=%3Credacted%3E&key=%3Credacted%3E&page=2');
+  });
+
+  it('renderValue: scrubbed BEFORE the clip, and a non-string value is untouched', () => {
+    expect(
+      renderValue({ type: 'string', value: `https://a/?code=SECRET1${'x'.repeat(50)}` }, 30),
+    ).not.toContain('SECRET1');
+    expect(renderValue({ type: 'number', value: 42 }, 30)).toBe('42');
+  });
+
+  it('a previewed string property of an object', () => {
+    const out = renderValue(
+      {
+        type: 'object',
+        preview: {
+          properties: [
+            { name: 'target', type: 'string', value: 'https://a/cb?code=SECRET1' },
+            { name: 'n', type: 'number', value: '3' },
+          ],
+        },
+      },
+      200,
+    );
+    expect(out).toBe("{target: 'https://a/cb?code=%3Credacted%3E', n: 3}");
+  });
+
+  it('collectScope applies it to a plain local too', () => {
+    const scope = collectScope(
+      [{ name: 'target', value: { type: 'string', value: '/cb?key=SECRET1' } }],
+      10,
+      200,
+    );
+    expect(scope.target).toBe('/cb?key=%3Credacted%3E');
+  });
+});
+
+describe('string scrubbing is bounded, and a failure never leaves the process paused', () => {
+  const hostile = {
+    name: 'bad',
+    get value(): never {
+      throw new Error('unreadable');
+    },
+  };
+
+  it('a huge string local hands the scrub only the clip plus a margin, and the result is still clipped', () => {
+    const spy = vi.mocked(sanitizeErrorMessage);
+    spy.mockClear();
+    const huge = `${'a'.repeat(2_000_000)}?code=SECRET1`;
+    const out = renderValue({ type: 'string', value: huge }, 120);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((spy.mock.calls[0] as [string])[0].length).toBeLessThanOrEqual(120 + 8192);
+    expect(out).toBe(`${'a'.repeat(120)}…`);
+  });
+
+  it('a window cut inside a secret shape backs off before it (a prefix of an AWS key id matches no shape rule)', () => {
+    const spy = vi.mocked(sanitizeErrorMessage);
+    spy.mockClear();
+    const huge = `${'a'.repeat(8300)}AKIAIOSFODNN7EXAMPLE${'b'.repeat(100)}`;
+    renderValue({ type: 'string', value: huge }, 120);
+    const passed = (spy.mock.calls[0] as [string])[0];
+    expect(passed).not.toContain('AKIA');
+    expect(passed.length).toBe(8300);
+  });
+
+  it('a window cut that scrubs shorter than the clip still ends with the cut marker', () => {
+    const huge = `/p?code=${'S'.repeat(40)} `.repeat(2_000);
+    const out = renderValue({ type: 'string', value: huge }, 10_000);
+    expect(out.length).toBeLessThan(10_000); // the redaction token is shorter than the secrets it replaced
+    expect(out.endsWith('…')).toBe(true);
+    expect(out).not.toContain('SSSS');
+  });
+
+  it('a string within the window is scrubbed and clipped as before (the marker only when clipped)', () => {
+    expect(renderValue({ type: 'string', value: '/cb?code=SECRET1' }, 120)).toBe(
+      '/cb?code=%3Credacted%3E',
+    );
+    expect(renderValue({ type: 'string', value: `${'b'.repeat(300)}` }, 120)).toBe(
+      `${'b'.repeat(120)}…`,
+    );
+  });
+
+  it('a previewed string property is bounded too', () => {
+    const spy = vi.mocked(sanitizeErrorMessage);
+    spy.mockClear();
+    renderValue(
+      {
+        type: 'object',
+        preview: { properties: [{ name: 't', type: 'string', value: 'x'.repeat(100_000) }] },
+      },
+      50,
+    );
+    expect((spy.mock.calls[0] as [string])[0].length).toBeLessThanOrEqual(50 + 8192);
+  });
+
+  it('a scope that cannot be read still resumes the process (uncaught pause) and is reported', () => {
+    const onError = vi.fn();
+    const f = fakeSession({
+      'scope-0': [hostile],
+      'scope-1': [{ name: 'a', value: { type: 'number', value: 1 } }],
+    });
+    createLocalVariablesCapture({ session: f.session, onError });
+    f.fire({
+      callFrames: [{ scopeChain: [f.scope('scope-0')] }, { scopeChain: [f.scope('scope-1')] }],
+      data: { objectId: 'thrown-1' },
+    });
+    expect(f.methods()).toContain('Debugger.resume');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('with a real (asynchronous) session the callback is outside the handler: it must still settle and resume', () => {
+    const onError = vi.fn();
+    const f = fakeSession();
+    const later: Array<() => void> = [];
+    const original = f.session.post;
+    f.session.post = ((
+      method: string,
+      params?: unknown,
+      cb?: (e: Error | null, r?: unknown) => void,
+    ) => {
+      if (method === 'Runtime.getProperties' && cb !== undefined) {
+        f.posts.push({ method, params });
+        later.push(() => cb(null, { result: [hostile] }));
+        return;
+      }
+      return (original as (...a: unknown[]) => unknown)(method, params, cb);
+    }) as never;
+    createLocalVariablesCapture({ session: f.session, onError });
+    f.fire({ callFrames: [{ scopeChain: [f.scope('scope-0')] }], data: { objectId: 'thrown-1' } });
+    expect(f.methods()).not.toContain('Debugger.resume'); // still waiting for the scope
+    expect(() => {
+      for (const run of later) run();
+    }).not.toThrow();
+    expect(f.methods()).toContain('Debugger.resume');
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a scope that cannot be read still resumes the process (report-site capture) and keeps the other frames', () => {
+    const onError = vi.fn();
+    const f = reportSiteSession(
+      { s1: [hostile], s2: [{ name: 'a', value: { type: 'number', value: 1 } }] },
+      { onError },
+    );
+    f.parse('1', 'file:///app/src/a.js');
+    const err = new Error('boom');
+    f.pauseWith([
+      { fn: 'one', scriptId: '1', line: 1, scope: 's1' },
+      { fn: 'two', scriptId: '1', line: 2, scope: 's2' },
+    ]);
+    f.capture.captureReportSite(err);
+    const frames = f.capture.takeReportSite(err);
+    expect(frames?.map((frame) => frame.function)).toEqual(['one', 'two']);
+    expect(frames?.[0]?.locals).toEqual({});
+    expect(frames?.[1]?.locals).toEqual({ a: '1' });
+    expect(f.methods()).toContain('Debugger.resume');
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });

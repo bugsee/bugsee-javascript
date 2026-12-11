@@ -92,6 +92,15 @@ describe('createOnRouterTransitionStart', () => {
     expect(JSON.stringify(client.addBreadcrumb.mock.calls[0]?.[0])).not.toMatch(/pw@|SECRET/);
   });
 
+  it('redacts `key` and `code` (query, fragment, matrix, encoded name, nested URL) in the breadcrumb', () => {
+    const client = fakeClient();
+    const handler = createOnRouterTransitionStart({ getClient: () => client as never });
+    handler('/p;key=S1?%6Bey=S2&next=https%3A%2F%2Fb.com%2Fcb%3Fcode%3DS3&ok=1#code=S4', 'push');
+    const crumb = JSON.stringify(client.addBreadcrumb.mock.calls[0]?.[0]);
+    expect(crumb).not.toMatch(/S[1-4]/);
+    expect(crumb).toContain('ok=1');
+  });
+
   it('is a no-op when no client is active (consults the resolver, does not throw)', () => {
     const getClient = vi.fn<() => undefined>(() => undefined);
     const handler = createOnRouterTransitionStart({ getClient });

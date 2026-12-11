@@ -14,7 +14,13 @@ import {
   type OptionsContainer,
   setCarrierClient,
 } from '@bugsee/core';
-import { BugseeOption, type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/protocol';
+import {
+  BugseeOption,
+  NETWORK_MECHANISMS,
+  type NetworkEvent,
+  type NetworkStage,
+  sanitizeUrl,
+} from '@bugsee/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNetworkCaptureProvider, getDefaultNetworkSanitizer } from './network-provider';
 
@@ -185,6 +191,31 @@ describe('createNetworkCaptureProvider', () => {
     const captured = (await drainNetwork(store))?.[0]?.data as NetworkEvent;
     expect(captured.url).toBe('https://api/x?api_key=%3Credacted%3E&plain=v');
     expect(event.url).toBe('https://api/x?api_key=QUERYAPIKEYSECRET&plain=v'); // input untouched
+  });
+
+  // The provider is the one choke point for every transport (fetch/xhr/ws/sse/beacon/webtransport/node:http).
+  it.each(
+    NETWORK_MECHANISMS,
+  )('%s: redacts `code` and `key` in the query, fragment, matrix, encoded names and a nested URL', async (mechanism) => {
+    const store = mkStore();
+    const source = mkSource();
+    const p = createNetworkCaptureProvider(source);
+    p.init(buildInit(store));
+    p.start(options);
+    source.emit(
+      'complete',
+      netEvent({
+        mechanism,
+        custom: undefined,
+        url: 'https://api/m;key=S1/x?Code=S2&%6Bey=S3&keyword=ok&redirect=https%3A%2F%2Fb%2Fcb%3Fcode%3DS4#code=S5&key=S6',
+      }),
+    );
+    const captured = (await drainNetwork(store))?.[0]?.data as NetworkEvent;
+    expect(captured.url).not.toMatch(/S[1-6]/);
+    expect(captured.url).toContain('keyword=ok');
+    expect(captured.url).toContain(
+      '/m;key=%3Credacted%3E/x?Code=%3Credacted%3E&%6Bey=%3Credacted%3E',
+    );
   });
 
   it('redacts URL userinfo credentials in the captured URL', async () => {

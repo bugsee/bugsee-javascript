@@ -1,6 +1,6 @@
-import { NumberParseInt, StringFromCharCode } from '@bugsee/util';
-import { FRAGMENT_PIECE_BOUNDARY, isFragmentPieceBoundary, redactSensitivePairs } from './pairs';
-import { normalizeKey, REDACTED_URL_ENCODED } from './sensitive';
+import { MAX_NESTED_DEPTH, sanitizeNestedQueryUrls as scanNested } from './nested-url';
+import { redactSensitiveFragmentPairs, redactSensitivePairs } from './pairs';
+import { normalizeKey, plainKey, REDACTED_URL_ENCODED } from './sensitive';
 import { redactShapes, type ShapeRedactionOptions } from './shapes';
 import { sanitizeUrlCore } from './url';
 
@@ -17,10 +17,6 @@ import { sanitizeUrlCore } from './url';
 // scan below (constant depth, each level scanning only its own sub-string, so total work stays a small multiple of
 // the input length; `pairs.ts` explains the quadratic version that this must not become).
 
-/** How many levels of URL-inside-a-query are scanned. A constant: each level costs at most ~3x its input (raw, decoded
- *  once and decoded twice are each tried), so two levels bound the work at a small constant multiple of the length. */
-const MAX_NESTED_DEPTH = 2;
-
 /**
  * The longest address processed. The default sanitizer is linear, but a page can set a megabyte `location` (~0.9 s of
  * main-thread time measured for 1 MB, inside the app's own `pushState`), so anything longer is clipped BEFORE any
@@ -31,9 +27,6 @@ const MAX_INPUT_CHARS = 8192;
 export const TRUNCATED_URL_MARKER = '%3Ctruncated%3E';
 
 const SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):/;
-/** A query value that is worth sanitizing as an address: an absolute or protocol-relative URL, a path, `scheme:`
- *  anything, or anything carrying a `?` or `#` (a relative return path with its own query, a bare `#access_token=…`). */
-const NESTED_RAW = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/)/;
 /** `scheme://authority` at the start of a blob/filesystem inner URL (the authority ends at `/`, `?`, `#` or `\`). */
 const INNER_ORIGIN = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#\\]*)/;
 
@@ -46,87 +39,27 @@ const ORIGIN_ONLY_SCHEMES = new Set(['blob', 'filesystem']);
 const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp']);
 
 /**
- * Keys redacted in a page ADDRESS on top of the shared denylist, for the credential-carrying keys the shared list does
- * not match. Matched EXACTLY (after the shared key normalisation: lower case, no `-` `_` `.` or whitespace; a form `+`
- * is a space and a trailing `[]`/`[n]` is dropped, so `code[]`, `code%5B%5D` and `+code` all match), never as
- * substrings: `code` as a substring would eat `encoding`, `barcode` and `zipcode`. The shared list is a substring list and
- * already catches `sessionid`, `signature`, `otp` and `code_verifier` (and, as a side effect, `footprint`), so they are
- * not repeated here. `key` and `t` are deliberately NOT redacted: far too common, and a false redaction loses a
- * screen's identity.
+ * Keys redacted in a page ADDRESS on top of the shared URL-parameter denylist (`isSensitiveUrlKey`: the shared substring
+ * list, the exact names `code` / `key` and the closed compound list). These are the session-ish keys that are too common
+ * or too ambiguous for a network URL but identify a login in a page address. Matched EXACTLY (after the shared key
+ * normalisation: lower case, no `-` `_` `.` or whitespace; a form `+` is a space and a trailing `[]`/`[n]` is dropped),
+ * never as substrings: `state` as a substring would eat `estate` and `statement`. `t` is deliberately NOT redacted: far
+ * too common, and a false redaction loses a screen's identity.
  */
-const LOCATION_EXTRA_KEYS = new Set(['code', 'state', 'session', 'sid', 'sig', 'ticket']);
-const isKeyBlank = (char: string): boolean => char === '"' || char === "'" || /\s/.test(char);
-
-/**
- * A key as the exact-key list compares it: a form `+` is a space, leading/trailing whitespace and quotes are dropped, and
- * ONE trailing `[...]` group is dropped (`code[]`, `code[0]`). Index scans, not `/^[\s"']+|[\s"']+$/` and
- * `/\[[^\]]*\]$/`: those rescan from every position of a run (a key is up to 8192 characters, ~35 ms for 8000 `[`).
- */
-function plainKey(raw: string): string {
-  const key = raw.replace(/\+/g, ' ');
-  let start = 0;
-  let end = key.length;
-  while (start < end && isKeyBlank(key[start] as string)) start += 1;
-  while (end > start && isKeyBlank(key[end - 1] as string)) end -= 1;
-  if (end > start && key[end - 1] === ']') {
-    // the LEFTMOST `[` after the previous `]` opens the group that this final `]` closes
-    let open = -1;
-    for (let index = end - 2; index >= start && key[index] !== ']'; index -= 1) {
-      if (key[index] === '[') open = index;
-    }
-    if (open >= 0) end = open;
-  }
-  return key.slice(start, end);
-}
+const LOCATION_EXTRA_KEYS = new Set(['state', 'session', 'sid', 'ticket']);
 
 const isLocationKey = (decodedKey: string): boolean =>
   LOCATION_EXTRA_KEYS.has(normalizeKey(plainKey(decodedKey)));
 
-/**
- * Decode percent-escapes TOLERANTLY: every maximal run of valid `%XX` escapes is decoded as UTF-8 when it is valid, and
- * otherwise only its single-byte (ASCII) escapes are; an invalid or partial escape (`%`, `%2`, `%E0%A4`) stays as it is.
- * `decodeURIComponent` is all-or-nothing, so one stray `%` in a value (`q%3D100%%26token%3DS`) used to disable the
- * redaction of everything else in it.
- */
-function decodeTolerant(raw: string): string {
-  return raw.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run.replace(/%([0-7][0-9A-Fa-f])/g, (_m, hex: string) =>
-        StringFromCharCode(NumberParseInt(hex, 16)),
-      );
-    }
-  });
-}
-
-/** `encodeURIComponent` for any string: a lone surrogate (which makes it throw) is first replaced by U+FFFD, so the
- *  value stays ENCODED and the shape of the address survives. */
-const encodeSafe = (value: string): string =>
-  encodeURIComponent(
-    value.replace(
-      /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
-      '\ufffd',
-    ),
-  );
+/** The nested scan, each nested value sanitized as a full page address one level deeper. */
+const sanitizeNestedQueryUrls = (
+  input: string,
+  options: ShapeRedactionOptions | undefined,
+  depth: number,
+): string => scanNested(input, options, depth, sanitizeAddress);
 
 const redactPairs = (value: string): string =>
   redactSensitivePairs(value, 0, value.length, false, isLocationKey);
-
-/** One piece of a fragment (see `FRAGMENT_PIECE_BOUNDARY`): its pairs, then the pairs after a hash-router `?` (`#/nav?code=C`), whose first key
- *  would otherwise carry the route as a prefix (`/nav?code`) and miss an exact-key match. */
-function redactFragmentPiece(piece: string): string {
-  const once = redactPairs(piece);
-  const question = once.indexOf('?');
-  return question < 0
-    ? once
-    : redactSensitivePairs(once, question + 1, once.length, false, isLocationKey);
-}
-
-/** A fragment, cut at each `#` that starts a `key=` (vue-router hash mode: `#/cb?x=1#access_token=…`), each piece scanned
- *  alone; a `#` that is not followed by `key=` stays inside its value (`#password=p#ss`). */
-const redactFragment = (fragment: string): string =>
-  fragment.split(FRAGMENT_PIECE_BOUNDARY).map(redactFragmentPiece).join('#');
 
 /**
  * `file:` keeps `file:///…/<last path segment>`, so a local path (`/Users/bob/…`, `C:\Users\…`, a UNC host) never
@@ -155,7 +88,10 @@ function sanitizeFileUrl(
   const segment = path.slice(path.lastIndexOf('/') + 1);
   const keptSegment = redactSensitivePairs(segment, 0, segment.length, true, isLocationKey);
   const keptQuery = query === undefined ? undefined : redactPairs(query);
-  const keptFragment = fragment === undefined ? undefined : redactFragment(fragment);
+  const keptFragment =
+    fragment === undefined
+      ? undefined
+      : redactSensitiveFragmentPairs(fragment, 0, fragment.length, isLocationKey);
   const built = `file:///…/${keptSegment}${keptQuery === undefined ? '' : `?${keptQuery}`}${
     keptFragment === undefined ? '' : `#${keptFragment}`
   }`;
@@ -164,150 +100,6 @@ function sanitizeFileUrl(
     depth < MAX_NESTED_DEPTH ? sanitizeNestedQueryUrls(built, options, depth) : built,
     options,
   );
-}
-
-/** Whether a (decoded) query value should be sanitized as an address. */
-const looksNested = (value: string): boolean =>
-  NESTED_RAW.test(value) || value.includes('?') || value.includes('#');
-
-/**
- * Sanitize each value of the `key=value` run in `[start, end)` that looks like a URL or a path with a query, to a
- * fixed depth. `sanitizeUrl` scans only the first `?`'s own pairs, so a secret one level down (`?next=https://x/?token=…`,
- * `?returnTo=%2Freset%3Ftoken%3D…`, the OAuth `redirect_uri` shape) shipped. A value is tried raw, then decoded once and
- * twice (a value is often encoded once or twice, or only partly); a decoded value that changed is re-encoded with
- * `encodeURIComponent`. A value the sanitizer leaves alone keeps its original bytes.
- */
-function sanitizeNestedRun(
-  url: string,
-  start: number,
-  end: number,
-  options: ShapeRedactionOptions | undefined,
-  depth: number,
-  /** A fragment: a `#` that starts a `key=` also ends a pair (`#/cb?x=1#access_token=…`). */
-  splitHash = false,
-): string {
-  const pieces: string[] = [];
-  let changed = false;
-  let pos = start;
-  let copyFrom = 0;
-  while (pos < end) {
-    let segEnd = pos;
-    let eq = -1;
-    for (; segEnd < end; segEnd += 1) {
-      const c = url[segEnd];
-      if (
-        c === '&' ||
-        c === ';' ||
-        (splitHash && c === '#' && isFragmentPieceBoundary(url, segEnd))
-      ) {
-        break;
-      }
-      if (eq < 0 && c === '=') {
-        eq = segEnd;
-      }
-    }
-    if (eq >= 0) {
-      const value = url.slice(eq + 1, segEnd);
-      const replacement = sanitizeNestedValue(value, options, depth);
-      if (replacement !== value) {
-        pieces.push(url.slice(copyFrom, eq + 1), replacement);
-        copyFrom = segEnd;
-        changed = true;
-      }
-    }
-    pos = segEnd + 1;
-  }
-  return changed ? pieces.join('') + url.slice(copyFrom) : url;
-}
-
-/** Leading whitespace, and the `+` that `URLSearchParams` writes for a leading space. */
-const LEADING_BLANKS = /^[\s+]+/;
-/** One unit of an ENCODED value: a double-encoded byte (`%252B`), a percent-escaped character (`%C2%A0` is one), or one char. */
-const RAW_TOKEN = /%25[0-9A-Fa-f]{2}|%[0-9A-Fa-f]{2}(?:%[89ABab][0-9A-Fa-f])*|[\s\S]/y;
-
-/**
- * The raw (as written) prefix of an encoded `value` that decodes, unit by unit, to exactly `lead`: `+`, `%2B`, `%20`,
- * `%09`, `%C2%A0` and the double-encoded `%252B`/`%2520` each stay as they were written (a form decoder reads `+` as a
- * space but `%2B` as a plus). Undefined when no prefix does (a triple-encoded blank).
- */
-function rawLeadFor(value: string, lead: string): string | undefined {
-  let position = 0;
-  let decoded = '';
-  while (position < value.length && decoded.length < lead.length) {
-    RAW_TOKEN.lastIndex = position;
-    const token = (RAW_TOKEN.exec(value) as RegExpExecArray)[0]; // always matches: `[\s\S]` is the last alternative
-    decoded += token.startsWith('%25')
-      ? decodeTolerant(decodeTolerant(token))
-      : decodeTolerant(token);
-    position += token.length;
-  }
-  return decoded === lead ? value.slice(0, position) : undefined;
-}
-
-/** Percent-encode leading blanks that no raw prefix matched (a triple-encoded one); a `+` stays `+`. */
-const encodeLead = (lead: string): string =>
-  lead.replace(/[\s+]/g, (c) => (c === '+' ? '+' : encodeURIComponent(c)));
-
-/** Sanitize nested TEXT as an address, ignoring (and keeping) its leading blanks: `%20https%3A%2F%2F…` is an address
- *  to a browser, and the normalisation inside would otherwise drop the space and make a harmless value look changed. */
-function sanitizeNestedText(
-  text: string,
-  options: ShapeRedactionOptions | undefined,
-  depth: number,
-): string {
-  const body = text.replace(LEADING_BLANKS, '');
-  if (!looksNested(body)) {
-    return text;
-  }
-  const clean = sanitizeAddress(body, options, depth + 1);
-  return clean === body ? text : text.slice(0, text.length - body.length) + clean;
-}
-
-function sanitizeNestedValue(
-  value: string,
-  options: ShapeRedactionOptions | undefined,
-  depth: number,
-): string {
-  if (!value.includes('%')) {
-    return sanitizeNestedText(value, options, depth); // plain text: sanitize it as it is
-  }
-  // Something is encoded (once, twice or partly: `https%3A//b`, `https:%2F%2Fb`): read the DECODED form, which is what
-  // the receiving app sees. The raw form of a half-encoded URL is not a URL a parser would split correctly.
-  const once = decodeTolerant(value);
-  const decoded = once.includes('%') ? decodeTolerant(once) : once;
-  const clean = sanitizeNestedText(decoded, options, depth);
-  if (clean === decoded) {
-    return value;
-  }
-  // Nothing was really decoded (only invalid escapes): the sanitized raw text is the answer, not a re-encoding of it.
-  if (decoded === value) {
-    return clean;
-  }
-  const lead = LEADING_BLANKS.exec(clean)?.[0] ?? '';
-  // Keep the leading blanks EXACTLY as written (`+`, `%2B`, `%20`, `%09`, `%C2%A0`, `%252B`: a form decoder reads them
-  // differently), so reuse the raw prefix that decodes to them.
-  return (rawLeadFor(value, lead) ?? encodeLead(lead)) + encodeSafe(clean.slice(lead.length));
-}
-
-/** The nested scan over the main query and over the fragment (its `key=value` pairs, and a hash-router `?` query). */
-function sanitizeNestedQueryUrls(
-  input: string,
-  options: ShapeRedactionOptions | undefined,
-  depth: number,
-): string {
-  let url = input;
-  const hash = url.indexOf('#');
-  const queryStart = url.indexOf('?');
-  if (queryStart >= 0 && (hash < 0 || queryStart < hash)) {
-    url = sanitizeNestedRun(url, queryStart + 1, hash < 0 ? url.length : hash, options, depth);
-  }
-  // The WHOLE fragment is scanned as pairs: `#next=https%3A%2F%2F…`, `#/route?next=…` and an implicit-flow `#a=1&next=…`
-  // all carry a nested address, and a route prefix before the first `=` is not part of any value.
-  const fragment = url.indexOf('#');
-  if (fragment >= 0) {
-    url = sanitizeNestedRun(url, fragment + 1, url.length, options, depth, true);
-  }
-  return url;
 }
 
 /** Strip the browser-ignored characters, skip leading C0/space, and normalise the slashes of a special scheme. */
@@ -384,12 +176,7 @@ function sanitizeBounded(
       return sanitizeFileUrl(rest, options, depth);
     }
   }
-  let flat = sanitizeUrlCore(url, options, isLocationKey);
-  // A hash-router query (`#/nav?code=C`): the shared fragment scan sees `/nav?code` as the key, so scan after the `?`.
-  const fragment = flat.indexOf('#');
-  if (fragment >= 0) {
-    flat = flat.slice(0, fragment + 1) + redactFragment(flat.slice(fragment + 1));
-  }
+  const flat = sanitizeUrlCore(url, options, isLocationKey);
   return depth < MAX_NESTED_DEPTH ? sanitizeNestedQueryUrls(flat, options, depth) : flat;
 }
 

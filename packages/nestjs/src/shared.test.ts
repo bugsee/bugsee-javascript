@@ -107,6 +107,17 @@ describe('buildContext', () => {
     expect(ctx.user).toBe('alice@example.com');
   });
 
+  it('redacts `code` and `key` (query, matrix, nested URL) before they reach http.url', () => {
+    const ctx = buildContext(
+      req({ originalUrl: '/p;key=S1?code=S2&Key=S3&next=https%3A%2F%2Fb%2F%3Fcode%3DS4&ok=1' }),
+      () => 'c',
+      undefined,
+    );
+    const url = ctx.attributes?.['http.url'] as string;
+    expect(url).not.toMatch(/S[1-4]/);
+    expect(url).toContain('ok=1');
+  });
+
   it('redacts secrets in the request URL before they reach http.url', () => {
     // Nest builds its own context rather than riding @bugsee/node's server-instrument core, so the fix
     // there does not reach it — `originalUrl` carries the raw query into reports and the manifest.
