@@ -73,9 +73,10 @@ jobs:
       - name: Upgrade npm for dist-tag over OIDC
         if: ${{ inputs.also_latest && inputs.tag != 'latest' }}
         run: |
-          node -e 'const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>12||(a===12&&b>=2)||(a===11&&b>=21)?0:1)' "$(npm --version)" \
-            || npm install -g npm@11
+          ok='const [a,b]=process.argv[1].split(".").map(Number); process.exit(a>12||(a===12&&b>=2)||(a===11&&b>=21)?0:1)'
+          node -e "$ok" "$(npm --version)" || npm install -g npm@11
           npm --version
+          node -e "$ok" "$(npm --version)" || { echo "npm >= 11.21.0 required for dist-tag over OIDC" >&2; exit 1; }
 
       # Inputs go in through the environment, never interpolated into the script text: a `${{ }}` inside
       # `run:` is textually pasted into the shell, so a crafted tag could execute commands with the

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { plan, tagAll, validTagName } from '../../../scripts/dist-tag-all.mjs';
+import { compareVersions, plan, tagAll, validTagName } from '../../../scripts/dist-tag-all.mjs';
 
 // A fake registry: `versions` is what `npm view name@v version` answers, `tags` what
 // `npm view name dist-tags.<tag>` answers, and `dist-tag add` mutates `tags`.
@@ -23,8 +23,7 @@ function registry({
     }
     if (cmd === 'view' && a2.startsWith('dist-tags.')) {
       const value = tags[a1]?.[a2.slice('dist-tags.'.length)];
-      if (value === undefined) throw new Error('no tag');
-      return value;
+      return value ?? ''; // npm prints nothing for a tag the package does not have
     }
     if (cmd === 'dist-tag' && a1 === 'add') {
       const { name, version } = split(a2);
@@ -68,7 +67,57 @@ describe('validTagName', () => {
   });
 });
 
+describe('compareVersions', () => {
+  // Each row: a < b by semver precedence (semver.org §11).
+  it.each([
+    ['1.0.0', '2.0.0'],
+    ['1.9.0', '1.10.0'],
+    ['1.0.9', '1.0.10'],
+    ['1.0.0-beta.9', '1.0.0-beta.10'],
+    ['0.1.0-beta.10', '0.1.0'],
+    ['1.0.0-alpha', '1.0.0-alpha.1'],
+    ['1.0.0-alpha.1', '1.0.0-alpha.beta'],
+    ['1.0.0-alpha.beta', '1.0.0-beta'],
+    ['1.0.0-beta.11', '1.0.0-rc.1'],
+    ['1.0.0-rc.1', '1.0.0'],
+  ])('%s < %s', (a, b) => {
+    expect(compareVersions(a, b)).toBeLessThan(0);
+    expect(compareVersions(b, a)).toBeGreaterThan(0);
+  });
+  it('treats build metadata as equal and a version as equal to itself', () => {
+    expect(compareVersions('1.2.3+a', '1.2.3+b')).toBe(0);
+    expect(compareVersions('1.0.0-beta.1', '1.0.0-beta.1')).toBe(0);
+  });
+  it.each([
+    ['', '1.0.0'],
+    ['1.0.0', 'latest'],
+    [undefined, '1.0.0'],
+    ['1.0', '1.0.0'],
+  ])('is undefined for a non-version (%s, %s)', (a, b) => {
+    expect(compareVersions(a, b)).toBeUndefined();
+  });
+});
+
 describe('plan', () => {
+  it('refuses to move a tag back to a lower version', () => {
+    expect(plan({ version: '1.1.1-beta.1', onRegistry: true, current: '1.2.0' })).toBe('downgrade');
+    expect(plan({ version: '0.1.0-beta.9', onRegistry: true, current: '0.1.0-beta.10' })).toBe(
+      'downgrade',
+    );
+  });
+  it('moves a lower tag forward, including onto a newer prerelease', () => {
+    expect(plan({ version: '0.1.0-beta.10', onRegistry: true, current: '0.1.0-beta.9' })).toBe(
+      'move',
+    );
+  });
+  it('moves back only when the downgrade is explicitly allowed', () => {
+    expect(
+      plan({ version: '1.1.1', onRegistry: true, current: '1.2.0', allowDowngrade: true }),
+    ).toBe('move');
+  });
+  it('moves when the current value is not a comparable version', () => {
+    expect(plan({ version: '1.0.0', onRegistry: true, current: 'weird' })).toBe('move');
+  });
   it('refuses a version that is not on npm, even if the tag already names it', () => {
     expect(plan({ version: '1', onRegistry: false, current: '1' })).toBe('missing');
   });
@@ -183,6 +232,88 @@ describe('tagAll', () => {
     };
     expect(tagAll({ tag: 'beta', dryRun: false, packages: [A], npm, ...o })).toBe(1);
     expect(o.err[0]).toBe('');
+  });
+
+  it('refuses to move a tag backwards, in a dry run too, before any later package', () => {
+    for (const dryRun of [false, true]) {
+      const r = registry({
+        versions: { [A.name]: [A.version], [B.name]: [B.version] },
+        tags: { [A.name]: { latest: '2.0.0' } },
+      });
+      const o = io();
+      expect(tagAll({ tag: 'latest', dryRun, packages: [A, B], npm: r.npm, ...o })).toBe(1);
+      expect(o.err).toEqual([
+        `${A.name}: 'latest' is 2.0.0, newer than ${A.version}; refusing to move it back. Pass --allow-downgrade if that is intended.`,
+      ]);
+      expect(r.calls.some((c) => c[0] === 'dist-tag')).toBe(false);
+      expect(r.calls.some((c) => c[1] === B.name)).toBe(false);
+    }
+  });
+
+  it('moves a tag backwards when allowDowngrade is set', () => {
+    const r = registry({
+      versions: { [A.name]: [A.version] },
+      tags: { [A.name]: { latest: '2.0.0' } },
+    });
+    const o = io();
+    expect(
+      tagAll({
+        tag: 'latest',
+        dryRun: false,
+        allowDowngrade: true,
+        packages: [A],
+        npm: r.npm,
+        ...o,
+      }),
+    ).toBe(0);
+    expect(r.tags[A.name]?.latest).toBe(A.version);
+  });
+
+  it('stops on a registry error that is not "not found", instead of calling the version missing', () => {
+    const o = io();
+    const npm = (args: string[]): string => {
+      if (args[0] === 'view') {
+        throw Object.assign(new Error('fetch failed'), {
+          stdout: '',
+          stderr: 'npm error code ETIMEDOUT',
+        });
+      }
+      throw new Error('no writes expected');
+    };
+    expect(tagAll({ tag: 'latest', dryRun: true, packages: [A, B], npm, ...o })).toBe(1);
+    expect(o.err).toEqual([
+      'npm error code ETIMEDOUT',
+      `${A.name}: could not read the registry. Nothing was changed for it; re-running resumes.`,
+    ]);
+    expect(o.out).toEqual([]);
+  });
+
+  it('reads an unknown package (E404, in stderr or the message) as not on npm', () => {
+    for (const failure of [
+      Object.assign(new Error('x'), { stderr: 'npm error code E404' }),
+      new Error('404 Not Found - GET https://registry.npmjs.org/@bugsee%2fa'),
+    ]) {
+      const o = io();
+      const npm = (): string => {
+        throw failure;
+      };
+      expect(tagAll({ tag: 'latest', dryRun: false, packages: [A], npm, ...o })).toBe(1);
+      expect(o.err).toEqual([
+        `${A.name}@${A.version} is not on npm; publish it before tagging it 'latest'.`,
+      ]);
+    }
+  });
+
+  it('a registry error with no captured output still names the package', () => {
+    const o = io();
+    const npm = (): string => {
+      throw new Error('spawn npm ENOENT');
+    };
+    expect(tagAll({ tag: 'latest', dryRun: false, packages: [A], npm, ...o })).toBe(1);
+    expect(o.err).toEqual([
+      '',
+      `${A.name}: could not read the registry. Nothing was changed for it; re-running resumes.`,
+    ]);
   });
 
   it('rejects an invalid tag before touching the registry', () => {
