@@ -17,9 +17,11 @@ const scenarioPath = fileURLToPath(
 );
 
 const ENGINES = [
-  { name: 'Chromium', launch: () => chromium.launch({ headless: true }) },
-  { name: 'Firefox', launch: () => firefox.launch({ headless: true }) },
-  { name: 'WebKit', launch: () => webkit.launch() }, // headless by default
+  { name: 'Chromium', launch: () => chromium.launch({ headless: true }), webglOptional: false },
+  // Linux CI's headless Firefox has no usable WebGL (getContext('webgl') is null): that one engine may skip the
+  // WebGL case. Chromium and WebKit must provide it, so a missing context fails loudly there.
+  { name: 'Firefox', launch: () => firefox.launch({ headless: true }), webglOptional: true },
+  { name: 'WebKit', launch: () => webkit.launch(), webglOptional: false }, // headless by default
 ];
 
 // Test a CANDIDATE rrweb record bundle (e.g. the pre-fix one, to prove this suite fails on it) without touching the
@@ -177,8 +179,9 @@ describe.each(ENGINES)('blocked canvas setters (#379) - real $name', (engine) =>
     expect(dump).not.toContain('"fillRect"');
   });
 
-  it('WebGL: a blocked canvas records no setter, an unblocked one still does', async () => {
+  it('WebGL: a blocked canvas records no setter, an unblocked one still does', async (ctx) => {
     const { dump, glOpen, glBlocked } = await recordAndDraw(BLOCKING);
+    if (engine.webglOptional && !(glOpen && glBlocked)) return ctx.skip('no WebGL in this engine');
     // fail loudly if the engine has no WebGL / drawingBufferColorSpace: nothing would be asserted otherwise
     expect(glOpen).toBe(true);
     expect(glBlocked).toBe(true);
