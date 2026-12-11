@@ -2183,6 +2183,25 @@ describe('launch (webview)', () => {
     expect(at).toBeLessThan(kinds.indexOf('bye'));
   });
 
+  it('a capture entry an `after` handler writes while the leftover reports are dropped after bye does not cross behind it either', async () => {
+    const fake = fakeGlobal();
+    const client = track('tok', baseOptions({ global: fake.global }));
+    let n = 0;
+    client.setReportHandler({
+      after: () => {
+        n += 1;
+        client.log(`after-note-${n}`);
+        for (let i = 0; i < 2; i += 1) void client.logException(new Error(`more-${n}-${i}`));
+      },
+    });
+    void client.logException(new Error('first'));
+    await client.stop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const kinds = fake.msgs().map((m) => m.k);
+    expect(kinds.filter((k) => k === 'bye')).toHaveLength(1);
+    expect(kinds[kinds.length - 1]).toBe('bye'); // no log entry behind it
+  });
+
   it('a handler that keeps logging past the bounded release: what arrives after bye is dropped and told to onError once (the backstop)', async () => {
     const fake = fakeGlobal();
     const errors: unknown[] = [];

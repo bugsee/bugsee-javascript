@@ -2072,6 +2072,18 @@ describe('createClient — #336: a logged report held before an injected trigger
     expect(calls).toBe(2);
   });
 
+  it('a report logged with NO handler installed does not pick up one installed during the hold', async () => {
+    const hold = deferred();
+    const seen: string[] = [];
+    const { client } = injected(() => hold.promise);
+    const pending = client.logException(new Error('x')); // no handler yet
+    await drainMicrotasks();
+    client.setReportHandler({ after: () => void seen.push('installed-later') });
+    hold.release();
+    await pending;
+    expect(seen).toEqual([]);
+  });
+
   it('the `after` handler of a held report is the one set when it was logged, not one swapped during the hold', async () => {
     const hold = deferred();
     const seen: string[] = [];

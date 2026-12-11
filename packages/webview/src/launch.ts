@@ -587,6 +587,9 @@ export function launchWithSeams(
   // rects via the obscuring channel (assigned below; native usually PULLS them synchronously via
   // `__bugsee_bridge.snapshot()`, but the command path lets it request an async refresh).
   let paused = false;
+  // Declared before the capture store and the report pipeline (and before the sub-frame return below), which read them.
+  let releasing = false; // stop() is handing the held reports on (its release runs the application's handlers)
+  let byePosted = false; // `bye` finalized this stream: a report that arrives later (held, or logged by a handler) is dropped, not posted behind it
   let publicClient: Bugsee;
   let obscuring: ObscuringChannel | undefined; // TOP frame: the native I/O channel
   // Set once the probe has run (below). Read by BOTH the start() path and the native snapshot command.
@@ -663,14 +666,12 @@ export function launchWithSeams(
     createHostBridgeCaptureStore({
       bridge,
       seq,
-      paused: () => paused,
+      // After `bye` nothing crosses: not a report, and not a capture entry an application handler writes while stop() releases.
+      paused: () => paused || byePosted,
       redactedFor: provenance.forEntry,
     });
   // The report path replaces bundle-assembly+upload: every detected incident / logException streams up as
   // a `crash` entry (always), plus a report TRIGGER gated on `reportTrigger` (read dynamically).
-  // Declared before the pipeline (and before the sub-frame return below), which reads them.
-  let releasing = false; // stop() is handing the held reports on (its release runs the application's handlers)
-  let byePosted = false; // `bye` finalized this stream: a report that arrives later (held, or logged by a handler) is dropped, not posted behind it
   const reportPipeline = createWebViewReportPipeline({
     bridge,
     reportTriggerEnabled: () => control.config.reportTrigger,

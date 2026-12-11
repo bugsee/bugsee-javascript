@@ -2747,9 +2747,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // also SERIALIZE the request right here, so from now on an upgrade could not reach what is sent.
       assemblyStarted.add(handled);
       // The handler captured at submit, as the built pipeline does: one swapped while the report was held does not apply to it.
-      return pipeline.report(
-        runReportAfter(handled, reportAfter.get(handled) ?? reportHook('after')),
-      );
+      return pipeline.report(runReportAfter(handled, reportAfter.get(handled) ?? submittedAfter));
     };
     let sent: Promise<UploadResult> | undefined;
     if (injectedPipeline !== undefined) {
