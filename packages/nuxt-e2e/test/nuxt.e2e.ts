@@ -11,7 +11,11 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertNoContractViolations } from '@bugsee/e2e-kit';
+import {
+  assertNoContractViolations,
+  assertNoSecrets,
+  parseBundles as parseKitBundles,
+} from '@bugsee/e2e-kit';
 import { strFromU8, unzipSync } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type MockCollector, startMockCollector } from './collector';
@@ -133,6 +137,26 @@ describe('@bugsee/nuxt — real Nuxt boot e2e', () => {
     expect(collector.sessions.length).toBeGreaterThan(0);
     expect(collector.issues.length).toBeGreaterThan(0);
   });
+
+  // PRIVACY: the request path rides the report's description (`path: …`). Nitro's `event.path` INCLUDES the query string, so a
+  // `?token=…` reached request.json verbatim (live pre-release verification, D1). Greps the WHOLE uploaded bundle, every file.
+  it('never carries the request query (a canary token) anywhere in the uploaded bundle', async () => {
+    const canary = 'secret-canary-4f9a';
+    const canaryQ = 'secret-canary-q-7c1d';
+    const before = collector.uploads.length;
+    // `q` is NOT a denylisted key: `http.url` legitimately keeps its value, so the path-derived fields (request.json) are checked for it
+    // separately below; `token` is denylisted, so the whole-bundle grep for `canary` covers every field.
+    const res = await fetch(`${base}/api/boom?token=${canary}&q=${canaryQ}`);
+    expect(res.status).toBe(500);
+    expect(await waitFor(() => collector.uploads.length > before, 30_000)).toBe(true);
+
+    const bundles = parseKitBundles(collector).slice(before);
+    expect(bundles.length).toBeGreaterThan(0);
+    for (const bundle of bundles) assertNoSecrets(bundle, [canary]);
+    const description = JSON.stringify(bundles.map((b) => b.request));
+    expect(description, 'request.json carries no query value of any key').not.toContain(canaryQ);
+    expect(description, 'the route path is still attributed').toContain('path: /api/boom');
+  }, 60_000);
 
   // WAVE V0 — the collector VALIDATES every upload against the shipped wire contract, and this is what
   // makes it count. Until the shared kit landed, this harness carried its own collector copy that did no

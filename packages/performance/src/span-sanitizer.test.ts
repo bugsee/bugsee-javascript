@@ -588,3 +588,221 @@ describe('redactSqlLiterals: quotes that are not string delimiters (#109)', () =
     expect(clean('a$$$')).toBe('a$$$');
   });
 });
+
+// PRIVACY (live verification D1, second finding): a consumed Next.js 15 OTel span arrives with the request's QUERY STRING in its
+// NAME (`GET /api/boom?token=...`), in `http.target` and in `next.span_name`. The server-side http.server transaction strips it;
+// a consumed span did not. Names and address attributes lose their query/fragment, an `http.url` keeps the SDK's own policy
+// (sensitive values redacted, userinfo removed), and `url.query` is the query itself.
+describe('sanitizeSpan: request addresses in a span name and attributes', () => {
+  const CANARY = 'secret-canary-4f9a';
+  const named = (name: string, attributes?: Record<string, unknown>) => ({
+    ...span(attributes),
+    description: name,
+    operation: name,
+  });
+
+  it('drops the query and fragment of an address in the description and the operation', () => {
+    const out = sanitizeSpan(named(`GET /api/boom?token=${CANARY}&foo=bar`));
+    expect(out.description).toBe('GET /api/boom');
+    expect(out.operation).toBe('GET /api/boom');
+    expect(sanitizeSpan(named(`GET https://h.example/p?x=${CANARY}#f=${CANARY}`)).description).toBe(
+      'GET https://h.example/p',
+    );
+    expect(sanitizeSpan(named(`GET https://u:${CANARY}@h.example/p?x=1`)).description).toBe(
+      'GET https://u:%3Credacted%3E@h.example/p',
+    );
+  });
+
+  it('strips an operation-only query (no description), and a description-only one', () => {
+    const operationOnly = { ...span(), operation: `GET /a?x=${CANARY}` };
+    expect(sanitizeSpan(operationOnly).operation).toBe('GET /a');
+    expect('description' in sanitizeSpan(operationOnly)).toBe(false);
+    const descriptionOnly = { ...span(), description: `GET /a?x=${CANARY}` };
+    expect(sanitizeSpan(descriptionOnly).description).toBe('GET /a');
+    expect(sanitizeSpan(descriptionOnly).operation).toBe('db.query');
+  });
+
+  it('redacts the userinfo of an address with NO query, and handles tab-separated tokens', () => {
+    expect(sanitizeSpan(named(`GET https://u:${CANARY}@h.example/p`)).description).toBe(
+      'GET https://u:%3Credacted%3E@h.example/p',
+    );
+    expect(sanitizeSpan(named(`GET\t/a?x=${CANARY}`)).description).toBe('GET\t/a');
+  });
+
+  it('does not throw on a recorded-external span with no string operation or description', () => {
+    const bare = { spanId: 's', status: 'OK', startTimestampMs: 1 } as unknown as Parameters<
+      typeof sanitizeSpan
+    >[0];
+    expect(sanitizeSpan(bare)).toBe(bare);
+  });
+
+  it('leaves a quoted or embedded address, a SQL statement and a file path with a # alone (no cut mid-quote)', () => {
+    for (const text of [
+      "SELECT * FROM t WHERE url = 'https://x.io/a?b=1'",
+      'read file=/var/data/x?y',
+      'open /var/data/x#1',
+    ]) {
+      const input = named(text);
+      expect(sanitizeSpan(input)).toBe(input);
+    }
+    expect(sanitizeSpan(named('GET /a#frag?x=1')).description).toBe('GET /a#frag');
+    expect(sanitizeSpan(named('GET https://h.example/p#access_token=T')).description).toBe(
+      'GET https://h.example/p',
+    );
+  });
+
+  it.each([
+    'GET /:id?',
+    'GET /:id?/edit',
+    'GET /user/:id(colou?r)',
+    'GET /users/{id?}',
+    'GET /:lang?/products',
+  ])('keeps the SDK own route-pattern name %s whole (an optional parameter is not a query)', (text) => {
+    const input = { ...span(), operation: 'http.server', description: text };
+    expect(sanitizeSpan(input)).toBe(input);
+  });
+
+  it('still cuts a real query after a route pattern in the SDK own server span', () => {
+    const own = {
+      ...span(),
+      operation: 'http.server',
+      description: `GET /:id?/edit?token=${CANARY}`,
+    };
+    expect(sanitizeSpan(own).description).toBe('GET /:id?/edit');
+  });
+
+  it.each([
+    'GET /files/*?/abc',
+    'GET /api/x)?/abc',
+    'GET /search/:q?:abc',
+    'GET /a/:id?/abc',
+    'GET /x/*?',
+  ])('cuts a CONSUMED span name %s at its first ? (router syntax belongs to the SDK own http.server spans only)', (text) => {
+    const consumed = { ...span(), operation: text, description: text };
+    const out = sanitizeSpan(consumed);
+    expect(out.description).toBe(text.slice(0, text.indexOf('?')));
+    expect(out.operation).toBe(text.slice(0, text.indexOf('?')));
+    expect(sanitizeSpan(span({ 'next.span_name': text })).attributes?.['next.span_name']).toBe(
+      text.slice(0, text.indexOf('?')),
+    );
+  });
+
+  it.each([
+    'navigation',
+    'pageload',
+  ])('keeps a %s transaction whose name_source is route or custom whole (an optional route parameter is not a query)', (operation) => {
+    for (const source of ['route', 'custom']) {
+      for (const text of ['/:lang?/products', '/users/:id?/edit']) {
+        const own = {
+          ...span({ 'bugsee.name_source': source }),
+          operation,
+          description: text,
+        };
+        expect(sanitizeSpan(own)).toBe(own);
+      }
+    }
+  });
+
+  it('still cuts a navigation name whose name_source is url or absent at its first ?', () => {
+    for (const attributes of [{ 'bugsee.name_source': 'url' }, undefined, {}]) {
+      const url = { ...span(attributes), operation: 'navigation', description: '/:lang?/products' };
+      expect(sanitizeSpan(url).description).toBe('/:lang');
+    }
+    const route = {
+      ...span({ 'bugsee.name_source': 'route' }),
+      operation: 'navigation',
+      description: `/:lang?/products?token=${CANARY}`,
+    };
+    expect(sanitizeSpan(route).description).toBe('/:lang?/products');
+  });
+
+  it('keeps the SQL scrubbing of an inherited statement on a nested address key', () => {
+    const out = sanitizeSpan(
+      span({ 'db.statement': { 'http.url': "https://h.example/p?token=T&x='private-literal'" } }),
+    );
+    expect(JSON.stringify(out.attributes)).not.toContain('private-literal');
+    expect(JSON.stringify(out.attributes)).not.toContain('token=T');
+  });
+
+  it.each([
+    null,
+    42,
+    undefined,
+  ])('does not throw on a non-string description %s (a plain-JS caller)', (bad) => {
+    const input = { ...span(), operation: 'db', description: bad as never };
+    expect(() => sanitizeSpan(input)).not.toThrow();
+    expect(sanitizeSpan(input).description).toBe(bad);
+  });
+
+  it('keeps a name with no address query as the SAME span (nothing copied)', () => {
+    const input = named('GET /orders/[id]');
+    expect(sanitizeSpan(input)).toBe(input);
+    const noAddress = named('db.query users? what #1');
+    expect(sanitizeSpan(noAddress)).toBe(noAddress);
+  });
+
+  it.each(['http.target', 'url.path', 'next.span_name'])('strips the query from %s', (key) => {
+    const out = sanitizeSpan(span({ [key]: `/api/boom?token=${CANARY}&foo=bar#x`, other: 1 }));
+    expect(out.attributes?.[key]).toBe('/api/boom');
+    expect(out.attributes?.other).toBe(1);
+  });
+
+  it.each([
+    '/files/*?/abc',
+    '/api/x)?/abc',
+    '/search/:q?:abc',
+    '/a/:id?/abc',
+    '/x/*?',
+    '/users/{id?}/abc',
+  ])('cuts a real request target %s at its FIRST ? (no router syntax in http.target / url.path)', (target) => {
+    for (const key of ['http.target', 'url.path']) {
+      const out = sanitizeSpan(span({ [key]: target })).attributes?.[key];
+      expect(out).toBe(target.slice(0, target.indexOf('?')));
+      expect(String(out)).not.toContain('abc');
+    }
+  });
+
+  it('applies the address rules to NESTED attribute keys too (the AnyValue maps)', () => {
+    const out = sanitizeSpan(
+      span({
+        payload: {
+          'http.target': `/a?x=${CANARY}`,
+          'url.query': `x=${CANARY}`,
+          'http.url': `https://u:${CANARY}@h.example/p?token=${CANARY}`,
+          deeper: [{ 'next.span_name': `GET /b?y=${CANARY}` }],
+        },
+      }),
+    );
+    expect(JSON.stringify(out.attributes)).not.toContain(CANARY);
+    expect((out.attributes?.payload as Record<string, unknown>)['http.target']).toBe('/a');
+  });
+
+  it('reads a leading // of a target as a path: its matrix parameter is redacted, a valid //a@b/c is not rewritten', () => {
+    expect(
+      sanitizeSpan(span({ 'http.target': `//;jsessionid=${CANARY}/p?x=1` })).attributes?.[
+        'http.target'
+      ],
+    ).toBe('//;jsessionid=%3Credacted%3E/p');
+    expect(sanitizeSpan(span({ 'http.target': '//a@b/c?x=1' })).attributes?.['http.target']).toBe(
+      '//a@b/c',
+    );
+  });
+
+  it('redacts url.query whole and leaves a non-string address attribute alone', () => {
+    expect(sanitizeSpan(span({ 'url.query': `token=${CANARY}` })).attributes?.['url.query']).toBe(
+      REDACTED,
+    );
+    expect(sanitizeSpan(span({ 'http.target': 7 })).attributes?.['http.target']).toBe(7);
+  });
+
+  it('applies the SDK URL policy to http.url / url.full: sensitive values redacted, userinfo password removed', () => {
+    for (const key of ['http.url', 'url.full', 'url.original']) {
+      const out = sanitizeSpan(
+        span({ [key]: `https://u:${CANARY}@h.example/p?token=${CANARY}&a=1` }),
+      );
+      expect(out.attributes?.[key]).toBe(
+        'https://u:%3Credacted%3E@h.example/p?token=%3Credacted%3E&a=1',
+      );
+    }
+  });
+});

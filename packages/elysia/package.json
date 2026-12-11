@@ -36,6 +36,7 @@
     "@bugsee/core": "workspace:*",
     "@bugsee/node": "workspace:*",
     "@bugsee/performance": "workspace:*",
+    "@bugsee/protocol": "workspace:*",
     "@bugsee/util": "workspace:*"
   },
   "devDependencies": {

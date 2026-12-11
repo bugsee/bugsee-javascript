@@ -1,5 +1,13 @@
 import type { FilterableSpan } from '@bugsee/core';
-import { isSensitiveKey, REDACTED, redactShapes } from '@bugsee/protocol';
+import {
+  isSensitiveKey,
+  NAME_SOURCE_ATTRIBUTE,
+  REDACTED,
+  redactShapes,
+  routeQueryStart,
+  sanitizeOriginFormPath,
+  sanitizeUrl,
+} from '@bugsee/protocol';
 import { ArrayIsArray, ObjectCreate, ObjectEntries } from '@bugsee/util';
 
 // The BUILT-IN span sanitizer, applied to every span unless the integrator installs their own filter
@@ -364,6 +372,54 @@ export function redactSqlLiterals(statement: string): string {
   );
 }
 
+/** Attribute keys whose value is a real request TARGET (path + query): the query is dropped at its first `?`, no router syntax. */
+const TARGET_KEYS = new Set(['http.target', 'url.path']);
+
+/** Attribute keys whose value is a span NAME built from a request (it may also be a route pattern): the query is dropped. */
+const NAME_KEYS = new Set(['next.span_name']);
+
+/** Attribute keys whose value is a full URL: the SDK's own URL policy (sensitive values redacted, userinfo password removed). */
+const URL_KEYS = new Set(['http.url', 'url.full', 'url.original']);
+
+/** Attribute keys whose value IS a query string. */
+const QUERY_KEYS = new Set(['url.query']);
+
+/**
+ * Drop the query of every ADDRESS in a span name or target (`GET /api/boom?token=...`): a whitespace-separated token
+ * that STARTS with `/` or `scheme://`, cut at its first `?` (an absolute URL also at its `#`), the rest through `sanitizeUrl` (userinfo, matrix
+ * parameters, secret shapes; also for an address with NO query). A framework
+ * names its request span from the raw request, and a query routinely carries tokens; the SDK's own `http.server` name carries a route PATTERN (`/:id?/edit`), whose `?` is syntax, which `routeQueryStart` keeps.
+ * Returns the SAME string when no address carries a query or fragment.
+ */
+function stripAddressQuery(text: string, target = false): string {
+  return text.replace(/\S+/g, (token) => {
+    // An address STARTS the token (`/path`, `scheme://host`): a quoted or embedded one (`'https://x/a?b'` inside a SQL statement,
+    // `file=/var/x`) is not a request address and is left whole rather than cut mid-quote.
+    const absolute = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(token);
+    if (!(absolute || token.startsWith('/'))) return token;
+    // A fragment never reaches a server, so only an ABSOLUTE URL (which can carry one, `#access_token=`) is cut at it. A `/…` token is
+    // a request target OR a router PATTERN (the SDK's own `http.server` names are `METHOD /users/:id?/edit`): its query is found with
+    // the route-syntax-aware scan, so an optional parameter (`/:id?`, `/:id(colou?r)`, `{id?}`) is not cut, and a file path such as
+    // `/var/data/x#1` keeps its tail.
+    // A real request TARGET (`http.target`) never carries router syntax: its first `?` starts the query, whatever precedes it.
+    const cut = absolute
+      ? token.search(/[?#]/)
+      : target
+        ? token.search(/\?/)
+        : routeQueryStart(token);
+    const head = cut === -1 ? token : token.slice(0, cut);
+    return sanitizeOriginFormPath(head);
+  });
+}
+
+/**
+ * The spans whose name is a router PATTERN (`GET /users/:id?/edit`, `/:lang?/products`) are the SDK's own server transactions
+ * (`operation: 'http.server'`) and any transaction an adapter NAMED from a route or a custom name (`bugsee.name_source` `route` /
+ * `custom`: the client `navigation` / `pageload` ones). A consumed span (Next's request span, any OTel instrumentation) is named from the raw request, where the first `?`
+ * is always the query: a `?` that merely LOOKS like router syntax there (`/files/*?/<token>`) must not keep it.
+ */
+const OWN_SERVER_OPERATION = 'http.server';
+
 /**
  * Scrub one span's attributes. Returns the SAME span when nothing needed changing, so the common case —
  * an SDK-produced span with no such attributes — copies nothing.
@@ -373,9 +429,24 @@ export function redactSqlLiterals(statement: string): string {
  * transaction first; a direct caller must do the same.
  */
 export function sanitizeSpan(span: FilterableSpan): FilterableSpan {
+  const nameSource = span.attributes?.[NAME_SOURCE_ATTRIBUTE];
+  // false: a route pattern, scanned with router syntax in mind
+  const target =
+    span.operation !== OWN_SERVER_OPERATION && nameSource !== 'route' && nameSource !== 'custom';
+  const description =
+    typeof span.description === 'string'
+      ? stripAddressQuery(span.description, target)
+      : span.description;
+  // A recorded-external span may lack a string operation: that is not this sanitizer's to throw on.
+  const operation =
+    typeof span.operation === 'string' ? stripAddressQuery(span.operation, target) : span.operation;
+  const named: FilterableSpan =
+    description === span.description && operation === span.operation
+      ? span
+      : { ...span, ...(description !== undefined ? { description } : {}), operation };
   const attributes = span.attributes;
   if (attributes === undefined) {
-    return span;
+    return named;
   }
   let changed = false;
   const out: Record<string, unknown> = {};
@@ -386,7 +457,7 @@ export function sanitizeSpan(span: FilterableSpan): FilterableSpan {
     }
     out[key] = scrubbed;
   }
-  return changed ? { ...span, attributes: out } : span;
+  return changed ? { ...named, attributes: out } : named;
 }
 
 /** How deep the nested walk goes; below it the subtree is redacted whole rather than recursed into. */
@@ -437,6 +508,19 @@ function sanitizeNested(value: unknown, depth: number, statement = false): unkno
   return changed ? out : value;
 }
 
+/**
+ * The request-address rules for ONE attribute key, flat or nested (the same dispatch for both): the query of a target or a name built
+ * from one is dropped, a full URL follows the SDK's URL policy, and `url.query` is the query itself. Returns `value` itself when the
+ * key is not an address key or its value is not a string (a non-string value is left to the generic rules).
+ */
+function scrubAddress(key: string, value: unknown): unknown {
+  if (QUERY_KEYS.has(key)) return REDACTED;
+  if (typeof value !== 'string') return value;
+  if (TARGET_KEYS.has(key) || NAME_KEYS.has(key)) return stripAddressQuery(value, true);
+  if (URL_KEYS.has(key)) return sanitizeUrl(value);
+  return value;
+}
+
 function sanitizeMember(key: string, value: unknown, depth: number, statement: boolean): unknown {
   if (STATEMENT_KEYS.has(key)) {
     return typeof value === 'string'
@@ -445,6 +529,11 @@ function sanitizeMember(key: string, value: unknown, depth: number, statement: b
   }
   if (CONTENT_KEYS.has(key) || isSensitiveKey(key)) {
     return REDACTED;
+  }
+  const address = scrubAddress(key, value);
+  if (address !== value) {
+    // An inherited statement key: every string leaf under it is SQL, an address leaf included.
+    return statement && typeof address === 'string' ? redactSqlLiterals(address) : address;
   }
   return sanitizeNested(value, depth + 1, statement);
 }
@@ -471,6 +560,10 @@ function sanitizeAttribute(key: string, value: unknown): unknown {
   if (isSensitiveKey(key)) {
     return REDACTED;
   }
+  // A request address: the query of a target or a name built from one is dropped, a full URL follows the SDK's URL policy, and
+  // `url.query` is the query itself. A non-string value of these keys is left to the generic rules below.
+  const address = scrubAddress(key, value);
+  if (address !== value) return address;
   // A nested value gets the same rules on ITS keys (see sanitizeNested).
   return isComplex(value) ? sanitizeNested(value, 0) : value;
 }

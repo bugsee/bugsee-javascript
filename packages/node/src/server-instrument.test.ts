@@ -545,6 +545,23 @@ describe('openServerRequest', () => {
     expect(txn.setName).toHaveBeenCalledWith('GET /app;jsessionid=%3Credacted%3E/index.jsp');
   });
 
+  it('an absolute-form / fragment-bearing request target never leaks userinfo, query or fragment into the name or http.route', () => {
+    const canary = 'secret-canary-4f9a';
+    const store = fakeStore();
+    const txn = fakeTxn();
+    const client = fakeClient({ store, perf: { startTransaction: vi.fn(() => txn) } });
+    const span = openServerRequest(
+      info({ method: 'GET', url: `http://u:${canary}@host.example/p/q#x=${canary}?y=${canary}` }),
+      { getClient: () => client },
+    );
+    span.captureError(new Error('x'));
+    span.finish(500);
+    expect(store.setAttribute).toHaveBeenCalledWith('http.route', '/p/q');
+    expect(txn.setName).toHaveBeenCalledWith('GET /p/q');
+    expect(JSON.stringify(vi.mocked(txn.setName).mock.calls)).not.toContain(canary);
+    expect(JSON.stringify(vi.mocked(store.setAttribute).mock.calls)).not.toContain(canary);
+  });
+
   it('leaves an ordinary path untouched in the span name and http.route', () => {
     const store = fakeStore();
     const txn = fakeTxn();

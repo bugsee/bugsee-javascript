@@ -265,6 +265,9 @@ describe('sanitizeRoutePattern: a `?` is a modifier only after a param token', (
     ['/s??x', '/s'],
     ['/a/b?/c', '/a/b'],
     ['/:id?token9', '/:id'], // after a param, but what follows is a word: a query
+    ['/reset?}secret', '/reset'], // `?}` with no open `{`: a query, not hapi's optional parameter
+    ['/a/{b}?}secret', '/a/{b}'], // the brace closed before the `?`
+    ['/a/{b?secret}', '/a/{b'], // inside an open brace, but not `?}`: a query
     // a separator after the param is a query unless it joins another param or is an extension (round 3)
     ['/:id.json?_SECRET', '/:id.json'],
     ['/:id-x?~SECRET', '/:id-x'],
@@ -303,6 +306,9 @@ describe('sanitizeRoutePattern: a `?` is a modifier only after a param token', (
   it.each([
     ['/:id?', '/:id?'],
     ['/:id?/edit', '/:id?/edit'],
+    ['/users/{id?}', '/users/{id?}'], // hapi's optional parameter
+    ['/users/{id?}/x', '/users/{id?}/x'],
+    ['/a/{b}/{c?}', '/a/{b}/{c?}'],
     ['/a/:b?/:c?', '/a/:b?/:c?'],
     ['/:file?.json', '/:file?.json'],
     ['/:a?-:b?', '/:a?-:b?'],

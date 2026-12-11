@@ -12,6 +12,7 @@ import {
   getCarrierClient,
   type InternalLogExceptionOptions,
 } from '@bugsee/core';
+import { sanitizeUrlPath } from '@bugsee/protocol';
 
 export interface ReportServerErrorOptions {
   /** Resolve the Bugsee client. Default: the process/isolate carrier singleton. */
@@ -38,8 +39,17 @@ const MAX_ATTRIBUTION_VALUE = 200;
 const clipTo = (text: string, limit: number): string =>
   text.length > limit ? `${text.slice(0, limit - 1)}\u2026` : text;
 
-function showValue(value: unknown): string {
-  if (typeof value === 'string') return clipTo(value, MAX_ATTRIBUTION_VALUE);
+/**
+ * Param keys that carry a REQUEST ADDRESS. The report description is shipped, so such a value is reduced to the bare request path
+ * (`sanitizeUrlPath`: no query, fragment or userinfo; the same one definition every server path uses) HERE, whatever the adapter
+ * passed: Next's `request.path` and Nuxt's `event.path` both include the query string, which routinely carries tokens.
+ */
+const ADDRESS_KEYS: ReadonlySet<string> = new Set(['path', 'pathname']);
+
+function showValue(value: unknown, key: string): string {
+  if (typeof value === 'string') {
+    return clipTo(ADDRESS_KEYS.has(key) ? sanitizeUrlPath(value) : value, MAX_ATTRIBUTION_VALUE);
+  }
   try {
     return clipTo(JSON.stringify(value) ?? String(value), MAX_ATTRIBUTION_VALUE);
   } catch {
@@ -54,7 +64,7 @@ export function renderAttribution(name: string, params?: Record<string, unknown>
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value === undefined) continue;
       if (lines.length > MAX_ATTRIBUTION_PARAMS) break;
-      lines.push(`  ${clipTo(key, MAX_ATTRIBUTION_KEY)}: ${showValue(value)}`);
+      lines.push(`  ${clipTo(key, MAX_ATTRIBUTION_KEY)}: ${showValue(value, key)}`);
     }
   } catch {
     // hostile params (a throwing proxy): the header alone still names the framework seam

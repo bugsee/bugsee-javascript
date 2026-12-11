@@ -121,6 +121,31 @@ export function sanitizeUrl(url: string, options?: ShapeRedactionOptions): strin
 }
 
 /**
+ * The PATH of a request target and nothing else: the query and the fragment are DROPPED (not redacted: a value under a
+ * key outside the denylist is still the caller's data), a `scheme://authority` prefix (so any userinfo)
+ * is dropped (a leading `//` WITHOUT a scheme is an ordinary origin-form path, `//api/x`, and stays), and what remains goes through {@link sanitizeUrl} (a matrix parameter such as `;jsessionid=…` lives in the
+ * path). An ENCODED `%3F` / `%23` is path data and stays. The one definition of "the route path of a server request":
+ * every server-side name, attribution and attribute that is not `http.url` derives from it. `''` for a non-string.
+ */
+export function sanitizeUrlPath(url: string): string {
+  if (typeof url !== 'string') return '';
+  const cut = url.search(/[?#]/);
+  const bare = cut === -1 ? url : url.slice(0, cut);
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]*/.exec(bare);
+  const path = authority === null ? bare : bare.slice(authority[0].length) || '/';
+  return sanitizeOriginFormPath(path);
+}
+
+/**
+ * {@link sanitizeUrl} for an ORIGIN-FORM path (what follows the authority, or a request target): a path that begins with `//`
+ * (`//api/x`, a pathname `//@`, `//;jsessionid=…/x`) is a path, NOT a protocol-relative authority, so it is guarded with a leading `/`
+ * and `sanitizeUrl` neither reads its first segment as userinfo (rewriting a pathname) nor skips its matrix parameters.
+ */
+export function sanitizeOriginFormPath(path: string): string {
+  return path.startsWith('//') ? sanitizeUrl(`/${path}`).slice(1) : sanitizeUrl(path);
+}
+
+/**
  * {@link sanitizeUrl} with an optional ADDITIONAL key test, applied in the path (matrix), query and fragment scans.
  * Package-internal (not exported from the index): the page-address sanitizer uses it for its larger denylist while
  * the network sanitizer keeps exactly the shared one.

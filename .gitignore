@@ -20,6 +20,7 @@ reports/
 
 # Fixture apps the Next source-map e2e generates and builds (packages/nextjs-e2e/test/source-maps.e2e.ts).
 packages/nextjs-e2e/.fixtures/
+packages/nextjs-e2e/.fixtures-privacy/
 packages/nextjs-e2e/.scratch/
 
 # tsup writes a bundled config next to the package when tsup.config.ts needs transpiling, and leaves

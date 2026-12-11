@@ -9,7 +9,7 @@ import {
   type RequestContext,
 } from '@bugsee/core';
 import type { PerformanceApi, Transaction } from '@bugsee/performance';
-import { NAME_SOURCE_ATTRIBUTE, sanitizeUrl } from '@bugsee/protocol';
+import { NAME_SOURCE_ATTRIBUTE, sanitizeUrl, sanitizeUrlPath } from '@bugsee/protocol';
 import { ObjectDefineProperty, ObjectFreeze, randomId } from '@bugsee/util';
 import { type RequestContextStore, RequestContextStoreToken } from './request-context-store';
 
@@ -176,7 +176,7 @@ const defaultGetClient = (): BugseeClient | undefined => getCarrierClient<Bugsee
 const defaultNewContextId = (): string => randomId();
 
 /**
- * The path, with the query stripped AND the path itself sanitized.
+ * The path (`sanitizeUrlPath`: query, fragment and any authority/userinfo dropped) AND the path itself sanitized.
  *
  * Stripping the query is not enough: a matrix parameter lives IN the path (`/app;jsessionid=…`, canonical
  * Java servlet URL rewriting), so this value carried a session id into the transaction name and
@@ -184,10 +184,7 @@ const defaultNewContextId = (): string => randomId();
  * "redacting one field leaves the secret one field over" shape that the network provider's
  * statusText/reason/channel fix closed.
  */
-const urlPath = (url: string): string => {
-  const q = url.indexOf('?');
-  return sanitizeUrl(q === -1 ? url : url.slice(0, q));
-};
+const urlPath = sanitizeUrlPath;
 
 const spanName = (info: ServerRequestInfo, route: string | undefined): string =>
   `${info.method} ${route || urlPath(info.url)}`;

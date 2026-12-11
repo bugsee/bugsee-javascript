@@ -47,6 +47,7 @@ export {
   MAX_ROUTE_CHARS,
   MAX_VIEW_FIELD_CHARS,
   normalizeView,
+  queryStart as routeQueryStart,
   sanitizeRoutePattern,
   VIEW_NONE,
   type ViewValue,
@@ -71,7 +72,7 @@ export {
   type TraceValueType,
 } from './system-names';
 export { bytesToMegabytes } from './units';
-export { sanitizeErrorMessage, sanitizeUrl } from './url';
+export { sanitizeErrorMessage, sanitizeOriginFormPath, sanitizeUrl, sanitizeUrlPath } from './url';
 export type {
   EnvironmentEnvelope,
   ManifestFileEntry,
