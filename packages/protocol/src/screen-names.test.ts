@@ -454,6 +454,8 @@ describe('sanitizeRoutePattern: linear time (bounded input, relative ratio)', ()
     'many open groups': (size) => `/${'(?'.repeat(Math.ceil(size / 2))}`,
     'many unbalanced parens': (size) => `/${')?('.repeat(Math.ceil(size / 3))}`,
     'repeated encoded @': (size) => `/${'a%40'.repeat(Math.ceil(size / 4))}`,
+    'repeated double-encoded @': (size) => `/${'a%2540'.repeat(Math.ceil(size / 6))}`,
+    'a run of %25 then 40x': (size) => `/${'%25'.repeat(Math.ceil(size / 3))}40x`,
     'encoded address shapes': (size) => `/${'a%40b.co/'.repeat(Math.ceil(size / 9))}`,
     'many escaped question marks': (size) => `/${'\\\\?'.repeat(Math.ceil(size / 2))}`,
     'many params then ?': (size) => `/${':a'.repeat(Math.ceil(size / 2))}${'?'.repeat(size / 2)}`,
