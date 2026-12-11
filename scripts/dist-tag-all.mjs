@@ -22,10 +22,21 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadPackages } from './check-publishable.mjs';
 
-/** A dist-tag name npm accepts and that cannot be mistaken for a version or a flag. */
+/**
+ * A dist-tag name npm accepts and that cannot be mistaken for a version, a range or a flag. npm refuses
+ * a tag that parses as a semver range, and the only letter-led ranges are the wildcards (`x`, `X.1`).
+ */
 export function validTagName(tag) {
-  return typeof tag === 'string' && /^[a-z][a-z0-9._-]*$/i.test(tag) && !/^v\d/i.test(tag);
+  return (
+    typeof tag === 'string' &&
+    /^[a-z][a-z0-9._-]*$/i.test(tag) &&
+    !/^v\d/i.test(tag) &&
+    !/^[x](\.([x]|\d+)){0,2}$/i.test(tag)
+  );
 }
+
+/** Two numeric identifiers (digits, no leading zeros) by value, exactly, however long they are. */
+const compareDigits = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -35,7 +46,7 @@ export function compareVersions(a, b) {
   const y = SEMVER.exec(b ?? '');
   if (!x || !y) return undefined;
   for (let i = 1; i <= 3; i++) {
-    const d = Number(x[i]) - Number(y[i]);
+    const d = compareDigits(x[i], y[i]);
     if (d !== 0) return d;
   }
   // A version without a prerelease ranks above any prerelease of it.
@@ -46,7 +57,7 @@ export function compareVersions(a, b) {
     if (p[i] === q[i]) continue;
     const pn = /^\d+$/.test(p[i]);
     const qn = /^\d+$/.test(q[i]);
-    if (pn && qn) return Number(p[i]) - Number(q[i]);
+    if (pn && qn) return compareDigits(p[i], q[i]);
     if (pn !== qn) return pn ? -1 : 1; // numeric identifiers rank below alphanumeric ones
     return p[i] < q[i] ? -1 : 1;
   }
@@ -61,6 +72,20 @@ export function plan({ version, onRegistry, current, allowDowngrade = false }) {
   if (!onRegistry) return 'missing';
   if (current === version) return 'skip';
   return 'move';
+}
+
+/**
+ * The tag's value from `npm view <pkg> dist-tags --json`. The whole map is read because npm's field
+ * query treats a dot as a path (`dist-tags.rc.1` would look up `rc` then `1`). Anything unreadable
+ * (empty for an unknown package, not JSON, not a string) means the package has no such tag.
+ */
+function tagValue(json, tag) {
+  try {
+    const value = JSON.parse(json)?.[tag];
+    return typeof value === 'string' ? value : '';
+  } catch {
+    return '';
+  }
 }
 
 /** A registry answer that only means "not there": an unknown package (E404). */
@@ -115,7 +140,7 @@ export function tagAll({
         waited += pollMs;
         onRegistry = readable();
       }
-      current = quiet(['view', name, `dist-tags.${tag}`, '--prefer-online']);
+      current = tagValue(quiet(['view', name, 'dist-tags', '--json', '--prefer-online']), tag);
     } catch (failure) {
       error(`${failure.stdout ?? ''}${failure.stderr ?? ''}`);
       error(

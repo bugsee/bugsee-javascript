@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compareVersions, plan, tagAll, validTagName } from '../../../scripts/dist-tag-all.mjs';
 
 // A fake registry: `versions` is what `npm view name@v version` answers, `tags` what
-// `npm view name dist-tags.<tag>` answers, and `dist-tag add` mutates `tags`.
+// `npm view name dist-tags --json` answers (the whole map), and `dist-tag add` mutates `tags`.
 function registry({
   versions = {} as Record<string, string[]>,
   tags = {} as Record<string, Record<string, string>>,
@@ -21,9 +21,9 @@ function registry({
       if (versions[name]?.includes(version)) return version;
       throw Object.assign(new Error('E404'), { stderr: 'E404' });
     }
-    if (cmd === 'view' && a2.startsWith('dist-tags.')) {
-      const value = tags[a1]?.[a2.slice('dist-tags.'.length)];
-      return value ?? ''; // npm prints nothing for a tag the package does not have
+    if (cmd === 'view' && a2 === 'dist-tags' && a3 === '--json') {
+      // The whole map, so a dotted tag name (rc.1) is read as one key, not a nested path.
+      return JSON.stringify(tags[a1] ?? {});
     }
     if (cmd === 'dist-tag' && a1 === 'add') {
       const { name, version } = split(a2);
@@ -62,6 +62,12 @@ describe('validTagName', () => {
     'a b',
     'a/b',
     42,
+    // npm refuses a tag that is a semver range; these are wildcard ranges ("any version").
+    'x',
+    'X',
+    'x.x',
+    'X.1',
+    'x.x.x',
   ])('rejects %s', (tag) => {
     expect(validTagName(tag)).toBe(false);
   });
@@ -83,6 +89,14 @@ describe('compareVersions', () => {
   ])('%s < %s', (a, b) => {
     expect(compareVersions(a, b)).toBeLessThan(0);
     expect(compareVersions(b, a)).toBeGreaterThan(0);
+  });
+  // Identifiers past Number.MAX_SAFE_INTEGER must still compare exactly (semver puts no limit on them).
+  it('compares numeric parts beyond the safe integer range exactly', () => {
+    expect(
+      compareVersions('1.0.0-beta.9007199254740992', '1.0.0-beta.9007199254740993'),
+    ).toBeLessThan(0);
+    expect(compareVersions('9007199254740993.0.0', '9007199254740992.0.0')).toBeGreaterThan(0);
+    expect(compareVersions('1.0.0-beta.10', '1.0.0-beta.9')).toBeGreaterThan(0);
   });
   it('treats build metadata as equal and a version as equal to itself', () => {
     expect(compareVersions('1.2.3+a', '1.2.3+b')).toBe(0);
@@ -265,6 +279,27 @@ describe('tagAll', () => {
     expect(o.err).toEqual([
       `${A.name}: 'latest' is 2.0.0, newer than ${A.version}; refusing to move it back. Pass --allow-downgrade if that is intended.`,
     ]);
+  });
+
+  it('reads a dotted tag name as one key, so the downgrade guard sees it', () => {
+    const r = registry({
+      versions: { [A.name]: [A.version] },
+      tags: { [A.name]: { 'rc.1': '2.0.0' } },
+    });
+    const o = io();
+    expect(tagAll({ tag: 'rc.1', dryRun: false, packages: [A], npm: r.npm, ...o })).toBe(1);
+    expect(o.err[0]).toContain("'rc.1' is 2.0.0, newer than");
+    expect(r.calls).toContainEqual(['view', A.name, 'dist-tags', '--json', '--prefer-online']);
+  });
+
+  it('treats an unreadable or non-string dist-tags answer as no tag', () => {
+    for (const answer of ['not json', '', '{"latest":7}', 'null']) {
+      const o = io();
+      const npm = (args: string[]): string =>
+        args[2] === 'version' ? A.version : args[0] === 'view' ? answer : '';
+      expect(tagAll({ tag: 'latest', dryRun: true, packages: [A], npm, ...o })).toBe(0);
+      expect(o.out[0]).toBe(`dry-run  ${A.name}: 'latest' (none) -> ${A.version}`);
+    }
   });
 
   it('moves a tag backwards when allowDowngrade is set', () => {
