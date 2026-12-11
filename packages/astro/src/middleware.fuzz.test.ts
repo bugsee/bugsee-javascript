@@ -284,16 +284,45 @@ describe('createBugseeMiddleware — properties', () => {
             ?.slice('  path: '.length);
           expect(description).not.toContain('token=');
           if (path !== undefined) {
+            // exact: the shared path sanitizer scans the path for key=value pairs ON PURPOSE (matrix params), so
+            // `/key=` is redacted; the oracle is the sanitizer applied to the raw pathname, not the raw pathname
             expect(description).toBe(
-              renderAttribution('astro.request-error', { method: 'GET', path }),
+              renderAttribution('astro.request-error', {
+                method: 'GET',
+                path: new URL(withSecret).pathname,
+              }),
             );
-            expect(path).toBe(new URL(withSecret).pathname);
             expect(path).not.toContain('?');
             expect(path).not.toContain('#');
             expect(path).not.toContain('token=');
           }
         },
       ),
+    );
+  });
+
+  it.each([
+    // the #388 counterexample: a trailing `key=` segment is redacted ON PURPOSE (url.ts path pass)
+    ['http://a.aa/key=?token=s3cr3t', '/key=%3Credacted%3E'],
+    // `=` alone is not a secret: a non-sensitive key keeps its value
+    ['https://a.test/color=red/label?token=s3cr3t', '/color=red/label'],
+  ])('pins the exact reported path for %s', async (url, expectedPath) => {
+    const client = {
+      event: vi.fn(),
+      logException: vi.fn(async () => ({ ok: true }) as const),
+      getServiceProvider: vi.fn(() => ({ getImmediate: () => ({ getCurrent: () => undefined }) })),
+    };
+    const context = { request: { url, method: 'GET' } } as unknown as AstroMiddlewareContext;
+    await expect(
+      createBugseeMiddleware({ getClient: () => client as never })(context, async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow();
+    const description = (
+      client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }]
+    )[1].extraDescription;
+    expect(description).toBe(
+      `Server context (astro.request-error):\n  method: GET\n  path: ${expectedPath}`,
     );
   });
 

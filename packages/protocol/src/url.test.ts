@@ -35,6 +35,16 @@ describe('sanitizeUrlPath — the path of a request target, nothing else', () =>
     expect(out).not.toContain(CANARY);
   });
 
+  it('keeps a NON-sensitive key=value path segment, and redacts only a sensitive one (#388)', () => {
+    // `=` alone does not make a segment a secret: only the denylisted keys lose their value (a mutant that
+    // redacted EVERY path value survived the sanitizeUrl-only tests)
+    expect(sanitizeUrlPath('https://a.test/color=red/label')).toBe('/color=red/label');
+    expect(sanitizeUrlPath('/color=red/label;view=full')).toBe('/color=red/label;view=full');
+    expect(sanitizeOriginFormPath('/color=red/label')).toBe('/color=red/label');
+    expect(sanitizeOriginFormPath('//color=red/label')).toBe('//color=red/label');
+    expect(sanitizeUrlPath('/key=/label')).toBe('/key=%3Credacted%3E/label');
+  });
+
   it('keeps a plain path and a route template byte-for-byte', () => {
     expect(sanitizeUrlPath('/api/users/[id]/posts')).toBe('/api/users/[id]/posts');
     expect(sanitizeUrlPath('/')).toBe('/');

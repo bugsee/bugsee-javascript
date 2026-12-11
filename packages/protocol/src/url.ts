@@ -11,8 +11,9 @@ import { redactShapes, type ShapeRedactionOptions } from './shapes';
 // a header or a body — reached disk in the clear until this existed
 // (both reproduced against a real on-disk capture).
 //
-// Three passes, all string-level so the URL still matches what the app actually requested:
+// Four passes (the matrix-parameter PATH pass is documented in `sanitizeUrlCore`), all string-level so the URL still matches what the app actually requested:
 //
+//  0. PATH    — `;key=value` matrix parameters (`/app;jsessionid=…`) and any `/key=value` segment, scanned with `/` as a separator.
 //  1. QUERY   — Android parity: redact the values of sensitive keys between `?` and `#`.
 //  2. USERINFO — SUPERSET, node-specific. `node:http` fully supports `http://user:pass@host` and it is
 //     routine for private registries, proxies and service-to-service calls; browsers strip it, which is

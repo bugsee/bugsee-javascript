@@ -7,6 +7,7 @@
 //      pass the redaction pipeline, so a `?token=…` there would leak verbatim);
 //   2. the binding project principle — an interceptor must not alter app behaviour: whatever it is handed,
 //      the hook reports the SAME error object and never throws back into Remix's own error handling.
+import { renderAttribution } from '@bugsee/adapter-kit';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { createHandleError } from './handle-error';
@@ -21,6 +22,23 @@ function fakeClient() {
 }
 
 const SECRET = 'sup3rs3cr3t';
+
+const REDACTED = '%3Credacted%3E';
+
+/** Run the hook for `url` and return the captured `path:` attribution (undefined when none). */
+function capturedPath(url: string): string | undefined {
+  const client = fakeClient();
+  createHandleError({ getClient: () => client as never })(new Error('x'), {
+    request: { method: 'GET', url, signal: { aborted: false } } as unknown as Request,
+  });
+  const description = (
+    client.logException.mock.calls[0] as unknown as [unknown, { extraDescription: string }]
+  )[1].extraDescription;
+  return description
+    .split('\n')
+    .find((line) => line.startsWith('  path: '))
+    ?.slice('  path: '.length);
+}
 
 /** Arbitrary `handleError` args, including the degenerate shapes a non-standard entry.server can produce. */
 const anyArgs = fc.oneof(
@@ -71,7 +89,14 @@ describe('createHandleError — properties', () => {
           expect(path).not.toContain(SECRET);
           expect(path).not.toContain('?');
           expect(path).not.toContain('#');
-          expect(path).toBe(new URL(url).pathname);
+          // exact: the shared path sanitizer scans the path for key=value pairs ON PURPOSE (matrix params), so a
+          // `/key=` segment is redacted; the oracle is that sanitizer applied to the raw pathname
+          expect(description).toBe(
+            renderAttribution('remix.request-error', {
+              method: 'GET',
+              path: new URL(url).pathname,
+            }),
+          );
         },
       ),
       { numRuns: 200 },
@@ -120,6 +145,21 @@ describe('createHandleError — properties', () => {
         expect(client.event).not.toHaveBeenCalled();
       }),
       { numRuns: 100 },
+    );
+  });
+});
+
+describe('createHandleError — pinned counterexamples', () => {
+  it('fast-check seed 770721677 (#388): a trailing `key=` segment is redacted ON PURPOSE, the oracle models it', () => {
+    const path = capturedPath('http://a.aa/key=?%20=sup3rs3cr3t');
+    expect(path).toBe(`/key=${REDACTED}`);
+  });
+
+  it('keeps an ordinary path exactly, and a matrix-style secret is redacted', () => {
+    expect(capturedPath('https://a.test/users/42/edit')).toBe('/users/42/edit');
+    expect(capturedPath('https://a.test/color=red/label')).toBe('/color=red/label'); // not a secret key
+    expect(capturedPath('https://a.test/app;jsessionid=ABC/x')).toBe(
+      `/app;jsessionid=${REDACTED}/x`,
     );
   });
 });
