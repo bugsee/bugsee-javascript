@@ -262,7 +262,7 @@ const internalTagged = (transport: HttpTransport): HttpTransport =>
   withTransportHeaders(transport, { 'x-bugsee-internal': '1' });
 
 /** Launch the Bugsee worker SDK. A per-worker singleton (a repeat call is ignored). Returns the started client.
- * A `launch()` made WHILE `relaunch()` is replacing the client (during its stop drain) is ignored and its options are dropped; the relaunch's options apply. This function is synchronous and cannot wait, so it returns the client being stopped, which will not record (`logException()` and `upload()` on it are dropped), and tells `onError` so. Use the client `relaunch()` resolves to, or the umbrella's static API. */
+ * A `launch()` made WHILE `relaunch()` is replacing the client (during its stop drain) is ignored and its options are dropped; the relaunch's options apply. This function is synchronous and cannot wait, so it returns the client being stopped, which will not record (`logException()` and `upload()` on it are dropped), and tells `onError` so. Use the client `relaunch()` resolves to,. */
 export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions = {}): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.

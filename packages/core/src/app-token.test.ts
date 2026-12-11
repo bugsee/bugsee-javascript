@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDisabledClientForMissingToken, isValidAppToken } from './app-token';
-import { getCarrierClient, setCarrierClient } from './carrier';
+import {
+  getCarrierClient,
+  openCarrierRelaunchClaim,
+  runOwnRelaunchLaunch,
+  setCarrierClient,
+} from './carrier';
 
 describe('isValidAppToken', () => {
   it('accepts a non-empty string', () => {
@@ -102,6 +107,24 @@ describe('createDisabledClientForMissingToken', () => {
     const onError = vi.fn();
     expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('defers to a relaunch in progress (its stop freed the slot): the platform waits for it or hands the stopping client back (#326)', () => {
+    const carrier = {};
+    const onError = vi.fn();
+    const { claim, release } = openCarrierRelaunchClaim(carrier);
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
+    claim.previous = {};
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+    // the relaunch's OWN launch is not deferred to (it never carries a bad token, but a rival-free call is judged on its own)
+    expect(
+      runOwnRelaunchLaunch(carrier, () =>
+        createDisabledClientForMissingToken(undefined, { onError, carrier }),
+      ),
+    ).toBeDefined();
+    release();
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeDefined(); // over: disabled again
   });
 
   it('never throws when console.warn itself throws', () => {

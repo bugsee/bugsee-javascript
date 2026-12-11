@@ -413,6 +413,17 @@ describe('relaunch', () => {
     expect(launch('tok-1', opts())).toBe(second); // an ordinary repeat again once the relaunch is over
   });
 
+  it('launch(undefined) during the relaunch stop drain takes the relaunch-in-progress path, not the disabled client (#326)', async () => {
+    const first = launch('tok-1', opts());
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts());
+    const plain = launch(undefined as unknown as string, opts({ onError: plainError }));
+    expect(plain).toBe(first);
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect((plainError.mock.calls[0]?.[0] as Error).message).toBe(LAUNCH_DURING_RELAUNCH_MESSAGE);
+    live.push(await relaunching);
+  });
+
   it('keeps the injected transport across a no-options relaunch (the seam, not a Bugsee option)', async () => {
     const transport = okTransport();
     launch('tok-1', opts({ transport }));

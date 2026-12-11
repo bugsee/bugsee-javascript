@@ -819,7 +819,7 @@ export async function launchCore(
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options);
   if (disabled !== undefined) {
-    return { client: { ...disabled, showReportDialog: async () => null }, internals: undefined };
+    return disabledResult(disabled);
   }
   const carrier = options.carrier;
   // Installed HERE, synchronously, before the first await (the wait below included): a page that throws straight
@@ -854,6 +854,15 @@ export async function launchCore(
   for (let pending = blocker(); pending !== undefined && pending !== waited; pending = blocker()) {
     waited = pending;
     await pending.then(noop, noop);
+  }
+  // The token guard stood aside for a relaunch in progress (#326); one that failed leaves no client to hand back, so a bad token is judged
+  // again now (it must not build).
+  if (getCarrierClient(carrier) === undefined) {
+    const lateDisabled = createDisabledClientForMissingToken(appToken, options);
+    if (lateDisabled !== undefined) {
+      early?.release();
+      return disabledResult(lateDisabled);
+    }
   }
   // From here to the claim of the slot below everything runs synchronously, so no other call can slip in between.
   const owned = getCarrierClient(carrier) === undefined;
@@ -895,6 +904,12 @@ function startEarlyErrorBuffer(options: BugseeLaunchOptions): EarlyErrorBuffer {
 }
 
 const noop = (): void => {};
+
+// The placeholder a missing token gets: never started, and with a report dialog that opens nothing.
+const disabledResult = (disabled: BugseeClient): LaunchResult => ({
+  client: { ...disabled, showReportDialog: async () => null },
+  internals: undefined,
+});
 
 const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
   url !== undefined ? { url } : {};

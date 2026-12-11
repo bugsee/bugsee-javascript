@@ -925,6 +925,38 @@ describe('relaunch', () => {
     expect(getStatus()).toBe(BugseeStatus.Launched);
   });
 
+  it('launch(undefined) during the relaunch stop drain waits for the relaunch and is the warned repeat, not a disabled client (#326)', async () => {
+    live.push(await launch('tok', opts()));
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts({ maxRecordingTime: 15 }));
+    const plain = launch(undefined as unknown as string, opts({ onError: plainError }));
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(r);
+    expect(p).toBe(r);
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+  });
+
+  it('launch(undefined) that waited for a relaunch which then failed is the disabled client (no client to hand back, no token to build with) (#326)', async () => {
+    live.push(await launch('tok', opts()));
+    const failing = opts({ maxRecordingTime: 15 });
+    const arm = failsAfterClaim(failing);
+    const relaunching = relaunch(failing);
+    arm();
+    const plainError = vi.fn();
+    const plainWindow = fakeTarget();
+    const plain = launch(
+      undefined as unknown as string,
+      opts({ window: plainWindow.target as unknown as Window, onError: plainError }),
+    );
+    await expect(relaunching).rejects.toThrow('no idb');
+    const p = await plain;
+    expect(plainWindow.total()).toBe(0); // the early error buffer it installed is released, not leaked
+    expect(p.getStatus()).not.toBe(BugseeStatus.Launched);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('app token is missing');
+    expect(getCarrier().client).toBeUndefined();
+  });
+
   it('a plain launch() made while a launch is still in flight, with a relaunch behind it, also waits for the relaunch (#326)', async () => {
     const inFlight = launch('tok', opts());
     const relaunching = relaunch(opts({ maxRecordingTime: 15 }));

@@ -20,7 +20,7 @@ export { RELAUNCH_KEPT_OPTIONS };
 export const LAUNCH_DURING_RELAUNCH_MESSAGE =
   "Bugsee.launch() was called while relaunch() is replacing the client: this call and its options are IGNORED (the relaunch's options apply). " +
   'The client returned here is the one being stopped and will not record (logException() and upload() on it are dropped): ' +
-  'use the client relaunch() resolves to, or the static API of the umbrella package';
+  'use the client relaunch() resolves to';
 
 /**
  * The client a relaunch is stopping, when a plain launch arrives while the relaunch owns the slot and no client is registered (the stop

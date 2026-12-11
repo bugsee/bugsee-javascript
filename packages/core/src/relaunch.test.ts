@@ -729,7 +729,7 @@ describe('launch during a relaunch: what a synchronous plain launch is told and 
     expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('being stopped');
     expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('will not record');
     expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('relaunch() resolves to');
-    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).toContain('static API');
+    expect(LAUNCH_DURING_RELAUNCH_MESSAGE).not.toContain('umbrella');
     expect(LAUNCH_DURING_RELAUNCH_MESSAGE).not.toContain('more than once');
   });
 

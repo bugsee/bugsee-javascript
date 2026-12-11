@@ -1,5 +1,5 @@
 import { reportGuarded } from '@bugsee/util';
-import { getCarrierClient } from './carrier';
+import { getCarrierClient, getForeignCarrierRelaunchClaim } from './carrier';
 import { type BugseeClient, createClient } from './client';
 
 /** The documentation / `ng add` stand-in for a token; never a real one, so launching with it must not start. */
@@ -48,7 +48,12 @@ export function createDisabledClientForMissingToken(
   }
   // A client already owns the process: let the platform's own repeat-launch path hand THAT client back (a
   // handler that calls `launch(env.TOKEN)` on every invocation must not swap the live client for a dead one).
-  if (getCarrierClient(options.carrier) !== undefined) {
+  // The same while a `relaunch()` owns the slot (#326): its stop freed it, but the platform's launch waits for the relaunch (async) or
+  // hands back the client being replaced (sync), and must not be answered with a disabled client instead.
+  if (
+    getCarrierClient(options.carrier) !== undefined ||
+    getForeignCarrierRelaunchClaim(options.carrier) !== undefined
+  ) {
     return undefined;
   }
   const error = new Error(
