@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import type { LockManagerLike } from '@bugsee/browser-utils';
 import {
   BugseeStatus,
+  clearCarrierClient,
   contributeServiceManifest,
   createMemoryCaptureStore,
   getCarrier,
@@ -9,6 +10,8 @@ import {
   type HttpResponse,
   type HttpTransport,
   LifecycleEvents,
+  setCarrierClient,
+  setCarrierLastLaunch,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
@@ -901,6 +904,182 @@ describe('relaunch', () => {
     expect(first.getStatus()).toBe(BugseeStatus.Stopped);
     expect(second.getStatus()).toBe(BugseeStatus.Launched);
     expect(second.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+  });
+
+  // #326: `stop()` frees the slot synchronously, so a plain launch() during the relaunch's stop drain used to build the client
+  // itself and the relaunch resolved to it as the warned repeat, its options dropped. Android parity: the relaunch's own
+  // launch wins, the call made meanwhile is the ignored one.
+  it('a plain launch() during the relaunch stop drain waits for the relaunch: ITS options win, the plain call is the warned repeat (#326)', async () => {
+    const first = await launch('tok', opts());
+    const relaunchError = vi.fn();
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts({ maxRecordingTime: 15, onError: relaunchError }));
+    const plain = launch('tok', opts({ maxRecordingTime: 30, onError: plainError }));
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(r);
+    expect(r).not.toBe(first);
+    expect(first.getStatus()).toBe(BugseeStatus.Stopped);
+    expect(p).toBe(r);
+    expect(r.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+    expect(relaunchError).not.toHaveBeenCalled(); // the relaunch is not the repeat
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    expect(getCarrier().relaunchClaim).toBeUndefined(); // released once the relaunch ends
+    expect(getStatus()).toBe(BugseeStatus.Launched);
+  });
+
+  it('launch(undefined) during the relaunch stop drain waits for the relaunch and is the warned repeat, not a disabled client (#326)', async () => {
+    live.push(await launch('tok', opts()));
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts({ maxRecordingTime: 15 }));
+    const plain = launch(undefined as unknown as string, opts({ onError: plainError }));
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(r);
+    expect(p).toBe(r);
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+  });
+
+  it('launch(undefined) that waited for a relaunch which then failed is the disabled client (no client to hand back, no token to build with) (#326)', async () => {
+    live.push(await launch('tok', opts()));
+    const failing = opts({ maxRecordingTime: 15 });
+    const arm = failsAfterClaim(failing);
+    const relaunching = relaunch(failing);
+    arm();
+    const plainError = vi.fn();
+    const plainWindow = fakeTarget();
+    const plain = launch(
+      undefined as unknown as string,
+      opts({ window: plainWindow.target as unknown as Window, onError: plainError }),
+    );
+    await expect(relaunching).rejects.toThrow('no idb');
+    const p = await plain;
+    expect(plainWindow.total()).toBe(0); // the early error buffer it installed is released, not leaked
+    expect(p.getStatus()).not.toBe(BugseeStatus.Launched);
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('app token is missing');
+    expect(getCarrier().client).toBeUndefined();
+  });
+
+  // The relaunch's own launch awaits a launch in flight in its wait loop; after that await it is no longer "synchronously inside" the
+  // relaunch call, and used to take ITS OWN claim for a rival's and wait for it forever (so did every later launch of the page).
+  it('two relaunches queued behind a launch in flight that FAILS both settle: the own launch never waits for its own claim (#326)', async () => {
+    const first = await launch('tok', opts());
+    await first.stop();
+    const failing = opts();
+    const arm = failsAfterClaim(failing);
+    const inFlight = launch('tok', failing);
+    arm();
+    const a = relaunch(opts({ maxRecordingTime: 15 }));
+    const b = relaunch(opts({ maxRecordingTime: 30 }));
+    await expect(inFlight).rejects.toThrow('no idb');
+    const [ra, rb] = await Promise.all([a, b]);
+    live.push(ra, rb);
+    expect(getCarrier().client).toBe(rb);
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+    const later = await launch('tok', opts()); // and the page's later launches are not stuck behind a claim
+    expect(later).toBe(rb);
+  });
+
+  // "Own" is the claim of the relaunch whose launch is running, NOT whatever claim is on top when the launch captures it: with three
+  // overlapping relaunches A's launch took Y's claim for its own, then waited on W, whose release re-published A: A waited for itself.
+  it("three overlapping relaunches settle: a launch never takes another relaunch's claim for its own (#326)", async () => {
+    const gates: Array<() => void> = [];
+    const navigatorStub = {
+      userAgent: 'x',
+      userAgentData: {
+        getHighEntropyValues: () =>
+          new Promise<Record<string, unknown>>((resolve) => gates.push(() => resolve({}))),
+      },
+    };
+    vi.stubGlobal('navigator', navigatorStub);
+    let finishStop!: () => void;
+    const draining: { stop: () => Promise<boolean> } = {
+      stop: () =>
+        new Promise<boolean>((resolve) => {
+          clearCarrierClient(draining); // like a client's stop(): the slot is freed at once, the drain takes its time
+          finishStop = () => resolve(true);
+        }),
+    };
+    setCarrierClient(draining);
+    setCarrierLastLaunch('tok', opts());
+    const a = relaunch(opts({ maxRecordingTime: 11 }));
+    // Y launches at once (the slot is empty) and its build stays in flight on the gated UA client hints
+    const y = relaunch(
+      opts({
+        maxRecordingTime: 12,
+        systemProbe: undefined,
+        window: { ...fakeTarget().target, navigator: navigatorStub } as unknown as Window,
+      }),
+    );
+    expect(getCarrier().pendingLaunch).toBeDefined();
+    finishStop(); // A's drain ends: its own launch now waits behind Y's build
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    const w = relaunch(opts({ maxRecordingTime: 13 })); // W opens on top of Y's claim
+    for (const gate of gates.splice(0)) gate();
+    // Bounded: a regression is a deadlock, which must fail fast and by name, not by the test runner's 30 s timeout.
+    const settled = Promise.all([y, w, a]);
+    const deadline = new Promise<'deadlock'>((resolve) =>
+      setTimeout(() => resolve('deadlock'), 3000),
+    );
+    const result = await Promise.race([settled, deadline]);
+    expect(result).not.toBe('deadlock');
+    const [ry, rw, ra] = result as Bugsee[];
+    live.push(ry as Bugsee, rw as Bugsee, ra as Bugsee);
+    expect(ry?.getLaunchOptions()[BugseeOption.Duration]).toBe(12);
+    expect(rw?.getLaunchOptions()[BugseeOption.Duration]).toBe(13);
+    expect(ra).toBe(rw); // A's launch is the repeat of W's client (the last to build)
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+    const laterSettled = launch('tok', opts()); // and the page's later launches are not stuck
+    const later = await Promise.race([
+      laterSettled,
+      new Promise<'stuck'>((resolve) => setTimeout(() => resolve('stuck'), 3000)),
+    ]);
+    expect(later).not.toBe('stuck');
+    live.push(later as Bugsee);
+    expect(later).toBe(getCarrier().client);
+  });
+
+  it('launch(undefined) while the relaunch still waits for a launch in flight (claim open, no client to hand back yet) waits, it is not answered disabled (#326)', async () => {
+    const inFlight = launch('tok', opts());
+    const relaunching = relaunch(opts({ maxRecordingTime: 15 }));
+    expect(getCarrier().relaunchClaim?.previous).toBeUndefined(); // still waiting on the launch in flight: nothing being stopped yet
+    const plainError = vi.fn();
+    const plain = launch(undefined as unknown as string, opts({ onError: plainError }));
+    const first = await inFlight;
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(first, r);
+    expect(p).toBe(r); // it waited for the relaunch and is the warned repeat
+    expect(String(plainError.mock.calls[0]?.[0])).toContain('called more than once');
+    expect(plainError.mock.calls.some((c) => String(c[0]).includes('app token is missing'))).toBe(
+      false,
+    );
+  });
+
+  it('a plain launch() made while a launch is still in flight, with a relaunch behind it, also waits for the relaunch (#326)', async () => {
+    const inFlight = launch('tok', opts());
+    const relaunching = relaunch(opts({ maxRecordingTime: 15 }));
+    const plain = launch('tok', opts({ maxRecordingTime: 30 }));
+    const first = await inFlight;
+    const [r, p] = await Promise.all([relaunching, plain]);
+    live.push(r);
+    expect(first.getStatus()).toBe(BugseeStatus.Stopped);
+    expect(p).toBe(r);
+    expect(r.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+  });
+
+  it('a relaunch that fails releases its claim: the plain launch that waited builds its own client (#326)', async () => {
+    live.push(await launch('tok', opts()));
+    const failing = opts({ maxRecordingTime: 15 });
+    const arm = failsAfterClaim(failing);
+    const relaunching = relaunch(failing);
+    arm(); // the relaunch's launch breaks once the old client is gone
+    const plain = launch('tok', opts({ maxRecordingTime: 30 }));
+    await expect(relaunching).rejects.toThrow('no idb');
+    const p = await plain;
+    live.push(p);
+    expect(p.getStatus()).toBe(BugseeStatus.Launched);
+    expect(p.getLaunchOptions()[BugseeOption.Duration]).toBe(30);
+    expect(getCarrier().relaunchClaim).toBeUndefined();
   });
 
   it('records the build as in flight while it runs, clears it when it settles, and ignores a repeat launch', async () => {

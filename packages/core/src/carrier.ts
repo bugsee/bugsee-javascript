@@ -109,6 +109,15 @@ export interface BugseeCarrier {
   /** The launch currently being built (async platforms), so `relaunch()` can wait for it. */
   pendingLaunch?: Promise<unknown>;
   /**
+   * The `relaunch()` in progress, published BEFORE it waits for a launch in flight or stops the old client (`stop()` frees the
+   * client slot synchronously, so without it a plain `launch()` arriving during the stop drain found the slot free and built the
+   * client the relaunch was about to build, with ITS options). A plain launch waits for it ({@link CarrierRelaunchClaim}); the
+   * relaunch's own launch call is told apart by {@link BugseeCarrier.relaunchOwnLaunch}, which names ITS claim.
+   */
+  relaunchClaim?: CarrierRelaunchClaim;
+  /** The claim of the relaunch whose own launch is being called, set only during the SYNCHRONOUS call: a launch that starts then is that relaunch, not a rival. */
+  relaunchOwnLaunch?: CarrierRelaunchClaim;
+  /**
    * Node: how many LIVE launches write into each on-disk subtree root, keyed by root path. On the
    * carrier (not module state) so the ESM and CJS copies of `@bugsee/node` count the same launches.
    */
@@ -479,6 +488,97 @@ export function setCarrierPendingLaunch(
   globalObj: object = globalThis,
 ): void {
   getCarrier(globalObj).pendingLaunch = pending;
+}
+
+/** A `relaunch()` in progress, as a plain `launch()` sees it. */
+export interface CarrierRelaunchClaim {
+  /** Settles (never rejects) when the relaunch ended, successfully or not. */
+  readonly done: Promise<void>;
+  /**
+   * The client the relaunch is stopping, once known. A SYNCHRONOUS launch cannot wait for the relaunch, so it hands this
+   * (stopped, or stopping) client back as the ignored repeat, the way Android refuses a launch made during a relaunch's stop.
+   */
+  previous?: unknown;
+  /** False once the relaunch ended. Internal: lets a release restore the claim this one replaced. */
+  open: boolean;
+  /** The claim this one replaced on the carrier (an overlapping relaunch); restored when this one ends while that one is still open. */
+  readonly replaced?: CarrierRelaunchClaim;
+}
+
+/**
+ * Publish a relaunch claim on the carrier. `release()` ends it (idempotent) and wakes every launch that waited for it. If this claim
+ * is the published one, the claim it REPLACED (an overlapping relaunch still draining) is published again, so a second relaunch ending
+ * (a failed one included) never drops the first one's protection; a replaced claim that already ended is skipped.
+ */
+export function openCarrierRelaunchClaim(globalObj: object = globalThis): {
+  readonly claim: CarrierRelaunchClaim;
+  release(): void;
+} {
+  let wake!: () => void;
+  const done = new Promise<void>((resolve) => {
+    wake = resolve;
+  });
+  const carrier = getCarrier(globalObj);
+  const claim: CarrierRelaunchClaim = {
+    done,
+    open: true,
+    ...(carrier.relaunchClaim !== undefined ? { replaced: carrier.relaunchClaim } : {}),
+  };
+  carrier.relaunchClaim = claim;
+  return {
+    claim,
+    release: () => {
+      claim.open = false;
+      if (carrier.relaunchClaim === claim) {
+        let older = claim.replaced;
+        while (older !== undefined && !older.open) older = older.replaced;
+        carrier.relaunchClaim = older;
+      }
+      wake();
+    },
+  };
+}
+
+/**
+ * The claim of the relaunch whose OWN launch call is running right now (synchronously), else `undefined`. It is the claim that relaunch
+filed, NOT whatever claim is on top of the carrier (an overlapping relaunch's may be). A launch captures it at entry
+ * and passes it to {@link getForeignCarrierRelaunchClaim} for every later check: own-ness is a property of the claim, not of the call
+ * stack, because the launch waits (awaits) and must still not take its own claim for a rival's.
+ */
+export function getCarrierOwnRelaunchClaim(
+  globalObj: object = globalThis,
+): CarrierRelaunchClaim | undefined {
+  const carrier = getCarrier(globalObj);
+  return carrier.relaunchOwnLaunch;
+}
+
+/**
+ * The relaunch a plain `launch()` must defer to: `undefined` when none is in progress, while the relaunch's own launch call is running
+ * synchronously, and, given `own` (what {@link getCarrierOwnRelaunchClaim} answered at the launch's entry), for that claim.
+ */
+export function getForeignCarrierRelaunchClaim(
+  globalObj: object = globalThis,
+  own?: CarrierRelaunchClaim,
+): CarrierRelaunchClaim | undefined {
+  const carrier = getCarrier(globalObj);
+  if (carrier.relaunchOwnLaunch !== undefined) return undefined;
+  return carrier.relaunchClaim === own ? undefined : carrier.relaunchClaim;
+}
+
+/** Run the relaunch's own launch call, marked as that relaunch's (`claim`) for the SYNCHRONOUS part of it (what it reads before its first await). */
+export function runOwnRelaunchLaunch<T>(
+  globalObj: object,
+  call: () => T,
+  claim: CarrierRelaunchClaim,
+): T {
+  const carrier = getCarrier(globalObj);
+  const outer = carrier.relaunchOwnLaunch;
+  carrier.relaunchOwnLaunch = claim;
+  try {
+    return call();
+  } finally {
+    carrier.relaunchOwnLaunch = outer;
+  }
 }
 
 /** Whether `relaunch()` is in progress on this carrier (the old client hands its notify backlog over). */

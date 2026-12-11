@@ -8,6 +8,8 @@ const world = vi.hoisted(() => {
     client?: unknown;
     lastLaunch?: { appToken: string; options: Record<string, unknown> };
     lastHost?: object;
+    /** the client a relaunch is stopping while it owns the (already emptied) slot */
+    stopping?: unknown;
   };
   const slots = new Map<object, Slot>();
   const slot = (host: object): Slot => {
@@ -95,6 +97,8 @@ vi.mock('@bugsee/core', async () => ({
   getCarrier: (host: object = globalThis) => world.slot(host),
   getCarrierClient: (host: object = globalThis) => world.slot(host).client,
   getCarrierPendingLaunch: (host: object = globalThis) => world.slot(host).pendingLaunch,
+  clientBeingRelaunched: (host: object = globalThis) =>
+    world.slot(host).client === undefined ? world.slot(host).stopping : undefined,
   // core's host rule over these fake slots (every host can hold one: the dead-carrier cases run on the real core, client.dead-carrier.test.ts)
   relaunchHost: (carrier?: object) =>
     world.state.deadHost ? undefined : (carrier ?? world.slot(globalThis).lastHost ?? globalThis),
@@ -335,6 +339,18 @@ describe('registerClient', () => {
     await relaunch();
     expect(listen).toHaveBeenLastCalledWith({ target: doc('explicit'), carrier });
     expect(Object.hasOwn(lastListen(), 'onError') && lastListen().onError).toBe(undefined);
+  });
+
+  it('a registration made while a relaunch is stopping the client (the slot is empty) is a repeat too: it states only what it has (#326)', async () => {
+    const carrier = {};
+    const sink = vi.fn();
+    await registerClient('tok', { document: doc('explicit'), carrier } as never);
+    // a relaunch started elsewhere (the umbrella's) has stopped the client and owns the slot
+    world.slot(carrier).stopping = world.slot(carrier).client;
+    world.slot(carrier).client = undefined;
+    await registerClient('tok', { carrier, onError: sink, document: undefined } as never);
+    expect(lastListen()).toEqual({ target: doc('explicit'), carrier, onError: sink });
+    expect(Object.hasOwn(lastListen(), 'document')).toBe(false);
   });
 
   it('a repeat registration with no options keeps the listener on the recorded carrier and sink (it never states undefined)', async () => {

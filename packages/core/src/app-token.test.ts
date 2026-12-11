@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDisabledClientForMissingToken, isValidAppToken } from './app-token';
-import { getCarrierClient, setCarrierClient } from './carrier';
+import {
+  getCarrierClient,
+  openCarrierRelaunchClaim,
+  runOwnRelaunchLaunch,
+  setCarrierClient,
+} from './carrier';
 
 describe('isValidAppToken', () => {
   it('accepts a non-empty string', () => {
@@ -102,6 +107,41 @@ describe('createDisabledClientForMissingToken', () => {
     const onError = vi.fn();
     expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('defers to a relaunch in progress only when there is a client to hand back (sync platforms), or when the platform asks to wait (#326)', () => {
+    const carrier = {};
+    const onError = vi.fn();
+    const { claim, release } = openCarrierRelaunchClaim(carrier);
+    // no client to hand back: a sync platform must not defer (it would build with the bad token, or throw hashing it)
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeDefined();
+    onError.mockClear();
+    // a platform that waits for the relaunch (async) and re-judges the token afterwards defers to any claim
+    expect(
+      createDisabledClientForMissingToken(
+        undefined,
+        { onError, carrier },
+        { waitsForRelaunch: true },
+      ),
+    ).toBeUndefined();
+    claim.previous = {};
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+    // the relaunch's OWN launch is not deferred to
+    expect(
+      runOwnRelaunchLaunch(
+        carrier,
+        () =>
+          createDisabledClientForMissingToken(
+            undefined,
+            { onError, carrier },
+            { waitsForRelaunch: true },
+          ),
+        claim,
+      ),
+    ).toBeDefined();
+    release();
+    expect(createDisabledClientForMissingToken(undefined, { onError, carrier })).toBeDefined(); // over: disabled again
   });
 
   it('never throws when console.warn itself throws', () => {

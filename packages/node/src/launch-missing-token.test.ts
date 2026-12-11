@@ -1,4 +1,10 @@
-import { BugseeStatus, getCarrierClient, getCarrierStatus, setCarrierClient } from '@bugsee/core';
+import {
+  BugseeStatus,
+  getCarrierClient,
+  getCarrierStatus,
+  openCarrierRelaunchClaim,
+  setCarrierClient,
+} from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { launch } from './launch';
 
@@ -87,5 +93,18 @@ describe('@bugsee/node launch() with a missing app token', () => {
     } finally {
       process.off('unhandledRejection', listen);
     }
+  });
+});
+
+describe('a missing app token while a relaunch owns an empty slot (#326)', () => {
+  it('with no client to hand back the guard does not defer: still the disabled client, never a TypeError or a real client', () => {
+    const carrier = {};
+    const { release } = openCarrierRelaunchClaim(carrier); // open, nothing was running: no `previous`
+    const onError = vi.fn();
+    const client = launch(undefined as unknown as string, { carrier, onError });
+    expect((onError.mock.calls[0]?.[0] as Error).message).toMatch(/app token is missing/);
+    expect(client.isLaunched()).toBe(false);
+    expect(getCarrierClient(carrier)).toBeUndefined();
+    release();
   });
 });

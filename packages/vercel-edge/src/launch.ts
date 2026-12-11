@@ -17,6 +17,7 @@ import {
   type Clock,
   COMMON_OPTION_DEFINITIONS,
   clearCarrierClient,
+  clientBeingRelaunched,
   createBugseeApi,
   createBundleUploader,
   createClient,
@@ -33,6 +34,7 @@ import {
   getOrCreateInterceptor,
   getServiceManifests,
   type HttpTransport,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
   type LifecycleEventsListener,
   parseV8Stack,
   type RequestContext,
@@ -272,7 +274,8 @@ export type Bugsee = BugseeClient;
 const internalTagged = (transport: HttpTransport): HttpTransport =>
   withTransportHeaders(transport, { 'x-bugsee-internal': '1' });
 
-/** Launch the edge SDK. A per-isolate singleton (a repeat call is ignored). Returns the started client. */
+/** Launch the edge SDK. A per-isolate singleton (a repeat call is ignored). Returns the started client.
+ * A `launch()` made WHILE `relaunch()` is replacing the client (during its stop drain) is ignored and its options are dropped; the relaunch's options apply. This function is synchronous and cannot wait, so it returns the client being stopped, which will not record (`logException()` and `upload()` on it are dropped), and tells `onError` so. Use the client `relaunch()` resolves to. */
 export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions = {}): Bugsee {
   // The application's onError, made safe ONCE: every part of the SDK it is handed to then calls a sink whose throw or rejection is
   // contained, never a raw one.
@@ -290,6 +293,14 @@ export function launchEdge(appToken: string, rawOptions: BugseeEdgeLaunchOptions
   const baseUrl = options.endpoint ?? DEFAULT_ENDPOINT;
   const carrier = options.carrier;
 
+  // A relaunch in progress owns the slot while the old client drains (#326): a synchronous launch cannot wait for it, so it gets
+  // the client being replaced back (it records nothing) with its own message, and the relaunch's options apply (Android refuses
+  // such a launch).
+  const replaced = clientBeingRelaunched<Bugsee>(carrier);
+  if (replaced !== undefined) {
+    reportGuarded(options.onError, new Error(LAUNCH_DURING_RELAUNCH_MESSAGE));
+    return replaced;
+  }
   const alreadyLaunched = getCarrierClient<Bugsee>(carrier);
   if (alreadyLaunched !== undefined) {
     reportGuarded(

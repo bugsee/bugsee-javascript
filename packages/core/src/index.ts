@@ -103,19 +103,24 @@ export {
 export {
   BUGSEE_SDK_VERSION,
   type BugseeCarrier,
+  type CarrierRelaunchClaim,
   clearCarrierClient,
   contributeServiceManifest,
   getCarrier,
   getCarrierBlackout,
   getCarrierClient,
   getCarrierLifecycleSlot,
+  getCarrierOwnRelaunchClaim,
   getCarrierPendingLaunch,
   getCarrierStatus,
   getFilters,
+  getForeignCarrierRelaunchClaim,
   getInternal,
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
+  openCarrierRelaunchClaim,
+  runOwnRelaunchLaunch,
   type ServiceManifest,
   sealCarrierLifecycleSlot,
   setCarrierBlackout,
@@ -354,7 +359,13 @@ export {
   rejectionOf,
   unlocatedRejectionLine,
 } from './rejection';
-export { RELAUNCH_KEPT_OPTIONS, relaunchHost, relaunchWith } from './relaunch';
+export {
+  clientBeingRelaunched,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
+  RELAUNCH_KEPT_OPTIONS,
+  relaunchHost,
+  relaunchWith,
+} from './relaunch';
 export type { IgnoreErrorRule } from './report-ignore';
 export {
   legacyMarkerKey,

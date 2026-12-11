@@ -67,8 +67,10 @@ import {
   FAIL_ON_BOOLEAN_OPTION,
   type FileStreamEncoder,
   getCarrierClient,
+  getCarrierOwnRelaunchClaim,
   getCarrierPendingLaunch,
   getCarrierStatus,
+  getForeignCarrierRelaunchClaim,
   getOrCreateInterceptor,
   getProcessStatus,
   getServiceManifests,
@@ -816,9 +818,11 @@ export async function launchCore(
   // cannot be read is told to `onError`), never a rejection of the application's startup.
   const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
-  const disabled = createDisabledClientForMissingToken(appToken, options);
+  const disabled = createDisabledClientForMissingToken(appToken, options, {
+    waitsForRelaunch: true,
+  });
   if (disabled !== undefined) {
-    return { client: { ...disabled, showReportDialog: async () => null }, internals: undefined };
+    return disabledResult(disabled);
   }
   const carrier = options.carrier;
   // Installed HERE, synchronously, before the first await (the wait below included): a page that throws straight
@@ -843,14 +847,28 @@ export async function launchCore(
   // slot (this call builds). A loop, so of several callers waiting on a failed launch only the first to resume builds.
   // Each pending launch is waited for once: one left on the carrier after it settled must not spin this loop forever
   // on microtasks (that would freeze the page).
+  // A `relaunch()` in progress is waited for the same way (#326): its `stop()` frees the slot while the old client drains, and a plain
+  // launch that claimed it then would build the client the relaunch is about to build, with the plain call's options. Behind it the
+  // relaunch's own client is there, and this call is the warned repeat (Android: a launch during a relaunch's stop is refused).
+  // The relaunch's OWN launch is never made to wait for itself ({@link getForeignCarrierRelaunchClaim}).
+  // Own-ness is the CLAIM this call started under, captured now (while still synchronously inside the relaunch's launch call): after
+  // an await below the call is no longer "inside" it, and it must still not wait for its own relaunch.
+  const ownClaim = getCarrierOwnRelaunchClaim(carrier);
+  const blocker = (): Promise<unknown> | undefined =>
+    getCarrierPendingLaunch(carrier) ?? getForeignCarrierRelaunchClaim(carrier, ownClaim)?.done;
   let waited: Promise<unknown> | undefined;
-  for (
-    let pending = getCarrierPendingLaunch(carrier);
-    pending !== undefined && pending !== waited;
-    pending = getCarrierPendingLaunch(carrier)
-  ) {
+  for (let pending = blocker(); pending !== undefined && pending !== waited; pending = blocker()) {
     waited = pending;
     await pending.then(noop, noop);
+  }
+  // The token guard stood aside for a relaunch in progress (#326); one that failed leaves no client to hand back, so a bad token is judged
+  // again now (it must not build).
+  if (getCarrierClient(carrier) === undefined) {
+    const lateDisabled = createDisabledClientForMissingToken(appToken, options);
+    if (lateDisabled !== undefined) {
+      early?.release();
+      return disabledResult(lateDisabled);
+    }
   }
   // From here to the claim of the slot below everything runs synchronously, so no other call can slip in between.
   const owned = getCarrierClient(carrier) === undefined;
@@ -892,6 +910,12 @@ function startEarlyErrorBuffer(options: BugseeLaunchOptions): EarlyErrorBuffer {
 }
 
 const noop = (): void => {};
+
+// The placeholder a missing token gets: never started, and with a report dialog that opens nothing.
+const disabledResult = (disabled: BugseeClient): LaunchResult => ({
+  client: { ...disabled, showReportDialog: async () => null },
+  internals: undefined,
+});
 
 const withUrl = (url: UrlProducerDeps | undefined): { url?: UrlProducerDeps } =>
   url !== undefined ? { url } : {};

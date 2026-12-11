@@ -1,4 +1,4 @@
-import { getCarrierClient } from '@bugsee/core';
+import { getCarrierClient, openCarrierRelaunchClaim } from '@bugsee/core';
 import { describe, expect, it, vi } from 'vitest';
 import { launchEdge } from './launch';
 
@@ -52,5 +52,18 @@ describe('@bugsee/vercel-edge launch() with a missing app token', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0]?.[0] as Error).message).toMatch(/more than once/);
     await live.stop();
+  });
+});
+
+describe('a missing app token while a relaunch owns an empty slot (#326)', () => {
+  it('with no client to hand back the guard does not defer: still the disabled client, never a TypeError or a real client', () => {
+    const carrier = {};
+    const { release } = openCarrierRelaunchClaim(carrier); // open, nothing was running: no `previous`
+    const onError = vi.fn();
+    const client = launchEdge(undefined as unknown as string, { carrier, onError });
+    expect((onError.mock.calls[0]?.[0] as Error).message).toMatch(/app token is missing/);
+    expect(client.isLaunched()).toBe(false);
+    expect(getCarrierClient(carrier)).toBeUndefined();
+    release();
   });
 });

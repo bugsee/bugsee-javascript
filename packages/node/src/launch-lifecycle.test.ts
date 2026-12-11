@@ -10,6 +10,7 @@ import {
   type HttpRequestOptions,
   type HttpResponse,
   type HttpTransport,
+  LAUNCH_DURING_RELAUNCH_MESSAGE,
   LifecycleEvents,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
@@ -390,6 +391,49 @@ describe('relaunch', () => {
     // Like Android and iOS: no options means defaults, so the earlier `captureLogs: false` is gone...
     expect(second.getHostLaunchOptions()).not.toHaveProperty([BugseeOption.CaptureLogs]);
     // ...and the integration seams are kept (see the transport test below).
+  });
+
+  // #326: `stop()` frees the slot synchronously, so a plain launch() during the relaunch's stop drain built the client itself and the
+  // relaunch resolved to it as the warned repeat, its options dropped. Android refuses a launch made while a relaunch is stopping.
+  it('a plain launch() during the relaunch stop drain is the ignored repeat: the relaunch builds its client with ITS options (#326)', async () => {
+    const first = launch('tok-1', opts());
+    const relaunchError = vi.fn();
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts({ maxRecordingTime: 15, onError: relaunchError }));
+    const plain = launch('tok-1', opts({ maxRecordingTime: 30, onError: plainError }));
+    expect(plain).toBe(first); // the client being replaced, handed back as the ignored repeat
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect((plainError.mock.calls[0]?.[0] as Error).message).toBe(LAUNCH_DURING_RELAUNCH_MESSAGE);
+    const second = await relaunching;
+    live.push(second);
+    expect(second).not.toBe(first);
+    expect(second.getLaunchOptions()[BugseeOption.Duration]).toBe(15);
+    expect(relaunchError).not.toHaveBeenCalled();
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+    expect(launch('tok-1', opts())).toBe(second); // an ordinary repeat again once the relaunch is over
+  });
+
+  // Documented gap (docs/PROGRESS.md, #326): overlapping relaunches are not joined as on Android; on node the FIRST TO LAUNCH wins.
+  it('two overlapping relaunches: the one that launches first (the later call) builds, the other is its repeat and both resolve to that client', async () => {
+    launch('tok-1', opts());
+    const a = relaunch(opts({ maxRecordingTime: 15 }));
+    const b = relaunch(opts({ maxRecordingTime: 30 }));
+    const [ra, rb] = await Promise.all([a, b]);
+    live.push(ra, rb);
+    expect(ra).toBe(rb);
+    expect(rb.getLaunchOptions()[BugseeOption.Duration]).toBe(30);
+    expect(getCarrier().relaunchClaim).toBeUndefined();
+  });
+
+  it('launch(undefined) during the relaunch stop drain takes the relaunch-in-progress path, not the disabled client (#326)', async () => {
+    const first = launch('tok-1', opts());
+    const plainError = vi.fn();
+    const relaunching = relaunch(opts());
+    const plain = launch(undefined as unknown as string, opts({ onError: plainError }));
+    expect(plain).toBe(first);
+    expect(plainError).toHaveBeenCalledTimes(1);
+    expect((plainError.mock.calls[0]?.[0] as Error).message).toBe(LAUNCH_DURING_RELAUNCH_MESSAGE);
+    live.push(await relaunching);
   });
 
   it('keeps the injected transport across a no-options relaunch (the seam, not a Bugsee option)', async () => {

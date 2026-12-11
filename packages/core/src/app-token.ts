@@ -1,6 +1,7 @@
 import { reportGuarded } from '@bugsee/util';
-import { getCarrierClient } from './carrier';
+import { getCarrierClient, getForeignCarrierRelaunchClaim } from './carrier';
 import { type BugseeClient, createClient } from './client';
+import { clientBeingRelaunched } from './relaunch';
 
 /** The documentation / `ng add` stand-in for a token; never a real one, so launching with it must not start. */
 const PLACEHOLDER_TOKEN = 'YOUR_APP_TOKEN';
@@ -38,17 +39,30 @@ const describeReceived = (value: unknown): string => {
  * startup because `process.env.BUGSEE_APP_TOKEN` is unset (CI, containers, a fresh checkout).
  *
  * Never throws, whatever the host's sink does.
+ *
+ * While a `relaunch()` owns the slot (#326) the guard defers (`undefined`) when there is a client to hand back (`clientBeingRelaunched`,
+ * what a SYNCHRONOUS platform's repeat path returns). A platform that WAITS for the relaunch and judges the token again afterwards
+ * (`waitsForRelaunch`, the browser) defers to any open claim. Deferring with nothing to hand back would let a synchronous launch go on
+ * with the bad token (a TypeError hashing it, or a real client built with it).
  */
 export function createDisabledClientForMissingToken(
   appToken: unknown,
   options: { onError?: (error: unknown) => void; carrier?: object | undefined },
+  { waitsForRelaunch = false }: { waitsForRelaunch?: boolean } = {},
 ): BugseeClient | undefined {
   if (isValidAppToken(appToken)) {
     return undefined;
   }
   // A client already owns the process: let the platform's own repeat-launch path hand THAT client back (a
   // handler that calls `launch(env.TOKEN)` on every invocation must not swap the live client for a dead one).
-  if (getCarrierClient(options.carrier) !== undefined) {
+  // The same while a `relaunch()` owns the slot (#326): its stop freed it, but the platform's launch waits for the relaunch (async) or
+  // hands back the client being replaced (sync), and must not be answered with a disabled client instead.
+  if (
+    getCarrierClient(options.carrier) !== undefined ||
+    (waitsForRelaunch
+      ? getForeignCarrierRelaunchClaim(options.carrier) !== undefined
+      : clientBeingRelaunched(options.carrier) !== undefined)
+  ) {
     return undefined;
   }
   const error = new Error(
