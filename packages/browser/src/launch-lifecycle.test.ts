@@ -1016,11 +1016,26 @@ describe('relaunch', () => {
     for (let i = 0; i < 50; i++) await Promise.resolve();
     const w = relaunch(opts({ maxRecordingTime: 13 })); // W opens on top of Y's claim
     for (const gate of gates.splice(0)) gate();
-    const [ry, rw, ra] = await Promise.all([y, w, a]);
-    live.push(ry, rw, ra);
-    const later = await launch('tok', opts()); // and the page's later launches are not stuck
-    live.push(later);
+    // Bounded: a regression is a deadlock, which must fail fast and by name, not by the test runner's 30 s timeout.
+    const settled = Promise.all([y, w, a]);
+    const deadline = new Promise<'deadlock'>((resolve) =>
+      setTimeout(() => resolve('deadlock'), 3000),
+    );
+    const result = await Promise.race([settled, deadline]);
+    expect(result).not.toBe('deadlock');
+    const [ry, rw, ra] = result as Bugsee[];
+    live.push(ry as Bugsee, rw as Bugsee, ra as Bugsee);
+    expect(ry?.getLaunchOptions()[BugseeOption.Duration]).toBe(12);
+    expect(rw?.getLaunchOptions()[BugseeOption.Duration]).toBe(13);
+    expect(ra).toBe(rw); // A's launch is the repeat of W's client (the last to build)
     expect(getCarrier().relaunchClaim).toBeUndefined();
+    const laterSettled = launch('tok', opts()); // and the page's later launches are not stuck
+    const later = await Promise.race([
+      laterSettled,
+      new Promise<'stuck'>((resolve) => setTimeout(() => resolve('stuck'), 3000)),
+    ]);
+    expect(later).not.toBe('stuck');
+    live.push(later as Bugsee);
     expect(later).toBe(getCarrier().client);
   });
 

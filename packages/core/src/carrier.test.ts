@@ -571,14 +571,18 @@ describe('relaunch claim (#326)', () => {
     );
     expect(later).toBe(claim);
     // nested: the outer mark is restored, not cleared
+    const other = openCarrierRelaunchClaim(g);
     runOwnRelaunchLaunch(
       g,
       () => {
-        runOwnRelaunchLaunch(g, () => undefined, claim);
+        runOwnRelaunchLaunch(g, () => undefined, other.claim);
+        expect(getCarrierOwnRelaunchClaim(g)).toBe(claim); // the outer claim, not the inner one and not cleared
         expect(getForeignCarrierRelaunchClaim(g)).toBeUndefined();
       },
       claim,
     );
+    expect(getCarrierOwnRelaunchClaim(g)).toBeUndefined(); // and nothing is left marked afterwards
+    other.release();
     release();
   });
 
