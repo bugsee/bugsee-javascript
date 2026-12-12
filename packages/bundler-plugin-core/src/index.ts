@@ -11,9 +11,9 @@ export {
 } from './app-identity';
 export { deriveBuildUuid } from './build-id';
 export {
-  collectBuildDependencies,
   type CollectDependenciesInput,
   type CollectDependenciesResult,
+  collectBuildDependencies,
   DEFAULT_DEPENDENCIES_MAX_COUNT,
   DEFAULT_DEPENDENCIES_SCOPE,
   type DependenciesPayload,

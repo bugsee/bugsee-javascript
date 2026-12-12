@@ -183,11 +183,17 @@ function resolveDependencies(
   const o = typeof option === 'boolean' ? { enabled: option } : (option ?? {});
   const scopeEnv = env.BUGSEE_DEPENDENCIES_SCOPE?.trim();
   const maxEnv = Number(env.BUGSEE_DEPENDENCIES_MAX_COUNT);
-  const maxCount = o.maxCount ?? (Number.isFinite(maxEnv) && env.BUGSEE_DEPENDENCIES_MAX_COUNT?.trim() ? maxEnv : undefined);
+  const maxCount =
+    o.maxCount ??
+    (Number.isFinite(maxEnv) && env.BUGSEE_DEPENDENCIES_MAX_COUNT?.trim() ? maxEnv : undefined);
   return {
     enabled: o.enabled ?? boolFromEnv(env.BUGSEE_DEPENDENCIES_ENABLED) ?? true,
-    scope: o.scope ?? (scopeEnv === 'runtime' || scopeEnv === 'all' ? scopeEnv : DEFAULT_DEPENDENCIES_SCOPE),
-    maxCount: Number.isFinite(maxCount) ? Math.max(0, Math.trunc(maxCount as number)) : DEFAULT_DEPENDENCIES_MAX_COUNT,
+    scope:
+      o.scope ??
+      (scopeEnv === 'runtime' || scopeEnv === 'all' ? scopeEnv : DEFAULT_DEPENDENCIES_SCOPE),
+    maxCount: Number.isFinite(maxCount)
+      ? Math.max(0, Math.trunc(maxCount as number))
+      : DEFAULT_DEPENDENCIES_MAX_COUNT,
   };
 }
 

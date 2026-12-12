@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveBuildUuid } from './build-id';
+import type { DependenciesPayload } from './deps';
 import {
   findPackageName,
   type RegisterJsBuildOptions,
@@ -284,6 +285,214 @@ describe('registerJsBuild', () => {
 
   it('refuses an empty token outright, like the source-map upload', async () => {
     await expect(registerJsBuild(base({ appToken: '' }))).rejects.toThrow(/appToken/);
+  });
+
+  describe('the dependency list (bugsee-cli upload build --deps)', () => {
+    const sidecar: DependenciesPayload['sidecar'] = {
+      schema_version: 1,
+      truncated: false,
+      collection_config: { scope: 'runtime', include_selected_reason: false, max_count: 5000 },
+      dependencies: [
+        {
+          id: 'library::debug',
+          group: '',
+          name: 'debug',
+          version: '4.3.4',
+          direct: true,
+          type: 'library',
+          ecosystem: 'npm',
+        },
+      ],
+    };
+    const summary: DependenciesPayload['summary'] = {
+      total: 1,
+      direct: 1,
+      transitive: 0,
+      by_type: { library: 1, project: 0, file: 0 },
+      truncated: false,
+      collected_at: '2026-01-01T00:00:00.000Z',
+      collection_config: sidecar.collection_config,
+    };
+    const settings = { enabled: true, scope: 'runtime', maxCount: 5000 } as const;
+    const collected = () => async () => ({
+      collected: true as const,
+      lockfile: '/proj/yarn.lock',
+      payload: { sidecar, summary },
+    });
+
+    /** A `run` that also reads the `--deps` file while the CLI would. */
+    const depsRun = (): RegisterJsBuildOptions['run'] =>
+      vi.fn(async (args: string[], options: RunBugseeCliOptions) => {
+        const at = args.indexOf('--deps');
+        const deps =
+          at === -1 ? undefined : JSON.parse(await readFile(args[at + 1] as string, 'utf8'));
+        const payload = JSON.parse(
+          await readFile(args[args.indexOf('--payload-json') + 1] as string, 'utf8'),
+        );
+        calls.push({
+          args,
+          options,
+          payload: { payload, deps, depsPath: at === -1 ? undefined : args[at + 1] },
+        });
+        return { code: 0, stdout: '', stderr: '' };
+      });
+
+    it('ships the sidecar with --deps and the summary inline in the registration payload', async () => {
+      const collectDependencies = vi.fn(collected());
+      const result = await registerJsBuild(
+        base({
+          run: depsRun(),
+          dependencies: settings,
+          collectDependencies,
+          packageManagerAgent: 'pnpm/9.0.0',
+        }),
+      );
+      expect(calls).toHaveLength(1);
+      const { args, payload } = calls[0] as Call & {
+        payload: { payload: Record<string, unknown>; deps: unknown };
+      };
+      expect(args.slice(0, 4)).toEqual(['upload', 'build', '--payload-json', expect.any(String)]);
+      expect(args[4]).toBe('--deps');
+      expect(payload.deps).toEqual(sidecar);
+      expect(payload.payload.dependencies_summary).toEqual(summary);
+      expect(payload.payload.format).toBe('js');
+      expect(result).toMatchObject({
+        registered: true,
+        payload: { dependencies_summary: summary },
+      });
+      expect(collectDependencies).toHaveBeenCalledWith({
+        from: '/proj',
+        scope: 'runtime',
+        maxCount: 5000,
+        env: { npm_config_user_agent: 'pnpm/9.0.0' },
+      });
+    });
+
+    it('carries --deps together with --dry-run, and removes the sidecar afterwards', async () => {
+      await registerJsBuild(
+        base({
+          run: depsRun(),
+          dependencies: settings,
+          collectDependencies: collected(),
+          dryRun: true,
+        }),
+      );
+      const { args, payload } = calls[0] as Call & { payload: { depsPath: string } };
+      expect(args).toContain('--dry-run');
+      expect(args).toContain('--deps');
+      await expect(readFile(payload.depsPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('does not collect at all when disabled, or when no settings are given', async () => {
+      const collectDependencies = vi.fn(collected());
+      await registerJsBuild(
+        base({ dependencies: { ...settings, enabled: false }, collectDependencies }),
+      );
+      await registerJsBuild(base({ collectDependencies }));
+      expect(collectDependencies).not.toHaveBeenCalled();
+      for (const call of calls) {
+        expect(call.args).not.toContain('--deps');
+        expect(call.payload).not.toHaveProperty('dependencies_summary');
+      }
+    });
+
+    it('a list that cannot be produced is a notice, and the build is still registered without it', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        base({
+          dependencies: settings,
+          onNotice,
+          collectDependencies: async () => ({ collected: false, reason: 'no lockfile found' }),
+        }),
+      );
+      expect(onNotice).toHaveBeenCalledWith('dependency list skipped: no lockfile found');
+      expect(calls[0]?.args).not.toContain('--deps');
+      expect(calls[0]?.payload).not.toHaveProperty('dependencies_summary');
+      expect(result).toMatchObject({ registered: true });
+    });
+
+    it('a collector that throws is contained the same way', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        base({
+          dependencies: settings,
+          onNotice,
+          collectDependencies: async () => {
+            throw new Error('EMFILE');
+          },
+        }),
+      );
+      expect(String(onNotice.mock.calls[0]?.[0])).toMatch(
+        /^dependency list skipped: Error: EMFILE/,
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('with no onNotice the notice is a console warning naming the plugin', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        await registerJsBuild(
+          base({
+            dependencies: settings,
+            collectDependencies: async () => ({ collected: false, reason: 'nope' }),
+          }),
+        );
+        expect(warn).toHaveBeenCalledWith('[bugsee] dependency list skipped: nope');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    describe('a bugsee-cli older than --deps (an explicit BUGSEE_CLI_PATH)', () => {
+      it('registers the build without the list, once, and says to update', async () => {
+        const seen: string[][] = [];
+        const payloads: unknown[] = [];
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          seen.push(args);
+          payloads.push(
+            JSON.parse(await readFile(args[args.indexOf('--payload-json') + 1] as string, 'utf8')),
+          );
+          if (args.includes('--deps')) {
+            throw new Error(
+              "bugsee-cli upload build exited 2: error: unexpected argument '--deps' found",
+            );
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        };
+        const onNotice = vi.fn();
+        const result = await registerJsBuild(
+          base({ run, dependencies: settings, collectDependencies: collected(), onNotice }),
+        );
+        expect(seen).toHaveLength(2);
+        expect(seen[0]).toContain('--deps');
+        expect(seen[1]).not.toContain('--deps');
+        // the retry's payload no longer promises a list the CLI will not send
+        expect(payloads[0]).toHaveProperty('dependencies_summary');
+        expect(payloads[1]).not.toHaveProperty('dependencies_summary');
+        expect(String(onNotice.mock.calls[0]?.[0])).toMatch(
+          /does not support --deps.*Update @bugsee\/cli/,
+        );
+        expect(result).toMatchObject({ registered: true });
+        expect(result.registered && result.payload).not.toHaveProperty('dependencies_summary');
+      });
+
+      it('any OTHER failure is not retried: it is the registration failing', async () => {
+        const run = vi.fn(async () => {
+          throw new Error('bugsee-cli exited 30: server said no');
+        });
+        const result = await registerJsBuild(
+          base({
+            run,
+            dependencies: settings,
+            collectDependencies: collected(),
+            onError: () => undefined,
+          }),
+        );
+        expect(run).toHaveBeenCalledOnce();
+        expect(result).toEqual({ registered: false, reason: 'failed' });
+      });
+    });
   });
 
   describe('a failure (never fails the build by default)', () => {

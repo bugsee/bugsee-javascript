@@ -1070,6 +1070,100 @@ describe('resolvePluginOptions — build registration', () => {
   });
 });
 
+describe('resolvePluginOptions — dependencies', () => {
+  const dep = (
+    options: Parameters<typeof resolvePluginOptions>[0] extends infer O ? O : never,
+    env = {},
+  ) => resolvePluginOptions({ appToken: 't', ...options }, env).dependencies;
+
+  it('is on, runtime scope, 5000 entries by default', () => {
+    expect(dep({})).toEqual({ enabled: true, scope: 'runtime', maxCount: 5000 });
+  });
+
+  it('takes the options, a bare boolean standing for `enabled`', () => {
+    expect(dep({ dependencies: false })).toEqual({
+      enabled: false,
+      scope: 'runtime',
+      maxCount: 5000,
+    });
+    expect(dep({ dependencies: true })).toEqual({
+      enabled: true,
+      scope: 'runtime',
+      maxCount: 5000,
+    });
+    expect(dep({ dependencies: { enabled: false, scope: 'all', maxCount: 12 } })).toEqual({
+      enabled: false,
+      scope: 'all',
+      maxCount: 12,
+    });
+  });
+
+  it('takes the environment, which CI can set without touching the config', () => {
+    expect(
+      dep(
+        {},
+        {
+          BUGSEE_DEPENDENCIES_ENABLED: 'false',
+          BUGSEE_DEPENDENCIES_SCOPE: 'all',
+          BUGSEE_DEPENDENCIES_MAX_COUNT: '25',
+        },
+      ),
+    ).toEqual({ enabled: false, scope: 'all', maxCount: 25 });
+    expect(dep({}, { BUGSEE_DEPENDENCIES_ENABLED: ' TRUE ' }).enabled).toBe(true);
+    expect(dep({}, { BUGSEE_DEPENDENCIES_ENABLED: '0' }).enabled).toBe(false);
+    expect(dep({}, { BUGSEE_DEPENDENCIES_ENABLED: '1' }).enabled).toBe(true);
+    expect(dep({}, { BUGSEE_DEPENDENCIES_SCOPE: ' runtime ' }).scope).toBe('runtime');
+  });
+
+  it('an explicit option beats the environment, field by field', () => {
+    expect(
+      dep(
+        { dependencies: { scope: 'runtime' } },
+        {
+          BUGSEE_DEPENDENCIES_SCOPE: 'all',
+          BUGSEE_DEPENDENCIES_MAX_COUNT: '9',
+          BUGSEE_DEPENDENCIES_ENABLED: 'false',
+        },
+      ),
+    ).toEqual({ enabled: false, scope: 'runtime', maxCount: 9 });
+    expect(
+      dep(
+        { dependencies: { enabled: true, maxCount: 3 } },
+        { BUGSEE_DEPENDENCIES_ENABLED: 'false', BUGSEE_DEPENDENCIES_MAX_COUNT: '9' },
+      ),
+    ).toMatchObject({ enabled: true, maxCount: 3 });
+  });
+
+  it('ignores an unrecognised environment value rather than guessing', () => {
+    expect(
+      dep(
+        {},
+        {
+          BUGSEE_DEPENDENCIES_ENABLED: 'maybe',
+          BUGSEE_DEPENDENCIES_SCOPE: 'dev',
+          BUGSEE_DEPENDENCIES_MAX_COUNT: 'lots',
+        },
+      ),
+    ).toEqual({ enabled: true, scope: 'runtime', maxCount: 5000 });
+    expect(dep({}, { BUGSEE_DEPENDENCIES_MAX_COUNT: '  ' }).maxCount).toBe(5000);
+  });
+
+  it('truncates a fractional cap and clamps a negative one to zero; a non-finite option falls back', () => {
+    expect(dep({ dependencies: { maxCount: 12.9 } }).maxCount).toBe(12);
+    expect(dep({ dependencies: { maxCount: -4 } }).maxCount).toBe(0);
+    expect(dep({ dependencies: { maxCount: Number.NaN } }).maxCount).toBe(5000);
+    expect(dep({}, { BUGSEE_DEPENDENCIES_MAX_COUNT: '-1' }).maxCount).toBe(0);
+  });
+
+  it('records the package manager that is running the build', () => {
+    expect(
+      resolvePluginOptions({ appToken: 't' }, { npm_config_user_agent: 'yarn/1.22.22' })
+        .packageManagerAgent,
+    ).toBe('yarn/1.22.22');
+    expect(resolvePluginOptions({ appToken: 't' }, {}).packageManagerAgent).toBeUndefined();
+  });
+});
+
 describe('runPluginUpload — build registration', () => {
   const uploaded = async (): Promise<UploadSourcemapsResult> => ({
     injected: true,
@@ -1124,10 +1218,53 @@ describe('runPluginUpload — build registration', () => {
       // The package that BUILT this output is the nearest one above it, not the process's cwd — in
       // a monorepo those differ.
       projectRoot: '/out/dist',
+      // On by default, runtime scope, the Android cap.
+      dependencies: { enabled: true, scope: 'runtime', maxCount: 5000 },
+      onNotice: expect.any(Function),
       vcs,
       dryRun: true,
       failOnError: true,
     });
+  });
+
+  it('passes the dependency settings and the running package manager through', async () => {
+    const registerJsBuild = vi.fn(async () => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    const resolved = resolvePluginOptions(
+      { appToken: 't', dependencies: { scope: 'all', maxCount: 7 } },
+      { npm_config_user_agent: 'pnpm/9.1.0 npm/? node/v22.0.0' },
+    );
+    await runPluginUpload(resolved, '/out', {
+      uploadSourcemaps: uploaded,
+      registerJsBuild,
+      ...noVcs,
+    });
+    expect(registerJsBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dependencies: { enabled: true, scope: 'all', maxCount: 7 },
+        packageManagerAgent: 'pnpm/9.1.0 npm/? node/v22.0.0',
+      }),
+    );
+  });
+
+  it("routes a dependency notice through the plugin's onNotice", async () => {
+    const onNotice = vi.fn();
+    const registerJsBuild = vi.fn(async () => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    await runPluginUpload(resolvePluginOptions({ appToken: 't', onNotice }, {}), '/out', {
+      uploadSourcemaps: uploaded,
+      registerJsBuild,
+      ...noVcs,
+    });
+    const passed = (
+      registerJsBuild.mock.calls[0] as unknown as [{ onNotice: (m: string) => void }]
+    )[0].onNotice;
+    passed('hello');
+    expect(onNotice).toHaveBeenCalledWith('[bugsee] hello');
   });
 
   it('looks for package.json from an explicit projectRoot when one is given', async () => {
