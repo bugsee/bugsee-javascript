@@ -164,11 +164,19 @@ export async function registerJsBuild(
     return { registered: false, reason: decision.reason };
   }
   const dryRun = options.dryRun ?? false;
-  const notice =
+  const sink =
     options.onNotice ??
     ((message: string): void => {
       console.warn(`[bugsee] ${message}`);
     });
+  // a notice is best-effort: a throwing sink must never cost a registration (or fail a build)
+  const notice = (message: string): void => {
+    try {
+      sink(message);
+    } catch {
+      // ignored
+    }
+  };
   const onError =
     options.onError ??
     ((error: unknown): void => {
@@ -283,17 +291,9 @@ export async function registerJsBuild(
  */
 async function collectDeps(
   options: RegisterJsBuildOptions,
-  rawNotice: (message: string) => void,
+  notice: (message: string) => void,
   scratch: string,
 ): Promise<{ summary: DependenciesSummary; path: string } | undefined> {
-  // a throwing sink must not turn a skipped list into a failed registration
-  const notice = (message: string): void => {
-    try {
-      rawNotice(message);
-    } catch {
-      // ignored: reporting a skipped list is best-effort
-    }
-  };
   const settings = options.dependencies;
   if (settings === undefined || !settings.enabled) {
     return undefined;

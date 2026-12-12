@@ -554,6 +554,29 @@ describe('registerJsBuild', () => {
         expect(result).toMatchObject({ registered: true });
       });
 
+      it('a throwing onNotice does not cost the registration after a failed list upload', async () => {
+        const seen: string[][] = [];
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          seen.push(args);
+          if (args.includes('--deps')) {
+            throw new BugseeCliError('failed (exit 30)', 30, 'PUT 503');
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        };
+        const result = await registerJsBuild(
+          base({
+            run,
+            dependencies: settings,
+            collectDependencies: collected(),
+            onNotice: () => {
+              throw new Error('sink');
+            },
+          }),
+        );
+        expect(seen.map((args) => args.includes('--deps'))).toEqual([true, false]);
+        expect(result).toMatchObject({ registered: true });
+      });
+
       it('when registering without the list fails too, THAT is the failure reported', async () => {
         const run = vi.fn(async () => {
           throw new BugseeCliError(

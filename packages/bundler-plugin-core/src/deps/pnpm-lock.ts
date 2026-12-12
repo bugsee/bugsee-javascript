@@ -123,8 +123,30 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
   // 9.0 splits what a package IS (`packages`, keyed without a peer suffix) from how it resolved (`snapshots`).
   const snapshots = isV9 ? (isRec(doc.snapshots) ? doc.snapshots : {}) : packages;
 
+  // 5.x / 6.0 write a registry package as `/name/ver` or `/name@ver` and anything else (a git repository, a remote
+  // tarball, a local clone) under a key whose spelling depends on the host (`127.0.0.1+9419/repo/<sha>`,
+  // `@user+pw@host/x.tgz`): what a package IS comes from its resolution, not from guessing the key's syntax.
+  const sourceKeys = new Set<string>();
+  if (!isV9) {
+    for (const [rawKey, entry] of Object.entries(packages)) {
+      const resolution = isRec(entry) && isRec(entry.resolution) ? entry.resolution : undefined;
+      if (
+        !rawKey.startsWith('/') ||
+        str(resolution?.type) === 'git' ||
+        str(resolution?.repo) !== undefined
+      ) {
+        sourceKeys.add(rawKey);
+        sourceKeys.add(rawKey.startsWith('/') ? rawKey.slice(1) : rawKey);
+      }
+    }
+  }
+  const isSource = (ref: string): boolean => isSourceRef(ref) || sourceKeys.has(ref);
+
   /** Canonical `name@version[suffix]` of a package key, or the bare source reference for a non-registry one. */
   const canon = (rawKey: string): { name?: string; ref: string } => {
+    if (sourceKeys.has(rawKey)) {
+      return { ref: rawKey.startsWith('/') ? rawKey.slice(1) : rawKey };
+    }
     let key = rawKey.startsWith('/') ? rawKey.slice(1) : rawKey;
     if (isV5 && !isSourceRef(key)) {
       const slash = key.lastIndexOf('/');
@@ -147,7 +169,7 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     if (name !== undefined) {
       index.set(`${name}@${ref}`, rawKey);
       // v9 names a source package `name@<source>`; v5/6 keys are the bare source.
-      if (isSourceRef(ref)) {
+      if (isSource(ref)) {
         index.set(ref, rawKey);
       }
     } else {
@@ -176,11 +198,11 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     // The metadata key has no peer / patch suffix.
     const { name, ref } = canon(rawKey);
     const meta =
-      packages[`${name ?? ''}@${isSourceRef(ref) ? ref : stripSuffix(ref)}`] ?? packages[rawKey];
+      packages[`${name ?? ''}@${isSource(ref) ? ref : stripSuffix(ref)}`] ?? packages[rawKey];
     return isRec(meta) ? meta : {};
   };
 
-  const buildPackage = (rawKey: string): LockNode => {
+  const buildPackage = (rawKey: string, nameHint?: string): LockNode => {
     const cached = nodes.get(rawKey);
     if (cached !== undefined) {
       return cached;
@@ -189,13 +211,22 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     const record = isRec(entry) ? entry : {};
     const meta = metaOf(rawKey);
     const { name: keyName, ref } = canon(rawKey);
-    const source = isSourceRef(ref);
+    const source = isSource(ref);
     const resolution = isRec(meta.resolution) ? meta.resolution : undefined;
     // A source key (a credentialed URL in an old lockfile) is never a name: sanitise it if nothing better exists.
-    const name = str(meta.name) ?? keyName ?? (source ? (redactUrl(ref) ?? 'unknown') : ref);
+    const name =
+      str(meta.name) ??
+      keyName ??
+      // a scheme-less source key (`host+port/repo/<sha>`, a local path) is no name: the dependency's own name, or only
+      // a URL sanitised
+      (source
+        ? (nameHint ??
+          (/^[a-z][a-z0-9+.-]*:/i.test(ref) ? (redactUrl(ref) ?? 'unknown') : 'unknown'))
+        : ref);
     const version = str(meta.version) ?? (source ? undefined : stripSuffix(ref));
     const kind: NodeKind = source ? kindOfSource(ref, resolution) : 'registry';
-    const url = kind === 'git' ? (str(resolution?.tarball) ?? ref) : undefined;
+    const url =
+      kind === 'git' ? (str(resolution?.tarball) ?? str(resolution?.repo) ?? ref) : undefined;
     const node: LockNode = {
       key: rawKey,
       name,
@@ -258,17 +289,23 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
       return key;
     }
     let rawKey: string | undefined;
-    if (isSourceRef(ref) || ref.startsWith('/')) {
+    if (isSource(ref) || ref.startsWith('/')) {
       // A source reference is the key itself (`file:…`, `github.com/…`); an alias is a whole `/name@version`.
-      const alias = ref.startsWith('/') ? canon(ref) : undefined;
-      rawKey = index.get(alias !== undefined ? `${alias.name ?? ''}@${alias.ref}` : ref);
+      const alias = ref.startsWith('/') && !sourceKeys.has(ref) ? canon(ref) : undefined;
+      rawKey = index.get(
+        alias !== undefined
+          ? `${alias.name ?? ''}@${alias.ref}`
+          : ref.startsWith('/')
+            ? ref.slice(1)
+            : ref,
+      );
     } else if (!/^\d/.test(ref) && ref.includes('@', 1)) {
       // 9.0 alias: `realName@version`
       rawKey = index.get(ref);
     } else {
       rawKey = index.get(`${depName}@${ref}`);
     }
-    return rawKey === undefined ? undefined : buildPackage(rawKey).key;
+    return rawKey === undefined ? undefined : buildPackage(rawKey, depName).key;
   }
 
   return {

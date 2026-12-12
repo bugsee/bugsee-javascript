@@ -175,24 +175,19 @@ snapshots:
   });
 
   describe('5.x and 6.0', () => {
-    it.each([
-      '5.4',
-      '6.0',
-    ])('a v%s tarball key `@user+pw@host/x.tgz` is a file source, never a registry package', (v) => {
-      const slash = v === '5.4' ? '' : '/';
+    it('a v5.4 git key that is a local path is a git source named after the dependency, never the path', () => {
       const parsed = parsePnpmLockfile(`
-lockfileVersion: '${v}'
-dependencies:
-  tb: '@user+SECRET@host:1/tb-1.0.0.tgz'
+lockfileVersion: 5.4
+specifiers: { gdep: 'git+file:///home/me/grepo#abc' }
+dependencies: { gdep: /home/me/grepo/abc }
 packages:
-  '${slash}@user+SECRET@host:1/tb-1.0.0.tgz':
-    resolution: { tarball: 'http://user:SECRET@host:1/tb-1.0.0.tgz' }
+  /home/me/grepo/abc:
+    resolution: { commit: abc, repo: 'file:///home/me/grepo', type: git }
 `);
-      const key = parsed.resolveDirect('', 'tb', 'http://user:SECRET@host:1/tb-1.0.0.tgz');
+      const key = parsed.resolveDirect('', 'gdep', '');
       const node = key === undefined ? undefined : parsed.nodes.get(key);
-      expect(node).toMatchObject({ kind: 'file' });
-      // the internal key is the lockfile's own; what reaches the sidecar is name / version / url
-      expect(JSON.stringify([node?.name, node?.version, node?.url])).not.toContain('SECRET');
+      expect(node).toMatchObject({ name: 'gdep', kind: 'git', url: 'file:///home/me/grepo' });
+      expect(JSON.stringify([node?.name, node?.version])).not.toContain('/home/me');
     });
 
     it('a v6 source key with userinfo and no scheme is a source, never `name@version`', () => {

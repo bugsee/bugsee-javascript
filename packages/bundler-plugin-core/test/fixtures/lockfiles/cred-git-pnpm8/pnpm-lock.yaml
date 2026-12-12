@@ -1,0 +1,18 @@
+lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  gdep:
+    specifier: git+http://oauth2:SECRETX@127.0.0.1:47125/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b
+    version: oauth2+SECRETX@127.0.0.1+47125/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b
+
+packages:
+
+  oauth2+SECRETX@127.0.0.1+47125/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b:
+    resolution: {commit: c631523a5f2fd78fbe3f1b91110154eefc54dc6b, repo: http://oauth2:SECRETX@127.0.0.1:47125/grepo.git, type: git}
+    name: gdep
+    version: 1.0.0
+    dev: false

@@ -4,6 +4,7 @@
 // generate.sh against test/fixtures/lockfiles/cred-server.mjs). The token is fake, and it IS in these lockfiles
 // (the test proves that first); what the SDK sends must never contain it, whatever the format.
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { collectBuildDependencies } from './index';
@@ -99,6 +100,8 @@ describe.each(CASES)('$dir', ({ dir, lockfile, gitUrl, gitVersion, linked }) => 
       scope,
       maxCount: 5000,
       env: {},
+      // Bun's binary lockfile is read through `bun bun.lockb`; the committed rendering stands in for it (CI has no Bun)
+      runBun: () => readFile(join(ROOT, dir, 'bun-lockb-output.txt'), 'utf8'),
     });
     if (!result.collected) {
       throw new Error(`${dir}: ${result.reason}`);
@@ -158,5 +161,76 @@ describe.each(CASES)('$dir', ({ dir, lockfile, gitUrl, gitVersion, linked }) => 
     expect(serialized).not.toContain(TOKEN);
     expect(serialized).not.toContain('deploy:');
     expect(serialized).not.toMatch(/\b[a-z]+:\/\/[^/\s"]*@/);
+  });
+});
+
+// Real lockfiles of what the corpus above does not carry: a credentialed GIT url (the one URL that IS sent), a git
+// remote on a plain host, and tarball URLs in every credential spelling (`user:pw@`, a token as user name, a
+// `?token=` query, none). pnpm 5.x/6.0 spell all of these in host-dependent keys, so they are the hard case.
+const SECRETS = ['SECRETX', 'FAKE-B-123', 'FAKE-Q-123', 'FAKE-U-123'];
+const GIT = 'c631523a5f2fd78fbe3f1b91110154eefc54dc6b';
+
+async function collectDir(dir: string) {
+  const result = await collectBuildDependencies({
+    from: join(ROOT, dir),
+    scope: 'runtime',
+    maxCount: 5000,
+    env: {},
+  });
+  if (!result.collected) {
+    throw new Error(`${dir}: ${result.reason}`);
+  }
+  return result;
+}
+
+describe.each([
+  ['cred-git-npm6', 'git+http://127.0.0.1:47125/grepo.git', GIT],
+  ['cred-git-npm11', 'git+http://127.0.0.1:47125/grepo.git', GIT],
+  ['cred-git-pnpm7', 'http://127.0.0.1:47125/grepo.git', '1.0.0'],
+  ['cred-git-pnpm8', 'http://127.0.0.1:47125/grepo.git', '1.0.0'],
+  ['cred-git-yarn1', 'git+http://127.0.0.1:47125/grepo.git', GIT],
+  ['cred-git-bun', 'git+http://127.0.0.1:47125/grepo.git', GIT],
+  ['plain-git-pnpm7', 'git://127.0.0.1:9419/grepo.git', '1.0.0'],
+  ['plain-git-pnpm8', 'git://127.0.0.1:9419/grepo.git', '1.0.0'],
+])('%s', (dir, url, version) => {
+  it('reports the git dependency as git, with a credential-free URL', async () => {
+    const { payload, warnings } = await collectDir(dir);
+    expect(payload.sidecar.dependencies).toHaveLength(1);
+    const [entry] = payload.sidecar.dependencies;
+    expect(entry).toMatchObject({
+      id: 'library::gdep',
+      name: 'gdep',
+      type: 'library',
+      url,
+      version,
+    });
+    expect(entry).not.toHaveProperty('ecosystem');
+    const serialized = JSON.stringify([payload, warnings ?? []]);
+    for (const secret of SECRETS) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+});
+
+describe.each([
+  'cred-tarballs-pnpm7',
+  'cred-tarballs-pnpm8',
+  'cred-tarballs-pnpm9',
+])('%s', (dir) => {
+  it('reports every remote tarball as a file under its own name, whatever the credential spelling', async () => {
+    const { payload, warnings } = await collectDir(dir);
+    const byId = new Map(payload.sidecar.dependencies.map((e) => [e.id, e]));
+    for (const name of ['tb', 'tp', 'tq', 'tu']) {
+      expect(byId.get(`file::${name}`), `${dir} ${name}`).toMatchObject({
+        type: 'file',
+        version: '1.0.0',
+      });
+      expect(byId.get(`file::${name}`)).not.toHaveProperty('url');
+    }
+    expect(byId.get('library::debug')).toMatchObject({ ecosystem: 'npm' });
+    const serialized = JSON.stringify([payload, warnings ?? []]);
+    for (const secret of SECRETS) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 });

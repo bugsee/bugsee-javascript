@@ -1,0 +1,64 @@
+lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  debug:
+    specifier: 4.3.4
+    version: 4.3.4
+  tb:
+    specifier: http://deploy:FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz
+    version: '@deploy+FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz'
+  tp:
+    specifier: http://127.0.0.1:47124/tp-1.0.0.tgz
+    version: '@127.0.0.1+47124/tp-1.0.0.tgz'
+  tq:
+    specifier: http://127.0.0.1:47124/tq-1.0.0.tgz?token=FAKE-Q-123
+    version: '@127.0.0.1+47124/tq-1.0.0.tgz?token=FAKE-Q-123'
+  tu:
+    specifier: http://FAKE-U-123@127.0.0.1:47124/tu-1.0.0.tgz
+    version: '@FAKE-U-123@127.0.0.1+47124/tu-1.0.0.tgz'
+
+packages:
+
+  /debug@4.3.4:
+    resolution: {integrity: sha512-PRWFHuSU3eDtQJPvnNY7Jcket1j0t5OuOsFzPPzsekD52Zl8qUfFIPEiswXqIvHWGVHOgX+7G/vCNNhehwxfkQ==}
+    engines: {node: '>=6.0'}
+    peerDependencies:
+      supports-color: '*'
+    peerDependenciesMeta:
+      supports-color:
+        optional: true
+    dependencies:
+      ms: 2.1.2
+    dev: false
+
+  /ms@2.1.2:
+    resolution: {integrity: sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==}
+    dev: false
+
+  '@127.0.0.1+47124/tp-1.0.0.tgz':
+    resolution: {tarball: http://127.0.0.1:47124/tp-1.0.0.tgz}
+    name: tp
+    version: 1.0.0
+    dev: false
+
+  '@127.0.0.1+47124/tq-1.0.0.tgz?token=FAKE-Q-123':
+    resolution: {tarball: http://127.0.0.1:47124/tq-1.0.0.tgz?token=FAKE-Q-123}
+    name: tq
+    version: 1.0.0
+    dev: false
+
+  '@FAKE-U-123@127.0.0.1+47124/tu-1.0.0.tgz':
+    resolution: {tarball: http://FAKE-U-123@127.0.0.1:47124/tu-1.0.0.tgz}
+    name: tu
+    version: 1.0.0
+    dev: false
+
+  '@deploy+FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz':
+    resolution: {tarball: http://deploy:FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz}
+    name: tb
+    version: 1.0.0
+    dev: false
