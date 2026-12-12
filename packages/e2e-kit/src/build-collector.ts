@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { JSONParse } from '@bugsee/util';
+import { JSONParse, JSONStringify } from '@bugsee/util';
 
 /**
  * A mock collector for what a BUILD sends (not what a running app sends): the build registrations
@@ -37,14 +37,14 @@ export async function startBuildCollector(): Promise<BuildCollector> {
       res.setHeader('content-type', 'application/json');
       if (req.url?.endsWith('/builds') === true) {
         collector.builds.push(JSONParse(Buffer.concat(chunks).toString('utf8')));
-        res.end(JSON.stringify({ ok: true, result: { build_id: 'e2e-build' } }));
+        res.end(JSONStringify({ ok: true, result: { build_id: 'e2e-build' } }));
         return;
       }
       if (req.url?.endsWith('/symbols') === true) {
         collector.symbolUploads += 1;
       }
       res.end(
-        JSON.stringify({ ok: false, error: { type: 'DuplicateSymbolsFoundError', code: 16004 } }),
+        JSONStringify({ ok: false, error: { type: 'DuplicateSymbolsFoundError', code: 16004 } }),
       );
     });
   });

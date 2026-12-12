@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPendingRegistrations, resetBuildLineupsForTests } from './build-lineup';
 import type { UploadSourcemapsOptions, UploadSourcemapsResult } from './orchestrate';
@@ -1314,6 +1317,23 @@ describe('runPluginUpload: one build record per lineup (#412)', () => {
     await run('a', undefined, register);
     await run('b', undefined, register);
     expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps packages apart: a client output of one package does not silence the server-only output of another', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-pkg-')));
+    try {
+      for (const name of ['a', 'b']) {
+        mkdirSync(join(root, name, 'dist'), { recursive: true });
+        writeFileSync(join(root, name, 'package.json'), JSON.stringify({ name: `pkg-${name}` }));
+      }
+      const register = registered();
+      await run(join(root, 'a', 'dist'), 'client', register);
+      await run(join(root, 'b', 'dist'), 'server', register);
+      await flushPendingRegistrations();
+      expect(register).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps releases apart: another version is another lineup', async () => {

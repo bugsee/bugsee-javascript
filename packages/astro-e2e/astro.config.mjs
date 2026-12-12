@@ -14,7 +14,7 @@ const bugseeBuildPlugins =
           endpoint: buildEndpoint,
           vcs: false,
           registerBuild: true,
-          // Astro's client pass of this fixture has no scripts, hence no maps to upload: not an error here.
+          // Astro's client pass of this fixture emits no source map with a debug-ID, which the upload reports as an error.
           failOnError: false,
         }),
       ];

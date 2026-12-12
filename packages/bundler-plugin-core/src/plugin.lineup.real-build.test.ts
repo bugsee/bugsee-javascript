@@ -124,6 +124,8 @@ describeReal('one build record per release across a client and a server output (
       builder: {},
     } as never);
     await builder.buildApp();
+    // The CLIENT output registered by itself, with nothing held: not the server output flushed at the end.
+    expect(builds).toHaveLength(1);
     await flushPendingRegistrations();
     expect(builds).toHaveLength(1);
     expect(builds[0]).toMatchObject({ format: 'js', package_id: 'lineup-app', version: '1.0.0' });
@@ -147,6 +149,7 @@ describeReal('one build record per release across a client and a server output (
               : config(app, app.client, 'client.js', false),
           );
         }
+        expect(builds).toHaveLength(1); // before any flush: the client output registered itself
         await flushPendingRegistrations();
         expect(builds).toHaveLength(1);
         expect(symbolUploads).toBeGreaterThanOrEqual(2);

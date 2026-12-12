@@ -54,9 +54,10 @@ Status: **BUILT (slices 1–4), 2026-09-23.** Written 2026-09-19. Closes §6 of
 > `build.ssr`) no longer registers when a client output of the same lineup (token, endpoint, version,
 > build, package, configuration) does: SvelteKit, Astro, React Router/Remix and Nuxt run both in one process
 > and used to leave two `js` builds with different ids in one lineup. Client-first, as Next.js does it. A
-> server output is HELD (`build-lineup.ts`) and registers when the process runs out of work (`beforeExit`;
-> `@bugsee/astro` also flushes at `astro:build:done`, since Astro exits without `beforeExit`) only if no
-> client output claimed the lineup, so a server-only `vite build --ssr` keeps its record. Source-map upload
+> server output is HELD (`build-lineup.ts`) and registers when the process runs out of work (`beforeExit`)
+> only if no client output claimed the lineup, so a server-only `vite build --ssr` keeps its record (a
+> failure there sets the exit code). The role is the environment's `consumer` (Vite 6+), else `build.ssr`;
+> a watch build states none and registers every build as before. Source-map upload
 > is untouched: every output directory still uploads. Not covered: client and server built by SEPARATE
 > processes (two npm scripts) are two builds, each registered by its own process.
 

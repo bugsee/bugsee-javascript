@@ -100,6 +100,25 @@ describe('the output hooks actually drive the upload', () => {
       expect(roleOf()).toBe('server');
     });
 
+    it('trusts the environment over the last-resolved config flag (createBuilder resolves every environment first)', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: false } }); // client
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: true } }); // ssr, resolved last
+      await callWriteBundle(plugin, { environment: { config: { consumer: 'client' } } });
+      expect(roleOf()).toBe('client');
+    });
+
+    it('states no role for a watch build, which never ends (it registers every build as before)', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: true, watch: {} } });
+      await callWriteBundle(plugin, undefined);
+      expect(roleOf()).toBeUndefined();
+    });
+
     it('is a client output when `build.ssr` is false or absent', async () => {
       const plugin = makePlugin({ appToken: 'tok' });
       const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })

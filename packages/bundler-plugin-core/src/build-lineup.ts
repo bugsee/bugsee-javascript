@@ -14,17 +14,10 @@
 
 export type BuildRole = 'client' | 'server';
 
-/**
- * Where the flush is published for a host that knows when ITS build is over but cannot import this package
- * (`@bugsee/astro`'s `astro:build:done`: Astro ends its CLI with `process.exit`, so `beforeExit` never fires
- * for a server-only build). A registered symbol, so both copies of the package in one process agree.
- */
-export const FLUSH_REGISTRATIONS_KEY = Symbol.for('bugsee.bundlerPlugin.flushRegistrations');
-
 // Process-wide on purpose: the two builds are separate Vite configs (separate plugin instances) in one process.
 const claimed = new Set<string>();
 const held = new Map<string, () => Promise<unknown>>();
-let exitHookInstalled = false;
+let exitListener: (() => void) | undefined;
 
 /**
  * Run `register` for an output of the given role, or not.
@@ -48,14 +41,18 @@ export async function gateRegistration<T>(
   }
   if (!claimed.has(lineup) && !held.has(lineup)) {
     held.set(lineup, register);
-    (globalThis as Record<symbol, unknown>)[FLUSH_REGISTRATIONS_KEY] = flushPendingRegistrations;
-    if (!exitHookInstalled) {
-      exitHookInstalled = true;
-      process.once('beforeExit', () => {
+    if (exitListener === undefined) {
+      exitListener = () => {
         // Re-armed: an output held after this flush (a later build in the same process) gets its own.
-        exitHookInstalled = false;
-        return flushPendingRegistrations();
-      });
+        exitListener = undefined;
+        // Nobody awaits a listener's promise. A failure (`failOnError`) must not become an unhandled
+        // rejection that `--unhandled-rejections=warn` turns into a green exit: say it and fail the exit code.
+        flushPendingRegistrations().catch((error: unknown) => {
+          console.error(`[bugsee] build registration failed: ${String(error)}`);
+          process.exitCode = 1;
+        });
+      };
+      process.once('beforeExit', exitListener);
     }
   }
   return undefined;
@@ -65,10 +62,19 @@ export async function gateRegistration<T>(
 export async function flushPendingRegistrations(): Promise<void> {
   const pending = [...held];
   held.clear();
+  let failure: { error: unknown } | undefined;
   for (const [lineup, register] of pending) {
     if (!claimed.has(lineup)) {
-      await register();
+      try {
+        await register();
+      } catch (error) {
+        // One lineup's failure must not drop the others; the first is rethrown once all were tried.
+        failure ??= { error };
+      }
     }
+  }
+  if (failure !== undefined) {
+    throw failure.error;
   }
 }
 
@@ -76,6 +82,8 @@ export async function flushPendingRegistrations(): Promise<void> {
 export function resetBuildLineupsForTests(): void {
   claimed.clear();
   held.clear();
-  exitHookInstalled = false;
-  delete (globalThis as Record<symbol, unknown>)[FLUSH_REGISTRATIONS_KEY];
+  if (exitListener !== undefined) {
+    process.removeListener('beforeExit', exitListener);
+    exitListener = undefined;
+  }
 }

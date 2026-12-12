@@ -46,9 +46,6 @@ export function serverMiddlewareModule(
     : `import { registerServer } from '@bugsee/astro/server';\nimport { createBugseeMiddleware } from '@bugsee/astro/middleware';\nregisterServer(${token}, ${opts});\nexport const onRequest = createBugseeMiddleware();\n`;
 }
 
-/** Published by `@bugsee/bundler-plugin-core` (`build-lineup.ts`); a symbol, so this package needs no dependency on it. */
-const FLUSH_REGISTRATIONS_KEY = Symbol.for('bugsee.bundlerPlugin.flushRegistrations');
-
 /**
  * The Bugsee Astro Integration. `integrations: [bugsee({ appToken })]` in `astro.config.mjs`.
  */
@@ -81,15 +78,6 @@ export function bugsee(options: BugseeAstroOptions): AstroIntegration {
         });
         // Register it FIRST so it wraps the whole request chain (+ its module-eval launches the SDK).
         addMiddleware({ entrypoint: SERVER_MIDDLEWARE_ID, order: 'pre' });
-      },
-      // Every Vite pass is over. With `@bugsee/vite-plugin` in the project, a build that has no client bundle
-      // (a server-only Astro app) kept its one build record waiting for a client pass that never came, and
-      // Astro exits the process without `beforeExit`: register it now. No-op without the plugin (#412).
-      'astro:build:done': async () => {
-        const flush = (globalThis as Record<symbol, unknown>)[FLUSH_REGISTRATIONS_KEY];
-        if (typeof flush === 'function') {
-          await flush();
-        }
       },
     },
   };

@@ -27,6 +27,7 @@ import {
 import {
   type BundlerBuildContext,
   registerJsBuild as defaultRegisterJsBuild,
+  findPackageName,
   type RegisterBuildSetting,
   type RegisterJsBuildResult,
 } from './register-build';
@@ -475,13 +476,18 @@ async function runPluginUploadInner(
     // AFTER the upload, because the build id is derived from the debug-ids its inject step stamps
     // into the bundles — and regardless of whether the maps made it, because a build exists either
     // way. It reads the ids from the bundles, not the maps, so the map deletion above cannot race it.
+    // The package registration will name: the nearest package.json above the output, so two packages built in
+    // one process never share a lineup. Read only when a role is stated (every other bundler skips the gate).
+    const packageId =
+      deps.role === undefined
+        ? undefined
+        : (resolved.packageId ?? (await findPackageName(resolved.projectRoot ?? outDir)));
     const lineup = JSON.stringify([
       resolved.appToken,
       resolved.endpoint,
       resolved.appVersion,
       resolved.appBuild,
-      resolved.packageId,
-      resolved.projectRoot,
+      packageId,
       deps.bundler?.configuration,
     ]);
     const build = await gateRegistration(lineup, deps.role, () =>

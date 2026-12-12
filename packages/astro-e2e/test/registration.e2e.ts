@@ -2,7 +2,7 @@
 // A framework on Vite runs a client build and a server (SSR) build in ONE process. Registration used to run
 // per output directory, so one release made TWO `js` builds (different uuids, same lineup). Builds the
 // fixture through the REAL framework and the REAL `bugsee-cli` against a mock collector and counts the
-// `/builds` registrations: exactly one (this fixture has no client scripts, so the held server record is flushed at `astro:build:done`). Source-map upload is unchanged: every output directory still uploads.
+// `/builds` registrations: exactly one. Source-map upload is unchanged: every output directory still uploads.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';

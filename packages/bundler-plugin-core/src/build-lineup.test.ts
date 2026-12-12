@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  FLUSH_REGISTRATIONS_KEY,
   flushPendingRegistrations,
   gateRegistration,
   resetBuildLineupsForTests,
@@ -99,14 +98,37 @@ describe('gateRegistration', () => {
     await expect(flushPendingRegistrations()).rejects.toThrow('boom');
   });
 
-  it('publishes the flush on a registered global symbol for a host that cannot import this package', async () => {
-    expect(FLUSH_REGISTRATIONS_KEY).toBe(Symbol.for('bugsee.bundlerPlugin.flushRegistrations'));
-    const server = register('server');
-    await gateRegistration('k', 'server', server);
-    const flush = (globalThis as Record<symbol, unknown>)[
-      FLUSH_REGISTRATIONS_KEY
-    ] as () => Promise<void>;
-    await flush();
-    expect(server).toHaveBeenCalledTimes(1);
+  it('one failing held registration does not drop the others; the first failure is rethrown after all were tried', async () => {
+    const other = register('other');
+    await gateRegistration('a', 'server', async () => {
+      throw new Error('first');
+    });
+    await gateRegistration('b', 'server', other);
+    await expect(flushPendingRegistrations()).rejects.toThrow('first');
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failure at beforeExit is reported and fails the exit code instead of an unhandled rejection', async () => {
+    const once = vi.spyOn(process, 'once');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const code = process.exitCode;
+    await gateRegistration('k', 'server', async () => {
+      throw new Error('boom');
+    });
+    const listener = once.mock.calls.find(([event]) => event === 'beforeExit')?.[1] as () => void;
+    listener();
+    await vi.waitFor(() => expect(process.exitCode).toBe(1));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('boom'));
+    process.exitCode = code;
+    once.mockRestore();
+    error.mockRestore();
+  });
+
+  it('reset removes the exit listener it installed', async () => {
+    const before = process.listenerCount('beforeExit');
+    await gateRegistration('k', 'server', register());
+    expect(process.listenerCount('beforeExit')).toBe(before + 1);
+    resetBuildLineupsForTests();
+    expect(process.listenerCount('beforeExit')).toBe(before);
   });
 });

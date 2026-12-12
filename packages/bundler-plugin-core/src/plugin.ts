@@ -495,6 +495,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // run then falls back to NODE_ENV. It decides whether the build registers (register-build.ts).
   let viteBuild: BundlerBuildContext = {};
   let viteSsrConfig = false;
+  let viteWatch = false;
 
   // IN-BUILD STAMPING. Stamp the debug-IDs while the output is still in memory, before the bundler
   // writes it and before any plugin hashes it (Subresource Integrity). Returns whether it took, which is
@@ -744,10 +745,19 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
        * `NODE_ENV === 'production'` after that. A mode-name check would skip every staging release.
        * The mode is still what names the configuration.
        */
-      configResolved(config: { isProduction: boolean; mode: string; build?: { ssr?: unknown } }) {
+      configResolved(config: {
+        isProduction: boolean;
+        mode: string;
+        build?: { ssr?: unknown; watch?: unknown };
+      }) {
         viteBuild = { isProduction: config.isProduction, configuration: config.mode };
-        // The classic SSR flag (a `build.ssr` pass, Vite 5 and every framework that still drives one).
+        // The classic SSR flag (a `build.ssr` pass, Vite 5 and every framework that still drives one). Only the
+        // fallback for a build without environments: `createBuilder` resolves every environment's config before
+        // any builds, so this one flag (last resolved wins, usually ssr) says nothing about a given output.
         viteSsrConfig = config.build?.ssr !== undefined && config.build.ssr !== false;
+        // A watch build never ends, so a held server registration would never be made (and every rebuild would
+        // be dropped): it registers every build as before.
+        viteWatch = config.build?.watch !== undefined && config.build.watch !== null;
       },
       buildStart() {
         announced.clear();
@@ -759,10 +769,16 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         output: OutputLike,
         bundle?: object,
       ) {
-        // Vite 6+ names the environment's consumer per output (one config can build both); the config flag
-        // covers a build that has no environments.
-        const server = this?.environment?.config?.consumer === 'server' || viteSsrConfig;
-        return uploadForOutput(output, viteBuild, bundle, server ? 'server' : 'client');
+        // Vite 6+ names the environment's consumer per output (one config can build both), and that answer is
+        // final; the config flag covers a build that has no environments.
+        const consumer = this?.environment?.config?.consumer;
+        const server = consumer === undefined ? viteSsrConfig : consumer === 'server';
+        return uploadForOutput(
+          output,
+          viteBuild,
+          bundle,
+          viteWatch ? undefined : server ? 'server' : 'client',
+        );
       },
     },
     rollup: {
