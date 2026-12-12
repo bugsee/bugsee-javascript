@@ -2,6 +2,7 @@
 // `build_metadata`) that the real bugsee-cli sends, and answers every source-map upload "already have it" so a
 // build runs through without a backend.
 import { createServer, type Server } from 'node:http';
+import { JSONParse, JSONStringify } from '@bugsee/util';
 
 export interface BuildRegistration {
   build_metadata?: Record<string, string>;
@@ -21,12 +22,12 @@ export async function startRegistrationCollector(): Promise<RegistrationCollecto
     req.on('end', () => {
       res.setHeader('content-type', 'application/json');
       if (/\/builds$/.test(req.url ?? '')) {
-        registrations.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as BuildRegistration);
-        res.end(JSON.stringify({ ok: true, result: { build_id: 'b-1' } }));
+        registrations.push(JSONParse(Buffer.concat(chunks).toString('utf8')) as BuildRegistration);
+        res.end(JSONStringify({ ok: true, result: { build_id: 'b-1' } }));
         return;
       }
       res.end(
-        JSON.stringify({ ok: false, error: { type: 'DuplicateSymbolsFoundError', code: 16004 } }),
+        JSONStringify({ ok: false, error: { type: 'DuplicateSymbolsFoundError', code: 16004 } }),
       );
     });
   });

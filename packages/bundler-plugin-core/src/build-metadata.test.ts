@@ -305,7 +305,14 @@ describe('detectViteFramework', () => {
       '@sveltejs/kit',
       ['vite-plugin-svelte', 'vite-plugin-sveltekit-setup', 'vite-plugin-sveltekit-compile'],
     ],
-    ['astro', 'astro', ['astro', 'astro:build', 'vite:define']],
+    ['astro', 'astro', ['astro:build', 'vite:define']],
+    ['astro', 'astro', ['astro:content-imports']],
+    ['react-router', '@react-router/dev', ['react-router']],
+    ['react-router', '@react-router/dev', ['react-router:dot-server']],
+    ['react-router', '@react-router/dev', ['react-router/rsc/typegen']],
+    ['remix', '@remix-run/dev', ['remix-virtual-modules']],
+    ['remix', '@remix-run/dev', ['remix-dot-server']],
+    ['remix', '@remix-run/dev', ['remix-route-exports']],
     ['nuxt', 'nuxt', ['vite:vue', 'nuxt:components', 'nuxt:head']],
     [
       'react-router',
@@ -331,6 +338,7 @@ describe('detectViteFramework', () => {
           'vite:vue',
           'react-router-like',
           'astroid',
+          'astro',
           'nuxt',
           'nuxtjs-other',
           'vite-plugin-sveltekit',
@@ -350,6 +358,6 @@ describe('detectViteFramework', () => {
   it('is ambiguous (omitted) when two frameworks both claim the build', async () => {
     await install('astro', '5.0.0');
     await install('nuxt', '4.0.0');
-    expect(detectViteFramework(plugins('astro', 'nuxt:head'), root)).toBeUndefined();
+    expect(detectViteFramework(plugins('astro:build', 'nuxt:head'), root)).toBeUndefined();
   });
 });

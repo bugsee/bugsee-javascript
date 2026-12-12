@@ -228,12 +228,13 @@ export function ownPackageVersion(
 /** A framework that registers through a plain Vite plugin: its plugin names, and the package whose version it is. */
 const VITE_FRAMEWORKS: Array<{ name: string; pkg: string; owns: (plugin: string) => boolean }> = [
   { name: 'sveltekit', pkg: '@sveltejs/kit', owns: (p) => p.startsWith('vite-plugin-sveltekit-') },
-  { name: 'astro', pkg: 'astro', owns: (p) => p === 'astro' || p.startsWith('astro:') },
+  { name: 'astro', pkg: 'astro', owns: (p) => p.startsWith('astro:') },
   { name: 'nuxt', pkg: 'nuxt', owns: (p) => p.startsWith('nuxt:') },
   {
     name: 'react-router',
     pkg: '@react-router/dev',
-    owns: (p) => p === 'react-router' || p.startsWith('react-router:'),
+    owns: (p) =>
+      p === 'react-router' || p.startsWith('react-router:') || p.startsWith('react-router/rsc'),
   },
   {
     name: 'remix',
