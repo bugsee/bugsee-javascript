@@ -1134,6 +1134,14 @@ describe('resolvePluginOptions — dependencies', () => {
     ).toMatchObject({ enabled: true, maxCount: 3 });
   });
 
+  it('a non-boolean `enabled` from untyped config is not a setting', () => {
+    const bad = { enabled: 'false' } as unknown as { enabled: boolean };
+    expect(dep({ dependencies: bad }).enabled).toBe(true);
+    expect(dep({ dependencies: bad }, { BUGSEE_DEPENDENCIES_ENABLED: 'false' }).enabled).toBe(
+      false,
+    );
+  });
+
   it('ignores an unknown scope from untyped config, falling back to the environment, then the default', () => {
     const bad = { scope: 'dev' } as unknown as { scope: 'all' };
     expect(dep({ dependencies: bad }).scope).toBe('runtime');

@@ -93,6 +93,42 @@ describe('collectBuildDependencies', () => {
     }
   });
 
+  it.each([
+    ['package-lock.json', '{"resolved":"https://u:SECRET@h/x.tgz","y":}'],
+    ['pnpm-lock.yaml', 'a: "https://u:SECRET@h/x\n\t- ['],
+    ['yarn.lock', '__metadata:\n  version: "https://u:SECRET@h/x\n  [\n'],
+    ['bun.lock', '{ "resolved": "https://u:SECRET@h/x.tgz", "oops": '],
+  ])('no parser error quotes the file (%s)', async (file, content) => {
+    const dir = await mkdtemp(join(scratch, 'quote-'));
+    await mkdir(join(dir, '.git'));
+    await writeFile(join(dir, 'package.json'), '{"name":"x","dependencies":{"a":"1"}}');
+    await writeFile(join(dir, file), content);
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected).toBe(false);
+    expect(!result.collected && result.reason).toMatch(/is not readable: not valid \w+ \(\w+\)$/);
+    expect(!result.collected && result.reason).not.toContain('SECRET');
+  });
+
+  it('a Berry lockfile whose YAML warns does not print the offending line', async () => {
+    const dir = await mkdtemp(join(scratch, 'warn-'));
+    await mkdir(join(dir, '.git'));
+    await writeFile(join(dir, 'package.json'), '{"name":"x","dependencies":{"a":"1"}}');
+    await writeFile(
+      join(dir, 'yarn.lock'),
+      '__metadata:\n  version: 8\n\n"a@npm:1":\n  version: 1.0.0\n  resolution: !weird "a@https://u:SECRET@h/x"\n',
+    );
+    const seen: string[] = [];
+    const onWarning = (warning: Error) => seen.push(String(warning.message));
+    process.on('warning', onWarning);
+    try {
+      await collectBuildDependencies({ ...base, from: dir });
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('warning', onWarning);
+    }
+    expect(seen.join('\n')).not.toContain('SECRET');
+  });
+
   it('a parser message that quotes the file (and so maybe a credentialed URL) is not forwarded', async () => {
     const dir = await mkdtemp(join(scratch, 'secret-'));
     await mkdir(join(dir, '.git'));

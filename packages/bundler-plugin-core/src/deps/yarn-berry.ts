@@ -70,7 +70,8 @@ export function parseYarnBerryLockfile(
 ): ParsedLockfile {
   let doc: unknown;
   try {
-    doc = parse(text);
+    // logLevel: the yaml package would otherwise print a warning that quotes the offending line to stderr.
+    doc = parse(text, { logLevel: 'error' });
   } catch (error) {
     throw new LockfileError(`not valid YAML (${(error as Error).name})`);
   }

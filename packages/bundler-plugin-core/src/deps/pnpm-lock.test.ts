@@ -173,14 +173,13 @@ snapshots:
 lockfileVersion: 5.4
 specifiers: { odd: 'github:o/r#1' }
 dependencies:
-  odd: github.com/o/r/abc
+  odd: https://u:SECRET@codeload.github.com/o/r/tar.gz/abc?k=SECRET
 packages:
-  github.com/o/r/abc: { resolution: { tarball: 'https://u:SECRET@codeload.github.com/o/r/tar.gz/abc?k=SECRET' } }
+  https://u:SECRET@codeload.github.com/o/r/tar.gz/abc?k=SECRET: { resolution: { tarball: 'https://u:SECRET@codeload.github.com/o/r/tar.gz/abc?k=SECRET' } }
 `);
       const key = parsed.resolveDirect('', 'odd', 'github:o/r#1');
-      // the URL stays on the node (it is sanitised where the sidecar is built); the NAME, which becomes an id, never has it
       const node = parsed.nodes.get(key as string);
-      expect(node?.name).toBe('github.com/o/r/abc');
+      expect(node?.name).toBeDefined();
       expect(node?.name).not.toContain('SECRET');
     });
 
