@@ -82,7 +82,7 @@ describe('collectDependencies', () => {
     expect(collectDependencies(l, '', manifest, RUNTIME).entries).toEqual([]);
   });
 
-  it('transitives are what the direct deps reach; dev edges only count in `all`; parents are collected', () => {
+  it("transitives are what the direct deps reach; a reached node's dev edges are never followed; parents are collected", () => {
     const l = lock({
       app: {
         name: 'app',
@@ -113,8 +113,20 @@ describe('collectDependencies', () => {
       { dependencies: { app: '1' } },
       { scope: 'all', maxCount: 99 },
     ).entries;
-    expect(all.map((e) => e.name)).toContain('devtool');
+    // a sibling workspace package's tooling is not this build's, in `all` scope too
+    expect(all.map((e) => e.name)).not.toContain('devtool');
     expect(all.map((e) => e.name)).not.toContain('unrelated');
+    // ...whereas the built package's OWN devDependencies are directs in `all`
+    const own = collectDependencies(
+      l,
+      '',
+      { dependencies: { app: '1' }, devDependencies: { devtool: '1' } },
+      { scope: 'all', maxCount: 99 },
+    ).entries;
+    expect(own.find((e) => e.name === 'devtool')).toMatchObject({
+      direct: true,
+      scope: 'devDependencies',
+    });
   });
 
   it('survives cycles, self edges and edges to missing nodes', () => {

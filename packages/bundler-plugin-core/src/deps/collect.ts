@@ -109,7 +109,9 @@ export function collectDependencies(
     const node = lock.nodes.get(key) as LockNode; // every queued key was checked against `nodes`
     reached.set(key, node);
     for (const edge of node.edges) {
-      if (edge.kind === ('dev' satisfies EdgeKind) && !includeDev) {
+      // The built package's own devDependencies are the directs above (`all` scope). A `dev` edge on a node
+      // reached from there belongs to a sibling workspace package: its tooling is not this build's.
+      if (edge.kind === ('dev' satisfies EdgeKind)) {
         continue;
       }
       if (edge.target === key || !lock.nodes.has(edge.target)) {
