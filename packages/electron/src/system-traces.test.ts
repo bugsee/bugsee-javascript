@@ -537,3 +537,14 @@ describe('displays producer follows the key window (C26)', () => {
     w.producer.stop();
   });
 });
+
+describe('app_metrics at report time (issue #398)', () => {
+  it('has NO sampleNow (getAppMetrics would consume the CPU window the next tick measures), so nothing reads Electron beyond the priming read', () => {
+    const getAppMetrics = vi.fn(() => [metric()]);
+    const { producers, sink, tracker } = setup(getAppMetrics);
+    producers[0]?.start(sink);
+    expect(getAppMetrics).toHaveBeenCalledTimes(1); // the priming read only
+    expect(producers[0]?.sampleNow).toBeUndefined();
+    tracker.reset();
+  });
+});

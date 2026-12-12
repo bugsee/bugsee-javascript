@@ -171,3 +171,54 @@ describe('power traces: thermal_state and cpu_speed_limit (C13)', () => {
     tracker.reset();
   });
 });
+
+describe('report-time end samples (issue #398)', () => {
+  it('thermal_state: sampleNow() takes ONE fresh synchronous read (not the cached last event), sampled never held', () => {
+    let live: unknown = 'nominal';
+    const { producers, emitted, sink } = setup({ getCurrentThermalState: () => live });
+    producers[0]?.start(sink);
+    expect(emitted.map((e) => e.value)).toEqual([0]);
+    live = 'serious'; // the OS moved without an event having reached us
+    producers[0]?.sampleNow?.();
+    expect(emitted).toEqual([
+      { name: 'thermal_state', value: 0, hold: false },
+      { name: 'thermal_state', value: 2, hold: false },
+    ]);
+  });
+
+  it('thermal_state: nothing is emitted when the live state is unknown, the method is absent or it throws (reported); never after stop', () => {
+    let live: unknown = 'fair';
+    const errors: unknown[] = [];
+    const { producers, emitted, sink } = setup(
+      {
+        getCurrentThermalState: () => {
+          if (live === 'boom') throw new Error('thermal refused');
+          return live;
+        },
+      },
+      (e) => errors.push(e),
+    );
+    producers[0]?.start(sink);
+    emitted.length = 0;
+    live = 'unknown';
+    producers[0]?.sampleNow?.();
+    live = 'boom';
+    producers[0]?.sampleNow?.();
+    expect(emitted).toEqual([]);
+    expect(errors).toHaveLength(1);
+    live = 'critical';
+    producers[0]?.stop();
+    producers[0]?.sampleNow?.();
+    expect(emitted).toEqual([]);
+    const noMethod = setup({ getCurrentThermalState: undefined });
+    noMethod.producers[0]?.start(noMethod.sink);
+    noMethod.producers[0]?.sampleNow?.();
+    expect(noMethod.emitted).toEqual([]);
+  });
+
+  it('cpu_speed_limit has NO sampleNow: Electron offers only the change event, so there is no reading to take', () => {
+    const { producers } = setup();
+    expect(producers[1]?.name).toBe('cpu_speed_limit');
+    expect(producers[1]?.sampleNow).toBeUndefined();
+  });
+});

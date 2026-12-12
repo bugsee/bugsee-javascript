@@ -10,6 +10,11 @@ export interface EventLoopSource {
    * histogram reports as non-finite is OMITTED from the result (never zeroed); when none is usable the read is undefined.
    */
   read(): { meanMs?: number; maxMs?: number; p99Ms?: number } | undefined;
+  /**
+   * The SAME statistics over the window so far, WITHOUT consuming it (no reset): the next `read()` still covers the whole
+   * window. Optional: a source that cannot look without consuming (an injected one) simply has no end-of-window probe.
+   */
+  peek?(): { meanMs?: number; maxMs?: number; p99Ms?: number } | undefined;
   start(): void;
   stop(): void;
 }
@@ -70,7 +75,32 @@ const lagMs = (ns: number): number | undefined => (Number.isFinite(ns) ? ns / 1e
 const isEmpty = (h: DelayHistogram): boolean =>
   typeof h.count === 'number' ? h.count === 0 : !Number.isFinite(h.mean);
 
-export function createGuardedEventLoopSource(monitor: () => DelayHistogram): EventLoopSource {
+/** The histogram's statistics (ms), consuming the window only when `consume`. Undefined (never zero) when nothing usable. */
+function summarize(
+  histogram: DelayHistogram | undefined,
+  consume: boolean,
+): { meanMs?: number; maxMs?: number; p99Ms?: number } | undefined {
+  if (histogram === undefined) return undefined; // not started: omit, never zero
+  try {
+    if (isEmpty(histogram)) return undefined; // nothing measured yet: omit, never a fake zero
+    const meanMs = lagMs(histogram.mean);
+    const maxMs = lagMs(histogram.max);
+    const p99Ms = lagMs(histogram.percentile(99));
+    if (consume) histogram.reset();
+    if (meanMs === undefined && maxMs === undefined && p99Ms === undefined) return undefined;
+    return {
+      ...(meanMs !== undefined ? { meanMs } : {}),
+      ...(maxMs !== undefined ? { maxMs } : {}),
+      ...(p99Ms !== undefined ? { p99Ms } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function createGuardedEventLoopSource(
+  monitor: () => DelayHistogram,
+): Required<EventLoopSource> {
   let histogram: DelayHistogram | undefined;
   let unusable = false;
   return {
@@ -98,22 +128,10 @@ export function createGuardedEventLoopSource(monitor: () => DelayHistogram): Eve
       }
     },
     read() {
-      if (histogram === undefined) return undefined; // not started: omit, never zero
-      try {
-        if (isEmpty(histogram)) return undefined; // nothing measured yet: omit, never a fake zero
-        const meanMs = lagMs(histogram.mean);
-        const maxMs = lagMs(histogram.max);
-        const p99Ms = lagMs(histogram.percentile(99));
-        histogram.reset();
-        if (meanMs === undefined && maxMs === undefined && p99Ms === undefined) return undefined;
-        return {
-          ...(meanMs !== undefined ? { meanMs } : {}),
-          ...(maxMs !== undefined ? { maxMs } : {}),
-          ...(p99Ms !== undefined ? { p99Ms } : {}),
-        };
-      } catch {
-        return undefined;
-      }
+      return summarize(histogram, true);
+    },
+    peek() {
+      return summarize(histogram, false);
     },
   };
 }
@@ -122,21 +140,33 @@ export function createGuardedEventLoopSource(monitor: () => DelayHistogram): Eve
 // 0..1 fraction; the wire unit is percent, like `cpu_usage_process`). `undefined` — NOT zero — whenever the runtime cannot give a real
 // reading: it threw, or it answered the Bun way (idle and active both zero for ever).
 export function createGuardedElu(elu: PerfHooks['eventLoopUtilization']): () => number | undefined {
+  return createGuardedEluReader(elu).read;
+}
+
+/**
+ * The same reader plus `peek()`: the utilization of the window since the last `read()` WITHOUT moving the baseline (a
+ * report-time probe: the next `read()` still measures the whole window). Same honesty rules as `read()`.
+ */
+export function createGuardedEluReader(elu: PerfHooks['eventLoopUtilization']): {
+  read(): number | undefined;
+  peek(): number | undefined;
+} {
   const toPercent = (fraction: number): number => Math.round(fraction * 1000) / 10;
   let prev: Elu;
   try {
     prev = elu();
   } catch {
-    return () => undefined;
+    return { read: () => undefined, peek: () => undefined };
   }
-  return () => {
+  const measure = (advance: boolean): number | undefined => {
     try {
       const current = elu();
       const delta = elu(current, prev);
-      prev = current;
+      if (advance) prev = current;
       return eluUnavailable(delta) ? undefined : toPercent(delta.utilization);
     } catch {
       return undefined;
     }
   };
+  return { read: () => measure(true), peek: () => measure(false) };
 }

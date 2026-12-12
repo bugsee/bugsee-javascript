@@ -195,3 +195,15 @@ describe('createDiskSpaceProducer (composition over the StorageTracker)', () => 
     expect(Number.isInteger(free) && (free as number) <= (total as number)).toBe(true);
   });
 });
+
+describe('disk space at report time (issue #398)', () => {
+  it('has NO sampleNow: statfs is asynchronous by design, so no fresh reading exists when a report is frozen', async () => {
+    const s = setup(async () => {
+      return { bsize: 4096, bavail: 1, blocks: 2 };
+    });
+    s.producer.start(s.sink);
+    await flush();
+    expect('sampleNow' in s.producer).toBe(false);
+    s.producer.stop();
+  });
+});

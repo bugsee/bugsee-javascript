@@ -32,6 +32,12 @@ import { thermalStateWire } from './thermal-state-wire';
 // The viewer's support for this trace (Q5) is UNCONFIRMED; flat per-type totals are the alternative shape.
 // Emitted every tick and NOT held: a failing read leaves a gap rather than a frozen line.
 //
+// REPORT-TIME END SAMPLE (issue #398): NONE, deliberately (no `sampleNow()`). `app.getAppMetrics()` is synchronous, but
+// `percentCPUUsage` is "since the previous getAppMetrics call": a read at report time would reset Electron's CPU window, so
+// the next tick would measure a shorter window than its interval (and a probe whose CPU was left out would still reset it).
+// The memory fields alone are a current reading, yet they come from the same call. A report therefore ends at the last
+// tick, at most one interval earlier; repeating that value or reading without the CPU would not be a measurement.
+//
 // `displays` (the MOBILE name and list shape, spec bundle/traces.md `displays`; it replaces the retired JS-specific
 // `electron_displays`): a bare ARRAY, one entry per display,
 //
@@ -198,6 +204,14 @@ class ThermalStateProducer extends TraceProducerBase {
     // subscribe before the baseline read so the listener is armed first; both run synchronously on the one JS thread, so
     // no change event can fire between them (the order only matters if the read ever becomes asynchronous)
     this.#off = this.tracker.on('thermalState', (e) => this.#publish(e.state));
+    this.#publishCurrent();
+  }
+  // Report time (issue #398): `getCurrentThermalState()` is a synchronous live read, so the series ends with the state in
+  // force now, not the last change event (which may be minutes old). `unknown` / an unreadable state writes nothing.
+  sampleNow(): void {
+    this.#publishCurrent();
+  }
+  #publishCurrent(): void {
     const current = this.tracker.current('thermalState');
     if (current !== undefined) this.#publish(current.state);
   }
@@ -207,6 +221,8 @@ class ThermalStateProducer extends TraceProducerBase {
   }
 }
 
+// `cpu_speed_limit` has NO `sampleNow()` (issue #398): Electron exposes the limit only through the `speed-limit-change` event
+// (no getter), so there is nothing to read at report time; the last reported limit is a past event, not a current reading.
 class CpuSpeedLimitProducer extends TraceProducerBase {
   readonly name = 'cpu_speed_limit';
   #off: (() => void) | undefined;

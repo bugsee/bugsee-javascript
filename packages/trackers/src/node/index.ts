@@ -22,6 +22,7 @@ export {
   type ProcessEnv,
   type ProcessEvents,
   type ProcessMemory,
+  type ProcessProbes,
   type ProcessTimers,
   ProcessTracker,
   type ProcessTrackerEnv,

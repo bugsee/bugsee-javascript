@@ -16,6 +16,11 @@ import {
 // to the two trace names. Emitted every poll and NOT held (`emit`, hold:false): a held value would be re-recorded by
 // the provider for the rest of the session after statfs starts failing (the data dir removed, a dead mount),
 // reporting a disk reading that is no longer true.
+//
+// REPORT-TIME END SAMPLE (issue #398): NONE, deliberately (no `sampleNow()`). `statfs` is read through `fs.promises` on purpose
+// (a synchronous statfs on a dead or hung mount blocks the event loop; the tracker even refuses to start a second read while one
+// hangs), so no fresh reading exists synchronously when a report is frozen, and the tracker keeps no reading across a stale one.
+// Repeating the last poll would be a carried value, so the trace ends at its last poll (at most one 5 s interval before the report).
 
 export type { StatFs } from '@bugsee/trackers/node';
 
