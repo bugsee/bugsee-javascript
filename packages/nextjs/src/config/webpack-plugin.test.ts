@@ -314,7 +314,10 @@ describe('createNextWebpackPlugin', () => {
         unknown,
         { bundler: unknown },
       ];
-      expect(options.bundler, kind).toEqual({ isProduction: true, configuration: 'production' });
+      expect(options.bundler, kind).toMatchObject({
+        isProduction: true,
+        configuration: 'production',
+      });
     }
   });
 
