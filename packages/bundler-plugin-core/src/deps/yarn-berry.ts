@@ -113,9 +113,7 @@ export function parseYarnBerryLockfile(
   }
 
   const lookup = (name: string, range: string): string | undefined =>
-    byDescriptor.get(`${name}@${range}`) ??
-    byDescriptor.get(`${name}@npm:${range}`) ??
-    undefined;
+    byDescriptor.get(`${name}@${range}`) ?? byDescriptor.get(`${name}@npm:${range}`) ?? undefined;
 
   const manifestByDir = new Map(workspaces.map((ws) => [ws.dir, ws.manifest]));
   for (const [key, node] of nodes) {
@@ -129,7 +127,10 @@ export function parseYarnBerryLockfile(
     const kindOf = (name: string): EdgeKind => {
       if (manifest !== undefined) {
         // A workspace entry mixes dependencies and devDependencies: only its manifest can tell them apart.
-        if (manifest.devDependencies?.[name] !== undefined && manifest.dependencies?.[name] === undefined) {
+        if (
+          manifest.devDependencies?.[name] !== undefined &&
+          manifest.dependencies?.[name] === undefined
+        ) {
           return manifest.optionalDependencies?.[name] !== undefined ? 'optional' : 'dev';
         }
         return manifest.optionalDependencies?.[name] !== undefined ? 'optional' : 'prod';

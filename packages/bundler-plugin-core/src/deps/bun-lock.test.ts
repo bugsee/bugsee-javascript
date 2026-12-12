@@ -14,7 +14,12 @@ describe('stripJsonc', () => {
   });
   it('leaves comment-looking text and commas inside strings alone', () => {
     const text = '{ "url": "https://x.com/a//b", "s": "/* not */", "c": "a,}", "e": "q\\"//x", }';
-    expect(JSON.parse(stripJsonc(text))).toEqual({ url: 'https://x.com/a//b', s: '/* not */', c: 'a,}', e: 'q"//x' });
+    expect(JSON.parse(stripJsonc(text))).toEqual({
+      url: 'https://x.com/a//b',
+      s: '/* not */',
+      c: 'a,}',
+      e: 'q"//x',
+    });
   });
   it('a comma before a comment before the closing brace is trailing', () => {
     expect(JSON.parse(stripJsonc('{ "a": 1, // why\n /* and */ }'))).toEqual({ a: 1 });
@@ -30,8 +35,10 @@ describe('stripJsonc', () => {
   });
 });
 
-const lock = (packages: Record<string, unknown>, workspaces: Record<string, unknown> = { '': { name: 'root' } }) =>
-  JSON.stringify({ lockfileVersion: 1, workspaces, packages });
+const lock = (
+  packages: Record<string, unknown>,
+  workspaces: Record<string, unknown> = { '': { name: 'root' } },
+) => JSON.stringify({ lockfileVersion: 1, workspaces, packages });
 
 describe('parseBunLockfile', () => {
   it('rejects what is not a bun.lock', () => {
@@ -88,7 +95,10 @@ describe('parseBunLockfile', () => {
     expect(at('dir')).toMatchObject({ name: 'dir', kind: 'file' });
     expect(at('dir')).not.toHaveProperty('url');
     expect(at('tgz')).toMatchObject({ kind: 'file' });
-    expect(at('remote')).toMatchObject({ kind: 'file', url: 'https://cdn.example.com/remote-1.0.0.tgz' });
+    expect(at('remote')).toMatchObject({
+      kind: 'file',
+      url: 'https://cdn.example.com/remote-1.0.0.tgz',
+    });
     expect(at('linked')).toMatchObject({ name: 'linked', kind: 'link' });
     expect(at('linked')).not.toHaveProperty('version');
     expect(at('@s/ws')).toMatchObject({ name: '@s/ws', kind: 'workspace' });
@@ -131,7 +141,11 @@ describe('parseBunLockfile', () => {
         },
         {
           '': { name: 'root', dependencies: { y: '1' } },
-          'packages/app': { name: '@w/app', dependencies: { '@w/lib': 'workspace:*', x: '^2' }, devDependencies: { y: '1' } },
+          'packages/app': {
+            name: '@w/app',
+            dependencies: { '@w/lib': 'workspace:*', x: '^2' },
+            devDependencies: { y: '1' },
+          },
           'packages/lib': { name: '@w/lib', peerDependencies: { x: '*' } },
         },
       ),

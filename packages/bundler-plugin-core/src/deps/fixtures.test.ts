@@ -7,8 +7,8 @@
 // package managers (git URL spelling, whether a peer is recorded, what a `link:` is called) is asserted apart.
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { collectBuildDependencies } from './index';
 import type { DependencyEntry } from './collect';
+import { collectBuildDependencies } from './index';
 
 const ROOT = join(__dirname, '../../test/fixtures/lockfiles');
 
@@ -50,9 +50,7 @@ const RUNTIME = [
 /** Formats that record a resolved peer make `react` a child of what peers on it. */
 const peerAware = (list: string[]) =>
   list.map((l) =>
-    l.startsWith('* library::react ')
-      ? `${l} <- library::use-sync-external-store`
-      : l,
+    l.startsWith('* library::react ') ? `${l} <- library::use-sync-external-store` : l,
   );
 // the sibling workspace package's own graph (never in a single-package project)
 const MONO = [
@@ -61,7 +59,13 @@ const MONO = [
 ];
 
 const sorted = (l: string[]) =>
-  [...l].sort((a, b) => (a.startsWith('*') === b.startsWith('*') ? a.slice(2).localeCompare(b.slice(2)) : a.startsWith('*') ? -1 : 1));
+  [...l].sort((a, b) =>
+    a.startsWith('*') === b.startsWith('*')
+      ? a.slice(2).localeCompare(b.slice(2))
+      : a.startsWith('*')
+        ? -1
+        : 1,
+  );
 
 describe('registry packages, per lockfile kind (runtime scope)', () => {
   it.each([
@@ -106,7 +110,12 @@ describe('a workspace package builds with its own graph', () => {
     expect(sorted(lines(sidecar.dependencies))).toEqual(sorted(expected));
     // the sibling workspace package is a `project`, direct, with no ecosystem and no version
     const lib = sidecar.dependencies.find((e) => e.name === '@fixture/lib');
-    expect(lib).toMatchObject({ id: 'project::@fixture/lib', type: 'project', direct: true, scope: 'dependencies' });
+    expect(lib).toMatchObject({
+      id: 'project::@fixture/lib',
+      type: 'project',
+      direct: true,
+      scope: 'dependencies',
+    });
     expect(lib).not.toHaveProperty('ecosystem');
     expect(lib).not.toHaveProperty('version');
     // the OTHER workspace package (the app itself) never appears among its own dependencies
@@ -169,10 +178,26 @@ describe('non-registry sources', () => {
   });
 
   it.each([
-    ['npm 6', 'npm6-single', 'git+https://github.com/jonschlinkert/is-windows.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254'],
-    ['pnpm 7', 'pnpm7-single', 'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254'],
-    ['pnpm 8', 'pnpm8-single', 'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254'],
-    ['pnpm 9', 'pnpm9-single', 'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254'],
+    [
+      'npm 6',
+      'npm6-single',
+      'git+https://github.com/jonschlinkert/is-windows.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    ],
+    [
+      'pnpm 7',
+      'pnpm7-single',
+      'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    ],
+    [
+      'pnpm 8',
+      'pnpm8-single',
+      'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    ],
+    [
+      'pnpm 9',
+      'pnpm9-single',
+      'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    ],
     ['yarn 1', 'yarn1-single', 'git+https://github.com/jonschlinkert/is-windows.git#1.0.2'],
     ['yarn 3', 'yarn3-single', 'https://github.com/jonschlinkert/is-windows.git'],
     ['yarn 4', 'yarn4-single', 'https://github.com/jonschlinkert/is-windows.git'],
@@ -195,7 +220,12 @@ describe('non-registry sources', () => {
     const { sidecar } = await collect(dir);
     for (const name of ['local-dir', 'local-tgz']) {
       const entry = sidecar.dependencies.find((e) => e.name === name);
-      expect(entry).toMatchObject({ id: `file::${name}`, type: 'file', direct: true, scope: 'dependencies' });
+      expect(entry).toMatchObject({
+        id: `file::${name}`,
+        type: 'file',
+        direct: true,
+        scope: 'dependencies',
+      });
       expect(entry).not.toHaveProperty('ecosystem');
     }
   });
@@ -219,8 +249,13 @@ describe('non-registry sources', () => {
 
   it('Berry: portal: is a project, exec: a file, and a patched package reports its base version', async () => {
     const { sidecar } = await collect('yarn4-protocols');
-    expect(sidecar.dependencies.find((e) => e.name === 'portaled')).toMatchObject({ type: 'project' });
-    expect(sidecar.dependencies.find((e) => e.name === 'generated')).toMatchObject({ type: 'file', version: '1.0.0' });
+    expect(sidecar.dependencies.find((e) => e.name === 'portaled')).toMatchObject({
+      type: 'project',
+    });
+    expect(sidecar.dependencies.find((e) => e.name === 'generated')).toMatchObject({
+      type: 'file',
+      version: '1.0.0',
+    });
     // debug -> ms 2.1.2 is patched in this project; the entry is still ms 2.1.2 from the registry
     expect(sidecar.dependencies.find((e) => e.id === 'library::ms@2.1.2')).toMatchObject({
       version: '2.1.2',
@@ -292,7 +327,10 @@ describe('aliases, peers, patches', () => {
 
   it('a catalog: specifier resolves to the catalog version', async () => {
     const { sidecar } = await collect('pnpm10-mono', 'runtime', 'packages/app');
-    expect(sidecar.dependencies.find((e) => e.name === '@sindresorhus/is')).toMatchObject({ version: '4.6.0', direct: true });
+    expect(sidecar.dependencies.find((e) => e.name === '@sindresorhus/is')).toMatchObject({
+      version: '4.6.0',
+      direct: true,
+    });
   });
 });
 

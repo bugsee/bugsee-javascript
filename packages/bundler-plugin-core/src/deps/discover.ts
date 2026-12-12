@@ -101,7 +101,11 @@ export async function discoverLockfile(
         managerOfField(rootField) ??
         managerOfAgent(env.npm_config_user_agent);
       const picked = present.find((entry) => entry.manager === wanted) ?? present[0];
-      const choice: LockfileChoice = { manager: (picked as (typeof present)[number]).manager, file: (picked as (typeof present)[number]).file, dir };
+      const choice: LockfileChoice = {
+        manager: (picked as (typeof present)[number]).manager,
+        file: (picked as (typeof present)[number]).file,
+        dir,
+      };
       if (present.length > 1 && !present.some((entry) => entry.manager === wanted)) {
         choice.ambiguity = {
           chosen: choice.file,
@@ -125,13 +129,20 @@ function workspacePatterns(manifest: Manifest): string[] {
   const ws = manifest.workspaces;
   const list = Array.isArray(ws)
     ? ws
-    : typeof ws === 'object' && ws !== null && Array.isArray((ws as { packages?: unknown }).packages)
-      ? ((ws as { packages: unknown[] }).packages)
+    : typeof ws === 'object' &&
+        ws !== null &&
+        Array.isArray((ws as { packages?: unknown }).packages)
+      ? (ws as { packages: unknown[] }).packages
       : [];
   return list.filter((p): p is string => typeof p === 'string' && !p.startsWith('!'));
 }
 
-async function expand(root: string, segments: string[], prefix: string, out: string[]): Promise<void> {
+async function expand(
+  root: string,
+  segments: string[],
+  prefix: string,
+  out: string[],
+): Promise<void> {
   const [head, ...rest] = segments;
   if (head === undefined) {
     out.push(prefix);
@@ -160,7 +171,10 @@ async function subdirs(dir: string): Promise<string[]> {
   try {
     const entries = await readdir(dir, { withFileTypes: true });
     return entries
-      .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
+      .filter(
+        (entry) =>
+          entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'),
+      )
       .map((entry) => entry.name)
       .sort();
   } catch {

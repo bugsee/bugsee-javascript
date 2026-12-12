@@ -12,7 +12,13 @@
 // is not part of the package's version, so it is stripped for the wire and two nodes that differ only by it
 // become one entry (the collector merges them).
 import { parse } from 'yaml';
-import { LockfileError, type EdgeKind, type LockNode, type NodeKind, type ParsedLockfile } from './model';
+import {
+  type EdgeKind,
+  LockfileError,
+  type LockNode,
+  type NodeKind,
+  type ParsedLockfile,
+} from './model';
 import { posixDir, redactUrl } from './spec';
 
 type Rec = Record<string, unknown>;
@@ -33,7 +39,9 @@ function stripSuffix(version: string): string {
 
 /** Does this reference name a non-registry source on its own (file / link / git / tarball)? */
 function isSourceRef(ref: string): boolean {
-  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:)/.test(ref);
+  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:)/.test(
+    ref,
+  );
 }
 
 function kindOfSource(ref: string, resolution: Rec | undefined): NodeKind {
@@ -41,8 +49,15 @@ function kindOfSource(ref: string, resolution: Rec | undefined): NodeKind {
     return 'file';
   }
   const tarball = str(resolution?.tarball) ?? '';
-  const isGitHost = /(^|\/\/)(codeload\.github\.com|github\.com|gitlab\.com|bitbucket\.org)\b/.test(ref + tarball);
-  if (str(resolution?.type) === 'git' || str(resolution?.repo) !== undefined || ref.startsWith('git') || isGitHost) {
+  const isGitHost = /(^|\/\/)(codeload\.github\.com|github\.com|gitlab\.com|bitbucket\.org)\b/.test(
+    ref + tarball,
+  );
+  if (
+    str(resolution?.type) === 'git' ||
+    str(resolution?.repo) !== undefined ||
+    ref.startsWith('git') ||
+    isGitHost
+  ) {
     return 'git';
   }
   return 'file';
@@ -146,7 +161,8 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     }
     // The metadata key has no peer / patch suffix.
     const { name, ref } = canon(rawKey);
-    const meta = packages[`${name ?? ''}@${isSourceRef(ref) ? ref : stripSuffix(ref)}`] ?? packages[rawKey];
+    const meta =
+      packages[`${name ?? ''}@${isSourceRef(ref) ? ref : stripSuffix(ref)}`] ?? packages[rawKey];
     return isRec(meta) ? meta : {};
   };
 

@@ -64,7 +64,8 @@ snapshots:
   bad-entry@1.0.0: not-a-mapping
 `;
     const parsed = parsePnpmLockfile(text);
-    const direct = (n: string) => parsed.nodes.get(parsed.resolveDirect('packages/app', n, '') as string);
+    const direct = (n: string) =>
+      parsed.nodes.get(parsed.resolveDirect('packages/app', n, '') as string);
 
     it('an alias names the real package; a peer / patch suffix leaves the version alone', () => {
       expect(direct('aliased')).toMatchObject({ name: 'real', version: '1.0.0', kind: 'registry' });
@@ -90,20 +91,31 @@ snapshots:
         ['dev', 'importer:packages/app'],
       ]);
       // the workspace graph may point back (a cycle): the app resolves to the same node
-      expect(parsed.nodes.get('importer:packages/app')).toMatchObject({ name: 'app-back', kind: 'workspace' });
+      expect(parsed.nodes.get('importer:packages/app')).toMatchObject({
+        name: 'app-back',
+        kind: 'workspace',
+      });
       expect(direct('@w/ghost')).toMatchObject({ name: '@w/ghost', kind: 'link' });
     });
 
     it('git / file / tarball references carry their kind, URL and version', () => {
       expect(parsed.resolveDirect('', 'x', '')).toBeUndefined();
       const refs = parsePnpmLockfile(
-        text.replace("      gone: { specifier: '1.0.0', version: '9.9.9' }", `      git-dep: { specifier: 'x', version: 'https://codeload.github.com/o/r/tar.gz/abc123' }
+        text.replace(
+          "      gone: { specifier: '1.0.0', version: '9.9.9' }",
+          `      git-dep: { specifier: 'x', version: 'https://codeload.github.com/o/r/tar.gz/abc123' }
       dir: { specifier: 'x', version: 'file:vendor/dir' }
       tgz: { specifier: 'x', version: 'file:vendor/tgz-1.0.0.tgz' }
-      remote: { specifier: 'x', version: 'https://cdn.example.com/remote-1.0.0.tgz' }`),
+      remote: { specifier: 'x', version: 'https://cdn.example.com/remote-1.0.0.tgz' }`,
+        ),
       );
       const at = (n: string) => refs.nodes.get(refs.resolveDirect('packages/app', n, '') as string);
-      expect(at('git-dep')).toMatchObject({ name: 'git-dep', version: '2.0.0', kind: 'git', url: 'https://codeload.github.com/o/r/tar.gz/abc123' });
+      expect(at('git-dep')).toMatchObject({
+        name: 'git-dep',
+        version: '2.0.0',
+        kind: 'git',
+        url: 'https://codeload.github.com/o/r/tar.gz/abc123',
+      });
       expect(at('dir')).toMatchObject({ name: 'dir', kind: 'file' });
       expect(at('dir')).not.toHaveProperty('version');
       expect(at('tgz')).toMatchObject({ kind: 'file', version: '1.0.0' });
