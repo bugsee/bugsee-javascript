@@ -244,7 +244,7 @@ export async function registerJsBuild(
       }
       notice(
         unsupported
-          ? 'the installed bugsee-cli does not support --deps; the build is registered without its dependency list. Update @bugsee/cli.'
+          ? 'the installed bugsee-cli does not support --deps; registering the build without its dependency list. Update @bugsee/cli.'
           : `the dependency list could not be uploaded (${String(error)}${error instanceof BugseeCliError ? `: ${error.stderr.trim()}` : ''}); registering the build without it.`,
       );
       await writeFile(payloadPath, JSON.stringify(payload));

@@ -188,9 +188,13 @@ function resolveDependencies(
     (Number.isFinite(maxEnv) && env.BUGSEE_DEPENDENCIES_MAX_COUNT?.trim() ? maxEnv : undefined);
   return {
     enabled: o.enabled ?? boolFromEnv(env.BUGSEE_DEPENDENCIES_ENABLED) ?? true,
+    // Untyped config can say anything: only the two known scopes are honoured, else the next source.
     scope:
-      o.scope ??
-      (scopeEnv === 'runtime' || scopeEnv === 'all' ? scopeEnv : DEFAULT_DEPENDENCIES_SCOPE),
+      o.scope === 'runtime' || o.scope === 'all'
+        ? o.scope
+        : scopeEnv === 'runtime' || scopeEnv === 'all'
+          ? scopeEnv
+          : DEFAULT_DEPENDENCIES_SCOPE,
     maxCount: Number.isFinite(maxCount)
       ? Math.max(0, Math.trunc(maxCount as number))
       : DEFAULT_DEPENDENCIES_MAX_COUNT,

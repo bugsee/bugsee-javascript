@@ -1134,6 +1134,12 @@ describe('resolvePluginOptions — dependencies', () => {
     ).toMatchObject({ enabled: true, maxCount: 3 });
   });
 
+  it('ignores an unknown scope from untyped config, falling back to the environment, then the default', () => {
+    const bad = { scope: 'dev' } as unknown as { scope: 'all' };
+    expect(dep({ dependencies: bad }).scope).toBe('runtime');
+    expect(dep({ dependencies: bad }, { BUGSEE_DEPENDENCIES_SCOPE: 'all' }).scope).toBe('all');
+  });
+
   it('ignores an unrecognised environment value rather than guessing', () => {
     expect(
       dep(
