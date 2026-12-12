@@ -80,6 +80,9 @@ describe('parseBunLockfile', () => {
         gitplus: ['gitplus@git+https://tok:en@host/o/r.git#abc', {}, 'k', 'sha'],
         dir: ['dir@file:local-dir', {}],
         tgz: ['tgz@../../vendor/tgz-1.0.0.tgz', {}, 'sha'],
+        vendored: ['vendored@vendor/v.tgz', {}, 'sha'],
+        rootTgz: ['rootTgz@t.tgz', {}, 'sha'],
+        deepTgz: ['deepTgz@a/b/u.tgz', {}, 'sha'],
         remote: ['remote@https://u:p@cdn.example.com/remote-1.0.0.tgz', {}, 'sha'],
         linked: ['target@link:./target', {}],
         '@s/ws': ['@s/ws@workspace:packages/ws'],
@@ -95,6 +98,11 @@ describe('parseBunLockfile', () => {
     expect(at('dir')).toMatchObject({ name: 'dir', kind: 'file' });
     expect(at('dir')).not.toHaveProperty('url');
     expect(at('tgz')).toMatchObject({ kind: 'file' });
+    // Bun drops `file:` and a leading `./` from a tarball path: none of these is a registry package or a git repo
+    for (const name of ['vendored', 'rootTgz', 'deepTgz']) {
+      expect(at(name), name).toMatchObject({ kind: 'file' });
+      expect(at(name), name).not.toHaveProperty('version');
+    }
     expect(at('remote')).toMatchObject({
       kind: 'file',
       url: 'https://cdn.example.com/remote-1.0.0.tgz',

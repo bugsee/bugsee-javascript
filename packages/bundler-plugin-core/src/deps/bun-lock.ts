@@ -14,7 +14,7 @@ import {
   type NodeKind,
   type ParsedLockfile,
 } from './model';
-import { classifySource, isFileSpec, posixDir, redactUrl } from './spec';
+import { classifySource, posixDir, redactUrl } from './spec';
 
 type Rec = Record<string, unknown>;
 
@@ -157,8 +157,15 @@ export function parseBunLockfile(text: string): ParsedLockfile {
       kind = 'link';
       version = undefined;
     } else {
+      // A registry tuple is `[locator, "<registry>", meta, integrity]`; every other source has an object (or
+      // nothing) second. Bun also drops `file:` and a leading `./` from a tarball path (`t@vendor/t.tgz`,
+      // `t@t.tgz`), so the shape of the tuple, not the spelling of the reference, tells them apart.
       const source =
-        classifySource(ref) ?? (isFileSpec(ref) ? { kind: 'file' as const } : undefined);
+        typeof tuple[1] === 'string' || ref === ''
+          ? undefined
+          : /^[^:]*\.(?:tgz|tar\.gz|tar)$/i.test(ref)
+            ? { kind: 'file' as const } // a bare path would otherwise read as npm's `owner/repo` git shorthand
+            : (classifySource(ref) ?? { kind: 'file' as const });
       if (source !== undefined) {
         kind = source.kind;
         version = undefined;

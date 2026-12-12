@@ -201,7 +201,7 @@ export function parseYarnClassicLockfile(
     ];
     for (const [kind, deps] of sections) {
       for (const [name, range] of Object.entries(deps ?? {})) {
-        const target = resolveIn(name, range);
+        const target = resolveIn(name, range, ws.dir || '.');
         if (target !== undefined) {
           node.edges.push({ kind, target });
         }
