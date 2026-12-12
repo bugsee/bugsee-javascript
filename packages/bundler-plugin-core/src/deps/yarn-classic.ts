@@ -11,6 +11,7 @@
 // A descriptor is `name@range`. The lockfile has no notion of workspaces, importers or dev/prod: the built
 // package's manifest says which descriptors are direct, and WORKSPACE packages (absent from the file) come
 // from `WorkspacePackage`s the caller discovered.
+import { posix } from 'node:path';
 import {
   type EdgeKind,
   LockfileError,
@@ -132,8 +133,33 @@ export function parseYarnClassicLockfile(
     pending.push({ node, block });
   }
 
-  const resolveDescriptor = (name: string, range: string): string | undefined =>
-    byDescriptor.get(`${name}@${range}`);
+  // Yarn 1 rewrites a `file:`/`link:` path in a workspace package's manifest to be relative to the lockfile
+  // root (`file:../../x` in packages/app is `file:x` in yarn.lock), and Bun prints a link under its target's name.
+  const resolvePath = (name: string, range: string, importerDir: string): string | undefined => {
+    const match = /^(file|link|portal):(.*)$/.exec(range);
+    if (match === null) {
+      return undefined;
+    }
+    const [, protocol, path = ''] = match;
+    const rel = posix.normalize(posix.join(importerDir, path));
+    const spelled = [rel, `./${rel}`, path];
+    for (const candidate of spelled) {
+      const hit = byDescriptor.get(`${name}@${protocol}:${candidate}`);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+    for (const candidate of spelled) {
+      for (const [descriptor, key] of byDescriptor) {
+        if (descriptor.endsWith(`@${protocol}:${candidate}`)) {
+          return key;
+        }
+      }
+    }
+    return undefined;
+  };
+  const resolveDescriptor = (name: string, range: string, importerDir = '.'): string | undefined =>
+    byDescriptor.get(`${name}@${range}`) ?? resolvePath(name, range, importerDir);
 
   for (const { node, block } of pending) {
     const groups: Array<[EdgeKind, Map<string, string>]> = [
@@ -162,8 +188,9 @@ export function parseYarnClassicLockfile(
     };
     nodes.set(node.key, node);
   }
-  const resolveIn = (name: string, range: string): string | undefined =>
-    resolveDescriptor(name, range) ?? (workspaceByName.has(name) ? workspaceKey(name) : undefined);
+  const resolveIn = (name: string, range: string, importerDir = '.'): string | undefined =>
+    resolveDescriptor(name, range, importerDir) ??
+    (workspaceByName.has(name) ? workspaceKey(name) : undefined);
   for (const ws of workspaces) {
     const node = nodes.get(workspaceKey(ws.name)) as LockNode;
     const sections: Array<[EdgeKind, Record<string, string> | undefined]> = [
@@ -185,6 +212,6 @@ export function parseYarnClassicLockfile(
   return {
     manager: 'yarn',
     nodes,
-    resolveDirect: (_importerDir, name, range) => resolveIn(name, range),
+    resolveDirect: (importerDir, name, range) => resolveIn(name, range, importerDir || '.'),
   };
 }

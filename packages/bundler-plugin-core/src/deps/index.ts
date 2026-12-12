@@ -90,8 +90,14 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
       let printed: string;
       try {
         printed = await (input.runBun ?? defaultRunBun)(lock.dir);
-      } catch {
-        return { collected: false, reason: bunLockbWithoutBun(lock.file) };
+      } catch (error) {
+        const missing = (error as { code?: unknown }).code === 'ENOENT';
+        return {
+          collected: false,
+          reason: missing
+            ? bunLockbWithoutBun(lock.file)
+            : `\`bun bun.lockb\` failed for ${lock.file}: ${String(error)}`,
+        };
       }
       parsed = parseYarnClassicLockfile(printed, await workspaces());
     } else {
@@ -129,7 +135,7 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
     Object.keys(manifest.dependencies ?? {}).length +
     Object.keys(manifest.optionalDependencies ?? {}).length +
     (input.scope === 'all' ? Object.keys(manifest.devDependencies ?? {}).length : 0);
-  if (entries.length === 0 && declared > 0) {
+  if (entries.length === 0 && !truncated && declared > 0) {
     return {
       collected: false,
       reason: `${lock.file} does not list any dependency this package declares (is the lockfile out of date?)`,
