@@ -376,6 +376,30 @@ describe('collectDependencies', () => {
     expect(entries.filter((e) => e.name === 'shared')).toHaveLength(1);
   });
 
+  it('file sources that differ by a resource-selecting query stay apart, but not by credentials alone', () => {
+    const file = (url: string) => ({ name: 'tool', version: '1.0.0', kind: 'file' as const, url });
+    const l = lock(
+      {
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'one'],
+            ['prod', 'two'],
+            ['prod', 'one-again'],
+          ],
+        },
+        one: file('https://a.example/download?id=one'),
+        two: file('https://a.example/download?id=two'),
+        'one-again': file('https://u:SECRET@a.example/download?id=one'),
+      },
+      (name) => ({ top: 'top' })[name],
+    );
+    const { entries } = collectDependencies(l, '', { dependencies: { top: '1' } }, RUNTIME);
+    expect(entries.filter((e) => e.name === 'tool')).toHaveLength(2);
+    expect(JSON.stringify(entries)).not.toMatch(/SECRET|id=/);
+  });
+
   it('maps node kinds onto wire types, ecosystem, version and url', () => {
     const l = lock({
       reg: { name: 'reg', version: '1.0.0' },

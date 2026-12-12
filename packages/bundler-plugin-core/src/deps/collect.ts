@@ -139,8 +139,14 @@ export function collectDependencies(
   // Nodes the lockfile keeps apart but that are ONE package on the wire (pnpm lists a package once per peer
   // resolution, and once more when patched) are merged. Workspace and link nodes are their own identity.
   // The source WITHOUT credentials (and with its pinned commit), so copies that differ only in a token merge.
+  // A git source is identified by repository + commit; any other source URL (a tarball) by everything but its userinfo,
+  // since its query can select the resource (`?id=one`). Neither is emitted from here, only compared.
   const sourceIdentity = (node: LockNode): string =>
-    node.url === undefined ? '' : `${redactUrl(node.url) ?? ''}#${gitCommit(node.url) ?? ''}`;
+    node.url === undefined
+      ? ''
+      : node.kind === 'git'
+        ? `${redactUrl(node.url) ?? ''}#${gitCommit(node.url) ?? ''}`
+        : node.url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
   const groupKey = (node: LockNode): string =>
     node.kind === 'workspace' || node.kind === 'link'
       ? `${node.kind}|${node.key}`
