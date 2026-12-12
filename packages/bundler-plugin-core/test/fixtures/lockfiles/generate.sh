@@ -87,4 +87,40 @@ printf '[install]\nsaveTextLockfile = false\n' >"$OUT/bun-lockb/bunfig.toml"
 run bun-lockb bun install --ignore-scripts
 (cd "$OUT/bun-lockb" && bun bun.lockb >bun-lockb-output.txt)
 
+# Credential corpus (cred-*): the -mono project plus a tarball URL carrying `deploy:<fake token>@` userinfo and a
+# package from a token-authenticated private registry, both served by cred-server.mjs on 127.0.0.1:47123. The
+# lockfiles keep the token on purpose: credential-corpus.test.ts proves it never reaches the dependency list.
+CRED=FAKE-TOKEN-0123456789
+mkdir -p "$OUT/cred-srv/p"
+for n in priv tb; do
+  rm -rf "$OUT/cred-srv/p"; mkdir -p "$OUT/cred-srv/p/package"
+  printf '{"name":"%s","version":"1.0.0"}\n' "$([ $n = priv ] && echo @private/priv || echo tb)" >"$OUT/cred-srv/p/package/package.json"
+  tar --format ustar -czf "$OUT/cred-srv/$n-1.0.0.tgz" -C "$OUT/cred-srv/p" package
+done
+node "$HERE/cred-server.mjs" "$OUT/cred-srv" & CRED_PID=$!
+sleep 1
+cmk() { node "$HERE/project.mjs" "$OUT/$1" mono "$2" --cred "${@:3}"; }
+cnpmrc() { printf '@private:registry=http://127.0.0.1:47123/\n//127.0.0.1:47123/:_authToken=%s\n' "$CRED" >"$OUT/$1/.npmrc"; }
+cmk cred-npm11 npm; cnpmrc cred-npm11
+run cred-npm11 npx -y npm@11 install --ignore-scripts --no-audit --no-fund
+for v in 8 9 10; do
+  cmk "cred-pnpm$v" workspace --link --no-workspaces
+  printf 'packages:\n  - packages/*\n' >"$OUT/cred-pnpm$v/pnpm-workspace.yaml"; cnpmrc "cred-pnpm$v"
+  run "cred-pnpm$v" npx -y "pnpm@$v" install --ignore-scripts
+done
+cmk cred-yarn1 yarn1 --link; cnpmrc cred-yarn1
+run cred-yarn1 npx -y yarn@1 install --ignore-scripts --non-interactive
+cmk cred-yarn4 workspace --link --pm=yarn@4.9.2
+printf 'nodeLinker: node-modules\nunsafeHttpWhitelist: ["127.0.0.1"]\nnpmScopes:\n  private:\n    npmRegistryServer: "http://127.0.0.1:47123"\n    npmAuthToken: %s\n' "$CRED" >"$OUT/cred-yarn4/.yarnrc.yml"
+touch "$OUT/cred-yarn4/yarn.lock"
+run cred-yarn4 corepack yarn install --mode=skip-build
+cmk cred-bun workspace --link
+printf '[install.scopes]\n"@private" = { token = "%s", url = "http://127.0.0.1:47123/" }\n' "$CRED" >"$OUT/cred-bun/bunfig.toml"
+run cred-bun bun install --ignore-scripts
+cmk cred-bunlockb workspace --link
+printf '[install]\nsaveTextLockfile = false\n[install.scopes]\n"@private" = { token = "%s", url = "http://127.0.0.1:47123/" }\n' "$CRED" >"$OUT/cred-bunlockb/bunfig.toml"
+run cred-bunlockb bun install --ignore-scripts
+(cd "$OUT/cred-bunlockb" && bun bun.lockb >bun-lockb-output.txt)
+kill "$CRED_PID" 2>/dev/null
+
 echo "done: $OUT (copy the manifests and lockfiles of the cases you want over the committed ones)"

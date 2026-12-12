@@ -1,0 +1,13 @@
+{
+  "name": "@fixture/lib",
+  "version": "2.0.0",
+  "dependencies": {
+    "p-limit": "3.1.0"
+  },
+  "peerDependencies": {
+    "is-plain-obj": "^3.0.0"
+  },
+  "devDependencies": {
+    "is-plain-obj": "3.0.0"
+  }
+}

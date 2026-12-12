@@ -47,6 +47,11 @@ const app = {
     ...(link ? { linked: `link:${rel}/local-dir` } : {}),
     ...(flags.includes('--portal') ? { portaled: `portal:${rel}/local-dir`, generated: `exec:${rel}/gen.js` } : {}),
     ...(shape === 'mono' ? { '@fixture/lib': ws } : {}),
+    // --cred: a tarball URL carrying credentials, and a package from a private (token-authenticated) registry,
+    // both served by cred-server.mjs with a fake token
+    ...(flags.includes('--cred')
+      ? { tb: 'http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz', '@private/priv': '1.0.0' }
+      : {}),
   },
   devDependencies: { 'is-number': '7.0.0' },
   optionalDependencies: { 'ansi-regex': '5.0.1' },

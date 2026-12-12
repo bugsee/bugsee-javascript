@@ -1,0 +1,4 @@
+[install]
+saveTextLockfile = false
+[install.scopes]
+"@private" = { token = "FAKE-TOKEN-0123456789", url = "http://127.0.0.1:47123/" }
