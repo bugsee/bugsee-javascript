@@ -242,3 +242,5 @@ without it. Known limitations and follow-ups:
 - Marking which packages are actually in the bundle (via the module graph) is not done; the list is the lockfile graph.
 - The worker's diff identity is `(type, group, name)`, so two versions of one package collide in a build diff.
 - The viewer has no npm scope descriptions (its fallback says "Gradle configuration").
+- A package nested in a repository but not a workspace member is read from the nearest (root) lockfile without a warning (pnpm alone refuses it).
+- Registry tarballs whose URL lacks `/-/` (GitHub Packages, URLs with a query) are typed `file` for npm, Yarn 1 and `bun.lockb`, so they are not scanned.

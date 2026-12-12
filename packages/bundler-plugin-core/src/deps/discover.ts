@@ -45,16 +45,25 @@ export async function readManifest(dir: string): Promise<Manifest | undefined> {
   }
 }
 
-/** The nearest directory at or above `from` that has a package.json: the package being built. */
+/**
+ * The nearest directory at or above `from` with a NAMED package.json: the package being built. A nameless one
+ * is a marker (`{"type":"module"}` written into `dist/`), the same rule `findPackageName` follows; when no
+ * ancestor is named, the nearest of any kind.
+ */
 export async function findPackageDir(from: string): Promise<string | undefined> {
   let dir = resolve(from);
+  let nearest: string | undefined;
   for (;;) {
     if (await exists(join(dir, 'package.json'))) {
-      return dir;
+      nearest ??= dir;
+      const name = (await readManifest(dir))?.name;
+      if (typeof name === 'string' && name !== '') {
+        return dir;
+      }
     }
     const parent = dirname(dir);
     if (parent === dir) {
-      return undefined;
+      return nearest;
     }
     dir = parent;
   }
