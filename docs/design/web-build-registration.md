@@ -215,7 +215,7 @@ Chosen by reading the consumers, not by analogy with Maven:
   VERBATIM and ignores `group`. So the scope stays inside `name` (`@angular/core`), `group` is always `''`, and
   `ecosystem` is `'npm'`. `src/deps/osv-contract.test.ts` mirrors that function and asserts the exact OSV name for a scoped
   and an unscoped package.
-- `id` is `library::<name>`; `@<version>` is appended only when the same name appears at several versions.
+- `id` is `<type>::<name>` (`library::@scope/name`; `project::`, `file::` likewise); `@<version>` is appended only when the same name appears at several versions.
 - `type`: registry packages are `library`; workspace packages and `link:`/`portal:` are `project` (no version); `file:`,
   tarball and `exec:` are `file`; git dependencies are `library` without an ecosystem (OSV cannot resolve them), with a
   credential-redacted `url`.

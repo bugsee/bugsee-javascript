@@ -139,6 +139,21 @@ describe('a workspace package builds with its own graph', () => {
     expect(sidecar.dependencies.map((e) => e.name)).not.toContain('fixture-root');
   });
 
+  it.each([
+    'npm11-mono',
+    'pnpm9-mono',
+    'yarn4-mono',
+    'bun-mono',
+  ])("`all` scope adds the app's own devDependencies but not a sibling workspace's (%s)", async (dir) => {
+    const { sidecar } = await collect(dir, 'all', 'packages/app');
+    const names = sidecar.dependencies.map((e) => e.name);
+    expect(names).toContain('is-number'); // the app's own devDependency
+    // nothing from a sibling workspace is marked as the APP's devDependency
+    expect(
+      sidecar.dependencies.filter((e) => e.scope === 'devDependencies').map((e) => e.name),
+    ).toEqual(['is-number']);
+  });
+
   it('builds the library package from its own manifest', async () => {
     const { sidecar } = await collect('pnpm9-mono', 'runtime', 'packages/lib');
     expect(lines(sidecar.dependencies)).toEqual([
