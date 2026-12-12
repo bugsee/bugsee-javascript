@@ -11,7 +11,7 @@
 // `name@version[suffix]` text first. The suffix — peer resolutions `(react@18)` / `_react@18` and patch hashes —
 // is not part of the package's version, so it is stripped for the wire and two nodes that differ only by it
 // become one entry (the collector merges them).
-import { parse } from 'yaml';
+import { parseAllDocuments } from 'yaml';
 import {
   type EdgeKind,
   LockfileError,
@@ -94,7 +94,16 @@ function readImporter(record: Rec): Importer {
 export function parsePnpmLockfile(text: string): ParsedLockfile {
   let doc: unknown;
   try {
-    doc = parse(text);
+    // pnpm 11 writes the environment lockfile of `configDependencies` as a first document; the project's own
+    // lockfile is the last one.
+    doc = parseAllDocuments(text)
+      .map((document) => {
+        if (document.errors.length > 0) {
+          throw document.errors[0];
+        }
+        return document.toJS() as unknown;
+      })
+      .pop();
   } catch (error) {
     throw new LockfileError(`not valid YAML: ${(error as Error).message}`);
   }

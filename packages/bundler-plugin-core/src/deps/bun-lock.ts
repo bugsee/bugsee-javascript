@@ -132,7 +132,7 @@ export function parseBunLockfile(text: string): ParsedLockfile {
   }
 
   const find = (from: string, name: string): string | undefined =>
-    candidates(from, name).find((candidate) => packages[candidate] !== undefined);
+    candidates(from, name).find((candidate) => Object.hasOwn(packages, candidate));
 
   const build = (key: string): LockNode | undefined => {
     const cached = nodes.get(key);

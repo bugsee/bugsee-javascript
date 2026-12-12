@@ -9,6 +9,43 @@ describe('parsePnpmLockfile', () => {
     expect(() => parsePnpmLockfile('packages: {}')).toThrow(/no lockfileVersion/);
   });
 
+  it("reads the project lockfile that follows pnpm 11's configDependencies document", () => {
+    const text = `---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies:
+      is-odd:
+        specifier: 3.0.1
+        version: 3.0.1
+
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      ms:
+        specifier: 2.1.2
+        version: 2.1.2
+
+packages:
+
+  ms@2.1.2:
+    resolution: {integrity: sha512-x}
+
+snapshots:
+
+  ms@2.1.2: {}
+`;
+    const parsed = parsePnpmLockfile(text);
+    const key = parsed.resolveDirect('', 'ms', '2.1.2') as string;
+    expect(parsed.nodes.get(key)).toMatchObject({ name: 'ms', version: '2.1.2' });
+  });
+
   describe('9.0', () => {
     const text = `
 lockfileVersion: '9.0'

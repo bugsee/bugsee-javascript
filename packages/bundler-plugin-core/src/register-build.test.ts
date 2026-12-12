@@ -494,32 +494,56 @@ describe('registerJsBuild', () => {
         expect(result.registered && result.payload).not.toHaveProperty('dependencies_summary');
       });
 
-      it('a failure whose message merely echoes --deps (auth, network, a timeout) is not retried', async () => {
+      it('a failed list upload (the CLI registers first, uploads the list second) still registers the build', async () => {
+        const seen: string[][] = [];
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          seen.push(args);
+          if (args.includes('--deps')) {
+            throw new BugseeCliError(
+              'bugsee-cli upload build --deps /x failed (exit 30)',
+              30,
+              'PUT 503',
+            );
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        };
+        const onNotice = vi.fn();
+        const result = await registerJsBuild(
+          base({ run, dependencies: settings, collectDependencies: collected(), onNotice }),
+        );
+        expect(seen.map((args) => args.includes('--deps'))).toEqual([true, false]);
+        expect(String(onNotice.mock.calls[0]?.[0])).toMatch(
+          /dependency list could not be uploaded.*PUT 503/,
+        );
+        expect(result).toMatchObject({ registered: true });
+      });
+
+      it('when registering without the list fails too, THAT is the failure reported', async () => {
         const run = vi.fn(async () => {
           throw new BugseeCliError(
-            'bugsee-cli upload build --deps /x failed (exit 30)',
+            'bugsee-cli upload build failed (exit 30)',
             30,
             'server said no',
           );
         });
-        const onNotice = vi.fn();
+        const onError = vi.fn();
         const result = await registerJsBuild(
           base({
             run,
             dependencies: settings,
             collectDependencies: collected(),
-            onError: () => undefined,
-            onNotice,
+            onError,
+            onNotice: () => undefined,
           }),
         );
-        expect(run).toHaveBeenCalledOnce();
-        expect(onNotice).not.toHaveBeenCalled();
+        expect(run).toHaveBeenCalledTimes(2);
+        expect(String(onError.mock.calls[0]?.[0])).toMatch(/failed \(exit 30\)/);
         expect(result).toEqual({ registered: false, reason: 'failed' });
       });
 
-      it('any OTHER failure is not retried: it is the registration failing', async () => {
+      it('a timeout is not retried: it would only double the wait', async () => {
         const run = vi.fn(async () => {
-          throw new Error('bugsee-cli exited 30: server said no');
+          throw new Error('bugsee-cli upload build --deps /x timed out after 120000ms');
         });
         const result = await registerJsBuild(
           base({
