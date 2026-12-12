@@ -427,6 +427,19 @@ describe('registerJsBuild', () => {
       expect(calls[0]?.args).toContain('--deps');
     });
 
+    it('a throwing onNotice cannot turn a skipped list into a failed registration', async () => {
+      const result = await registerJsBuild(
+        base({
+          dependencies: settings,
+          onNotice: () => {
+            throw new Error('sink');
+          },
+          collectDependencies: async () => ({ collected: false, reason: 'r' }),
+        }),
+      );
+      expect(result).toMatchObject({ registered: true });
+    });
+
     it('a list whose payload cannot be prepared is skipped, and the build is still registered', async () => {
       const onNotice = vi.fn();
       const inner = await collected()();

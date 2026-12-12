@@ -137,7 +137,7 @@ export interface RegisterJsBuildOptions {
   onError?: (error: unknown) => void;
   /** Where a skipped dependency list is explained (a notice, not a failure). Default: a console warning. */
   onNotice?: (message: string) => void;
-  /** The dependency list: on by default, `runtime` scope. */
+  /** The dependency list; omitted (or `enabled: false`) collects nothing. The plugin entry points resolve it on by default. */
   dependencies?: { enabled: boolean; scope: DependencyScope; maxCount: number };
   /** The user agent of the package manager running the build, when several lockfiles are present. */
   packageManagerAgent?: string;
@@ -283,9 +283,17 @@ export async function registerJsBuild(
  */
 async function collectDeps(
   options: RegisterJsBuildOptions,
-  notice: (message: string) => void,
+  rawNotice: (message: string) => void,
   scratch: string,
 ): Promise<{ summary: DependenciesSummary; path: string } | undefined> {
+  // a throwing sink must not turn a skipped list into a failed registration
+  const notice = (message: string): void => {
+    try {
+      rawNotice(message);
+    } catch {
+      // ignored: reporting a skipped list is best-effort
+    }
+  };
   const settings = options.dependencies;
   if (settings === undefined || !settings.enabled) {
     return undefined;

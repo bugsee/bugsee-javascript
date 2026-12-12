@@ -39,7 +39,7 @@ function stripSuffix(version: string): string {
 
 /** Does this reference name a non-registry source on its own (file / link / git / tarball)? */
 function isSourceRef(ref: string): boolean {
-  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:|[^/@:]+:[^/@]*@)/.test(
+  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:|[^/@:]+:[^/@]*@|@[^/@]*@)/.test(
     ref,
   );
 }

@@ -168,6 +168,21 @@ unquoted@^1:
     expect(parsed.resolveDirect('', 'ghost', 'file:./nowhere')).toBeUndefined();
   });
 
+  it("skips Bun's printed workspace blocks so a directory is never read as a git shorthand", () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}"@x/lib@packages/lib", "@x/lib@workspace:*":\n  version "workspace:packages/lib"\n\n"ui@libs/ui", "ui@workspace:*":\n  version "workspace:libs/ui"\n`,
+      [
+        { name: '@x/lib', dir: 'packages/lib', manifest: {} },
+        { name: 'ui', dir: 'libs/ui', manifest: {} },
+      ],
+    );
+    for (const name of ['@x/lib', 'ui']) {
+      const node = parsed.nodes.get(parsed.resolveDirect('', name, 'workspace:*') as string);
+      expect(node).toMatchObject({ name, kind: 'workspace' });
+      expect(node).not.toHaveProperty('url');
+    }
+  });
+
   describe('workspaces (absent from the lockfile, supplied from the manifests)', () => {
     const ws = (
       name: string,

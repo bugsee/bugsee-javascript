@@ -111,6 +111,14 @@ export function parseYarnClassicLockfile(
       continue;
     }
     const { name: declaredName, range } = splitDescriptor(first);
+    // Bun prints a workspace package as a block too (`"@x/lib@packages/lib", "@x/lib@workspace:*"`): it is built
+    // from its manifest below, and its directory must not be read as a git shorthand.
+    if (
+      block.descriptors.some((d) => splitDescriptor(d).range.startsWith('workspace:')) ||
+      (block.fields.get('version') ?? '').startsWith('workspace:')
+    ) {
+      continue;
+    }
     const alias = parseNpmAlias(range);
     const resolved = block.fields.get('resolved') ?? '';
     const source = classifySource(range) ?? classifyResolved(resolved);
