@@ -138,10 +138,13 @@ export function collectDependencies(
 
   // Nodes the lockfile keeps apart but that are ONE package on the wire (pnpm lists a package once per peer
   // resolution, and once more when patched) are merged. Workspace and link nodes are their own identity.
+  // The source WITHOUT credentials (and with its pinned commit), so copies that differ only in a token merge.
+  const sourceIdentity = (node: LockNode): string =>
+    node.url === undefined ? '' : `${redactUrl(node.url) ?? ''}#${gitCommit(node.url) ?? ''}`;
   const groupKey = (node: LockNode): string =>
     node.kind === 'workspace' || node.kind === 'link'
       ? `${node.kind}|${node.key}`
-      : `${typeOf(node.kind)}|${node.name}|${node.version ?? ''}|${node.url ?? ''}`;
+      : `${typeOf(node.kind)}|${node.name}|${node.version ?? ''}|${sourceIdentity(node)}`;
   const groups = new Map<string, { node: LockNode; keys: string[] }>();
   const groupOfNode = new Map<string, string>();
   for (const node of reached.values()) {
@@ -167,10 +170,15 @@ export function collectDependencies(
   const takenIds = new Set<string>();
   for (const [key, { node }] of groups) {
     const base = baseOf(node);
-    let id = (perBase.get(base) ?? 0) > 1 ? `${base}@${node.version ?? node.key}` : base;
+    // Never a raw lockfile key for a package: Yarn 1 keys hold the whole descriptor, credentials included.
+    const tag =
+      node.kind === 'workspace' || node.kind === 'link'
+        ? node.key
+        : (node.version ?? gitCommit(node.url ?? '') ?? '');
+    let id = (perBase.get(base) ?? 0) > 1 && tag !== '' ? `${base}@${tag}` : base;
     // Two sources of one name can still agree on the version (a registry foo@1.0.0 and a git foo at 1.0.0).
     for (let n = 2; takenIds.has(id); n += 1) {
-      id = `${base}@${node.version ?? node.key}#${n}`;
+      id = `${tag === '' ? base : `${base}@${tag}`}#${n}`;
     }
     takenIds.add(id);
     idOfGroup.set(key, id);

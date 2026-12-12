@@ -292,6 +292,85 @@ describe('collectDependencies', () => {
     expect(JSON.stringify(entries)).not.toMatch(/ss@|token|u:p/);
   });
 
+  it('two git revisions of one name get distinct ids that never carry a raw lockfile key', () => {
+    const l = lock(
+      {
+        'shared@git+https://u:SECRET@h/o/r.git#aaaaaaa': {
+          name: 'shared',
+          kind: 'git',
+          url: 'git+https://u:SECRET@h/o/r.git#aaaaaaa1111111111111111111111111111111',
+        },
+        'shared@git+https://u:SECRET@h/o/r.git#bbbbbbb': {
+          name: 'shared',
+          kind: 'git',
+          url: 'git+https://u:SECRET@h/o/r.git#bbbbbbb2222222222222222222222222222222',
+        },
+        'plain@x': { name: 'plain', kind: 'git', url: 'https://h/p.git' },
+        'plain@y': { name: 'plain', kind: 'git', url: 'https://h/q.git' },
+      },
+      (name) =>
+        ({ shared: 'shared@git+https://u:SECRET@h/o/r.git#aaaaaaa', plain: 'plain@x' })[name],
+    );
+    const withSecond = lock(
+      {
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'shared@git+https://u:SECRET@h/o/r.git#bbbbbbb'],
+            ['prod', 'plain@y'],
+          ],
+        },
+        ...Object.fromEntries(l.nodes),
+      },
+      (name) =>
+        (
+          ({
+            top: 'top',
+            shared: 'shared@git+https://u:SECRET@h/o/r.git#aaaaaaa',
+            plain: 'plain@x',
+          }) as Record<string, string>
+        )[name],
+    );
+    const { entries } = collectDependencies(
+      withSecond,
+      '',
+      { dependencies: { top: '1', shared: '1', plain: '1' } },
+      RUNTIME,
+    );
+    const ids = entries.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(JSON.stringify(entries)).not.toMatch(/SECRET|u:/);
+    expect(
+      entries
+        .filter((e) => e.name === 'shared')
+        .map((e) => e.version)
+        .sort(),
+    ).toEqual(['aaaaaaa1111111111111111111111111111111', 'bbbbbbb2222222222222222222222222222222']);
+  });
+
+  it('copies of one git source that differ only in credentials are ONE entry', () => {
+    const l = lock(
+      {
+        a: {
+          name: 'shared',
+          version: '1.0.0',
+          kind: 'git',
+          url: 'git+https://u:one@h/o/r.git#abc1234',
+        },
+        b: {
+          name: 'shared',
+          version: '1.0.0',
+          kind: 'git',
+          url: 'git+https://u:two@h/o/r.git#abc1234',
+        },
+      },
+      (name) => ({ shared: 'a' })[name],
+    );
+    const { entries } = collectDependencies(l, '', { dependencies: { shared: '1' } }, RUNTIME);
+    expect(entries.filter((e) => e.name === 'shared')).toHaveLength(1);
+  });
+
   it('maps node kinds onto wire types, ecosystem, version and url', () => {
     const l = lock({
       reg: { name: 'reg', version: '1.0.0' },

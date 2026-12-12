@@ -53,7 +53,8 @@ function parseBlocks(text: string): Block[] {
     const line = raw.trim();
     if (indent === 0) {
       if (!line.endsWith(':')) {
-        throw new LockfileError(`unexpected top-level line: ${line.slice(0, 60)}`);
+        // Not the line itself: a descriptor can carry a credentialed URL, and this reaches the build log.
+        throw new LockfileError('unexpected top-level line (no trailing colon)');
       }
       block = {
         descriptors: line

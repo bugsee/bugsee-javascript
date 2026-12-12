@@ -126,6 +126,12 @@ unquoted@^1:
     expect(at('@s/a', '^9')).not.toHaveProperty('version');
   });
 
+  it('a malformed top-level line is reported without quoting it (it may hold a credentialed URL)', () => {
+    expect(() => parseYarnClassicLockfile('gitdep@git+https://u:SECRET@h/r.git#main\n')).toThrow(
+      /unexpected top-level line \(no trailing colon\)$/,
+    );
+  });
+
   it('a header with no descriptor is ignored', () => {
     const parsed = parseYarnClassicLockfile(
       `${HEADER}"":\n  version "1.0.0"\n\na@1:\n  version "2.0.0"\n`,
