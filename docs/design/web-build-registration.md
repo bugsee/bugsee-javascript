@@ -196,7 +196,7 @@ that does not report one leaves the key out instead of sending a bare name.
 | Rollup | `rollup` | `this.meta.rollupVersion` at `buildStart` |
 | webpack | `webpack` | `compiler.webpack.version`; when `@bugsee/webpack-plugin` is loaded into Rspack it reports `rspack` as below |
 | Rspack | `rspack` | `compiler.rspack.rspackVersion` (its `version` is the webpack release it mirrors) |
-| esbuild | `esbuild` | `build.esbuild.version` (the plugin API object, esbuild 0.18+) |
+| esbuild | `esbuild` | `build.esbuild.version` (the plugin API object; older esbuild does not pass it, so no version is sent) |
 | Next.js, webpack | `webpack` | as webpack (Next's own copy); `rspack` under `next-rspack` |
 | Next.js, Turbopack | `turbopack (next <version>)` | Turbopack has no version of its own: it ships inside Next, so the Next version names it. When that form would exceed the 32-character cap (a long canary), it degrades to `turbopack <next version>` |
 | Angular builder | `angular-cli` | the installed `@angular/cli` for the workspace |
