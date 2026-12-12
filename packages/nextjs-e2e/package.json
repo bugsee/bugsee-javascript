@@ -6,7 +6,8 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test:e2e": "vitest run"
+    "test:e2e": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@bugsee/e2e-kit": "workspace:*",
