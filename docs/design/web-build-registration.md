@@ -185,16 +185,16 @@ string beyond its cap, so the values below are built to fit.
 | `machine` | 255 | the CI runner, else the host: the output of `bugsee-cli build-env machine-label`, the same cascade as Android's `BuildMachineResolver` (GitHub Actions, GitLab, Jenkins, CircleCI, Bitrise, TeamCity, generic `CI=true` as `<provider>:<runner>`; otherwise the hostname). Not reimplemented in JS | `github-actions:ubuntu-runner-3` |
 | `plugin_version` | 64 | the version of the `@bugsee` package that ran: the integration's own (`@bugsee/nextjs`, `@bugsee/nuxt`, `@bugsee/angular`), else `@bugsee/bundler-plugin-core` (what `@bugsee/vite-plugin` and `@bugsee/webpack-plugin` re-export) | `0.1.0` |
 | `build_system_version` | 32 | `<bundler> <version>`, from what the bundler itself states (below) | `vite 7.1.3` |
-| `build_sdk_version` | 64 | `<framework> <version>; node <version>`, or just `node <version>` when no framework integration said which. The runtime is `process.versions.node` of the build process | `next 16.0.1; node 22.20.0` |
+| `build_sdk_version` | 64 | `<framework> <version>; node <version>`, or just `node <version>` when no framework integration said which. The runtime is the build process's own: `node <process.versions.node>`, or `bun <version>` under Bun (whose `process.versions.node` is only a compatibility claim) | `next 16.0.1; node 22.20.0` |
 
 `build_system_version` is the name below, a space, and the version the bundler reports about itself. A bundler
 that does not report one leaves the key out instead of sending a bare name.
 
 | bundler | name | where the version comes from |
 | --- | --- | --- |
-| Vite (7 and 8) | `vite` | `this.meta.viteVersion` at `buildStart` |
+| Vite (7 and 8) | `vite` | `this.meta.viteVersion` at `buildStart`. Older Vite does not state it, so those builds send no `build_system_version` |
 | Rollup | `rollup` | `this.meta.rollupVersion` at `buildStart` |
-| webpack | `webpack` | `compiler.webpack.version` |
+| webpack | `webpack` | `compiler.webpack.version`; when `@bugsee/webpack-plugin` is loaded into Rspack it reports `rspack` as below |
 | Rspack | `rspack` | `compiler.rspack.rspackVersion` (its `version` is the webpack release it mirrors) |
 | esbuild | `esbuild` | `build.esbuild.version` (the plugin API object, esbuild 0.18+) |
 | Next.js, webpack | `webpack` | as webpack (Next's own copy); `rspack` under `next-rspack` |

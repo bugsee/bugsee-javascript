@@ -78,6 +78,24 @@ describe('formatBuildSdk', () => {
   });
 });
 
+describe('runtime in build_sdk_version', () => {
+  it('names the runtime it is given', () => {
+    expect(formatBuildSdk(undefined, '1.3.0', 'bun')).toBe('bun 1.3.0');
+  });
+  it('names Bun, not the Node version Bun claims, when running on Bun', async () => {
+    const versions = process.versions as Record<string, string | undefined>;
+    const saved = versions.bun;
+    Object.defineProperty(process.versions, 'bun', { value: '1.3.0', configurable: true });
+    try {
+      const metadata = await resolveBuildMetadata({ context: {}, run: async () => ok('') });
+      expect(metadata?.build_sdk_version).toBe('bun 1.3.0');
+    } finally {
+      if (saved === undefined) delete versions.bun;
+      else Object.defineProperty(process.versions, 'bun', { value: saved, configurable: true });
+    }
+  });
+});
+
 describe('resolveMachineLabel', () => {
   it('asks the CLI, whose cascade is the Android one, and trims its output', async () => {
     const seen: Array<{ args: string[]; options: RunBugseeCliOptions }> = [];
