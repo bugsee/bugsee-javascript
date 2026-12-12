@@ -239,8 +239,10 @@ describe('the Nitro plugin follows the RESOLVED preset', () => {
       const spy = vi.spyOn(mod, 'resolveServerSourceMaps');
       const nuxt = hookableNuxt();
       nuxt.options.rootDir = '/some/app';
+      (nuxt as { _version?: string })._version = '4.1.0';
       setupBugseeModule({ appToken: 'tok', sourceMaps: { disabled: true } }, nuxt);
-      expect(spy).toHaveBeenCalledWith({ disabled: true }, 'tok', '/some/app');
+      // The running Nuxt's version rides along, for `build_metadata`.
+      expect(spy).toHaveBeenCalledWith({ disabled: true }, 'tok', '/some/app', {}, '4.1.0');
       const { nitro, compiled } = hookedNitro();
       nuxt.fire(nitro);
       await expect(compiled[0]?.(nitro)).resolves.toBeUndefined();

@@ -11,7 +11,11 @@
 
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { APP_BUILD_DEFINE, APP_VERSION_DEFINE } from '@bugsee/bundler-plugin-core';
+import {
+  APP_BUILD_DEFINE,
+  APP_VERSION_DEFINE,
+  ownPackageVersion,
+} from '@bugsee/bundler-plugin-core';
 import { type BugseeNextContext, createBugseeContext, type WithBugseeOptions } from './context';
 import { type PostBuildMetadata, runPostBuild } from './post-build';
 import { NO_HOOK_NOTICE, TURBOPACK_SRI_NOTICE } from './sri';
@@ -129,6 +133,9 @@ function extendConfig<C extends NextConfigObject>(
       ...baseContext.resolved,
       ...(typeof definedVersion === 'string' ? { appVersion: definedVersion } : {}),
       ...(typeof definedBuild === 'string' ? { appBuild: definedBuild } : {}),
+      // Build provenance (`build_metadata`): the Next the build ran under, and the @bugsee/nextjs that drove it.
+      framework: { name: 'next', version: nextVersion },
+      pluginVersion: ownPackageVersion('@bugsee/nextjs', import.meta.url),
     },
     ...(sri ? { sri: true } : {}),
     ...(forced ? { forcedMaps: true } : {}),

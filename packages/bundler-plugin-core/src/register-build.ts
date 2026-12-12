@@ -16,6 +16,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { deriveBuildUuid } from './build-id';
+import {
+  type BuildMetadata,
+  type BuildMetadataContext,
+  resolveBuildMetadata,
+} from './build-metadata';
 import { collectDebugIds as defaultCollectDebugIds } from './debug-ids';
 import type { RunFn } from './orchestrate';
 import { type EnvRecord, runBugseeCli } from './run-cli';
@@ -29,7 +34,7 @@ import type { VcsMetadata } from './vcs';
 export type RegisterBuildSetting = 'release' | 'always' | false;
 
 /** What the bundler itself says about this build. Both fields are optional: Rollup says nothing. */
-export interface BundlerBuildContext {
+export interface BundlerBuildContext extends BuildMetadataContext {
   /**
    * The bundler's production signal — Vite's resolved `isProduction`, webpack's
    * `mode === 'production'`. Preferred over NODE_ENV because it is what the bundler actually built:
@@ -104,6 +109,8 @@ export interface JsBuildPayload {
   package_id?: string;
   build_configuration?: string;
   vcs?: VcsMetadata;
+  /** Provenance: the CI machine, plugin / bundler / framework / runtime versions (build-metadata.ts). */
+  build_metadata?: BuildMetadata;
 }
 
 export interface RegisterJsBuildOptions {
@@ -161,6 +168,11 @@ export async function registerJsBuild(
       options.packageId ??
       (await (options.findPackageName ?? findPackageName)(options.projectRoot));
     const configuration = options.bundler.configuration ?? options.env.NODE_ENV;
+    const buildMetadata = await resolveBuildMetadata({
+      context: options.bundler,
+      run: options.run,
+      cwd: options.projectRoot,
+    });
 
     const payload: JsBuildPayload = {
       uuid: deriveBuildUuid(debugIds, {
@@ -178,6 +190,7 @@ export async function registerJsBuild(
         ? { build_configuration: configuration }
         : {}),
       ...(options.vcs !== undefined ? { vcs: options.vcs } : {}),
+      ...(buildMetadata !== undefined ? { build_metadata: buildMetadata } : {}),
     };
 
     // The CLI takes the payload as a FILE. The token is not in it — it travels in the child's
