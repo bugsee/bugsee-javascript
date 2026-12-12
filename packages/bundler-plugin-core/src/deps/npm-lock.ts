@@ -11,14 +11,7 @@ import {
   type NodeKind,
   type ParsedLockfile,
 } from './model';
-import {
-  classifyResolved,
-  classifySource,
-  expandBraces,
-  parseNpmAlias,
-  posixDir,
-  redactUrl,
-} from './spec';
+import { classifyResolved, classifySource, expandBraces, parseNpmAlias, posixDir } from './spec';
 
 interface NpmEntry {
   name?: string;
@@ -202,9 +195,7 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
         : (source?.kind ?? 'registry');
     const url =
       source?.url ??
-      (kind === 'git' && typeof entry.resolved === 'string'
-        ? redactUrl(entry.resolved)
-        : undefined);
+      (kind === 'git' && typeof entry.resolved === 'string' ? entry.resolved : undefined);
     const node: LockNode = {
       key: target,
       name: isWorkspace ? (entry.name ?? name) : name,

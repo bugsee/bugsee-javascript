@@ -2,15 +2,72 @@
 // parsers: the same git URL / tarball URL / `file:` shapes recur across npm, pnpm, Yarn and Bun.
 import type { NodeKind } from './model';
 
-/** Drop `user:password@` from a URL: lockfiles can embed a token (`git+https://x-access-token:…@host/…`). */
-export function redactUrl(url: string): string {
-  // `git@` is the ssh account every host shares, part of the address rather than a credential: kept for ssh only.
-  // A query string can carry a token (`?access_token=…`), and never identifies the repository: dropped.
-  return url
-    .replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@]*)@/i, (all, scheme: string, user: string) =>
-      user === 'git' && /^(?:git\+)?ssh:/i.test(scheme) ? all : scheme,
-    )
-    .replace(/\?[^#]*/, '');
+/**
+ * What may leave the machine of a dependency's source URL: scheme, host, port, path. Never userinfo, query or fragment.
+ * The same rule as `sanitize_dep_url` in bugsee-cli (src/cli/ios_deps.rs) and the iOS port, with the same test cases:
+ *
+ * - userinfo is everything up to the LAST `@` of the string (a password can itself contain `@` or `/`);
+ * - the query and fragment are dropped;
+ * - an `@` AFTER the first `?`/`#` is ambiguous (userinfo or part of a query): the URL is omitted, the entry kept;
+ * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo` (the user is dropped too).
+ *
+ * npm's hosting shorthands (`github:owner/repo#ref`) name no host to normalise, so they keep their spelling, minus
+ * the fragment.
+ */
+export function redactUrl(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  const split = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/s.exec(trimmed);
+  const scheme = split?.[1];
+  const rest0 = split?.[2] ?? trimmed;
+  const marker = rest0.search(/[#?]/);
+  const at = rest0.lastIndexOf('@');
+  if (marker >= 0 && at >= 0 && marker < at) {
+    return undefined;
+  }
+  let rest = at >= 0 ? rest0.slice(at + 1) : rest0;
+  const cut = rest.search(/[#?]/);
+  rest = cut >= 0 ? rest.slice(0, cut) : rest;
+
+  let out: string;
+  if (scheme !== undefined) {
+    if (scheme.toLowerCase() === 'file') {
+      out = `${scheme}://${rest}`;
+    } else if (rest === '') {
+      return undefined;
+    } else {
+      out = `${scheme}://${rest}`;
+    }
+  } else if (/^(?:github|gitlab|bitbucket|gist):/i.test(rest)) {
+    out = rest;
+  } else {
+    out = scpToSsh(rest);
+  }
+  return out === '' ? undefined : out;
+}
+
+function scpToSsh(value: string): string {
+  if (/^[A-Za-z]:(?:[\\/]|$)/.test(value)) {
+    return value; // a Windows drive path
+  }
+  const headEnd = value.indexOf('/') < 0 ? value.length : value.indexOf('/');
+  let colon = -1;
+  if (value.startsWith('[')) {
+    const close = value.indexOf(']');
+    colon = close >= 0 && value[close + 1] === ':' ? close + 1 : -1;
+  } else {
+    colon = value.slice(0, headEnd).indexOf(':');
+  }
+  if (colon < 0) {
+    return value;
+  }
+  const host = value.slice(0, colon);
+  const path = value.slice(colon + 1);
+  return path.startsWith('/') ? `ssh://${host}${path}` : `ssh://${host}/${path}`;
+}
+
+/** The commit a git source is pinned to (`…#<40 hex>`, Berry's `#commit=<hex>`), kept in `version` since the URL drops it. */
+export function gitCommit(raw: string): string | undefined {
+  return /#(?:commit=)?([0-9a-f]{7,40})$/i.exec(raw.trim())?.[1];
 }
 
 /** `packages/{app,lib}` -> `packages/app`, `packages/lib` (nested braces too): the glob syntax of `workspaces`. */
@@ -69,10 +126,10 @@ export function isRemoteTarball(spec: string): boolean {
 /** Classify a NON-registry source string, or `undefined` for one that is a plain registry version/range. */
 export function classifySource(spec: string): { kind: NodeKind; url?: string } | undefined {
   if (isGitSpec(spec)) {
-    return { kind: 'git', url: redactUrl(spec) };
+    return { kind: 'git', url: spec };
   }
   if (isFileSpec(spec) || isRemoteTarball(spec)) {
-    return { kind: 'file', url: isRemoteTarball(spec) ? redactUrl(spec) : undefined };
+    return { kind: 'file', url: isRemoteTarball(spec) ? spec : undefined };
   }
   return undefined;
 }

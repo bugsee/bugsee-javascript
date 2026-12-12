@@ -218,7 +218,9 @@ Chosen by reading the consumers, not by analogy with Maven:
 - `id` is `<type>::<name>` (`library::@scope/name`; `project::`, `file::` likewise); `@<version>` is appended only when the same name appears at several versions.
 - `type`: registry packages are `library`; workspace packages and `link:`/`portal:` are `project` (no version); `file:`,
   tarball and `exec:` are `file`; git dependencies are `library` without an ecosystem (OSV cannot resolve them), with a
-  credential-redacted `url`.
+  sanitised `url` (the bugsee-cli `sanitize_dep_url` rule: userinfo up to the LAST `@`, query and fragment dropped, scp-style
+  `git@host:org/repo` as `ssh://host/org/repo`, the url omitted when it cannot be parsed safely) and the pinned commit, which
+  the url no longer carries, in `version`.
 - `scope` on a direct entry is the manifest section (`dependencies`, `optionalDependencies`, `peerDependencies`,
   `devDependencies`); transitives carry none. When a name sits in several sections: dependencies > optional > peer > dev.
 - Scope option: `runtime` (default: dependencies, optional, and peers the lockfile resolved) or `all` (adds dev).

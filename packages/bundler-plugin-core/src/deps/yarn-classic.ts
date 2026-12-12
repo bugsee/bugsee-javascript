@@ -19,7 +19,7 @@ import {
   type ParsedLockfile,
   type WorkspacePackage,
 } from './model';
-import { classifyResolved, classifySource, parseNpmAlias, redactUrl } from './spec';
+import { classifyResolved, classifySource, gitCommit, parseNpmAlias } from './spec';
 
 interface Block {
   descriptors: string[];
@@ -122,7 +122,9 @@ export function parseYarnClassicLockfile(
       // Bun's rendering of a non-registry source puts a path or a hash where the version goes.
       ...(version !== undefined && kind !== 'link' && /^\d/.test(version) ? { version } : {}),
       kind,
-      ...(kind === 'git' ? { url: redactUrl(source?.url ?? resolved) } : {}),
+      ...(kind === 'git'
+        ? { url: gitCommit(resolved) !== undefined ? resolved : (source?.url ?? resolved) }
+        : {}),
       ...(kind === 'file' && source?.url !== undefined ? { url: source.url } : {}),
       edges: [],
     };

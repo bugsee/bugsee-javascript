@@ -96,7 +96,7 @@ unquoted@^1:
     ]);
   });
 
-  it('an alias reports the real package; credentials are removed from git; link is a link', () => {
+  it('an alias reports the real package; git keeps its URL as written (redacted where it is sent); link is a link', () => {
     expect(at('my-ms', 'npm:ms@2.1.3')).toMatchObject({
       name: 'ms',
       version: '2.1.3',
@@ -105,7 +105,7 @@ unquoted@^1:
     expect(at('gitdep', 'git+https://tok:en@github.com/o/r.git#1.0.2')).toMatchObject({
       kind: 'git',
       version: '1.0.2',
-      url: 'git+https://github.com/o/r.git#1.0.2',
+      url: 'git+https://tok:en@github.com/o/r.git#1.0.2',
     });
     expect(at('tarball', 'https://cdn.example.com/t-1.0.0.tgz')).toMatchObject({
       kind: 'file',

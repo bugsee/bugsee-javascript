@@ -264,6 +264,34 @@ describe('collectDependencies', () => {
     expect(reversed.entries[0]?.scope).toBe('dependencies');
   });
 
+  it('sends a git URL redacted, with the pinned commit in `version`, and omits an unparseable one', () => {
+    const l = lock({
+      pinned: {
+        name: 'pinned',
+        version: '1.0.0',
+        kind: 'git',
+        url: 'git+https://u:p@ss@h/o/r.git?token=T#0123456789abcdef0123456789abcdef01234567',
+      },
+      tag: { name: 'tag', version: '2.0.0', kind: 'git', url: 'github:o/r#v2' },
+      odd: { name: 'odd', version: '3.0.0', kind: 'git', url: 'https://h/x?a@b' },
+    });
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { dependencies: { pinned: '1', tag: '1', odd: '1' } },
+      RUNTIME,
+    );
+    const by = Object.fromEntries(entries.map((e) => [e.name, e]));
+    expect(by.pinned).toMatchObject({
+      version: '0123456789abcdef0123456789abcdef01234567',
+      url: 'git+https://h/o/r.git',
+    });
+    expect(by.tag).toMatchObject({ version: '2.0.0', url: 'github:o/r' });
+    expect(by.odd).toMatchObject({ version: '3.0.0' });
+    expect(by.odd).not.toHaveProperty('url');
+    expect(JSON.stringify(entries)).not.toMatch(/ss@|token|u:p/);
+  });
+
   it('maps node kinds onto wire types, ecosystem, version and url', () => {
     const l = lock({
       reg: { name: 'reg', version: '1.0.0' },
@@ -298,7 +326,7 @@ describe('collectDependencies', () => {
       direct: true,
       scope: 'dependencies',
       type: 'library',
-      url: 'git+https://h/x.git#abc',
+      url: 'git+https://h/x.git',
     });
     expect(byName.gitNoUrl).toEqual({
       id: 'library::gitNoUrl',

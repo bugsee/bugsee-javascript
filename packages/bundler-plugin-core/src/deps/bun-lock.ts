@@ -14,7 +14,7 @@ import {
   type NodeKind,
   type ParsedLockfile,
 } from './model';
-import { classifySource, posixDir, redactUrl } from './spec';
+import { classifySource, posixDir } from './spec';
 
 type Rec = Record<string, unknown>;
 
@@ -169,7 +169,7 @@ export function parseBunLockfile(text: string): ParsedLockfile {
       if (source !== undefined) {
         kind = source.kind;
         version = undefined;
-        url = source.url === undefined ? undefined : redactUrl(source.url);
+        url = source.url;
       }
     }
     // A link or workspace is known by the name the dependency was declared under, not by its target's.

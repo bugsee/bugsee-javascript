@@ -19,7 +19,7 @@ import {
   type ParsedLockfile,
   type WorkspacePackage,
 } from './model';
-import { isGitSpec, redactUrl } from './spec';
+import { isGitSpec } from './spec';
 
 type Rec = Record<string, unknown>;
 
@@ -59,9 +59,9 @@ function classify(reference: string): { kind: NodeKind; url?: string } {
     return { kind: 'file' };
   }
   if (/^https?:/.test(reference) && !isGitSpec(reference)) {
-    return { kind: 'file', url: redactUrl(reference) };
+    return { kind: 'file', url: reference };
   }
-  return { kind: 'git', url: redactUrl(reference.replace(/#commit=.*$/, '')) };
+  return { kind: 'git', url: reference };
 }
 
 export function parseYarnBerryLockfile(

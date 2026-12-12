@@ -195,20 +195,17 @@ describe('non-registry sources', () => {
       id: 'library::is-windows',
       group: '',
       name: 'is-windows',
-      version: '1.0.2',
+      // the pinned commit moves into `version`: the URL is sent without its fragment
+      version: '4dcfff4ed9e36ad761a1a24d3899c832382d7254',
       direct: true,
       scope: 'dependencies',
       type: 'library',
-      url: 'git+ssh://git@github.com/jonschlinkert/is-windows.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+      url: 'git+ssh://github.com/jonschlinkert/is-windows.git',
     });
   });
 
   it.each([
-    [
-      'npm 6',
-      'npm6-single',
-      'git+https://github.com/jonschlinkert/is-windows.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254',
-    ],
+    ['npm 6', 'npm6-single', 'git+https://github.com/jonschlinkert/is-windows.git'],
     [
       'pnpm 7',
       'pnpm7-single',
@@ -224,10 +221,10 @@ describe('non-registry sources', () => {
       'pnpm9-single',
       'https://codeload.github.com/jonschlinkert/is-windows/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254',
     ],
-    ['yarn 1', 'yarn1-single', 'git+https://github.com/jonschlinkert/is-windows.git#1.0.2'],
+    ['yarn 1', 'yarn1-single', 'git+https://github.com/jonschlinkert/is-windows.git'],
     ['yarn 3', 'yarn3-single', 'https://github.com/jonschlinkert/is-windows.git'],
     ['yarn 4', 'yarn4-single', 'https://github.com/jonschlinkert/is-windows.git'],
-    ['bun', 'bun-single', 'github:jonschlinkert/is-windows#4dcfff4'],
+    ['bun', 'bun-single', 'github:jonschlinkert/is-windows'],
   ])('a git dependency under %s has no ecosystem and keeps a URL', async (_name, dir, url) => {
     const { sidecar } = await collect(dir);
     const git = sidecar.dependencies.find((e) => e.name === 'is-windows');

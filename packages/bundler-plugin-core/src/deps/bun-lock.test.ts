@@ -94,7 +94,10 @@ describe('parseBunLockfile', () => {
     expect(at('my-alias')).toMatchObject({ name: 'real', version: '4.5.6' });
     expect(at('gitdep')).toMatchObject({ kind: 'git', url: 'github:o/r#abc1234' });
     expect(at('gitdep')).not.toHaveProperty('version');
-    expect(at('gitplus')).toMatchObject({ kind: 'git', url: 'git+https://host/o/r.git#abc' });
+    expect(at('gitplus')).toMatchObject({
+      kind: 'git',
+      url: 'git+https://tok:en@host/o/r.git#abc',
+    });
     expect(at('dir')).toMatchObject({ name: 'dir', kind: 'file' });
     expect(at('dir')).not.toHaveProperty('url');
     expect(at('tgz')).toMatchObject({ kind: 'file' });
@@ -105,7 +108,7 @@ describe('parseBunLockfile', () => {
     }
     expect(at('remote')).toMatchObject({
       kind: 'file',
-      url: 'https://cdn.example.com/remote-1.0.0.tgz',
+      url: 'https://u:p@cdn.example.com/remote-1.0.0.tgz',
     });
     expect(at('linked')).toMatchObject({ name: 'linked', kind: 'link' });
     expect(at('linked')).not.toHaveProperty('version');

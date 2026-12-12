@@ -3,6 +3,7 @@ import {
   classifyResolved,
   classifySource,
   expandBraces,
+  gitCommit,
   isFileSpec,
   isGitSpec,
   isRemoteTarball,
@@ -21,28 +22,112 @@ describe('expandBraces', () => {
   });
 });
 
-describe('redactUrl', () => {
-  it('removes credentials, keeps the rest', () => {
-    expect(redactUrl('git+https://x-access-token:s3cret@github.com/a/b.git#abc')).toBe(
-      'git+https://github.com/a/b.git#abc',
-    );
-    expect(redactUrl('git+https://ghp_token@github.com/a/b.git')).toBe(
-      'git+https://github.com/a/b.git',
-    );
+// The cases of `sanitize_dep_url` in bugsee-cli (src/cli/ios_deps.rs): the same inputs give the same outputs.
+describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment, scp -> ssh)', () => {
+  const san = redactUrl;
+
+  it('strips userinfo, query and fragment', () => {
+    const want = 'https://github.com/org/repo.git';
+    expect(san('https://user:tok3n@github.com/org/repo.git')).toBe(want);
+    expect(san('https://tok3n@github.com/org/repo.git')).toBe(want);
+    expect(san('https://github.com/org/repo.git?token=abc')).toBe(want);
+    expect(san('https://github.com/org/repo.git#frag')).toBe(want);
+    expect(san('https://u:p@github.com/org/repo.git?a=b#c')).toBe(want);
+    expect(san('  https://github.com/org/repo.git \n')).toBe(want);
   });
-  it('keeps the ssh account `git@`: it is part of the address, not a credential', () => {
-    expect(redactUrl('git+ssh://git@github.com/a/b.git')).toBe('git+ssh://git@github.com/a/b.git');
-    expect(redactUrl('ssh://deploy:pw@host/a/b.git')).toBe('ssh://host/a/b.git');
-  });
-  it('keeps `git@` for ssh only, and drops a query string that may carry a token', () => {
-    expect(redactUrl('https://git@host/a/b.git')).toBe('https://host/a/b.git');
-    expect(redactUrl('git+https://host/a/b.git?access_token=s3cret#abc')).toBe(
-      'git+https://host/a/b.git#abc',
+
+  it('keeps clean URLs and a port', () => {
+    expect(san('https://github.com/Alamofire/Alamofire.git')).toBe(
+      'https://github.com/Alamofire/Alamofire.git',
     );
+    expect(san('https://u:p@git.corp.example:8443/a/b')).toBe('https://git.corp.example:8443/a/b');
+    expect(san('https://github.com')).toBe('https://github.com');
   });
-  it('leaves a URL without credentials, and a non-URL, alone', () => {
-    expect(redactUrl('https://github.com/a/b.git')).toBe('https://github.com/a/b.git');
-    expect(redactUrl('github:a/b#c@d')).toBe('github:a/b#c@d');
+
+  it('normalises ssh and scp-style to ssh:// without a user', () => {
+    const want = 'ssh://github.com/org/repo.git';
+    expect(san('ssh://git@github.com/org/repo.git')).toBe(want);
+    expect(san('git@github.com:org/repo.git')).toBe(want);
+    expect(san('github.com:org/repo.git')).toBe(want);
+    expect(san('user:pw@github.com:org/repo.git')).toBe(want);
+    expect(san('git@host.example:/abs/repo.git')).toBe('ssh://host.example/abs/repo.git');
+    expect(san('ssh://git@host:2222/org/repo')).toBe('ssh://host:2222/org/repo');
+    expect(san('git+ssh://git@github.com/o/r.git#abc')).toBe('git+ssh://github.com/o/r.git');
+  });
+
+  it('local paths', () => {
+    expect(san('/Users/me/pkg')).toBe('/Users/me/pkg');
+    expect(san('./pkg?x=1#y')).toBe('./pkg');
+    expect(san('file:///Users/me/pkg')).toBe('file:///Users/me/pkg');
+    expect(san('C:\\repo\\pkg')).toBe('C:\\repo\\pkg');
+    expect(san('C:/repo')).toBe('C:/repo');
+    expect(san('C:')).toBe('C:');
+  });
+
+  it('IPv6 hosts', () => {
+    expect(san('https://[::1]/x')).toBe('https://[::1]/x');
+    expect(san('https://u:p@[::1]:8080/x')).toBe('https://[::1]:8080/x');
+    expect(san('git@[::1]:org/repo')).toBe('ssh://[::1]/org/repo');
+    expect(san('[::1]/x')).toBe('[::1]/x');
+  });
+
+  it('malformed input never leaks: the secret is dropped, or the url is omitted', () => {
+    expect(san('tok3n@host/org/repo')).toBe('host/org/repo');
+    expect(san('1ht!tp://tok3n@host/x')).toBe('host/x');
+    expect(san('')).toBeUndefined();
+    expect(san('   ')).toBeUndefined();
+    expect(san('?token=abc')).toBeUndefined();
+    expect(san('#frag')).toBeUndefined();
+    expect(san('https://?x')).toBeUndefined();
+    expect(san('https://tok3n@')).toBeUndefined();
+    for (const raw of [
+      'https://user:SECRET@h/x?k=SECRET#SECRET',
+      'SECRET@h:o/r',
+      '1ht!tp://SECRET@h/x',
+      'https://u:SE/CRET@h/x',
+      'https://us/ER@h/x',
+      'https://user/name:SECRET@h/x',
+      'user:SE/CRET@h:o/r',
+      'ssh://git:SE/CRET@h/o/r',
+      'C:/SECRET@h/x',
+      '\u{fc}:SECRET@h\u{f6}st/x',
+    ].map((r) => r.replace('\\u{fc}', '\u00fc').replace('\\u{f6}', '\u00f6'))) {
+      const out = san(raw) as string;
+      for (const frag of ['SECRET', 'CRET', 'ER@', 'user:', 'SE/', 'SE?', 'SE#', '12?']) {
+        expect(out, `${raw} -> ${out} leaks ${frag}`).not.toContain(frag);
+      }
+    }
+    // an @ after a ? or #: ambiguous, so the url is omitted
+    for (const raw of [
+      'https://host/x?email=a@b.com&token=SECRET',
+      'https://host/x#a@b&token=SECRET',
+      'ftp://h/x?SEC@RET',
+      'https://SE?CRET@h/x',
+      'https://user:12?SECRET@h/x',
+      'https://user:SE#CRET@h/x',
+    ]) {
+      expect(san(raw), raw).toBeUndefined();
+    }
+    expect(san('https://user:SE/CRET@h/x')).toBe('https://h/x');
+    expect(san('user:SE/CRET@h:o/r')).toBe('ssh://h/o/r');
+    // a password that itself contains an @: everything up to the LAST one is userinfo
+    expect(san('https://user:p@ss@host/r.git')).toBe('https://host/r.git');
+  });
+
+  it("npm's hosting shorthands keep their spelling, minus the fragment", () => {
+    expect(san('github:o/r#abc1234')).toBe('github:o/r');
+    expect(san('owner/repo#ref')).toBe('owner/repo');
+  });
+});
+
+describe('gitCommit', () => {
+  it("reads the pinned commit from a fragment, Berry's #commit= included", () => {
+    expect(gitCommit('git+https://h/x.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254')).toBe(
+      '4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    );
+    expect(gitCommit('https://h/x.git#commit=abc1234')).toBe('abc1234');
+    expect(gitCommit('github:o/r#1.0.2')).toBeUndefined();
+    expect(gitCommit('https://h/x.git')).toBeUndefined();
   });
 });
 
@@ -89,17 +174,17 @@ describe('file and tarball specs', () => {
 });
 
 describe('classifySource', () => {
-  it('git keeps a redacted URL', () => {
+  it('git keeps the URL as written (it is redacted where it is sent)', () => {
     expect(classifySource('git+https://u:p@h/x.git#c')).toEqual({
       kind: 'git',
-      url: 'git+https://h/x.git#c',
+      url: 'git+https://u:p@h/x.git#c',
     });
   });
   it('a file path has no URL, a remote tarball keeps one', () => {
     expect(classifySource('file:../a')).toEqual({ kind: 'file', url: undefined });
     expect(classifySource('https://u:p@x.com/a.tgz')).toEqual({
       kind: 'file',
-      url: 'https://x.com/a.tgz',
+      url: 'https://u:p@x.com/a.tgz',
     });
   });
   it('a registry range is not a source', () => {

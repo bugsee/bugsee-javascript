@@ -149,7 +149,7 @@ describe('parseYarnBerryLockfile', () => {
       name: 'gitdep',
       version: '1.0.2',
       kind: 'git',
-      url: 'https://github.com/o/r.git',
+      url: 'https://tok:en@github.com/o/r.git#commit=abc123',
     });
     expect(at('tarball', 'https://example.com/t/tarball-1.0.0.tgz')).toMatchObject({
       kind: 'file',
