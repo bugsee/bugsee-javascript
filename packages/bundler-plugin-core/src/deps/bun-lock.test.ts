@@ -114,6 +114,19 @@ describe('parseBunLockfile', () => {
     expect(at('bare')).not.toHaveProperty('version');
   });
 
+  it('a dependency named like an Object.prototype member is found, and an absent one is not invented', () => {
+    const parsed = parseBunLockfile(
+      lock({
+        top: ['top@1.0.0', '', { dependencies: { constructor: '1', toString: '1' } }, 's'],
+        constructor: ['constructor@1.0.0', '', {}, 's'],
+      }),
+    );
+    const top = parsed.nodes.get(parsed.resolveDirect('', 'top', '') as string);
+    expect((top?.edges ?? []).map((e) => parsed.nodes.get(e.target)?.name)).toEqual([
+      'constructor',
+    ]);
+  });
+
   it('a nested key is a conflicting version found first by the package that owns it', () => {
     const parsed = parseBunLockfile(
       lock({

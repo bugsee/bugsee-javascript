@@ -230,15 +230,22 @@ export async function registerJsBuild(
       await run([...base, '--deps', deps.path], cli);
       return { registered: true, dryRun, payload: withDeps };
     } catch (error) {
-      // A bugsee-cli older than the `--deps` flag (an explicit BUGSEE_CLI_PATH can point at one) rejects the
-      // argument and does nothing; register the build without the list rather than not at all.
-      // clap reports it on stderr; the error's message only echoes the argv (which always contains `--deps`),
-      // so anything else (auth, network, a timeout) is the registration failing and is not retried.
-      if (!(error instanceof BugseeCliError && /unexpected argument.*--deps/i.test(error.stderr))) {
+      // The list is a side feature, so a failure that may come from it must not cost the registration:
+      //  - a bugsee-cli older than `--deps` (an explicit BUGSEE_CLI_PATH can point at one) rejects the argument;
+      //    clap says so on stderr (the error's message only echoes the argv, which always contains `--deps`);
+      //  - otherwise the CLI registers first and uploads the list second, so a failed list upload exits non-zero
+      //    for a build that IS registered.
+      // Either way register once more without the list; if THAT fails too, it is the registration failing and
+      // its error is the one reported. A timeout is not retried: it would only double the wait.
+      const unsupported =
+        error instanceof BugseeCliError && /unexpected argument.*--deps/i.test(error.stderr);
+      if (!unsupported && /timed out/i.test(String(error))) {
         throw error;
       }
       notice(
-        'the installed bugsee-cli does not support --deps; the build is registered without its dependency list. Update @bugsee/cli.',
+        unsupported
+          ? 'the installed bugsee-cli does not support --deps; the build is registered without its dependency list. Update @bugsee/cli.'
+          : `the dependency list could not be uploaded (${String(error)}${error instanceof BugseeCliError ? `: ${error.stderr.trim()}` : ''}); registering the build without it.`,
       );
       await writeFile(payloadPath, JSON.stringify(payload));
       await run(base, cli);
