@@ -816,7 +816,9 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
    * unless the loop is running (visible), a frame has been seen (a stalled stretch with no frames ever is not a rate),
    * the clock is readable, and the window is at least MIN_PARTIAL_WINDOW_MS (500 ms) long (a handful of milliseconds
    * holds one frame or none, which would read as a wild rate). A window not aligned to frame boundaries is off by up to one
-   * frame (`frames` is a count), so the reading is within 1000 / MIN_PARTIAL_WINDOW_MS = 2 fps of the true rate.
+   * frame (`frames` is a count), so the reading is within 1000 / MIN_PARTIAL_WINDOW_MS = 2 fps of the true rate. Unlike a lag stall (a one-off block that must
+   * be reported once, see `sampleLag`), a rate over a window is a level, so when recording continues the next tick's rate over
+   * the whole window overlaps this one in time; restarting the window would make that tick rate a few milliseconds of frames.
    */
   sampleFrameRate(): number | undefined {
     if (!this.#running || !this.#seenFrame) return undefined;

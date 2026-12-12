@@ -248,7 +248,7 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
    * ONE live lag reading right now: how overdue the sampling timer currently is, `max(0, now - dueAt)`. For a consumer that
    * must close a recording (a report snapshot) before the next tick would. It emits no event itself. When the interval is
    * overdue it takes the late tick's place (the baseline moves to now + interval, so the block is reported ONCE and the next
-   * tick reads 0); with nothing overdue it moves nothing. Undefined unless a visible lag run is armed (a hidden page's throttled timers must not
+   * tick reads 0); with nothing overdue it moves nothing. Undefined when no visible lag run is armed (a hidden page's throttled timers must not
    * paint a hang), the clock is unreadable, or there is no baseline. A 0 means the interval is not overdue yet: the SAME value a
    * tick reads for it (drift only sees a block that crosses a due tick, see the header), so it is a measurement, not a guess.
    */
