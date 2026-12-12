@@ -232,6 +232,22 @@ describe('createNextWebpackPlugin', () => {
     expect(options.bundler.buildSystem).toEqual(expected);
   });
 
+  it('Rspack that mirrors webpack (both keys present) is rspack, never the mirrored webpack version', async () => {
+    const d = deps();
+    const fake = fakeCompiler({ rspackVersion: '1.5.0' });
+    const api = (fake.compiler as { rspack?: object }).rspack as object;
+    (fake.compiler as { webpack?: unknown }).webpack = { ...api, version: '5.75.0' };
+    createNextWebpackPlugin(context(), 'client', d).apply(fake.compiler);
+    const c = fakeCompilation({ 'a.js': 'x', 'a.js.map': 'm' });
+    fake.startCompilation(c.compilation);
+    await c.run();
+    await fake.emit(c.compilation);
+    const options = (d.upload as ReturnType<typeof vi.fn>).mock.calls[0]?.[2] as {
+      bundler: { buildSystem: unknown };
+    };
+    expect(options.bundler.buildSystem).toEqual({ name: 'rspack', version: '1.5.0' });
+  });
+
   it('uploads after emit with the stamped flag, over exactly this compilation’s own files', async () => {
     const d = deps();
     const fake = fakeCompiler({ path: p('/out/.next/server/chunks') });

@@ -213,6 +213,17 @@ describe('the output hooks actually drive the upload', () => {
       expect(bundlerOf(0)).toEqual({ name: 'rspack', version: '1.5.0' });
     });
 
+    it('Rspack that states no rspackVersion is rspack of unknown version, never the mirrored webpack', async () => {
+      const { compiler, taps } = fakeCompiler('/build/out', 'production');
+      (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)({
+        ...compiler,
+        webpack: { version: '5.75.0' },
+        rspack: {},
+      });
+      await taps[0]?.fn();
+      expect(bundlerOf(0)).toEqual({ name: 'rspack', version: undefined });
+    });
+
     it('webpack: unknown when the compiler does not state it', async () => {
       const { compiler, taps } = fakeCompiler('/build/out', 'production');
       (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)(compiler);

@@ -128,15 +128,22 @@ describe('uploadAngularSourcemaps', () => {
     it('leaves a version unknown when nothing is installed for the workspace', async () => {
       await builtApp();
       const runPluginUpload = ran();
-      await uploadAngularSourcemaps(base({ cwd }), { runPluginUpload });
+      const lookups: string[] = [];
+      await uploadAngularSourcemaps(base({ cwd }), {
+        runPluginUpload,
+        installedVersion: (pkg: string) => {
+          lookups.push(pkg);
+          return undefined;
+        },
+      });
       const [resolved, , deps] = runPluginUpload.mock.calls[0] as [
         Record<string, unknown>,
         string,
-        { bundler: { buildSystem: { version?: string } } },
+        { bundler: { buildSystem: unknown } },
       ];
-      // (An ancestor of the temp dir could in principle hold one; the lookup is by workspace, so assert shape.)
-      expect(deps.bundler.buildSystem).toMatchObject({ name: 'angular-cli' });
-      expect(resolved.framework).toMatchObject({ name: 'angular' });
+      expect(lookups.sort()).toEqual(['@angular/cli', '@angular/core']);
+      expect(deps.bundler.buildSystem).toEqual({ name: 'angular-cli', version: undefined });
+      expect(resolved.framework).toEqual({ name: 'angular', version: undefined });
     });
 
     it('takes an explicit framework / plugin version from the options', async () => {

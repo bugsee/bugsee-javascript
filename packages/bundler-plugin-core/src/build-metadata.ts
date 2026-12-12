@@ -146,7 +146,11 @@ export async function resolveBuildMetadata(
       : formatBuildSdk(context.framework, options.nodeVersion ?? process.versions.node);
   const metadata: BuildMetadata = {
     ...(machine !== undefined ? { machine } : {}),
-    ...(present(pluginVersion) ? { plugin_version: pluginVersion.trim() } : {}),
+    // Whole or absent, like the other versions: a cut version is one nobody reported.
+    ...(present(pluginVersion) &&
+    pluginVersion.trim().length <= BUILD_METADATA_LIMITS.plugin_version
+      ? { plugin_version: pluginVersion.trim() }
+      : {}),
     ...(buildSystem !== undefined ? { build_system_version: buildSystem } : {}),
     ...(sdk !== undefined ? { build_sdk_version: sdk } : {}),
   };
