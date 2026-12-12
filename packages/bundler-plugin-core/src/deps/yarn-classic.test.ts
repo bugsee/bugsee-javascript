@@ -142,6 +142,26 @@ unquoted@^1:
     });
   });
 
+  it("a sibling workspace's file: and link: paths resolve from ITS directory, as Yarn rewrote them to the root", () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}"local-dir@file:local-dir":\n  version "1.0.0"\n\n"linked@link:local-dir":\n  version "1.0.0"\n`,
+      [
+        {
+          name: '@w/lib',
+          dir: 'packages/lib',
+          manifest: {
+            dependencies: { 'local-dir': 'file:../../local-dir', linked: 'link:../../local-dir' },
+          },
+        },
+      ],
+    );
+    const lib = parsed.nodes.get('workspace:@w/lib');
+    const targets = (lib?.edges ?? []).map((e) => parsed.nodes.get(e.target)?.kind).sort();
+    expect(targets).toEqual(['file', 'link']);
+    // a path the lockfile does not list resolves to nothing rather than to something else
+    expect(parsed.resolveDirect('', 'ghost', 'file:./nowhere')).toBeUndefined();
+  });
+
   describe('workspaces (absent from the lockfile, supplied from the manifests)', () => {
     const ws = (
       name: string,
