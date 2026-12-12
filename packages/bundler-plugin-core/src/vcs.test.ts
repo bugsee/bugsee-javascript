@@ -336,6 +336,9 @@ describe('resolveVcsMetadata — driving `bugsee-cli vcs-metadata`', () => {
 describe('resolveVcsMetadata — the dirty-tree gate', () => {
   const sha = 'a'.repeat(40);
   const base = 'b'.repeat(40);
+  // These fixtures carry a CI `provider`, so a dirty tree reaches the HEAD / changed-files probes: inject
+  // them (a HEAD that is not the SHA) rather than spawning real git in a nonexistent '/p'.
+  const gitStubs = { readHead: async () => 'c'.repeat(40), listChanged: async () => ['x.ts'] };
   const full = () =>
     fakeRun(
       JSON.stringify({
@@ -349,7 +352,12 @@ describe('resolveVcsMetadata — the dirty-tree gate', () => {
 
   it('DROPS commit_sha and base_sha when the working tree is dirty, keeping the rest', async () => {
     const { run } = full();
-    const vcs = await resolveVcsMetadata({ projectRoot: '/p', run, checkDirty: dirty });
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run,
+      checkDirty: dirty,
+      ...gitStubs,
+    });
     // The whole point: a SHA that does not describe the built source would make the backend
     // fetch and display the WRONG lines of code for a crash frame. No source beats wrong source.
     expect(vcs).toEqual({ provider: 'github', branch: 'main', repo: 'o/r' });
@@ -363,6 +371,7 @@ describe('resolveVcsMetadata — the dirty-tree gate', () => {
       projectRoot: '/p',
       run,
       checkDirty: dirty,
+      ...gitStubs,
       allowDirtyCommit: true,
     });
     expect(vcs?.commit_sha).toBe(sha);
@@ -380,7 +389,9 @@ describe('resolveVcsMetadata — the dirty-tree gate', () => {
 
   it('returns undefined when dropping the SHA leaves nothing else behind', async () => {
     const { run } = fakeRun(JSON.stringify({ commit_sha: sha }));
-    expect(await resolveVcsMetadata({ projectRoot: '/p', run, checkDirty: dirty })).toBeUndefined();
+    expect(
+      await resolveVcsMetadata({ projectRoot: '/p', run, checkDirty: dirty, ...gitStubs }),
+    ).toBeUndefined();
   });
 
   it('probes the CONFIGURED project root, not the process cwd', async () => {
@@ -977,6 +988,30 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
     // A local drop gives the LOCAL reason, never the CI-only ones.
     expect(notices[0]).toContain('would not have matched what was built');
     expect(notices[0]).not.toContain('CI-provided');
+  });
+
+  it('keeps a matching CI SHA for every provider the resolver names, not just github', async () => {
+    for (const provider of ['github', 'gitlab', 'bitbucket']) {
+      const vcs = await resolveVcsMetadata({
+        projectRoot: '/p',
+        run: fakeRun(JSON.stringify({ provider, commit_sha: sha })).run,
+        checkDirty: dirty,
+        readHead: headIs(sha),
+        listChanged: files('x'),
+      });
+      expect(vcs?.commit_sha, provider).toBe(sha);
+    }
+  });
+
+  it('requires the CI SHA to be a PREFIX of HEAD, not merely contained in it', async () => {
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: '1234567' })).run,
+      checkDirty: dirty,
+      readHead: headIs(`ab${'1234567'}${'0'.repeat(31)}`),
+      listChanged: files('x'),
+    });
+    expect(vcs?.commit_sha).toBeUndefined();
   });
 
   it('does not accept a 6-character prefix of HEAD (the 7-char floor)', async () => {

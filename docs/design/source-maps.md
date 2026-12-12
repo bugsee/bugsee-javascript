@@ -728,7 +728,9 @@ is not called by the worker. It is the *reverse* direction (commit → build) an
 `@bugsee/bundler-plugin-core`, plumbed through `resolvePluginOptions` (`vcs`, `commit`, `allowDirtyCommit`,
 `projectRoot`) → `runPluginUpload` → `uploadSourcemaps`, echoed on `UploadSourcemapsResult.vcs`. Verified
 against the real `bugsee-cli` binary and real repositories: a clean checkout yields
-`{commit_sha, branch}`; a dirty one yields `{branch}` for a local build (on CI, with the SHA equal to `HEAD`, D12 keeps it).
+`{commit_sha, branch}`; a dirty one yields `{branch}`. (D12, added later and tested with a faked resolver
+plus real git rather than the real binary: on GitHub/GitLab/Bitbucket with the SHA equal to `HEAD`, a dirty
+tree keeps the SHA.)
 
 **Not built — the delivery.** Nothing in the JS pipeline can put the SHA on a build record yet, because
 `bugsee-cli` has no register-only build command:

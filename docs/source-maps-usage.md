@@ -151,7 +151,7 @@ counted — they change nothing about any committed file.
 files (env files, changelogs, version stamps) before bundling, and the SHA is still what the runner checked
 out. A warning lists the changed files. If the provider's SHA is not `HEAD`, or `HEAD` cannot be read, the
 commit is dropped as above. Local builds, and CI systems the resolver does not recognise (Jenkins, CircleCI,
-Vercel, Buildkite and others, which fall back to `git`), are treated as local and always drop.
+Buildkite and others, which fall back to `git`), are treated as local: a dirty tree drops the commit.
 
 Two consequences worth knowing, because they make the drop permanent rather than occasional on a local
 build (on CI with the provider's SHA equal to `HEAD` the commit is kept and only warned about):
