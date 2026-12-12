@@ -1,6 +1,23 @@
 // Fixture Nuxt app for the real-boot e2e. Registers @bugsee/nuxt and points the server SDK at a mock
 // collector (via the NUXT_BUGSEE_ENDPOINT env override at boot — the port is only known at test time).
+// Opt-in (registration.e2e.ts): the Bugsee Vite plugin with build registration on, pointed at a mock collector.
+const buildEndpoint = process.env.BUGSEE_E2E_PLUGIN_ENDPOINT;
+const bugseeBuildPlugins =
+  buildEndpoint === undefined
+    ? []
+    : [
+        (await import('@bugsee/vite-plugin')).bugseeVitePlugin({
+          appToken: 'e2e-token',
+          appVersion: '1.0.0',
+          endpoint: buildEndpoint,
+          vcs: false,
+          registerBuild: true,
+          failOnError: true,
+        }),
+      ];
+
 export default defineNuxtConfig({
+  vite: { plugins: bugseeBuildPlugins },
   modules: ['@bugsee/nuxt'],
   bugsee: {
     appToken: 'e2e-token',

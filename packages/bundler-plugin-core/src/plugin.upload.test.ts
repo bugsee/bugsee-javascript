@@ -64,6 +64,52 @@ describe('the output hooks actually drive the upload', () => {
     expect(resolved).toMatchObject({ enabled: true, appToken: 'tok', appVersion: '2.1.0' });
   });
 
+  describe('the build role a Vite output states (#412)', () => {
+    const roleOf = () => (uploadSpy.mock.calls[0]?.[2] as { role?: string }).role;
+    type Ctx = { environment?: { config?: { consumer?: string } } };
+    const callWriteBundle = (p: UnpluginOptions, ctx: Ctx | undefined) =>
+      (
+        p.vite as unknown as { writeBundle: (this: Ctx | undefined, o: object) => Promise<void> }
+      ).writeBundle.call(ctx, { dir: '/out' });
+
+    it('is a client output by default (no environment, no SSR flag)', async () => {
+      await viteWriteBundle(makePlugin({ appToken: 'tok' }))({ dir: '/out' });
+      expect(roleOf()).toBe('client');
+    });
+
+    it("is a server output in a Vite 6+ environment whose consumer is 'server'", async () => {
+      await callWriteBundle(makePlugin({ appToken: 'tok' }), {
+        environment: { config: { consumer: 'server' } },
+      });
+      expect(roleOf()).toBe('server');
+    });
+
+    it("is a client output in an environment whose consumer is 'client'", async () => {
+      await callWriteBundle(makePlugin({ appToken: 'tok' }), {
+        environment: { config: { consumer: 'client' } },
+      });
+      expect(roleOf()).toBe('client');
+    });
+
+    it('is a server output when the resolved config is an SSR build (`build.ssr`)', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: 'src/entry.ts' } });
+      await callWriteBundle(plugin, undefined);
+      expect(roleOf()).toBe('server');
+    });
+
+    it('is a client output when `build.ssr` is false or absent', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: false } });
+      await callWriteBundle(plugin, undefined);
+      expect(roleOf()).toBe('client');
+    });
+  });
+
   it('rollup writeBundle uploads for the DIRECTORY of a single-file output', async () => {
     await rollupWriteBundle(makePlugin({ appToken: 'tok' }))({ file: '/out/legacy/app.js' });
     expect(uploadSpy).toHaveBeenCalledTimes(1);

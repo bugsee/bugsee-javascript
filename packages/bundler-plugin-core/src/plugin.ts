@@ -12,6 +12,7 @@ import {
   UNBAKEABLE_IDENTITY,
 } from './app-identity';
 import { bakeIdentity, type ParseChunk } from './bake-identity';
+import type { BuildRole } from './build-lineup';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
 import type { BundlerBuildContext } from './register-build';
 import {
@@ -493,6 +494,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // Vite states it in `configResolved`, before any output is written; Rollup states nothing, and the
   // run then falls back to NODE_ENV. It decides whether the build registers (register-build.ts).
   let viteBuild: BundlerBuildContext = {};
+  let viteSsrConfig = false;
 
   // IN-BUILD STAMPING. Stamp the debug-IDs while the output is still in memory, before the bundler
   // writes it and before any plugin hashes it (Subresource Integrity). Returns whether it took, which is
@@ -627,6 +629,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     bundler: BundlerBuildContext,
     /** The final bundle at writeBundle: every name this build emitted. */
     bundle?: object,
+    /** Vite only: a client or a server (SSR) output. Decides whether it registers a build (build-lineup.ts). */
+    role?: BuildRole,
   ): Promise<void> => {
     const outDir = resolveOutputDir(output);
     if (outDir !== undefined) {
@@ -671,6 +675,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       }
       await runPluginUpload(forOutput(outDir), outDir, {
         bundler,
+        ...(role !== undefined ? { role } : {}),
         ...(bundle !== undefined ? { siblingOwnFiles: siblings } : {}),
         ...(bundle !== undefined && siblingsHaveMaps ? { siblingsHaveMaps: true } : {}),
         ...(bundle !== undefined ? { ownFiles: Object.keys(bundle) } : {}),
@@ -739,16 +744,26 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
        * `NODE_ENV === 'production'` after that. A mode-name check would skip every staging release.
        * The mode is still what names the configuration.
        */
-      configResolved(config: { isProduction: boolean; mode: string }) {
+      configResolved(config: { isProduction: boolean; mode: string; build?: { ssr?: unknown } }) {
         viteBuild = { isProduction: config.isProduction, configuration: config.mode };
+        // The classic SSR flag (a `build.ssr` pass, Vite 5 and every framework that still drives one).
+        viteSsrConfig = config.build?.ssr !== undefined && config.build.ssr !== false;
       },
       buildStart() {
         announced.clear();
         finishedNames.clear();
       },
       generateBundle: generateBundleHook,
-      writeBundle: (output: OutputLike, bundle?: object) =>
-        uploadForOutput(output, viteBuild, bundle),
+      writeBundle(
+        this: { environment?: { config?: { consumer?: string } } } | undefined,
+        output: OutputLike,
+        bundle?: object,
+      ) {
+        // Vite 6+ names the environment's consumer per output (one config can build both); the config flag
+        // covers a build that has no environments.
+        const server = this?.environment?.config?.consumer === 'server' || viteSsrConfig;
+        return uploadForOutput(output, viteBuild, bundle, server ? 'server' : 'client');
+      },
     },
     rollup: {
       // Rollup has no `define`: bake the constants into each rendered chunk (with a source map), from the same

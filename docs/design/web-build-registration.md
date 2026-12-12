@@ -49,12 +49,17 @@ Status: **BUILT (slices 1–4), 2026-09-23.** Written 2026-09-19. Closes §6 of
 >   request; a real one makes exactly one `POST /v2/apps/<token>/builds` with the payload plus the
 >   CLI's own `request_artifact_upload: false`.
 >
-> **Known limitation.** Registration is per OUTPUT DIRECTORY, because that is the unit a bundler's
-> write hook reports. A build that writes two outputs (a Vite SSR config, or a meta-framework's
-> client + server passes) registers two builds with different ids. No meta-framework adapter wires the
-> plugin yet (§8 of the audit), so plain Vite/webpack builds are unaffected today; it needs deciding
-> before one does.
->
+> **Client + server outputs of one release register ONE build (#412).** Registration is still decided per
+> OUTPUT DIRECTORY, but a Vite output that states it is a server (SSR) one (`consumer === 'server'` /
+> `build.ssr`) no longer registers when a client output of the same lineup (token, endpoint, version,
+> build, package, configuration) does: SvelteKit, Astro, React Router/Remix and Nuxt run both in one process
+> and used to leave two `js` builds with different ids in one lineup. Client-first, as Next.js does it. A
+> server output is HELD (`build-lineup.ts`) and registers when the process runs out of work (`beforeExit`;
+> `@bugsee/astro` also flushes at `astro:build:done`, since Astro exits without `beforeExit`) only if no
+> client output claimed the lineup, so a server-only `vite build --ssr` keeps its record. Source-map upload
+> is untouched: every output directory still uploads. Not covered: client and server built by SEPARATE
+> processes (two npm scripts) are two builds, each registered by its own process.
+
 > **Follow-up (resolved, #183).** `@bugsee/bundler-plugin-core` now depends on `@bugsee/cli ^0.9.0`
 > (the deprecated `@bugsee/bugsee-cli` pin that blocked this is gone).
 

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flushPendingRegistrations, resetBuildLineupsForTests } from './build-lineup';
 import type { UploadSourcemapsOptions, UploadSourcemapsResult } from './orchestrate';
 import { relativeUnder, resolvePluginOptions, runPluginUpload } from './resolve';
 import type { ResolveVcsMetadataOptions, VcsMetadata } from './vcs';
@@ -1251,5 +1252,81 @@ describe('runPluginUpload — re-sealing', () => {
     expect('resealSri' in sent).toBe(false);
     expect('resealDirs' in sent).toBe(false);
     expect('verifyDirs' in sent).toBe(false);
+  });
+});
+
+describe('runPluginUpload: one build record per lineup (#412)', () => {
+  afterEach(() => resetBuildLineupsForTests());
+  const resolved = resolvePluginOptions(
+    { appToken: 'tok', appVersion: '1.0.0', appBuild: '7' },
+    {},
+  );
+  const upload = vi.fn(async () => ({ uploaded: 0 }) as never);
+  const run = (outDir: string, role: 'client' | 'server' | undefined, registerJsBuild: unknown) =>
+    runPluginUpload(resolved, outDir, {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: registerJsBuild as never,
+      ...(role !== undefined ? { role } : {}),
+      ...noVcs,
+    });
+  const registered = () =>
+    vi.fn(async (_options?: unknown) => ({
+      registered: true as const,
+      dryRun: false,
+      payload: {} as never,
+    }));
+
+  it('registers a client output, and not the server output of the same release, whichever finishes first', async () => {
+    for (const order of [
+      ['server', 'client'],
+      ['client', 'server'],
+    ] as const) {
+      resetBuildLineupsForTests();
+      const register = registered();
+      const results = [];
+      for (const role of order) {
+        results.push(await run(`out-${order.join('-')}-${role}`, role, register));
+      }
+      await flushPendingRegistrations();
+      expect(register, order.join(' then ')).toHaveBeenCalledTimes(1);
+      expect(register.mock.calls[0]?.[0]).toMatchObject({
+        outDir: expect.stringContaining(`-client`),
+      });
+      const withBuild = results.filter((r) => r?.build !== undefined);
+      expect(withBuild).toHaveLength(1);
+    }
+    // the source-map upload ran for every output regardless
+    expect(upload).toHaveBeenCalledTimes(4);
+  });
+
+  it('still registers a server-only release, at the end', async () => {
+    const register = registered();
+    const result = await run('only-server', 'server', register);
+    expect(result?.build).toBeUndefined();
+    expect(register).not.toHaveBeenCalled();
+    await flushPendingRegistrations();
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register.mock.calls[0]?.[0]).toMatchObject({ outDir: 'only-server' });
+  });
+
+  it('registers every output that states no role, as before', async () => {
+    const register = registered();
+    await run('a', undefined, register);
+    await run('b', undefined, register);
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps releases apart: another version is another lineup', async () => {
+    const other = resolvePluginOptions({ appToken: 'tok', appVersion: '2.0.0', appBuild: '7' }, {});
+    const register = registered();
+    await run('v1-client', 'client', register);
+    await runPluginUpload(other, 'v2-server', {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: register as never,
+      role: 'server',
+      ...noVcs,
+    });
+    await flushPendingRegistrations();
+    expect(register).toHaveBeenCalledTimes(2);
   });
 });

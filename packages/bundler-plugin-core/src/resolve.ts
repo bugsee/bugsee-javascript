@@ -18,6 +18,7 @@ import {
   type FixedIdentity,
   findAppIdentity,
 } from './app-identity';
+import { type BuildRole, gateRegistration } from './build-lineup';
 import { collectDebugIdsOf } from './debug-ids';
 import {
   uploadSourcemaps as defaultUploadSourcemaps,
@@ -369,6 +370,11 @@ async function runPluginUploadInner(
     registerJsBuild?: typeof defaultRegisterJsBuild;
     /** What the bundler says about this build — its production signal and configuration name. */
     bundler?: BundlerBuildContext;
+    /**
+     * Whether this output is a client or a server build (only Vite states it). A server output does not
+     * register a second build when a client output of the same lineup does (build-lineup.ts).
+     */
+    role?: BuildRole;
     /** The bundles were stamped inside the build (stamp-assets.ts); skip the post-emit inject. */
     preStamped?: boolean;
     /** Stamp a build that pins its script hashes, then re-write the hashes (see `UploadSourcemapsOptions.resealSri`). */
@@ -469,29 +475,40 @@ async function runPluginUploadInner(
     // AFTER the upload, because the build id is derived from the debug-ids its inject step stamps
     // into the bundles — and regardless of whether the maps made it, because a build exists either
     // way. It reads the ids from the bundles, not the maps, so the map deletion above cannot race it.
-    const build = await registerJsBuild({
-      outDir,
-      appToken: resolved.appToken,
-      appVersion: resolved.appVersion,
-      appBuild: resolved.appBuild,
-      endpoint: resolved.endpoint,
-      setting: resolved.registerBuild,
-      bundler: deps.bundler ?? {},
-      ...(deps.files !== undefined
-        ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
-        : {}),
-      env: resolved.nodeEnv !== undefined ? { NODE_ENV: resolved.nodeEnv } : {},
-      ...(resolved.packageId !== undefined ? { packageId: resolved.packageId } : {}),
-      // The nearest package.json above the OUTPUT names the package that built it. The process cwd
-      // does not: in a monorepo it is usually the workspace root. It is also the one input here that
-      // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
-      projectRoot: resolved.projectRoot ?? outDir,
-      ...(vcs !== undefined ? { vcs } : {}),
-      dryRun: resolved.dryRun,
-      failOnError: resolved.failOnError,
-      ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-    });
-    return { ...upload, build };
+    const lineup = JSON.stringify([
+      resolved.appToken,
+      resolved.endpoint,
+      resolved.appVersion,
+      resolved.appBuild,
+      resolved.packageId,
+      resolved.projectRoot,
+      deps.bundler?.configuration,
+    ]);
+    const build = await gateRegistration(lineup, deps.role, () =>
+      registerJsBuild({
+        outDir,
+        appToken: resolved.appToken,
+        appVersion: resolved.appVersion,
+        appBuild: resolved.appBuild,
+        endpoint: resolved.endpoint,
+        setting: resolved.registerBuild,
+        bundler: deps.bundler ?? {},
+        ...(deps.files !== undefined
+          ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
+          : {}),
+        env: resolved.nodeEnv !== undefined ? { NODE_ENV: resolved.nodeEnv } : {},
+        ...(resolved.packageId !== undefined ? { packageId: resolved.packageId } : {}),
+        // The nearest package.json above the OUTPUT names the package that built it. The process cwd
+        // does not: in a monorepo it is usually the workspace root. It is also the one input here that
+        // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
+        projectRoot: resolved.projectRoot ?? outDir,
+        ...(vcs !== undefined ? { vcs } : {}),
+        dryRun: resolved.dryRun,
+        failOnError: resolved.failOnError,
+        ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+      }),
+    );
+    return { ...upload, ...(build !== undefined ? { build } : {}) };
   });
   // The ORIGINAL promise is stored, so a joiner sees the same outcome — including the same failure. The
   // cleanup rides a separate, already-handled chain: storing `run.finally(…)` instead would create a
