@@ -1179,6 +1179,28 @@ describe('readHeadSha / listChangedFiles', () => {
     expect(Date.now() - t0).toBeLessThan(2000);
   });
 
+  it.each([
+    ['readHeadSha', readHeadSha],
+    ['listChangedFiles', listChangedFiles],
+  ] as const)('%s gives a hung git exactly DIRTY_TIMEOUT_MS by default', async (_name, probe) => {
+    vi.useFakeTimers();
+    try {
+      const hung: SpawnFn = () => new Promise(() => {});
+      let settled = false;
+      const pending = probe('/r', hung).then((v) => {
+        settled = true;
+        return v;
+      });
+      await vi.advanceTimersByTimeAsync(DIRTY_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toBeUndefined();
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listChangedFiles runs a pinned `diff --name-only -z HEAD` and splits on NUL', async () => {
     const calls: string[][] = [];
     const spawn: SpawnFn = async (_c, argv) => {
