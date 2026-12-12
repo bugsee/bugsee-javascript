@@ -297,7 +297,8 @@ describe('detectViteFramework', () => {
   };
   const plugins = (...names: string[]) => names.map((name) => ({ name }));
 
-  // The names are the REAL ones each framework registers (read from the installed packages).
+  // The names are the REAL ones each framework registers: read from the installed packages (SvelteKit, Astro, Nuxt) and from
+  // the published `@react-router/dev` 8.5.4 / `@remix-run/dev` 2.17.5 tarballs (no fixture of either is installed here).
   it.each([
     [
       'sveltekit',
@@ -322,6 +323,8 @@ describe('detectViteFramework', () => {
     await install('astro', '5.0.0');
     await install('nuxt', '4.0.0');
     await install('@sveltejs/kit', '2.0.0');
+    await install('@react-router/dev', '8.0.0');
+    await install('@remix-run/dev', '2.0.0');
     expect(
       detectViteFramework(
         plugins(
@@ -331,6 +334,9 @@ describe('detectViteFramework', () => {
           'nuxt',
           'nuxtjs-other',
           'vite-plugin-sveltekit',
+          'react-router-build-end',
+          'remix-flat-routes',
+          'remixed',
         ),
         root,
       ),

@@ -44,7 +44,7 @@ export default defineNuxtConfig({
               endpoint: process.env.BUGSEE_ENDPOINT,
               vcs: false,
               registerBuild: 'always',
-              failOnError: false,
+              failOnError: true,
             }),
           ],
         },
