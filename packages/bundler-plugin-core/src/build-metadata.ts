@@ -234,7 +234,10 @@ const VITE_FRAMEWORKS: Array<{ name: string; pkg: string; owns: (plugin: string)
     name: 'react-router',
     pkg: '@react-router/dev',
     owns: (p) =>
-      p === 'react-router' || p.startsWith('react-router:') || p.startsWith('react-router/rsc'),
+      p === 'react-router' ||
+      p.startsWith('react-router:') ||
+      p === 'react-router/rsc' ||
+      p.startsWith('react-router/rsc/'),
   },
   {
     name: 'remix',
