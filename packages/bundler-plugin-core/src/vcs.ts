@@ -364,7 +364,7 @@ export async function resolveVcsMetadata(
         fromCi ? settle(() => readHead(projectRoot)) : Promise.resolve(undefined),
       ]);
       const changed = describeChangedFiles(files);
-      if (fromCi && head !== undefined && sameCommit(metadata.commit_sha, head)) {
+      if (head !== undefined && sameCommit(metadata.commit_sha, head)) {
         // The runner checked out exactly this commit and a build step then rewrote tracked files
         // (env files, changelogs, version stamps) — routine on CI, and dropping the SHA there lost it
         // on every such build. The SHA is what was checked out, so keep it and say what differs.

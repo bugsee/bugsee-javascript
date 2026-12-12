@@ -1107,7 +1107,12 @@ describe('readHeadSha / listChangedFiles', () => {
     expect(await readHeadSha('/r', ok('d'.repeat(40), 128))).toBeUndefined();
     expect(await readHeadSha('/r', ok('HEAD\n'))).toBeUndefined();
     expect(await readHeadSha('/r', boom)).toBeUndefined();
-    expect(await readHeadSha('/r', () => new Promise(() => {}), 5)).toBeUndefined();
+    const hung: SpawnFn = () => new Promise(() => {});
+    const t0 = Date.now();
+    expect(await readHeadSha('/r', hung, 5)).toBeUndefined();
+    expect(await listChangedFiles('/r', hung, 5)).toBeUndefined();
+    // The CALLER's budget is honoured (the default is 10 s), not silently replaced.
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 
   it('listChangedFiles runs a pinned `diff --name-only -z HEAD` and splits on NUL', async () => {
