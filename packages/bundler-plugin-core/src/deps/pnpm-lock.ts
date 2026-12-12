@@ -96,7 +96,7 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
   try {
     // pnpm 11 writes the environment lockfile of `configDependencies` as a first document; the project's own
     // lockfile is the last one.
-    doc = parseAllDocuments(text)
+    doc = parseAllDocuments(text, { logLevel: 'error' })
       .map((document) => {
         if (document.errors.length > 0) {
           throw document.errors[0];

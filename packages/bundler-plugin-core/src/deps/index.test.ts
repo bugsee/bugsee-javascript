@@ -129,6 +129,26 @@ describe('collectBuildDependencies', () => {
     expect(seen.join('\n')).not.toContain('SECRET');
   });
 
+  it('a pnpm lockfile whose YAML warns does not print the offending text', async () => {
+    const dir = await mkdtemp(join(scratch, 'warn-pnpm-'));
+    await mkdir(join(dir, '.git'));
+    await writeFile(join(dir, 'package.json'), '{"name":"x","dependencies":{"a":"1"}}');
+    await writeFile(
+      join(dir, 'pnpm-lock.yaml'),
+      "lockfileVersion: '9.0'\n? [https://u:SECRET@h/x.tgz]\n: 1\nimporters:\n  .: {}\n",
+    );
+    const seen: string[] = [];
+    const onWarning = (warning: Error) => seen.push(String(warning.message));
+    process.on('warning', onWarning);
+    try {
+      await collectBuildDependencies({ ...base, from: dir });
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('warning', onWarning);
+    }
+    expect(seen.join('\n')).not.toContain('SECRET');
+  });
+
   it('a parser message that quotes the file (and so maybe a credentialed URL) is not forwarded', async () => {
     const dir = await mkdtemp(join(scratch, 'secret-'));
     await mkdir(join(dir, '.git'));
