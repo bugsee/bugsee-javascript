@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LockfileError, type WorkspacePackage } from './model';
-import { parseYarnBerryLockfile } from './yarn-berry';
+import { parseYarnBerryLockfile, parseYarnCatalogs } from './yarn-berry';
 
 const META = '__metadata:\n  version: 8\n  cacheKey: 10c0\n';
 
@@ -327,6 +327,84 @@ describe('parseYarnBerryLockfile', () => {
   linkType: hard
 `);
     expect(parsed.resolveDirect('', 'ms', 'npm:^9')).toBeUndefined();
+  });
+
+  describe('catalogs (Yarn 4.10+)', () => {
+    it('reads the default and the named catalogs of .yarnrc.yml, ignoring what is not a string', () => {
+      expect(
+        parseYarnCatalogs(
+          'catalog:\n  debug: 4.3.4\n  bad: 1\ncatalogs:\n  r:\n    react: 18.2.0\n  s: nope\n',
+        ),
+      ).toEqual({ default: { debug: '4.3.4' }, named: { r: { react: '18.2.0' }, s: {} } });
+      expect(parseYarnCatalogs('nodeLinker: pnp\n')).toEqual({ default: {}, named: {} });
+      expect(parseYarnCatalogs('- not\n- a mapping\n')).toEqual({ default: {}, named: {} });
+    });
+
+    it('a file that is not YAML is an empty catalog, never an error', () => {
+      expect(parseYarnCatalogs('a: [unclosed')).toEqual({ default: {}, named: {} });
+    });
+
+    const lockOf = (declared: string) => `__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    ${declared}
+  languageName: unknown
+  linkType: soft
+
+"debug@npm:2.6.9":
+  version: 2.6.9
+  resolution: "debug@npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"debug@npm:4.3.4":
+  version: 4.3.4
+  resolution: "debug@npm:4.3.4"
+  languageName: node
+  linkType: hard
+
+"react@npm:18.2.0":
+  version: 18.2.0
+  resolution: "react@npm:18.2.0"
+  languageName: node
+  linkType: hard
+
+"react@npm:17.0.2":
+  version: 17.0.2
+  resolution: "react@npm:17.0.2"
+  languageName: node
+  linkType: hard
+`;
+    const catalogs = {
+      default: { debug: '4.3.4' },
+      named: { r: { react: '18.2.0' } },
+    };
+    const version = (name: string, declared: string, withCatalogs = true) => {
+      const parsed = parseYarnBerryLockfile(
+        lockOf(`${name}: "${declared}"`),
+        [],
+        withCatalogs ? catalogs : undefined,
+      );
+      const key = parsed.resolveDirect('', name, declared);
+      return key === undefined ? undefined : parsed.nodes.get(key)?.version;
+    };
+
+    it('`catalog:` and `catalog:<name>` resolve to the range the catalog pins', () => {
+      expect(version('debug', 'catalog:')).toBe('4.3.4');
+      expect(version('react', 'catalog:r')).toBe('18.2.0');
+    });
+
+    it('without that catalog entry (or without catalogs at all) the dependency stays unresolved', () => {
+      expect(version('ms', 'catalog:')).toBeUndefined(); // not in the default catalog
+      expect(version('react', 'catalog:')).toBeUndefined(); // only in the named one
+      expect(version('react', 'catalog:unknown')).toBeUndefined();
+      expect(version('toString', 'catalog:')).toBeUndefined(); // a prototype name is not an entry
+      expect(version('debug', 'catalog:', false)).toBeUndefined(); // two locators, no catalog to say which
+    });
   });
 
   describe("with the workspaces' manifests, a workspace's dependencies are told apart from its devDependencies", () => {

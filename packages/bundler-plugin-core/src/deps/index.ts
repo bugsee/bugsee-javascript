@@ -6,7 +6,7 @@
 // throws. A missing, stale or unreadable lockfile is a skipped sidecar with a reason, not a failed build.
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { parseBunLockfile } from './bun-lock';
 import { collectDependencies, type DependencyScope } from './collect';
@@ -16,7 +16,7 @@ import { parseNpmLockfile } from './npm-lock';
 import { buildDependenciesPayload, type DependenciesPayload } from './payload';
 import { parsePnpmLockfile } from './pnpm-lock';
 import { posixDir } from './spec';
-import { parseYarnBerryLockfile } from './yarn-berry';
+import { parseYarnBerryLockfile, parseYarnCatalogs } from './yarn-berry';
 import { parseYarnClassicLockfile } from './yarn-classic';
 
 export type { DependencyScope } from './collect';
@@ -114,7 +114,13 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
           break;
         case 'yarn':
           parsed = /^__metadata:/m.test(text)
-            ? parseYarnBerryLockfile(text, await workspaces())
+            ? parseYarnBerryLockfile(
+                text,
+                await workspaces(),
+                parseYarnCatalogs(
+                  await readFile(join(lock.dir, '.yarnrc.yml'), 'utf8').catch(() => ''),
+                ),
+              )
             : parseYarnClassicLockfile(text, await workspaces());
           break;
       }

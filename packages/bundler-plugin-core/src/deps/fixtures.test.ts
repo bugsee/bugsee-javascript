@@ -387,4 +387,31 @@ describe('the summary and sidecar envelope (Android DependencyPayloadSerializer)
       expect.arrayContaining(['library::debug', 'library::send']),
     );
   });
+
+  it('Yarn Berry `catalog:` / `catalog:<name>` (4.10+) resolve through the .yarnrc.yml catalogs, not a stale-lockfile warning', async () => {
+    const result = await collectBuildDependencies({
+      from: join(ROOT, 'yarn4-catalog', 'apps/a'),
+      scope: 'runtime',
+      maxCount: 5000,
+      env: {},
+    });
+    if (!result.collected) {
+      throw new Error(result.reason);
+    }
+    expect(result.warnings ?? []).toEqual([]);
+    const byName = new Map(result.payload.sidecar.dependencies.map((e) => [e.name, e]));
+    // express pulls debug 2.6.9: the catalog's 4.3.4 is the direct one, both are listed
+    expect(
+      result.payload.sidecar.dependencies
+        .filter((e) => e.name === 'debug')
+        .map((e) => e.version)
+        .sort(),
+    ).toEqual(['2.6.9', '4.3.4']);
+    expect(
+      result.payload.sidecar.dependencies.find((e) => e.name === 'debug' && e.direct),
+    ).toMatchObject({
+      version: '4.3.4',
+    });
+    expect(byName.get('react')).toMatchObject({ version: '18.2.0', direct: true });
+  });
 });

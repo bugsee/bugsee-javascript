@@ -75,9 +75,46 @@ function classify(reference: string): { kind: NodeKind; url?: string } {
   return { kind: 'git', url: reference };
 }
 
+/** Yarn 4.10+ catalogs: the default one (`catalog:`) and the named ones (`catalog:<name>`), by package name. */
+export interface YarnCatalogs {
+  default: Record<string, string>;
+  named: Record<string, Record<string, string>>;
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (isRec(value)) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (typeof entry === 'string') {
+        out[key] = entry;
+      }
+    }
+  }
+  return out;
+}
+
+/** Read the `catalog` / `catalogs` of a project's `.yarnrc.yml`; anything unreadable is an empty catalog. */
+export function parseYarnCatalogs(yarnrc: string): YarnCatalogs {
+  let doc: unknown;
+  try {
+    doc = parse(yarnrc, { logLevel: 'error' });
+  } catch {
+    return { default: {}, named: {} };
+  }
+  const rc = isRec(doc) ? doc : {};
+  const named: Record<string, Record<string, string>> = {};
+  if (isRec(rc.catalogs)) {
+    for (const [name, entries] of Object.entries(rc.catalogs)) {
+      named[name] = stringMap(entries);
+    }
+  }
+  return { default: stringMap(rc.catalog), named };
+}
+
 export function parseYarnBerryLockfile(
   text: string,
   workspaces: readonly WorkspacePackage[] = [],
+  catalogs: YarnCatalogs = { default: {}, named: {} },
 ): ParsedLockfile {
   let doc: unknown;
   try {
@@ -134,7 +171,15 @@ export function parseYarnBerryLockfile(
       byName.set(node.name, (byName.get(node.name) ?? new Set<string>()).add(node.key));
     }
   }
-  const lookup = (name: string, range: string, overridable: boolean): string | undefined => {
+  const lookup = (name: string, declared: string, overridable: boolean): string | undefined => {
+    // `catalog:` / `catalog:<name>` stands for the range the project's catalog gives the package
+    let range = declared;
+    if (declared.startsWith('catalog:')) {
+      const group = declared.slice('catalog:'.length);
+      const table = group === '' ? catalogs.default : catalogs.named[group];
+      const pinned = table !== undefined && Object.hasOwn(table, name) ? table[name] : undefined;
+      range = pinned ?? declared;
+    }
     const exact = byDescriptor.get(`${name}@${range}`) ?? byDescriptor.get(`${name}@npm:${range}`);
     if (exact !== undefined) {
       return exact;
