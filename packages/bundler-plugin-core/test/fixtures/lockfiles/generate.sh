@@ -123,4 +123,10 @@ run cred-bunlockb bun install --ignore-scripts
 (cd "$OUT/cred-bunlockb" && bun bun.lockb >bun-lockb-output.txt)
 kill "$CRED_PID" 2>/dev/null
 
+# cred-git-* / plain-git-* / cred-tarballs-* (one `app` package each, no script): the lockfile of a project whose only
+# dependencies are `gdep: git+http://oauth2:SECRETX@127.0.0.1:47125/grepo.git#<sha>` (a git remote behind HTTP auth),
+# `gdep: git://127.0.0.1:9419/grepo.git#<sha>`, or `tb|tq|tu|tp: http://[deploy:FAKE-B-123@|FAKE-U-123@]127.0.0.1:47124/
+# t?-1.0.0.tgz[?token=FAKE-Q-123]` (tarballs behind a static server), installed with npm 6/11, pnpm 7/8/9, Yarn 1 and
+# Bun against throwaway local servers. Yarn 4 cannot clone from the credentialed remote, so it has no cred-git case.
+
 echo "done: $OUT (copy the manifests and lockfiles of the cases you want over the committed ones)"
