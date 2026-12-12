@@ -146,6 +146,11 @@ describe('gitCommit', () => {
       ),
     ).toBe(sha);
     expect(gitCommit(`https://bitbucket.org/o/r/get/${sha}.tar.gz`)).toBe(sha);
+    expect(gitCommit(`https://git.sr.ht/~u/hut/archive/${sha}.tar.gz`)).toBe(sha);
+    expect(gitCommit(`https://x/a.tar.gz?id=${sha}`)).toBeUndefined();
+    expect(gitCommit('git://h/r#nocommit=abc1234')).toBeUndefined();
+    expect(gitCommit('git://h/r#commit=abc123')).toBeUndefined(); // 6 hex is too short to be a pin
+    expect(gitCommit(`https://h/x.tar.gz?sha=${sha}x`)).toBeUndefined();
     // a branch name or a short hash in these positions is not a pinned commit
     expect(gitCommit('https://gitlab.com/x/archive.tar.gz?sha=main')).toBeUndefined();
     expect(gitCommit('https://codeload.github.com/o/r/tar.gz/main')).toBeUndefined();
@@ -167,6 +172,11 @@ describe('isGitSpec', () => {
     'a/b',
     'a/b#semver:^1',
     'user/repo.js',
+    'https://github.com/a/b',
+    'https://github.com/a/b#1.0.2',
+    'https://gitlab.com/a/b/#main',
+    'https://www.github.com/a/b?x=1',
+    'https://bitbucket.org/a/b#v1',
   ])('%s is git', (spec) => expect(isGitSpec(spec)).toBe(true));
   it.each([
     '^1.0.0',
@@ -175,6 +185,8 @@ describe('isGitSpec', () => {
     'npm:foo@1',
     'file:../x',
     'https://x.com/y.tgz',
+    'https://github.com/a/b/archive/v1.tar.gz',
+    'https://github.com/a',
     'workspace:*',
     '',
   ])('%s is not git', (spec) => expect(isGitSpec(spec)).toBe(false));

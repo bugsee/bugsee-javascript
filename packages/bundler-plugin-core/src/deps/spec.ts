@@ -121,6 +121,10 @@ export function isGitSpec(spec: string): boolean {
   return (
     /^(git\+[a-z]+:|git:|git@|ssh:\/\/git@|github:|gitlab:|bitbucket:|gist:)/i.test(spec) ||
     /^https?:\/\/[^#?]*\.git(?:[#?]|$)/i.test(spec) ||
+    // a repository page on a known host (`https://github.com/o/r#1.0.2`), not a file inside one
+    /^https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/#?]+\/[^/#?]+\/?(?:[#?]|$)/i.test(
+      spec,
+    ) ||
     // `owner/repo#ref`: npm's shorthand. A scoped name (`@a/b`) is a package name, not a repository.
     /^[\w.-]+\/[\w.-]+(?:#.*)?$/.test(spec)
   );

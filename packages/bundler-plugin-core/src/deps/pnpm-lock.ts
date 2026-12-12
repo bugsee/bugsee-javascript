@@ -55,6 +55,7 @@ function kindOfSource(ref: string, resolution: Rec | undefined): NodeKind {
   if (
     str(resolution?.type) === 'git' ||
     str(resolution?.repo) !== undefined ||
+    resolution?.gitHosted === true ||
     ref.startsWith('git') ||
     isGitHost
   ) {

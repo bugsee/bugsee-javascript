@@ -54,6 +54,28 @@ snapshots:
   });
 
   describe('9.0', () => {
+    it('a tarball the resolution marks gitHosted is a git source, whatever the host', () => {
+      const sha = 'a'.repeat(40);
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      hut: { specifier: 'git+https://git.sr.ht/~u/hut#${sha}', version: 'https://git.sr.ht/~u/hut/archive/${sha}.tar.gz' }
+packages:
+  hut@https://git.sr.ht/~u/hut/archive/${sha}.tar.gz:
+    resolution: { gitHosted: true, tarball: 'https://git.sr.ht/~u/hut/archive/${sha}.tar.gz' }
+    version: 1.0.0
+snapshots:
+  hut@https://git.sr.ht/~u/hut/archive/${sha}.tar.gz: {}
+`);
+      const node = parsed.nodes.get(parsed.resolveDirect('', 'hut', '') as string);
+      expect(node).toMatchObject({
+        kind: 'git',
+        url: `https://git.sr.ht/~u/hut/archive/${sha}.tar.gz`,
+      });
+    });
+
     it('keeps the pinned commit of a git source (beside the repository, never in it) so two commits stay two entries', () => {
       const parsed = parsePnpmLockfile(`
 lockfileVersion: '9.0'

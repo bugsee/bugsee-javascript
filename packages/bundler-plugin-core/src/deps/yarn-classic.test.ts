@@ -89,6 +89,22 @@ unquoted@^1:
     expect(url('github:o/r#dev')).toBe(`github:o/r#${sha2}`);
   });
 
+  it('an https repository page on a known host (no .git) is a git source pinned by its resolved commit', () => {
+    const sha = '4dcfff4ed9e36ad761a1a24d3899c832382d7254';
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}"is-windows@https://github.com/jonschlinkert/is-windows#1.0.2":\n  version "1.0.2"\n  resolved "https://github.com/jonschlinkert/is-windows#${sha}"\n`,
+    );
+    const node = parsed.nodes.get(
+      parsed.resolveDirect(
+        '',
+        'is-windows',
+        'https://github.com/jonschlinkert/is-windows#1.0.2',
+      ) as string,
+    );
+    expect(node).toMatchObject({ kind: 'git' });
+    expect(node?.url).toContain(sha);
+  });
+
   it('a block is keyed by every descriptor it satisfies, scoped or not, quoted or not', () => {
     for (const range of ['^1.0.0', '^1.2.0']) {
       expect(at('@s/a', range)).toMatchObject({ name: '@s/a', version: '1.2.3', kind: 'registry' });
