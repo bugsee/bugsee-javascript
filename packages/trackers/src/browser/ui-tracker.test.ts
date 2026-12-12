@@ -1388,3 +1388,83 @@ describe('UiTracker review fixes', () => {
     resetUiTracker({ window: win });
   });
 });
+
+describe('UiTracker sampleFrameRate (issue #396)', () => {
+  it('never answers NaN for a non-finite clock', () => {
+    const w = mkWorld();
+    let now = 0;
+    const t = new UiTracker({ ...w.env, now: () => now });
+    t.on('frameRate', () => {});
+    w.frame();
+    now = Number.NaN;
+    expect(t.sampleFrameRate()).toBeUndefined();
+  });
+
+  it('rates the frames of the partial window so far, without consuming it', () => {
+    const w = mkWorld();
+    const t = new UiTracker(w.env);
+    const got: number[] = [];
+    t.on('frameRate', (f) => got.push(f));
+    w.frame();
+    w.frame();
+    w.frame();
+    w.advance(500);
+    expect(t.sampleFrameRate()).toBe(6); // 3 frames in 500 ms
+    expect(got).toEqual([]);
+    w.advance(500);
+    w.tick();
+    expect(got).toEqual([3]); // the window is intact: the tick still rates all 1000 ms
+  });
+
+  it('is undefined for a too-short window, before any frame, while hidden and with no loop', () => {
+    const w = mkWorld();
+    const t = new UiTracker(w.env);
+    expect(t.sampleFrameRate()).toBeUndefined(); // no subscriber: no loop
+    t.on('frameRate', () => {});
+    w.advance(900);
+    expect(t.sampleFrameRate()).toBeUndefined(); // no frame yet (stall or no rAF): nothing to rate
+    w.frame();
+    w.advance(-800); // window is now 100 ms
+    expect(t.sampleFrameRate()).toBeUndefined(); // too short for a rate
+    w.advance(150); // exactly the 250 ms minimum
+    expect(t.sampleFrameRate()).toBe(4);
+    w.advance(650);
+    expect(t.sampleFrameRate()).toBeDefined();
+    w.doc.visibilityState = 'hidden';
+    w.doc.fire('visibilitychange');
+    expect(t.sampleFrameRate()).toBeUndefined();
+  });
+
+  it('answers 0 for a window that had frames before and none since (a real stall), like the tick', () => {
+    const w = mkWorld();
+    const t = new UiTracker(w.env);
+    t.on('frameRate', () => {});
+    w.frame();
+    w.advance(1000);
+    w.tick();
+    w.advance(500);
+    expect(t.sampleFrameRate()).toBe(0);
+  });
+
+  it('skips an unreadable clock and a zero-length window', () => {
+    const w = mkWorld();
+    let boom = false;
+    const onError = vi.fn();
+    const t = new UiTracker(
+      {
+        ...w.env,
+        now: () => {
+          if (boom) throw new Error('clock');
+          return 0;
+        },
+      },
+      onError,
+    );
+    t.on('frameRate', () => {});
+    w.frame();
+    expect(t.sampleFrameRate()).toBeUndefined(); // elapsed 0
+    boom = true;
+    expect(t.sampleFrameRate()).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});

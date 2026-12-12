@@ -359,6 +359,63 @@ describe('MainThreadLagProducer', () => {
   });
 });
 
+describe('MainThreadLagProducer.sampleNow (issue #396)', () => {
+  const setup = (visible = true) => {
+    const win = mkTarget();
+    const doc = Object.assign(mkTarget(), { visibilityState: visible ? 'visible' : 'hidden' });
+    const lifecycle = new ApplicationTracker({ window: win, document: doc });
+    let timer: (() => void) | undefined;
+    let now = 0;
+    const tracker = new ProcessTracker({
+      lifecycle,
+      document: doc,
+      performance: { now: () => now },
+      scheduler: {
+        setInterval: (cb) => {
+          timer = cb;
+          return 1;
+        },
+        clearInterval: () => {},
+      },
+    });
+    const out: Emit[] = [];
+    const p = new MainThreadLagProducer(tracker);
+    p.start(sinkOf(out));
+    return {
+      p,
+      out,
+      tick: () => timer?.(),
+      at: (v: number) => {
+        now = v;
+      },
+    };
+  };
+
+  it('closes the recording with the overdue part of the current interval, polled (not held)', () => {
+    const { p, out, tick, at } = setup();
+    at(1000);
+    tick();
+    at(2870); // blocked since the tick was due at 2000
+    p.sampleNow();
+    expect(out).toEqual([
+      { name: 'main_thread_lag_ms', value: 0, hold: false },
+      { name: 'main_thread_lag_ms', value: 870, hold: false },
+    ]);
+  });
+
+  it('emits nothing while the page is hidden or after stop (no honest reading exists)', () => {
+    const hidden = setup(false);
+    hidden.at(5000);
+    hidden.p.sampleNow();
+    expect(hidden.out).toEqual([]);
+    const live = setup();
+    live.p.stop();
+    live.at(9000);
+    live.p.sampleNow();
+    expect(live.out).toEqual([]);
+  });
+});
+
 describe('createBrowserSystemTraceProducers: displays + main_thread_lag_ms', () => {
   it('are added with a lifecycle (same gate as app_state/fps) and absent without one', () => {
     const win = mkTarget();
@@ -562,5 +619,58 @@ describe('main_thread_lag_ms clock wiring', () => {
     expect(timers).toBe(0);
     expect(errors).toEqual([]);
     expect(out).toEqual([]);
+  });
+});
+
+describe('createBrowserSystemTraceProducers: recording boundaries (issue #396, BWD-91)', () => {
+  it('idle starts with its first grant, lag and fps end with a live reading at report time, and idle has no invented end sample', () => {
+    const win = mkTarget();
+    const doc = Object.assign(mkTarget(), { visibilityState: 'visible' });
+    const lifecycle = new ApplicationTracker({ window: win, document: doc });
+    let now = 0;
+    const frames: Array<() => void> = [];
+    let grant: ((d: { timeRemaining(): number }) => void) | undefined;
+    const sched = manualScheduler();
+    const producers = createBrowserSystemTraceProducers({
+      lifecycle,
+      document: doc,
+      performance: { now: () => now },
+      now: () => now,
+      scheduler: sched,
+      requestAnimationFrame: (cb: (t: number) => void) => frames.push(() => cb(0)),
+      cancelAnimationFrame: () => {},
+      requestIdleCallback: (cb: (d: { timeRemaining(): number }) => void) => {
+        grant = cb;
+        return 1;
+      },
+      cancelIdleCallback: () => {},
+    } as never);
+    const out: Emit[] = [];
+    const sink = sinkOf(out);
+    const wanted = producers.filter((p) =>
+      ['main-thread-lag', 'main-thread-idle', 'fps'].includes(p.name),
+    );
+    expect(wanted).toHaveLength(3);
+    for (const p of wanted) p.start(sink);
+    // START: the idle probe is granted right away, long before the first 1 s tick
+    grant?.({ timeRemaining: () => 40 });
+    expect(out).toEqual([{ name: 'main_thread_idle_ms', value: 40, hold: false }]);
+    // END (the thread is blocked when the report snapshot is taken): a blocked thread, a few frames, then the report snapshot
+    now = 1000;
+    frames.splice(0).forEach((f) => {
+      f();
+    });
+    sched.advance(1000); // the 1 s tick
+    out.length = 0;
+    now = 2870; // blocked since the next tick was due at 2000
+    frames.splice(0).forEach((f) => {
+      f();
+    });
+    for (const p of wanted) p.sampleNow?.();
+    expect(out.map((e) => e.name).sort()).toEqual(['fps', 'main_thread_lag_ms']); // idle has no honest end sample
+    expect(out.find((e) => e.name === 'main_thread_lag_ms')?.value).toBe(870);
+    expect(out.find((e) => e.name === 'fps')?.value).toBe(0.5); // 1 frame over the 1870 ms since the last tick
+    expect(out.every((e) => e.hold === false)).toBe(true);
+    for (const p of wanted) p.stop();
   });
 });

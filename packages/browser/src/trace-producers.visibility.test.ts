@@ -165,6 +165,61 @@ describe('FpsProducer', () => {
   });
 });
 
+describe('FpsProducer.sampleNow (issue #396)', () => {
+  const setup = () => {
+    const page = mkPage();
+    let now = 0;
+    const cbs: Array<() => void> = [];
+    const tracker = new UiTracker({
+      document: page.doc,
+      requestAnimationFrame: (cb) => {
+        cbs.push(() => cb(0));
+        return cbs.length;
+      },
+      now: () => now,
+      scheduler: { setInterval: () => 1, clearInterval: () => {} },
+    });
+    const out: Emit[] = [];
+    const p = new FpsProducer(tracker);
+    p.start(sinkOf(out));
+    return {
+      p,
+      out,
+      at: (v: number) => {
+        now = v;
+      },
+      frame: () => cbs.shift()?.(),
+      page,
+    };
+  };
+
+  it('closes the recording with the rate of the partial window, polled (not held)', () => {
+    const { p, out, at, frame } = setup();
+    frame();
+    frame();
+    at(400);
+    p.sampleNow();
+    expect(out).toEqual([{ name: 'fps', value: 5, hold: false }]);
+  });
+
+  it('emits nothing for a window with no frame, a too-short one, or after stop', () => {
+    const { p, out, at, frame } = setup();
+    at(900);
+    p.sampleNow(); // no frame seen: a stall is not a rate
+    frame();
+    at(100);
+    p.sampleNow(); // 100 ms window: too short to rate
+    expect(out).toEqual([]);
+    at(1000);
+    p.sampleNow();
+    expect(out).toHaveLength(1);
+    p.stop();
+    at(2000);
+    p.sampleNow();
+    expect(out).toHaveLength(1);
+  });
+});
+
 describe('createBrowserSystemTraceProducers: visibility families', () => {
   const names = (ps: TraceProducer[]) => ps.map((p) => p.name);
 

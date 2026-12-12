@@ -810,6 +810,27 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     });
   }
 
+  /**
+   * The rate of the frames counted in the CURRENT (partial) window, for a consumer that must close a recording before the
+   * next tick does. It is a probe: it emits nothing and consumes nothing, so the tick still rates the whole window. Undefined
+   * unless the loop is running (visible), a frame has been seen (a stalled stretch with no frames ever is not a rate),
+   * the clock is readable, and the window is at least {@link MIN_PARTIAL_WINDOW_MS} long (a handful of milliseconds
+   * holds one frame or none, which would read as a wild rate).
+   */
+  sampleFrameRate(): number | undefined {
+    if (!this.#running || !this.#seenFrame) return undefined;
+    let now: number;
+    try {
+      now = (this.#env.now ?? defaultNow)();
+    } catch (error) {
+      this.#report(error);
+      return undefined;
+    }
+    const elapsed = now - this.#windowStart;
+    if (!(elapsed >= MIN_PARTIAL_WINDOW_MS)) return undefined;
+    return Math.round(((this.#frames * 1000) / elapsed) * 10) / 10;
+  }
+
   #tick(): void {
     let now: number;
     try {
@@ -831,6 +852,9 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     this.emit('frameRate', fps); // the emitter isolates and reports a throwing consumer
   }
 }
+
+/** The shortest partial window {@link UiTracker.sampleFrameRate} will rate. */
+export const MIN_PARTIAL_WINDOW_MS = 250;
 
 const registry = createTrackerRegistry<UiTracker>();
 

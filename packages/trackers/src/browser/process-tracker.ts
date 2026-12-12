@@ -44,12 +44,14 @@ import { hostRead } from './host-read';
 // This is NOT Node's ~10 ms event-loop monitor. A MessageChannel ping was built and rejected: it misses real freezes.
 // Measured ONLY while the page is visible: a hidden tab throttles timers, which would paint a hang that never
 // happened, so the run is torn down on hidden and every visible start takes a FRESH baseline. No clock, no lifecycle,
-// or hidden: emit NOTHING.
+// or hidden: emit NOTHING. `sampleLag()` is a live probe of the SAME measurement (overdue part of the current interval) for a
+// consumer closing a recording; it neither emits nor moves the baseline (issue #396).
 //
 // `idle` — ONE `requestIdleCallback` probe per sampling tick, never a loop and never more than one in flight (a tick
 // that finds the previous probe still pending queues nothing). When the browser grants the callback, the value is
 // `deadline.timeRemaining()` clamped to <= 50 ms (the spec's cap). A busy page whose callback has not run yet
-// produces NO sample for that tick (absence, not 0). Absent where `requestIdleCallback` is (Safari).
+// produces NO sample for that tick (absence, not 0). Absent where `requestIdleCallback` is (Safari). One extra probe
+// fires when a visible run opens, so the first sample is not a whole tick late (issue #396).
 //
 // `userIdle` — the SDK MUST NEVER prompt. `IdleDetector.requestPermission()` is never called; the detector is
 // started ONLY when `navigator.permissions.query({name:'idle-detection'})` ALREADY reports `granted` (Chromium; an
@@ -183,6 +185,8 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
   readonly #inert = new Set<Stage>();
   /** Retained across deactivation (see the retention rule). */
   #userIdle: UserIdleState | undefined;
+  /** The armed (visible) lag run's live reading; set while that run exists. */
+  #lagProbe: (() => { lagMs: number } | undefined) | undefined;
   /** The armed user-idle run (`published` once its detector has reported a reading this run). */
   #userIdleRun: { published: boolean } | undefined;
   /** When `#userIdle` was read; only meaningful while `#userIdle` is defined (always set together). */
@@ -237,6 +241,17 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
   /** The live heap reading, or undefined when the engine has none, the read threw, or a figure is unusable. */
   currentHeap(): HeapState | undefined {
     return this.#readHeap(this.#env);
+  }
+
+  /**
+   * ONE live lag reading right now: how overdue the sampling timer currently is, `max(0, now - dueAt)`. For a consumer that
+   * must close a recording (a report snapshot) before the next tick would. It is a probe, not a tick: it emits no event and
+   * leaves the baseline alone, so the next tick still measures the whole block from the same baseline (the probe saw the same
+   * block earlier, as a lower bound). Undefined unless a visible lag run is armed (a hidden page's throttled timers must not
+   * paint a hang), the clock is unreadable, or there is no baseline.
+   */
+  sampleLag(): { lagMs: number } | undefined {
+    return this.#lagProbe?.();
   }
 
   /** Last Idle Detection state; retained after the last unsubscribe. Undefined until one is read. */
@@ -478,7 +493,18 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
     const interval = env.intervalMs ?? DEFAULT_INTERVAL_MS;
     return this.#gated(env, lifecycle, () => {
       let expectedAt = now() + interval; // a FRESH baseline every run (non-finite = no baseline, see the tick)
-      return this.#every(env, () => {
+      const probe = (): { lagMs: number } | undefined => {
+        let at: number;
+        try {
+          at = now();
+        } catch (error) {
+          this.#onError(error);
+          return undefined;
+        }
+        if (!Number.isFinite(at) || !Number.isFinite(expectedAt)) return undefined;
+        return { lagMs: Math.max(0, at - expectedAt) };
+      };
+      const stopTick = this.#every(env, () => {
         let at: number;
         try {
           at = now();
@@ -499,6 +525,12 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
         const lagMs = Math.max(0, at - baseline); // fired early (a hair) is on time, not negative lag
         this.emit('mainThreadLag', { lagMs });
       });
+      // Published only once the timer exists: a failed start must leave no probe behind (it would read an ever-growing lag).
+      this.#lagProbe = probe;
+      return () => {
+        this.#lagProbe = undefined; // a run is always torn down before the next one starts
+        stopTick();
+      };
     });
   }
 
@@ -512,7 +544,7 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
     const cancel = hostRead(() => env.cancelIdleCallback, report);
     return this.#gated(env, lifecycle, () => {
       let pending: { handle: number } | undefined;
-      const stopTimer = this.#every(env, () => {
+      const probe = (): void => {
         if (pending !== undefined) return; // one probe in flight at most: never a pile-up or a loop
         const mine: { handle: number } = { handle: 0 };
         pending = mine;
@@ -531,9 +563,17 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
           });
         } catch (error) {
           pending = undefined;
-          throw error; // reported by the tick guard
+          throw error; // reported by the caller's guard
         }
-      });
+      };
+      const stopTimer = this.#every(env, probe);
+      // The first period is granted as soon as the page is visible, so the trace does not start a whole tick late. It
+      // is a real grant (asynchronous, possibly never: then absence); the same guard as a tick keeps a throw contained.
+      try {
+        probe();
+      } catch (error) {
+        this.#onError(error);
+      }
       return () => {
         const outstanding = pending;
         pending = undefined;

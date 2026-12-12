@@ -6,6 +6,14 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-12 — lag / idle / fps reach the recording boundaries honestly (#396, BWD-91)
+
+Production report BWD-91 showed `main_thread_lag_ms`, `main_thread_idle_ms` and `fps` starting ~1 s after recording start and ending ~0.87 s before it (the pre-crash stretch), because each emitted only on the 1 s tracker tick. Per-trace decisions (nothing invented, "absence, never 0", visible pages only):
+- **lag**: END = `ProcessTracker.sampleLag()` (new, a non-emitting, non-consuming probe) called through `MainThreadLagProducer.sampleNow()` right before a report snapshot: the overdue part of the current interval, `max(0, now - dueAt)`, i.e. exactly the tick's measurement taken early (a lower bound of what the next tick would read). START left alone: lag is a drift against a previous tick and none exists at +0; a 0 there would be invented.
+- **idle**: START = the tracker fires one `requestIdleCallback` probe as soon as a visible run opens (a real grant, normally ms away, or absence if never granted). END = deliberately none: `requestIdleCallback` is asynchronous and the snapshot synchronous, so no real idle period can be observed there; repeating the last value or sending 0 would fabricate.
+- **fps**: END = `UiTracker.sampleFrameRate()` via `FpsProducer.sampleNow()`: frames/elapsed of the partial window (>= 250 ms, a frame seen, visible, non-consuming). START left alone: the first window IS the first second.
+Viewer (`recording-system-traces.constant.ts`): lag is a `sparse` chart (1000 ms interval, no hold across gaps), so boundary samples display as ordinary points. Android has no equivalent start/end handling for these traces to follow. Tests: tracker-level probes, producer-level `sampleNow`, and a factory-level boundary test.
+
 ## 2026-12-11 — A blocked, unblocked and navigated iframe no longer produces a false guard violation (#147)
 
 Case 2 of #124. Fork `bugsee/rrweb` P7 (`iframe-manager.ts`, commit `65b64e24` on `fix/iframe-unblock-signal`, fork PR bugsee/rrweb#7, merged (merge commit `306ae824`; `65b64e24` is on `bugsee-port-2.4.0`); built on `eb882705` = P6 canvas setter guards, #380): when an

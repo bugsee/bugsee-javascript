@@ -319,7 +319,15 @@ export class AppStateProducer extends TraceProducerBase {
   }
 }
 
-/** `fps` (Android parity): polled, so each window's rate is emitted and never held or refreshed. */
+/**
+ * `fps` (Android parity): polled, so each window's rate is emitted and never held or refreshed.
+ *
+ * BOUNDARIES (issue #396). START: no sample. A rate needs a window of frames, and the first window IS the first second, so
+ * its value lands at its end; any earlier number would be a guess. END: `sampleNow()` (called right before a report
+ * snapshot) emits the rate of the frames counted so far in the current window (`frames / elapsed`), a real measurement,
+ * only for a window of at least 250 ms with a frame seen, and only while the page is visible. The probe consumes nothing:
+ * the tick still rates the whole window.
+ */
 export class FpsProducer extends TraceProducerBase {
   readonly name = 'fps';
   readonly #tracker: UiTracker;
@@ -332,6 +340,11 @@ export class FpsProducer extends TraceProducerBase {
 
   protected onStart(): void {
     this.#off = this.#tracker.on('frameRate', (fps) => this.emit(TraceName.FPS, fps));
+  }
+
+  sampleNow(): void {
+    const fps = this.#tracker.sampleFrameRate();
+    if (fps !== undefined) this.poll(() => this.emit(TraceName.FPS, fps));
   }
 
   protected override onStop(): void {
@@ -459,6 +472,12 @@ export class DisplaysProducer extends TraceProducerBase {
  * shorter than 1 s that crosses no due tick reads 0 (see the tracker header for the numbers and the follow-ups).
  * Throttling of a page that still says `visible` (occluded window) may read as lag (unverified).
  * Polled, so each value is emitted and never held or refreshed.
+ *
+ * BOUNDARIES (issue #396). START: no sample. Lag is measured against a previous tick; at start there is none, and the first
+ * tick (+1 s) is the earliest honest reading (a 0 at +0 would be invented). END: `sampleNow()` (called right before a report
+ * snapshot) emits the overdue part of the CURRENT interval, `max(0, now - dueAt)`, the same measurement a tick makes, taken
+ * early. That is exactly the stretch before a crash or hang. Only while a visible run is armed. The probe changes no
+ * baseline, so the next tick measures the same block in full (the probe's reading is a lower bound of it).
  */
 export class MainThreadLagProducer extends TraceProducerBase {
   readonly name = 'main-thread-lag';
@@ -476,6 +495,12 @@ export class MainThreadLagProducer extends TraceProducerBase {
     );
   }
 
+  sampleNow(): void {
+    const sample = this.#tracker.sampleLag();
+    if (sample !== undefined)
+      this.poll(() => this.emit(TraceName.MAIN_THREAD_LAG_MS, sample.lagMs));
+  }
+
   protected override onStop(): void {
     this.#off?.();
     this.#off = undefined;
@@ -487,6 +512,12 @@ export class MainThreadLagProducer extends TraceProducerBase {
  * `requestIdleCallback` probe per sampling tick (`deadline.timeRemaining()`, capped at 50 ms by the spec). Visible pages
  * only. A tick in which no idle period was granted produces NO sample (absence, never 0); engines without
  * `requestIdleCallback` (Safari) never produce it. Polled, so each value is emitted and never held.
+ *
+ * BOUNDARIES (issue #396). START: the tracker fires one probe as soon as a visible run opens, so the first sample lands
+ * when the browser grants that first idle period (normally within milliseconds), not a whole tick later. END: deliberately
+ * NO `sampleNow()`. `requestIdleCallback` is asynchronous and a report snapshot is synchronous, so no real idle period can be
+ * observed at that moment; re-emitting the last value would fabricate a flat line and 0 would claim a busy thread that was
+ * never measured. The trace therefore ends at its last granted period (at most one tick before the end).
  */
 export class MainThreadIdleProducer extends TraceProducerBase {
   readonly name = 'main-thread-idle';
