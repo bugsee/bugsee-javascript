@@ -1,0 +1,157 @@
+// Yarn Berry (2/3/4): `yarn.lock` with a `__metadata` header. It is plain YAML, one entry per RESOLVED package:
+//
+//   "debug@npm:4.3.4":                                  <- every descriptor that resolved here (comma-joined)
+//     version: 4.3.4
+//     resolution: "debug@npm:4.3.4"                     <- the locator: `name@protocol:reference`
+//     dependencies: { ms: "npm:2.1.2" }                 <- name -> range (a descriptor, protocol included)
+//
+// The protocol of the locator says what the package is: `npm:` a registry package (an alias keeps the REAL
+// name in the locator: `my-ms@npm:ms@2.1.3` resolves to `ms@npm:2.1.3`), `patch:` a registry package with a
+// patch applied (the base version is the `version` field), `workspace:`, `link:` / `portal:`, `file:` / `exec:`,
+// anything else a git URL. The lockfile is the same under Plug'n'Play (there is no `node_modules` either way).
+// Peer dependencies are resolved at install time and are not recorded, so there are no peer edges here.
+import { parse } from 'yaml';
+import {
+  type EdgeKind,
+  LockfileError,
+  type LockNode,
+  type NodeKind,
+  type ParsedLockfile,
+  type WorkspacePackage,
+} from './model';
+import { redactUrl } from './spec';
+
+type Rec = Record<string, unknown>;
+
+function isRec(value: unknown): value is Rec {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** `a@^1`, `@s/a@npm:^1` -> name and range. */
+function split(descriptor: string): { name: string; range: string } {
+  const at = descriptor.indexOf('@', 1);
+  return at < 0
+    ? { name: descriptor, range: '' }
+    : { name: descriptor.slice(0, at), range: descriptor.slice(at + 1) };
+}
+
+/** Drop the `::locator=…` / `::__archiveUrl=…` qualifiers Yarn appends to a descriptor. */
+function stripQualifiers(descriptor: string): string {
+  const at = descriptor.indexOf('::');
+  return at < 0 ? descriptor : descriptor.slice(0, at);
+}
+
+function classify(reference: string): { kind: NodeKind; url?: string } {
+  if (/^npm:/.test(reference) || /^patch:/.test(reference)) {
+    return { kind: 'registry' };
+  }
+  if (/^workspace:/.test(reference)) {
+    return { kind: 'workspace' };
+  }
+  if (/^(link|portal):/.test(reference)) {
+    return { kind: 'link' };
+  }
+  if (/^(file|exec):/.test(reference)) {
+    return { kind: 'file' };
+  }
+  return { kind: 'git', url: redactUrl(reference.replace(/#commit=.*$/, '')) };
+}
+
+export function parseYarnBerryLockfile(
+  text: string,
+  workspaces: readonly WorkspacePackage[] = [],
+): ParsedLockfile {
+  let doc: unknown;
+  try {
+    doc = parse(text);
+  } catch (error) {
+    throw new LockfileError(`not valid YAML: ${(error as Error).message}`);
+  }
+  if (!isRec(doc) || !isRec(doc.__metadata)) {
+    throw new LockfileError('not a Yarn Berry lockfile (no __metadata)');
+  }
+
+  const nodes = new Map<string, LockNode>();
+  const byDescriptor = new Map<string, string>();
+  const records = new Map<string, Rec>();
+  const workspaceDirs = new Map<string, string>(); // workspace dir -> node key
+
+  for (const [rawKey, value] of Object.entries(doc)) {
+    if (rawKey === '__metadata' || !isRec(value)) {
+      continue;
+    }
+    const resolution = str(value.resolution);
+    if (resolution === undefined) {
+      continue;
+    }
+    const locator = split(stripQualifiers(resolution));
+    const reference = locator.range;
+    const { kind, url } = classify(reference);
+    const version = str(value.version);
+    const node: LockNode = {
+      key: resolution,
+      // `patch:ms@npm%3A…#…` names the package before the protocol, like every locator.
+      name: locator.name,
+      ...(version !== undefined && kind !== 'workspace' && kind !== 'link' ? { version } : {}),
+      kind,
+      ...(url !== undefined ? { url } : {}),
+      edges: [],
+    };
+    nodes.set(node.key, node);
+    records.set(node.key, value);
+    for (const descriptor of rawKey.split(',')) {
+      byDescriptor.set(stripQualifiers(descriptor.trim()), node.key);
+    }
+    if (kind === 'workspace') {
+      const dir = reference.slice('workspace:'.length);
+      workspaceDirs.set(dir === '.' ? '' : dir, node.key);
+    }
+  }
+
+  const lookup = (name: string, range: string): string | undefined =>
+    byDescriptor.get(`${name}@${range}`) ??
+    byDescriptor.get(`${name}@npm:${range}`) ??
+    undefined;
+
+  const manifestByDir = new Map(workspaces.map((ws) => [ws.dir, ws.manifest]));
+  for (const [key, node] of nodes) {
+    const record = records.get(key) as Rec;
+    const deps = isRec(record.dependencies) ? record.dependencies : {};
+    const meta = isRec(record.dependenciesMeta) ? record.dependenciesMeta : {};
+    const manifest =
+      node.kind === 'workspace'
+        ? manifestByDir.get([...workspaceDirs].find(([, k]) => k === key)?.[0] ?? '')
+        : undefined;
+    const kindOf = (name: string): EdgeKind => {
+      if (manifest !== undefined) {
+        // A workspace entry mixes dependencies and devDependencies: only its manifest can tell them apart.
+        if (manifest.devDependencies?.[name] !== undefined && manifest.dependencies?.[name] === undefined) {
+          return manifest.optionalDependencies?.[name] !== undefined ? 'optional' : 'dev';
+        }
+        return manifest.optionalDependencies?.[name] !== undefined ? 'optional' : 'prod';
+      }
+      return isRec(meta[name]) && meta[name].optional === true ? 'optional' : 'prod';
+    };
+    for (const [name, range] of Object.entries(deps)) {
+      const target = typeof range === 'string' ? lookup(name, range) : undefined;
+      if (target !== undefined && target !== key) {
+        node.edges.push({ kind: kindOf(name), target });
+      }
+    }
+  }
+
+  return {
+    manager: 'yarn',
+    nodes,
+    resolveDirect(importerDir, name, range) {
+      const importerKey = workspaceDirs.get(importerDir === '.' ? '' : importerDir);
+      const record = importerKey === undefined ? undefined : records.get(importerKey);
+      const declared = isRec(record?.dependencies) ? str(record.dependencies[name]) : undefined;
+      return lookup(name, declared ?? range);
+    },
+  };
+}

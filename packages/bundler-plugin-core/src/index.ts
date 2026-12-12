@@ -11,6 +11,16 @@ export {
 } from './app-identity';
 export { deriveBuildUuid } from './build-id';
 export {
+  collectBuildDependencies,
+  type CollectDependenciesInput,
+  type CollectDependenciesResult,
+  DEFAULT_DEPENDENCIES_MAX_COUNT,
+  DEFAULT_DEPENDENCIES_SCOPE,
+  type DependenciesPayload,
+  type DependenciesSummary,
+  type DependencyScope,
+} from './deps';
+export {
   DOCTOR_CHECK_IDS,
   DOCTOR_SCHEMA_VERSION,
   type DoctorCheckId,
@@ -54,6 +64,7 @@ export {
 } from './register-build';
 export {
   type BugseePluginOptions,
+  type BuildDependenciesOptions,
   notify,
   type PluginRunResult,
   type ResolvedIdentity,

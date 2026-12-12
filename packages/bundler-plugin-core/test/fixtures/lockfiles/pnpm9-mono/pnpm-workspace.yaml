@@ -1,0 +1,4 @@
+packages:
+  - packages/*
+catalog:
+  '@sindresorhus/is': 4.6.0

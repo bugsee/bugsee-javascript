@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+catalog:
+  '@sindresorhus/is': 4.6.0
+patchedDependencies:
+  ms@2.1.2: patches/ms@2.1.2.patch

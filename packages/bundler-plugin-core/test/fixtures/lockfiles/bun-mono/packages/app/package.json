@@ -1,0 +1,23 @@
+{
+  "name": "@fixture/app",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@sindresorhus/is": "4.6.0",
+    "debug": "4.3.4",
+    "react": "18.2.0",
+    "use-sync-external-store": "1.2.0",
+    "my-ms": "npm:ms@2.1.3",
+    "is-windows": "github:jonschlinkert/is-windows#1.0.2",
+    "local-dir": "file:../../local-dir",
+    "local-tgz": "file:../../vendor/local-tgz-1.0.0.tgz",
+    "linked": "link:../../local-dir",
+    "@fixture/lib": "workspace:*"
+  },
+  "devDependencies": {
+    "is-number": "7.0.0"
+  },
+  "optionalDependencies": {
+    "ansi-regex": "5.0.1"
+  }
+}

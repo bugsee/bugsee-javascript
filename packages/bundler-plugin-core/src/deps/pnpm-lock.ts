@@ -1,0 +1,253 @@
+// pnpm: `pnpm-lock.yaml`, lockfileVersion 5.x, 6.0 and 9.0.
+//
+// The three generations spell the same graph differently:
+//
+//              package key (in `packages`)            reference (a dependency's value)
+//   5.x        /name/1.2.3_peer@1                     1.2.3_peer@1   |  /alias/1.2.3
+//   6.0        /name@1.2.3(peer@1)                    1.2.3(peer@1)  |  /alias@1.2.3
+//   9.0        name@1.2.3(peer@1)   (in `snapshots`)  1.2.3(peer@1)  |  alias@1.2.3
+//
+// plus `file:` / `link:` / git forms that are their own key. Everything is normalised to a canonical
+// `name@version[suffix]` text first. The suffix — peer resolutions `(react@18)` / `_react@18` and patch hashes —
+// is not part of the package's version, so it is stripped for the wire and two nodes that differ only by it
+// become one entry (the collector merges them).
+import { parse } from 'yaml';
+import { LockfileError, type EdgeKind, type LockNode, type NodeKind, type ParsedLockfile } from './model';
+import { posixDir, redactUrl } from './spec';
+
+type Rec = Record<string, unknown>;
+
+function isRec(value: unknown): value is Rec {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+/** A pnpm version reference with its peer / patch suffix removed (`1.2.3(react@18)` / `1.2.3_react@18`). */
+function stripSuffix(version: string): string {
+  const cut = version.search(/[(_]/);
+  return cut < 0 ? version : version.slice(0, cut);
+}
+
+/** Does this reference name a non-registry source on its own (file / link / git / tarball)? */
+function isSourceRef(ref: string): boolean {
+  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:)/.test(ref);
+}
+
+function kindOfSource(ref: string, resolution: Rec | undefined): NodeKind {
+  if (ref.startsWith('file:')) {
+    return 'file';
+  }
+  const tarball = str(resolution?.tarball) ?? '';
+  const isGitHost = /(^|\/\/)(codeload\.github\.com|github\.com|gitlab\.com|bitbucket\.org)\b/.test(ref + tarball);
+  if (str(resolution?.type) === 'git' || str(resolution?.repo) !== undefined || ref.startsWith('git') || isGitHost) {
+    return 'git';
+  }
+  return 'file';
+}
+
+interface Importer {
+  /** dep name -> reference, with the section it came from. */
+  deps: Map<string, { ref: string; kind: EdgeKind }>;
+}
+
+function readImporter(record: Rec): Importer {
+  const deps = new Map<string, { ref: string; kind: EdgeKind }>();
+  const sections: Array<[string, EdgeKind]> = [
+    ['dependencies', 'prod'],
+    ['optionalDependencies', 'optional'],
+    ['devDependencies', 'dev'],
+  ];
+  for (const [section, kind] of sections) {
+    const group = record[section];
+    if (!isRec(group)) {
+      continue;
+    }
+    for (const [name, value] of Object.entries(group)) {
+      // 6.0+/9.0: `{ specifier, version }`; 5.x: the version itself (specifiers are listed apart).
+      const ref = isRec(value) ? str(value.version) : str(value);
+      if (ref !== undefined) {
+        deps.set(name, { ref, kind });
+      }
+    }
+  }
+  return { deps };
+}
+
+export function parsePnpmLockfile(text: string): ParsedLockfile {
+  let doc: unknown;
+  try {
+    doc = parse(text);
+  } catch (error) {
+    throw new LockfileError(`not valid YAML: ${(error as Error).message}`);
+  }
+  if (!isRec(doc)) {
+    throw new LockfileError('top-level value is not a mapping');
+  }
+  const lockfileVersion = Number.parseFloat(String(doc.lockfileVersion));
+  if (!Number.isFinite(lockfileVersion)) {
+    throw new LockfileError('no lockfileVersion');
+  }
+  const isV5 = lockfileVersion < 6;
+  const isV9 = lockfileVersion >= 9;
+
+  const packages = isRec(doc.packages) ? doc.packages : {};
+  // 9.0 splits what a package IS (`packages`, keyed without a peer suffix) from how it resolved (`snapshots`).
+  const snapshots = isV9 ? (isRec(doc.snapshots) ? doc.snapshots : {}) : packages;
+
+  /** Canonical `name@version[suffix]` of a package key, or the bare source reference for a non-registry one. */
+  const canon = (rawKey: string): { name?: string; ref: string } => {
+    let key = rawKey.startsWith('/') ? rawKey.slice(1) : rawKey;
+    if (isV5 && !isSourceRef(key)) {
+      const slash = key.lastIndexOf('/');
+      key = `${key.slice(0, slash)}@${key.slice(slash + 1)}`;
+    }
+    if (isSourceRef(key)) {
+      return { ref: key };
+    }
+    const at = key.indexOf('@', 1);
+    return at < 0 ? { ref: key } : { name: key.slice(0, at), ref: key.slice(at + 1) };
+  };
+
+  // canonical `name@ref` (and the bare ref, for source keys) -> original snapshot key
+  const index = new Map<string, string>();
+  for (const rawKey of Object.keys(snapshots)) {
+    const { name, ref } = canon(rawKey);
+    if (name !== undefined) {
+      index.set(`${name}@${ref}`, rawKey);
+      // v9 names a source package `name@<source>`; v5/6 keys are the bare source.
+      if (isSourceRef(ref)) {
+        index.set(ref, rawKey);
+      }
+    } else {
+      index.set(ref, rawKey);
+    }
+  }
+
+  const importers = new Map<string, Importer>();
+  if (isRec(doc.importers)) {
+    for (const [dir, record] of Object.entries(doc.importers)) {
+      if (isRec(record)) {
+        importers.set(dir === '.' ? '' : posixDir(dir), readImporter(record));
+      }
+    }
+  } else {
+    importers.set('', readImporter(doc)); // 5.x / 6.0 single project: the root importer sits at the top level
+  }
+
+  const nodes = new Map<string, LockNode>();
+
+  const metaOf = (rawKey: string): Rec => {
+    if (!isV9) {
+      const entry = packages[rawKey];
+      return isRec(entry) ? entry : {};
+    }
+    // The metadata key has no peer / patch suffix.
+    const { name, ref } = canon(rawKey);
+    const meta = packages[`${name ?? ''}@${isSourceRef(ref) ? ref : stripSuffix(ref)}`] ?? packages[rawKey];
+    return isRec(meta) ? meta : {};
+  };
+
+  const buildPackage = (rawKey: string): LockNode => {
+    const cached = nodes.get(rawKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const entry = snapshots[rawKey]; // only keys of `snapshots` reach here (see `index`)
+    const record = isRec(entry) ? entry : {};
+    const meta = metaOf(rawKey);
+    const { name: keyName, ref } = canon(rawKey);
+    const source = isSourceRef(ref);
+    const resolution = isRec(meta.resolution) ? meta.resolution : undefined;
+    const name = str(meta.name) ?? keyName ?? ref;
+    const version = str(meta.version) ?? (source ? undefined : stripSuffix(ref));
+    const kind: NodeKind = source ? kindOfSource(ref, resolution) : 'registry';
+    const url = kind === 'git' ? redactUrl(str(resolution?.tarball) ?? ref) : undefined;
+    const node: LockNode = {
+      key: rawKey,
+      name,
+      ...(version !== undefined ? { version } : {}),
+      kind,
+      ...(url !== undefined ? { url } : {}),
+      edges: [],
+    };
+    nodes.set(rawKey, node);
+    const peers = isRec(meta.peerDependencies) ? meta.peerDependencies : {};
+    const sections: Array<[string, EdgeKind]> = [
+      ['dependencies', 'prod'],
+      ['optionalDependencies', 'optional'],
+    ];
+    for (const [section, edgeKind] of sections) {
+      const group = record[section];
+      if (!isRec(group)) {
+        continue;
+      }
+      for (const [depName, value] of Object.entries(group)) {
+        const depRef = str(value);
+        const target = depRef === undefined ? undefined : resolveRef('', depName, depRef);
+        if (target !== undefined) {
+          node.edges.push({
+            kind: section === 'dependencies' && depName in peers ? 'peer' : edgeKind,
+            target,
+          });
+        }
+      }
+    }
+    return node;
+  };
+
+  const buildWorkspace = (dir: string, name: string): string => {
+    const key = `importer:${dir}`;
+    if (!nodes.has(key)) {
+      const node: LockNode = { key, name, kind: 'workspace', edges: [] };
+      nodes.set(key, node);
+      for (const [depName, dep] of importers.get(dir)?.deps ?? []) {
+        const target = resolveRef(dir, depName, dep.ref);
+        if (target !== undefined) {
+          node.edges.push({ kind: dep.kind, target });
+        }
+      }
+    }
+    return key;
+  };
+
+  /** Resolve a reference found under `depName` (in the importer at `importerDir`) to a node key. */
+  function resolveRef(importerDir: string, depName: string, ref: string): string | undefined {
+    if (ref.startsWith('link:')) {
+      const dir = posixDir(`${importerDir}/${ref.slice(5)}`);
+      if (importers.has(dir)) {
+        return buildWorkspace(dir, depName);
+      }
+      const key = `link:${dir}`;
+      if (!nodes.has(key)) {
+        nodes.set(key, { key, name: depName, kind: 'link', edges: [] });
+      }
+      return key;
+    }
+    let rawKey: string | undefined;
+    if (isSourceRef(ref) || ref.startsWith('/')) {
+      // A source reference is the key itself (`file:…`, `github.com/…`); an alias is a whole `/name@version`.
+      const bare = ref.startsWith('/') ? ref : ref;
+      const alias = ref.startsWith('/') ? canon(bare) : undefined;
+      rawKey = index.get(alias !== undefined ? `${alias.name ?? ''}@${alias.ref}` : bare);
+    } else if (!/^\d/.test(ref) && ref.includes('@', 1)) {
+      // 9.0 alias: `realName@version`
+      rawKey = index.get(ref);
+    } else {
+      rawKey = index.get(`${depName}@${ref}`);
+    }
+    return rawKey === undefined ? undefined : buildPackage(rawKey).key;
+  }
+
+  return {
+    manager: 'pnpm',
+    nodes,
+    resolveDirect(importerDir, name) {
+      const importer = importers.get(posixDir(importerDir));
+      const dep = importer?.deps.get(name);
+      return dep === undefined ? undefined : resolveRef(posixDir(importerDir), name, dep.ref);
+    },
+  };
+}

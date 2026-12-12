@@ -1,0 +1,182 @@
+// Yarn classic (v1): `yarn.lock` in Yarn's own line-oriented format:
+//
+//   "a@^1.0.0", "a@^1.2.0":          <- one block per RESOLVED package, keyed by every descriptor it satisfies
+//     version "1.2.3"
+//     resolved "https://…#sha1"
+//     dependencies:
+//       b "^2.0.0"
+//     optionalDependencies:
+//       c "^3.0.0"
+//
+// A descriptor is `name@range`. The lockfile has no notion of workspaces, importers or dev/prod: the built
+// package's manifest says which descriptors are direct, and WORKSPACE packages (absent from the file) come
+// from `WorkspacePackage`s the caller discovered.
+import {
+  type EdgeKind,
+  LockfileError,
+  type LockNode,
+  type ParsedLockfile,
+  type WorkspacePackage,
+} from './model';
+import { classifyResolved, classifySource, parseNpmAlias, redactUrl } from './spec';
+
+interface Block {
+  descriptors: string[];
+  fields: Map<string, string>;
+  deps: Map<string, string>;
+  optionalDeps: Map<string, string>;
+}
+
+function unquote(token: string): string {
+  const t = token.trim();
+  return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
+}
+
+/** `name@range` -> its two parts, splitting at the `@` that is not the scope marker. */
+export function splitDescriptor(descriptor: string): { name: string; range: string } {
+  const at = descriptor.indexOf('@', 1);
+  return at < 0
+    ? { name: descriptor, range: '' }
+    : { name: descriptor.slice(0, at), range: descriptor.slice(at + 1) };
+}
+
+function parseBlocks(text: string): Block[] {
+  const blocks: Block[] = [];
+  let block: Block | undefined;
+  let list: Map<string, string> | undefined;
+  for (const raw of text.split(/\r?\n/)) {
+    if (raw.trim() === '' || raw.trimStart().startsWith('#')) {
+      continue;
+    }
+    const indent = raw.length - raw.trimStart().length;
+    const line = raw.trim();
+    if (indent === 0) {
+      if (!line.endsWith(':')) {
+        throw new LockfileError(`unexpected top-level line: ${line.slice(0, 60)}`);
+      }
+      block = {
+        descriptors: line.slice(0, -1).split(',').map(unquote).filter((d) => d !== ''),
+        fields: new Map(),
+        deps: new Map(),
+        optionalDeps: new Map(),
+      };
+      blocks.push(block);
+      list = undefined;
+    } else if (block === undefined) {
+      throw new LockfileError('indented line before any entry');
+    } else if (indent === 2) {
+      if (line === 'dependencies:') {
+        list = block.deps;
+      } else if (line === 'optionalDependencies:') {
+        list = block.optionalDeps;
+      } else if (line.endsWith(':')) {
+        list = undefined; // a section this parser does not read
+      } else {
+        list = undefined;
+        const space = line.indexOf(' ');
+        if (space > 0) {
+          block.fields.set(line.slice(0, space), unquote(line.slice(space + 1)));
+        }
+      }
+    } else if (list !== undefined) {
+      // `    name "range"` or `    "@scope/name" "range"`
+      const quoted = line.startsWith('"');
+      const split = quoted ? line.indexOf('" ') + 1 : line.indexOf(' ');
+      if (split > 0) {
+        list.set(unquote(line.slice(0, split)), unquote(line.slice(split + 1)));
+      }
+    }
+  }
+  return blocks;
+}
+
+export function parseYarnClassicLockfile(
+  text: string,
+  workspaces: readonly WorkspacePackage[] = [],
+): ParsedLockfile {
+  const blocks = parseBlocks(text);
+  const nodes = new Map<string, LockNode>();
+  const byDescriptor = new Map<string, string>(); // descriptor -> node key
+  const pending: Array<{ node: LockNode; block: Block }> = [];
+
+  for (const block of blocks) {
+    const first = block.descriptors[0];
+    if (first === undefined) {
+      continue;
+    }
+    const { name: declaredName, range } = splitDescriptor(first);
+    const alias = parseNpmAlias(range);
+    const resolved = block.fields.get('resolved') ?? '';
+    const source = classifySource(range) ?? classifyResolved(resolved);
+    const isLink = range.startsWith('link:') || range.startsWith('portal:');
+    const kind = isLink ? 'link' : (source?.kind ?? 'registry');
+    const version = block.fields.get('version');
+    const node: LockNode = {
+      key: `yarn:${first}`,
+      name: alias?.name ?? declaredName,
+      // Bun's rendering of a non-registry source puts a path or a hash where the version goes.
+      ...(version !== undefined && kind !== 'link' && /^\d/.test(version) ? { version } : {}),
+      kind,
+      ...(kind === 'git' ? { url: redactUrl(source?.url ?? resolved) } : {}),
+      ...(kind === 'file' && source?.url !== undefined ? { url: source.url } : {}),
+      edges: [],
+    };
+    nodes.set(node.key, node);
+    for (const descriptor of block.descriptors) {
+      byDescriptor.set(descriptor, node.key);
+    }
+    pending.push({ node, block });
+  }
+
+  const resolveDescriptor = (name: string, range: string): string | undefined =>
+    byDescriptor.get(`${name}@${range}`);
+
+  for (const { node, block } of pending) {
+    const groups: Array<[EdgeKind, Map<string, string>]> = [
+      ['prod', block.deps],
+      ['optional', block.optionalDeps],
+    ];
+    for (const [kind, deps] of groups) {
+      for (const [name, range] of deps) {
+        const target = resolveDescriptor(name, range);
+        if (target !== undefined) {
+          node.edges.push({ kind, target });
+        }
+      }
+    }
+  }
+
+  // Workspace packages: not in the file, so their nodes and edges come from their manifests.
+  const workspaceKey = (name: string): string => `workspace:${name}`;
+  const workspaceByName = new Map(workspaces.map((ws) => [ws.name, ws]));
+  for (const ws of workspaces) {
+    const node: LockNode = { key: workspaceKey(ws.name), name: ws.name, kind: 'workspace', edges: [] };
+    nodes.set(node.key, node);
+  }
+  const resolveIn = (name: string, range: string): string | undefined =>
+    resolveDescriptor(name, range) ??
+    (workspaceByName.has(name) ? workspaceKey(name) : undefined);
+  for (const ws of workspaces) {
+    const node = nodes.get(workspaceKey(ws.name)) as LockNode;
+    const sections: Array<[EdgeKind, Record<string, string> | undefined]> = [
+      ['prod', ws.manifest.dependencies],
+      ['optional', ws.manifest.optionalDependencies],
+      ['peer', ws.manifest.peerDependencies],
+      ['dev', ws.manifest.devDependencies],
+    ];
+    for (const [kind, deps] of sections) {
+      for (const [name, range] of Object.entries(deps ?? {})) {
+        const target = resolveIn(name, range);
+        if (target !== undefined) {
+          node.edges.push({ kind, target });
+        }
+      }
+    }
+  }
+
+  return {
+    manager: 'yarn',
+    nodes,
+    resolveDirect: (_importerDir, name, range) => resolveIn(name, range),
+  };
+}

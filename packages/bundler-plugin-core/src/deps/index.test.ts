@@ -1,0 +1,217 @@
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { collectBuildDependencies, DEFAULT_DEPENDENCIES_MAX_COUNT, DEFAULT_DEPENDENCIES_SCOPE } from './index';
+
+const FIXTURES = join(__dirname, '../../test/fixtures/lockfiles');
+const base = { scope: 'runtime', maxCount: 5000, env: {} } as const;
+
+let scratch: string;
+beforeAll(async () => {
+  scratch = await mkdtemp(join(tmpdir(), 'bugsee-deps-'));
+});
+afterAll(async () => {
+  await rm(scratch, { recursive: true, force: true });
+});
+
+async function copyFixture(name: string, as: string): Promise<string> {
+  const dir = join(scratch, as);
+  await cp(join(FIXTURES, name), dir, { recursive: true });
+  await mkdir(join(dir, '.git'), { recursive: true }); // a repository root: nothing above is searched
+  return dir;
+}
+
+describe('collectBuildDependencies', () => {
+  it('exports the defaults the plugin options use', () => {
+    expect(DEFAULT_DEPENDENCIES_SCOPE).toBe('runtime');
+    expect(DEFAULT_DEPENDENCIES_MAX_COUNT).toBe(5000);
+  });
+
+  it('starts from a build OUTPUT directory: the package is the nearest package.json above it', async () => {
+    const dir = await copyFixture('npm11-single', 'from-output');
+    await mkdir(join(dir, 'dist/assets'), { recursive: true });
+    const result = await collectBuildDependencies({ ...base, from: join(dir, 'dist/assets') });
+    expect(result).toMatchObject({ collected: true, lockfile: join(dir, 'package-lock.json') });
+  });
+
+  it('uses the injected clock for collected_at, and the real one by default', async () => {
+    const dir = join(FIXTURES, 'npm11-single');
+    const fixed = await collectBuildDependencies({ ...base, from: dir, now: () => new Date(0) });
+    expect(fixed.collected && fixed.payload.summary.collected_at).toBe('1970-01-01T00:00:00.000Z');
+    const live = await collectBuildDependencies({ ...base, from: dir });
+    expect(live.collected && Date.now() - Date.parse(live.payload.summary.collected_at)).toBeLessThan(60_000);
+  });
+
+  it('skips with a reason when there is no package.json', async () => {
+    const dir = await mkdtemp(join(scratch, 'nopkg-'));
+    await mkdir(join(dir, '.git'));
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    // Nothing above the temp dir has a package.json on a clean machine; if one does, the next check still skips
+    expect(result.collected).toBe(false);
+  });
+
+  it('skips with a reason when there is no lockfile', async () => {
+    const dir = await mkdtemp(join(scratch, 'nolock-'));
+    await mkdir(join(dir, '.git'));
+    await writeFile(join(dir, 'package.json'), '{"name":"x"}');
+    expect(await collectBuildDependencies({ ...base, from: dir })).toEqual({
+      collected: false,
+      reason: 'no lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock) found',
+    });
+  });
+
+  it('skips with a reason when the lockfile is broken — one per format, never a throw', async () => {
+    const cases: Array<[string, string]> = [
+      ['package-lock.json', '{ not json'],
+      ['package-lock.json', '[]'],
+      ['package-lock.json', '{"nothing":1}'],
+      ['pnpm-lock.yaml', ': : :\n\t- ['],
+      ['pnpm-lock.yaml', '- a\n- b\n'],
+      ['pnpm-lock.yaml', 'foo: bar\n'],
+      ['yarn.lock', 'garbage line without colon\n'],
+      ['yarn.lock', '  indented first\n'],
+      ['yarn.lock', '__metadata:\n  version: [\n'],
+      ['bun.lock', '{ "oops": '],
+      ['bun.lock', '{}'],
+    ];
+    for (const [file, content] of cases) {
+      const dir = await mkdtemp(join(scratch, 'broken-'));
+      await mkdir(join(dir, '.git'));
+      await writeFile(join(dir, 'package.json'), '{"name":"x","dependencies":{"a":"1"}}');
+      await writeFile(join(dir, file), content);
+      const result = await collectBuildDependencies({ ...base, from: dir });
+      expect(result, `${file}: ${content}`).toMatchObject({ collected: false });
+      expect(!result.collected && result.reason, `${file}: ${content}`).toContain(join(dir, file));
+    }
+  });
+
+  it('an unreadable lockfile (here: a directory by that name) is a skip, not a throw', async () => {
+    const dir = await mkdtemp(join(scratch, 'unreadable-'));
+    await mkdir(join(dir, '.git'));
+    await writeFile(join(dir, 'package.json'), '{"name":"x"}');
+    await mkdir(join(dir, 'package-lock.json'));
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result).toMatchObject({ collected: false });
+    expect(!result.collected && result.reason).toMatch(/^could not read the lockfile: .*EISDIR/);
+  });
+
+  it('skips when the lockfile lists none of what the package declares (stale lockfile)', async () => {
+    const dir = await copyFixture('npm11-single', 'stale');
+    await writeFile(join(dir, 'package.json'), '{"name":"x","dependencies":{"not-in-lockfile":"1.0.0"}}');
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected).toBe(false);
+    expect(!result.collected && result.reason).toContain('out of date');
+  });
+
+  it('counts devDependencies as declared only in `all` scope', async () => {
+    const dir = await copyFixture('npm11-single', 'dev-only');
+    await writeFile(join(dir, 'package.json'), '{"name":"x","devDependencies":{"is-number":"7.0.0"}}');
+    // runtime: nothing declared, so an empty list is a valid result
+    const runtime = await collectBuildDependencies({ ...base, from: dir });
+    expect(runtime).toMatchObject({ collected: true });
+    expect(runtime.collected && runtime.payload.summary.total).toBe(0);
+    const all = await collectBuildDependencies({ ...base, scope: 'all', from: dir });
+    expect(all.collected && all.payload.summary.total).toBe(1);
+    // `all` with the dev dependency missing from the lockfile is a stale lockfile
+    await writeFile(join(dir, 'package.json'), '{"name":"x","devDependencies":{"missing":"1.0.0"}}');
+    expect((await collectBuildDependencies({ ...base, scope: 'all', from: dir })).collected).toBe(false);
+  });
+
+  it('a package with no dependencies yields an empty, valid list', async () => {
+    const dir = await copyFixture('npm11-single', 'empty');
+    await writeFile(join(dir, 'package.json'), '{"name":"x"}');
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected && result.payload.sidecar.dependencies).toEqual([]);
+  });
+
+  it('tells a Berry lockfile from a classic one by its __metadata header', async () => {
+    const berry = await collectBuildDependencies({ ...base, from: join(FIXTURES, 'yarn4-single') });
+    const classic = await collectBuildDependencies({ ...base, from: join(FIXTURES, 'yarn1-single') });
+    expect(berry.collected && berry.payload.sidecar.dependencies.find((e) => e.name === 'debug')?.ecosystem).toBe('npm');
+    expect(classic.collected && classic.payload.sidecar.dependencies.find((e) => e.name === 'debug')?.ecosystem).toBe('npm');
+  });
+
+  it('honours the packageManager field when two lockfiles are present', async () => {
+    const dir = await copyFixture('npm11-single', 'two-locks');
+    await cp(join(FIXTURES, 'yarn1-single/yarn.lock'), join(dir, 'yarn.lock'));
+    const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as Record<string, unknown>;
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ ...pkg, packageManager: 'yarn@1.22.22' }));
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected && result.lockfile).toBe(join(dir, 'yarn.lock'));
+  });
+
+  describe('bun.lockb', () => {
+    const lockb = join(FIXTURES, 'bun-lockb');
+    it('is read through `bun bun.lockb`, which prints a Yarn v1 lockfile', async () => {
+      const printed = await readFile(join(lockb, 'bun-lockb-output.txt'), 'utf8');
+      const cwds: string[] = [];
+      const result = await collectBuildDependencies({
+        ...base,
+        from: lockb,
+        runBun: async (cwd) => {
+          cwds.push(cwd);
+          return printed;
+        },
+      });
+      expect(cwds).toEqual([lockb]);
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(result.payload.sidecar.dependencies.filter((e) => e.ecosystem === 'npm').map((e) => `${e.id} ${e.version}`).sort()).toEqual([
+        'library::@sindresorhus/is 4.6.0',
+        'library::ansi-regex 5.0.1',
+        'library::debug 4.3.4',
+        'library::js-tokens 4.0.0',
+        'library::loose-envify 1.4.0',
+        'library::ms@2.1.2 2.1.2',
+        'library::ms@2.1.3 2.1.3',
+        'library::react 18.2.0',
+        'library::use-sync-external-store 1.2.0',
+      ].sort());
+    });
+
+    it('without `bun` the build is not failed: the lockfile is skipped with an actionable reason', async () => {
+      const result = await collectBuildDependencies({
+        ...base,
+        from: lockb,
+        runBun: async () => {
+          throw new Error('spawn bun ENOENT');
+        },
+      });
+      expect(result).toMatchObject({ collected: false });
+      expect(!result.collected && result.reason).toMatch(/binary lockfile.*`bun` is not on PATH.*bun install --save-text-lockfile/);
+    });
+
+    it.skipIf(process.platform === 'win32')('the default runner executes `bun bun.lockb` from the lockfile directory', async () => {
+      const bin = await mkdtemp(join(scratch, 'fakebin-'));
+      const printed = join(FIXTURES, 'bun-lockb/bun-lockb-output.txt');
+      await writeFile(join(bin, 'bun'), `#!/bin/sh\n[ "$1" = "bun.lockb" ] && [ -f bun.lockb ] && cat '${printed}'\n`, { mode: 0o755 });
+      const saved = process.env.PATH;
+      process.env.PATH = `${bin}:${saved}`;
+      try {
+        const result = await collectBuildDependencies({ ...base, from: lockb });
+        expect(result.collected && result.payload.sidecar.dependencies.some((e) => e.name === 'debug')).toBe(true);
+      } finally {
+        process.env.PATH = saved;
+      }
+    });
+
+    const hasBun = (() => {
+      try {
+        execFileSync('bun', ['--version'], { stdio: 'ignore' });
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    it.skipIf(!hasBun)('with the real `bun` on PATH, reads the binary lockfile for real', async () => {
+      const result = await collectBuildDependencies({ ...base, from: lockb });
+      if (!result.collected) {
+        throw new Error(result.reason);
+      }
+      expect(result.payload.sidecar.dependencies.find((e) => e.name === 'debug')).toMatchObject({ version: '4.3.4', direct: true });
+    });
+  });
+});

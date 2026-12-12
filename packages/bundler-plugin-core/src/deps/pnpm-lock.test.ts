@@ -1,0 +1,192 @@
+import { describe, expect, it } from 'vitest';
+import { LockfileError } from './model';
+import { parsePnpmLockfile } from './pnpm-lock';
+
+describe('parsePnpmLockfile', () => {
+  it('rejects what is not a pnpm lockfile', () => {
+    expect(() => parsePnpmLockfile(': :\n\t[')).toThrow(LockfileError);
+    expect(() => parsePnpmLockfile('- a')).toThrow(/not a mapping/);
+    expect(() => parsePnpmLockfile('packages: {}')).toThrow(/no lockfileVersion/);
+  });
+
+  describe('9.0', () => {
+    const text = `
+lockfileVersion: '9.0'
+importers:
+  .: {}
+  packages/app:
+    dependencies:
+      '@w/lib': { specifier: 'workspace:*', version: 'link:../lib' }
+      '@w/ghost': { specifier: 'workspace:*', version: 'link:../ghost' }
+      aliased: { specifier: 'npm:real@1.0.0', version: 'real@1.0.0' }
+      peered: { specifier: '1.0.0', version: '1.0.0(react@18.2.0)' }
+      patched: { specifier: '1.0.0', version: '1.0.0(patch_hash=abc123)' }
+      gone: { specifier: '1.0.0', version: '9.9.9' }
+      shorthand: 'plain-string-version'
+      nonsense: { specifier: '1' }
+    optionalDependencies:
+      opt: { specifier: '1.0.0', version: '1.0.0' }
+    devDependencies:
+      dev: { specifier: '1.0.0', version: '1.0.0' }
+  packages/lib:
+    dependencies:
+      shared: { specifier: '1.0.0', version: '1.0.0' }
+    devDependencies:
+      app-back: { specifier: 'workspace:*', version: 'link:../app' }
+packages:
+  real@1.0.0: { resolution: { integrity: x } }
+  peered@1.0.0: { resolution: { integrity: x }, peerDependencies: { react: '^18', other: '*' } }
+  patched@1.0.0: { resolution: { integrity: x } }
+  react@18.2.0: { resolution: { integrity: x } }
+  opt@1.0.0: { resolution: { integrity: x } }
+  dev@1.0.0: { resolution: { integrity: x } }
+  shared@1.0.0: { resolution: { integrity: x } }
+  git-dep@https://codeload.github.com/o/r/tar.gz/abc123:
+    resolution: { tarball: 'https://codeload.github.com/o/r/tar.gz/abc123' }
+    version: 2.0.0
+  dir@file:vendor/dir: { resolution: { directory: vendor/dir, type: directory } }
+  tgz@file:vendor/tgz-1.0.0.tgz: { resolution: { tarball: 'file:vendor/tgz-1.0.0.tgz' }, version: 1.0.0 }
+  remote@https://cdn.example.com/remote-1.0.0.tgz: { resolution: { tarball: 'https://cdn.example.com/remote-1.0.0.tgz' }, version: 1.0.0 }
+snapshots:
+  real@1.0.0: {}
+  peered@1.0.0(react@18.2.0):
+    dependencies: { react: 18.2.0, missing: 1.0.0, 'bad-ref': { not: string } }
+    optionalDependencies: { opt: 1.0.0 }
+  patched@1.0.0(patch_hash=abc123): {}
+  react@18.2.0: {}
+  opt@1.0.0: {}
+  dev@1.0.0: {}
+  shared@1.0.0: {}
+  git-dep@https://codeload.github.com/o/r/tar.gz/abc123: {}
+  dir@file:vendor/dir: {}
+  tgz@file:vendor/tgz-1.0.0.tgz: {}
+  remote@https://cdn.example.com/remote-1.0.0.tgz: {}
+  bad-entry@1.0.0: not-a-mapping
+`;
+    const parsed = parsePnpmLockfile(text);
+    const direct = (n: string) => parsed.nodes.get(parsed.resolveDirect('packages/app', n, '') as string);
+
+    it('an alias names the real package; a peer / patch suffix leaves the version alone', () => {
+      expect(direct('aliased')).toMatchObject({ name: 'real', version: '1.0.0', kind: 'registry' });
+      expect(direct('peered')).toMatchObject({ name: 'peered', version: '1.0.0' });
+      expect(direct('patched')).toMatchObject({ name: 'patched', version: '1.0.0' });
+      expect(direct('gone')).toBeUndefined();
+      expect(direct('shorthand')).toBeUndefined();
+      expect(direct('nonsense')).toBeUndefined();
+    });
+
+    it('a resolved peer is a peer edge, other dependencies are prod / optional, and missing ones are skipped', () => {
+      expect(direct('peered')?.edges.map((e) => [e.kind, e.target])).toEqual([
+        ['peer', 'react@18.2.0'],
+        ['optional', 'opt@1.0.0'],
+      ]);
+    });
+
+    it('`link:` to another importer is a workspace (its own deps, dev ones marked), to anything else a link', () => {
+      const lib = direct('@w/lib');
+      expect(lib).toMatchObject({ name: '@w/lib', kind: 'workspace' });
+      expect(lib?.edges.map((e) => [e.kind, e.target])).toEqual([
+        ['prod', 'shared@1.0.0'],
+        ['dev', 'importer:packages/app'],
+      ]);
+      // the workspace graph may point back (a cycle): the app resolves to the same node
+      expect(parsed.nodes.get('importer:packages/app')).toMatchObject({ name: 'app-back', kind: 'workspace' });
+      expect(direct('@w/ghost')).toMatchObject({ name: '@w/ghost', kind: 'link' });
+    });
+
+    it('git / file / tarball references carry their kind, URL and version', () => {
+      expect(parsed.resolveDirect('', 'x', '')).toBeUndefined();
+      const refs = parsePnpmLockfile(
+        text.replace("      gone: { specifier: '1.0.0', version: '9.9.9' }", `      git-dep: { specifier: 'x', version: 'https://codeload.github.com/o/r/tar.gz/abc123' }
+      dir: { specifier: 'x', version: 'file:vendor/dir' }
+      tgz: { specifier: 'x', version: 'file:vendor/tgz-1.0.0.tgz' }
+      remote: { specifier: 'x', version: 'https://cdn.example.com/remote-1.0.0.tgz' }`),
+      );
+      const at = (n: string) => refs.nodes.get(refs.resolveDirect('packages/app', n, '') as string);
+      expect(at('git-dep')).toMatchObject({ name: 'git-dep', version: '2.0.0', kind: 'git', url: 'https://codeload.github.com/o/r/tar.gz/abc123' });
+      expect(at('dir')).toMatchObject({ name: 'dir', kind: 'file' });
+      expect(at('dir')).not.toHaveProperty('version');
+      expect(at('tgz')).toMatchObject({ kind: 'file', version: '1.0.0' });
+      expect(at('remote')).toMatchObject({ kind: 'file' });
+    });
+
+    it('resolves the root importer as `.` or empty, and an unknown importer to nothing', () => {
+      expect(parsed.resolveDirect('.', 'anything', '')).toBeUndefined();
+      expect(parsed.resolveDirect('packages/unknown', 'dev', '')).toBeUndefined();
+      // the importer resolves devDependencies too; whether they count is the manifest's section and the scope
+      expect(direct('dev')).toMatchObject({ name: 'dev', version: '1.0.0' });
+    });
+  });
+
+  describe('5.x and 6.0', () => {
+    it('5.x: keys are /name/version_peers, aliases /name/version, specifiers listed apart; a top-level project is the root importer', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: 5.4
+specifiers: { a: 1.0.0, '@s/b': 2.0.0, alias: 'npm:real@3.0.0', peered: 1.0.0, git: 'github:o/r#1' }
+dependencies:
+  a: 1.0.0
+  '@s/b': 2.0.0
+  alias: /real/3.0.0
+  peered: 1.0.0_react@18.2.0
+  git: github.com/o/r/abc
+  linked: link:../elsewhere
+devDependencies:
+  dev: 1.0.0
+packages:
+  /a/1.0.0: { dev: false }
+  /@s/b/2.0.0: { dev: false }
+  /real/3.0.0: { dev: false }
+  /react/18.2.0: { dev: false }
+  /peered/1.0.0_react@18.2.0:
+    peerDependencies: { react: '*' }
+    dependencies: { react: 18.2.0 }
+  github.com/o/r/abc: { name: git, version: 1.0.1, resolution: { tarball: 'https://codeload.github.com/o/r/tar.gz/abc' } }
+  /dev/1.0.0: { dev: true }
+`);
+      const at = (n: string) => parsed.nodes.get(parsed.resolveDirect('', n, '') as string);
+      expect(at('a')).toMatchObject({ name: 'a', version: '1.0.0' });
+      expect(at('@s/b')).toMatchObject({ name: '@s/b', version: '2.0.0' });
+      expect(at('alias')).toMatchObject({ name: 'real', version: '3.0.0' });
+      expect(at('peered')).toMatchObject({ name: 'peered', version: '1.0.0' });
+      expect(at('peered')?.edges).toEqual([{ kind: 'peer', target: '/react/18.2.0' }]);
+      expect(at('git')).toMatchObject({ name: 'git', kind: 'git', version: '1.0.1' });
+      expect(at('linked')).toMatchObject({ name: 'linked', kind: 'link' });
+      expect(at('dev')).toMatchObject({ name: 'dev', version: '1.0.0' });
+    });
+
+    it('6.0: keys are /name@version(peers), `importers` may be absent, aliases are /name@version', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '6.0'
+dependencies:
+  alias: { specifier: 'npm:real@1.0.0', version: /real@1.0.0 }
+  scoped: { specifier: 1.0.0, version: 1.0.0(@s/peer@1.0.0) }
+packages:
+  /real@1.0.0: { resolution: { integrity: x } }
+  /scoped@1.0.0(@s/peer@1.0.0): { resolution: { integrity: x } }
+`);
+      const at = (n: string) => parsed.nodes.get(parsed.resolveDirect('', n, '') as string);
+      expect(at('alias')).toMatchObject({ name: 'real', version: '1.0.0' });
+      expect(at('scoped')).toMatchObject({ name: 'scoped', version: '1.0.0' });
+    });
+
+    it('a lockfile with no packages and no importers is an empty graph', () => {
+      const parsed = parsePnpmLockfile("lockfileVersion: '9.0'\nimporters: { .: {} }\n");
+      expect(parsed.resolveDirect('', 'a', '')).toBeUndefined();
+      const bare = parsePnpmLockfile('lockfileVersion: 5.4\n');
+      expect(bare.resolveDirect('', 'a', '')).toBeUndefined();
+    });
+
+    it('a package key with no @ or / separator and an importer that is not a mapping are tolerated', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .: not-a-mapping
+  app:
+    dependencies: { weird: { specifier: x, version: weird } }
+snapshots:
+  weird: {}
+`);
+      expect(parsed.resolveDirect('app', 'weird', '')).toBeUndefined();
+    });
+  });
+});

@@ -1,0 +1,157 @@
+import { describe, expect, it } from 'vitest';
+import { LockfileError, type WorkspacePackage } from './model';
+import { parseYarnClassicLockfile, splitDescriptor } from './yarn-classic';
+
+const HEADER = '# yarn lockfile v1\n\n\n';
+
+describe('splitDescriptor', () => {
+  it('splits at the @ that is not the scope marker', () => {
+    expect(splitDescriptor('a@^1.0.0')).toEqual({ name: 'a', range: '^1.0.0' });
+    expect(splitDescriptor('@s/a@npm:@s/b@1')).toEqual({ name: '@s/a', range: 'npm:@s/b@1' });
+    expect(splitDescriptor('bare')).toEqual({ name: 'bare', range: '' });
+  });
+});
+
+describe('parseYarnClassicLockfile', () => {
+  it('rejects text that is not the format', () => {
+    expect(() => parseYarnClassicLockfile('no colon here\n')).toThrow(LockfileError);
+    expect(() => parseYarnClassicLockfile('  indented\n')).toThrow(/before any entry/);
+  });
+
+  const text = `${HEADER}
+"@s/a@^1.0.0", "@s/a@^1.2.0":
+  version "1.2.3"
+  resolved "https://registry.yarnpkg.com/@s/a/-/a-1.2.3.tgz#sha"
+  integrity sha512-x
+  dependencies:
+    b "^2.0.0"
+    "@s/c" "3"
+    unquoted ^1
+  optionalDependencies:
+    opt "1"
+  somethingElse:
+    ignored "x"
+
+b@^2.0.0:
+  version "2.0.0"
+
+"@s/c@3":
+  version "3.0.0"
+
+opt@1:
+  version "1.0.0"
+
+unquoted@^1:
+  version "1.1.0"
+
+"my-ms@npm:ms@2.1.3":
+  version "2.1.3"
+  resolved "https://registry.yarnpkg.com/ms/-/ms-2.1.3.tgz#h"
+
+"gitdep@git+https://tok:en@github.com/o/r.git#1.0.2":
+  version "1.0.2"
+  resolved "git+https://tok:en@github.com/o/r.git#abc"
+
+"tarball@https://cdn.example.com/t-1.0.0.tgz":
+  version "1.0.0"
+  resolved "https://cdn.example.com/t-1.0.0.tgz#h"
+
+"filedep@file:./vendor/f.tgz":
+  version "1.0.0"
+  resolved "file:./vendor/f.tgz#h"
+
+"bunfile@file:./local-dir":
+  version "local-dir"
+  resolved "local-dir"
+
+"linked@link:./x":
+  version "0.0.0"
+  uid ""
+
+"portal@portal:./x":
+  version "0.0.0"
+
+"@s/a@^9":
+`;
+  const parsed = parseYarnClassicLockfile(text);
+  const at = (name: string, range: string) => parsed.nodes.get(parsed.resolveDirect('', name, range) as string);
+
+  it('a block is keyed by every descriptor it satisfies, scoped or not, quoted or not', () => {
+    for (const range of ['^1.0.0', '^1.2.0']) {
+      expect(at('@s/a', range)).toMatchObject({ name: '@s/a', version: '1.2.3', kind: 'registry' });
+    }
+    expect(at('@s/a', '^1.2.0')).toBe(at('@s/a', '^1.0.0'));
+    expect(at('@s/a', '^7')).toBeUndefined();
+  });
+
+  it('dependencies and optionalDependencies are edges; unread sections and unresolvable ranges are not', () => {
+    expect(at('@s/a', '^1.0.0')?.edges.map((e) => [e.kind, parsed.nodes.get(e.target)?.name])).toEqual([
+      ['prod', 'b'],
+      ['prod', '@s/c'],
+      ['prod', 'unquoted'],
+      ['optional', 'opt'],
+    ]);
+  });
+
+  it('an alias reports the real package; credentials are removed from git; link is a link', () => {
+    expect(at('my-ms', 'npm:ms@2.1.3')).toMatchObject({ name: 'ms', version: '2.1.3', kind: 'registry' });
+    expect(at('gitdep', 'git+https://tok:en@github.com/o/r.git#1.0.2')).toMatchObject({
+      kind: 'git',
+      version: '1.0.2',
+      url: 'git+https://github.com/o/r.git#1.0.2',
+    });
+    expect(at('tarball', 'https://cdn.example.com/t-1.0.0.tgz')).toMatchObject({ kind: 'file', url: 'https://cdn.example.com/t-1.0.0.tgz', version: '1.0.0' });
+    expect(at('filedep', 'file:./vendor/f.tgz')).toMatchObject({ kind: 'file', version: '1.0.0' });
+    // Bun's rendering of a file dependency puts a path where the version goes
+    expect(at('bunfile', 'file:./local-dir')).toMatchObject({ kind: 'file' });
+    expect(at('bunfile', 'file:./local-dir')).not.toHaveProperty('version');
+    expect(at('linked', 'link:./x')).toMatchObject({ kind: 'link' });
+    expect(at('linked', 'link:./x')).not.toHaveProperty('version');
+    expect(at('portal', 'portal:./x')).toMatchObject({ kind: 'link' });
+  });
+
+  it('a descriptor with no block body is tolerated', () => {
+    expect(at('@s/a', '^9')).toMatchObject({ name: '@s/a', kind: 'registry' });
+    expect(at('@s/a', '^9')).not.toHaveProperty('version');
+  });
+
+  it('a header with no descriptor is ignored', () => {
+    const parsed = parseYarnClassicLockfile(`${HEADER}"":\n  version "1.0.0"\n\na@1:\n  version "2.0.0"\n`);
+    expect(parsed.nodes.size).toBe(1);
+  });
+
+  it('CRLF line endings and blank lines parse the same', () => {
+    const crlf = parseYarnClassicLockfile(`${HEADER}a@1:\r\n  version "1.0.0"\r\n\r\n`.replace(/\n/g, '\r\n'));
+    expect(crlf.nodes.get(crlf.resolveDirect('', 'a', '1') as string)).toMatchObject({ version: '1.0.0' });
+  });
+
+  describe('workspaces (absent from the lockfile, supplied from the manifests)', () => {
+    const ws = (name: string, dir: string, manifest: WorkspacePackage['manifest']): WorkspacePackage => ({ name, dir, manifest });
+    const parsedWs = parseYarnClassicLockfile(
+      `${HEADER}dep@1:\n  version "1.0.0"\n\ndev@1:\n  version "1.0.0"\n\nopt@1:\n  version "1.0.0"\n`,
+      [
+        ws('@w/lib', 'packages/lib', {
+          dependencies: { dep: '1', '@w/other': '*' },
+          optionalDependencies: { opt: '1', nope: '1' },
+          peerDependencies: { dep: '1' },
+          devDependencies: { dev: '1' },
+        }),
+        ws('@w/other', 'packages/other', {}),
+      ],
+    );
+    it('resolves a workspace dependency by name, whatever its range, and walks its own manifest', () => {
+      const lib = parsedWs.nodes.get(parsedWs.resolveDirect('packages/app', '@w/lib', '*') as string);
+      expect(lib).toMatchObject({ name: '@w/lib', kind: 'workspace' });
+      expect(lib).not.toHaveProperty('version');
+      expect(lib?.edges.map((e) => [e.kind, parsedWs.nodes.get(e.target)?.name])).toEqual([
+        ['prod', 'dep'],
+        ['prod', '@w/other'],
+        ['optional', 'opt'],
+        ['peer', 'dep'],
+        ['dev', 'dev'],
+      ]);
+      expect(parsedWs.resolveDirect('', 'dep', '1')).toBeDefined();
+      expect(parsedWs.resolveDirect('', 'unknown', '1')).toBeUndefined();
+    });
+  });
+});
