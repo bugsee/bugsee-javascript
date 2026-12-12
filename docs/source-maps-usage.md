@@ -119,7 +119,7 @@ version control) in your project root, as Sentry's plugin does with `.env.sentry
 
 > **Status: capture only.** The plugin records the commit and `dryRun` prints what it captured, but
 > **nothing is uploaded with it yet** — the delivery step is not built. Turning it on today costs two
-> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe; two more `git` reads only when the tree is dirty) per output
+> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe; up to two more `git` reads, in parallel, only when the tree is dirty) per output
 > directory and changes nothing else.
 > See `docs/design/source-maps.md` §9.4.
 
@@ -152,7 +152,8 @@ files (env files, changelogs, version stamps) before bundling, and the SHA is st
 out. A warning lists the changed files. If the provider's SHA is not `HEAD`, or `HEAD` cannot be read, the
 commit is dropped as above. Local builds always drop.
 
-Two consequences worth knowing, because they make the drop permanent rather than occasional:
+Two consequences worth knowing, because they make the drop permanent rather than occasional on a local
+build (on CI with the provider's SHA equal to `HEAD` the commit is kept and only warned about):
 
 - The check runs **after** your build has written its output, and covers the **whole repository**, not just
   `projectRoot`. So a repo that tracks generated content — a committed `dist/`, a generated `version.ts`, a

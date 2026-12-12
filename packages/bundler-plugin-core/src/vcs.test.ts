@@ -942,6 +942,33 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
     expect(notices[0]).toContain('a.ts');
     expect(notices[0]).toContain('BUGSEE_BUILD_COMMIT');
     expect(notices[0]).toContain('allowDirtyCommit');
+    // A local drop gives the LOCAL reason, never the CI-only ones.
+    expect(notices[0]).toContain('would not have matched what was built');
+    expect(notices[0]).not.toContain('CI-provided');
+  });
+
+  it('does not accept a 6-character prefix of HEAD (the 7-char floor)', async () => {
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: 'aaaaaa' })).run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('x'),
+    });
+    expect(vcs?.commit_sha).toBeUndefined();
+  });
+
+  it('the kept-SHA notice names the way to silence it', async () => {
+    const notices: string[] = [];
+    await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: ci().run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('x'),
+      onNotice: (m) => notices.push(m),
+    });
+    expect(notices[0]).toContain('allowDirtyCommit: true');
   });
 
   it('caps the listed files and counts the rest', async () => {

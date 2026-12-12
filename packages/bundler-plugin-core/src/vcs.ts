@@ -240,7 +240,7 @@ function sameCommit(ci: unknown, head: string): boolean {
     return false;
   }
   // `head` is always the full SHA (`rev-parse HEAD`), so only the CI value can be the abbreviation.
-  return head.toLowerCase().startsWith(ci.toLowerCase());
+  return head.startsWith(ci.toLowerCase());
 }
 
 const ESCAPE_HATCHES =
@@ -280,8 +280,8 @@ export interface ResolveVcsMetadataOptions {
    * function's "never throws" contract is absolute, and losing the whole metadata object because a
    * host's logger blew up would be a far worse trade than losing one message.
    *
-   * Only the two cases a user can DO something about are reported — a malformed override they typed, and
-   * a SHA dropped because their tree was dirty. Everything else (no repo, no `git`, an old CLI) is the
+   * Only the cases a user can DO something about are reported — a malformed override they typed, a
+   * SHA dropped because their tree was dirty, and a CI SHA kept despite a dirty tree. Everything else (no repo, no `git`, an old CLI) is the
    * ordinary state of a build that simply has no VCS context, and warning about it on every build would
    * be noise.
    */
