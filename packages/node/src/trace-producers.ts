@@ -13,6 +13,21 @@ import { MathMax } from '@bugsee/util';
 // process APIs). This file is COMPOSITION only: which stage feeds which trace names, plus the runtime-identity gates
 // the platform packages pass through (`measures*`). GC is deliberately NOT here: it is the `gc` system event (`system-events.ts`), not a trace. The tracker owns every runtime read, its lifetime and its
 // honesty rules (a stage that cannot answer emits nothing, never a zero).
+//
+// REPORT-TIME END SAMPLES (issue #398; `sampleNow()`, called right before a report snapshot). A polled trace otherwise ends
+// up to one tick before the report. Per producer, by what an honest reading at that moment is:
+//   - a CURRENT reading (process memory, system memory, v8 heap, memory limit): ONE fresh synchronous read through
+//     `tracker.sampleLive(stage)` (omitted when the runtime cannot answer). `ram_system_free` on macOS without a native source
+//     comes from a cached async `vm_stat` figure (up to ~20 s old), which is not a live reading: it is left out at report
+//     time (`ram_system_total` still lands).
+//   - a RATE over an interval (cpu, event-loop lag, event-loop utilization): the partial window since the last tick through
+//     `tracker.sampleWindow(stage)`, only past half the sampling interval, never consuming the tracker's window (the next
+//     tick still measures its full interval). cpu emits the SHARE only (`cpu_usage_process`): `cpu_usage_user/_system` are
+//     per-interval amounts in microseconds, and a partial amount beside full ones would read as a drop that never happened.
+//   - nothing: the disk trace (`disk-space-producer.ts`: statfs is asynchronous on purpose) and `gc` (a drained count, not a trace).
+// The probe consumes nothing, so the next tick's window overlaps it (a stall may show in both): each is a true measurement.
+// Nothing is carried or repeated, there is no start baseline for a rate (cpu/ELU/lag keep theirs absent), and a stage that
+// cannot answer (Bun's flat-zero ELU, a gated-off histogram or heap) emits nothing here either.
 
 type Stage = keyof ProcessEvents;
 
@@ -31,7 +46,14 @@ abstract class StageProducer<S extends Stage> extends TraceProducerBase {
   }
   /** The value emitted at start. Most families publish the current reading; windowed ones override (no baseline). */
   protected baseline(): void {
-    const current = this.tracker.current(this.stage);
+    this.publishCurrent();
+  }
+  /** Report time: a current-reading family takes one fresh read; a windowed (rate) family overrides this with its probe. */
+  sampleNow(): void {
+    this.publishCurrent(true);
+  }
+  protected publishCurrent(live = false): void {
+    const current = live ? this.tracker.sampleLive(this.stage) : this.tracker.current(this.stage);
     if (current !== undefined) this.poll(() => this.publish(current));
   }
   protected override onStop(): void {
@@ -73,6 +95,12 @@ class CpuProducer extends StageProducer<'cpu'> {
   }
   // No baseline: no window has elapsed at start, so any value would be invented (a zero-length window has no CPU share).
   protected override baseline(): void {}
+  // Report time: the share of the partial window only (see the REPORT-TIME note above); nothing below the minimum window.
+  override sampleNow(): void {
+    const probe = this.tracker.sampleWindow('cpu');
+    if (probe !== undefined)
+      this.poll(() => this.emit(TraceName.CPU_USAGE_PROCESS, probe.processPct));
+  }
   protected publish(c: ProcessEvents['cpu']): void {
     this.emit(TraceName.CPU_USAGE_USER, c.userDelta);
     this.emit(TraceName.CPU_USAGE_SYSTEM, c.systemDelta);
@@ -88,6 +116,11 @@ class EventLoopLagProducer extends StageProducer<'eventLoop'> {
     super(tracker, 'eventLoop');
   }
   protected override baseline(): void {}
+  // Report time: the statistics of the window so far (the histogram is not reset), past the minimum window only.
+  override sampleNow(): void {
+    const probe = this.tracker.sampleWindow('eventLoop');
+    if (probe !== undefined) this.poll(() => this.publish(probe));
+  }
   protected publish(l: ProcessEvents['eventLoop']): void {
     // A field the histogram could not report is absent: omit that trace, never write a zero.
     if (l.meanMs !== undefined) this.emit(TraceName.EVENT_LOOP_LAG_MS, l.meanMs);
@@ -102,6 +135,12 @@ class EventLoopUtilizationProducer extends StageProducer<'utilization'> {
     super(tracker, 'utilization');
   }
   protected override baseline(): void {}
+  // Report time: the utilization of the window so far (the baseline does not move), past the minimum window only; Bun's
+  // flat-zero answer stays omitted (the tracker's probe applies the same rule as a tick).
+  override sampleNow(): void {
+    const probe = this.tracker.sampleWindow('utilization');
+    if (probe !== undefined) this.poll(() => this.publish(probe));
+  }
   protected publish(u: ProcessEvents['utilization']): void {
     this.emit(TraceName.EVENT_LOOP_UTILIZATION, u.utilizationPercent); // percent 0-100, one decimal
   }

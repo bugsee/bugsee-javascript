@@ -494,3 +494,51 @@ describe('@bugsee/bun — the gc event is never written and arms nothing (blind 
     expect(names).not.toContain('gc');
   });
 });
+
+describe('@bugsee/bun report-time end samples (issue #398)', () => {
+  it('a report taken mid-interval ends cpu / lag / memory with real readings, while the Bun gates still omit ELU and the V8 heap', async () => {
+    const clock = { t: 0 };
+    const cpu = { user: 0, system: 0 };
+    const histogram = {
+      count: 30,
+      mean: 3e6,
+      max: 8e6,
+      enable() {},
+      disable() {},
+      reset() {},
+      percentile: () => 6e6,
+    };
+    // Seed the shared tracker with a manual clock and Bun-shaped perf_hooks (ELU answers flat zeros). Launch merges its own
+    // gates over these seams and never drops them.
+    processTrackerFor({
+      monotonicNowMs: () => clock.t,
+      cpuUsage: () => ({ ...cpu }),
+      cpuCount: () => 2,
+      perfHooks: {
+        monitorEventLoopDelay: () => histogram,
+        eventLoopUtilization: (() => ({ idle: 0, active: 0, utilization: 0 })) as never,
+      },
+      scheduler: { setInterval: () => 'tracker-timer', clearInterval: () => {} },
+    });
+    const transport = uploadTransport();
+    const client = track(
+      launch('tok', base({ transport, captureSystemTraces: true, captureStore: memStore() })),
+    );
+    clock.t = 800; // 800 ms into the interval; no tick has fired
+    cpu.user = 160_000; // 160 ms of CPU in 800 ms on 2 cores = 10 %
+    await client.logException(new Error('boom'));
+    const put = transport.mock.calls.find(([u]) => u === 'https://s3.test/put');
+    const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+    const rows = JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{
+      timestamp: number;
+      name: string;
+      value: unknown;
+    }>;
+    const byName = new Map(rows.map((r) => [r.name, r]));
+    expect(byName.get('cpu_usage_process')?.value).toBe(10);
+    expect(byName.get('event_loop_lag_ms')?.value).toBe(3);
+    expect(byName.has('process_memory_rss')).toBe(true);
+    expect(byName.has('event_loop_utilization')).toBe(false); // flat-zero ELU stays omitted
+    for (const n of byName.keys()) expect(n).not.toMatch(/^(v8_heap_|ram_js_heap_)/); // Bun: heap gated off
+  });
+});

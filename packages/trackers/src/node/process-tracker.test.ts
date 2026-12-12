@@ -1126,6 +1126,345 @@ describe('ProcessTracker', () => {
     });
   });
 
+  describe('sampleLive() (issue #398: a report-time read must be live, never a cached figure)', () => {
+    const vm = (calls: string[]) => ({
+      read: () => {
+        calls.push('read');
+        return 55;
+      },
+      peek: () => {
+        calls.push('peek');
+        return 55;
+      },
+      stop: () => {},
+    });
+
+    it('answers the stateless stages with a live read, like current()', () => {
+      const m = mk({ memoryUsage: () => ({ ...mem, rss: 9 }) });
+      m.tracker.on('memory', () => {});
+      expect(m.tracker.sampleLive('memory')).toEqual({ ...mem, rss: 9 });
+    });
+
+    it('macOS: free memory from the cached async vm_stat figure is OMITTED (total only), and no read is started for it', () => {
+      const calls: string[] = [];
+      const m = mk({ systemMemory: undefined, platform: 'darwin', vmStat: vm(calls) });
+      m.tracker.on('systemMemory', () => {});
+      calls.length = 0;
+      const live = m.tracker.sampleLive('systemMemory');
+      expect(live?.free).toBeUndefined();
+      expect(typeof live?.total).toBe('number');
+      expect(calls).toEqual([]); // neither read() (it can spawn) nor peek() (a cached, possibly 20 s old value)
+      expect(m.tracker.current('systemMemory')?.free).toBe(55); // a tick still uses the cache
+    });
+
+    it('macOS with a native source (Electron) and non-macOS platforms keep a live free figure', () => {
+      const native = mk({
+        systemMemory: undefined,
+        platform: 'darwin',
+        nativeAvailableMemory: () => 123,
+      });
+      native.tracker.on('systemMemory', () => {});
+      expect(native.tracker.sampleLive('systemMemory')?.free).toBe(123);
+      const linux = mk({ systemMemory: undefined, platform: 'linux', freeMemory: () => 321 });
+      linux.tracker.on('systemMemory', () => {});
+      expect(linux.tracker.sampleLive('systemMemory')?.free).toBe(321);
+    });
+
+    it('a throwing read is reported and answers undefined; the live flag does not leak into the next current()', () => {
+      const errors: unknown[] = [];
+      let fail = true;
+      const m = mk(
+        {
+          memoryUsage: () => {
+            if (fail) throw new Error('mem refused');
+            return mem;
+          },
+        },
+        (e) => void errors.push(e),
+      );
+      m.tracker.on('memory', () => {});
+      expect(m.tracker.sampleLive('memory')).toBeUndefined();
+      expect(errors).toHaveLength(1);
+      fail = false;
+      const calls: string[] = [];
+      const d = mk({ systemMemory: undefined, platform: 'darwin', vmStat: vm(calls) });
+      d.tracker.on('systemMemory', () => {});
+      d.tracker.sampleLive('systemMemory');
+      expect(d.tracker.current('systemMemory')?.free).toBe(55);
+    });
+  });
+
+  describe('sampleWindow() (issue #398: a partial window at report time)', () => {
+    // intervalMs defaults to 1000, so a probe needs >= 500 ms of window.
+    const armCpu = (over: ProcessEnv = {}, onError?: (e: unknown) => void) => {
+      const m = mk(over, onError);
+      m.tracker.on('cpu', () => {});
+      return m;
+    };
+
+    it('cpu: the share of the partial window, exact for its own wall time, WITHOUT the deltas (they are per-interval amounts)', () => {
+      const m = armCpu();
+      m.advance({ user: 140_000, system: 70_000 }, 700); // 210 000 us over 700 ms on 2 cores
+      expect(m.tracker.sampleWindow('cpu')).toEqual({ processPct: 15 });
+    });
+
+    it('cpu: never consumes the window, so the next tick still measures its full interval', () => {
+      const m = armCpu();
+      const got = collect(m.tracker);
+      m.advance({ user: 140_000, system: 70_000 }, 700);
+      m.tracker.sampleWindow('cpu');
+      m.tracker.sampleWindow('cpu');
+      m.advance({ user: 200_000, system: 100_000 }, 1000);
+      m.fs.tick();
+      expect(got.got.filter(([n]) => n === 'cpu')).toEqual([
+        ['cpu', { userDelta: 200_000, systemDelta: 100_000, processPct: 15 }],
+      ]);
+    });
+
+    it('cpu: nothing below the minimum window (half the interval), a probe exactly at it answers', () => {
+      const m = armCpu();
+      m.advance({ user: 10, system: 10 }, 499);
+      expect(m.tracker.sampleWindow('cpu')).toBeUndefined();
+      m.advance({ user: 1000, system: 1000 }, 500);
+      expect(m.tracker.sampleWindow('cpu')).toEqual({ processPct: 0.2 });
+    });
+
+    it('cpu: the minimum follows a custom interval', () => {
+      const m = armCpu({ intervalMs: 4000 });
+      m.advance({ user: 1000, system: 1000 }, 1999);
+      expect(m.tracker.sampleWindow('cpu')).toBeUndefined();
+      m.advance({ user: 1000, system: 1000 }, 2000);
+      expect(m.tracker.sampleWindow('cpu')).toBeDefined();
+    });
+
+    it('cpu: the window restarts at each tick (a tick moves the baseline, a probe never does)', () => {
+      const m = armCpu();
+      m.advance({ user: 1000, system: 0 }, 1000);
+      m.fs.tick();
+      m.advance({ user: 2000, system: 0 }, 1400); // only 400 ms since the tick
+      expect(m.tracker.sampleWindow('cpu')).toBeUndefined();
+      m.advance({ user: 2000, system: 0 }, 1600);
+      expect(m.tracker.sampleWindow('cpu')).toBeDefined();
+    });
+
+    it('cpu: undefined when the stage is not armed, when cores are unknown, and when the read throws (reported, baseline intact)', () => {
+      const errors: unknown[] = [];
+      const idle = mk();
+      expect(idle.tracker.sampleWindow('cpu')).toBeUndefined(); // no listener
+      const noCores = armCpu({ cpuCount: () => 0 });
+      noCores.advance({ user: 1, system: 1 }, 800);
+      expect(noCores.tracker.sampleWindow('cpu')).toBeUndefined();
+      let fail = false;
+      let cpu = { user: 0, system: 0 };
+      let wall = 0;
+      const m = armCpu(
+        {
+          cpuUsage: () => {
+            if (fail) throw new Error('cpu refused');
+            return cpu;
+          },
+          monotonicNowMs: () => wall,
+        },
+        (e) => void errors.push(e),
+      );
+      wall = 800;
+      cpu = { user: 800_000, system: 0 };
+      fail = true;
+      expect(m.tracker.sampleWindow('cpu')).toBeUndefined();
+      expect(errors).toHaveLength(1);
+      fail = false;
+      const got = collect(m.tracker);
+      m.fs.tick();
+      expect(got.got.filter(([n]) => n === 'cpu')).toEqual([
+        ['cpu', { userDelta: 800_000, systemDelta: 0, processPct: 50 }],
+      ]);
+    });
+
+    it('eventLoop: the statistics so far, taken only past the minimum window, and the source is not reset by it', () => {
+      const log: string[] = [];
+      let now = 0;
+      const peeks: number[] = [];
+      const shared = { meanMs: 1, maxMs: 2, p99Ms: 2 };
+      const m = mk({
+        monotonicNowMs: () => now,
+        eventLoop: {
+          start: () => void log.push('start'),
+          stop: () => {},
+          read: () => {
+            log.push('read');
+            return { meanMs: 1, maxMs: 4, p99Ms: 3 };
+          },
+          peek: () => {
+            peeks.push(now);
+            return shared;
+          },
+        },
+      });
+      m.tracker.on('eventLoop', () => {});
+      now = 300;
+      expect(m.tracker.sampleWindow('eventLoop')).toBeUndefined();
+      expect(peeks).toEqual([]); // too short: the source is not even asked
+      now = 499;
+      expect(m.tracker.sampleWindow('eventLoop')).toBeUndefined();
+      now = 500; // exactly half the interval is enough
+      const probe = m.tracker.sampleWindow('eventLoop');
+      expect(probe).toEqual({ meanMs: 1, maxMs: 2, p99Ms: 2 });
+      (probe as { meanMs: number }).meanMs = 99; // a payload is a fresh copy: the source's object is never handed out
+      expect(m.tracker.sampleWindow('eventLoop')).toEqual({ meanMs: 1, maxMs: 2, p99Ms: 2 });
+      expect(log).toEqual(['start']); // no read(): nothing consumed
+      m.fs.tick(); // a tick restarts the window (at 500)
+      now = 900;
+      expect(m.tracker.sampleWindow('eventLoop')).toBeUndefined();
+    });
+
+    it('eventLoop: an injected source without peek, a gated-off runtime and an unarmed stage answer undefined', () => {
+      const now = { t: 0 };
+      const errors: unknown[] = [];
+      const noPeek = mk(
+        {
+          eventLoop: { start: () => {}, stop: () => {}, read: () => ({ meanMs: 1 }) },
+          monotonicNowMs: () => now.t,
+        },
+        (e) => void errors.push(e),
+      );
+      noPeek.tracker.on('eventLoop', () => {});
+      now.t = 900; // well past the minimum window: only the missing probe explains the answer
+      expect(noPeek.tracker.sampleWindow('eventLoop')).toBeUndefined();
+      const gated = mk({ monotonicNowMs: () => now.t }, (e) => void errors.push(e)); // measuresEventLoopDelay:false by default in mk
+      gated.tracker.on('eventLoop', () => {});
+      expect(gated.tracker.sampleWindow('eventLoop')).toBeUndefined();
+      expect(mk().tracker.sampleWindow('eventLoop')).toBeUndefined();
+      expect(errors).toEqual([]); // "no probe" is an answer, not a failure
+    });
+
+    it('eventLoop: a throwing peek is reported and answers undefined', () => {
+      const errors: unknown[] = [];
+      let now = 0;
+      const m = mk(
+        {
+          monotonicNowMs: () => now,
+          eventLoop: {
+            start: () => {},
+            stop: () => {},
+            read: () => undefined,
+            peek: () => {
+              throw new Error('peek refused');
+            },
+          },
+        },
+        (e) => void errors.push(e),
+      );
+      m.tracker.on('eventLoop', () => {});
+      now = 900;
+      expect(m.tracker.sampleWindow('eventLoop')).toBeUndefined();
+      expect(errors).toHaveLength(1);
+    });
+
+    // A cumulative fake of perf_hooks' ELU: a delta is the difference of two snapshots.
+    // Cumulative idle/active ms the TEST sets: the busy share differs between the partial window and the full one, so a probe
+    // that moved the baseline would change the tick's figure.
+    const eluHooks = (acc: { idle: number; active: number }) => ({
+      monitorEventLoopDelay: () => {
+        throw new Error('unused');
+      },
+      eventLoopUtilization: ((
+        a?: { idle: number; active: number },
+        b?: { idle: number; active: number },
+      ) => {
+        if (a === undefined || b === undefined) {
+          return { idle: acc.idle, active: acc.active, utilization: 0 };
+        }
+        const idle = a.idle - b.idle;
+        const active = a.active - b.active;
+        return { idle, active, utilization: active / (idle + active) };
+      }) as never,
+    });
+
+    it('utilization: the percent of the partial window past the minimum, never consuming the tick window', () => {
+      const clock = { t: 0 };
+      const acc = { idle: 0, active: 0 };
+      const m = mk({
+        perfHooks: eluHooks(acc),
+        eventLoopUtilization: undefined,
+        monotonicNowMs: () => clock.t,
+      });
+      const got = collect(m.tracker);
+      m.tracker.on('utilization', () => {});
+      clock.t = 400;
+      Object.assign(acc, { idle: 240, active: 160 });
+      expect(m.tracker.sampleWindow('utilization')).toBeUndefined(); // below the minimum
+      clock.t = 499;
+      expect(m.tracker.sampleWindow('utilization')).toBeUndefined();
+      clock.t = 500; // exactly half the interval is enough
+      Object.assign(acc, { idle: 300, active: 200 });
+      expect(m.tracker.sampleWindow('utilization')).toEqual({ utilizationPercent: 40 });
+      clock.t = 1000;
+      Object.assign(acc, { idle: 400, active: 600 }); // 60 % over the FULL window; a consumed baseline would read 80 %
+      m.fs.tick();
+      expect(got.got.filter(([n]) => n === 'utilization')).toEqual([
+        ['utilization', { utilizationPercent: 60 }],
+      ]);
+      clock.t = 1200;
+      expect(m.tracker.sampleWindow('utilization')).toBeUndefined(); // a new window began at the tick
+    });
+
+    it('utilization: the flat-zero Bun answer stays omitted, an injected reader has no probe, an unarmed stage is undefined', () => {
+      const now = { t: 0 };
+      const errors: unknown[] = [];
+      const bun = mk({
+        eventLoopUtilization: undefined,
+        monotonicNowMs: () => now.t,
+        perfHooks: {
+          monitorEventLoopDelay: () => {
+            throw new Error('unused');
+          },
+          eventLoopUtilization: (() => ({ idle: 0, active: 0, utilization: 0 })) as never,
+        },
+      });
+      bun.tracker.on('utilization', () => {});
+      now.t = 900; // past the minimum window: only the Bun answer / missing probe explains undefined
+      expect(bun.tracker.sampleWindow('utilization')).toBeUndefined();
+      const injected = mk(
+        { eventLoopUtilization: () => 50, monotonicNowMs: () => now.t },
+        (e) => void errors.push(e),
+      );
+      injected.tracker.on('utilization', () => {});
+      now.t = 1800;
+      expect(injected.tracker.sampleWindow('utilization')).toBeUndefined();
+      expect(mk().tracker.sampleWindow('utilization')).toBeUndefined();
+      expect(errors).toEqual([]);
+    });
+
+    it('sampleWindow() without an injected clock uses the real monotonic clock: a probe right after arming is below the minimum window', () => {
+      const m = mk({
+        eventLoop: {
+          start: () => {},
+          stop: () => {},
+          read: () => undefined,
+          peek: () => ({ meanMs: 1 }),
+        },
+        eventLoopUtilization: undefined,
+        monotonicNowMs: undefined,
+        perfHooks: {
+          monitorEventLoopDelay: () => {
+            throw new Error('unused');
+          },
+          eventLoopUtilization: (() => ({ idle: 5, active: 5, utilization: 0.5 })) as never,
+        },
+      });
+      m.tracker.on('eventLoop', () => {});
+      m.tracker.on('utilization', () => {});
+      expect(m.tracker.sampleWindow('eventLoop')).toBeUndefined();
+      expect(m.tracker.sampleWindow('utilization')).toBeUndefined();
+      // ... and answers once the real clock has moved past the minimum window
+      const base = performance.now();
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(base + 520); // the default clock IS performance.now
+      expect(m.tracker.sampleWindow('eventLoop')).toEqual({ meanMs: 1 });
+      expect(m.tracker.sampleWindow('utilization')).toBeDefined();
+      clock.mockRestore();
+    });
+  });
+
   describe('rebind', () => {
     it('merges: defined seams replace, undefined never clobber an earlier one', () => {
       const { tracker, fs } = mk({ systemMemory: () => ({ total: 5, free: 1 }) });

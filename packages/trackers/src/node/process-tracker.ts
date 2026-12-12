@@ -7,7 +7,7 @@ import { InterceptorBase } from '../interceptor-base';
 import { createTrackerRegistry } from '../tracker-registry';
 import { createGcSource, type GcInterval, type GcSource, type ObserverCtor } from './gc-observer';
 import {
-  createGuardedElu,
+  createGuardedEluReader,
   createGuardedEventLoopSource,
   type EventLoopSource,
   type PerfHooks,
@@ -61,6 +61,20 @@ import { createVmStatSampler, type ExecFileLike, type VmStatSource } from './vm-
 // starts FRESH on the next subscription: the CPU baseline, the ELU baseline, the last-emitted samples
 // (`current()` of a windowed stage), the histogram and the GC interval — a stale window would be a lie. Every timer
 // callback is guarded by the run that armed it, so a timer whose clear failed can never emit.
+//
+// REPORT-TIME PROBES (issue #398). A report taken mid-interval would otherwise end up to one interval before the report.
+// `sampleLive(stage)` answers the STATELESS stages live (memory, systemMemory, v8Heap, memoryLimit; macOS `free` from the
+// cached async vm_stat figure is left out: it is not a live reading). The WINDOWED
+// stages that are a RATE (cpu, eventLoop, utilization) answer `sampleWindow(stage)`: the same measurement over the
+// partial window since the last tick (or arming), WITHOUT consuming it (no baseline moves, no histogram reset), so the next
+// tick still measures its full interval. Only past a minimum window of half the interval (a rate over a few ms is noise:
+// the kernel accounts CPU in scheduler ticks of several ms and the loop-delay histogram needs samples to mean anything), and
+// never for a stage the runtime cannot answer or whose source cannot look without consuming (an injected reader). `cpu`
+// answers the SHARE only: its deltas are amounts per interval, and a partial amount beside full ones would read as a drop.
+// Because nothing is consumed, the next tick covers a SUPERSET of the probe's window: one stall can appear in both the
+// report-time `event_loop_lag_max_ms`/`_p99_ms` and the next tick, and the cpu/ELU windows overlap. That is deliberate (the issue
+// forbids consuming the interval); both values are true measurements of their own window.
+// `gc` is windowed but a COUNT per interval (not a rate) and reading it drains it, so it has no probe.
 //
 // FAILURE. A source that fails to start is reported and the stage is left unarmed (never half-armed); it is retried
 // on the next listener change or rebind. A timer that cannot be armed unwinds every stage armed for it.
@@ -224,7 +238,20 @@ const SEAM_KEYS = [
 /** One armed stage. `read` may throw; `stop` is called once on teardown. */
 interface StageRun {
   read(): unknown;
+  /**
+   * A reading of the window SO FAR that consumes nothing (see the REPORT-TIME PROBES note), or undefined while the window
+   * is shorter than `minWindowMs`. Present only on a windowed rate stage whose source can look without consuming.
+   */
+  peek?(minWindowMs: number): unknown;
   stop(): void;
+}
+
+/** What a report-time probe answers per rate stage (see {@link ProcessTracker.sampleWindow}). */
+export interface ProcessProbes {
+  /** The share only: the per-interval deltas are not comparable across window lengths. */
+  cpu: { processPct: number };
+  eventLoop: ProcessEvents['eventLoop'];
+  utilization: ProcessEvents['utilization'];
 }
 
 /** The sources/readers an env resolves to; built lazily and kept until the seams are swapped. */
@@ -250,6 +277,8 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
   readonly #last = new Map<Stage, unknown>();
   /** True while `current()` answers a stage that is NOT armed: free memory may then read the vm_stat cache but never spawn. */
   #peekOnly = false;
+  /** True while a report-time live read runs: a cached figure (the async macOS `vm_stat` value) must not answer. */
+  #liveOnly = false;
   #timer: { handle: unknown; scheduler: ProcessTimers } | null = null;
   /** Bumped whenever the timer is torn down: a callback of an older run never emits. */
   #gen = 0;
@@ -316,6 +345,41 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
       return undefined;
     } finally {
       this.#peekOnly = false;
+    }
+  }
+
+  /**
+   * `current()` for a report-time end sample: a LIVE read only. The same as `current()` for a stateless stage, except that a
+   * figure that is only available from a cache is left out: on macOS without a native source `free` comes from a rare async
+   * `vm_stat` read whose value lives up to two of its intervals, so writing it at the report's timestamp would carry an old
+   * reading as a new one. `total` and every other field are live. A windowed stage answers `current()`'s last sample, which is
+   * not live: use {@link sampleWindow} for those.
+   */
+  sampleLive<S extends Stage>(stage: S): ProcessEvents[S] | undefined {
+    this.#liveOnly = true;
+    try {
+      return this.current(stage);
+    } finally {
+      this.#liveOnly = false;
+    }
+  }
+
+  /**
+   * ONE report-time reading of a RATE stage over the partial window since its last tick (or arming), for a consumer closing a
+   * recording before the next tick would. A probe, not a tick: it emits nothing and consumes nothing, so the next tick still
+   * measures its whole interval. Undefined (never a zero) while the stage is not armed, while the window is shorter than half
+   * the sampling interval, when the runtime or an injected source cannot look without consuming, or when the read throws
+   * (reported). A payload is a fresh copy.
+   */
+  sampleWindow<S extends keyof ProcessProbes>(stage: S): ProcessProbes[S] | undefined {
+    const run = this.#armed.get(stage);
+    if (run?.peek === undefined) return undefined;
+    try {
+      const value = run.peek((this.#env.intervalMs ?? DEFAULT_INTERVAL_MS) / 2);
+      return value === undefined ? undefined : ({ ...(value as object) } as ProcessProbes[S]);
+    } catch (error) {
+      this.#onError(error);
+      return undefined;
     }
   }
 
@@ -447,7 +511,11 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
           }))
         : undefined;
     const macFree = (): number | undefined =>
-      vmStat === undefined ? undefined : this.#peekOnly ? vmStat.peek() : vmStat.read();
+      vmStat === undefined || this.#liveOnly
+        ? undefined
+        : this.#peekOnly
+          ? vmStat.peek()
+          : vmStat.read();
     const resolved: Resolved = {
       vmStat,
       eventLoop:
@@ -513,7 +581,23 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
         const source = res.eventLoop;
         if (source === undefined) return NOOP_RUN;
         source.start();
-        return { read: () => source.read(), stop: () => source.stop() };
+        const nowMs = env.monotonicNowMs ?? (() => performance.now());
+        let windowStart = nowMs(); // start() reset the histogram: its window opens now
+        const peek = source.peek;
+        return {
+          read: () => {
+            const value = source.read();
+            windowStart = nowMs(); // conservative when an empty histogram was not reset: the probe just waits longer
+            return value;
+          },
+          ...(peek !== undefined
+            ? {
+                peek: (minWindowMs: number) =>
+                  nowMs() - windowStart >= minWindowMs ? peek.call(source) : undefined,
+              }
+            : {}),
+          stop: () => source.stop(),
+        };
       }
       case 'gc': {
         const source = res.gc;
@@ -524,17 +608,33 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
       case 'utilization': {
         // Created per run: a fresh baseline, so the first tick never spans a period nobody was listening.
         const perf = env.perfHooks ?? realPerfHooks;
-        const elu = env.eventLoopUtilization ?? createGuardedElu(perf.eventLoopUtilization);
+        // An injected reader consumes on every call and cannot look: it has no probe.
+        const guarded =
+          env.eventLoopUtilization === undefined
+            ? createGuardedEluReader(perf.eventLoopUtilization)
+            : undefined;
+        const elu = env.eventLoopUtilization ?? (guarded as { read(): number | undefined }).read;
+        const nowMs = env.monotonicNowMs ?? (() => performance.now());
+        let windowStart = nowMs();
+        // Omit anything that is not a real percentage (NaN, infinite, negative): never reported, never zeroed.
+        const wire = (utilizationPercent: number | undefined) =>
+          utilizationPercent === undefined ||
+          !Number.isFinite(utilizationPercent) ||
+          utilizationPercent < 0
+            ? undefined
+            : { utilizationPercent };
         return {
           read: () => {
-            const utilizationPercent = elu();
-            // Omit anything that is not a real percentage (NaN, infinite, negative): never reported, never zeroed.
-            return utilizationPercent === undefined ||
-              !Number.isFinite(utilizationPercent) ||
-              utilizationPercent < 0
-              ? undefined
-              : { utilizationPercent };
+            const value = wire(elu());
+            windowStart = nowMs();
+            return value;
           },
+          ...(guarded !== undefined
+            ? {
+                peek: (minWindowMs: number) =>
+                  nowMs() - windowStart >= minWindowMs ? wire(guarded.peek()) : undefined,
+              }
+            : {}),
           stop: () => {},
         };
       }
@@ -568,6 +668,16 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
         if (!(wallMsDelta > 0)) return { userDelta, systemDelta };
         const processPct = ((userDelta + systemDelta) / (wallMsDelta * 1000) / cores) * 100;
         return { userDelta, systemDelta, processPct };
+      },
+      // The SAME arithmetic over the window so far, leaving `last`/`lastWallMs` alone (nothing is consumed).
+      peek: (minWindowMs) => {
+        const cpu = cpuUsage();
+        const wall = nowMs();
+        const cores = cpuCount();
+        const wallMsDelta = wall - lastWallMs;
+        if (!(cores >= 1) || !(wallMsDelta >= minWindowMs) || !(wallMsDelta > 0)) return undefined;
+        const busy = cpu.user - last.user + (cpu.system - last.system);
+        return { processPct: (busy / (wallMsDelta * 1000) / cores) * 100 };
       },
       stop: () => {},
     };

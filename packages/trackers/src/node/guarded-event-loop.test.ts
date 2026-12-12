@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   createGuardedElu,
+  createGuardedEluReader,
   createGuardedEventLoopSource,
+  type Elu,
   eluUnavailable,
   realPerfHooks,
 } from './guarded-event-loop';
@@ -261,6 +263,94 @@ describe('createGuardedEventLoopSource', () => {
     const src = createGuardedEventLoopSource(() => throwing);
     src.start();
     expect(src.read()).toBeUndefined();
+  });
+});
+
+describe('createGuardedEventLoopSource.peek (issue #398)', () => {
+  it('reads the window so far WITHOUT resetting it: the next read() still covers the whole window', () => {
+    const readings = { mean: 2e6, max: 9e6, p99: 7e6, count: 5 };
+    const { state, monitor } = fakePerfHooks(readings);
+    const src = createGuardedEventLoopSource(monitor);
+    src.start();
+    const resets = state.resets;
+    expect(src.peek()).toEqual({ meanMs: 2, maxMs: 9, p99Ms: 7 });
+    expect(src.peek()).toEqual({ meanMs: 2, maxMs: 9, p99Ms: 7 });
+    expect(state.resets).toBe(resets);
+    expect(src.read()).toEqual({ meanMs: 2, maxMs: 9, p99Ms: 7 });
+    expect(state.resets).toBe(resets + 1); // only the real read consumes
+  });
+
+  it('is undefined before start(), on an empty histogram, when every field is non-finite, and when the read throws', () => {
+    const readings = { mean: Number.NaN, max: 0, p99: 0, count: 0 };
+    const { monitor } = fakePerfHooks(readings);
+    const src = createGuardedEventLoopSource(monitor);
+    expect(src.peek()).toBeUndefined(); // not started
+    src.start();
+    expect(src.peek()).toBeUndefined(); // nothing measured yet: never a fake zero
+    Object.assign(readings, { count: 2, mean: Number.NaN, max: Number.NaN, p99: Number.NaN });
+    expect(src.peek()).toBeUndefined();
+    Object.assign(readings, { mean: 1e6, max: Number.NaN, p99: Number.NaN });
+    expect(src.peek()).toStrictEqual({ meanMs: 1 }); // a non-finite field is omitted, never zeroed
+    const throwing = {
+      enable() {},
+      reset() {},
+      get mean(): number {
+        throw new Error('read failed');
+      },
+      max: 0,
+      percentile: () => 0,
+    };
+    const bad = createGuardedEventLoopSource(() => throwing);
+    bad.start();
+    expect(bad.peek()).toBeUndefined();
+  });
+});
+
+describe('createGuardedEluReader (issue #398)', () => {
+  // A cumulative clock-like ELU: idle/active accumulate; a delta is the difference of two snapshots.
+  const clockElu = () => {
+    const t = { idle: 0, active: 0 };
+    const elu = (a?: Elu, b?: Elu): Elu => {
+      if (a === undefined || b === undefined) {
+        return { idle: t.idle, active: t.active, utilization: 0 };
+      }
+      const idle = (a.idle ?? 0) - (b.idle ?? 0);
+      const active = (a.active ?? 0) - (b.active ?? 0);
+      return { idle, active, utilization: idle + active === 0 ? 0 : active / (idle + active) };
+    };
+    return { t, elu };
+  };
+
+  it('peek() measures the window since the last read WITHOUT moving the baseline', () => {
+    const { t, elu } = clockElu();
+    const r = createGuardedEluReader(elu);
+    t.idle = 300;
+    t.active = 100; // 25 % over the window so far
+    expect(r.peek()).toBe(25);
+    expect(r.peek()).toBe(25); // idempotent: nothing consumed
+    t.idle = 600;
+    t.active = 400; // 40 % over the FULL window (baseline untouched by the peeks)
+    expect(r.read()).toBe(40);
+    t.idle = 700;
+    t.active = 400; // the next window starts at the read: 0 % of 100
+    expect(r.peek()).toBe(0);
+  });
+
+  it('peek() is undefined on the Bun shape (all zero) and when the runtime throws, and read() keeps its behavior', () => {
+    expect(
+      createGuardedEluReader(() => ({ idle: 0, active: 0, utilization: 0 })).peek(),
+    ).toBeUndefined();
+    const throwing = () => {
+      throw new Error('unsupported');
+    };
+    const r = createGuardedEluReader(throwing);
+    expect(r.peek()).toBeUndefined();
+    expect(r.read()).toBeUndefined();
+    const late = (a?: unknown) => {
+      if (a !== undefined) throw new Error('delta failed');
+      return { idle: 1, active: 1, utilization: 0 };
+    };
+    expect(createGuardedEluReader(late as never).peek()).toBeUndefined();
   });
 });
 
