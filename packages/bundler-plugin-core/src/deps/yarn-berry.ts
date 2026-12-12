@@ -46,7 +46,18 @@ function stripQualifiers(descriptor: string): string {
 }
 
 function classify(reference: string): { kind: NodeKind; url?: string } {
-  if (/^npm:/.test(reference) || /^patch:/.test(reference)) {
+  if (/^patch:/.test(reference)) {
+    // A patch is what it wraps: `patch:ms@npm%3A2.1.2#…` a registry package, `patch:x@https%3A//…git#…` a git one.
+    let inner = reference.slice('patch:'.length).split('#')[0] ?? '';
+    try {
+      inner = decodeURIComponent(inner);
+    } catch {
+      // an undecodable wrapper stays as written
+    }
+    const at = inner.indexOf('@', 1);
+    return at < 0 ? { kind: 'registry' } : classify(inner.slice(at + 1));
+  }
+  if (/^npm:/.test(reference)) {
     return { kind: 'registry' };
   }
   if (/^workspace:/.test(reference)) {

@@ -39,7 +39,7 @@ function stripSuffix(version: string): string {
 
 /** Does this reference name a non-registry source on its own (file / link / git / tarball)? */
 function isSourceRef(ref: string): boolean {
-  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:)/.test(
+  return /^(file:|link:|github\.com\/|gitlab\.com\/|bitbucket\.org\/|git\+|https?:\/\/|git:|[^/@:]+:[^/@]*@)/.test(
     ref,
   );
 }
@@ -103,6 +103,8 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
         }
         return document.toJS() as unknown;
       })
+      // a trailing `---` is an empty last document
+      .filter((value) => value !== null && value !== undefined)
       .pop();
   } catch (error) {
     throw new LockfileError(`not valid YAML (${(error as Error).name})`);
@@ -132,7 +134,10 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
       return { ref: key };
     }
     const at = key.indexOf('@', 1);
-    return at < 0 ? { ref: key } : { name: key.slice(0, at), ref: key.slice(at + 1) };
+    // `user:password@host/x.tgz` is a URL with userinfo, not `name@version`: no package name holds a `:`.
+    return at < 0 || key.slice(0, at).includes(':')
+      ? { ref: key }
+      : { name: key.slice(0, at), ref: key.slice(at + 1) };
   };
 
   // canonical `name@ref` (and the bare ref, for source keys) -> original snapshot key

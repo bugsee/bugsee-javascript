@@ -48,6 +48,10 @@ describe('parseYarnBerryLockfile', () => {
   version: 1.0.0
   resolution: "@s/pkg@npm:1.0.0"
 
+"gp@patch:gp@https%3A//github.com/o/r.git%23commit=abc1234#~/.yarn/patches/gp.patch":
+  version: 1.0.0
+  resolution: "gp@patch:gp@https%3A//github.com/o/r.git%23commit=abc1234#~/.yarn/patches/gp.patch::version=1.0.0&hash=ff"
+
 "ms@patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch":
   version: 2.1.2
   resolution: "ms@patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch::version=2.1.2&hash=8c1111"
@@ -140,6 +144,10 @@ describe('parseYarnBerryLockfile', () => {
       version: '2.1.3',
       kind: 'registry',
     });
+    // a patch of a git source is a git source, not an npm package the vulnerability scan would look up
+    expect(
+      at('gp', 'patch:gp@https%3A//github.com/o/r.git%23commit=abc1234#~/.yarn/patches/gp.patch'),
+    ).toMatchObject({ kind: 'git' });
     expect(at('ms', 'patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch')).toMatchObject({
       name: 'ms',
       version: '2.1.2',

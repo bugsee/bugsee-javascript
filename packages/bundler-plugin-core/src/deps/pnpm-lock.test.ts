@@ -9,6 +9,13 @@ describe('parsePnpmLockfile', () => {
     expect(() => parsePnpmLockfile('packages: {}')).toThrow(/no lockfileVersion/);
   });
 
+  it('a trailing document separator does not hide the lockfile', () => {
+    const parsed = parsePnpmLockfile(
+      "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ms: { specifier: 2.1.2, version: 2.1.2 }\npackages:\n  ms@2.1.2: {}\nsnapshots:\n  ms@2.1.2: {}\n---\n",
+    );
+    expect(parsed.resolveDirect('', 'ms', '2.1.2')).toBeDefined();
+  });
+
   it("reads the project lockfile that follows pnpm 11's configDependencies document", () => {
     const text = `---
 lockfileVersion: '9.0'
@@ -168,6 +175,21 @@ snapshots:
   });
 
   describe('5.x and 6.0', () => {
+    it('a v6 source key with userinfo and no scheme is a source, never `name@version`', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '6.0'
+dependencies:
+  odd: { specifier: 'https://x/y.tgz', version: u:SECRET@host/foo.tgz }
+packages:
+  /u:SECRET@host/foo.tgz: { resolution: { tarball: 'https://u:SECRET@host/foo.tgz' } }
+`);
+      const key = parsed.resolveDirect('', 'odd', 'https://x/y.tgz');
+      const node = key === undefined ? undefined : parsed.nodes.get(key);
+      expect(node).toBeDefined();
+      expect(node?.name).not.toContain('SECRET');
+      expect(node?.version ?? '').not.toContain('SECRET');
+    });
+
     it('a source key with no name in its metadata never becomes a name with its credentials', () => {
       const parsed = parsePnpmLockfile(`
 lockfileVersion: 5.4
