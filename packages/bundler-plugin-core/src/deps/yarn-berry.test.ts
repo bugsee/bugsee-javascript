@@ -56,6 +56,10 @@ describe('parseYarnBerryLockfile', () => {
   version: 1.0.2
   resolution: "gitdep@https://tok:en@github.com/o/r.git#commit=abc123"
 
+"tarball@https://example.com/t/tarball-1.0.0.tgz":
+  version: 1.0.0
+  resolution: "tarball@https://example.com/t/tarball-1.0.0.tgz"
+
 "filedep@file:./vendor/f.tgz::locator=app%40workspace%3A.":
   version: 1.0.0
   resolution: "filedep@file:./vendor/f.tgz#./vendor/f.tgz::hash=1&locator=app%40workspace%3A."
@@ -146,6 +150,10 @@ describe('parseYarnBerryLockfile', () => {
       version: '1.0.2',
       kind: 'git',
       url: 'https://github.com/o/r.git',
+    });
+    expect(at('tarball', 'https://example.com/t/tarball-1.0.0.tgz')).toMatchObject({
+      kind: 'file',
+      url: 'https://example.com/t/tarball-1.0.0.tgz',
     });
     expect(at('@s/pkg', 'npm:1')).toMatchObject({ name: '@s/pkg', version: '1.0.0' });
   });

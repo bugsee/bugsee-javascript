@@ -174,6 +174,28 @@ describe('collectBuildDependencies', () => {
     expect(result.collected && result.lockfile).toBe(join(dir, 'yarn.lock'));
   });
 
+  it('warns when several lockfiles are present and nothing says which to use', async () => {
+    const dir = await copyFixture('npm11-single', 'ambiguous');
+    await cp(join(FIXTURES, 'yarn1-single/yarn.lock'), join(dir, 'yarn.lock'));
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected && result.warnings).toEqual([
+      expect.stringContaining(`using ${join(dir, 'yarn.lock')}`),
+    ]);
+    const quiet = await collectBuildDependencies({
+      ...base,
+      from: await copyFixture('npm11-single', 'single'),
+    });
+    expect(quiet.collected && quiet.warnings).toBeUndefined();
+  });
+
+  it('an invalid package.json is not blamed on the lockfile', async () => {
+    const dir = await copyFixture('npm11-single', 'bad-manifest');
+    await writeFile(join(dir, 'package.json'), '{ nope');
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    // No manifest to read means nothing declared: an empty list, or a skip, but never a TypeError.
+    expect(result.collected ? '' : result.reason).not.toMatch(/TypeError/);
+  });
+
   describe('bun.lockb', () => {
     const lockb = join(FIXTURES, 'bun-lockb');
     it('is read through `bun bun.lockb`, which prints a Yarn v1 lockfile', async () => {

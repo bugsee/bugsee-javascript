@@ -15,7 +15,13 @@ describe('redactUrl', () => {
     expect(redactUrl('git+https://x-access-token:s3cret@github.com/a/b.git#abc')).toBe(
       'git+https://github.com/a/b.git#abc',
     );
-    expect(redactUrl('git+ssh://git@github.com/a/b.git')).toBe('git+ssh://github.com/a/b.git');
+    expect(redactUrl('git+https://ghp_token@github.com/a/b.git')).toBe(
+      'git+https://github.com/a/b.git',
+    );
+  });
+  it('keeps the ssh account `git@`: it is part of the address, not a credential', () => {
+    expect(redactUrl('git+ssh://git@github.com/a/b.git')).toBe('git+ssh://git@github.com/a/b.git');
+    expect(redactUrl('ssh://deploy:pw@host/a/b.git')).toBe('ssh://host/a/b.git');
   });
   it('leaves a URL without credentials, and a non-URL, alone', () => {
     expect(redactUrl('https://github.com/a/b.git')).toBe('https://github.com/a/b.git');

@@ -6,7 +6,7 @@
 //
 // The tuple's first element is the LOCATOR `name@reference` (an alias keeps the real name there:
 // `"my-ms": ["ms@2.1.3", …]`), whose reference says what the package is. The binary `bun.lockb` does not go
-// through here: Bun itself prints it as a Yarn v1 lockfile (see `bun-lockb.ts`).
+// through here: Bun itself prints it as a Yarn v1 lockfile (see `index.ts (bun.lockb is read through `bun bun.lockb`)`).
 import {
   type EdgeKind,
   LockfileError,

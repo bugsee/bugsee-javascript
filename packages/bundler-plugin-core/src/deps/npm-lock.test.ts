@@ -103,7 +103,7 @@ describe('parseNpmLockfile', () => {
       expect(at('alias')).toMatchObject({ name: 'real', version: '2.0.0', kind: 'registry' });
       expect(at('gitdep')).toMatchObject({
         kind: 'git',
-        url: 'git+ssh://github.com/o/r.git#abc',
+        url: 'git+ssh://git@github.com/o/r.git#abc',
         version: '1.0.2',
       });
       expect(at('tarball')).toMatchObject({

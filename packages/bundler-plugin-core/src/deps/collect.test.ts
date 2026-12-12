@@ -172,6 +172,28 @@ describe('collectDependencies', () => {
     ]);
   });
 
+  it('two sources of one name that agree on the version still get distinct ids', () => {
+    const l = lock(
+      {
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'reg'],
+            ['prod', 'git'],
+          ],
+        },
+        reg: { name: 'foo', version: '1.0.0' },
+        git: { name: 'foo', version: '1.0.0', kind: 'git', url: 'https://github.com/o/foo.git' },
+      },
+      (name) => (name === 'top' ? 'top' : undefined),
+    );
+    const { entries } = collectDependencies(l, '', { dependencies: { top: '1' } }, RUNTIME);
+    const ids = entries.filter((e) => e.name === 'foo').map((e) => e.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+
   it('nodes that differ only by lockfile detail (a pnpm peer suffix) are ONE entry with the parents of both', () => {
     const l = lock({
       a: { name: 'a', version: '1', edges: [['prod', 'x1']] },
