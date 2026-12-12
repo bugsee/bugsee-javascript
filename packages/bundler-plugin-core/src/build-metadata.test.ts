@@ -310,6 +310,7 @@ describe('detectViteFramework', () => {
     ['react-router', '@react-router/dev', ['react-router']],
     ['react-router', '@react-router/dev', ['react-router:dot-server']],
     ['react-router', '@react-router/dev', ['react-router/rsc/typegen']],
+    ['remix', '@remix-run/dev', ['remix']],
     ['remix', '@remix-run/dev', ['remix-virtual-modules']],
     ['remix', '@remix-run/dev', ['remix-dot-server']],
     ['remix', '@remix-run/dev', ['remix-route-exports']],
@@ -345,6 +346,7 @@ describe('detectViteFramework', () => {
           'react-router-build-end',
           'remix-flat-routes',
           'remixed',
+          'react-router/other',
         ),
         root,
       ),
@@ -352,7 +354,6 @@ describe('detectViteFramework', () => {
     expect(detectViteFramework([], root)).toBeUndefined();
     expect(detectViteFramework(undefined, root)).toBeUndefined();
     expect(detectViteFramework([{}, { name: 1 }, null] as never, root)).toBeUndefined();
-    await install('astro', '5.0.0');
     expect(detectViteFramework(plugins('astro:build'), undefined)).toBeUndefined();
   });
 
