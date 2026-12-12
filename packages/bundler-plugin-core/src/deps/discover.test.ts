@@ -54,6 +54,13 @@ describe('findPackageDir', () => {
     expect(await findPackageDir(join(dir, 'a/b/c'))).toBe(join(dir, 'a'));
     expect(await findPackageDir(dir)).toBe(dir);
   });
+  it('skips a nameless marker package.json (dist/ often holds {"type":"module"}) for the named package', async () => {
+    const dir = await project('pkgdir-marker', {
+      'package.json': '{"name":"app"}',
+      'dist/package.json': '{"type":"module"}',
+    });
+    expect(await findPackageDir(join(dir, 'dist'))).toBe(dir);
+  });
   it('stops at the filesystem root', async () => {
     const found = await findPackageDir(parse(root).root);
     expect(found === undefined || found === parse(root).root).toBe(true);
