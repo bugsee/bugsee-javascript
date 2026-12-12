@@ -206,7 +206,7 @@ that does not report one leaves the key out instead of sending a bare name.
 `build_sdk_version` carries the framework: `next` (the installed `next`), `nuxt` (the running Nuxt, from the Nitro server-output registration), `angular`
 (the installed `@angular/core`). SvelteKit, Astro, Remix / React Router and the Nuxt browser build register through the
 plain Vite plugin, which recognises them from the plugin names in the RESOLVED Vite config (`vite-plugin-sveltekit-*`,
-`astro:*`, `nuxt:*`, `react-router`, `react-router:*`, `react-router/rsc*`, `remix` / `remix-dot-server` / `remix-route-exports` /
+`astro:*`, `nuxt:*`, `react-router`, `react-router:*`, `react-router/rsc`, `react-router/rsc/*`, `remix` / `remix-dot-server` / `remix-route-exports` /
 `remix-virtual-modules`) and reports the version installed for the project (`@sveltejs/kit`, `astro`, `nuxt`,
 `@react-router/dev`, `@remix-run/dev`). Evidence only: no matching plugin, two matching frameworks or no installed
 version sends `node <version>`. An integration's own `framework` wins over a detected one. The Nuxt Nitro server output has no
