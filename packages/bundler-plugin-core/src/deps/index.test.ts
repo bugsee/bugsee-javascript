@@ -188,6 +188,15 @@ describe('collectBuildDependencies', () => {
     expect(quiet.collected && quiet.warnings).toBeUndefined();
   });
 
+  it('a cap of zero is a truncated empty list, not a stale lockfile', async () => {
+    const dir = await copyFixture('npm11-single', 'cap-zero');
+    const result = await collectBuildDependencies({ ...base, maxCount: 0, from: dir });
+    expect(result.collected && result.payload.sidecar).toMatchObject({
+      truncated: true,
+      dependencies: [],
+    });
+  });
+
   it('an invalid package.json is not blamed on the lockfile', async () => {
     const dir = await copyFixture('npm11-single', 'bad-manifest');
     await writeFile(join(dir, 'package.json'), '{ nope');
@@ -233,12 +242,36 @@ describe('collectBuildDependencies', () => {
       );
     });
 
+    it('keeps the link: dependency, which bun prints under its target name', async () => {
+      const printed = await readFile(join(lockb, 'bun-lockb-output.txt'), 'utf8');
+      const result = await collectBuildDependencies({
+        ...base,
+        from: lockb,
+        runBun: async () => printed,
+      });
+      expect(
+        result.collected && result.payload.sidecar.dependencies.map((e) => `${e.name}:${e.type}`),
+      ).toContain('local-dir:project');
+    });
+
+    it('a bun failure other than a missing binary says what failed', async () => {
+      const result = await collectBuildDependencies({
+        ...base,
+        from: lockb,
+        runBun: async () => {
+          throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+        },
+      });
+      expect(!result.collected && result.reason).toMatch(/`bun bun.lockb` failed.*timed out/);
+      expect(!result.collected && result.reason).not.toMatch(/not on PATH/);
+    });
+
     it('without `bun` the build is not failed: the lockfile is skipped with an actionable reason', async () => {
       const result = await collectBuildDependencies({
         ...base,
         from: lockb,
         runBun: async () => {
-          throw new Error('spawn bun ENOENT');
+          throw Object.assign(new Error('spawn bun ENOENT'), { code: 'ENOENT' });
         },
       });
       expect(result).toMatchObject({ collected: false });

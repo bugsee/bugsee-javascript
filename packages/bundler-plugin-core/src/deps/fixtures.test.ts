@@ -118,6 +118,17 @@ describe('a workspace package builds with its own graph', () => {
     });
     expect(lib).not.toHaveProperty('ecosystem');
     expect(lib).not.toHaveProperty('version');
+    // the local sources the app declares with paths relative to ITS directory survive the lockfile's rewrite
+    const local = sidecar.dependencies
+      .filter((e) => ['local-dir', 'local-tgz'].includes(e.name))
+      .map((e) => `${e.name}:${e.type}`)
+      .sort();
+    expect(local).toEqual(['local-dir:file', 'local-tgz:file']);
+    if (!dir.startsWith('npm')) {
+      expect(sidecar.dependencies.find((e) => e.name === 'linked')).toMatchObject({
+        type: 'project',
+      });
+    }
     // the OTHER workspace package (the app itself) never appears among its own dependencies
     expect(sidecar.dependencies.find((e) => e.name === '@fixture/app')).toBeUndefined();
   });
