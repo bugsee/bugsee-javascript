@@ -182,8 +182,8 @@ string beyond its cap, so the values below are built to fit.
 
 | key | cap | value | example |
 | --- | --- | --- | --- |
-| `machine` | 255 | the CI runner, else the host: the output of `bugsee-cli build-env machine-label`, the same cascade as Android's `BuildMachineResolver` (GitHub Actions, GitLab, Jenkins, CircleCI, Bitrise, TeamCity, each as `<provider>:<runner>`; generic `CI=true` as `ci:<host>`; otherwise the hostname). Not reimplemented in JS | `github-actions:ubuntu-runner-3` |
-| `plugin_version` | 64 | the version of the `@bugsee` package that ran: the integration's own (`@bugsee/nextjs`, `@bugsee/nuxt`, `@bugsee/angular`), else `@bugsee/bundler-plugin-core` (what `@bugsee/vite-plugin` and `@bugsee/webpack-plugin` re-export) | `0.1.0` |
+| `machine` | 255 | the CI runner, else the host: the output of `bugsee-cli build-env machine-label`, the same cascade as Android's `BuildMachineResolver` (GitHub Actions, GitLab, Jenkins, CircleCI, Bitrise, TeamCity, each as `<provider>:<runner>`, or the bare provider when the runner name is unset; generic `CI=true` as `ci:<host>`; otherwise the hostname). Not reimplemented in JS | `github-actions:ubuntu-runner-3` |
+| `plugin_version` | 64 | the version of the `@bugsee` package that ran: the integration's own (`@bugsee/nextjs`, `@bugsee/angular`, and `@bugsee/nuxt` for its Nitro server-output registration), else `@bugsee/bundler-plugin-core` (what `@bugsee/vite-plugin` and `@bugsee/webpack-plugin` re-export) | `0.1.0` |
 | `build_system_version` | 32 | `<bundler> <version>`, from what the bundler itself states (below) | `vite 7.1.3` |
 | `build_sdk_version` | 64 | `<framework> <version>; node <version>`, or just `node <version>` when no framework integration said which. The runtime is the build process's own: `node <process.versions.node>`, or `bun <version>` under Bun (whose `process.versions.node` is only a compatibility claim) | `next 16.0.1; node 22.20.0` |
 

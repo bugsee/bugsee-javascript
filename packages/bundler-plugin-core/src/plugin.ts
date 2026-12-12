@@ -993,7 +993,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
               // `@bugsee/webpack-plugin` may be loaded into Rspack: its `webpack` is then Rspack's mirror of webpack.
               bundler: webpackBuild(
                 compiler.options.mode,
-                compiler.rspack?.rspackVersion !== undefined
+                compiler.rspack !== undefined
                   ? { name: 'rspack', version: compiler.rspack.rspackVersion }
                   : { name: 'webpack', version: compiler.webpack?.version },
               ),

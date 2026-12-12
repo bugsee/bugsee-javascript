@@ -57,6 +57,8 @@ export interface AngularUploadResult {
 }
 
 export interface AngularUploadDeps {
+  /** The installed version of a package for the workspace (default: the nearest `node_modules` copy). */
+  installedVersion?: (pkg: string, from: string) => string | undefined;
   runPluginUpload?: (
     resolved: ResolvedPluginOptions,
     outDir: string,
@@ -133,7 +135,7 @@ export async function uploadAngularSourcemaps(
     // Build provenance (`build_metadata`), from what is INSTALLED for this workspace: the build was made by that CLI.
     framework: options.framework ?? {
       name: 'angular',
-      version: installedPackageVersion('@angular/core', cwd),
+      version: (deps.installedVersion ?? installedPackageVersion)('@angular/core', cwd),
     },
     pluginVersion:
       options.pluginVersion ??
@@ -319,7 +321,10 @@ export async function uploadAngularSourcemaps(
     bundler: {
       isProduction,
       ...(configuration !== undefined ? { configuration } : {}),
-      buildSystem: { name: 'angular-cli', version: installedPackageVersion('@angular/cli', cwd) },
+      buildSystem: {
+        name: 'angular-cli',
+        version: (deps.installedVersion ?? installedPackageVersion)('@angular/cli', cwd),
+      },
     },
     ownFiles: ownFilesOf(outDir),
   });

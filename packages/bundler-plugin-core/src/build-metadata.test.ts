@@ -94,6 +94,8 @@ describe('runtime in build_sdk_version', () => {
     expect(formatBuildSdk(undefined, '1.3.0', 'bun')).toBe('bun 1.3.0');
   });
   it('keeps an explicitly given Node version even on Bun', async () => {
+    const versions = process.versions as Record<string, string | undefined>;
+    const saved = versions.bun;
     Object.defineProperty(process.versions, 'bun', { value: '1.3.0', configurable: true });
     try {
       const metadata = await resolveBuildMetadata({
@@ -103,7 +105,8 @@ describe('runtime in build_sdk_version', () => {
       });
       expect(metadata?.build_sdk_version).toBe('node 22.20.0');
     } finally {
-      delete (process.versions as Record<string, string | undefined>).bun;
+      if (saved === undefined) delete versions.bun;
+      else Object.defineProperty(process.versions, 'bun', { value: saved, configurable: true });
     }
   });
 
@@ -176,6 +179,15 @@ describe('resolveBuildMetadata', () => {
       plugin_version: ownPackageVersion(),
       build_sdk_version: `node ${process.versions.node}`,
     });
+  });
+
+  it('leaves out a plugin version longer than the cap rather than cutting it', async () => {
+    const metadata = await resolveBuildMetadata({
+      context: { pluginVersion: '1'.repeat(65) },
+      nodeVersion: '',
+      run: async () => ok(''),
+    });
+    expect(metadata).toBeUndefined();
   });
 
   it('is undefined when nothing is known', async () => {
