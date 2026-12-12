@@ -186,7 +186,7 @@ function resolveDependencies(
   const scopeEnv = env.BUGSEE_DEPENDENCIES_SCOPE?.trim();
   const maxEnv = Number(env.BUGSEE_DEPENDENCIES_MAX_COUNT);
   const maxCount =
-    o.maxCount ??
+    (typeof o.maxCount === 'number' && Number.isFinite(o.maxCount) ? o.maxCount : undefined) ??
     (Number.isFinite(maxEnv) && env.BUGSEE_DEPENDENCIES_MAX_COUNT?.trim() ? maxEnv : undefined);
   return {
     enabled:

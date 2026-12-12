@@ -1167,6 +1167,13 @@ describe('resolvePluginOptions — dependencies', () => {
     expect(dep({ dependencies: { maxCount: -4 } }).maxCount).toBe(0);
     expect(dep({ dependencies: { maxCount: Number.NaN } }).maxCount).toBe(5000);
     expect(dep({}, { BUGSEE_DEPENDENCIES_MAX_COUNT: '-1' }).maxCount).toBe(0);
+    // an unusable option falls through to the environment, like `enabled` and `scope`
+    const bad = { maxCount: '10' } as unknown as { maxCount: number };
+    expect(dep({ dependencies: bad }, { BUGSEE_DEPENDENCIES_MAX_COUNT: '7' }).maxCount).toBe(7);
+    expect(
+      dep({ dependencies: { maxCount: Number.NaN } }, { BUGSEE_DEPENDENCIES_MAX_COUNT: '7' })
+        .maxCount,
+    ).toBe(7);
   });
 
   it('records the package manager that is running the build', () => {
