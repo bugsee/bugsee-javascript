@@ -127,8 +127,23 @@ export function parseYarnBerryLockfile(
     }
   }
 
-  const lookup = (name: string, range: string): string | undefined =>
-    byDescriptor.get(`${name}@${range}`) ?? byDescriptor.get(`${name}@npm:${range}`) ?? undefined;
+  // name -> every package locked under it (an alias is named by its real package)
+  const byName = new Map<string, Set<string>>();
+  for (const node of nodes.values()) {
+    if (node.kind !== 'workspace' && node.kind !== 'link') {
+      byName.set(node.name, (byName.get(node.name) ?? new Set<string>()).add(node.key));
+    }
+  }
+  const lookup = (name: string, range: string, overridable: boolean): string | undefined => {
+    const exact = byDescriptor.get(`${name}@${range}`) ?? byDescriptor.get(`${name}@npm:${range}`);
+    if (exact !== undefined) {
+      return exact;
+    }
+    // `resolutions` rewrites a descriptor: the lockfile keeps only the overriding one while the dependents still
+    // record the range they asked for. When the package is locked exactly once, that one is what they got.
+    const only = byName.get(name);
+    return overridable && only?.size === 1 ? [...only][0] : undefined;
+  };
 
   const manifestByDir = new Map(workspaces.map((ws) => [ws.dir, ws.manifest]));
   for (const [key, node] of nodes) {
@@ -153,7 +168,7 @@ export function parseYarnBerryLockfile(
       return isRec(meta[name]) && meta[name].optional === true ? 'optional' : 'prod';
     };
     for (const [name, range] of Object.entries(deps)) {
-      const target = typeof range === 'string' ? lookup(name, range) : undefined;
+      const target = typeof range === 'string' ? lookup(name, range, true) : undefined;
       if (target !== undefined && target !== key) {
         node.edges.push({ kind: kindOf(name), target });
       }
@@ -167,7 +182,8 @@ export function parseYarnBerryLockfile(
       const importerKey = workspaceDirs.get(importerDir === '.' ? '' : importerDir);
       const record = importerKey === undefined ? undefined : records.get(importerKey);
       const declared = isRec(record?.dependencies) ? str(record.dependencies[name]) : undefined;
-      return lookup(name, declared ?? range);
+      // only what the importer itself declared can have been overridden; a range from nowhere is a stale lockfile
+      return lookup(name, declared ?? range, declared !== undefined);
     },
   };
 }

@@ -376,4 +376,15 @@ describe('the summary and sidecar envelope (Android DependencyPayloadSerializer)
       collection_config: { scope: 'runtime', include_selected_reason: false, max_count: 5000 },
     });
   });
+
+  it('Yarn Berry `resolutions` (the lockfile keeps only the overriding descriptor) still lists what they pinned', async () => {
+    const { sidecar } = await collect('yarn4-resolutions', 'runtime', 'packages/app');
+    const byName = new Map(sidecar.dependencies.map((e) => [e.name, e]));
+    // debug ^4.3.1 -> 4.3.4 (direct), and send's debug 2.6.9 / ms 2.1.3 -> the pinned 4.3.4 / 2.1.2
+    expect(byName.get('debug')).toMatchObject({ version: '4.3.4', direct: true });
+    expect(byName.get('ms')).toMatchObject({ version: '2.1.2' });
+    expect(byName.get('ms')?.parents).toEqual(
+      expect.arrayContaining(['library::debug', 'library::send']),
+    );
+  });
 });

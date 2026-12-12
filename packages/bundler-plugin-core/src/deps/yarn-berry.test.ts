@@ -189,6 +189,76 @@ describe('parseYarnBerryLockfile', () => {
     expect(at('a', 'npm:^1.0.0', 'packages/unknown')).toMatchObject({ name: 'a' });
   });
 
+  it('a `resolutions` override still links the dependents that asked for another range', () => {
+    const parsed = parseYarnBerryLockfile(`__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    debug: "npm:^4.3.1"
+    send: "npm:0.18.0"
+  languageName: unknown
+  linkType: soft
+
+"debug@npm:4.3.4":
+  version: 4.3.4
+  resolution: "debug@npm:4.3.4"
+  dependencies:
+    ms: "npm:2.1.2"
+  languageName: node
+  linkType: hard
+
+"ms@npm:2.1.2":
+  version: 2.1.2
+  resolution: "ms@npm:2.1.2"
+  languageName: node
+  linkType: hard
+
+"send@npm:0.18.0":
+  version: 0.18.0
+  resolution: "send@npm:0.18.0"
+  dependencies:
+    debug: "npm:2.6.9"
+    ms: "npm:2.1.3"
+  languageName: node
+  linkType: hard
+`);
+    const name = (key: string | undefined) =>
+      key === undefined ? undefined : parsed.nodes.get(key);
+    expect(name(parsed.resolveDirect('', 'debug', 'npm:^4.3.1'))).toMatchObject({
+      version: '4.3.4',
+    });
+    const send = name(parsed.resolveDirect('', 'send', 'npm:0.18.0'));
+    expect(send?.edges.map((e) => parsed.nodes.get(e.target)?.version)).toEqual(['4.3.4', '2.1.2']);
+    // two locators of one name: no guessing which one a dependent got
+    const ambiguous = parseYarnBerryLockfile(`__metadata:
+  version: 8
+
+"a@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "a@workspace:."
+  dependencies:
+    x: "npm:^3"
+  languageName: unknown
+  linkType: soft
+
+"x@npm:1.0.0":
+  version: 1.0.0
+  resolution: "x@npm:1.0.0"
+  languageName: node
+  linkType: hard
+
+"x@npm:2.0.0":
+  version: 2.0.0
+  resolution: "x@npm:2.0.0"
+  languageName: node
+  linkType: hard
+`);
+    expect(ambiguous.resolveDirect('', 'x', 'npm:^3')).toBeUndefined();
+  });
+
   describe("with the workspaces' manifests, a workspace's dependencies are told apart from its devDependencies", () => {
     const workspaces: WorkspacePackage[] = [
       {

@@ -1,0 +1,11 @@
+{
+  "name": "root",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "resolutions": {
+    "ms": "2.1.2",
+    "debug": "4.3.4"
+  }
+}
