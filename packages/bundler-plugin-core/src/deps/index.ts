@@ -1,0 +1,146 @@
+// Collect the dependency list of the package a bundler built, from whichever lockfile its project uses.
+//
+//   discover the lockfile -> parse it -> walk the built package's graph -> `dependencies.json` + summary
+//
+// Build tooling, so `node:fs` / `node:child_process` are fine here. The one rule that matters: this NEVER
+// throws. A missing, stale or unreadable lockfile is a skipped sidecar with a reason, not a failed build.
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { relative } from 'node:path';
+import { promisify } from 'node:util';
+import { parseBunLockfile } from './bun-lock';
+import { collectDependencies, type DependencyScope } from './collect';
+import { discoverLockfile, findPackageDir, findWorkspaces, readManifest } from './discover';
+import { LockfileError, type Manifest, type ParsedLockfile, type WorkspacePackage } from './model';
+import { buildDependenciesPayload, type DependenciesPayload } from './payload';
+import { parseNpmLockfile } from './npm-lock';
+import { parsePnpmLockfile } from './pnpm-lock';
+import { posixDir } from './spec';
+import { parseYarnBerryLockfile } from './yarn-berry';
+import { parseYarnClassicLockfile } from './yarn-classic';
+
+export type { DependencyScope } from './collect';
+export type { DependenciesPayload, DependenciesSummary } from './payload';
+
+export const DEFAULT_DEPENDENCIES_SCOPE: DependencyScope = 'runtime';
+/** The cap the worker's own ceiling (100 000 entries) leaves room for; the same default as Android. */
+export const DEFAULT_DEPENDENCIES_MAX_COUNT = 5000;
+
+const execFileAsync = promisify(execFile);
+
+function bunLockbWithoutBun(file: string): string {
+  return `${file} is Bun's binary lockfile, which can only be read through \`bun\` (\`bun bun.lockb\`), and \`bun\` is not on PATH. Install Bun, or move to the text lockfile (\`bun install --save-text-lockfile\`).`;
+}
+
+export interface CollectDependenciesInput {
+  /** Where the walk up to the package's package.json starts: the project root, else the build output. */
+  from: string;
+  scope: DependencyScope;
+  maxCount: number;
+  env: { npm_config_user_agent?: string };
+  now?: () => Date;
+  /** Prints a binary `bun.lockb` as a Yarn v1 lockfile (`bun bun.lockb`); injectable for tests. */
+  runBun?: (cwd: string) => Promise<string>;
+}
+
+export type CollectDependenciesResult =
+  | { collected: true; payload: DependenciesPayload; lockfile: string }
+  | { collected: false; reason: string };
+
+async function defaultRunBun(cwd: string): Promise<string> {
+  const { stdout } = await execFileAsync('bun', ['bun.lockb'], {
+    cwd,
+    timeout: 30_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return stdout;
+}
+
+/** Collect the build's npm dependency list. Never throws: every problem comes back as `reason`. */
+export async function collectBuildDependencies(
+  input: CollectDependenciesInput,
+): Promise<CollectDependenciesResult> {
+  try {
+    return await collect(input);
+  } catch (error) {
+    return { collected: false, reason: `could not read the lockfile: ${String(error)}` };
+  }
+}
+
+async function collect(input: CollectDependenciesInput): Promise<CollectDependenciesResult> {
+  const packageDir = await findPackageDir(input.from);
+  if (packageDir === undefined) {
+    return { collected: false, reason: 'no package.json found above the project root' };
+  }
+  const manifest = (await readManifest(packageDir)) as Manifest;
+  const lock = await discoverLockfile(packageDir, input.env, manifest.packageManager);
+  if (lock === undefined) {
+    return {
+      collected: false,
+      reason: 'no lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock) found',
+    };
+  }
+
+  let parsed: ParsedLockfile;
+  try {
+    const rootManifest = (await readManifest(lock.dir)) ?? {};
+    const workspaces: () => Promise<WorkspacePackage[]> = () => findWorkspaces(lock.dir, rootManifest);
+    if (lock.file.endsWith('.lockb')) {
+      let printed: string;
+      try {
+        printed = await (input.runBun ?? defaultRunBun)(lock.dir);
+      } catch {
+        return { collected: false, reason: bunLockbWithoutBun(lock.file) };
+      }
+      parsed = parseYarnClassicLockfile(printed, await workspaces());
+    } else {
+      const text = await readFile(lock.file, 'utf8');
+      switch (lock.manager) {
+        case 'npm':
+          parsed = parseNpmLockfile(text);
+          break;
+        case 'pnpm':
+          parsed = parsePnpmLockfile(text);
+          break;
+        case 'bun':
+          parsed = parseBunLockfile(text);
+          break;
+        case 'yarn':
+          parsed = /^__metadata:/m.test(text)
+            ? parseYarnBerryLockfile(text, await workspaces())
+            : parseYarnClassicLockfile(text, await workspaces());
+          break;
+      }
+    }
+  } catch (error) {
+    if (error instanceof LockfileError) {
+      return { collected: false, reason: `${lock.file} is not readable: ${error.message}` };
+    }
+    throw error;
+  }
+
+  const importerDir = posixDir(relative(lock.dir, packageDir));
+  const { entries, truncated } = collectDependencies(parsed, importerDir, manifest, {
+    scope: input.scope,
+    maxCount: input.maxCount,
+  });
+  const declared =
+    Object.keys(manifest.dependencies ?? {}).length +
+    Object.keys(manifest.optionalDependencies ?? {}).length +
+    (input.scope === 'all' ? Object.keys(manifest.devDependencies ?? {}).length : 0);
+  if (entries.length === 0 && declared > 0) {
+    return {
+      collected: false,
+      reason: `${lock.file} does not list any dependency this package declares (is the lockfile out of date?)`,
+    };
+  }
+  return {
+    collected: true,
+    lockfile: lock.file,
+    payload: buildDependenciesPayload(
+      { entries, truncated },
+      { scope: input.scope, maxCount: input.maxCount },
+      (input.now ?? (() => new Date()))(),
+    ),
+  };
+}

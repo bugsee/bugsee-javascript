@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest';
+import { LockfileError, type WorkspacePackage } from './model';
+import { parseYarnBerryLockfile } from './yarn-berry';
+
+const META = '__metadata:\n  version: 8\n  cacheKey: 10c0\n';
+
+describe('parseYarnBerryLockfile', () => {
+  it('rejects what is not a Berry lockfile', () => {
+    expect(() => parseYarnBerryLockfile('key: [')).toThrow(LockfileError);
+    expect(() => parseYarnBerryLockfile('- a')).toThrow(/__metadata/);
+    expect(() => parseYarnBerryLockfile('a: 1\n')).toThrow(/__metadata/);
+    expect(() => parseYarnBerryLockfile('__metadata: 3\n')).toThrow(/__metadata/);
+  });
+
+  const text = `${META}
+"a@npm:^1.0.0, a@npm:^1.2.0":
+  version: 1.2.3
+  resolution: "a@npm:1.2.3"
+  dependencies:
+    b: "npm:^2.0.0"
+    missing: "npm:^9"
+    self: "npm:1"
+    opt: "npm:1"
+  dependenciesMeta:
+    opt:
+      optional: true
+    plain:
+      built: false
+  checksum: abc
+  linkType: hard
+
+"b@npm:^2.0.0":
+  version: 2.0.0
+  resolution: "b@npm:2.0.0"
+  dependencies:
+    a: "npm:^1.0.0"
+  linkType: hard
+
+"opt@npm:1":
+  version: 1.0.0
+  resolution: "opt@npm:1.0.0"
+
+"my-ms@npm:ms@2.1.3":
+  version: 2.1.3
+  resolution: "ms@npm:2.1.3"
+
+"@s/pkg@npm:1":
+  version: 1.0.0
+  resolution: "@s/pkg@npm:1.0.0"
+
+"ms@patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch":
+  version: 2.1.2
+  resolution: "ms@patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch::version=2.1.2&hash=8c1111"
+
+"gitdep@github:o/r#1.0.2":
+  version: 1.0.2
+  resolution: "gitdep@https://tok:en@github.com/o/r.git#commit=abc123"
+
+"filedep@file:./vendor/f.tgz::locator=app%40workspace%3A.":
+  version: 1.0.0
+  resolution: "filedep@file:./vendor/f.tgz#./vendor/f.tgz::hash=1&locator=app%40workspace%3A."
+
+"execdep@exec:./gen.js::locator=app%40workspace%3A.":
+  version: 1.0.0
+  resolution: "execdep@exec:./gen.js#./gen.js::hash=1&locator=app%40workspace%3A."
+
+"linked@link:./x::locator=app%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "linked@link:./x::locator=app%40workspace%3A."
+
+"portaled@portal:./x::locator=app%40workspace%3A.":
+  version: 0.0.0-use.local
+  resolution: "portaled@portal:./x::locator=app%40workspace%3A."
+
+"@w/lib@workspace:*, @w/lib@workspace:packages/lib":
+  version: 0.0.0-use.local
+  resolution: "@w/lib@workspace:packages/lib"
+  dependencies:
+    b: "npm:^2.0.0"
+    dev: "npm:1"
+    both: "npm:1"
+    optdep: "npm:1"
+  dependenciesMeta:
+    optdep:
+      optional: true
+
+"dev@npm:1":
+  version: 1.0.0
+  resolution: "dev@npm:1.0.0"
+
+"both@npm:1":
+  version: 1.0.0
+  resolution: "both@npm:1.0.0"
+
+"optdep@npm:1":
+  version: 1.0.0
+  resolution: "optdep@npm:1.0.0"
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    a: "npm:^1.0.0"
+    "@w/lib": "workspace:*"
+    ms: "patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch"
+
+"no-resolution@npm:1":
+  version: 1.0.0
+
+"not-a-mapping@npm:1": nope
+`;
+  const parsed = parseYarnBerryLockfile(text);
+  const at = (name: string, range: string, dir = '') => parsed.nodes.get(parsed.resolveDirect(dir, name, range) as string);
+
+  it('a block is keyed by every descriptor it satisfies; protocol-less ranges find their `npm:` entry', () => {
+    expect(at('a', 'npm:^1.0.0')).toMatchObject({ name: 'a', version: '1.2.3', kind: 'registry' });
+    expect(at('a', 'npm:^1.2.0')).toBe(at('a', '^1.0.0'));
+    expect(at('a', '^7', 'packages/unknown')).toBeUndefined();
+    expect(at('no-resolution', 'npm:1', 'packages/unknown')).toBeUndefined();
+    expect(at('not-a-mapping', 'npm:1', 'packages/unknown')).toBeUndefined();
+  });
+
+  it('edges come from `dependencies`; a self edge and an unresolvable range are skipped; optional is read from dependenciesMeta', () => {
+    expect(at('a', '^1.0.0')?.edges.map((e) => [e.kind, parsed.nodes.get(e.target)?.name])).toEqual([
+      ['prod', 'b'],
+      ['optional', 'opt'],
+    ]);
+  });
+
+  it('an alias reports the real package, a patch the base version, git a redacted URL', () => {
+    expect(at('my-ms', 'npm:ms@2.1.3')).toMatchObject({ name: 'ms', version: '2.1.3', kind: 'registry' });
+    expect(at('ms', 'patch:ms@npm%3A2.1.2#~/.yarn/patches/ms.patch')).toMatchObject({ name: 'ms', version: '2.1.2', kind: 'registry' });
+    expect(at('gitdep', 'github:o/r#1.0.2')).toMatchObject({ name: 'gitdep', version: '1.0.2', kind: 'git', url: 'https://github.com/o/r.git' });
+    expect(at('@s/pkg', 'npm:1')).toMatchObject({ name: '@s/pkg', version: '1.0.0' });
+  });
+
+  it('`::locator` qualifiers are not part of a descriptor; file/exec are files, link/portal projects without a version', () => {
+    expect(at('filedep', 'file:./vendor/f.tgz')).toMatchObject({ kind: 'file', version: '1.0.0' });
+    expect(at('execdep', 'exec:./gen.js')).toMatchObject({ kind: 'file', version: '1.0.0' });
+    for (const [name, range] of [['linked', 'link:./x'], ['portaled', 'portal:./x']] as const) {
+      expect(at(name, range)).toMatchObject({ kind: 'link' });
+      expect(at(name, range)).not.toHaveProperty('version');
+    }
+  });
+
+  it('the importer is the workspace entry for its directory, and its own list wins over the manifest range', () => {
+    expect(parsed.resolveDirect('', 'a', 'whatever-the-manifest-says')).toBe(parsed.resolveDirect('', 'a', 'npm:^1.0.0'));
+    expect(parsed.resolveDirect('.', 'a', '')).toBeDefined();
+    expect(at('@w/lib', 'workspace:*', '')).toMatchObject({ kind: 'workspace', name: '@w/lib' });
+    expect(at('@w/lib', 'workspace:*', '')).not.toHaveProperty('version');
+    // the manifest range is the fallback for a directory the lockfile has no workspace for
+    expect(at('a', 'npm:^1.0.0', 'packages/unknown')).toMatchObject({ name: 'a' });
+  });
+
+  describe('with the workspaces\' manifests, a workspace\'s dependencies are told apart from its devDependencies', () => {
+    const workspaces: WorkspacePackage[] = [
+      { name: '@w/lib', dir: 'packages/lib', manifest: { dependencies: { b: '^2.0.0' }, devDependencies: { dev: '1', both: '1', optdep: '1' }, optionalDependencies: { optdep: '1' } } },
+      { name: 'app', dir: '', manifest: {} },
+    ];
+    const withManifests = parseYarnBerryLockfile(text, workspaces);
+    it('marks dev edges `dev`, a dev dependency that is also a dependency `prod`, and optional ones `optional`', () => {
+      const lib = withManifests.nodes.get(withManifests.resolveDirect('', '@w/lib', 'workspace:*') as string);
+      expect(lib?.edges.map((e) => [e.kind, withManifests.nodes.get(e.target)?.name])).toEqual([
+        ['prod', 'b'],
+        ['dev', 'dev'],
+        ['dev', 'both'],
+        ['optional', 'optdep'],
+      ]);
+    });
+    it('a workspace with a manifest that declares a name in both sections is a prod edge', () => {
+      const both = parseYarnBerryLockfile(text, [{ name: '@w/lib', dir: 'packages/lib', manifest: { dependencies: { both: '1' }, devDependencies: { both: '1' } } }]);
+      const lib = both.nodes.get(both.resolveDirect('', '@w/lib', 'workspace:*') as string);
+      expect(lib?.edges.find((e) => both.nodes.get(e.target)?.name === 'both')?.kind).toBe('prod');
+    });
+    it('a workspace with no supplied manifest keeps every edge `prod`, optional only from dependenciesMeta', () => {
+      const lib = at('@w/lib', 'workspace:*');
+      expect(lib?.edges.map((e) => e.kind)).toEqual(['prod', 'prod', 'prod', 'optional']);
+    });
+  });
+});

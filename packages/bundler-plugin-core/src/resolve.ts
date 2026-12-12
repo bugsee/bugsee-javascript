@@ -20,6 +20,11 @@ import {
 } from './app-identity';
 import { collectDebugIdsOf } from './debug-ids';
 import {
+  DEFAULT_DEPENDENCIES_MAX_COUNT,
+  DEFAULT_DEPENDENCIES_SCOPE,
+  type DependencyScope,
+} from './deps';
+import {
   uploadSourcemaps as defaultUploadSourcemaps,
   type UploadSourcemapsResult,
 } from './orchestrate';
@@ -122,6 +127,21 @@ export interface BugseePluginOptions {
    */
   registerBuild?: RegisterBuildSetting;
   /**
+   * The npm dependency list sent with the build registration (the Dependencies tab, and the vulnerability scan
+   * that needs it). Read from the project's lockfile — `package-lock.json` / `npm-shrinkwrap.json`,
+   * `pnpm-lock.yaml`, `yarn.lock` (classic and Berry), `bun.lock` and `bun.lockb` (the latter through `bun`).
+   * Nothing is sent when there is no readable lockfile; that never fails the build.
+   *
+   * `enabled` (default `true`; env `BUGSEE_DEPENDENCIES_ENABLED`), `scope` (`'runtime'` — dependencies,
+   * optionalDependencies and resolved peers, transitively — or `'all'`, which adds devDependencies; default
+   * `'runtime'`; env `BUGSEE_DEPENDENCIES_SCOPE`), `maxCount` (cap on the list, default 5000; env
+   * `BUGSEE_DEPENDENCIES_MAX_COUNT`). A bare boolean sets `enabled`.
+   *
+   * `'runtime'` lists what the package declares for production. Many web apps list the libraries they BUNDLE
+   * under devDependencies; those apps want `'all'` until packages are matched against the bundle itself.
+   */
+  dependencies?: boolean | BuildDependenciesOptions;
+  /**
    * The build's `package_id`. Default: the `name` of the nearest package.json at or above the build
    * output (or {@link BugseePluginOptions.projectRoot}), scope included.
    */
@@ -135,6 +155,40 @@ export interface BugseePluginOptions {
    * webpack are not gated by this option.)
    */
   uploadInDevelopment?: boolean;
+}
+
+export interface BuildDependenciesOptions {
+  enabled?: boolean;
+  scope?: DependencyScope;
+  maxCount?: number;
+}
+
+/** What the dependency collection runs with, after options and environment are merged. */
+export interface ResolvedDependenciesOptions {
+  enabled: boolean;
+  scope: DependencyScope;
+  maxCount: number;
+}
+
+function boolFromEnv(value: string | undefined): boolean | undefined {
+  const v = value?.trim().toLowerCase();
+  return v === '1' || v === 'true' ? true : v === '0' || v === 'false' ? false : undefined;
+}
+
+/** Explicit option, then environment, then the default; an unrecognised value is not a setting. */
+function resolveDependencies(
+  option: boolean | BuildDependenciesOptions | undefined,
+  env: EnvRecord,
+): ResolvedDependenciesOptions {
+  const o = typeof option === 'boolean' ? { enabled: option } : (option ?? {});
+  const scopeEnv = env.BUGSEE_DEPENDENCIES_SCOPE?.trim();
+  const maxEnv = Number(env.BUGSEE_DEPENDENCIES_MAX_COUNT);
+  const maxCount = o.maxCount ?? (Number.isFinite(maxEnv) && env.BUGSEE_DEPENDENCIES_MAX_COUNT?.trim() ? maxEnv : undefined);
+  return {
+    enabled: o.enabled ?? boolFromEnv(env.BUGSEE_DEPENDENCIES_ENABLED) ?? true,
+    scope: o.scope ?? (scopeEnv === 'runtime' || scopeEnv === 'all' ? scopeEnv : DEFAULT_DEPENDENCIES_SCOPE),
+    maxCount: Number.isFinite(maxCount) ? Math.max(0, Math.trunc(maxCount as number)) : DEFAULT_DEPENDENCIES_MAX_COUNT,
+  };
 }
 
 /** Map `BUGSEE_REGISTER_BUILD` onto the setting. An unrecognised value is NOT a setting. */
@@ -189,6 +243,10 @@ export interface ResolvedPluginOptions {
   registerBuild: RegisterBuildSetting;
   /** Explicit `package_id`; `undefined` means "the nearest package.json". */
   packageId: string | undefined;
+  /** The dependency list sent with the registration. */
+  dependencies: ResolvedDependenciesOptions;
+  /** The user agent of the package manager running the build, a tie-breaker between lockfiles. */
+  packageManagerAgent: string | undefined;
   /** Whether a build the bundler calls development still uploads. Default false. */
   uploadInDevelopment: boolean;
   /**
@@ -267,6 +325,8 @@ export function resolvePluginOptions(
     registerBuild:
       options.registerBuild ?? registerBuildFromEnv(env.BUGSEE_REGISTER_BUILD) ?? 'release',
     packageId: options.packageId,
+    dependencies: resolveDependencies(options.dependencies, env),
+    packageManagerAgent: env.npm_config_user_agent,
     uploadInDevelopment: options.uploadInDevelopment ?? false,
     nodeEnv: env.NODE_ENV,
   };
@@ -486,6 +546,11 @@ async function runPluginUploadInner(
       // does not: in a monorepo it is usually the workspace root. It is also the one input here that
       // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
       projectRoot: resolved.projectRoot ?? outDir,
+      dependencies: resolved.dependencies,
+      ...(resolved.packageManagerAgent !== undefined
+        ? { packageManagerAgent: resolved.packageManagerAgent }
+        : {}),
+      onNotice: notify(resolved),
       ...(vcs !== undefined ? { vcs } : {}),
       dryRun: resolved.dryRun,
       failOnError: resolved.failOnError,

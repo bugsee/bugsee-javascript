@@ -1,0 +1,9 @@
+diff --git a/index.js b/index.js
+index c4498bcc212589664a5fe0d45e5908b174ab0a37..15d8611dcfee407127b3c4a63f6f26f15b784bc3 100644
+--- a/index.js
++++ b/index.js
+@@ -160,3 +160,4 @@ function plural(ms, msAbs, n, name) {
+   var isPlural = msAbs >= n * 1.5;
+   return Math.round(ms / n) + ' ' + name + (isPlural ? 's' : '');
+ }
++// patched

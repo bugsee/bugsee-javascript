@@ -1,0 +1,9 @@
+{
+  "name": "fixture-root",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "yarn@4.9.2",
+  "workspaces": [
+    "packages/*"
+  ]
+}

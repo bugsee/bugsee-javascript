@@ -1,0 +1,10 @@
+{
+  "name": "fixture-root",
+  "version": "1.0.0",
+  "private": true,
+  "pnpm": {
+    "patchedDependencies": {
+      "ms@2.1.2": "patches/ms@2.1.2.patch"
+    }
+  }
+}
