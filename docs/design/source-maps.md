@@ -717,9 +717,10 @@ is not called by the worker. It is the *reverse* direction (commit → build) an
 |---|---|---|
 | **D7** | The SHA's home is **`build.vcs.commit_sha`** on a build record — NOT a new field on the symbol record. | It already exists, is validated, indexed, webhook-exposed and consumed. The worker's `_lookup_build_vcs` already performs the join. A symbol-level field would be a new schema in three repos for something the backend already models. |
 | **D8** | **Spawn `bugsee-cli vcs-metadata`; do not reimplement CI/git detection in JS.** | Per D0. The iOS agent and the fastlane plugin were both *deleted* in favour of shelling out to it precisely to end cross-language divergence; a JS copy would be the fourth implementation and the one that drifts. The output is passed through opaquely so a provider added on the backend needs no release here. |
-| **D9** | **A dirty working tree drops `commit_sha` (and `base_sha`) by default.** | The one case the canonical resolver has no notion of. A SHA that does not describe the built source makes the backend display *the wrong lines of code* for a frame — confidently wrong beats nothing. `allowDirtyCommit` opts out. Untracked files are not dirt (they change no committed file, and counting them would disable the feature on most working checkouts). |
+| **D9** | **A dirty working tree drops `commit_sha` (and `base_sha`) by default.** | The one case the canonical resolver has no notion of. A SHA that does not describe the built source makes the backend display *the wrong lines of code* for a frame — confidently wrong beats nothing. `allowDirtyCommit` opts out. Untracked files are not dirt (they change no committed file, and counting them would disable the feature on most working checkouts). **Exception (D12): a CI-provided SHA that equals local `HEAD` survives a dirty tree.** Every drop notice names the changed tracked files (first 10 + a count) and both escape hatches (`BUGSEE_BUILD_COMMIT` / `commit`, `allowDirtyCommit`). |
 | **D10** | **"Cannot tell" is not "dirty".** Only a definite `git diff --quiet HEAD --` exit 1 drops the SHA. | The most common deployment shape there is — a CI container with no `git` binary and no `.git`, whose SHA came from the provider's env var — reports "unknown", and treating that as dirty would disable the feature exactly where it works best. |
 | **D11** | Validate the caller's `commit` override against the appserver's own regex; ignore a malformed one. | It is the one untrusted, human-typed value. A branch name or `HEAD` would be silently discarded server-side; rejecting it locally makes that visible. Everything from the canonical resolver is trusted as-is. |
+| **D12** | **On CI, a dirty tree keeps the SHA when the provider-supplied commit equals local `git rev-parse HEAD`; it warns with the changed files instead of dropping.** CI SHA != HEAD, or HEAD unreadable, still drops (with the reason). Local builds (no `provider` in the resolver output) are unchanged. No `dirty` field is added to the payload. | CI builds routinely rewrite tracked files (env files, changelogs, version stamps) after checkout, so D9 lost the commit on every such build (seen on production web-viewer builds). On CI the SHA names what the runner checked out, which is the best available description of the source; a developer's uncommitted edits are a different situation and keep D9. `provider` is the discriminator because `bugsee-cli vcs-metadata` sets it only on its CI-env branches (GitHub/GitLab/Bitbucket); the git fallback emits none. The HEAD equality check also closes §9.5 item 2 for this path. A `dirty: true` marker would let the backend know, but the backend schema has none, so it is a contract change for bugsee/specs#93 and is left as a possible follow-up. Bitbucket PR pipelines check out a merge commit while `BITBUCKET_COMMIT` is the source commit, so they take the drop path (safe). |
 
 ### 9.4 What is built, and the one open decision
 
@@ -727,7 +728,9 @@ is not called by the worker. It is the *reverse* direction (commit → build) an
 `@bugsee/bundler-plugin-core`, plumbed through `resolvePluginOptions` (`vcs`, `commit`, `allowDirtyCommit`,
 `projectRoot`) → `runPluginUpload` → `uploadSourcemaps`, echoed on `UploadSourcemapsResult.vcs`. Verified
 against the real `bugsee-cli` binary and real repositories: a clean checkout yields
-`{commit_sha, branch}`; a dirty one yields `{branch}`.
+`{commit_sha, branch}`; a dirty one yields `{branch}`. (D12, added later and tested with a faked resolver
+plus real git rather than the real binary: on GitHub/GitLab/Bitbucket with the SHA equal to `HEAD`, a dirty
+tree keeps the SHA.)
 
 **Not built — the delivery.** Nothing in the JS pipeline can put the SHA on a build record yet, because
 `bugsee-cli` has no register-only build command:
@@ -766,7 +769,8 @@ slice because each needs a product decision.
 
 1. **The dirty probe runs after the build wrote its output, and covers the whole repository.** A repo that
    tracks generated content (a committed `dist/`, a generated `version.ts`, a refreshed lockfile) is dirty
-   *because of the build*, so the SHA is dropped on every build; in a monorepo an unrelated dirty package
+   *because of the build*, so the SHA is dropped on every build (on CI, with the SHA from the provider env
+   and equal to `HEAD`, D12 now keeps it and only warns); in a monorepo an unrelated dirty package
    counts too. Mitigated by `allowDirtyCommit` + docs. A pathspec-scoped diff is not the fix — the source
    that matters lives across the repo, not under the output dir.
 2. **The gate does not check that the reported SHA is `HEAD`.** `bugsee-cli`'s resolver prefers the CI
@@ -775,8 +779,11 @@ slice because each needs a product decision.
    exists to prevent. A `git rev-parse HEAD === commit_sha` guard would close it and is cheap; it is not in
    yet because it would also drop the SHA in legitimate setups that build a different ref on purpose.
    **Recommend adding it, defaulting to drop-on-mismatch, once delivery lands.**
+   *Partly addressed (D12):* when the tree is dirty and the SHA came from the CI provider, the SHA is
+   compared with `HEAD` and dropped on mismatch (the trade-off warned about above: a dirty CI build of a
+   different ref on purpose loses the SHA; `BUGSEE_BUILD_COMMIT` is the way out). A CLEAN tree with a mismatching SHA is still not checked.
 3. **Collection is serialized ahead of the upload** (`resolve.ts`), adding up to `VCS_TIMEOUT_MS` +
-   `DIRTY_TIMEOUT_MS` = 25 s worst case before the upload's own budget starts. Sequential rather than
+   `DIRTY_TIMEOUT_MS` = 25 s worst case (35 s on a dirty tree: D12 adds one more `DIRTY_TIMEOUT_MS` for the parallel changed-files / `HEAD` probes) before the upload's own budget starts. Sequential rather than
    concurrent because the delivery step will need the value *before* `debug-files upload` runs. It runs
    once per OUTPUT DIRECTORY, so a multi-output SSR build pays it per output.
 

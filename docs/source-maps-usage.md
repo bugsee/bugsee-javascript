@@ -119,8 +119,8 @@ version control) in your project root, as Sentry's plugin does with `.env.sentry
 
 > **Status: capture only.** The plugin records the commit and `dryRun` prints what it captured, but
 > **nothing is uploaded with it yet** — the delivery step is not built. Turning it on today costs two
-> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe) per output
-> directory and changes nothing else.
+> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe; up to two more
+> `git` reads, in parallel, only when the tree is dirty) per output directory and changes nothing else.
 > See `docs/design/source-maps.md` §9.4.
 
 The plugin records which commit the build was made from. This exists for one reason: a source map that does
@@ -142,9 +142,19 @@ means no commit is recorded.
 **A dirty working tree drops the commit.** If you build with uncommitted changes to tracked files, the SHA no
 longer describes what was built, and fetching source at it would show you *the wrong lines of code* for a
 frame. That is worse than showing none, so the SHA is omitted (`branch`, `repo` and the rest still ship) and
-the reason is printed. Untracked files are not counted — they change nothing about any committed file.
+the reason is printed, naming the changed files (the first 10 plus a count) and the two ways out:
+`BUGSEE_BUILD_COMMIT=<sha>` (or the `commit` option) and `allowDirtyCommit: true`. Untracked files are not
+counted — they change nothing about any committed file.
 
-Two consequences worth knowing, because they make the drop permanent rather than occasional:
+**On GitHub Actions, GitLab CI and Bitbucket Pipelines, a dirty tree keeps the commit** when the SHA comes from the provider (`GITHUB_SHA`,
+`CI_COMMIT_SHA`, `BITBUCKET_COMMIT`) and equals the checked-out `HEAD`: CI builds often rewrite tracked
+files (env files, changelogs, version stamps) before bundling, and the SHA is still what the runner checked
+out. A warning lists the changed files. If the provider's SHA is not `HEAD`, or `HEAD` cannot be read, the
+commit is dropped as above. Bitbucket pull-request pipelines check out a merge of the source and destination branches while `BITBUCKET_COMMIT` is the source commit, so there a dirty build normally drops the commit (use `BUGSEE_BUILD_COMMIT` if you want it recorded). Local builds, and CI systems the resolver does not recognise (Jenkins, CircleCI,
+Buildkite and others, which fall back to `git`), are treated as local: a dirty tree drops the commit.
+
+Two consequences worth knowing, because they make the drop permanent rather than occasional on a local
+build (on CI with the provider's SHA equal to `HEAD` the commit is kept and only warned about):
 
 - The check runs **after** your build has written its output, and covers the **whole repository**, not just
   `projectRoot`. So a repo that tracks generated content — a committed `dist/`, a generated `version.ts`, a
@@ -159,7 +169,9 @@ differences do.
 
 **A known gap.** The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
 provider's environment. If those are different commits (a checkout of an explicit `ref`, a PR merge commit
-vs the branch head), the tree reads clean and the recorded SHA still is not what was built.
+vs the branch head), the tree reads clean and the recorded SHA still is not what was built. (Only on
+GitHub Actions, GitLab CI and Bitbucket Pipelines, and only when the tree is dirty, is the SHA compared
+with `HEAD`; a dirty build of a different ref there loses the SHA.)
 
 **Overriding.** A build made from an artifact rather than a checkout has no working tree to inspect; pass
 `commit` (or set `BUGSEE_BUILD_COMMIT`) with the SHA. An explicit value skips the dirty check. It must be

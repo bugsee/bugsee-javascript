@@ -86,8 +86,9 @@ export interface BugseePluginOptions {
    *
    * The commit is what lets the backend show a frame's ORIGINAL source when the uploaded map carries no
    * `sourcesContent` — it fetches the file from the repository connected to the app. Capture costs two
-   * short-lived subprocesses (`bugsee-cli vcs-metadata` and a `git diff` dirtiness probe) per OUTPUT
-   * DIRECTORY, and degrades to nothing at all outside a repository.
+   * short-lived subprocesses (`bugsee-cli vcs-metadata` and a `git diff` dirtiness probe), plus up to two
+   * more `git` reads when the tree is dirty, per OUTPUT DIRECTORY, and degrades to nothing at all outside
+   * a repository.
    */
   vcs?: boolean;
   /** Explicit commit SHA for this build. Falls back to `BUGSEE_BUILD_COMMIT`. Overrides detection. */
@@ -102,7 +103,8 @@ export interface BugseePluginOptions {
   projectRoot?: string;
   /**
    * Where user-actionable NOTICES go — a malformed `commit`, a SHA dropped because the tree was dirty,
-   * and (on `dryRun`) what was captured. Default: a `console.warn` naming the plugin.
+   * a CI SHA kept despite a dirty tree, and (on `dryRun`) what was captured. Default: a `console.warn`
+   * naming the plugin.
    *
    * Separate from {@link BugseePluginOptions.onError}, which reports contained FAILURES and always
    * receives an `Error`. These are plain strings about configuration, not failures.
