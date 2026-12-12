@@ -230,7 +230,7 @@ describe('createNextWebpackPlugin', () => {
     ];
     expect(outDir).toBe(p('/out/.next/server/chunks'));
     expect(options.preStamped).toBe(true);
-    expect(options.bundler).toEqual({ isProduction: true, configuration: 'server' });
+    expect(options.bundler).toEqual({ isProduction: true, configuration: 'production' });
     expect(options.files.scripts).toEqual([
       p('/out/.next/server/app/page.js'),
       p('/out/.next/server/chunks/chunks/1.js'),
@@ -254,6 +254,23 @@ describe('createNextWebpackPlugin', () => {
       Record<string, unknown>,
     ];
     expect(resolved).toMatchObject({ deleteMaps: true, registerBuild: 'release' });
+  });
+
+  it('registers every compilation kind under the real configuration, never the compilation kind', async () => {
+    for (const kind of ['client', 'server', 'edge'] as const) {
+      const d = deps();
+      const fake = fakeCompiler({ path: p('/out/.next') });
+      createNextWebpackPlugin(context(), kind, d).apply(fake.compiler);
+      const c = fakeCompilation({ 'static/a.js': 'x', 'static/a.js.map': 'm' });
+      fake.startCompilation(c.compilation);
+      await fake.emit(c.compilation);
+      const [, , options] = (d.upload as ReturnType<typeof vi.fn>).mock.calls[0] as [
+        unknown,
+        unknown,
+        { bundler: unknown },
+      ];
+      expect(options.bundler, kind).toEqual({ isProduction: true, configuration: 'production' });
+    }
   });
 
   it('honours deleteServerMaps for server and edge', async () => {
