@@ -97,7 +97,8 @@ function stringMap(value: unknown): Record<string, string> {
 export function parseYarnCatalogs(yarnrc: string): YarnCatalogs {
   let doc: unknown;
   try {
-    doc = parse(yarnrc, { logLevel: 'error' });
+    // Yarn reads .yarnrc.yml with the FAILSAFE schema: `ms: 2` is the range "2", not a number
+    doc = parse(yarnrc, { schema: 'failsafe', logLevel: 'error' });
   } catch {
     return { default: {}, named: {} };
   }

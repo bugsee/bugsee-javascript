@@ -330,12 +330,21 @@ describe('parseYarnBerryLockfile', () => {
   });
 
   describe('catalogs (Yarn 4.10+)', () => {
-    it('reads the default and the named catalogs of .yarnrc.yml, ignoring what is not a string', () => {
+    it('reads the default and the named catalogs of .yarnrc.yml, ignoring what is not a mapping of strings', () => {
       expect(
         parseYarnCatalogs(
-          'catalog:\n  debug: 4.3.4\n  bad: 1\ncatalogs:\n  r:\n    react: 18.2.0\n  s: nope\n',
+          'catalog:\n  debug: 4.3.4\n  bad: [1]\ncatalogs:\n  r:\n    react: 18.2.0\n  s: nope\n',
         ),
       ).toEqual({ default: { debug: '4.3.4' }, named: { r: { react: '18.2.0' }, s: {} } });
+      // number-, boolean- and null-looking values are strings to Yarn (FAILSAFE schema): the range "2", not 2
+      expect(
+        parseYarnCatalogs(
+          'catalog:\n  ms: 2\n  debug: 4.3\n  flag: true\n  nil: null\ncatalogs:\n  r:\n    react: 18\n',
+        ),
+      ).toEqual({
+        default: { ms: '2', debug: '4.3', flag: 'true', nil: 'null' },
+        named: { r: { react: '18' } },
+      });
       expect(parseYarnCatalogs('nodeLinker: pnp\n')).toEqual({ default: {}, named: {} });
       expect(parseYarnCatalogs('- not\n- a mapping\n')).toEqual({ default: {}, named: {} });
     });
