@@ -1426,9 +1426,11 @@ describe('UiTracker sampleFrameRate (issue #396)', () => {
     w.frame();
     w.advance(-800); // window is now 100 ms
     expect(t.sampleFrameRate()).toBeUndefined(); // too short for a rate
-    w.advance(150); // exactly the 250 ms minimum
-    expect(t.sampleFrameRate()).toBe(4);
-    w.advance(650);
+    w.advance(399); // 499 ms: one millisecond short of the minimum
+    expect(t.sampleFrameRate()).toBeUndefined();
+    w.advance(1); // exactly the 500 ms minimum
+    expect(t.sampleFrameRate()).toBe(2);
+    w.advance(500);
     expect(t.sampleFrameRate()).toBeDefined();
     w.doc.visibilityState = 'hidden';
     w.doc.fire('visibilitychange');

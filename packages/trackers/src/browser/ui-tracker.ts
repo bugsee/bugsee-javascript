@@ -815,7 +815,8 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
    * next tick does. It is a probe: it emits nothing and consumes nothing, so the tick still rates the whole window. Undefined
    * unless the loop is running (visible), a frame has been seen (a stalled stretch with no frames ever is not a rate),
    * the clock is readable, and the window is at least {@link MIN_PARTIAL_WINDOW_MS} long (a handful of milliseconds
-   * holds one frame or none, which would read as a wild rate).
+   * holds one frame or none, which would read as a wild rate). A window not aligned to frame boundaries is off by up to one
+   * frame (`frames` is a count), so the reading is within 1000 / MIN_PARTIAL_WINDOW_MS = 2 fps of the true rate.
    */
   sampleFrameRate(): number | undefined {
     if (!this.#running || !this.#seenFrame) return undefined;
@@ -854,7 +855,7 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
 }
 
 /** The shortest partial window {@link UiTracker.sampleFrameRate} will rate. */
-export const MIN_PARTIAL_WINDOW_MS = 250;
+export const MIN_PARTIAL_WINDOW_MS = 500;
 
 const registry = createTrackerRegistry<UiTracker>();
 

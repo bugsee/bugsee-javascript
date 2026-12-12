@@ -325,7 +325,7 @@ export class AppStateProducer extends TraceProducerBase {
  * BOUNDARIES (issue #396). START: no sample. A rate needs a window of frames, and the first window IS the first second, so
  * its value lands at its end; any earlier number would be a guess. END: `sampleNow()` (called right before a report
  * snapshot) emits the rate of the frames counted so far in the current window (`frames / elapsed`), a real measurement,
- * only for a window of at least 250 ms with a frame seen, and only while the page is visible. The probe consumes nothing:
+ * only for a window of at least 500 ms with a frame seen (a count over an unaligned window is off by up to one frame: within 2 fps), and only while the page is visible. The probe consumes nothing:
  * the tick still rates the whole window.
  */
 export class FpsProducer extends TraceProducerBase {

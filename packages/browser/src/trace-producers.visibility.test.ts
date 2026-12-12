@@ -197,9 +197,9 @@ describe('FpsProducer.sampleNow (issue #396)', () => {
     const { p, out, at, frame } = setup();
     frame();
     frame();
-    at(400);
+    at(500);
     p.sampleNow();
-    expect(out).toEqual([{ name: 'fps', value: 5, hold: false }]);
+    expect(out).toEqual([{ name: 'fps', value: 4, hold: false }]);
   });
 
   it('emits nothing for a window with no frame, a too-short one, or after stop', () => {
