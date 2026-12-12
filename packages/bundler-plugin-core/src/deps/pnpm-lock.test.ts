@@ -54,6 +54,69 @@ snapshots:
   });
 
   describe('9.0', () => {
+    it('keeps the pinned commit of a git source (beside the repository, never in it) so two commits stay two entries', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      a: { specifier: 'git+file:///r#1111', version: 'git+file:///r#1111' }
+      b: { specifier: 'git+file:///r#2222', version: 'git+file:///r#2222' }
+packages:
+  a@git+file:///r#1111: { resolution: { commit: '1111', repo: 'file:///r', type: git }, version: 1.0.0 }
+  b@git+file:///r#2222: { resolution: { commit: '2222', repo: 'file:///r', type: git }, version: 1.0.0 }
+snapshots:
+  a@git+file:///r#1111: {}
+  b@git+file:///r#2222: {}
+`);
+      const at = (name: string) => parsed.nodes.get(parsed.resolveDirect('', name, '') as string);
+      expect(at('a')).toMatchObject({ kind: 'git', url: 'file:///r#1111' });
+      expect(at('b')).toMatchObject({ kind: 'git', url: 'file:///r#2222' });
+    });
+
+    it('a git source with a peer suffix and no metadata still reports the URL without the suffix', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      g: { specifier: 'git+https://h/r.git#abc', version: 'git+https://h/r.git#abc(react@18.2.0)' }
+snapshots:
+  g@git+https://h/r.git#abc(react@18.2.0): {}
+`);
+      const node = parsed.nodes.get(parsed.resolveDirect('', 'g', '') as string);
+      expect(node).toMatchObject({ kind: 'git', url: 'git+https://h/r.git#abc' });
+    });
+
+    it('a git / tarball source with a peer suffix finds its metadata and keeps a whole URL', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      zustand: { specifier: 'github:o/zustand#v4', version: 'https://codeload.github.com/o/zustand/tar.gz/abc(react@18.2.0)' }
+packages:
+  zustand@https://codeload.github.com/o/zustand/tar.gz/abc:
+    resolution: { tarball: 'https://codeload.github.com/o/zustand/tar.gz/abc' }
+    version: 4.5.0
+    peerDependencies: { react: '>=16' }
+snapshots:
+  zustand@https://codeload.github.com/o/zustand/tar.gz/abc(react@18.2.0):
+    dependencies: { react: 18.2.0 }
+  react@18.2.0: {}
+`);
+      const node = parsed.nodes.get(parsed.resolveDirect('', 'zustand', '') as string);
+      expect(node).toMatchObject({
+        name: 'zustand',
+        version: '4.5.0',
+        kind: 'git',
+        url: 'https://codeload.github.com/o/zustand/tar.gz/abc',
+      });
+      expect(node?.edges.map((e) => [e.kind, parsed.nodes.get(e.target)?.name])).toEqual([
+        ['peer', 'react'],
+      ]);
+    });
+
     const text = `
 lockfileVersion: '9.0'
 importers:
@@ -186,7 +249,7 @@ packages:
 `);
       const key = parsed.resolveDirect('', 'gdep', '');
       const node = key === undefined ? undefined : parsed.nodes.get(key);
-      expect(node).toMatchObject({ name: 'gdep', kind: 'git', url: 'file:///home/me/grepo' });
+      expect(node).toMatchObject({ name: 'gdep', kind: 'git', url: 'file:///home/me/grepo#abc' });
       expect(JSON.stringify([node?.name, node?.version])).not.toContain('/home/me');
     });
 

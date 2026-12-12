@@ -198,8 +198,15 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     // The metadata key has no peer / patch suffix.
     const { name, ref } = canon(rawKey);
     const meta =
-      packages[`${name ?? ''}@${isSource(ref) ? ref : stripSuffix(ref)}`] ?? packages[rawKey];
+      packages[`${name ?? ''}@${isSource(ref) ? withoutPeers(ref) : stripSuffix(ref)}`] ??
+      packages[rawKey];
     return isRec(meta) ? meta : {};
+  };
+
+  /** A 9.0 snapshot key of a source package keeps its peer suffix: `https://…/<sha>(react@18.2.0)`. */
+  const withoutPeers = (ref: string): string => {
+    const open = ref.indexOf('(');
+    return open < 0 ? ref : ref.slice(0, open);
   };
 
   const buildPackage = (rawKey: string, nameHint?: string): LockNode => {
@@ -210,8 +217,9 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     const entry = snapshots[rawKey]; // only keys of `snapshots` reach here (see `index`)
     const record = isRec(entry) ? entry : {};
     const meta = metaOf(rawKey);
-    const { name: keyName, ref } = canon(rawKey);
-    const source = isSource(ref);
+    const { name: keyName, ref: keyRef } = canon(rawKey);
+    const source = isSource(keyRef);
+    const ref = source ? withoutPeers(keyRef) : keyRef;
     const resolution = isRec(meta.resolution) ? meta.resolution : undefined;
     // A source key (a credentialed URL in an old lockfile) is never a name: sanitise it if nothing better exists.
     const name =
@@ -225,8 +233,14 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
         : ref);
     const version = str(meta.version) ?? (source ? undefined : stripSuffix(ref));
     const kind: NodeKind = source ? kindOfSource(ref, resolution) : 'registry';
+    // pnpm keeps the pinned commit of a git source beside its repository, not in it
+    const repo = str(resolution?.repo);
+    const commit = str(resolution?.commit);
     const url =
-      kind === 'git' ? (str(resolution?.tarball) ?? str(resolution?.repo) ?? ref) : undefined;
+      kind === 'git'
+        ? (str(resolution?.tarball) ??
+          (repo !== undefined && commit !== undefined ? `${repo}#${commit}` : (repo ?? ref)))
+        : undefined;
     const node: LockNode = {
       key: rawKey,
       name,
