@@ -6,6 +6,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type RegistrationCollector, startRegistrationCollector } from '@bugsee/e2e-kit';
+import { JSONParse } from '@bugsee/util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,7 +43,7 @@ describe('build_metadata: a real Nuxt build', () => {
     if (code !== 0) throw new Error(`build failed:\n${log}`);
 
     const nuxt = (
-      JSON.parse(readFileSync(join(appDir, 'node_modules', 'nuxt', 'package.json'), 'utf8')) as {
+      JSONParse(readFileSync(join(appDir, 'node_modules', 'nuxt', 'package.json'), 'utf8')) as {
         version: string;
       }
     ).version;

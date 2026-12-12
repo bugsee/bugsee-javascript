@@ -326,7 +326,7 @@ describe('detectViteFramework', () => {
   });
 
   it('never guesses: a framework without an installed version, or no evidence, is undefined', async () => {
-    expect(detectViteFramework(plugins('astro'), root)).toBeUndefined();
+    expect(detectViteFramework(plugins('astro:build'), root)).toBeUndefined();
     await install('astro', '5.0.0');
     await install('nuxt', '4.0.0');
     await install('@sveltejs/kit', '2.0.0');
@@ -352,7 +352,8 @@ describe('detectViteFramework', () => {
     expect(detectViteFramework([], root)).toBeUndefined();
     expect(detectViteFramework(undefined, root)).toBeUndefined();
     expect(detectViteFramework([{}, { name: 1 }, null] as never, root)).toBeUndefined();
-    expect(detectViteFramework(plugins('astro'), undefined)).toBeUndefined();
+    await install('astro', '5.0.0');
+    expect(detectViteFramework(plugins('astro:build'), undefined)).toBeUndefined();
   });
 
   it('is ambiguous (omitted) when two frameworks both claim the build', async () => {
