@@ -810,6 +810,30 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     });
   }
 
+  /**
+   * The rate of the frames counted in the CURRENT (partial) window, for a consumer that must close a recording before the
+   * next tick does. It is a probe: it emits nothing and consumes nothing, so the tick still rates the whole window. Undefined
+   * unless the loop is running (visible), a frame has been seen (a stalled stretch with no frames ever is not a rate),
+   * the clock is readable, and the window is at least MIN_PARTIAL_WINDOW_MS (500 ms) long (a handful of milliseconds
+   * holds one frame or none, which would read as a wild rate). A window not aligned to frame boundaries is off by up to one
+   * frame (`frames` is a count), so the reading is within 1000 / MIN_PARTIAL_WINDOW_MS = 2 fps of the true rate. Unlike a lag stall (a one-off block that must
+   * be reported once, see `sampleLag`), a rate over a window is a level, so when recording continues the next tick's rate over
+   * the whole window overlaps this one in time; restarting the window would make that tick rate a few milliseconds of frames.
+   */
+  sampleFrameRate(): number | undefined {
+    if (!this.#running || !this.#seenFrame) return undefined;
+    let now: number;
+    try {
+      now = (this.#env.now ?? defaultNow)();
+    } catch (error) {
+      this.#report(error);
+      return undefined;
+    }
+    const elapsed = now - this.#windowStart;
+    if (!(elapsed >= MIN_PARTIAL_WINDOW_MS) || !Number.isFinite(elapsed)) return undefined;
+    return Math.round(((this.#frames * 1000) / elapsed) * 10) / 10;
+  }
+
   #tick(): void {
     let now: number;
     try {
@@ -831,6 +855,9 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
     this.emit('frameRate', fps); // the emitter isolates and reports a throwing consumer
   }
 }
+
+/** The shortest partial window {@link UiTracker.sampleFrameRate} will rate. */
+const MIN_PARTIAL_WINDOW_MS = 500;
 
 const registry = createTrackerRegistry<UiTracker>();
 

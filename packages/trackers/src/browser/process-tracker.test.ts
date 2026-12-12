@@ -672,6 +672,25 @@ describe('ProcessTracker — mainThreadLag (timer drift)', () => {
     expect(onError).toHaveBeenCalledWith(boom);
   });
 
+  it('a lag run that failed to start leaves no probe behind (never a growing made-up lag)', () => {
+    const { lc, env, clock } = lagEnv({
+      scheduler: {
+        setInterval: () => {
+          throw new Error('sched');
+        },
+        clearInterval: () => {},
+      },
+    });
+    const t = new ProcessTracker(env, () => {});
+    const off = t.on('mainThreadLag', () => {});
+    clock.set(61_000);
+    expect(t.sampleLag()).toBeUndefined();
+    lc.emit(false);
+    expect(t.sampleLag()).toBeUndefined();
+    off();
+    expect(t.sampleLag()).toBeUndefined();
+  });
+
   it('a throwing or non-finite clock at a tick skips the tick without reading the gap as lag', () => {
     const onError = vi.fn();
     let mode: 'ok' | 'throw' | 'nan' = 'ok';
@@ -763,7 +782,7 @@ describe('ProcessTracker — idle (requestIdleCallback probe)', () => {
     const t = new ProcessTracker(env);
     const out: number[] = [];
     t.on('idle', (i) => out.push(i.idleMs));
-    expect(ric).not.toHaveBeenCalled(); // nothing at activation: only per tick
+    expect(ric).toHaveBeenCalledTimes(1); // the opening probe (issue #396), pending
     s.tick();
     s.tick(); // previous probe still pending: no second one
     expect(ric).toHaveBeenCalledTimes(1);
@@ -897,10 +916,11 @@ describe('ProcessTracker — idle (requestIdleCallback probe)', () => {
 
   it('tearing down with NO pending probe cancels nothing and reports nothing', () => {
     const onError = vi.fn();
-    const { s, env } = idleEnv();
+    const { s, env, grant } = idleEnv();
     const cancel = env.cancelIdleCallback as ReturnType<typeof vi.fn>;
     const off = new ProcessTracker(env, onError).on('idle', () => {});
-    expect(s.live()).toBe(1); // armed, but no tick has queued a probe
+    grant(1); // the opening probe has been answered: nothing is pending
+    expect(s.live()).toBe(1);
     off();
     expect(cancel).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
@@ -919,8 +939,9 @@ describe('ProcessTracker — idle (requestIdleCallback probe)', () => {
     });
     const out: number[] = [];
     new ProcessTracker(env, onError).on('idle', (i) => out.push(i.idleMs));
+    expect(onError).toHaveBeenCalledTimes(1); // the opening probe
     s.tick();
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(2);
     fail = false;
     s.tick();
     expect(out).toEqual([3]);
@@ -946,7 +967,7 @@ describe('ProcessTracker — idle (requestIdleCallback probe)', () => {
     const off = new ProcessTracker(e, onError).on('idle', () => {});
     off();
     cbs[0]?.();
-    expect(ric).not.toHaveBeenCalled();
+    expect(ric).toHaveBeenCalledTimes(1); // only the opening probe: the dead timer asked for no more
     expect(onError).toHaveBeenCalled();
   });
 });
@@ -1977,5 +1998,132 @@ describe('processTrackerFor / rebind', () => {
     expect(s.live()).toBe(0);
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0]?.[0] as Error).message).toBe('unsubscribe failed');
+  });
+});
+
+describe('ProcessTracker — boundary samples (issue #396)', () => {
+  it("sampleLag: the overdue part of the current interval; a stall is reported ONCE (the probe takes the late tick's place)", () => {
+    const { s, clock, env } = lagEnv();
+    const t = new ProcessTracker(env);
+    const out: number[] = [];
+    t.on('mainThreadLag', (l) => out.push(l.lagMs));
+    expect(t.sampleLag()).toEqual({ lagMs: 0 }); // nothing overdue yet (due at 2000)
+    clock.set(2870); // blocked since the due time at 2000
+    expect(t.sampleLag()).toEqual({ lagMs: 870 });
+    expect(out).toEqual([]); // a probe emits no event
+    clock.set(2875);
+    s.tick(); // the timer fires right after: the same block must not be read again
+    expect(out).toEqual([0]);
+    expect(t.sampleLag()).toEqual({ lagMs: 0 }); // next due is 2870 + 1000
+  });
+
+  it('sampleLag: a probe that finds nothing overdue leaves the baseline alone (a later stall is still measured from the real due time)', () => {
+    const { s, clock, env } = lagEnv();
+    const t = new ProcessTracker(env);
+    const out: number[] = [];
+    t.on('mainThreadLag', (l) => out.push(l.lagMs));
+    clock.set(1500);
+    expect(t.sampleLag()).toEqual({ lagMs: 0 });
+    clock.set(2400); // 400 ms late against the due time at 2000, not against 2500
+    s.tick();
+    expect(out).toEqual([400]);
+  });
+
+  it('sampleLag is undefined without a lag run, while hidden, and with an unreadable clock', () => {
+    const idle = lagEnv();
+    expect(new ProcessTracker(idle.env).sampleLag()).toBeUndefined(); // nobody listens: no run
+    const hiddenPage = lagEnv({}, 'hidden');
+    const h = new ProcessTracker(hiddenPage.env);
+    h.on('mainThreadLag', () => {});
+    expect(h.sampleLag()).toBeUndefined(); // hidden: timers are throttled, never paint a hang
+    const { lc, env, clock } = lagEnv();
+    const t = new ProcessTracker(env);
+    const off = t.on('mainThreadLag', () => {});
+    lc.emit(false);
+    clock.set(9000);
+    expect(t.sampleLag()).toBeUndefined();
+    lc.emit(true); // a visible start takes a FRESH baseline
+    expect(t.sampleLag()).toEqual({ lagMs: 0 });
+    off();
+    expect(t.sampleLag()).toBeUndefined(); // released with the last listener
+  });
+
+  it('sampleLag omits a non-finite reading and a missing baseline (never NaN)', () => {
+    let v = Number.NaN;
+    const { env } = lagEnv({ performance: { now: () => v } });
+    const t = new ProcessTracker(env);
+    t.on('mainThreadLag', () => {});
+    expect(t.sampleLag()).toBeUndefined(); // no baseline (the clock was NaN at the start)
+    v = 5000;
+    expect(t.sampleLag()).toBeUndefined();
+    const flaky = lagEnv({
+      performance: {
+        now: (() => {
+          let n = 0;
+          return () => (n++ === 0 ? 1000 : Number.POSITIVE_INFINITY);
+        })(),
+      },
+    });
+    const f = new ProcessTracker(flaky.env);
+    f.on('mainThreadLag', () => {});
+    expect(f.sampleLag()).toBeUndefined();
+  });
+
+  it('sampleLag reports a throwing clock and answers undefined', () => {
+    const onError = vi.fn();
+    let boom = false;
+    const { env } = lagEnv({
+      performance: {
+        now: () => {
+          if (boom) throw new Error('clock');
+          return 1000;
+        },
+      },
+    });
+    const t = new ProcessTracker(env, onError);
+    t.on('mainThreadLag', () => {});
+    boom = true;
+    expect(t.sampleLag()).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('idle: one probe fires as soon as a visible run opens, so the first sample is not a second late', () => {
+    const { s, env, ric, grant, lc } = idleEnv();
+    const t = new ProcessTracker(env);
+    const out: number[] = [];
+    t.on('idle', (i) => out.push(i.idleMs));
+    expect(ric).toHaveBeenCalledTimes(1); // before any tick
+    grant(33);
+    expect(out).toEqual([33]);
+    s.tick();
+    expect(ric).toHaveBeenCalledTimes(2); // the per-tick probe is unchanged
+    grant(7);
+    expect(out).toEqual([33, 7]);
+    lc.emit(false);
+    lc.emit(true); // a visible re-open probes again
+    expect(ric).toHaveBeenCalledTimes(3);
+  });
+
+  it('idle: the opening probe that is never granted stays absent, and a hidden start probes nothing', () => {
+    const busy = idleEnv();
+    const out: number[] = [];
+    new ProcessTracker(busy.env).on('idle', (i) => out.push(i.idleMs));
+    expect(out).toEqual([]); // absence, never 0
+    const hidden = idleEnv({}, 'hidden');
+    new ProcessTracker(hidden.env).on('idle', () => {});
+    expect(hidden.ric).not.toHaveBeenCalled();
+  });
+
+  it('idle: a throwing requestIdleCallback at the opening probe is reported and leaves the timer armed', () => {
+    const onError = vi.fn();
+    const { s, env } = idleEnv({
+      requestIdleCallback: () => {
+        throw new Error('ric');
+      },
+    });
+    const t = new ProcessTracker(env, onError);
+    t.on('idle', () => {});
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(s.live()).toBe(1);
   });
 });
