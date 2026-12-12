@@ -126,6 +126,10 @@ describe('gitCommit', () => {
       '4dcfff4ed9e36ad761a1a24d3899c832382d7254',
     );
     expect(gitCommit('https://h/x.git#commit=abc1234')).toBe('abc1234');
+    // Berry puts its own selectors before the commit
+    expect(gitCommit('git://h/mono#workspace=pkg&commit=d14a9b8c0ffee')).toBe('d14a9b8c0ffee');
+    expect(gitCommit('git://h/mono#head=main&workspace=pkg&commit=d14a9b8')).toBe('d14a9b8');
+    expect(gitCommit('git://h/mono#workspace=pkg&commit=main')).toBeUndefined();
     expect(gitCommit('github:o/r#1.0.2')).toBeUndefined();
     expect(gitCommit('https://h/x.git')).toBeUndefined();
   });

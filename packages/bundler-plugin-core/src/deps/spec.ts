@@ -73,7 +73,8 @@ function scpToSsh(value: string): string {
 export function gitCommit(raw: string): string | undefined {
   const value = raw.trim();
   return (
-    /#(?:commit=)?([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
+    /#(?:[^#]*&)?commit=([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
+    /#([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
     /\/tar\.gz\/([0-9a-f]{40})(?:[/?#]|$)/i.exec(value)?.[1] ??
     /[?&](?:sha|ref)=([0-9a-f]{40})(?:[&#]|$)/i.exec(value)?.[1] ??
     /\/(?:get|archive)\/([0-9a-f]{40})\.tar\.gz(?:[?#]|$)/i.exec(value)?.[1]

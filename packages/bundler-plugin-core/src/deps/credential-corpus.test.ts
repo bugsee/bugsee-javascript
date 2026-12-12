@@ -255,6 +255,49 @@ snapshots:
   '@g/r@${gitlab(A)}': {}
   '@g/r@${gitlab(B)}': {}
 `;
+  it("keeps both Berry's `#workspace=…&commit=…` pins too", async () => {
+    const url = (sha: string) => `git://h/mono#workspace=pkg&commit=${sha}`;
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-berry-commits-'));
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'app',
+        dependencies: {
+          a: 'git://h/mono#workspace=pkg&head=main',
+          b: 'git://h/mono#workspace=pkg&head=next',
+        },
+      }),
+    );
+    writeFileSync(
+      join(dir, 'yarn.lock'),
+      `__metadata:
+  version: 8
+
+"a@git://h/mono#workspace=pkg&head=main":
+  version: 1.0.0
+  resolution: "pkg@${url(A)}"
+  languageName: node
+  linkType: hard
+
+"b@git://h/mono#workspace=pkg&head=next":
+  version: 1.0.0
+  resolution: "pkg@${url(B)}"
+  languageName: node
+  linkType: hard
+`,
+    );
+    const result = await collectBuildDependencies({
+      from: dir,
+      scope: 'runtime',
+      maxCount: 5000,
+      env: {},
+    });
+    if (!result.collected) {
+      throw new Error(result.reason);
+    }
+    expect(result.payload.sidecar.dependencies.map((e) => e.version).sort()).toEqual([A, B].sort());
+  });
+
   it('keeps both, each reporting its commit as the version', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bugsee-two-commits-'));
     writeFileSync(
