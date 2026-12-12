@@ -58,7 +58,7 @@ describe('runPostBuild', () => {
     const client = files('client');
     const server = files('server');
     const d = deps({ [p('/app/.next/static')]: client, [p('/app/.next/server')]: server });
-    await runPostBuild(context({ framework: { name: 'next', version: '16.0.1' } }), metadata, d);
+    await runPostBuild(context({}, { nextVersion: '16.0.1' }), metadata, d);
     expect(d.upload).toHaveBeenCalledTimes(2);
     type Call = [
       Record<string, unknown>,

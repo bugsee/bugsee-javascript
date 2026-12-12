@@ -990,10 +990,13 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           const stamp = preStamped();
           if (stamp.abandoned !== true) {
             await runPluginUpload(forOutput(dir), dir, {
-              bundler: webpackBuild(compiler.options.mode, {
-                name: 'webpack',
-                version: compiler.webpack?.version,
-              }),
+              // `@bugsee/webpack-plugin` may be loaded into Rspack: its `webpack` is then Rspack's mirror of webpack.
+              bundler: webpackBuild(
+                compiler.options.mode,
+                compiler.rspack?.rspackVersion !== undefined
+                  ? { name: 'rspack', version: compiler.rspack.rspackVersion }
+                  : { name: 'webpack', version: compiler.webpack?.version },
+              ),
               ...ownFilesOf(compilation),
               ...stamp,
               ...(stamp.preStamped ? finalStampNames(compilation) : {}),

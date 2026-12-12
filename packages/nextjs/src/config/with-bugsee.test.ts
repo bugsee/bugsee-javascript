@@ -303,10 +303,29 @@ describe('withBugsee: Turbopack', () => {
       }),
       metadata,
     );
+    expect(d.ctx.resolved.pluginVersion).toBeUndefined();
     expect(ownPackageVersion('@bugsee/nextjs', import.meta.url)).toMatch(/^\d+\.\d+\.\d+/);
     // The rest of `compiler`, and the baked identity, survive next to the hook.
     expect(out.compiler.removeConsole).toBe(true);
     expect(out.compiler.define.__BUGSEE_APP_VERSION__).toBe('1.0.0');
+  });
+
+  it('lets an explicit framework / pluginVersion option win, while Turbopack is still named by the installed Next', async () => {
+    const ctx = context({
+      framework: { name: 'custom', version: '1' },
+      pluginVersion: '7.7.7',
+    } as never);
+    const d = turbo({}, ctx);
+    (runPostBuild as ReturnType<typeof vi.fn>).mockClear();
+    const out = apply({}, d);
+    await out.compiler.runAfterProductionCompile({ projectDir: '/app', distDir: '/app/.next' });
+    const passed = (runPostBuild as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as BugseeNextContext;
+    expect(passed.resolved).toMatchObject({
+      framework: { name: 'custom', version: '1' },
+      pluginVersion: '7.7.7',
+    });
+    expect(passed.nextVersion).toBe('16.4.6');
   });
 
   it('works when the app has no hook of its own', async () => {

@@ -134,9 +134,12 @@ function extendConfig<C extends NextConfigObject>(
       ...(typeof definedVersion === 'string' ? { appVersion: definedVersion } : {}),
       ...(typeof definedBuild === 'string' ? { appBuild: definedBuild } : {}),
       // Build provenance (`build_metadata`): the Next the build ran under, and the @bugsee/nextjs that drove it.
-      framework: { name: 'next', version: nextVersion },
-      pluginVersion: ownPackageVersion('@bugsee/nextjs', import.meta.url),
+      // An explicit option wins, as in the Nuxt and Angular integrations.
+      framework: baseContext.resolved.framework ?? { name: 'next', version: nextVersion },
+      pluginVersion:
+        baseContext.resolved.pluginVersion ?? ownPackageVersion('@bugsee/nextjs', import.meta.url),
     },
+    nextVersion,
     ...(sri ? { sri: true } : {}),
     ...(forced ? { forcedMaps: true } : {}),
     browserMaps: forced || config.productionBrowserSourceMaps === true,

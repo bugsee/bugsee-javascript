@@ -81,14 +81,15 @@ export function formatBuildSystem(component: BuildComponent | undefined): string
   );
 }
 
-/** `<framework> <version>; node <version>`, or just `node <version>` without a framework. */
+/** `<framework> <version>; <runtime> <version>` (`node`, or `bun`), or just the runtime without a framework. */
 export function formatBuildSdk(
   framework: BuildComponent | undefined,
   nodeVersion: string | undefined,
+  runtime = 'node',
 ): string | undefined {
   const parts = [
     describe(framework),
-    present(nodeVersion) ? `node ${nodeVersion.trim()}` : undefined,
+    present(nodeVersion) ? `${runtime} ${nodeVersion.trim()}` : undefined,
   ].filter((part): part is string => part !== undefined);
   return parts.length === 0
     ? undefined
@@ -132,7 +133,12 @@ export async function resolveBuildMetadata(
   const pluginVersion =
     context.pluginVersion ?? options.defaultPluginVersion ?? ownPackageVersion();
   const buildSystem = formatBuildSystem(context.buildSystem);
-  const sdk = formatBuildSdk(context.framework, options.nodeVersion ?? process.versions.node);
+  // Bun reports the Node version it merely claims compatibility with in `process.versions.node`: name Bun itself.
+  const bun = process.versions.bun;
+  const sdk =
+    options.nodeVersion === undefined && present(bun)
+      ? formatBuildSdk(context.framework, bun, 'bun')
+      : formatBuildSdk(context.framework, options.nodeVersion ?? process.versions.node);
   const metadata: BuildMetadata = {
     ...(machine !== undefined ? { machine } : {}),
     ...(present(pluginVersion)

@@ -44,6 +44,8 @@ export interface BugseeNextContext {
   serverSourceMaps: boolean;
   /** Whether server/edge maps are deleted after a confirmed upload. */
   deleteServerMaps: boolean;
+  /** The installed `next` version (names Turbopack in `build_metadata`), when known. */
+  nextVersion?: string;
   /** The app uses `experimental.sri` (set by `withBugsee` from the Next config it wraps). */
   sri?: boolean;
   /** `withBugsee` itself turned `productionBrowserSourceMaps` on (the app did not ask for browser maps). */

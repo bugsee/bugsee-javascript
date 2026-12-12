@@ -136,7 +136,7 @@ async function postBuild(
     const bundler = {
       isProduction: true,
       configuration: 'production',
-      buildSystem: { name: 'turbopack', version: resolved.framework?.version, via: 'next' },
+      buildSystem: { name: 'turbopack', version: context.nextVersion, via: 'next' },
     };
     const runFor = async (
       dir: string,
