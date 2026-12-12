@@ -44,7 +44,7 @@ export interface CollectDependenciesInput {
 }
 
 export type CollectDependenciesResult =
-  | { collected: true; payload: DependenciesPayload; lockfile: string }
+  | { collected: true; payload: DependenciesPayload; lockfile: string; warnings?: string[] }
   | { collected: false; reason: string };
 
 async function defaultRunBun(cwd: string): Promise<string> {
@@ -72,7 +72,7 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   if (packageDir === undefined) {
     return { collected: false, reason: 'no package.json found above the project root' };
   }
-  const manifest = (await readManifest(packageDir)) as Manifest;
+  const manifest: Manifest = (await readManifest(packageDir)) ?? {};
   const lock = await discoverLockfile(packageDir, input.env, manifest.packageManager);
   if (lock === undefined) {
     return {
@@ -138,6 +138,13 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   return {
     collected: true,
     lockfile: lock.file,
+    ...(lock.ambiguity === undefined
+      ? {}
+      : {
+          warnings: [
+            `several lockfiles found (${[lock.ambiguity.chosen, ...lock.ambiguity.others].join(', ')}); using ${lock.ambiguity.chosen}. Set "packageManager" in package.json to choose.`,
+          ],
+        }),
     payload: buildDependenciesPayload(
       { entries, truncated },
       { scope: input.scope, maxCount: input.maxCount },

@@ -153,9 +153,16 @@ export function collectDependencies(
     perBase.set(baseOf(node), (perBase.get(baseOf(node)) ?? 0) + 1);
   }
   const idOfGroup = new Map<string, string>();
+  const takenIds = new Set<string>();
   for (const [key, { node }] of groups) {
     const base = baseOf(node);
-    idOfGroup.set(key, (perBase.get(base) ?? 0) > 1 ? `${base}@${node.version ?? node.key}` : base);
+    let id = (perBase.get(base) ?? 0) > 1 ? `${base}@${node.version ?? node.key}` : base;
+    // Two sources of one name can still agree on the version (a registry foo@1.0.0 and a git foo at 1.0.0).
+    for (let n = 2; takenIds.has(id); n += 1) {
+      id = `${base}@${node.version ?? node.key}#${n}`;
+    }
+    takenIds.add(id);
+    idOfGroup.set(key, id);
   }
 
   const entries: DependencyEntry[] = [];

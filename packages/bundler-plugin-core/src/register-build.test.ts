@@ -10,7 +10,7 @@ import {
   registerJsBuild,
   resolveRegistration,
 } from './register-build';
-import type { RunBugseeCliOptions } from './run-cli';
+import { BugseeCliError, type RunBugseeCliOptions } from './run-cli';
 
 const ID_A = '0f3c2a1e-7b1d-5e2a-9c4b-1a2b3c4d5e6f';
 
@@ -411,6 +411,21 @@ describe('registerJsBuild', () => {
       expect(result).toMatchObject({ registered: true });
     });
 
+    it('relays what the collector warns about, and still sends the list', async () => {
+      const onNotice = vi.fn();
+      const inner = await collected()();
+      await registerJsBuild(
+        base({
+          run: depsRun(),
+          dependencies: settings,
+          onNotice,
+          collectDependencies: async () => ({ ...inner, warnings: ['several lockfiles found'] }),
+        }),
+      );
+      expect(onNotice).toHaveBeenCalledWith('dependency list: several lockfiles found');
+      expect(calls[0]?.args).toContain('--deps');
+    });
+
     it('a collector that throws is contained the same way', async () => {
       const onNotice = vi.fn();
       const result = await registerJsBuild(
@@ -454,8 +469,10 @@ describe('registerJsBuild', () => {
             JSON.parse(await readFile(args[args.indexOf('--payload-json') + 1] as string, 'utf8')),
           );
           if (args.includes('--deps')) {
-            throw new Error(
-              "bugsee-cli upload build exited 2: error: unexpected argument '--deps' found",
+            throw new BugseeCliError(
+              'bugsee-cli upload build --deps /x failed (exit 2)',
+              2,
+              "error: unexpected argument '--deps' found",
             );
           }
           return { code: 0, stdout: '', stderr: '' };
@@ -475,6 +492,29 @@ describe('registerJsBuild', () => {
         );
         expect(result).toMatchObject({ registered: true });
         expect(result.registered && result.payload).not.toHaveProperty('dependencies_summary');
+      });
+
+      it('a failure whose message merely echoes --deps (auth, network, a timeout) is not retried', async () => {
+        const run = vi.fn(async () => {
+          throw new BugseeCliError(
+            'bugsee-cli upload build --deps /x failed (exit 30)',
+            30,
+            'server said no',
+          );
+        });
+        const onNotice = vi.fn();
+        const result = await registerJsBuild(
+          base({
+            run,
+            dependencies: settings,
+            collectDependencies: collected(),
+            onError: () => undefined,
+            onNotice,
+          }),
+        );
+        expect(run).toHaveBeenCalledOnce();
+        expect(onNotice).not.toHaveBeenCalled();
+        expect(result).toEqual({ registered: false, reason: 'failed' });
       });
 
       it('any OTHER failure is not retried: it is the registration failing', async () => {

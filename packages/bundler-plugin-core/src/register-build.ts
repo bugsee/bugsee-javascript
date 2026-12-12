@@ -25,7 +25,7 @@ import {
   collectBuildDependencies as defaultCollectBuildDependencies,
 } from './deps';
 import type { RunFn } from './orchestrate';
-import { type EnvRecord, runBugseeCli } from './run-cli';
+import { BugseeCliError, type EnvRecord, runBugseeCli } from './run-cli';
 import type { VcsMetadata } from './vcs';
 
 /**
@@ -232,7 +232,9 @@ export async function registerJsBuild(
     } catch (error) {
       // A bugsee-cli older than the `--deps` flag (an explicit BUGSEE_CLI_PATH can point at one) rejects the
       // argument and does nothing; register the build without the list rather than not at all.
-      if (!/--deps|unexpected argument/i.test(String(error))) {
+      // clap reports it on stderr; the error's message only echoes the argv (which always contains `--deps`),
+      // so anything else (auth, network, a timeout) is the registration failing and is not retried.
+      if (!(error instanceof BugseeCliError && /unexpected argument.*--deps/i.test(error.stderr))) {
         throw error;
       }
       notice(
@@ -283,6 +285,9 @@ async function collectDeps(
     if (!result.collected) {
       notice(`dependency list skipped: ${result.reason}`);
       return undefined;
+    }
+    for (const warning of result.warnings ?? []) {
+      notice(`dependency list: ${warning}`);
     }
     const path = join(scratch, 'dependencies.json');
     await writeFile(path, JSON.stringify(result.payload.sidecar));

@@ -4,7 +4,10 @@ import type { NodeKind } from './model';
 
 /** Drop `user:password@` from a URL: lockfiles can embed a token (`git+https://x-access-token:…@host/…`). */
 export function redactUrl(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1');
+  // `git@` is the ssh account every host shares, part of the address rather than a credential.
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@]*)@/i, (all, scheme: string, user: string) =>
+    user === 'git' ? all : scheme,
+  );
 }
 
 /** A git source: an explicit git scheme, a hosting shorthand, a `.git` URL, or npm's `owner/repo` shorthand. */

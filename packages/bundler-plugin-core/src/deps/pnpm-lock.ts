@@ -245,9 +245,8 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     let rawKey: string | undefined;
     if (isSourceRef(ref) || ref.startsWith('/')) {
       // A source reference is the key itself (`file:…`, `github.com/…`); an alias is a whole `/name@version`.
-      const bare = ref.startsWith('/') ? ref : ref;
-      const alias = ref.startsWith('/') ? canon(bare) : undefined;
-      rawKey = index.get(alias !== undefined ? `${alias.name ?? ''}@${alias.ref}` : bare);
+      const alias = ref.startsWith('/') ? canon(ref) : undefined;
+      rawKey = index.get(alias !== undefined ? `${alias.name ?? ''}@${alias.ref}` : ref);
     } else if (!/^\d/.test(ref) && ref.includes('@', 1)) {
       // 9.0 alias: `realName@version`
       rawKey = index.get(ref);

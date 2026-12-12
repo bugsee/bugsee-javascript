@@ -173,7 +173,7 @@ describe('non-registry sources', () => {
       direct: true,
       scope: 'dependencies',
       type: 'library',
-      url: 'git+ssh://github.com/jonschlinkert/is-windows.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+      url: 'git+ssh://git@github.com/jonschlinkert/is-windows.git#4dcfff4ed9e36ad761a1a24d3899c832382d7254',
     });
   });
 
