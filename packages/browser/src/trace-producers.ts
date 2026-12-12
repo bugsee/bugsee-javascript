@@ -476,8 +476,8 @@ export class DisplaysProducer extends TraceProducerBase {
  * BOUNDARIES (issue #396). START: no sample. Lag is measured against a previous tick; at start there is none, and the first
  * tick (+1 s) is the earliest honest reading (a 0 at +0 would be invented). END: `sampleNow()` (called right before a report
  * snapshot) emits the overdue part of the CURRENT interval, `max(0, now - dueAt)`, the same measurement a tick makes, taken
- * early. That is exactly the stretch before a crash or hang. Only while a visible run is armed. The probe changes no
- * baseline, so the next tick measures the same block in full (the probe's reading is a lower bound of it).
+ * early. That is exactly the stretch before a crash or hang. Only while a visible run is armed. An overdue
+ * reading takes the late tick's place (the tracker moves its baseline), so one stall is reported once, not twice.
  */
 export class MainThreadLagProducer extends TraceProducerBase {
   readonly name = 'main-thread-lag';

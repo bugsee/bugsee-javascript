@@ -45,7 +45,8 @@ import { hostRead } from './host-read';
 // Measured ONLY while the page is visible: a hidden tab throttles timers, which would paint a hang that never
 // happened, so the run is torn down on hidden and every visible start takes a FRESH baseline. No clock, no lifecycle,
 // or hidden: emit NOTHING. `sampleLag()` is a live probe of the SAME measurement (overdue part of the current interval) for a
-// consumer closing a recording; it neither emits nor moves the baseline (issue #396).
+// consumer closing a recording: it emits no event and, when the interval is overdue, takes the late tick's place so the
+// block is still reported once (issue #396).
 //
 // `idle` — ONE `requestIdleCallback` probe per sampling tick, never a loop and never more than one in flight (a tick
 // that finds the previous probe still pending queues nothing). When the browser grants the callback, the value is
@@ -245,9 +246,9 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
 
   /**
    * ONE live lag reading right now: how overdue the sampling timer currently is, `max(0, now - dueAt)`. For a consumer that
-   * must close a recording (a report snapshot) before the next tick would. It is a probe, not a tick: it emits no event and
-   * leaves the baseline alone, so the next tick still measures the whole block from the same baseline (the probe saw the same
-   * block earlier, as a lower bound). Undefined unless a visible lag run is armed (a hidden page's throttled timers must not
+   * must close a recording (a report snapshot) before the next tick would. It emits no event itself. When the interval is
+   * overdue it takes the late tick's place (the baseline moves to now + interval, so the block is reported ONCE and the next
+   * tick reads 0); with nothing overdue it moves nothing. Undefined unless a visible lag run is armed (a hidden page's throttled timers must not
    * paint a hang), the clock is unreadable, or there is no baseline. A 0 means the interval is not overdue yet: the SAME value a
    * tick reads for it (drift only sees a block that crosses a due tick, see the header), so it is a measurement, not a guess.
    */
@@ -503,7 +504,12 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
           return undefined;
         }
         if (!Number.isFinite(at) || !Number.isFinite(expectedAt)) return undefined;
-        return { lagMs: Math.max(0, at - expectedAt) };
+        const lagMs = Math.max(0, at - expectedAt);
+        // An overdue block is consumed exactly like a late tick would (next due = now + interval), so one stall is
+        // reported once: the tick that fires right after reads 0 instead of the same block again. A reading with
+        // nothing overdue moves nothing.
+        if (lagMs > 0) expectedAt = at + interval;
+        return { lagMs };
       };
       const stopTick = this.#every(env, () => {
         let at: number;

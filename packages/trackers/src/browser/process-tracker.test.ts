@@ -2002,7 +2002,7 @@ describe('processTrackerFor / rebind', () => {
 });
 
 describe('ProcessTracker — boundary samples (issue #396)', () => {
-  it('sampleLag: the overdue part of the current interval, measured live and never consumed', () => {
+  it("sampleLag: the overdue part of the current interval; a stall is reported ONCE (the probe takes the late tick's place)", () => {
     const { s, clock, env } = lagEnv();
     const t = new ProcessTracker(env);
     const out: number[] = [];
@@ -2010,10 +2010,23 @@ describe('ProcessTracker — boundary samples (issue #396)', () => {
     expect(t.sampleLag()).toEqual({ lagMs: 0 }); // nothing overdue yet (due at 2000)
     clock.set(2870); // blocked since the due time at 2000
     expect(t.sampleLag()).toEqual({ lagMs: 870 });
-    expect(out).toEqual([]); // a probe is not a tick: no event, no baseline change
-    s.tick(); // the real tick still measures the same block from its own baseline
-    expect(out).toEqual([870]);
+    expect(out).toEqual([]); // a probe emits no event
+    clock.set(2875);
+    s.tick(); // the timer fires right after: the same block must not be read again
+    expect(out).toEqual([0]);
     expect(t.sampleLag()).toEqual({ lagMs: 0 }); // next due is 2870 + 1000
+  });
+
+  it('sampleLag: a probe that finds nothing overdue leaves the baseline alone (a later stall is still measured from the real due time)', () => {
+    const { s, clock, env } = lagEnv();
+    const t = new ProcessTracker(env);
+    const out: number[] = [];
+    t.on('mainThreadLag', (l) => out.push(l.lagMs));
+    clock.set(1500);
+    expect(t.sampleLag()).toEqual({ lagMs: 0 });
+    clock.set(2400); // 400 ms late against the due time at 2000, not against 2500
+    s.tick();
+    expect(out).toEqual([400]);
   });
 
   it('sampleLag is undefined without a lag run, while hidden, and with an unreadable clock', () => {
