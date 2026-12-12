@@ -18,6 +18,7 @@ import {
   type FixedIdentity,
   findAppIdentity,
 } from './app-identity';
+import type { BuildComponent } from './build-metadata';
 import { collectDebugIdsOf } from './debug-ids';
 import {
   uploadSourcemaps as defaultUploadSourcemaps,
@@ -135,6 +136,13 @@ export interface BugseePluginOptions {
    * webpack are not gated by this option.)
    */
   uploadInDevelopment?: boolean;
+  /**
+   * For INTEGRATIONS (`@bugsee/nextjs`, `@bugsee/nuxt`, …): the framework this build is of, recorded as
+   * `build_metadata.build_sdk_version`. A version that is unknown leaves it out.
+   */
+  framework?: BuildComponent;
+  /** For integrations: the version of the `@bugsee` package that ran. Default: this core's version. */
+  pluginVersion?: string;
 }
 
 /** Map `BUGSEE_REGISTER_BUILD` onto the setting. An unrecognised value is NOT a setting. */
@@ -191,6 +199,10 @@ export interface ResolvedPluginOptions {
   packageId: string | undefined;
   /** Whether a build the bundler calls development still uploads. Default false. */
   uploadInDevelopment: boolean;
+  /** The framework this build is of, when an integration said (`BugseePluginOptions.framework`). */
+  framework: BuildComponent | undefined;
+  /** The `@bugsee` package version an integration reported (`BugseePluginOptions.pluginVersion`). */
+  pluginVersion: string | undefined;
   /**
    * `define` entries that bake the app's version/build into its bundle (`__BUGSEE_APP_VERSION__`,
    * `__BUGSEE_APP_BUILD__`, JSON-encoded). Only values that were actually found are present — never the
@@ -268,6 +280,8 @@ export function resolvePluginOptions(
       options.registerBuild ?? registerBuildFromEnv(env.BUGSEE_REGISTER_BUILD) ?? 'release',
     packageId: options.packageId,
     uploadInDevelopment: options.uploadInDevelopment ?? false,
+    framework: options.framework,
+    pluginVersion: options.pluginVersion,
     nodeEnv: env.NODE_ENV,
   };
 }
@@ -476,7 +490,12 @@ async function runPluginUploadInner(
       appBuild: resolved.appBuild,
       endpoint: resolved.endpoint,
       setting: resolved.registerBuild,
-      bundler: deps.bundler ?? {},
+      // What the integration said (the framework, its package version) under what the bundler hook reported.
+      bundler: {
+        ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
+        ...(resolved.pluginVersion !== undefined ? { pluginVersion: resolved.pluginVersion } : {}),
+        ...deps.bundler,
+      },
       ...(deps.files !== undefined
         ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
         : {}),

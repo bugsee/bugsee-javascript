@@ -11,6 +11,18 @@ export {
 } from './app-identity';
 export { deriveBuildUuid } from './build-id';
 export {
+  BUILD_METADATA_LIMITS,
+  type BuildComponent,
+  type BuildMetadata,
+  type BuildMetadataContext,
+  formatBuildSdk,
+  formatBuildSystem,
+  installedPackageVersion,
+  ownPackageVersion,
+  resolveBuildMetadata,
+  resolveMachineLabel,
+} from './build-metadata';
+export {
   DOCTOR_CHECK_IDS,
   DOCTOR_SCHEMA_VERSION,
   type DoctorCheckId,

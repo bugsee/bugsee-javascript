@@ -58,7 +58,7 @@ describe('runPostBuild', () => {
     const client = files('client');
     const server = files('server');
     const d = deps({ [p('/app/.next/static')]: client, [p('/app/.next/server')]: server });
-    await runPostBuild(context(), metadata, d);
+    await runPostBuild(context({}, { nextVersion: '16.0.1' }), metadata, d);
     expect(d.upload).toHaveBeenCalledTimes(2);
     type Call = [
       Record<string, unknown>,
@@ -75,7 +75,12 @@ describe('runPostBuild', () => {
     expect(second[0]).toMatchObject({ deleteMaps: false, registerBuild: false });
     // Stamped AFTER emit: not pre-stamped.
     expect(first[2].preStamped).toBeUndefined();
-    expect(first[2].bundler).toEqual({ isProduction: true, configuration: 'production' });
+    // Turbopack has no version of its own: it is named by the Next it ships in.
+    expect(first[2].bundler).toEqual({
+      isProduction: true,
+      configuration: 'production',
+      buildSystem: { name: 'turbopack', version: '16.0.1', via: 'next' },
+    });
   });
 
   it('keeps the registration for the server run when the browser run did NOT register the build', async () => {

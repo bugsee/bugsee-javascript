@@ -15,9 +15,11 @@ import {
   type BugseePluginOptions,
   type EnvRecord,
   findSriProtectedScripts,
+  installedPackageVersion,
   isFencedPath,
   loadBuildPluginEnv,
   mergeBuildPluginEnv,
+  ownPackageVersion,
   type PluginRunResult,
   type ResolvedPluginOptions,
   resolveIdentity,
@@ -55,6 +57,8 @@ export interface AngularUploadResult {
 }
 
 export interface AngularUploadDeps {
+  /** The installed version of a package for the workspace (default: the nearest `node_modules` copy). */
+  installedVersion?: (pkg: string, from: string) => string | undefined;
   runPluginUpload?: (
     resolved: ResolvedPluginOptions,
     outDir: string,
@@ -128,6 +132,17 @@ export async function uploadAngularSourcemaps(
   const resolved = {
     ...resolvePluginOptions(projectOptions, env),
     ...resolveIdentity(projectOptions, env, cwd),
+    // Build provenance (`build_metadata`), from what is INSTALLED for this workspace: the build was made by that CLI.
+    framework: options.framework ?? {
+      name: 'angular',
+      version: (deps.installedVersion ?? installedPackageVersion)('@angular/core', cwd),
+    },
+    pluginVersion:
+      options.pluginVersion ??
+      ownPackageVersion('@bugsee/angular', {
+        url: import.meta.url,
+        dir: typeof __dirname === 'string' ? __dirname : undefined,
+      }),
   };
 
   if (!resolved.enabled) {
@@ -303,7 +318,14 @@ export async function uploadAngularSourcemaps(
           [outDir, join(resealRoot, 'server', relative(rootBrowser as string, outDir))],
     // Verified across the whole output root: a pin anywhere that no longer matches its file is a failure.
     verifyDirs: [resealRoot ?? outDir],
-    bundler: { isProduction, ...(configuration !== undefined ? { configuration } : {}) },
+    bundler: {
+      isProduction,
+      ...(configuration !== undefined ? { configuration } : {}),
+      buildSystem: {
+        name: 'angular-cli',
+        version: (deps.installedVersion ?? installedPackageVersion)('@angular/cli', cwd),
+      },
+    },
     ownFiles: ownFilesOf(outDir),
   });
   return { status: 'uploaded', outDir, configuration, ...(result !== undefined ? { result } : {}) };
