@@ -112,7 +112,7 @@ describe("esbuild: upload of the build's own files at the end of the build", () 
       stylesheetMaps: [resolve('/proj/app', 'dist/style.css.map')],
     });
     // esbuild states nothing about production, so the run falls back to NODE_ENV. It does say which esbuild this is,
-    // but only when handed its API object (0.18+): absent here, the version stays unknown.
+    // but only when handed its API object: absent here, the version stays unknown.
     expect(bundlerOf(0)).toEqual({ buildSystem: { name: 'esbuild', version: undefined } });
   });
 

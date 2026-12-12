@@ -288,7 +288,7 @@ interface PluginMetaLike {
 /** The slice of esbuild's plugin `build` object the end-of-build upload reads. */
 interface EsbuildBuildLike {
   initialOptions: { outdir?: string; outfile?: string; absWorkingDir?: string; write?: boolean };
-  /** The esbuild API object esbuild hands a plugin (0.18+): the only place the running esbuild states its version. */
+  /** The esbuild API object esbuild hands a plugin: the only place the running esbuild states its version. */
   esbuild?: { version?: string };
   onEnd(callback: (result: EsbuildEndResult) => void | Promise<void>): void;
 }
