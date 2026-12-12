@@ -182,7 +182,7 @@ string beyond its cap, so the values below are built to fit.
 
 | key | cap | value | example |
 | --- | --- | --- | --- |
-| `machine` | 255 | the CI runner, else the host: the output of `bugsee-cli build-env machine-label`, the same cascade as Android's `BuildMachineResolver` (GitHub Actions, GitLab, Jenkins, CircleCI, Bitrise, TeamCity, generic `CI=true` as `<provider>:<runner>`; otherwise the hostname). Not reimplemented in JS | `github-actions:ubuntu-runner-3` |
+| `machine` | 255 | the CI runner, else the host: the output of `bugsee-cli build-env machine-label`, the same cascade as Android's `BuildMachineResolver` (GitHub Actions, GitLab, Jenkins, CircleCI, Bitrise, TeamCity, each as `<provider>:<runner>`; generic `CI=true` as `ci:<host>`; otherwise the hostname). Not reimplemented in JS | `github-actions:ubuntu-runner-3` |
 | `plugin_version` | 64 | the version of the `@bugsee` package that ran: the integration's own (`@bugsee/nextjs`, `@bugsee/nuxt`, `@bugsee/angular`), else `@bugsee/bundler-plugin-core` (what `@bugsee/vite-plugin` and `@bugsee/webpack-plugin` re-export) | `0.1.0` |
 | `build_system_version` | 32 | `<bundler> <version>`, from what the bundler itself states (below) | `vite 7.1.3` |
 | `build_sdk_version` | 64 | `<framework> <version>; node <version>`, or just `node <version>` when no framework integration said which. The runtime is the build process's own: `node <process.versions.node>`, or `bun <version>` under Bun (whose `process.versions.node` is only a compatibility claim) | `next 16.0.1; node 22.20.0` |
@@ -201,7 +201,7 @@ that does not report one leaves the key out instead of sending a bare name.
 | Next.js, Turbopack | `turbopack (next <version>)` | Turbopack has no version of its own: it ships inside Next, so the Next version names it. When that form would exceed the 32-character cap (a long canary), it degrades to `turbopack <next version>` |
 | Angular builder | `angular-cli` | the installed `@angular/cli` for the workspace |
 
-`build_sdk_version` carries the framework: `next` (the installed `next`), `nuxt` (the running Nuxt), `angular`
+`build_sdk_version` carries the framework: `next` (the installed `next`), `nuxt` (the running Nuxt; sent by the Nitro server-output registration only, the browser build goes through the user-added Vite plugin and reports `node <version>`), `angular`
 (the installed `@angular/core`). Vite plugins used inside SvelteKit, Astro or Remix report no framework (they
 register through the plain Vite plugin) and so send `node <version>`. The Nuxt Nitro server output has no
 version of its own, so Nuxt's server-side registration sends no `build_system_version`. An integration states its

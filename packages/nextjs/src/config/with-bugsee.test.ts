@@ -298,13 +298,13 @@ describe('withBugsee: Turbopack', () => {
           ...d.ctx.resolved,
           // The Next that ran, for `build_metadata`, beside the plugin package that drove it.
           framework: { name: 'next', version: '16.4.6' },
-          pluginVersion: ownPackageVersion('@bugsee/nextjs', import.meta.url),
+          pluginVersion: ownPackageVersion('@bugsee/nextjs', { url: import.meta.url }),
         }),
       }),
       metadata,
     );
     expect(d.ctx.resolved.pluginVersion).toBeUndefined();
-    expect(ownPackageVersion('@bugsee/nextjs', import.meta.url)).toMatch(/^\d+\.\d+\.\d+/);
+    expect(ownPackageVersion('@bugsee/nextjs', { url: import.meta.url })).toMatch(/^\d+\.\d+\.\d+/);
     // The rest of `compiler`, and the baked identity, survive next to the hook.
     expect(out.compiler.removeConsole).toBe(true);
     expect(out.compiler.define.__BUGSEE_APP_VERSION__).toBe('1.0.0');

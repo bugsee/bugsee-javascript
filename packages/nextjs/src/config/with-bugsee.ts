@@ -137,7 +137,11 @@ function extendConfig<C extends NextConfigObject>(
       // An explicit option wins, as in the Nuxt and Angular integrations.
       framework: baseContext.resolved.framework ?? { name: 'next', version: nextVersion },
       pluginVersion:
-        baseContext.resolved.pluginVersion ?? ownPackageVersion('@bugsee/nextjs', import.meta.url),
+        baseContext.resolved.pluginVersion ??
+        ownPackageVersion('@bugsee/nextjs', {
+          url: import.meta.url,
+          dir: typeof __dirname === 'string' ? __dirname : undefined,
+        }),
     },
     nextVersion,
     ...(sri ? { sri: true } : {}),

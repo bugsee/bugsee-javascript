@@ -11,7 +11,7 @@ describe('resolveServerSourceMaps', () => {
   it('records the Nuxt it runs under and the @bugsee/nuxt that drove it, for build_metadata', () => {
     const r = resolveServerSourceMaps(true, 'tok', '/p', NOENV, '4.1.0');
     expect(r).toMatchObject({ framework: { name: 'nuxt', version: '4.1.0' } });
-    expect(r?.pluginVersion).toBe(ownPackageVersion('@bugsee/nuxt', import.meta.url));
+    expect(r?.pluginVersion).toBe(ownPackageVersion('@bugsee/nuxt', { url: import.meta.url }));
     expect(r?.pluginVersion).toMatch(/^\d+\.\d+\.\d+/);
   });
 

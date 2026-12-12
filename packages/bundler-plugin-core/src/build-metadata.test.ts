@@ -52,9 +52,15 @@ describe('formatBuildSystem', () => {
     expect(out).toHaveLength(32);
   });
 
-  it('truncates only when even the short form does not fit', () => {
-    const out = formatBuildSystem({ name: 'vite', version: '1'.repeat(60) });
-    expect(out).toHaveLength(BUILD_METADATA_LIMITS.build_system_version);
+  it('leaves the value out when no form fits, rather than cutting a version mid-way', () => {
+    expect(formatBuildSystem({ name: 'vite', version: '1'.repeat(60) })).toBeUndefined();
+    expect(
+      formatBuildSystem({
+        name: 'turbopack',
+        version: `16.0.1-canary.${'9'.repeat(20)}`,
+        via: 'next',
+      }),
+    ).toBeUndefined();
   });
 });
 
@@ -72,9 +78,14 @@ describe('formatBuildSdk', () => {
     expect(formatBuildSdk({ name: 'nuxt', version: '4.1.0' }, '')).toBe('nuxt 4.1.0');
     expect(formatBuildSdk(undefined, undefined)).toBeUndefined();
   });
-  it('respects the 64-character cap', () => {
-    const out = formatBuildSdk({ name: 'next', version: '9'.repeat(80) }, '22.20.0');
-    expect(out).toHaveLength(BUILD_METADATA_LIMITS.build_sdk_version);
+  it('respects the 64-character cap by dropping a framework that does not fit, never cutting it', () => {
+    expect(formatBuildSdk({ name: 'next', version: '9'.repeat(80) }, '22.20.0')).toBe(
+      'node 22.20.0',
+    );
+    expect(formatBuildSdk({ name: 'next', version: '9'.repeat(80) }, '')).toBeUndefined();
+    const fits = formatBuildSdk({ name: 'next', version: '9'.repeat(40) }, '22.20.0');
+    expect(fits).toBe(`next ${'9'.repeat(40)}; node 22.20.0`);
+    expect(fits?.length).toBeLessThanOrEqual(BUILD_METADATA_LIMITS.build_sdk_version);
   });
 });
 
@@ -82,6 +93,20 @@ describe('runtime in build_sdk_version', () => {
   it('names the runtime it is given', () => {
     expect(formatBuildSdk(undefined, '1.3.0', 'bun')).toBe('bun 1.3.0');
   });
+  it('keeps an explicitly given Node version even on Bun', async () => {
+    Object.defineProperty(process.versions, 'bun', { value: '1.3.0', configurable: true });
+    try {
+      const metadata = await resolveBuildMetadata({
+        context: {},
+        nodeVersion: '22.20.0',
+        run: async () => ok(''),
+      });
+      expect(metadata?.build_sdk_version).toBe('node 22.20.0');
+    } finally {
+      delete (process.versions as Record<string, string | undefined>).bun;
+    }
+  });
+
   it('names Bun, not the Node version Bun claims, when running on Bun', async () => {
     const versions = process.versions as Record<string, string | undefined>;
     const saved = versions.bun;
@@ -201,8 +226,43 @@ describe('package version lookups', () => {
       JSON.stringify({ name: '@bugsee/fake', version: '3.2.1' }),
     );
     const url = pathToFileURL(join(root, 'dist', 'index.js')).href;
-    expect(ownPackageVersion('@bugsee/fake', url)).toBe('3.2.1');
-    expect(ownPackageVersion('@bugsee/other', url)).toBeUndefined();
+    expect(ownPackageVersion('@bugsee/fake', { url })).toBe('3.2.1');
+    expect(ownPackageVersion('@bugsee/other', { url })).toBeUndefined();
+  });
+
+  it('ownPackageVersion never throws without a location (the CommonJS build has no import.meta.url)', async () => {
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: '@bugsee/fake', version: '3.2.1' }),
+    );
+    expect(ownPackageVersion('@bugsee/fake', {})).toBeUndefined();
+    // ...and falls back to the directory the CommonJS build knows instead.
+    expect(ownPackageVersion('@bugsee/fake', { dir: root })).toBe('3.2.1');
+    expect(ownPackageVersion('@bugsee/fake', { url: 'not a file url', dir: root })).toBe('3.2.1');
+  });
+
+  it('works from a real CommonJS bundle, where esbuild leaves import.meta.url undefined', async () => {
+    const out = join(root, 'cjs');
+    await mkdir(out, { recursive: true });
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: '@bugsee/bundler-plugin-core', version: '4.5.6' }),
+    );
+    const { build } = await import('esbuild');
+    await build({
+      entryPoints: [join(import.meta.dirname, 'build-metadata.ts')],
+      outfile: join(out, 'bm.cjs'),
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      logLevel: 'silent',
+      external: ['node:*'],
+    });
+    const { createRequire } = await import('node:module');
+    const mod = createRequire(join(out, 'x.cjs'))(join(out, 'bm.cjs')) as {
+      ownPackageVersion: (name?: string) => string | undefined;
+    };
+    expect(mod.ownPackageVersion()).toBe('4.5.6');
   });
 
   it('ownPackageVersion defaults to this package, read from its manifest', () => {
