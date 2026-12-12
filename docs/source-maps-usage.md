@@ -119,8 +119,8 @@ version control) in your project root, as Sentry's plugin does with `.env.sentry
 
 > **Status: capture only.** The plugin records the commit and `dryRun` prints what it captured, but
 > **nothing is uploaded with it yet** — the delivery step is not built. Turning it on today costs two
-> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe; up to two more `git` reads, in parallel, only when the tree is dirty) per output
-> directory and changes nothing else.
+> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe; up to two more
+> `git` reads, in parallel, only when the tree is dirty) per output directory and changes nothing else.
 > See `docs/design/source-maps.md` §9.4.
 
 The plugin records which commit the build was made from. This exists for one reason: a source map that does
@@ -146,11 +146,12 @@ the reason is printed, naming the changed files (the first 10 plus a count) and 
 `BUGSEE_BUILD_COMMIT=<sha>` (or the `commit` option) and `allowDirtyCommit: true`. Untracked files are not
 counted — they change nothing about any committed file.
 
-**On CI, a dirty tree keeps the commit** when the SHA comes from the provider (`GITHUB_SHA`,
+**On GitHub Actions, GitLab CI and Bitbucket Pipelines, a dirty tree keeps the commit** when the SHA comes from the provider (`GITHUB_SHA`,
 `CI_COMMIT_SHA`, `BITBUCKET_COMMIT`) and equals the checked-out `HEAD`: CI builds often rewrite tracked
 files (env files, changelogs, version stamps) before bundling, and the SHA is still what the runner checked
 out. A warning lists the changed files. If the provider's SHA is not `HEAD`, or `HEAD` cannot be read, the
-commit is dropped as above. Local builds always drop.
+commit is dropped as above. Local builds, and CI systems the resolver does not recognise (Jenkins, CircleCI,
+Vercel, Buildkite and others, which fall back to `git`), are treated as local and always drop.
 
 Two consequences worth knowing, because they make the drop permanent rather than occasional on a local
 build (on CI with the provider's SHA equal to `HEAD` the commit is kept and only warned about):
@@ -166,7 +167,7 @@ The check covers the whole repository even when your build runs from a subdirect
 mtime (a fresh CI checkout, a restored build cache) does **not** count as a change — only real content
 differences do.
 
-**A known gap.** (A dirty CI tree is now checked against `HEAD`; a clean one is not.) The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
+**A known gap.** (On those three providers a dirty tree is checked against `HEAD`; a clean one is not.) The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
 provider's environment. If those are different commits (a checkout of an explicit `ref`, a PR merge commit
 vs the branch head), the tree reads clean and the recorded SHA still is not what was built.
 

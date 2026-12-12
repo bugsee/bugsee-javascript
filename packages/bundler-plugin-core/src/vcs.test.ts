@@ -894,6 +894,8 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
     expect(vcs).toEqual({ provider: 'github', branch: 'main' });
     expect(notices[0]).toContain('not the checked-out HEAD');
     expect(notices[0]).toContain('a.ts');
+    expect(notices[0]).toContain('BUGSEE_BUILD_COMMIT');
+    expect(notices[0]).toContain('allowDirtyCommit');
   });
 
   it('DROPS the SHA when HEAD cannot be read or its reader throws', async () => {
@@ -914,6 +916,8 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
       });
       expect(vcs?.commit_sha).toBeUndefined();
       expect(notices[0]).toContain('could not be compared');
+      expect(notices[0]).toContain('BUGSEE_BUILD_COMMIT');
+      expect(notices[0]).toContain('allowDirtyCommit');
     }
   });
 
@@ -1072,6 +1076,7 @@ describe('readHeadSha / listChangedFiles', () => {
 
   it('readHeadSha is undefined on non-zero exit, garbage output, a throw, or a hung git', async () => {
     expect(await readHeadSha('/r', ok('x', 128))).toBeUndefined();
+    expect(await readHeadSha('/r', ok('d'.repeat(40), 128))).toBeUndefined();
     expect(await readHeadSha('/r', ok('HEAD\n'))).toBeUndefined();
     expect(await readHeadSha('/r', boom)).toBeUndefined();
     expect(await readHeadSha('/r', () => new Promise(() => {}), 5)).toBeUndefined();
@@ -1081,9 +1086,9 @@ describe('readHeadSha / listChangedFiles', () => {
     const calls: string[][] = [];
     const spawn: SpawnFn = async (_c, argv) => {
       calls.push(argv);
-      return { code: 0, stdout: 'a b.ts\0dir/c.ts\0', stderr: '' };
+      return { code: 0, stdout: 'a b.ts\0dir/c.ts\0odd\nname.ts\0', stderr: '' };
     };
-    expect(await listChangedFiles('/r', spawn)).toEqual(['a b.ts', 'dir/c.ts']);
+    expect(await listChangedFiles('/r', spawn)).toEqual(['a b.ts', 'dir/c.ts', 'odd\nname.ts']);
     expect(calls[0]).toEqual([
       '-c',
       'diff.relative=false',
