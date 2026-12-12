@@ -1398,6 +1398,8 @@ describe('UiTracker sampleFrameRate (issue #396)', () => {
     w.frame();
     now = Number.NaN;
     expect(t.sampleFrameRate()).toBeUndefined();
+    now = Number.POSITIVE_INFINITY; // would otherwise rate as a measured 0
+    expect(t.sampleFrameRate()).toBeUndefined();
   });
 
   it('rates the frames of the partial window so far, without consuming it', () => {

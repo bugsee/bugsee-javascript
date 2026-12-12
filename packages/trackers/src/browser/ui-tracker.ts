@@ -830,7 +830,7 @@ export class UiTracker extends MultiKeyEmitterBase<UiStages> {
       return undefined;
     }
     const elapsed = now - this.#windowStart;
-    if (!(elapsed >= MIN_PARTIAL_WINDOW_MS)) return undefined;
+    if (!(elapsed >= MIN_PARTIAL_WINDOW_MS) || !Number.isFinite(elapsed)) return undefined;
     return Math.round(((this.#frames * 1000) / elapsed) * 10) / 10;
   }
 
