@@ -870,6 +870,34 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
     expect(vcs?.commit_sha).toBeUndefined();
   });
 
+  it('runs the HEAD and changed-files probes concurrently, not one after the other', async () => {
+    let started = 0;
+    const seenAtSettle: number[] = [];
+    let release!: () => void;
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const arrive = async <T>(value: T): Promise<T> => {
+      started += 1;
+      if (started === 2) {
+        release();
+      }
+      // Settles only once BOTH probes have started: serial execution would never get there.
+      await Promise.race([both, new Promise((r) => setTimeout(r, 200))]);
+      seenAtSettle.push(started);
+      return value;
+    };
+    await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: ci().run,
+      checkDirty: dirty,
+      readHead: () => arrive<string | undefined>(sha),
+      listChanged: () => arrive<string[] | undefined>(['x']),
+    });
+    // Concurrent: each probe settles after both had started. Serial: the first settles having seen 1.
+    expect(seenAtSettle).toEqual([2, 2]);
+  });
+
   it('does not throw on a non-string commit_sha from a misbehaving resolver', async () => {
     const vcs = await resolveVcsMetadata({
       projectRoot: '/p',

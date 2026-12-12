@@ -778,7 +778,8 @@ slice because each needs a product decision.
    yet because it would also drop the SHA in legitimate setups that build a different ref on purpose.
    **Recommend adding it, defaulting to drop-on-mismatch, once delivery lands.**
    *Partly addressed (D12):* when the tree is dirty and the SHA came from the CI provider, the SHA is
-   compared with `HEAD` and dropped on mismatch. A CLEAN tree with a mismatching SHA is still not checked.
+   compared with `HEAD` and dropped on mismatch (the trade-off warned about above: a dirty CI build of a
+   different ref on purpose loses the SHA; `BUGSEE_BUILD_COMMIT` is the way out). A CLEAN tree with a mismatching SHA is still not checked.
 3. **Collection is serialized ahead of the upload** (`resolve.ts`), adding up to `VCS_TIMEOUT_MS` +
    `DIRTY_TIMEOUT_MS` = 25 s worst case (35 s on a dirty tree: D12 adds one more `DIRTY_TIMEOUT_MS` for the parallel changed-files / `HEAD` probes) before the upload's own budget starts. Sequential rather than
    concurrent because the delivery step will need the value *before* `debug-files upload` runs. It runs

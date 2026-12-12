@@ -167,9 +167,11 @@ The check covers the whole repository even when your build runs from a subdirect
 mtime (a fresh CI checkout, a restored build cache) does **not** count as a change — only real content
 differences do.
 
-**A known gap.** (On those three providers a dirty tree is checked against `HEAD`; a clean one is not.) The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
+**A known gap.** The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
 provider's environment. If those are different commits (a checkout of an explicit `ref`, a PR merge commit
-vs the branch head), the tree reads clean and the recorded SHA still is not what was built.
+vs the branch head), the tree reads clean and the recorded SHA still is not what was built. (Only on
+GitHub Actions, GitLab CI and Bitbucket Pipelines, and only when the tree is dirty, is the SHA compared
+with `HEAD`; a dirty build of a different ref there loses the SHA.)
 
 **Overriding.** A build made from an artifact rather than a checkout has no working tree to inspect; pass
 `commit` (or set `BUGSEE_BUILD_COMMIT`) with the SHA. An explicit value skips the dirty check. It must be
