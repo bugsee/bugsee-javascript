@@ -150,7 +150,7 @@ counted — they change nothing about any committed file.
 `CI_COMMIT_SHA`, `BITBUCKET_COMMIT`) and equals the checked-out `HEAD`: CI builds often rewrite tracked
 files (env files, changelogs, version stamps) before bundling, and the SHA is still what the runner checked
 out. A warning lists the changed files. If the provider's SHA is not `HEAD`, or `HEAD` cannot be read, the
-commit is dropped as above. Local builds, and CI systems the resolver does not recognise (Jenkins, CircleCI,
+commit is dropped as above. Bitbucket pull-request pipelines check out a merge of the source and destination branches while `BITBUCKET_COMMIT` is the source commit, so there a dirty build normally drops the commit (use `BUGSEE_BUILD_COMMIT` if you want it recorded). Local builds, and CI systems the resolver does not recognise (Jenkins, CircleCI,
 Buildkite and others, which fall back to `git`), are treated as local: a dirty tree drops the commit.
 
 Two consequences worth knowing, because they make the drop permanent rather than occasional on a local

@@ -371,7 +371,8 @@ export async function resolveVcsMetadata(
           `the working tree has uncommitted changes to tracked files (${changed}), but the commit ` +
             'comes from the CI provider and matches the checked-out HEAD, so it was recorded anyway. ' +
             'The original source shown for a crash frame may differ in the changed files. ' +
-            'Pass allowDirtyCommit: true to silence this, or commit the generated files.',
+            'Commit the generated files to avoid this, or pass allowDirtyCommit: true to skip the dirty-tree ' +
+            'check entirely (which also skips the check that the commit is the checked-out HEAD).',
         );
       } else {
         delete metadata.commit_sha;

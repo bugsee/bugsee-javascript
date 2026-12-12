@@ -851,6 +851,7 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
     expect(notices[0]).toContain('recorded anyway');
     expect(notices[0]).toContain('comes from the CI provider and matches the checked-out HEAD');
     expect(notices[0]).toContain('may differ in the changed files');
+    expect(notices[0]).toContain('also skips the check that the commit is the checked-out HEAD');
   });
 
   it('matches HEAD case-insensitively and by abbreviation', async () => {
@@ -1011,6 +1012,19 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
       run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: '1234567' })).run,
       checkDirty: dirty,
       readHead: headIs(`ab${'1234567'}${'0'.repeat(31)}`),
+      listChanged: files('x'),
+    });
+    expect(vcs?.commit_sha).toBeUndefined();
+  });
+
+  it('DROPS a full CI SHA that shares only a 7-character prefix with HEAD', async () => {
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(
+        JSON.stringify({ provider: 'github', commit_sha: `${'a'.repeat(7)}${'f'.repeat(33)}` }),
+      ).run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
       listChanged: files('x'),
     });
     expect(vcs?.commit_sha).toBeUndefined();
