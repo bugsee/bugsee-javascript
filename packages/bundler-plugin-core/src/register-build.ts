@@ -20,9 +20,9 @@ import { collectDebugIds as defaultCollectDebugIds } from './debug-ids';
 import {
   type CollectDependenciesInput,
   type CollectDependenciesResult,
-  collectBuildDependencies as defaultCollectBuildDependencies,
   type DependenciesSummary,
   type DependencyScope,
+  collectBuildDependencies as defaultCollectBuildDependencies,
 } from './deps';
 import type { RunFn } from './orchestrate';
 import { type EnvRecord, runBugseeCli } from './run-cli';
@@ -208,7 +208,13 @@ export async function registerJsBuild(
     await writeFile(payloadPath, JSON.stringify(payload));
 
     const run = options.run ?? runBugseeCli;
-    const base = ['upload', 'build', '--payload-json', payloadPath, ...(dryRun ? ['--dry-run'] : [])];
+    const base = [
+      'upload',
+      'build',
+      '--payload-json',
+      payloadPath,
+      ...(dryRun ? ['--dry-run'] : []),
+    ];
     const cli = { token: options.appToken, endpoint: options.endpoint };
 
     // The dependency list rides the registration, but it is a side feature: whatever goes wrong with it, the
@@ -229,7 +235,9 @@ export async function registerJsBuild(
       if (!/--deps|unexpected argument/i.test(String(error))) {
         throw error;
       }
-      notice('the installed bugsee-cli does not support --deps; the build is registered without its dependency list. Update @bugsee/cli.');
+      notice(
+        'the installed bugsee-cli does not support --deps; the build is registered without its dependency list. Update @bugsee/cli.',
+      );
       await writeFile(payloadPath, JSON.stringify(payload));
       await run(base, cli);
       return { registered: true, dryRun, payload };
