@@ -6,6 +6,10 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-12 — Next.js webpack registers builds as `production`, like Turbopack (#406)
+
+`withBugsee`'s webpack path passed the compilation kind (`client`/`server`/`edge`) as the build configuration, so webpack builds registered as `build_configuration` `client`/`server` while Turbopack registered `production`. Both bundlers now register ONCE per `next build` under `production` (`webpack-plugin.ts`); the count was already one (client, or server when browser maps are off). **Upgrade note:** an existing Next.js-webpack app starts a NEW build lineup (`production` instead of `client`/`server`), so its first post-upgrade build has no size/dependency baseline to diff against. `@bugsee/nextjs-e2e` asserts the registered count and configuration for webpack and Turbopack on Next 15 and 16. Open: webpack can still register zero times where Turbopack registers once in three failure paths (#411).
+
 ## 2026-12-12 — lag / idle / fps reach the recording boundaries honestly (#396, BWD-91)
 
 Production report BWD-91 showed `main_thread_lag_ms`, `main_thread_idle_ms` and `fps` starting ~1 s after recording start and ending ~0.87 s before it (the pre-crash stretch), because each emitted only on the 1 s tracker tick. Per-trace decisions (nothing invented, "absence, never 0", visible pages only):
