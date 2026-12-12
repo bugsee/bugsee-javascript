@@ -67,10 +67,12 @@ function describe(component: BuildComponent | undefined): string | undefined {
     : `${component.name} ${version}`;
 }
 
-/** The first candidate that fits `max`: the longer, more explicit form degrades to a shorter one. */
+/**
+ * The first candidate that fits `max`: the longer, more explicit form degrades to a shorter one. A version is
+ * never cut mid-way (that would be a value nobody reported): when nothing fits, it is left out.
+ */
 function fit(candidates: Array<string | undefined>, max: number): string | undefined {
-  const known = candidates.filter((c): c is string => c !== undefined);
-  return known.find((c) => c.length <= max) ?? known[known.length - 1]?.slice(0, max);
+  return candidates.find((c): c is string => c !== undefined && c.length <= max);
 }
 
 /** `<bundler> <version>`; a bundler shipped inside a framework falls back to `<bundler> <framework version>` when long. */
@@ -87,13 +89,16 @@ export function formatBuildSdk(
   nodeVersion: string | undefined,
   runtime = 'node',
 ): string | undefined {
-  const parts = [
-    describe(framework),
-    present(nodeVersion) ? `${runtime} ${nodeVersion.trim()}` : undefined,
-  ].filter((part): part is string => part !== undefined);
-  return parts.length === 0
-    ? undefined
-    : parts.join('; ').slice(0, BUILD_METADATA_LIMITS.build_sdk_version);
+  const runtimePart = present(nodeVersion) ? `${runtime} ${nodeVersion.trim()}` : undefined;
+  const frameworkPart = describe(framework);
+  // Whole parts only: a framework that does not fit is dropped, leaving the runtime.
+  return fit(
+    [
+      [frameworkPart, runtimePart].filter((part) => part !== undefined).join('; ') || undefined,
+      runtimePart,
+    ],
+    BUILD_METADATA_LIMITS.build_sdk_version,
+  );
 }
 
 /** The CI-aware machine label from `bugsee-cli build-env machine-label`; undefined when it cannot be had. */
@@ -141,9 +146,7 @@ export async function resolveBuildMetadata(
       : formatBuildSdk(context.framework, options.nodeVersion ?? process.versions.node);
   const metadata: BuildMetadata = {
     ...(machine !== undefined ? { machine } : {}),
-    ...(present(pluginVersion)
-      ? { plugin_version: pluginVersion.trim().slice(0, BUILD_METADATA_LIMITS.plugin_version) }
-      : {}),
+    ...(present(pluginVersion) ? { plugin_version: pluginVersion.trim() } : {}),
     ...(buildSystem !== undefined ? { build_system_version: buildSystem } : {}),
     ...(sdk !== undefined ? { build_sdk_version: sdk } : {}),
   };
@@ -176,19 +179,27 @@ export function installedPackageVersion(pkg: string, from: string): string | und
 }
 
 /**
- * The version of a package from the nearest manifest ABOVE `fromUrl` — an `import.meta.url`. With the defaults, this
- * very package; an integration passes its own name and `import.meta.url`, so the version is the one that RAN. It
- * walks up because the file sits in `src/` in the monorepo and in `dist/` once built.
+ * The version of a package from the nearest manifest ABOVE the calling module. Give it that module's `{ url: import.meta.url,
+ * dir: __dirname }` (the CommonJS build, where esbuild turns `import.meta.url` into `undefined`, has only the latter). With the
+ * defaults, this very package. It walks up because the file sits in `src/` in the monorepo and in `dist/` once built.
+ * Never throws: with no location, or no manifest, the version is unknown.
  */
 export function ownPackageVersion(
   name = '@bugsee/bundler-plugin-core',
-  fromUrl: string = import.meta.url,
+  location: { url?: string; dir?: string } = {
+    url: import.meta.url,
+    dir: typeof __dirname === 'string' ? __dirname : undefined,
+  },
 ): string | undefined {
-  for (
-    let dir = dirname(fileURLToPath(fromUrl)), depth = 0;
-    depth < 5;
-    dir = dirname(dir), depth += 1
-  ) {
+  let start: string | undefined = location.dir;
+  try {
+    if (location.url !== undefined) {
+      start = dirname(fileURLToPath(location.url));
+    }
+  } catch {
+    // Not a file URL: the directory is all there is.
+  }
+  for (let dir = start, depth = 0; dir !== undefined && depth < 5; dir = dirname(dir), depth += 1) {
     try {
       const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
         name?: string;

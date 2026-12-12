@@ -135,7 +135,12 @@ export async function uploadAngularSourcemaps(
       name: 'angular',
       version: installedPackageVersion('@angular/core', cwd),
     },
-    pluginVersion: options.pluginVersion ?? ownPackageVersion('@bugsee/angular', import.meta.url),
+    pluginVersion:
+      options.pluginVersion ??
+      ownPackageVersion('@bugsee/angular', {
+        url: import.meta.url,
+        dir: typeof __dirname === 'string' ? __dirname : undefined,
+      }),
   };
 
   if (!resolved.enabled) {

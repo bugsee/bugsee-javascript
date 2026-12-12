@@ -65,7 +65,12 @@ export function resolveServerSourceMaps(
     // Build provenance (`build_metadata`): the Nuxt this ran under and the @bugsee/nuxt that drove it. Nitro
     // states no version of its own, so the build system is left out rather than guessed.
     framework: given.framework ?? { name: 'nuxt', version: nuxtVersion },
-    pluginVersion: given.pluginVersion ?? ownPackageVersion('@bugsee/nuxt', import.meta.url),
+    pluginVersion:
+      given.pluginVersion ??
+      ownPackageVersion('@bugsee/nuxt', {
+        url: import.meta.url,
+        dir: typeof __dirname === 'string' ? __dirname : undefined,
+      }),
   };
 }
 
