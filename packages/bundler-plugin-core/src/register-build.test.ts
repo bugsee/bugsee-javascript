@@ -390,6 +390,7 @@ describe('registerJsBuild', () => {
       );
       await registerJsBuild(base({ collectDependencies }));
       expect(collectDependencies).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(2);
       for (const call of calls) {
         expect(call.args).not.toContain('--deps');
         expect(call.payload).not.toHaveProperty('dependencies_summary');
