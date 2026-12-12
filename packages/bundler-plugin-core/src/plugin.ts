@@ -12,7 +12,7 @@ import {
   UNBAKEABLE_IDENTITY,
 } from './app-identity';
 import { bakeIdentity, type ParseChunk } from './bake-identity';
-import type { BuildComponent } from './build-metadata';
+import { type BuildComponent, detectViteFramework } from './build-metadata';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
 import type { BundlerBuildContext } from './register-build';
 import {
@@ -754,8 +754,20 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
        * `NODE_ENV === 'production'` after that. A mode-name check would skip every staging release.
        * The mode is still what names the configuration.
        */
-      configResolved(config: { isProduction: boolean; mode: string }) {
-        viteBuild = { isProduction: config.isProduction, configuration: config.mode };
+      configResolved(config: {
+        isProduction: boolean;
+        mode: string;
+        root?: string;
+        plugins?: ReadonlyArray<{ name?: unknown }>;
+      }) {
+        const framework = detectViteFramework(config.plugins, config.root);
+        viteBuild = {
+          isProduction: config.isProduction,
+          configuration: config.mode,
+          // SvelteKit, Astro, Remix / React Router and Nuxt's browser build have no hook of their own: the plugin
+          // list of the resolved config is how they are recognised. An integration's explicit framework wins.
+          ...(framework !== undefined ? { framework } : {}),
+        };
       },
       buildStart(this: PluginMetaLike | undefined) {
         announced.clear();

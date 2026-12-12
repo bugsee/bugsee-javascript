@@ -224,3 +224,40 @@ export function ownPackageVersion(
   }
   return undefined;
 }
+
+/** A framework that registers through a plain Vite plugin: its plugin names, and the package whose version it is. */
+const VITE_FRAMEWORKS: Array<{ name: string; pkg: string; owns: (plugin: string) => boolean }> = [
+  { name: 'sveltekit', pkg: '@sveltejs/kit', owns: (p) => p.startsWith('vite-plugin-sveltekit-') },
+  { name: 'astro', pkg: 'astro', owns: (p) => p === 'astro' || p.startsWith('astro:') },
+  { name: 'nuxt', pkg: 'nuxt', owns: (p) => p.startsWith('nuxt:') },
+  {
+    name: 'react-router',
+    pkg: '@react-router/dev',
+    owns: (p) => p === 'react-router' || p.startsWith('react-router:'),
+  },
+  {
+    name: 'remix',
+    pkg: '@remix-run/dev',
+    owns: (p) =>
+      ['remix', 'remix-dot-server', 'remix-route-exports', 'remix-virtual-modules'].includes(p),
+  },
+];
+
+/**
+ * The meta-framework behind a Vite build, from the plugin names in the RESOLVED config (each framework registers
+ * its own, the evidence that it drove this build) and the version installed for the project at `root`. Evidence-based:
+ * undefined when no framework, more than one, or no installed version is found, never a guess.
+ */
+export function detectViteFramework(
+  plugins: ReadonlyArray<{ name?: unknown }> | undefined,
+  root: string | undefined,
+): BuildComponent | undefined {
+  if (root === undefined) {
+    return undefined;
+  }
+  const names = (plugins ?? []).flatMap((p) => (typeof p?.name === 'string' ? [p.name] : []));
+  const found = VITE_FRAMEWORKS.filter((f) => names.some(f.owns));
+  const only = found.length === 1 ? found[0] : undefined;
+  const version = only === undefined ? undefined : installedPackageVersion(only.pkg, root);
+  return only !== undefined && version !== undefined ? { name: only.name, version } : undefined;
+}
