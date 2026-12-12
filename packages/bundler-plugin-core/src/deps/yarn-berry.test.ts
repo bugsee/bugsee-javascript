@@ -259,6 +259,76 @@ describe('parseYarnBerryLockfile', () => {
     expect(ambiguous.resolveDirect('', 'x', 'npm:^3')).toBeUndefined();
   });
 
+  it('a patched package is locked beside its base and counts as one package for an overridden range', () => {
+    const parsed = parseYarnBerryLockfile(`__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    hm: "npm:1.2.1"
+  languageName: unknown
+  linkType: soft
+
+"hm@npm:1.2.1":
+  version: 1.2.1
+  resolution: "hm@npm:1.2.1"
+  dependencies:
+    ms: "npm:^2.0.0"
+  languageName: node
+  linkType: hard
+
+"ms@npm:2.1.3":
+  version: 2.1.3
+  resolution: "ms@npm:2.1.3"
+  languageName: node
+  linkType: hard
+
+"ms@patch:ms@npm%3A2.1.3#~/.yarn/patches/ms.patch::version=2.1.3&hash=aa":
+  version: 2.1.3
+  resolution: "ms@patch:ms@npm%3A2.1.3#~/.yarn/patches/ms.patch::version=2.1.3&hash=aa"
+  languageName: node
+  linkType: hard
+`);
+    const hm = parsed.nodes.get(parsed.resolveDirect('', 'hm', 'npm:1.2.1') as string);
+    expect(hm?.edges.map((e) => parsed.nodes.get(e.target)?.name)).toEqual(['ms']);
+    expect(hm?.edges[0]?.target).toContain('@patch:');
+  });
+
+  it('a patch only merges with ITS base: another version of the package keeps the range ambiguous', () => {
+    const parsed = parseYarnBerryLockfile(`__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    ms: "npm:^9"
+  languageName: unknown
+  linkType: soft
+
+"ms@npm:1.0.0":
+  version: 1.0.0
+  resolution: "ms@npm:1.0.0"
+  languageName: node
+  linkType: hard
+
+"ms@npm:2.1.3":
+  version: 2.1.3
+  resolution: "ms@npm:2.1.3"
+  languageName: node
+  linkType: hard
+
+"ms@patch:ms@npm%3A2.1.3#~/p.patch::version=2.1.3&hash=aa":
+  version: 2.1.3
+  resolution: "ms@patch:ms@npm%3A2.1.3#~/p.patch::version=2.1.3&hash=aa"
+  languageName: node
+  linkType: hard
+`);
+    expect(parsed.resolveDirect('', 'ms', 'npm:^9')).toBeUndefined();
+  });
+
   describe("with the workspaces' manifests, a workspace's dependencies are told apart from its devDependencies", () => {
     const workspaces: WorkspacePackage[] = [
       {

@@ -141,8 +141,19 @@ export function parseYarnBerryLockfile(
     }
     // `resolutions` rewrites a descriptor: the lockfile keeps only the overriding one while the dependents still
     // record the range they asked for. When the package is locked exactly once, that one is what they got.
-    const only = byName.get(name);
-    return overridable && only?.size === 1 ? [...only][0] : undefined;
+    const candidates = overridable ? [...(byName.get(name) ?? [])] : [];
+    // Berry locks a patched package NEXT TO its base (`ms@patch:ms@npm%3A2.1.3#…` and `ms@npm:2.1.3`): that is one
+    // package to a dependent, and the patched one is what is installed.
+    const patched = candidates.filter((key) => key.startsWith(`${name}@patch:`));
+    const distinct = candidates.filter(
+      (key) =>
+        !patched.some(
+          (p) =>
+            (nodes.get(p) as LockNode).version === (nodes.get(key) as LockNode).version &&
+            p !== key,
+        ),
+    );
+    return distinct.length === 1 ? distinct[0] : undefined;
   };
 
   const manifestByDir = new Map(workspaces.map((ws) => [ws.dir, ws.manifest]));
