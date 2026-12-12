@@ -174,7 +174,7 @@ export function collectDependencies(
     const tag =
       node.kind === 'workspace' || node.kind === 'link'
         ? node.key
-        : (node.version ?? gitCommit(node.url ?? '') ?? '');
+        : ((node.kind === 'git' ? gitCommit(node.url ?? '') : undefined) ?? node.version ?? '');
     let id = (perBase.get(base) ?? 0) > 1 && tag !== '' ? `${base}@${tag}` : base;
     // Two sources of one name can still agree on the version (a registry foo@1.0.0 and a git foo at 1.0.0).
     for (let n = 2; takenIds.has(id); n += 1) {

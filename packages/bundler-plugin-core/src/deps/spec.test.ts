@@ -91,7 +91,7 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
       'ssh://git:SE/CRET@h/o/r',
       'C:/SECRET@h/x',
       '\u{fc}:SECRET@h\u{f6}st/x',
-    ].map((r) => r.replace('\\u{fc}', '\u00fc').replace('\\u{f6}', '\u00f6'))) {
+    ]) {
       const out = san(raw) as string;
       for (const frag of ['SECRET', 'CRET', 'ER@', 'user:', 'SE/', 'SE?', 'SE#', '12?']) {
         expect(out, `${raw} -> ${out} leaks ${frag}`).not.toContain(frag);

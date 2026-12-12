@@ -350,24 +350,29 @@ describe('collectDependencies', () => {
   });
 
   it('copies of one git source that differ only in credentials are ONE entry', () => {
+    const git = (token: string) => ({
+      name: 'shared',
+      version: '1.0.0',
+      kind: 'git' as const,
+      url: `git+https://u:${token}@h/o/r.git#abc1234`,
+    });
     const l = lock(
       {
-        a: {
-          name: 'shared',
-          version: '1.0.0',
-          kind: 'git',
-          url: 'git+https://u:one@h/o/r.git#abc1234',
+        top: {
+          name: 'top',
+          version: '1',
+          edges: [
+            ['prod', 'a'],
+            ['prod', 'b'],
+          ],
         },
-        b: {
-          name: 'shared',
-          version: '1.0.0',
-          kind: 'git',
-          url: 'git+https://u:two@h/o/r.git#abc1234',
-        },
+        a: git('one'),
+        b: git('two'),
       },
-      (name) => ({ shared: 'a' })[name],
+      (name) => ({ top: 'top' })[name],
     );
-    const { entries } = collectDependencies(l, '', { dependencies: { shared: '1' } }, RUNTIME);
+    const { entries } = collectDependencies(l, '', { dependencies: { top: '1' } }, RUNTIME);
+    // both copies are reached, and merge: the same repository at the same commit
     expect(entries.filter((e) => e.name === 'shared')).toHaveLength(1);
   });
 

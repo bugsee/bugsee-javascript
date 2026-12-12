@@ -19,7 +19,7 @@ import {
   type NodeKind,
   type ParsedLockfile,
 } from './model';
-import { posixDir } from './spec';
+import { posixDir, redactUrl } from './spec';
 
 type Rec = Record<string, unknown>;
 
@@ -186,7 +186,8 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
     const { name: keyName, ref } = canon(rawKey);
     const source = isSourceRef(ref);
     const resolution = isRec(meta.resolution) ? meta.resolution : undefined;
-    const name = str(meta.name) ?? keyName ?? ref;
+    // A source key (a credentialed URL in an old lockfile) is never a name: sanitise it if nothing better exists.
+    const name = str(meta.name) ?? keyName ?? (source ? (redactUrl(ref) ?? 'unknown') : ref);
     const version = str(meta.version) ?? (source ? undefined : stripSuffix(ref));
     const kind: NodeKind = source ? kindOfSource(ref, resolution) : 'registry';
     const url = kind === 'git' ? (str(resolution?.tarball) ?? ref) : undefined;
