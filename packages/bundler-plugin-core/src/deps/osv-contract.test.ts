@@ -31,7 +31,10 @@ function workerQuery(dep: Record<string, unknown>): OsvQuery | undefined {
   if (typeof name !== 'string' || name === '' || typeof version !== 'string' || version === '') {
     return undefined;
   }
-  const ecosystem = typeof dep.ecosystem === 'string' ? ({ npm: 'npm' } as Record<string, string>)[dep.ecosystem.toLowerCase()] : undefined;
+  const ecosystem =
+    typeof dep.ecosystem === 'string'
+      ? ({ npm: 'npm' } as Record<string, string>)[dep.ecosystem.toLowerCase()]
+      : undefined;
   if (ecosystem === undefined) {
     return undefined;
   }
@@ -43,24 +46,46 @@ const FIXTURES = join(__dirname, '../../test/fixtures/lockfiles');
 describe('what the worker queries OSV with', () => {
   it('an unscoped package is queried by its name and exact version', () => {
     const entry: DependencyEntry = {
-      id: 'library::debug', group: '', name: 'debug', version: '4.3.4', direct: true, type: 'library', ecosystem: 'npm',
+      id: 'library::debug',
+      group: '',
+      name: 'debug',
+      version: '4.3.4',
+      direct: true,
+      type: 'library',
+      ecosystem: 'npm',
     };
-    expect(workerQuery({ ...entry })).toEqual({ package: { name: 'debug', ecosystem: 'npm' }, version: '4.3.4' });
+    expect(workerQuery({ ...entry })).toEqual({
+      package: { name: 'debug', ecosystem: 'npm' },
+      version: '4.3.4',
+    });
   });
 
   it('a scoped package is queried by its FULL name, scope included (@sindresorhus/is, as @angular/core would be)', async () => {
-    const result = await collectBuildDependencies({ from: join(FIXTURES, 'npm11-single'), scope: 'runtime', maxCount: 5000, env: {} });
+    const result = await collectBuildDependencies({
+      from: join(FIXTURES, 'npm11-single'),
+      scope: 'runtime',
+      maxCount: 5000,
+      env: {},
+    });
     if (!result.collected) {
       throw new Error(result.reason);
     }
     const scoped = result.payload.sidecar.dependencies.find((e) => e.name === '@sindresorhus/is');
     expect(scoped).toMatchObject({ group: '', name: '@sindresorhus/is' });
-    expect(workerQuery({ ...scoped })).toEqual({ package: { name: '@sindresorhus/is', ecosystem: 'npm' }, version: '4.6.0' });
+    expect(workerQuery({ ...scoped })).toEqual({
+      package: { name: '@sindresorhus/is', ecosystem: 'npm' },
+      version: '4.6.0',
+    });
   });
 
   it('every lockfile kind yields the same OSV queries for the registry packages', async () => {
     const queries = async (dir: string, sub = '') => {
-      const result = await collectBuildDependencies({ from: join(FIXTURES, dir, sub), scope: 'runtime', maxCount: 5000, env: {} });
+      const result = await collectBuildDependencies({
+        from: join(FIXTURES, dir, sub),
+        scope: 'runtime',
+        maxCount: 5000,
+        env: {},
+      });
       if (!result.collected) {
         throw new Error(`${dir}: ${result.reason}`);
       }
@@ -82,15 +107,30 @@ describe('what the worker queries OSV with', () => {
       'npm:use-sync-external-store@1.2.0',
     ];
     for (const dir of [
-      'npm6-single', 'npm7-single', 'npm11-single', 'npm11-shrinkwrap', 'pnpm7-single', 'pnpm8-single', 'pnpm9-single', 'pnpm10-single',
-      'yarn1-single', 'yarn3-single', 'yarn4-single', 'bun-single',
+      'npm6-single',
+      'npm7-single',
+      'npm11-single',
+      'npm11-shrinkwrap',
+      'pnpm7-single',
+      'pnpm8-single',
+      'pnpm9-single',
+      'pnpm10-single',
+      'yarn1-single',
+      'yarn3-single',
+      'yarn4-single',
+      'bun-single',
     ]) {
       expect(await queries(dir), dir).toEqual(expected);
     }
   });
 
   it('git, file and project entries are never queried (no ecosystem, or not a library)', async () => {
-    const result = await collectBuildDependencies({ from: join(FIXTURES, 'pnpm9-mono', 'packages/app'), scope: 'runtime', maxCount: 5000, env: {} });
+    const result = await collectBuildDependencies({
+      from: join(FIXTURES, 'pnpm9-mono', 'packages/app'),
+      scope: 'runtime',
+      maxCount: 5000,
+      env: {},
+    });
     if (!result.collected) {
       throw new Error(result.reason);
     }
@@ -102,7 +142,12 @@ describe('what the worker queries OSV with', () => {
   });
 
   it('the diff identity (type, group, name) is the id prefix, and group is never set for npm', async () => {
-    const result = await collectBuildDependencies({ from: join(FIXTURES, 'npm11-single'), scope: 'runtime', maxCount: 5000, env: {} });
+    const result = await collectBuildDependencies({
+      from: join(FIXTURES, 'npm11-single'),
+      scope: 'runtime',
+      maxCount: 5000,
+      env: {},
+    });
     if (!result.collected) {
       throw new Error(result.reason);
     }

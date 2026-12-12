@@ -2,10 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { collectDependencies } from './collect';
 import type { EdgeKind, LockNode, Manifest, NodeKind, ParsedLockfile } from './model';
 
-type Spec = { name: string; version?: string; kind?: NodeKind; url?: string; edges?: Array<[EdgeKind, string]> };
+type Spec = {
+  name: string;
+  version?: string;
+  kind?: NodeKind;
+  url?: string;
+  edges?: Array<[EdgeKind, string]>;
+};
 
 /** A lockfile built from specs keyed by node key; every manifest dependency resolves by name to the node `name@*`. */
-function lock(specs: Record<string, Spec>, resolve?: (name: string) => string | undefined): ParsedLockfile {
+function lock(
+  specs: Record<string, Spec>,
+  resolve?: (name: string) => string | undefined,
+): ParsedLockfile {
   const nodes = new Map<string, LockNode>();
   for (const [key, spec] of Object.entries(specs)) {
     nodes.set(key, {
@@ -17,14 +26,23 @@ function lock(specs: Record<string, Spec>, resolve?: (name: string) => string | 
       edges: (spec.edges ?? []).map(([kind, target]) => ({ kind, target })),
     });
   }
-  return { manager: 'npm', nodes, resolveDirect: (_dir, name) => (resolve ? resolve(name) : (nodes.has(name) ? name : undefined)) };
+  return {
+    manager: 'npm',
+    nodes,
+    resolveDirect: (_dir, name) => (resolve ? resolve(name) : nodes.has(name) ? name : undefined),
+  };
 }
 
 const RUNTIME = { scope: 'runtime', maxCount: 5000 } as const;
 
 describe('collectDependencies', () => {
   it('direct dependencies come from the manifest, with the section they were declared in', () => {
-    const l = lock({ a: { name: 'a', version: '1.0.0' }, b: { name: 'b', version: '2.0.0' }, c: { name: 'c', version: '3.0.0' }, d: { name: 'd', version: '4.0.0' } });
+    const l = lock({
+      a: { name: 'a', version: '1.0.0' },
+      b: { name: 'b', version: '2.0.0' },
+      c: { name: 'c', version: '3.0.0' },
+      d: { name: 'd', version: '4.0.0' },
+    });
     const manifest: Manifest = {
       dependencies: { a: '^1' },
       optionalDependencies: { b: '^2' },
@@ -44,20 +62,38 @@ describe('collectDependencies', () => {
 
   it('a package declared in several sections keeps the most runtime one; an unresolved one is dropped', () => {
     const l = lock({ a: { name: 'a', version: '1' } });
-    const { entries } = collectDependencies(l, '', { devDependencies: { a: '1', ghost: '1' }, peerDependencies: { a: '1' } }, { scope: 'all', maxCount: 9 });
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { devDependencies: { a: '1', ghost: '1' }, peerDependencies: { a: '1' } },
+      { scope: 'all', maxCount: 9 },
+    );
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ name: 'a', scope: 'peerDependencies' });
   });
 
   it('ignores malformed manifest sections and ranges', () => {
     const l = lock({ a: { name: 'a', version: '1' } });
-    const manifest = { dependencies: { a: 1, b: '1' }, optionalDependencies: null, peerDependencies: 'x' } as unknown as Manifest;
+    const manifest = {
+      dependencies: { a: 1, b: '1' },
+      optionalDependencies: null,
+      peerDependencies: 'x',
+    } as unknown as Manifest;
     expect(collectDependencies(l, '', manifest, RUNTIME).entries).toEqual([]);
   });
 
   it('transitives are what the direct deps reach; dev edges only count in `all`; parents are collected', () => {
     const l = lock({
-      app: { name: 'app', version: '1', edges: [['prod', 'x'], ['dev', 'devtool'], ['optional', 'y'], ['peer', 'p']] },
+      app: {
+        name: 'app',
+        version: '1',
+        edges: [
+          ['prod', 'x'],
+          ['dev', 'devtool'],
+          ['optional', 'y'],
+          ['peer', 'p'],
+        ],
+      },
       x: { name: 'x', version: '1', edges: [['prod', 'y']] },
       y: { name: 'y', version: '1' },
       p: { name: 'p', version: '1' },
@@ -71,14 +107,27 @@ describe('collectDependencies', () => {
       ['x', false, ['library::app']],
       ['y', false, ['library::app', 'library::x']],
     ]);
-    const all = collectDependencies(l, '', { dependencies: { app: '1' } }, { scope: 'all', maxCount: 99 }).entries;
+    const all = collectDependencies(
+      l,
+      '',
+      { dependencies: { app: '1' } },
+      { scope: 'all', maxCount: 99 },
+    ).entries;
     expect(all.map((e) => e.name)).toContain('devtool');
     expect(all.map((e) => e.name)).not.toContain('unrelated');
   });
 
   it('survives cycles, self edges and edges to missing nodes', () => {
     const l = lock({
-      a: { name: 'a', version: '1', edges: [['prod', 'b'], ['prod', 'a'], ['prod', 'gone']] },
+      a: {
+        name: 'a',
+        version: '1',
+        edges: [
+          ['prod', 'b'],
+          ['prod', 'a'],
+          ['prod', 'gone'],
+        ],
+      },
       b: { name: 'b', version: '1', edges: [['prod', 'a']] },
     });
     const { entries } = collectDependencies(l, '', { dependencies: { a: '1' } }, RUNTIME);
@@ -89,18 +138,33 @@ describe('collectDependencies', () => {
   });
 
   it('a resolved key with no node is skipped; the same node reached twice is listed once', () => {
-    const l = lock({ a: { name: 'a', version: '1' } }, (name) => (name === 'ghost' ? 'missing-key' : 'a'));
-    const { entries } = collectDependencies(l, '', { dependencies: { ghost: '1', twice: '1', again: '1' } }, RUNTIME);
+    const l = lock({ a: { name: 'a', version: '1' } }, (name) =>
+      name === 'ghost' ? 'missing-key' : 'a',
+    );
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { dependencies: { ghost: '1', twice: '1', again: '1' } },
+      RUNTIME,
+    );
     expect(entries).toHaveLength(1);
   });
 
   it('the same package at two versions is two entries whose ids carry the version', () => {
-    const l = lock({
-      top: { name: 'top', version: '1', edges: [['prod', 'ms2']] },
-      ms2: { name: 'ms', version: '2.1.2' },
-      ms3: { name: 'ms', version: '2.1.3' },
-    }, (name) => ({ top: 'top', ms: 'ms3' }[name]));
-    const { entries } = collectDependencies(l, '', { dependencies: { top: '1', ms: '1' } }, RUNTIME);
+    const l = lock(
+      {
+        top: { name: 'top', version: '1', edges: [['prod', 'ms2']] },
+        ms2: { name: 'ms', version: '2.1.2' },
+        ms3: { name: 'ms', version: '2.1.3' },
+      },
+      (name) => ({ top: 'top', ms: 'ms3' })[name],
+    );
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { dependencies: { top: '1', ms: '1' } },
+      RUNTIME,
+    );
     expect(entries.map((e) => [e.id, e.version, e.direct, e.parents])).toEqual([
       ['library::ms@2.1.3', '2.1.3', true, undefined],
       ['library::top', '1', true, undefined],
@@ -125,10 +189,20 @@ describe('collectDependencies', () => {
 
   it('when merged nodes are declared in two sections the most runtime one is the scope', () => {
     const l = lock({ p1: { name: 'p', version: '1' }, p2: { name: 'p', version: '1' } });
-    const { entries } = collectDependencies(l, '', { devDependencies: { p1: '1' }, peerDependencies: { p2: '1' } }, { scope: 'all', maxCount: 9 });
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { devDependencies: { p1: '1' }, peerDependencies: { p2: '1' } },
+      { scope: 'all', maxCount: 9 },
+    );
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ scope: 'peerDependencies', direct: true });
-    const reversed = collectDependencies(l, '', { devDependencies: { p2: '1' }, dependencies: { p1: '1' } }, { scope: 'all', maxCount: 9 });
+    const reversed = collectDependencies(
+      l,
+      '',
+      { devDependencies: { p2: '1' }, dependencies: { p1: '1' } },
+      { scope: 'all', maxCount: 9 },
+    );
     expect(reversed.entries[0]?.scope).toBe('dependencies');
   });
 
@@ -141,14 +215,59 @@ describe('collectDependencies', () => {
       link: { name: 'link', kind: 'link' },
       file: { name: 'file', version: '3.0.0', kind: 'file', url: 'https://cdn/x.tgz' },
     });
-    const { entries } = collectDependencies(l, '', { dependencies: { reg: '1', git: '1', gitNoUrl: '1', ws: '1', link: '1', file: '1' } }, RUNTIME);
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { dependencies: { reg: '1', git: '1', gitNoUrl: '1', ws: '1', link: '1', file: '1' } },
+      RUNTIME,
+    );
     const byName = Object.fromEntries(entries.map((e) => [e.name, e]));
-    expect(byName.reg).toEqual({ id: 'library::reg', group: '', name: 'reg', version: '1.0.0', direct: true, scope: 'dependencies', type: 'library', ecosystem: 'npm' });
-    expect(byName.git).toEqual({ id: 'library::git', group: '', name: 'git', version: '2.0.0', direct: true, scope: 'dependencies', type: 'library', url: 'git+https://h/x.git#abc' });
-    expect(byName.gitNoUrl).toEqual({ id: 'library::gitNoUrl', group: '', name: 'gitNoUrl', direct: true, scope: 'dependencies', type: 'library' });
-    expect(byName['@o/ws']).toEqual({ id: 'project::@o/ws', group: '', name: '@o/ws', direct: true, scope: 'dependencies', type: 'project' });
+    expect(byName.reg).toEqual({
+      id: 'library::reg',
+      group: '',
+      name: 'reg',
+      version: '1.0.0',
+      direct: true,
+      scope: 'dependencies',
+      type: 'library',
+      ecosystem: 'npm',
+    });
+    expect(byName.git).toEqual({
+      id: 'library::git',
+      group: '',
+      name: 'git',
+      version: '2.0.0',
+      direct: true,
+      scope: 'dependencies',
+      type: 'library',
+      url: 'git+https://h/x.git#abc',
+    });
+    expect(byName.gitNoUrl).toEqual({
+      id: 'library::gitNoUrl',
+      group: '',
+      name: 'gitNoUrl',
+      direct: true,
+      scope: 'dependencies',
+      type: 'library',
+    });
+    expect(byName['@o/ws']).toEqual({
+      id: 'project::@o/ws',
+      group: '',
+      name: '@o/ws',
+      direct: true,
+      scope: 'dependencies',
+      type: 'project',
+    });
     expect(byName.link).toMatchObject({ type: 'project' });
-    expect(byName.file).toEqual({ id: 'file::file', group: '', name: 'file', version: '3.0.0', direct: true, scope: 'dependencies', type: 'file' });
+    expect(byName.file).toEqual({
+      id: 'file::file',
+      group: '',
+      name: 'file',
+      version: '3.0.0',
+      direct: true,
+      scope: 'dependencies',
+      type: 'file',
+    });
   });
 
   it('two workspace/link nodes of the same name keep distinct ids', () => {
@@ -169,25 +288,51 @@ describe('collectDependencies', () => {
     });
     const manifest = { dependencies: { a: '1', b: '1', d: '1' } };
     it('keeps the direct dependencies first, flags truncation, and never dangles a parent', () => {
-      const { entries, truncated } = collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: 3 });
+      const { entries, truncated } = collectDependencies(l, '', manifest, {
+        scope: 'runtime',
+        maxCount: 3,
+      });
       expect(truncated).toBe(true);
       expect(entries.map((e) => e.name)).toEqual(['a', 'b', 'd']);
       // `c` was dropped, and `b`'s only parent `d`... survives; `d` is not a parent of anything kept except b
       expect(entries.find((e) => e.name === 'b')?.parents).toEqual(['library::d']);
     });
     it('drops a parents list that only named dropped entries', () => {
-      const small = lock({ a: { name: 'a', version: '1', edges: [['prod', 'b']] }, b: { name: 'b', version: '1' } });
-      const { entries } = collectDependencies(small, '', { dependencies: { a: '1' }, devDependencies: {} }, { scope: 'runtime', maxCount: 1 });
+      const small = lock({
+        a: { name: 'a', version: '1', edges: [['prod', 'b']] },
+        b: { name: 'b', version: '1' },
+      });
+      const { entries } = collectDependencies(
+        small,
+        '',
+        { dependencies: { a: '1' }, devDependencies: {} },
+        { scope: 'runtime', maxCount: 1 },
+      );
       expect(entries.map((e) => e.name)).toEqual(['a']);
-      const tx = lock({ a: { name: 'a', version: '1', edges: [['prod', 'b']] }, b: { name: 'b', version: '1', edges: [['prod', 'a']] } });
-      const cut = collectDependencies(tx, '', { dependencies: { a: '1' } }, { scope: 'runtime', maxCount: 1 });
+      const tx = lock({
+        a: { name: 'a', version: '1', edges: [['prod', 'b']] },
+        b: { name: 'b', version: '1', edges: [['prod', 'a']] },
+      });
+      const cut = collectDependencies(
+        tx,
+        '',
+        { dependencies: { a: '1' } },
+        { scope: 'runtime', maxCount: 1 },
+      );
       expect(cut.entries).toHaveLength(1);
       expect(cut.entries[0]?.parents).toBeUndefined();
     });
     it('a list under the cap is not truncated; 0 or a negative cap keeps nothing', () => {
-      expect(collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: 4 }).truncated).toBe(false);
-      expect(collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: 0 })).toEqual({ entries: [], truncated: true });
-      expect(collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: -5 }).entries).toEqual([]);
+      expect(
+        collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: 4 }).truncated,
+      ).toBe(false);
+      expect(collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: 0 })).toEqual({
+        entries: [],
+        truncated: true,
+      });
+      expect(
+        collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: -5 }).entries,
+      ).toEqual([]);
     });
   });
 });

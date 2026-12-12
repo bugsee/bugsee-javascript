@@ -7,7 +7,13 @@
 // The tuple's first element is the LOCATOR `name@reference` (an alias keeps the real name there:
 // `"my-ms": ["ms@2.1.3", …]`), whose reference says what the package is. The binary `bun.lockb` does not go
 // through here: Bun itself prints it as a Yarn v1 lockfile (see `bun-lockb.ts`).
-import { LockfileError, type EdgeKind, type LockNode, type NodeKind, type ParsedLockfile } from './model';
+import {
+  type EdgeKind,
+  LockfileError,
+  type LockNode,
+  type NodeKind,
+  type ParsedLockfile,
+} from './model';
 import { classifySource, isFileSpec, posixDir, redactUrl } from './spec';
 
 type Rec = Record<string, unknown>;
@@ -118,7 +124,10 @@ export function parseBunLockfile(text: string): ParsedLockfile {
   for (const [key, tuple] of Object.entries(packages)) {
     const locator = Array.isArray(tuple) ? tuple[0] : undefined;
     if (typeof locator === 'string' && /@workspace:/.test(locator)) {
-      workspaceKeyByDir.set(locator.slice(locator.indexOf('@workspace:') + '@workspace:'.length), key);
+      workspaceKeyByDir.set(
+        locator.slice(locator.indexOf('@workspace:') + '@workspace:'.length),
+        key,
+      );
     }
   }
 
@@ -148,7 +157,8 @@ export function parseBunLockfile(text: string): ParsedLockfile {
       kind = 'link';
       version = undefined;
     } else {
-      const source = classifySource(ref) ?? (isFileSpec(ref) ? { kind: 'file' as const } : undefined);
+      const source =
+        classifySource(ref) ?? (isFileSpec(ref) ? { kind: 'file' as const } : undefined);
       if (source !== undefined) {
         kind = source.kind;
         version = undefined;

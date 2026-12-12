@@ -4,7 +4,13 @@
 // `node_modules/...` path in a flat `packages` map (v2 also keeps the v1 tree for old clients, which is
 // ignored when `packages` exists). Both are normalised to the v2 path scheme, so ONE resolver — the
 // Node.js one: look in the package's own `node_modules`, then each ancestor's — serves every version.
-import { LockfileError, type LockEdge, type LockNode, type NodeKind, type ParsedLockfile } from './model';
+import {
+  type LockEdge,
+  LockfileError,
+  type LockNode,
+  type NodeKind,
+  type ParsedLockfile,
+} from './model';
 import { classifyResolved, classifySource, parseNpmAlias, posixDir, redactUrl } from './spec';
 
 interface NpmEntry {
@@ -73,7 +79,10 @@ function matchesWorkspaceGlob(dir: string, glob: string): boolean {
     .map((segment) =>
       segment === '**'
         ? '.*'
-        : segment.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]'),
+        : segment
+            .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+            .replace(/\*/g, '[^/]*')
+            .replace(/\?/g, '[^/]'),
     )
     .join('/');
   return new RegExp(`^${pattern}$`).test(dir);
@@ -81,7 +90,11 @@ function matchesWorkspaceGlob(dir: string, glob: string): boolean {
 
 function workspaceGlobs(root: NpmEntry & { workspaces?: unknown }): string[] {
   const ws = root.workspaces;
-  const list = Array.isArray(ws) ? ws : isRecord(ws) && Array.isArray(ws.packages) ? ws.packages : [];
+  const list = Array.isArray(ws)
+    ? ws
+    : isRecord(ws) && Array.isArray(ws.packages)
+      ? ws.packages
+      : [];
   return list.filter((glob): glob is string => typeof glob === 'string' && !glob.startsWith('!'));
 }
 
@@ -100,7 +113,11 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
     packages = json.packages as Record<string, NpmEntry>;
   } else if (isRecord(json.dependencies) || json.lockfileVersion === 1) {
     packages = {};
-    flattenV1(isRecord(json.dependencies) ? (json.dependencies as Record<string, V1Entry>) : {}, '', packages);
+    flattenV1(
+      isRecord(json.dependencies) ? (json.dependencies as Record<string, V1Entry>) : {},
+      '',
+      packages,
+    );
   } else {
     throw new LockfileError('neither `packages` nor `dependencies` present');
   }
@@ -161,8 +178,10 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
       !inModules && target !== '' && globs.some((glob) => matchesWorkspaceGlob(target, glob));
     const isLink = packages[path]?.link === true;
     // npm 5/6 write a non-registry source into `version` itself (`file:dir`, `git+https://…#sha`).
-    const fromVersion = typeof entry.version === 'string' ? classifySource(entry.version) : undefined;
-    const fromResolved = typeof entry.resolved === 'string' ? classifyResolved(entry.resolved) : undefined;
+    const fromVersion =
+      typeof entry.version === 'string' ? classifySource(entry.version) : undefined;
+    const fromResolved =
+      typeof entry.resolved === 'string' ? classifyResolved(entry.resolved) : undefined;
     const source = fromResolved ?? fromVersion;
     // A link is named for the dependency that points at it, a registry entry for its (possibly aliased) package.
     const name = entry.name ?? nameFromPath(isLink ? path : target);
@@ -171,11 +190,17 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
       : isLink || (!inModules && target !== '')
         ? 'file'
         : (source?.kind ?? 'registry');
-    const url = source?.url ?? (kind === 'git' && typeof entry.resolved === 'string' ? redactUrl(entry.resolved) : undefined);
+    const url =
+      source?.url ??
+      (kind === 'git' && typeof entry.resolved === 'string'
+        ? redactUrl(entry.resolved)
+        : undefined);
     const node: LockNode = {
       key: target,
       name: isWorkspace ? (entry.name ?? name) : name,
-      ...(entry.version !== undefined && fromVersion === undefined ? { version: entry.version } : {}),
+      ...(entry.version !== undefined && fromVersion === undefined
+        ? { version: entry.version }
+        : {}),
       kind,
       ...(url !== undefined ? { url } : {}),
       edges: [],

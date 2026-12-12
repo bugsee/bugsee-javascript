@@ -12,8 +12,8 @@ import { parseBunLockfile } from './bun-lock';
 import { collectDependencies, type DependencyScope } from './collect';
 import { discoverLockfile, findPackageDir, findWorkspaces, readManifest } from './discover';
 import { LockfileError, type Manifest, type ParsedLockfile, type WorkspacePackage } from './model';
-import { buildDependenciesPayload, type DependenciesPayload } from './payload';
 import { parseNpmLockfile } from './npm-lock';
+import { buildDependenciesPayload, type DependenciesPayload } from './payload';
 import { parsePnpmLockfile } from './pnpm-lock';
 import { posixDir } from './spec';
 import { parseYarnBerryLockfile } from './yarn-berry';
@@ -84,7 +84,8 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   let parsed: ParsedLockfile;
   try {
     const rootManifest = (await readManifest(lock.dir)) ?? {};
-    const workspaces: () => Promise<WorkspacePackage[]> = () => findWorkspaces(lock.dir, rootManifest);
+    const workspaces: () => Promise<WorkspacePackage[]> = () =>
+      findWorkspaces(lock.dir, rootManifest);
     if (lock.file.endsWith('.lockb')) {
       let printed: string;
       try {

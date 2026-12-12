@@ -55,7 +55,11 @@ function parseBlocks(text: string): Block[] {
         throw new LockfileError(`unexpected top-level line: ${line.slice(0, 60)}`);
       }
       block = {
-        descriptors: line.slice(0, -1).split(',').map(unquote).filter((d) => d !== ''),
+        descriptors: line
+          .slice(0, -1)
+          .split(',')
+          .map(unquote)
+          .filter((d) => d !== ''),
         fields: new Map(),
         deps: new Map(),
         optionalDeps: new Map(),
@@ -150,12 +154,16 @@ export function parseYarnClassicLockfile(
   const workspaceKey = (name: string): string => `workspace:${name}`;
   const workspaceByName = new Map(workspaces.map((ws) => [ws.name, ws]));
   for (const ws of workspaces) {
-    const node: LockNode = { key: workspaceKey(ws.name), name: ws.name, kind: 'workspace', edges: [] };
+    const node: LockNode = {
+      key: workspaceKey(ws.name),
+      name: ws.name,
+      kind: 'workspace',
+      edges: [],
+    };
     nodes.set(node.key, node);
   }
   const resolveIn = (name: string, range: string): string | undefined =>
-    resolveDescriptor(name, range) ??
-    (workspaceByName.has(name) ? workspaceKey(name) : undefined);
+    resolveDescriptor(name, range) ?? (workspaceByName.has(name) ? workspaceKey(name) : undefined);
   for (const ws of workspaces) {
     const node = nodes.get(workspaceKey(ws.name)) as LockNode;
     const sections: Array<[EdgeKind, Record<string, string> | undefined]> = [

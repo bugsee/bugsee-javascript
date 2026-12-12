@@ -3,7 +3,14 @@ import type { DependencyEntry } from './collect';
 import { buildDependenciesPayload, DEPENDENCIES_SCHEMA_VERSION } from './payload';
 
 const entry = (over: Partial<DependencyEntry>): DependencyEntry => ({
-  id: 'library::a', group: '', name: 'a', version: '1.0.0', direct: false, type: 'library', ecosystem: 'npm', ...over,
+  id: 'library::a',
+  group: '',
+  name: 'a',
+  version: '1.0.0',
+  direct: false,
+  type: 'library',
+  ecosystem: 'npm',
+  ...over,
 });
 
 describe('buildDependenciesPayload', () => {
@@ -26,7 +33,11 @@ describe('buildDependenciesPayload', () => {
     expect(sidecar.schema_version).toBe(1);
     expect(DEPENDENCIES_SCHEMA_VERSION).toBe(1);
     expect(sidecar.truncated).toBe(true);
-    expect(sidecar.collection_config).toEqual({ scope: 'all', include_selected_reason: false, max_count: 4 });
+    expect(sidecar.collection_config).toEqual({
+      scope: 'all',
+      include_selected_reason: false,
+      max_count: 4,
+    });
     expect(sidecar.dependencies).toHaveLength(4);
     expect(summary).toEqual({
       total: 4,
@@ -40,7 +51,11 @@ describe('buildDependenciesPayload', () => {
   });
 
   it('an empty list is a valid, empty payload', () => {
-    const { sidecar, summary } = buildDependenciesPayload({ entries: [], truncated: false }, { scope: 'runtime', maxCount: 5000 }, now);
+    const { sidecar, summary } = buildDependenciesPayload(
+      { entries: [], truncated: false },
+      { scope: 'runtime', maxCount: 5000 },
+      now,
+    );
     expect(sidecar.dependencies).toEqual([]);
     expect(summary).toMatchObject({ total: 0, direct: 0, transitive: 0, truncated: false });
   });

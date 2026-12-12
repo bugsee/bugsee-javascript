@@ -1,9 +1,14 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { parse } from 'node:path';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { discoverLockfile, findPackageDir, findWorkspaces, LOCKFILES, readManifest } from './discover';
+import {
+  discoverLockfile,
+  findPackageDir,
+  findWorkspaces,
+  LOCKFILES,
+  readManifest,
+} from './discover';
 
 let root: string;
 beforeAll(async () => {
@@ -25,7 +30,12 @@ async function project(name: string, files: Record<string, string>): Promise<str
 
 describe('readManifest', () => {
   it('reads an object, and says nothing for a missing, broken or non-object package.json', async () => {
-    const dir = await project('manifests', { 'ok/package.json': '{"name":"a"}', 'broken/package.json': '{', 'array/package.json': '[]', 'null/package.json': 'null' });
+    const dir = await project('manifests', {
+      'ok/package.json': '{"name":"a"}',
+      'broken/package.json': '{',
+      'array/package.json': '[]',
+      'null/package.json': 'null',
+    });
     expect(await readManifest(join(dir, 'ok'))).toEqual({ name: 'a' });
     expect(await readManifest(join(dir, 'broken'))).toBeUndefined();
     expect(await readManifest(join(dir, 'array'))).toBeUndefined();
@@ -36,7 +46,11 @@ describe('readManifest', () => {
 
 describe('findPackageDir', () => {
   it('is the nearest directory at or above the start with a package.json', async () => {
-    const dir = await project('pkgdir', { 'package.json': '{}', 'a/b/c/x.txt': '', 'a/package.json': '{}' });
+    const dir = await project('pkgdir', {
+      'package.json': '{}',
+      'a/b/c/x.txt': '',
+      'a/package.json': '{}',
+    });
     expect(await findPackageDir(join(dir, 'a/b/c'))).toBe(join(dir, 'a'));
     expect(await findPackageDir(dir)).toBe(dir);
   });
@@ -56,16 +70,31 @@ describe('discoverLockfile', () => {
   const none = {};
   it('finds the lockfile next to the package', async () => {
     const dir = await project('d-own', { 'package.json': '{}', 'yarn.lock': '' });
-    expect(await discoverLockfile(dir, none)).toEqual({ manager: 'yarn', file: join(dir, 'yarn.lock'), dir });
+    expect(await discoverLockfile(dir, none)).toEqual({
+      manager: 'yarn',
+      file: join(dir, 'yarn.lock'),
+      dir,
+    });
   });
 
   it('walks up from a workspace package to the workspace root', async () => {
-    const dir = await project('d-up', { 'package.json': '{}', 'pnpm-lock.yaml': '', 'packages/app/package.json': '{}' });
-    expect(await discoverLockfile(join(dir, 'packages/app'), none)).toMatchObject({ manager: 'pnpm', dir });
+    const dir = await project('d-up', {
+      'package.json': '{}',
+      'pnpm-lock.yaml': '',
+      'packages/app/package.json': '{}',
+    });
+    expect(await discoverLockfile(join(dir, 'packages/app'), none)).toMatchObject({
+      manager: 'pnpm',
+      dir,
+    });
   });
 
   it('stops at a repository root: a lockfile above it belongs to something else', async () => {
-    const dir = await project('d-git', { 'package-lock.json': '', 'repo/.git/HEAD': '', 'repo/package.json': '{}' });
+    const dir = await project('d-git', {
+      'package-lock.json': '',
+      'repo/.git/HEAD': '',
+      'repo/package.json': '{}',
+    });
     expect(await discoverLockfile(join(dir, 'repo'), none)).toBeUndefined();
   });
 
@@ -80,27 +109,52 @@ describe('discoverLockfile', () => {
 
   it('npm-shrinkwrap.json outranks package-lock.json, bun.lock outranks bun.lockb, with no ambiguity', async () => {
     const npm = await project('d-npm', { 'package-lock.json': '', 'npm-shrinkwrap.json': '' });
-    expect(await discoverLockfile(npm, none)).toEqual({ manager: 'npm', file: join(npm, 'npm-shrinkwrap.json'), dir: npm });
+    expect(await discoverLockfile(npm, none)).toEqual({
+      manager: 'npm',
+      file: join(npm, 'npm-shrinkwrap.json'),
+      dir: npm,
+    });
     const bun = await project('d-bun', { 'bun.lock': '', 'bun.lockb': '' });
-    expect(await discoverLockfile(bun, none)).toEqual({ manager: 'bun', file: join(bun, 'bun.lock'), dir: bun });
+    expect(await discoverLockfile(bun, none)).toEqual({
+      manager: 'bun',
+      file: join(bun, 'bun.lock'),
+      dir: bun,
+    });
     const lockb = await project('d-lockb', { 'bun.lockb': '' });
-    expect(await discoverLockfile(lockb, none)).toMatchObject({ manager: 'bun', file: join(lockb, 'bun.lockb') });
+    expect(await discoverLockfile(lockb, none)).toMatchObject({
+      manager: 'bun',
+      file: join(lockb, 'bun.lockb'),
+    });
   });
 
-  describe('several package managers\' lockfiles', () => {
-    const files = { 'package.json': '{}', 'package-lock.json': '', 'pnpm-lock.yaml': '', 'yarn.lock': '' };
-    it('the package\'s packageManager field decides', async () => {
+  describe("several package managers' lockfiles", () => {
+    const files = {
+      'package.json': '{}',
+      'package-lock.json': '',
+      'pnpm-lock.yaml': '',
+      'yarn.lock': '',
+    };
+    it("the package's packageManager field decides", async () => {
       const dir = await project('d-field', files);
-      expect(await discoverLockfile(dir, { npm_config_user_agent: 'pnpm/9' }, 'yarn@4.9.2+sha512.abc')).toMatchObject({ manager: 'yarn' });
+      expect(
+        await discoverLockfile(dir, { npm_config_user_agent: 'pnpm/9' }, 'yarn@4.9.2+sha512.abc'),
+      ).toMatchObject({ manager: 'yarn' });
     });
-    it('then the workspace root\'s packageManager field', async () => {
-      const dir = await project('d-rootfield', { ...files, 'package.json': '{"packageManager":"npm@10.1.0"}' });
-      expect(await discoverLockfile(dir, { npm_config_user_agent: 'pnpm/9' })).toMatchObject({ manager: 'npm' });
+    it("then the workspace root's packageManager field", async () => {
+      const dir = await project('d-rootfield', {
+        ...files,
+        'package.json': '{"packageManager":"npm@10.1.0"}',
+      });
+      expect(await discoverLockfile(dir, { npm_config_user_agent: 'pnpm/9' })).toMatchObject({
+        manager: 'npm',
+      });
       expect((await discoverLockfile(dir, {}))?.ambiguity).toBeUndefined();
     });
     it('then the user agent of the package manager running the build', async () => {
       const dir = await project('d-agent', files);
-      const choice = await discoverLockfile(dir, { npm_config_user_agent: 'yarn/1.22.22 npm/? node/v22.0.0 darwin arm64' });
+      const choice = await discoverLockfile(dir, {
+        npm_config_user_agent: 'yarn/1.22.22 npm/? node/v22.0.0 darwin arm64',
+      });
       expect(choice).toMatchObject({ manager: 'yarn' });
       expect(choice?.ambiguity).toBeUndefined();
     });
@@ -108,11 +162,19 @@ describe('discoverLockfile', () => {
       const dir = await project('d-tie', files);
       const choice = await discoverLockfile(dir, {});
       expect(choice?.manager).toBe('pnpm');
-      expect(choice?.ambiguity).toEqual({ chosen: join(dir, 'pnpm-lock.yaml'), others: [join(dir, 'yarn.lock'), join(dir, 'package-lock.json')] });
+      expect(choice?.ambiguity).toEqual({
+        chosen: join(dir, 'pnpm-lock.yaml'),
+        others: [join(dir, 'yarn.lock'), join(dir, 'package-lock.json')],
+      });
     });
     it('an unknown manager name, in either place, falls through to the next signal', async () => {
-      const dir = await project('d-unknown', { ...files, 'package.json': '{"packageManager":"deno@2"}' });
-      expect(await discoverLockfile(dir, { npm_config_user_agent: 'deno/2' }, 'weird@1')).toMatchObject({ manager: 'pnpm' });
+      const dir = await project('d-unknown', {
+        ...files,
+        'package.json': '{"packageManager":"deno@2"}',
+      });
+      expect(
+        await discoverLockfile(dir, { npm_config_user_agent: 'deno/2' }, 'weird@1'),
+      ).toMatchObject({ manager: 'pnpm' });
       expect(await discoverLockfile(dir, {}, undefined)).toMatchObject({ manager: 'pnpm' });
     });
     it('a manager named by a signal but with no lockfile present does not suppress the choice', async () => {
@@ -121,7 +183,14 @@ describe('discoverLockfile', () => {
       expect(choice).toMatchObject({ manager: 'yarn' });
     });
     it('LOCKFILES lists every lockfile kind', () => {
-      expect(Object.values(LOCKFILES).flat().sort()).toEqual(['bun.lock', 'bun.lockb', 'npm-shrinkwrap.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']);
+      expect(Object.values(LOCKFILES).flat().sort()).toEqual([
+        'bun.lock',
+        'bun.lockb',
+        'npm-shrinkwrap.json',
+        'package-lock.json',
+        'pnpm-lock.yaml',
+        'yarn.lock',
+      ]);
     });
   });
 });
@@ -139,7 +208,10 @@ describe('findWorkspaces', () => {
       'packages/file.txt': '',
     });
     const found = await findWorkspaces(dir, { workspaces: ['packages/*'] });
-    expect(found.map((w) => [w.name, w.dir])).toEqual([['@w/a', 'packages/a'], ['@w/b', 'packages/b']]);
+    expect(found.map((w) => [w.name, w.dir])).toEqual([
+      ['@w/a', 'packages/a'],
+      ['@w/b', 'packages/b'],
+    ]);
     expect(found[0]?.manifest).toEqual({ name: '@w/a' });
   });
   it('accepts the `{ packages: [...] }` form, literals, `**`, partial wildcards, and ignores negations and junk', async () => {
@@ -151,8 +223,26 @@ describe('findWorkspaces', () => {
       'tools/y-two/package.json': pkg('y-two'),
       'a.b/package.json': pkg('dotted'),
     });
-    const found = await findWorkspaces(dir, { workspaces: { packages: ['apps/web', 'libs/**', 'tools/x-*', '!tools/x-one', 7 as unknown as string, 'a.b', 'does/not/exist'] } as unknown });
-    expect(found.map((w) => w.dir)).toEqual(['a.b', 'apps/web', 'libs/deep', 'libs/deep/er', 'tools/x-one']);
+    const found = await findWorkspaces(dir, {
+      workspaces: {
+        packages: [
+          'apps/web',
+          'libs/**',
+          'tools/x-*',
+          '!tools/x-one',
+          7 as unknown as string,
+          'a.b',
+          'does/not/exist',
+        ],
+      } as unknown,
+    });
+    expect(found.map((w) => w.dir)).toEqual([
+      'a.b',
+      'apps/web',
+      'libs/deep',
+      'libs/deep/er',
+      'tools/x-one',
+    ]);
   });
   it('a glob over a directory that does not exist matches nothing', async () => {
     const dir = await project('w-missing', {});
@@ -162,7 +252,9 @@ describe('findWorkspaces', () => {
     const dir = await project('w-none', { 'p/a/package.json': pkg('a') });
     expect(await findWorkspaces(dir, {})).toEqual([]);
     expect(await findWorkspaces(dir, { workspaces: 'nope' })).toEqual([]);
-    expect((await findWorkspaces(dir, { workspaces: ['p/*', 'p/a'] })).map((w) => w.dir)).toEqual(['p/a']);
+    expect((await findWorkspaces(dir, { workspaces: ['p/*', 'p/a'] })).map((w) => w.dir)).toEqual([
+      'p/a',
+    ]);
   });
   it('a pattern naming the root itself is not a workspace', async () => {
     const dir = await project('w-root', { 'package.json': pkg('root') });
