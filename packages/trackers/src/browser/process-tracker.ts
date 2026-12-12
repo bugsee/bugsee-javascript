@@ -248,7 +248,8 @@ export class ProcessTracker extends InterceptorBase<ProcessEvents> {
    * must close a recording (a report snapshot) before the next tick would. It is a probe, not a tick: it emits no event and
    * leaves the baseline alone, so the next tick still measures the whole block from the same baseline (the probe saw the same
    * block earlier, as a lower bound). Undefined unless a visible lag run is armed (a hidden page's throttled timers must not
-   * paint a hang), the clock is unreadable, or there is no baseline.
+   * paint a hang), the clock is unreadable, or there is no baseline. A 0 means the interval is not overdue yet: the SAME value a
+   * tick reads for it (drift only sees a block that crosses a due tick, see the header), so it is a measurement, not a guess.
    */
   sampleLag(): { lagMs: number } | undefined {
     return this.#lagProbe?.();
