@@ -14,8 +14,8 @@
     "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
-    "@astrojs/node": "^11.1.12",
-    "astro": "^7.4.7",
+    "@astrojs/node": "^11.1.15",
+    "astro": "^7.4.14",
     "vitest": "^4.1.12"
   }
 }
