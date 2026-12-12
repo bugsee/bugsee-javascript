@@ -849,6 +849,8 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain('src/env.ts, CHANGELOG.md');
     expect(notices[0]).toContain('recorded anyway');
+    expect(notices[0]).toContain('comes from the CI provider and matches the checked-out HEAD');
+    expect(notices[0]).toContain('may differ in the changed files');
   });
 
   it('matches HEAD case-insensitively and by abbreviation', async () => {
@@ -1063,6 +1065,19 @@ describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the pr
       return n[0];
     })();
     expect(exact).not.toContain('more');
+    expect(exact).toContain('changed files: f0.ts');
+    const plusOne = await (async () => {
+      const n: string[] = [];
+      await resolveVcsMetadata({
+        projectRoot: '/p',
+        run: local().run,
+        checkDirty: dirty,
+        listChanged: async () => many.slice(0, MAX_LISTED_CHANGED_FILES + 1),
+        onNotice: (m) => n.push(m),
+      });
+      return n[0];
+    })();
+    expect(plusOne).toContain('and 1 more');
   });
 
   it('still notices (and drops) when the changed files cannot be listed', async () => {
