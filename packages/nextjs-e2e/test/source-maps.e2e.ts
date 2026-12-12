@@ -86,6 +86,8 @@ interface Spec {
   seedForeign?: boolean;
   /** Make `bugsee-cli sourcemaps inject` fail for the IN-BUILD stamp only (the post-emit one reaches the real CLI). */
   failInBuildStamp?: boolean;
+  /** Register the build for real, with `bugsee-cli upload build` replaced by a recorder (no backend has that endpoint). */
+  recordRegistrations?: boolean;
 }
 
 /** The real bugsee-cli binary, as the core resolves it. */
@@ -134,6 +136,8 @@ interface Built {
   status: number | null;
   log: string;
   uploads: string[];
+  /** The payload of every `upload build` registration the build attempted. */
+  registrations: Array<Record<string, unknown>>;
 }
 
 const link = (target: string, path: string): void => {
@@ -195,12 +199,19 @@ export default withBugsee(
 `,
   );
   const stub = join(dir, 'cli-stub.js');
-  if (spec.failInBuildStamp) {
+  const registrationLog = join(dir, 'registrations.jsonl');
+  if (spec.failInBuildStamp || spec.recordRegistrations) {
     writeFileSync(
       stub,
       `const { spawnSync } = require('node:child_process');
+const { appendFileSync, readFileSync } = require('node:fs');
 const args = process.argv.slice(2);
-if (args[0] === 'sourcemaps' && args[1] === 'inject' && String(args[2]).includes('bugsee-stamp-')) {
+if (args[0] === 'upload' && args[1] === 'build') {
+  const file = args[args.indexOf('--payload-json') + 1];
+  appendFileSync(${JSON.stringify(registrationLog)}, readFileSync(file, 'utf8') + '\\n');
+  process.exit(0);
+}
+if (${spec.failInBuildStamp === true} && args[0] === 'sourcemaps' && args[1] === 'inject' && String(args[2]).includes('bugsee-stamp-')) {
   process.stderr.write('stub: the in-build inject is refused\\n');
   process.exit(11);
 }
@@ -219,7 +230,7 @@ process.exit(spawnSync(${JSON.stringify(realCli)}, args, { stdio: 'inherit' }).s
         ...process.env,
         NEXT_TELEMETRY_DISABLED: '1',
         NODE_OPTIONS: `--import ${tsxLoader}`,
-        ...(spec.failInBuildStamp ? { BUGSEE_CLI_PATH: stub } : {}),
+        ...(spec.failInBuildStamp || spec.recordRegistrations ? { BUGSEE_CLI_PATH: stub } : {}),
       },
     },
   );
@@ -227,7 +238,13 @@ process.exit(spawnSync(${JSON.stringify(realCli)}, args, { stdio: 'inherit' }).s
   child.stdout.on('data', (c: Buffer) => (log += c.toString()));
   child.stderr.on('data', (c: Buffer) => (log += c.toString()));
   const status = await new Promise<number | null>((r) => child.on('close', r));
-  return { dir, status, log, uploads: bodies.slice(before) };
+  const registrations = existsSync(registrationLog)
+    ? readFileSync(registrationLog, 'utf8')
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+    : [];
+  return { dir, status, log, uploads: bodies.slice(before), registrations };
 }
 
 const walk = (dir: string): string[] =>
@@ -390,6 +407,32 @@ const MATRIX: Spec[] = [
   { name: 'next16-turbopack', next: 'next16', args: [] },
   { name: 'next16-webpack', next: 'next16', args: ['--webpack'] },
 ];
+
+// One build, one registration, under the real configuration: the same lineup whichever bundler built it. (Webpack
+// compiles client + server + edge separately; only one of those registers.)
+describe.each(MATRIX)('withBugsee — build registration ($name)', (spec) => {
+  let built: Built;
+  beforeAll(async () => {
+    built = await build({
+      ...spec,
+      name: `${spec.name}-register`,
+      options: 'registerBuild: true,',
+      recordRegistrations: true,
+    });
+  });
+
+  it('registers the build once, as `production`', () => {
+    expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
+    expect(built.registrations).toHaveLength(1);
+    expect(built.registrations[0]).toMatchObject({
+      format: 'js',
+      build_configuration: 'production',
+      package_id: `${spec.name}-register`,
+      version: '9.8.7',
+      build: '42',
+    });
+  });
+});
 
 describe.each(MATRIX)('withBugsee — real `next build` ($name)', (spec) => {
   let built: Built;

@@ -497,7 +497,7 @@ export function createNextWebpackPlugin(
         const unconfirmed = wouldDiscard && resolved.deleteMaps !== false;
         try {
           await upload(forKind, outDir, {
-            bundler: { isProduction: true, configuration: kind },
+            bundler: { isProduction: true, configuration: 'production' },
             preStamped: state.preStamped,
             ...(onDisk !== undefined
               ? {
