@@ -74,7 +74,9 @@ function fakeCompilation(
 type Compilation = ReturnType<typeof fakeCompilation>['compilation'];
 
 /** A fake compiler: records taps and lets the test fire them. */
-function fakeCompiler(options: { path?: string; api?: boolean } = {}) {
+function fakeCompiler(
+  options: { path?: string; api?: boolean; version?: string; rspackVersion?: string } = {},
+) {
   let onThis: ((c: Compilation) => void) | undefined;
   let onEmit: ((c: Compilation) => Promise<void>) | undefined;
   const compiler = {
@@ -88,9 +90,13 @@ function fakeCompiler(options: { path?: string; api?: boolean } = {}) {
     ...(options.api === false
       ? {}
       : {
-          webpack: {
+          [options.rspackVersion === undefined ? 'webpack' : 'rspack']: {
             Compilation: { PROCESS_ASSETS_STAGE_DEV_TOOLING: 100 },
             sources: { RawSource },
+            ...(options.version !== undefined ? { version: options.version } : {}),
+            ...(options.rspackVersion !== undefined
+              ? { rspackVersion: options.rspackVersion }
+              : {}),
           },
         }),
   } as unknown as CompilerLike;
@@ -208,6 +214,24 @@ describe('createNextWebpackPlugin', () => {
     expect(d.stamp).toHaveBeenCalledWith(expect.any(Object), { dryRun: true });
   });
 
+  it.each([
+    [{ version: '5.101.0' }, { name: 'webpack', version: '5.101.0' }],
+    // Rspack's own release, not the webpack it mirrors.
+    [{ rspackVersion: '1.5.0' }, { name: 'rspack', version: '1.5.0' }],
+  ])('names the bundler that ran: %j', async (versions, expected) => {
+    const d = deps();
+    const fake = fakeCompiler(versions);
+    createNextWebpackPlugin(context(), 'client', d).apply(fake.compiler);
+    const c = fakeCompilation({ 'a.js': 'x', 'a.js.map': 'm' });
+    fake.startCompilation(c.compilation);
+    await c.run();
+    await fake.emit(c.compilation);
+    const options = (d.upload as ReturnType<typeof vi.fn>).mock.calls[0]?.[2] as {
+      bundler: { buildSystem: unknown };
+    };
+    expect(options.bundler.buildSystem).toEqual(expected);
+  });
+
   it('uploads after emit with the stamped flag, over exactly this compilation’s own files', async () => {
     const d = deps();
     const fake = fakeCompiler({ path: p('/out/.next/server/chunks') });
@@ -230,7 +254,12 @@ describe('createNextWebpackPlugin', () => {
     ];
     expect(outDir).toBe(p('/out/.next/server/chunks'));
     expect(options.preStamped).toBe(true);
-    expect(options.bundler).toEqual({ isProduction: true, configuration: 'server' });
+    // This compiler states no version: the bundler is named, its version left unknown.
+    expect(options.bundler).toEqual({
+      isProduction: true,
+      configuration: 'server',
+      buildSystem: { name: 'webpack', version: undefined },
+    });
     expect(options.files.scripts).toEqual([
       p('/out/.next/server/app/page.js'),
       p('/out/.next/server/chunks/chunks/1.js'),

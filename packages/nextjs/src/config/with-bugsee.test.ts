@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ownPackageVersion } from '@bugsee/bundler-plugin-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { BugseeNextContext } from './context';
 import { versionAtLeast, type WithBugseeDeps, withBugsee } from './with-bugsee';
@@ -292,9 +293,17 @@ describe('withBugsee: Turbopack', () => {
     expect(order).toEqual(['user', 'bugsee']);
     expect(user).toHaveBeenCalledWith(metadata);
     expect(runPostBuild).toHaveBeenCalledWith(
-      expect.objectContaining({ resolved: d.ctx.resolved }),
+      expect.objectContaining({
+        resolved: expect.objectContaining({
+          ...d.ctx.resolved,
+          // The Next that ran, for `build_metadata`, beside the plugin package that drove it.
+          framework: { name: 'next', version: '16.4.6' },
+          pluginVersion: ownPackageVersion('@bugsee/nextjs', import.meta.url),
+        }),
+      }),
       metadata,
     );
+    expect(ownPackageVersion('@bugsee/nextjs', import.meta.url)).toMatch(/^\d+\.\d+\.\d+/);
     // The rest of `compiler`, and the baked identity, survive next to the hook.
     expect(out.compiler.removeConsole).toBe(true);
     expect(out.compiler.define.__BUGSEE_APP_VERSION__).toBe('1.0.0');

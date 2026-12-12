@@ -132,7 +132,12 @@ async function postBuild(
       );
     }
 
-    const bundler = { isProduction: true, configuration: 'production' };
+    // Turbopack has no version of its own: it ships inside Next, so the Next version names it.
+    const bundler = {
+      isProduction: true,
+      configuration: 'production',
+      buildSystem: { name: 'turbopack', version: resolved.framework?.version, via: 'next' },
+    };
     const runFor = async (
       dir: string,
       files: BuildFiles,

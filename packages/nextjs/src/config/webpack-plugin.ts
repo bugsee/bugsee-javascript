@@ -57,6 +57,10 @@ export interface CompilerLike {
 }
 
 interface WebpackApi {
+  /** webpack's own release (`compiler.webpack.version`). */
+  version?: string;
+  /** Rspack's own release; its `version` is the webpack it mirrors. */
+  rspackVersion?: string;
   Compilation?: { PROCESS_ASSETS_STAGE_DEV_TOOLING?: number };
   sources?: { RawSource?: new (content: string) => unknown };
 }
@@ -497,7 +501,14 @@ export function createNextWebpackPlugin(
         const unconfirmed = wouldDiscard && resolved.deleteMaps !== false;
         try {
           await upload(forKind, outDir, {
-            bundler: { isProduction: true, configuration: kind },
+            bundler: {
+              isProduction: true,
+              configuration: kind,
+              buildSystem:
+                compiler.rspack !== undefined
+                  ? { name: 'rspack', version: compiler.rspack.rspackVersion }
+                  : { name: 'webpack', version: compiler.webpack?.version },
+            },
             preStamped: state.preStamped,
             ...(onDisk !== undefined
               ? {

@@ -121,8 +121,8 @@ Does not:
   already has `appBuild` (default `'0'`, from `BUGSEE_APP_BUILD`), so this slot exists; it is just
   usually unset. No change needed, but a build that never sets it registers everything under `0`.
 - **`uuid`**: neither derivation exists for JS. There is no `mapping.txt` and no `LC_UUID`. See D1.
-- **`has_mapping`**, **`--mapping`** (hardcoded ZIP entry `mapping.txt`), **`--icon`**,
-  **`build_sdk_version`**: mobile-only, omit.
+- **`has_mapping`**, **`--mapping`** (hardcoded ZIP entry `mapping.txt`), **`--icon`**: mobile-only,
+  omit. (`build_sdk_version` is NOT omitted: see D7.)
 
 ## 3. The blocker: `upload build` cannot register without shipping bytes
 
@@ -174,6 +174,38 @@ nothing.
 
 **D6 — the sidecars come later.** `dependencies.json` from a lockfile and `timings.json` from bundler
 phases are additive (`--sidecar NAME=PATH`), and neither is needed for a build to exist.
+
+**D7 — `build_metadata` is sent, in the mobile shape** (issue #400; feeds bugsee/specs#93). The Builds page
+shows it in its metadata panel. Four keys, all optional, each omitted when unknown (never guessed, never sent
+empty); `timings` is not sent (a separate feature). The appserver sanitizer drops other keys and truncates a
+string beyond its cap, so the values below are built to fit.
+
+| key | cap | value | example |
+| --- | --- | --- | --- |
+| `machine` | 255 | the CI runner, else the host: the output of `bugsee-cli build-env machine-label`, the same cascade as Android's `BuildMachineResolver` (GitHub Actions, GitLab, Jenkins, CircleCI, Bitrise, TeamCity, generic `CI=true` as `<provider>:<runner>`; otherwise the hostname). Not reimplemented in JS | `github-actions:ubuntu-runner-3` |
+| `plugin_version` | 64 | the version of the `@bugsee` package that ran: the integration's own (`@bugsee/nextjs`, `@bugsee/nuxt`, `@bugsee/angular`), else `@bugsee/bundler-plugin-core` (what `@bugsee/vite-plugin` and `@bugsee/webpack-plugin` re-export) | `0.1.0` |
+| `build_system_version` | 32 | `<bundler> <version>`, from what the bundler itself states (below) | `vite 7.1.3` |
+| `build_sdk_version` | 64 | `<framework> <version>; node <version>`, or just `node <version>` when no framework integration said which. The runtime is `process.versions.node` of the build process | `next 16.0.1; node 22.20.0` |
+
+`build_system_version` is the name below, a space, and the version the bundler reports about itself. A bundler
+that does not report one leaves the key out instead of sending a bare name.
+
+| bundler | name | where the version comes from |
+| --- | --- | --- |
+| Vite (7 and 8) | `vite` | `this.meta.viteVersion` at `buildStart` |
+| Rollup | `rollup` | `this.meta.rollupVersion` at `buildStart` |
+| webpack | `webpack` | `compiler.webpack.version` |
+| Rspack | `rspack` | `compiler.rspack.rspackVersion` (its `version` is the webpack release it mirrors) |
+| esbuild | `esbuild` | `build.esbuild.version` (the plugin API object, esbuild 0.18+) |
+| Next.js, webpack | `webpack` | as webpack (Next's own copy); `rspack` under `next-rspack` |
+| Next.js, Turbopack | `turbopack (next <version>)` | Turbopack has no version of its own: it ships inside Next, so the Next version names it. When that form would exceed the 32-character cap (a long canary), it degrades to `turbopack <next version>` |
+| Angular builder | `angular-cli` | the installed `@angular/cli` for the workspace |
+
+`build_sdk_version` carries the framework: `next` (the installed `next`), `nuxt` (the running Nuxt), `angular`
+(the installed `@angular/core`). Vite plugins used inside SvelteKit, Astro or Remix report no framework (they
+register through the plain Vite plugin) and so send `node <version>`. The Nuxt Nitro server output has no
+version of its own, so Nuxt's server-side registration sends no `build_system_version`. An integration states its
+framework through the `framework` / `pluginVersion` plugin options, which a host application may also set.
 
 ## 5. Slices
 

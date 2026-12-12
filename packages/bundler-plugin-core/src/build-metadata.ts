@@ -1,0 +1,199 @@
+// The `build_metadata` of a build registration — the same provenance block the Android Gradle plugin and the iOS
+// agent send, which the Builds page shows in its metadata panel. Wire contract: docs/design/web-build-registration.md.
+//
+//   machine               the CI runner (`github-actions:<runner>`) or the host — resolved by `bugsee-cli
+//                         build-env machine-label`, the SAME cascade as Android's BuildMachineResolver; this is
+//                         never reimplemented here
+//   plugin_version        the version of the @bugsee plugin package that ran
+//   build_system_version  `<bundler> <version>`: `vite 7.1.3`, `webpack 5.101.0`, `turbopack (next 16.0.1)`
+//   build_sdk_version     the framework and the runtime, `;`-joined: `next 16.0.1; node 22.20.0`
+//
+// A value that is not known is OMITTED, never guessed. `timings` is not sent (a separate feature).
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { type RunBugseeCliOptions, runBugseeCli, type SpawnResult } from './run-cli';
+
+/** A named, versioned tool: a bundler or a framework. */
+export interface BuildComponent {
+  /** `vite`, `rollup`, `webpack`, `rspack`, `esbuild`, `turbopack`, `angular-cli`, `next`, `nuxt`, `angular`. */
+  name: string;
+  /** Absent when the tool did not report one — the component is then left out of the metadata. */
+  version?: string;
+  /** The tool that ships this one when it has no version of its own: Turbopack is versioned with `next`. */
+  via?: string;
+}
+
+/** What a build says about itself, beyond production / configuration. */
+export interface BuildMetadataContext {
+  buildSystem?: BuildComponent;
+  framework?: BuildComponent;
+  /** The `@bugsee` plugin package that ran. Default: this core's own version. */
+  pluginVersion?: string;
+}
+
+/** The registration's `build_metadata`: snake_case because it IS the wire. */
+export interface BuildMetadata {
+  machine?: string;
+  plugin_version?: string;
+  build_system_version?: string;
+  build_sdk_version?: string;
+}
+
+/** The appserver's per-field caps (`BuildMetadataSchema`): it truncates beyond them, so stay inside. */
+export const BUILD_METADATA_LIMITS = {
+  machine: 255,
+  plugin_version: 64,
+  build_system_version: 32,
+  build_sdk_version: 64,
+} as const;
+
+/** Wall-clock budget for `bugsee-cli build-env machine-label` (a hostname lookup at worst). */
+export const MACHINE_LABEL_TIMEOUT_MS = 10_000;
+
+type RunCli = (args: string[], options: RunBugseeCliOptions) => Promise<SpawnResult>;
+
+const present = (value: string | undefined): value is string =>
+  value !== undefined && value.trim() !== '';
+
+/** `name version`, or `name (via version)`; undefined when the version is unknown. */
+function describe(component: BuildComponent | undefined): string | undefined {
+  if (component === undefined || !present(component.version)) {
+    return undefined;
+  }
+  const version = component.version.trim();
+  return present(component.via)
+    ? `${component.name} (${component.via} ${version})`
+    : `${component.name} ${version}`;
+}
+
+/** The first candidate that fits `max`: the longer, more explicit form degrades to a shorter one. */
+function fit(candidates: Array<string | undefined>, max: number): string | undefined {
+  const known = candidates.filter((c): c is string => c !== undefined);
+  return known.find((c) => c.length <= max) ?? known[known.length - 1]?.slice(0, max);
+}
+
+/** `<bundler> <version>`; a bundler shipped inside a framework falls back to `<bundler> <framework version>` when long. */
+export function formatBuildSystem(component: BuildComponent | undefined): string | undefined {
+  return fit(
+    [describe(component), describe(component && { ...component, via: undefined })],
+    BUILD_METADATA_LIMITS.build_system_version,
+  );
+}
+
+/** `<framework> <version>; node <version>`, or just `node <version>` without a framework. */
+export function formatBuildSdk(
+  framework: BuildComponent | undefined,
+  nodeVersion: string | undefined,
+): string | undefined {
+  const parts = [
+    describe(framework),
+    present(nodeVersion) ? `node ${nodeVersion.trim()}` : undefined,
+  ].filter((part): part is string => part !== undefined);
+  return parts.length === 0
+    ? undefined
+    : parts.join('; ').slice(0, BUILD_METADATA_LIMITS.build_sdk_version);
+}
+
+/** The CI-aware machine label from `bugsee-cli build-env machine-label`; undefined when it cannot be had. */
+export async function resolveMachineLabel(
+  run: RunCli = runBugseeCli,
+  cwd?: string,
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await run(['build-env', 'machine-label'], {
+      timeoutMs: MACHINE_LABEL_TIMEOUT_MS,
+      ...(cwd !== undefined ? { cwd } : {}),
+    });
+    const label = stdout.trim();
+    return label === '' ? undefined : label.slice(0, BUILD_METADATA_LIMITS.machine);
+  } catch {
+    // An old CLI without the subcommand, a timeout: the build registers without a machine, never fails.
+    return undefined;
+  }
+}
+
+export interface ResolveBuildMetadataOptions {
+  context: BuildMetadataContext;
+  /** This package's own version, the default `plugin_version`. Default: read from this package's manifest. */
+  defaultPluginVersion?: string | undefined;
+  /** The Node.js the build ran on. Default: `process.versions.node`; an empty string leaves it out. */
+  nodeVersion?: string | undefined;
+  run?: RunCli;
+  cwd?: string;
+}
+
+/** Assemble `build_metadata`; `undefined` when nothing is known. Never throws. */
+export async function resolveBuildMetadata(
+  options: ResolveBuildMetadataOptions,
+): Promise<BuildMetadata | undefined> {
+  const { context } = options;
+  const machine = await resolveMachineLabel(options.run, options.cwd);
+  const pluginVersion =
+    context.pluginVersion ?? options.defaultPluginVersion ?? ownPackageVersion();
+  const buildSystem = formatBuildSystem(context.buildSystem);
+  const sdk = formatBuildSdk(context.framework, options.nodeVersion ?? process.versions.node);
+  const metadata: BuildMetadata = {
+    ...(machine !== undefined ? { machine } : {}),
+    ...(present(pluginVersion)
+      ? { plugin_version: pluginVersion.trim().slice(0, BUILD_METADATA_LIMITS.plugin_version) }
+      : {}),
+    ...(buildSystem !== undefined ? { build_system_version: buildSystem } : {}),
+    ...(sdk !== undefined ? { build_sdk_version: sdk } : {}),
+  };
+  return Object.keys(metadata).length === 0 ? undefined : metadata;
+}
+
+/**
+ * The version of `pkg` installed for the project at `from`: the nearest `node_modules/<pkg>/package.json` walking
+ * up (what Node's own resolution would find, without being blocked by an `exports` map that hides package.json).
+ * Undefined when it is not installed or unreadable.
+ */
+export function installedPackageVersion(pkg: string, from: string): string | undefined {
+  let dir = resolve(from);
+  for (;;) {
+    const manifest = join(dir, 'node_modules', pkg, 'package.json');
+    if (existsSync(manifest)) {
+      try {
+        const version: unknown = JSON.parse(readFileSync(manifest, 'utf8')).version;
+        return typeof version === 'string' && version !== '' ? version : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
+  }
+}
+
+/**
+ * The version of a package from the nearest manifest ABOVE `fromUrl` — an `import.meta.url`. With the defaults, this
+ * very package; an integration passes its own name and `import.meta.url`, so the version is the one that RAN. It
+ * walks up because the file sits in `src/` in the monorepo and in `dist/` once built.
+ */
+export function ownPackageVersion(
+  name = '@bugsee/bundler-plugin-core',
+  fromUrl: string = import.meta.url,
+): string | undefined {
+  for (
+    let dir = dirname(fileURLToPath(fromUrl)), depth = 0;
+    depth < 5;
+    dir = dirname(dir), depth += 1
+  ) {
+    try {
+      const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+        name?: string;
+        version?: string;
+      };
+      if (manifest.name === name) {
+        return manifest.version;
+      }
+    } catch {
+      // No manifest at this level: keep walking.
+    }
+  }
+  return undefined;
+}

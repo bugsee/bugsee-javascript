@@ -15,9 +15,11 @@ import {
   type BugseePluginOptions,
   type EnvRecord,
   findSriProtectedScripts,
+  installedPackageVersion,
   isFencedPath,
   loadBuildPluginEnv,
   mergeBuildPluginEnv,
+  ownPackageVersion,
   type PluginRunResult,
   type ResolvedPluginOptions,
   resolveIdentity,
@@ -128,6 +130,12 @@ export async function uploadAngularSourcemaps(
   const resolved = {
     ...resolvePluginOptions(projectOptions, env),
     ...resolveIdentity(projectOptions, env, cwd),
+    // Build provenance (`build_metadata`), from what is INSTALLED for this workspace: the build was made by that CLI.
+    framework: options.framework ?? {
+      name: 'angular',
+      version: installedPackageVersion('@angular/core', cwd),
+    },
+    pluginVersion: options.pluginVersion ?? ownPackageVersion('@bugsee/angular', import.meta.url),
   };
 
   if (!resolved.enabled) {
@@ -303,7 +311,11 @@ export async function uploadAngularSourcemaps(
           [outDir, join(resealRoot, 'server', relative(rootBrowser as string, outDir))],
     // Verified across the whole output root: a pin anywhere that no longer matches its file is a failure.
     verifyDirs: [resealRoot ?? outDir],
-    bundler: { isProduction, ...(configuration !== undefined ? { configuration } : {}) },
+    bundler: {
+      isProduction,
+      ...(configuration !== undefined ? { configuration } : {}),
+      buildSystem: { name: 'angular-cli', version: installedPackageVersion('@angular/cli', cwd) },
+    },
     ownFiles: ownFilesOf(outDir),
   });
   return { status: 'uploaded', outDir, configuration, ...(result !== undefined ? { result } : {}) };

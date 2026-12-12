@@ -57,6 +57,11 @@ beforeAll(async () => {
     req.on('end', () => {
       bodies.push(Buffer.concat(chunks).toString('latin1'));
       res.setHeader('content-type', 'application/json');
+      // A build registration (`registerBuild: 'always'` below) is a success; every upload is "already have it".
+      if (/\/builds$/.test(req.url ?? '')) {
+        res.end(JSON.stringify({ ok: true, result: { build_id: 'b-1' } }));
+        return;
+      }
       res.end(
         JSON.stringify({ ok: false, error: { type: 'DuplicateSymbolsFoundError', code: 16004 } }),
       );
@@ -654,5 +659,49 @@ describe.each([
     expect(built.status, built.log.split('\n').slice(-40).join('\n')).toBe(0);
     // The same sweep as the happy path: strays included, nothing is left in `.next/static`.
     expect(maps(join(built.dir, '.next', 'static'))).toEqual([]);
+  });
+});
+
+// `build_metadata` on a REAL build registration: which bundler Next used, which Next, the Node it ran on, and the
+// @bugsee/nextjs that drove it. Turbopack has no version of its own, so it is named by the Next it ships in.
+describe.each([
+  {
+    name: 'meta-turbopack',
+    next: 'next16' as const,
+    args: [] as string[],
+    bundler: /^turbopack \(next 16\.4\.6\)$/,
+  },
+  {
+    name: 'meta-webpack',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    bundler: /^webpack 5\.\d+\.\d+/,
+  },
+])('withBugsee — build_metadata of the registration ($name)', ({ bundler, ...spec }) => {
+  let built: Built;
+  beforeAll(async () => {
+    built = await build({ ...spec, options: "registerBuild: 'always'," });
+  });
+
+  it('registers once, with the bundler, framework, runtime and plugin version', () => {
+    expect(built.status, built.log.split('\n').slice(-40).join('\n')).toBe(0);
+    const registrations = built.uploads
+      .filter((body) => body.includes('"build_metadata"'))
+      .map(
+        (body) => JSON.parse(body) as { format: string; build_metadata: Record<string, string> },
+      );
+    expect(registrations).toHaveLength(1);
+    const metadata = (registrations[0] as (typeof registrations)[number]).build_metadata;
+    expect(metadata.build_system_version).toMatch(bundler);
+    expect(metadata.build_sdk_version).toBe(`next 16.4.6; node ${process.versions.node}`);
+    expect(metadata.plugin_version).toBe(
+      (
+        JSON.parse(readFileSync(join(pkgDir, '..', 'nextjs', 'package.json'), 'utf8')) as {
+          version: string;
+        }
+      ).version,
+    );
+    expect(metadata.machine).toBeTruthy();
+    expect(metadata).not.toHaveProperty('timings');
   });
 });
