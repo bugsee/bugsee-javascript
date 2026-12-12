@@ -120,6 +120,10 @@ export interface BugseePluginOptions {
    * Android plugin and the iOS agent ship (`!isDebuggable`; a `Release*` configuration). `'always'`
    * registers every build; `false` none.
    *
+   * The registration carries `build_metadata` (build machine, plugin / bundler / framework / Node versions).
+   * Off CI `machine` is the LOCAL HOSTNAME (possibly personal, e.g. `Jane-MacBook-Pro`), as on the Android and
+   * iOS plugins; on CI it is the runner label.
+   *
    * Register-only: no artefact bytes are uploaded. A failure never fails the build unless
    * `failOnError` is set, exactly as for the source-map upload.
    */

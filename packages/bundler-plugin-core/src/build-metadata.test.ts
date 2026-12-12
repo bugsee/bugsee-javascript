@@ -41,7 +41,7 @@ describe('formatBuildSystem', () => {
       version: '16.0.1-canary.123',
       via: 'next',
     });
-    expect(out).toBe('turbopack 16.0.1-canary.123');
+    expect(out).toBe('turbopack/next 16.0.1-canary.123');
     expect(out?.length).toBeLessThanOrEqual(BUILD_METADATA_LIMITS.build_system_version);
   });
 

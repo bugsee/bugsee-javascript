@@ -187,6 +187,8 @@ string beyond its cap, so the values below are built to fit.
 | `build_system_version` | 32 | `<bundler> <version>`, from what the bundler itself states (below) | `vite 7.1.3` |
 | `build_sdk_version` | 64 | `<framework> <version>; node <version>`, or just `node <version>` when no framework integration said which. The runtime is the build process's own: `node <process.versions.node>`, or `bun <version>` under Bun (whose `process.versions.node` is only a compatibility claim) | `next 16.0.1; node 22.20.0` |
 
+**Privacy.** Off CI the machine is the local hostname, which can be personal (`Jane-MacBook-Pro`). That is Android/iOS parity (Android's `BuildMachineResolver` falls back to `InetAddress.getLocalHost().hostName`; the CLI's `build-env machine-label` is the shared resolver), so it is sent unchanged; `registerBuild: false` sends none of the metadata. The plugin READMEs and the `registerBuild` option docs say so.
+
 `build_system_version` is the name below, a space, and the version the bundler reports about itself. A bundler
 that does not report one leaves the key out instead of sending a bare name.
 
@@ -198,7 +200,7 @@ that does not report one leaves the key out instead of sending a bare name.
 | Rspack | `rspack` | `compiler.rspack.rspackVersion` (its `version` is the webpack release it mirrors) |
 | esbuild | `esbuild` | `build.esbuild.version` (the plugin API object; older esbuild does not pass it, so no version is sent) |
 | Next.js, webpack | `webpack` | as webpack (Next's own copy); `rspack` under `next-rspack` |
-| Next.js, Turbopack | `turbopack (next <version>)` | Turbopack has no version of its own: it ships inside Next, so the Next version names it. When that form would exceed the 32-character cap (a long canary), it degrades to `turbopack <next version>` |
+| Next.js, Turbopack | `turbopack (next <version>)` | Turbopack has no version of its own: it ships inside Next, so the Next version names it. When that form would exceed the 32-character cap (a long canary), it degrades to `turbopack/next <next version>`, which still says whose version it is |
 | Angular builder | `angular-cli` | the installed `@angular/cli` for the workspace |
 
 `build_sdk_version` carries the framework: `next` (the installed `next`), `nuxt` (the running Nuxt; sent by the Nitro server-output registration only, the browser build goes through the user-added Vite plugin and reports `node <version>`), `angular`

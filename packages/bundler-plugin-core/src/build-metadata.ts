@@ -75,10 +75,16 @@ function fit(candidates: Array<string | undefined>, max: number): string | undef
   return candidates.find((c): c is string => c !== undefined && c.length <= max);
 }
 
-/** `<bundler> <version>`; a bundler shipped inside a framework falls back to `<bundler> <framework version>` when long. */
+/** `<bundler> <version>`; a bundler shipped inside a framework falls back to `<bundler>/<framework> <version>` when long. */
 export function formatBuildSystem(component: BuildComponent | undefined): string | undefined {
   return fit(
-    [describe(component), describe(component && { ...component, via: undefined })],
+    [
+      describe(component),
+      // Shorter, and still says whose version it is: `turbopack/next 16.0.1-canary.12`.
+      component?.via !== undefined && present(component.via) && present(component.version)
+        ? `${component.name}/${component.via} ${component.version.trim()}`
+        : undefined,
+    ],
     BUILD_METADATA_LIMITS.build_system_version,
   );
 }
