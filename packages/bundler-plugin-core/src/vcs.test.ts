@@ -15,6 +15,9 @@ import type { SpawnFn, SpawnResult } from './run-cli';
 import {
   DIRTY_TIMEOUT_MS,
   isWorkingTreeDirty,
+  listChangedFiles,
+  MAX_LISTED_CHANGED_FILES,
+  readHeadSha,
   resolveCommitOverride,
   resolveVcsMetadata,
   VCS_TIMEOUT_MS,
@@ -794,5 +797,327 @@ describe('resolveVcsMetadata — the dirty gate through its REAL probe', () => {
         process.env.BUGSEE_BUILD_COMMIT = previous;
       }
     }
+  });
+});
+
+describe('resolveVcsMetadata — a dirty tree on CI (the commit came from the provider env)', () => {
+  const sha = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const ci = () =>
+    fakeRun(
+      JSON.stringify({
+        provider: 'github',
+        commit_sha: sha,
+        base_sha: base,
+        branch: 'main',
+      }),
+    );
+  const local = () => fakeRun(JSON.stringify({ commit_sha: sha, branch: 'main' }));
+  const files =
+    (...f: string[]) =>
+    async () =>
+      f;
+  const headIs = (h: string | undefined) => async () => h;
+
+  it('KEEPS commit_sha and base_sha when the CI SHA equals HEAD, and warns with the changed files', async () => {
+    const notices: string[] = [];
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: ci().run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('src/env.ts', 'CHANGELOG.md'),
+      onNotice: (m) => notices.push(m),
+    });
+    expect(vcs).toEqual({
+      provider: 'github',
+      commit_sha: sha,
+      base_sha: base,
+      branch: 'main',
+    });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('src/env.ts, CHANGELOG.md');
+    expect(notices[0]).toContain('recorded anyway');
+  });
+
+  it('matches HEAD case-insensitively and by abbreviation', async () => {
+    const upper = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: 'A'.repeat(40) })).run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('x'),
+    });
+    expect(upper?.commit_sha).toBe('A'.repeat(40));
+    const short = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: 'aaaaaaa' })).run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('x'),
+    });
+    expect(short?.commit_sha).toBe('aaaaaaa');
+  });
+
+  it('does not treat a too-short or empty SHA as a prefix match', async () => {
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: 'aaa' })).run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('x'),
+    });
+    expect(vcs?.commit_sha).toBeUndefined();
+  });
+
+  it('does not throw on a non-string commit_sha from a misbehaving resolver', async () => {
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: 12345678, branch: 'm' })).run,
+      checkDirty: dirty,
+      readHead: headIs(sha),
+      listChanged: files('x'),
+    });
+    expect(vcs).toEqual({ provider: 'github', branch: 'm' });
+  });
+
+  it('DROPS the SHA when the CI SHA is not HEAD, and says why', async () => {
+    const notices: string[] = [];
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: ci().run,
+      checkDirty: dirty,
+      readHead: headIs('c'.repeat(40)),
+      listChanged: files('a.ts'),
+      onNotice: (m) => notices.push(m),
+    });
+    expect(vcs).toEqual({ provider: 'github', branch: 'main' });
+    expect(notices[0]).toContain('not the checked-out HEAD');
+    expect(notices[0]).toContain('a.ts');
+  });
+
+  it('DROPS the SHA when HEAD cannot be read or its reader throws', async () => {
+    for (const readHead of [
+      headIs(undefined),
+      async (): Promise<string> => {
+        throw new Error('x');
+      },
+    ]) {
+      const notices: string[] = [];
+      const vcs = await resolveVcsMetadata({
+        projectRoot: '/p',
+        run: ci().run,
+        checkDirty: dirty,
+        readHead,
+        listChanged: files('a.ts'),
+        onNotice: (m) => notices.push(m),
+      });
+      expect(vcs?.commit_sha).toBeUndefined();
+      expect(notices[0]).toContain('could not be compared');
+    }
+  });
+
+  it("keeps today's behaviour for a LOCAL build: drop, even when the SHA equals HEAD, without reading HEAD", async () => {
+    const readHead = vi.fn(headIs(sha));
+    const vcs = await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: local().run,
+      checkDirty: dirty,
+      readHead,
+      listChanged: files('a.ts'),
+    });
+    expect(vcs).toEqual({ branch: 'main' });
+    expect(readHead).not.toHaveBeenCalled();
+  });
+
+  it('every drop notice names the changed files and BOTH escape hatches', async () => {
+    const notices: string[] = [];
+    await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: local().run,
+      checkDirty: dirty,
+      listChanged: files('a.ts'),
+      onNotice: (m) => notices.push(m),
+    });
+    expect(notices[0]).toContain('a.ts');
+    expect(notices[0]).toContain('BUGSEE_BUILD_COMMIT');
+    expect(notices[0]).toContain('allowDirtyCommit');
+  });
+
+  it('caps the listed files and counts the rest', async () => {
+    const many = Array.from({ length: MAX_LISTED_CHANGED_FILES + 3 }, (_, i) => `f${i}.ts`);
+    const notices: string[] = [];
+    await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: local().run,
+      checkDirty: dirty,
+      listChanged: async () => many,
+      onNotice: (m) => notices.push(m),
+    });
+    expect(notices[0]).toContain('f9.ts');
+    expect(notices[0]).not.toContain('f10.ts');
+    expect(notices[0]).toContain('and 3 more');
+    const exact = await (async () => {
+      const n: string[] = [];
+      await resolveVcsMetadata({
+        projectRoot: '/p',
+        run: local().run,
+        checkDirty: dirty,
+        listChanged: async () => many.slice(0, MAX_LISTED_CHANGED_FILES),
+        onNotice: (m) => n.push(m),
+      });
+      return n[0];
+    })();
+    expect(exact).not.toContain('more');
+  });
+
+  it('still notices (and drops) when the changed files cannot be listed', async () => {
+    for (const listChanged of [
+      async (): Promise<undefined> => undefined,
+      async (): Promise<string[]> => {
+        throw new Error('x');
+      },
+    ]) {
+      const notices: string[] = [];
+      const vcs = await resolveVcsMetadata({
+        projectRoot: '/p',
+        run: local().run,
+        checkDirty: dirty,
+        listChanged,
+        onNotice: (m) => notices.push(m),
+      });
+      expect(vcs).toEqual({ branch: 'main' });
+      expect(notices[0]).toContain('could not be listed');
+    }
+  });
+
+  it('says so when git lists no files, rather than claiming they could not be listed', async () => {
+    const notices: string[] = [];
+    await resolveVcsMetadata({
+      projectRoot: '/p',
+      run: local().run,
+      checkDirty: dirty,
+      listChanged: files(),
+      onNotice: (m) => notices.push(m),
+    });
+    expect(notices[0]).toContain('none listed by git');
+    expect(notices[0]).not.toContain('could not be listed');
+  });
+
+  it('does not touch git for HEAD/files on a clean tree, an unknown tree, or allowDirtyCommit', async () => {
+    const readHead = vi.fn(headIs(sha));
+    const listChanged = vi.fn(files('a'));
+    for (const opts of [
+      { checkDirty: clean },
+      { checkDirty: unknownDirt },
+      { checkDirty: dirty, allowDirtyCommit: true },
+    ]) {
+      await resolveVcsMetadata({
+        projectRoot: '/p',
+        run: ci().run,
+        readHead,
+        listChanged,
+        ...opts,
+      });
+    }
+    expect(readHead).not.toHaveBeenCalled();
+    expect(listChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('readHeadSha / listChangedFiles', () => {
+  const ok =
+    (stdout: string, code = 0): SpawnFn =>
+    async () => ({ code, stdout, stderr: '' });
+  const boom: SpawnFn = async () => {
+    throw new Error('no git');
+  };
+
+  it('readHeadSha runs `git rev-parse HEAD` in the dir and returns the trimmed SHA', async () => {
+    const calls: { argv: string[]; cwd?: string }[] = [];
+    const spawn: SpawnFn = async (_c, argv, o) => {
+      calls.push({ argv, cwd: o.cwd });
+      return { code: 0, stdout: `${'d'.repeat(40)}\n`, stderr: '' };
+    };
+    expect(await readHeadSha('/r', spawn)).toBe('d'.repeat(40));
+    expect(calls).toEqual([{ argv: ['rev-parse', 'HEAD'], cwd: '/r' }]);
+  });
+
+  it('readHeadSha is undefined on non-zero exit, garbage output, a throw, or a hung git', async () => {
+    expect(await readHeadSha('/r', ok('x', 128))).toBeUndefined();
+    expect(await readHeadSha('/r', ok('HEAD\n'))).toBeUndefined();
+    expect(await readHeadSha('/r', boom)).toBeUndefined();
+    expect(await readHeadSha('/r', () => new Promise(() => {}), 5)).toBeUndefined();
+  });
+
+  it('listChangedFiles runs a pinned `diff --name-only -z HEAD` and splits on NUL', async () => {
+    const calls: string[][] = [];
+    const spawn: SpawnFn = async (_c, argv) => {
+      calls.push(argv);
+      return { code: 0, stdout: 'a b.ts\0dir/c.ts\0', stderr: '' };
+    };
+    expect(await listChangedFiles('/r', spawn)).toEqual(['a b.ts', 'dir/c.ts']);
+    expect(calls[0]).toEqual([
+      '-c',
+      'diff.relative=false',
+      'diff',
+      '--name-only',
+      '-z',
+      'HEAD',
+      '--',
+    ]);
+  });
+
+  it('listChangedFiles is undefined on non-zero exit or a throw', async () => {
+    expect(await listChangedFiles('/r', ok('', 1))).toBeUndefined();
+    expect(await listChangedFiles('/r', boom)).toBeUndefined();
+  });
+});
+
+describe('a dirty CI tree through the REAL git probes', () => {
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made) {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the CI SHA when it equals the real HEAD, drops it when it does not', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-vcs-ci-'));
+    made.push(dir);
+    const git = (...args: string[]): string =>
+      execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_SYSTEM: '/dev/null',
+        },
+      });
+    writeFileSync(join(dir, 'env.ts'), 'a\n');
+    git('init', '-q', '-b', 'main', '.');
+    git('add', '.');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+    const head = git('rev-parse', 'HEAD').trim();
+    writeFileSync(join(dir, 'env.ts'), 'stamped\n');
+
+    const notices: string[] = [];
+    const kept = await resolveVcsMetadata({
+      projectRoot: dir,
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: head })).run,
+      onNotice: (m) => notices.push(m),
+    });
+    expect(kept?.commit_sha).toBe(head);
+    expect(notices[0]).toContain('env.ts');
+
+    const dropped = await resolveVcsMetadata({
+      projectRoot: dir,
+      run: fakeRun(JSON.stringify({ provider: 'github', commit_sha: 'e'.repeat(40) })).run,
+      onNotice: (m) => notices.push(m),
+    });
+    expect(dropped?.commit_sha).toBeUndefined();
+    expect(notices[1]).toContain('not the checked-out HEAD');
+    expect(notices[1]).toContain('env.ts');
   });
 });

@@ -119,7 +119,7 @@ version control) in your project root, as Sentry's plugin does with `.env.sentry
 
 > **Status: capture only.** The plugin records the commit and `dryRun` prints what it captured, but
 > **nothing is uploaded with it yet** — the delivery step is not built. Turning it on today costs two
-> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe) per output
+> short-lived subprocesses (`bugsee-cli vcs-metadata` plus a `git diff` dirtiness probe; two more `git` reads only when the tree is dirty) per output
 > directory and changes nothing else.
 > See `docs/design/source-maps.md` §9.4.
 
@@ -142,7 +142,15 @@ means no commit is recorded.
 **A dirty working tree drops the commit.** If you build with uncommitted changes to tracked files, the SHA no
 longer describes what was built, and fetching source at it would show you *the wrong lines of code* for a
 frame. That is worse than showing none, so the SHA is omitted (`branch`, `repo` and the rest still ship) and
-the reason is printed. Untracked files are not counted — they change nothing about any committed file.
+the reason is printed, naming the changed files (the first 10 plus a count) and the two ways out:
+`BUGSEE_BUILD_COMMIT=<sha>` (or the `commit` option) and `allowDirtyCommit: true`. Untracked files are not
+counted — they change nothing about any committed file.
+
+**On CI, a dirty tree keeps the commit** when the SHA comes from the provider (`GITHUB_SHA`,
+`CI_COMMIT_SHA`, `BITBUCKET_COMMIT`) and equals the checked-out `HEAD`: CI builds often rewrite tracked
+files (env files, changelogs, version stamps) before bundling, and the SHA is still what the runner checked
+out. A warning lists the changed files. If the provider's SHA is not `HEAD`, or `HEAD` cannot be read, the
+commit is dropped as above. Local builds always drop.
 
 Two consequences worth knowing, because they make the drop permanent rather than occasional:
 
@@ -157,7 +165,7 @@ The check covers the whole repository even when your build runs from a subdirect
 mtime (a fresh CI checkout, a restored build cache) does **not** count as a change — only real content
 differences do.
 
-**A known gap.** The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
+**A known gap.** (A dirty CI tree is now checked against `HEAD`; a clean one is not.) The check compares your tree against local `HEAD`, but on CI the SHA usually comes from the
 provider's environment. If those are different commits (a checkout of an explicit `ref`, a PR merge commit
 vs the branch head), the tree reads clean and the recorded SHA still is not what was built.
 
