@@ -77,6 +77,18 @@ unquoted@^1:
   const at = (name: string, range: string) =>
     parsed.nodes.get(parsed.resolveDirect('', name, range) as string);
 
+  it('a github: shorthand keeps its own URL, pinned by the commit of the codeload URL it resolved to', () => {
+    const sha1 = '1111111111111111111111111111111111111111';
+    const sha2 = '2222222222222222222222222222222222222222';
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}"r@github:o/r#main":\n  version "1.0.0"\n  resolved "https://codeload.github.com/o/r/tar.gz/${sha1}"\n\n"r@github:o/r#dev":\n  version "1.0.0"\n  resolved "https://codeload.github.com/o/r/tar.gz/${sha2}"\n`,
+    );
+    const url = (range: string) =>
+      parsed.nodes.get(parsed.resolveDirect('', 'r', range) as string)?.url;
+    expect(url('github:o/r#main')).toBe(`github:o/r#${sha1}`);
+    expect(url('github:o/r#dev')).toBe(`github:o/r#${sha2}`);
+  });
+
   it('a block is keyed by every descriptor it satisfies, scoped or not, quoted or not', () => {
     for (const range of ['^1.0.0', '^1.2.0']) {
       expect(at('@s/a', range)).toMatchObject({ name: '@s/a', version: '1.2.3', kind: 'registry' });

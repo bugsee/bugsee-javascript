@@ -129,6 +129,23 @@ describe('gitCommit', () => {
     expect(gitCommit('github:o/r#1.0.2')).toBeUndefined();
     expect(gitCommit('https://h/x.git')).toBeUndefined();
   });
+
+  it("reads it from the hosts' tarball spellings", () => {
+    const sha = '4dcfff4ed9e36ad761a1a24d3899c832382d7254';
+    expect(gitCommit(`https://codeload.github.com/o/r/tar.gz/${sha}`)).toBe(sha);
+    expect(
+      gitCommit(`https://gitlab.com/api/v4/projects/o%2Fr/repository/archive.tar.gz?sha=${sha}`),
+    ).toBe(sha);
+    expect(
+      gitCommit(
+        `https://gitlab.com/api/v4/projects/o%2Fr/repository/archive.tar.gz?a=1&ref=${sha}&b=2`,
+      ),
+    ).toBe(sha);
+    expect(gitCommit(`https://bitbucket.org/o/r/get/${sha}.tar.gz`)).toBe(sha);
+    // a branch name or a short hash in these positions is not a pinned commit
+    expect(gitCommit('https://gitlab.com/x/archive.tar.gz?sha=main')).toBeUndefined();
+    expect(gitCommit('https://codeload.github.com/o/r/tar.gz/main')).toBeUndefined();
+  });
 });
 
 describe('isGitSpec', () => {

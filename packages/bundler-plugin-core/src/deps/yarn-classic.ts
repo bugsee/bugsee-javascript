@@ -96,6 +96,17 @@ function parseBlocks(text: string): Block[] {
   return blocks;
 }
 
+/** The spec's own URL (`github:o/r`), pinned by the commit the `resolved` URL records (the spec says only `#main`). */
+function gitUrl(specUrl: string | undefined, resolved: string): string {
+  const commit = gitCommit(resolved);
+  if (commit === undefined) {
+    return specUrl ?? resolved;
+  }
+  return specUrl === undefined || gitCommit(specUrl) !== undefined
+    ? resolved
+    : `${specUrl.split('#')[0]}#${commit}`;
+}
+
 export function parseYarnClassicLockfile(
   text: string,
   workspaces: readonly WorkspacePackage[] = [],
@@ -131,9 +142,7 @@ export function parseYarnClassicLockfile(
       // Bun's rendering of a non-registry source puts a path or a hash where the version goes.
       ...(version !== undefined && kind !== 'link' && /^\d/.test(version) ? { version } : {}),
       kind,
-      ...(kind === 'git'
-        ? { url: gitCommit(resolved) !== undefined ? resolved : (source?.url ?? resolved) }
-        : {}),
+      ...(kind === 'git' ? { url: gitUrl(source?.url, resolved) } : {}),
       ...(kind === 'file' && source?.url !== undefined ? { url: source.url } : {}),
       edges: [],
     };

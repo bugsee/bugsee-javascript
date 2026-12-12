@@ -65,9 +65,19 @@ function scpToSsh(value: string): string {
   return path.startsWith('/') ? `ssh://${host}${path}` : `ssh://${host}/${path}`;
 }
 
-/** The commit a git source is pinned to (`…#<40 hex>`, Berry's `#commit=<hex>`), kept in `version` since the URL drops it. */
+/**
+ * The commit a git source is pinned to, kept in `version` since the sanitised URL drops it: `…#<hex>`, Berry's
+ * `#commit=<hex>`, and the hosts' tarball spellings (GitHub `/tar.gz/<sha>`, GitLab `?sha=` / `?ref=`, Bitbucket
+ * `/get/<sha>.tar.gz`).
+ */
 export function gitCommit(raw: string): string | undefined {
-  return /#(?:commit=)?([0-9a-f]{7,40})$/i.exec(raw.trim())?.[1];
+  const value = raw.trim();
+  return (
+    /#(?:commit=)?([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
+    /\/tar\.gz\/([0-9a-f]{40})(?:[/?#]|$)/i.exec(value)?.[1] ??
+    /[?&](?:sha|ref)=([0-9a-f]{40})(?:[&#]|$)/i.exec(value)?.[1] ??
+    /\/(?:get|archive)\/([0-9a-f]{40})\.tar\.gz(?:[?#]|$)/i.exec(value)?.[1]
+  );
 }
 
 /** `packages/{app,lib}` -> `packages/app`, `packages/lib` (nested braces too): the glob syntax of `workspaces`. */
