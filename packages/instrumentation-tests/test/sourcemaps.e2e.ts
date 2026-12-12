@@ -5,6 +5,7 @@
 // faked (a tiny node script that records its argv + token). Also asserts the runtime debug-ID attach.
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deriveBuildUuid } from '@bugsee/bundler-plugin-core';
 import { applyDebugIds, formatStack, parseV8Stack, type StackFrame } from '@bugsee/core';
 import { bugseeVitePlugin } from '@bugsee/vite-plugin';
@@ -198,6 +200,71 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
     expect(existsSync(register.argv[3] as string)).toBe(false);
     // The maps were still deleted first — registration did not hold them back.
     expect(existsSync(join(outDir, 'app.js.map'))).toBe(false);
+  });
+
+  type DepsFile = { dependencies: { name: string; group: string }[] };
+
+  it('a release build sends the dependency list from the lockfile next to it (npm, a real lockfile)', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'bugsee-deps-e2e-'));
+    // A REAL package-lock.json (npm 11) and its manifest, as the package that built this output would have.
+    const fixture = join(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../bundler-plugin-core/test/fixtures/lockfiles/npm11-single',
+    );
+    copyFileSync(join(fixture, 'package.json'), join(dir, 'package.json'));
+    copyFileSync(join(fixture, 'package-lock.json'), join(dir, 'package-lock.json'));
+    const outDir = join(dir, 'dist');
+    mkdirSync(outDir);
+    const debugId = '3f1d2c4b-8a7e-5d6c-9b0a-1e2f3a4b5c6d';
+    writeFileSync(join(outDir, 'app.js'), `console.log(1)\n//# debugId=${debugId}\n`);
+
+    // Captures the `--deps` file while the CLI would still be able to read it (it is removed afterwards).
+    const logPath = join(dir, 'cli.log');
+    const cliPath = join(dir, 'fake-bugsee-cli.mjs');
+    writeFileSync(
+      cliPath,
+      `#!/usr/bin/env node\nimport { appendFileSync, readFileSync } from 'node:fs';\n` +
+        `const argv = process.argv.slice(2);\n` +
+        `const read = (f) => { const at = argv.indexOf(f); return at === -1 ? undefined : JSON.parse(readFileSync(argv[at + 1], 'utf8')); };\n` +
+        `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv, payload: read('--payload-json'), deps: read('--deps') }) + '\\n');\n`,
+    );
+    chmodSync(cliPath, 0o755);
+    process.env.BUGSEE_CLI_PATH = cliPath;
+
+    const plugin = bugseeVitePlugin({
+      appToken: 'e2e-tok',
+      appVersion: '2.0.0',
+      appBuild: '7',
+      endpoint: 'https://api.e2e.test',
+      vcs: false,
+    });
+    const one = (Array.isArray(plugin) ? plugin[0] : plugin) as unknown as {
+      configResolved: (c: { isProduction: boolean; mode: string }) => void;
+    };
+    one.configResolved({ isProduction: true, mode: 'production' });
+    await writeBundleHook(plugin)({ dir: outDir });
+
+    const register = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (l) =>
+          JSON.parse(l) as { argv: string[]; payload: Record<string, unknown>; deps: DepsFile },
+      )
+      .find((l) => l.argv[0] === 'upload' && l.argv[1] === 'build');
+    expect(register?.argv).toContain('--deps');
+    const names = (register?.deps.dependencies ?? []).map((d) => d.name);
+    // The scope stays inside `name` (the worker queries OSV with it verbatim); `group` is empty for npm.
+    expect(names).toContain('@sindresorhus/is');
+    expect(names).toContain('debug');
+    expect(register?.deps.dependencies.every((d) => d.group === '')).toBe(true);
+    expect(register?.deps).toMatchObject({
+      schema_version: 1,
+      collection_config: { scope: 'runtime' },
+    });
+    expect(register?.payload.dependencies_summary).toMatchObject({
+      total: register?.deps.dependencies.length,
+    });
   });
 
   it('runtime: a report stack carries the debugId a bundle registered via _bugseeDebugIds', () => {
