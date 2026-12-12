@@ -61,6 +61,13 @@ describe('findPackageDir', () => {
     });
     expect(await findPackageDir(join(dir, 'dist'))).toBe(dir);
   });
+  it('an unnamed manifest that declares dependencies is an application, not an output marker', async () => {
+    const dir = await project('pkgdir-app', {
+      'package.json': '{"name":"root"}',
+      'apps/site/package.json': '{"private":true,"dependencies":{"ms":"2.1.2"}}',
+    });
+    expect(await findPackageDir(join(dir, 'apps/site'))).toBe(join(dir, 'apps/site'));
+  });
   it('stops at the filesystem root', async () => {
     const found = await findPackageDir(parse(root).root);
     expect(found === undefined || found === parse(root).root).toBe(true);
@@ -220,6 +227,15 @@ describe('findWorkspaces', () => {
       ['@w/b', 'packages/b'],
     ]);
     expect(found[0]?.manifest).toEqual({ name: '@w/a' });
+  });
+  it('expands brace patterns the way npm, pnpm and Yarn do', async () => {
+    const dir = await project('w-brace', {
+      'apps/web/package.json': pkg('web'),
+      'libs/ui/package.json': pkg('ui'),
+      'tools/x/package.json': pkg('x'),
+    });
+    const found = await findWorkspaces(dir, { workspaces: ['{apps,libs}/*'] });
+    expect(found.map((w) => w.dir)).toEqual(['apps/web', 'libs/ui']);
   });
   it('accepts the `{ packages: [...] }` form, literals, `**`, partial wildcards, and ignores negations and junk', async () => {
     const dir = await project('w-forms', {

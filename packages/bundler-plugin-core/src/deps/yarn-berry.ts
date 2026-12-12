@@ -72,7 +72,7 @@ export function parseYarnBerryLockfile(
   try {
     doc = parse(text);
   } catch (error) {
-    throw new LockfileError(`not valid YAML: ${(error as Error).message}`);
+    throw new LockfileError(`not valid YAML (${(error as Error).name})`);
   }
   if (!isRec(doc) || !isRec(doc.__metadata)) {
     throw new LockfileError('not a Yarn Berry lockfile (no __metadata)');

@@ -40,7 +40,7 @@ export interface DependenciesPayload {
 }
 
 export function buildDependenciesPayload(
-  collected: CollectedDependencies,
+  collected: Pick<CollectedDependencies, 'entries' | 'truncated'>,
   config: { scope: DependencyScope; maxCount: number },
   now: Date,
 ): DependenciesPayload {

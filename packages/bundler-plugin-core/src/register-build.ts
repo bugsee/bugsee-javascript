@@ -225,7 +225,15 @@ export async function registerJsBuild(
       return { registered: true, dryRun, payload };
     }
     const withDeps: JsBuildPayload = { ...payload, dependencies_summary: deps.summary };
-    await writeFile(payloadPath, JSON.stringify(withDeps));
+    try {
+      await writeFile(payloadPath, JSON.stringify(withDeps));
+    } catch (error) {
+      // Preparing the list's payload is as much a side feature as collecting it.
+      notice(`dependency list skipped: ${String(error)}`);
+      await writeFile(payloadPath, JSON.stringify(payload));
+      await run(base, cli);
+      return { registered: true, dryRun, payload };
+    }
     try {
       await run([...base, '--deps', deps.path], cli);
       return { registered: true, dryRun, payload: withDeps };

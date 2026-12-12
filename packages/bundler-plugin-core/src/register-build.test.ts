@@ -427,6 +427,28 @@ describe('registerJsBuild', () => {
       expect(calls[0]?.args).toContain('--deps');
     });
 
+    it('a list whose payload cannot be prepared is skipped, and the build is still registered', async () => {
+      const onNotice = vi.fn();
+      const inner = await collected()();
+      const result = await registerJsBuild(
+        base({
+          dependencies: settings,
+          onNotice,
+          // JSON cannot hold a BigInt: preparing the registration payload throws
+          collectDependencies: async () => ({
+            ...inner,
+            payload: {
+              ...inner.payload,
+              summary: { ...inner.payload.summary, total: 1n as never },
+            },
+          }),
+        }),
+      );
+      expect(String(onNotice.mock.calls[0]?.[0])).toMatch(/^dependency list skipped: TypeError/);
+      expect(calls[0]?.args).not.toContain('--deps');
+      expect(result).toMatchObject({ registered: true });
+    });
+
     it('a collector that throws is contained the same way', async () => {
       const onNotice = vi.fn();
       const result = await registerJsBuild(

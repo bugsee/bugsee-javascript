@@ -111,7 +111,7 @@ export function parseBunLockfile(text: string): ParsedLockfile {
   try {
     doc = JSON.parse(stripJsonc(text));
   } catch (error) {
-    throw new LockfileError(`not valid JSONC: ${(error as Error).message}`);
+    throw new LockfileError(`not valid JSONC (${(error as Error).name})`);
   }
   if (!isRec(doc) || !isRec(doc.packages)) {
     throw new LockfileError('no `packages` map');

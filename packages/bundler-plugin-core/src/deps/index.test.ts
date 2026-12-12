@@ -93,6 +93,52 @@ describe('collectBuildDependencies', () => {
     }
   });
 
+  it('a parser message that quotes the file (and so maybe a credentialed URL) is not forwarded', async () => {
+    const dir = await mkdtemp(join(scratch, 'secret-'));
+    await mkdir(join(dir, '.git'));
+    await writeFile(join(dir, 'package.json'), '{"name":"x","dependencies":{"a":"1"}}');
+    await writeFile(join(dir, 'package-lock.json'), '{"resolved":"https://u:s3cret@h/x.tgz","y":}');
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(!result.collected && result.reason).not.toContain('s3cret');
+  });
+
+  it('warns about a declared dependency the lockfile lacks, and about runtime scope over devDependencies only', async () => {
+    const dir = await copyFixture('npm11-single', 'unresolved');
+    const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, 'not-locked': '1.0.0' } }),
+    );
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected && result.warnings).toEqual([
+      expect.stringMatching(/1 declared dependency is not in .*package-lock\.json \(not-locked\)/),
+    ]);
+
+    const devOnly = await copyFixture('npm11-single', 'dev-only');
+    await writeFile(
+      join(devOnly, 'package.json'),
+      JSON.stringify({ name: 'x', devDependencies: { 'is-number': '7.0.0' } }),
+    );
+    const runtime = await collectBuildDependencies({ ...base, from: devOnly });
+    expect(runtime.collected && runtime.warnings).toEqual([
+      expect.stringMatching(
+        /no runtime dependencies are declared \(1 devDependencies are ignored\).*'all'/,
+      ),
+    ]);
+    const all = await collectBuildDependencies({ ...base, scope: 'all', from: devOnly });
+    expect(all.collected && all.warnings).toBeUndefined();
+  });
+
+  it('a packageManager that is not a string does not stop discovery', async () => {
+    const dir = await copyFixture('npm11-single', 'pm-number');
+    const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as object;
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ ...pkg, packageManager: 123 }));
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(result.collected).toBe(true);
+  });
+
   it('an unreadable lockfile (here: a directory by that name) is a skip, not a throw', async () => {
     const dir = await mkdtemp(join(scratch, 'unreadable-'));
     await mkdir(join(dir, '.git'));

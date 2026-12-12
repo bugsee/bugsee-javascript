@@ -72,6 +72,30 @@ describe('collectDependencies', () => {
     expect(entries[0]).toMatchObject({ name: 'a', scope: 'peerDependencies' });
   });
 
+  it('reports a required declared dependency the lockfile does not resolve; optional and peer ones are not reported', () => {
+    const l = lock({ a: { name: 'a', version: '1' } });
+    const { entries, unresolved } = collectDependencies(
+      l,
+      '',
+      {
+        dependencies: { a: '1', gone: '1' },
+        optionalDependencies: { 'other-platform': '1' },
+        peerDependencies: { 'absent-peer': '1' },
+        devDependencies: { 'dev-gone': '1' },
+      },
+      RUNTIME,
+    );
+    expect(entries.map((e) => e.name)).toEqual(['a']);
+    expect(unresolved).toEqual(['gone']);
+    const all = collectDependencies(
+      l,
+      '',
+      { dependencies: { a: '1' }, devDependencies: { 'dev-gone': '1' } },
+      { scope: 'all', maxCount: 9 },
+    );
+    expect(all.unresolved).toEqual(['dev-gone']);
+  });
+
   it('ignores malformed manifest sections and ranges', () => {
     const l = lock({ a: { name: 'a', version: '1' } });
     const manifest = {
@@ -363,6 +387,7 @@ describe('collectDependencies', () => {
       expect(collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: 0 })).toEqual({
         entries: [],
         truncated: true,
+        unresolved: [],
       });
       expect(
         collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: -5 }).entries,

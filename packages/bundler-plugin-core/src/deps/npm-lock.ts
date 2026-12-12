@@ -11,7 +11,14 @@ import {
   type NodeKind,
   type ParsedLockfile,
 } from './model';
-import { classifyResolved, classifySource, parseNpmAlias, posixDir, redactUrl } from './spec';
+import {
+  classifyResolved,
+  classifySource,
+  expandBraces,
+  parseNpmAlias,
+  posixDir,
+  redactUrl,
+} from './spec';
 
 interface NpmEntry {
   name?: string;
@@ -95,7 +102,9 @@ function workspaceGlobs(root: NpmEntry & { workspaces?: unknown }): string[] {
     : isRecord(ws) && Array.isArray(ws.packages)
       ? ws.packages
       : [];
-  return list.filter((glob): glob is string => typeof glob === 'string' && !glob.startsWith('!'));
+  return list
+    .filter((glob): glob is string => typeof glob === 'string' && !glob.startsWith('!'))
+    .flatMap(expandBraces);
 }
 
 export function parseNpmLockfile(text: string): ParsedLockfile {
@@ -103,7 +112,8 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
   try {
     json = JSON.parse(text);
   } catch (error) {
-    throw new LockfileError(`not valid JSON: ${(error as Error).message}`);
+    // Not the parser's message: it can quote an excerpt of the file, which may hold a credentialed URL.
+    throw new LockfileError(`not valid JSON (${(error as Error).name})`);
   }
   if (!isRecord(json)) {
     throw new LockfileError('top-level value is not an object');

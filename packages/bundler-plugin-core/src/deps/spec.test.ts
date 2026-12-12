@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyResolved,
   classifySource,
+  expandBraces,
   isFileSpec,
   isGitSpec,
   isRemoteTarball,
@@ -9,6 +10,16 @@ import {
   posixDir,
   redactUrl,
 } from './spec';
+
+describe('expandBraces', () => {
+  it('expands brace alternatives, nested ones included, and leaves other patterns alone', () => {
+    expect(expandBraces('packages/{app,lib}')).toEqual(['packages/app', 'packages/lib']);
+    expect(expandBraces('{a,b/{c,d}}/x')).toEqual(['a/x', 'b/c/x', 'b/d/x']);
+    expect(expandBraces('packages/*')).toEqual(['packages/*']);
+    expect(expandBraces('broken/{a,b')).toEqual(['broken/{a,b']);
+    expect(expandBraces('one/{only}')).toEqual(['one/only']);
+  });
+});
 
 describe('redactUrl', () => {
   it('removes credentials, keeps the rest', () => {
@@ -22,6 +33,12 @@ describe('redactUrl', () => {
   it('keeps the ssh account `git@`: it is part of the address, not a credential', () => {
     expect(redactUrl('git+ssh://git@github.com/a/b.git')).toBe('git+ssh://git@github.com/a/b.git');
     expect(redactUrl('ssh://deploy:pw@host/a/b.git')).toBe('ssh://host/a/b.git');
+  });
+  it('keeps `git@` for ssh only, and drops a query string that may carry a token', () => {
+    expect(redactUrl('https://git@host/a/b.git')).toBe('https://host/a/b.git');
+    expect(redactUrl('git+https://host/a/b.git?access_token=s3cret#abc')).toBe(
+      'git+https://host/a/b.git#abc',
+    );
   });
   it('leaves a URL without credentials, and a non-URL, alone', () => {
     expect(redactUrl('https://github.com/a/b.git')).toBe('https://github.com/a/b.git');

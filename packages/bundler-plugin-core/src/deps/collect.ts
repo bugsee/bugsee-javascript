@@ -40,6 +40,8 @@ export interface CollectedDependencies {
   entries: DependencyEntry[];
   /** `true` when `maxCount` dropped entries. */
   truncated: boolean;
+  /** Declared (dependencies, and devDependencies in `all`) names the lockfile does not resolve. */
+  unresolved: string[];
 }
 
 type Section = 'dependencies' | 'optionalDependencies' | 'peerDependencies' | 'devDependencies';
@@ -77,6 +79,7 @@ export function collectDependencies(
   const includeDev = options.scope === 'all';
   const directs = new Map<string, Section>(); // node key -> declaring section
   const seenNames = new Set<string>();
+  const unresolved: string[] = [];
   for (const section of SECTIONS) {
     if (section === 'devDependencies' && !includeDev) {
       continue;
@@ -93,6 +96,11 @@ export function collectDependencies(
       const key = lock.resolveDirect(importerDir, name, range);
       if (key !== undefined && lock.nodes.has(key) && !directs.has(key)) {
         directs.set(key, section);
+      } else if ((key === undefined || !lock.nodes.has(key)) && section !== 'peerDependencies') {
+        // An optional dependency that is not installed (another platform) is normal; a required one is not.
+        if (section !== 'optionalDependencies') {
+          unresolved.push(name);
+        }
       }
     }
   }
@@ -216,5 +224,5 @@ export function collectDependencies(
       }
     }
   }
-  return { entries: kept, truncated };
+  return { entries: kept, truncated, unresolved };
 }

@@ -2,7 +2,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { Manifest, PackageManager, WorkspacePackage } from './model';
-import { posixDir } from './spec';
+import { expandBraces, posixDir } from './spec';
 
 /** What each package manager writes, most authoritative first. */
 export const LOCKFILES: Readonly<Record<PackageManager, readonly string[]>> = {
@@ -56,8 +56,15 @@ export async function findPackageDir(from: string): Promise<string | undefined> 
   for (;;) {
     if (await exists(join(dir, 'package.json'))) {
       nearest ??= dir;
-      const name = (await readManifest(dir))?.name;
-      if (typeof name === 'string' && name !== '') {
+      const manifest = await readManifest(dir);
+      // An unnamed manifest that declares dependencies is an application, not an output marker.
+      const declares = ['dependencies', 'devDependencies', 'optionalDependencies'].some(
+        (section) => {
+          const group = (manifest as Record<string, unknown> | undefined)?.[section];
+          return typeof group === 'object' && group !== null && Object.keys(group).length > 0;
+        },
+      );
+      if ((typeof manifest?.name === 'string' && manifest.name !== '') || declares) {
         return dir;
       }
     }
@@ -74,8 +81,8 @@ function managerOfAgent(agent: string | undefined): PackageManager | undefined {
   return name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun' ? name : undefined;
 }
 
-function managerOfField(field: string | undefined): PackageManager | undefined {
-  const name = field?.split('@')[0]?.trim();
+function managerOfField(field: unknown): PackageManager | undefined {
+  const name = typeof field === 'string' ? field.split('@')[0]?.trim() : undefined;
   return name === 'npm' || name === 'pnpm' || name === 'yarn' || name === 'bun' ? name : undefined;
 }
 
@@ -143,7 +150,9 @@ function workspacePatterns(manifest: Manifest): string[] {
         Array.isArray((ws as { packages?: unknown }).packages)
       ? (ws as { packages: unknown[] }).packages
       : [];
-  return list.filter((p): p is string => typeof p === 'string' && !p.startsWith('!'));
+  return list
+    .filter((p): p is string => typeof p === 'string' && !p.startsWith('!'))
+    .flatMap(expandBraces);
 }
 
 async function expand(

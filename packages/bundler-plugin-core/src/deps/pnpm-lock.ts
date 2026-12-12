@@ -105,7 +105,7 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
       })
       .pop();
   } catch (error) {
-    throw new LockfileError(`not valid YAML: ${(error as Error).message}`);
+    throw new LockfileError(`not valid YAML (${(error as Error).name})`);
   }
   if (!isRec(doc)) {
     throw new LockfileError('top-level value is not a mapping');

@@ -4,9 +4,47 @@ import type { NodeKind } from './model';
 
 /** Drop `user:password@` from a URL: lockfiles can embed a token (`git+https://x-access-token:…@host/…`). */
 export function redactUrl(url: string): string {
-  // `git@` is the ssh account every host shares, part of the address rather than a credential.
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@]*)@/i, (all, scheme: string, user: string) =>
-    user === 'git' ? all : scheme,
+  // `git@` is the ssh account every host shares, part of the address rather than a credential: kept for ssh only.
+  // A query string can carry a token (`?access_token=…`), and never identifies the repository: dropped.
+  return url
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/@]*)@/i, (all, scheme: string, user: string) =>
+      user === 'git' && /^(?:git\+)?ssh:/i.test(scheme) ? all : scheme,
+    )
+    .replace(/\?[^#]*/, '');
+}
+
+/** `packages/{app,lib}` -> `packages/app`, `packages/lib` (nested braces too): the glob syntax of `workspaces`. */
+export function expandBraces(pattern: string): string[] {
+  const open = pattern.indexOf('{');
+  if (open < 0) {
+    return [pattern];
+  }
+  let depth = 0;
+  let close = -1;
+  for (let at = open; at < pattern.length; at += 1) {
+    depth += pattern[at] === '{' ? 1 : pattern[at] === '}' ? -1 : 0;
+    if (depth === 0) {
+      close = at;
+      break;
+    }
+  }
+  if (close < 0) {
+    return [pattern];
+  }
+  const alternatives: string[] = [];
+  let level = 0;
+  let from = open + 1;
+  for (let at = open + 1; at < close; at += 1) {
+    const ch = pattern[at];
+    level += ch === '{' ? 1 : ch === '}' ? -1 : 0;
+    if (ch === ',' && level === 0) {
+      alternatives.push(pattern.slice(from, at));
+      from = at + 1;
+    }
+  }
+  alternatives.push(pattern.slice(from, close));
+  return alternatives.flatMap((alternative) =>
+    expandBraces(pattern.slice(0, open) + alternative + pattern.slice(close + 1)),
   );
 }
 

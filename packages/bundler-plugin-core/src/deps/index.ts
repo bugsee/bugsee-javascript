@@ -127,7 +127,7 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   }
 
   const importerDir = posixDir(relative(lock.dir, packageDir));
-  const { entries, truncated } = collectDependencies(parsed, importerDir, manifest, {
+  const { entries, truncated, unresolved } = collectDependencies(parsed, importerDir, manifest, {
     scope: input.scope,
     maxCount: input.maxCount,
   });
@@ -141,16 +141,33 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
       reason: `${lock.file} does not list any dependency this package declares (is the lockfile out of date?)`,
     };
   }
+  const warnings: string[] = [];
+  if (lock.ambiguity !== undefined) {
+    warnings.push(
+      `several lockfiles found (${[lock.ambiguity.chosen, ...lock.ambiguity.others].join(', ')}); using ${lock.ambiguity.chosen}. Set "packageManager" in package.json to choose.`,
+    );
+  }
+  if (unresolved.length > 0) {
+    warnings.push(
+      `${unresolved.length} declared dependenc${unresolved.length === 1 ? 'y is' : 'ies are'} not in ${lock.file} (${unresolved.slice(0, 5).join(', ')}${unresolved.length > 5 ? ', …' : ''}), so the list may be incomplete. Is the lockfile out of date?`,
+    );
+  }
+  const devOnly = Object.keys(manifest.devDependencies ?? {}).length;
+  if (
+    input.scope === 'runtime' &&
+    entries.length === 0 &&
+    !truncated &&
+    declared === 0 &&
+    devOnly > 0
+  ) {
+    warnings.push(
+      `no runtime dependencies are declared (${devOnly} devDependencies are ignored); set dependencies.scope to 'all' if the build bundles them.`,
+    );
+  }
   return {
     collected: true,
     lockfile: lock.file,
-    ...(lock.ambiguity === undefined
-      ? {}
-      : {
-          warnings: [
-            `several lockfiles found (${[lock.ambiguity.chosen, ...lock.ambiguity.others].join(', ')}); using ${lock.ambiguity.chosen}. Set "packageManager" in package.json to choose.`,
-          ],
-        }),
+    ...(warnings.length > 0 ? { warnings } : {}),
     payload: buildDependenciesPayload(
       { entries, truncated },
       { scope: input.scope, maxCount: input.maxCount },
