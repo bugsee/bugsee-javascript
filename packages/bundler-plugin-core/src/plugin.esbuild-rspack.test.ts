@@ -34,6 +34,7 @@ type FakeBuild = {
     define?: Record<string, string>;
   };
   onEnd: (cb: (result: EndResult) => Promise<void>) => void;
+  esbuild?: { version?: string };
 };
 const outputsOf = (...files: string[]): EndResult => ({
   errors: [],
@@ -42,9 +43,13 @@ const outputsOf = (...files: string[]): EndResult => ({
 /** The default result: one bundle and its map. */
 const okResult = outputsOf('dist/a.js', 'dist/a.js.map');
 
-function esbuildRun(options: BugseePluginOptions, initialOptions: FakeBuild['initialOptions']) {
+function esbuildRun(
+  options: BugseePluginOptions,
+  initialOptions: FakeBuild['initialOptions'],
+  esbuild?: FakeBuild['esbuild'],
+) {
   const ends: Array<(result: EndResult) => Promise<void>> = [];
-  const build: FakeBuild = { initialOptions, onEnd: (cb) => ends.push(cb) };
+  const build: FakeBuild = { initialOptions, onEnd: (cb) => ends.push(cb), esbuild };
   const hooks = makePlugin(options).esbuild as unknown as {
     config: (o: FakeBuild['initialOptions']) => void;
     setup: (b: FakeBuild) => void;
@@ -64,6 +69,16 @@ describe("esbuild: upload of the build's own files at the end of the build", () 
   beforeEach(() => {
     uploadSpy.mockReset();
     uploadSpy.mockImplementation(async () => undefined);
+  });
+
+  it('records the esbuild release the plugin API object states', async () => {
+    const run = esbuildRun(
+      { appToken: 'tok' },
+      { outdir: 'dist', absWorkingDir: '/proj' },
+      { version: '0.25.9' },
+    );
+    await run.end();
+    expect(bundlerOf(0)).toEqual({ buildSystem: { name: 'esbuild', version: '0.25.9' } });
   });
 
   it('uploads exactly the files the metafile lists, resolved against absWorkingDir', async () => {
@@ -96,8 +111,9 @@ describe("esbuild: upload of the build's own files at the end of the build", () 
       maps: ['dist/a.js.map', 'dist/b.mjs.map'].map((f) => resolve('/proj/app', f)),
       stylesheetMaps: [resolve('/proj/app', 'dist/style.css.map')],
     });
-    // esbuild states nothing about production, so the run falls back to NODE_ENV.
-    expect(bundlerOf(0)).toEqual({});
+    // esbuild states nothing about production, so the run falls back to NODE_ENV. It does say which esbuild this is,
+    // but only when handed its API object: absent here, the version stays unknown.
+    expect(bundlerOf(0)).toEqual({ buildSystem: { name: 'esbuild', version: undefined } });
   });
 
   it('resolves paths against the cwd when there is no absWorkingDir', async () => {
@@ -406,6 +422,10 @@ function rspackCompiler(outputPath: string | undefined, mode?: string) {
   };
   return { compiler, taps };
 }
+const rspackWith = (rspack: object) => {
+  const { compiler, taps } = rspackCompiler('/out', 'production');
+  return { compiler: { ...compiler, rspack }, taps };
+};
 const applyRspack = (options: BugseePluginOptions, compiler: unknown) =>
   (makePlugin(options, 'rspack').rspack as (c: unknown) => void)(compiler);
 
@@ -420,18 +440,32 @@ describe('rspack: upload after emit', () => {
     await taps[0]?.fn();
     expect(uploadSpy).toHaveBeenCalledTimes(1);
     expect(uploadSpy.mock.calls[0]?.[1]).toBe('/build/rspack-out');
-    expect(bundlerOf(0)).toEqual({ isProduction: true, configuration: 'production' });
+    expect(bundlerOf(0)).toMatchObject({ isProduction: true, configuration: 'production' });
+  });
+
+  it('records the Rspack release, not the webpack version it mirrors', async () => {
+    const { compiler, taps } = rspackWith({ rspackVersion: '1.5.0', version: '5.75.0' });
+    applyRspack({ appToken: 'tok' }, compiler);
+    await taps[0]?.fn();
+    expect(bundlerOf(0)).toMatchObject({ buildSystem: { name: 'rspack', version: '1.5.0' } });
+  });
+
+  it('leaves the Rspack version unknown when the compiler does not state it', async () => {
+    const { compiler, taps } = rspackCompiler('/out', 'production');
+    applyRspack({ appToken: 'tok' }, compiler);
+    await taps[0]?.fn();
+    expect(bundlerOf(0)).toMatchObject({ buildSystem: { name: 'rspack', version: undefined } });
   });
 
   it('passes the bundler mode on, and treats an unset mode as production (same as webpack)', async () => {
     const dev = rspackCompiler('/out', 'development');
     applyRspack({ appToken: 'tok', uploadInDevelopment: true }, dev.compiler);
     await dev.taps[0]?.fn();
-    expect(bundlerOf(0)).toEqual({ isProduction: false, configuration: 'development' });
+    expect(bundlerOf(0)).toMatchObject({ isProduction: false, configuration: 'development' });
     const unset = rspackCompiler('/out');
     applyRspack({ appToken: 'tok' }, unset.compiler);
     await unset.taps[0]?.fn();
-    expect(bundlerOf(1)).toEqual({ isProduction: true, configuration: 'production' });
+    expect(bundlerOf(1)).toMatchObject({ isProduction: true, configuration: 'production' });
   });
 
   it('a compiler without the in-build API (no thisCompilation) takes the post-emit path: preStamped is false', async () => {

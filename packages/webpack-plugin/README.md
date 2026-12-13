@@ -44,6 +44,7 @@ Without a token (neither `appToken` nor the `BUGSEE_APP_TOKEN` environment varia
 - `disabled`: turn the plugin off, for example in development builds.
 - `dryRun`: show what would be uploaded without uploading or deleting anything.
 - `vcs`, `commit`, `allowDirtyCommit`: the build's commit is recorded from your CI or `git`. A dirty working tree drops it (the notice names the changed files); on GitHub Actions, GitLab CI and Bitbucket Pipelines a CI-provided commit equal to `HEAD` is kept with a warning (not on Bitbucket pull-request pipelines, whose `HEAD` is a merge commit). Set `BUGSEE_BUILD_COMMIT` (or `commit`) to state it explicitly, or `allowDirtyCommit: true` to record it anyway. See `docs/source-maps-usage.md`.
+- `registerBuild`: `'release'` (default), `'always'` or `false`. A registered build carries `build_metadata`: the build machine, the plugin / bundler / framework / Node versions. **Off CI, `machine` is this computer's hostname** (for example `Jane-MacBook-Pro`), which can be personal; on CI it is the runner label (`github-actions:<runner>`). This is the same as the Bugsee Android and iOS build plugins. Use `registerBuild: false` to send none of it.
 
 ## Links
 

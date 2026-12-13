@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deriveBuildUuid } from '@bugsee/bundler-plugin-core';
+import { deriveBuildUuid, ownPackageVersion } from '@bugsee/bundler-plugin-core';
 import { applyDebugIds, formatStack, parseV8Stack, type StackFrame } from '@bugsee/core';
 import { bugseeVitePlugin } from '@bugsee/vite-plugin';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -137,7 +137,9 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
         `const argv = process.argv.slice(2);\n` +
         `const at = argv.indexOf('--payload-json');\n` +
         `const payload = at === -1 ? undefined : JSON.parse(readFileSync(argv[at + 1], 'utf8'));\n` +
-        `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv, token: process.env.BUGSEE_APP_TOKEN, endpoint: process.env.BUGSEE_ENDPOINT, payload }) + '\\n');\n`,
+        `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv, token: process.env.BUGSEE_APP_TOKEN, endpoint: process.env.BUGSEE_ENDPOINT, payload }) + '\\n');\n` +
+        // `bugsee-cli build-env machine-label` prints the machine the registration is labelled with.
+        `if (argv[0] === 'build-env') console.log('e2e-runner');\n`,
     );
     chmodSync(cliPath, 0o755);
     process.env.BUGSEE_CLI_PATH = cliPath;
@@ -165,14 +167,15 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
           JSON.parse(l) as { argv: string[]; token?: string; endpoint?: string; payload?: unknown },
       );
 
-    // inject → upload → register. Registration LAST: it runs after the maps were deleted, which it
-    // can because it reads the ids from the bundles.
+    // inject → upload → machine label → register. Registration LAST: it runs after the maps were deleted, which
+    // it can because it reads the ids from the bundles.
     expect(lines.map((l) => l.argv.slice(0, 2))).toEqual([
       ['sourcemaps', 'inject'],
       ['debug-files', 'upload'],
+      ['build-env', 'machine-label'],
       ['upload', 'build'],
     ]);
-    const register = lines[2] as (typeof lines)[number];
+    const register = lines[3] as (typeof lines)[number];
     // Register-only: no artefact, and nothing but the payload file on argv.
     expect(register.argv.slice(2, 3)).toEqual(['--payload-json']);
     expect(register.argv).toHaveLength(4);
@@ -191,6 +194,13 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
       version: '2.0.0',
       build: '7',
       build_configuration: 'production',
+      // Provenance: the CLI's machine label, this plugin, the bundler's own signal (this test drives `configResolved`
+      // by hand, so no bundler version is known and none is invented), and the Node the build ran on.
+      build_metadata: {
+        machine: 'e2e-runner',
+        plugin_version: ownPackageVersion(),
+        build_sdk_version: `node ${process.versions.node}`,
+      },
     });
     // The token is in the child's environment, never in the file written to disk.
     expect(JSON.stringify(register.payload)).not.toContain('e2e-tok');

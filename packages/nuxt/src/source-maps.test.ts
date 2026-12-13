@@ -1,13 +1,36 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ResolvedPluginOptions } from '@bugsee/bundler-plugin-core';
+import { ownPackageVersion, type ResolvedPluginOptions } from '@bugsee/bundler-plugin-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCompiledHandler, resolveServerSourceMaps } from './source-maps';
 
 const NOENV = { env: {} as Record<string, string | undefined> };
 
 describe('resolveServerSourceMaps', () => {
+  it('records the Nuxt it runs under and the @bugsee/nuxt that drove it, for build_metadata', () => {
+    const r = resolveServerSourceMaps(true, 'tok', '/p', NOENV, '4.1.0');
+    expect(r).toMatchObject({ framework: { name: 'nuxt', version: '4.1.0' } });
+    expect(r?.pluginVersion).toBe(ownPackageVersion('@bugsee/nuxt', { url: import.meta.url }));
+    expect(r?.pluginVersion).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
+  it('leaves the Nuxt version unknown when it is not given, and lets the options override both', () => {
+    expect(resolveServerSourceMaps(true, 'tok', '/p', NOENV)?.framework).toEqual({
+      name: 'nuxt',
+      version: undefined,
+    });
+    expect(
+      resolveServerSourceMaps(
+        { framework: { name: 'x', version: '1' }, pluginVersion: '7.7.7' },
+        'tok',
+        '/p',
+        NOENV,
+        '4.1.0',
+      ),
+    ).toMatchObject({ framework: { name: 'x', version: '1' }, pluginVersion: '7.7.7' });
+  });
+
   it('is off unless asked (undefined / false)', () => {
     expect(resolveServerSourceMaps(undefined, 'tok', '/p', NOENV)).toBeUndefined();
     expect(resolveServerSourceMaps(false, 'tok', '/p', NOENV)).toBeUndefined();

@@ -1130,6 +1130,37 @@ describe('runPluginUpload — build registration', () => {
     });
   });
 
+  it('hands the registration the integration`s framework and plugin version, under what the bundler reported', async () => {
+    const registerJsBuild = vi.fn(async () => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    const resolved = resolvePluginOptions(
+      {
+        appToken: 't',
+        framework: { name: 'next', version: '16.0.1' },
+        pluginVersion: '1.2.3',
+      },
+      {},
+    );
+    await runPluginUpload(resolved, '/out', {
+      uploadSourcemaps: uploaded,
+      registerJsBuild,
+      bundler: { buildSystem: { name: 'webpack', version: '5.101.0' }, pluginVersion: '4.5.6' },
+      ...noVcs,
+    });
+    expect(registerJsBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bundler: {
+          framework: { name: 'next', version: '16.0.1' },
+          // The bundler hook`s own value wins over the option.
+          pluginVersion: '4.5.6',
+          buildSystem: { name: 'webpack', version: '5.101.0' },
+        },
+      }),
+    );
+  });
+
   it('looks for package.json from an explicit projectRoot when one is given', async () => {
     const registerJsBuild = vi.fn(async () => ({
       registered: false as const,

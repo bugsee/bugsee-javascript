@@ -54,6 +54,8 @@ export interface NuxtLike {
    * optional so a structural Nuxt without it still works, just without the late correction.
    */
   hook?: (name: string, fn: (nitro: NitroLike) => void) => void;
+  /** The running Nuxt's version (what `@nuxt/kit`'s `getNuxtVersion` reads). */
+  _version?: string;
 }
 
 /** The slice of Nitro the preset correction needs: the resolved preset and the plugin list to amend. */
@@ -117,7 +119,13 @@ export function setupBugseeModule(options: ModuleOptions, nuxt: NuxtLike): void 
   addServerPlugin(isEdgePreset(nuxt.options.nitro?.preset) ? edgePlugin : nodePlugin);
 
   // Server source maps (opt-in): resolved once here, subscribed to Nitro's `compiled` hook below.
-  const resolvedMaps = resolveServerSourceMaps(sourceMaps, appToken, nuxt.options.rootDir);
+  const resolvedMaps = resolveServerSourceMaps(
+    sourceMaps,
+    appToken,
+    nuxt.options.rootDir,
+    {},
+    nuxt._version,
+  );
   const uploadServerMaps =
     resolvedMaps === undefined ? undefined : createCompiledHandler(resolvedMaps);
 

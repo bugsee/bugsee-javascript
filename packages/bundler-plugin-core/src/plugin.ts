@@ -12,6 +12,7 @@ import {
   UNBAKEABLE_IDENTITY,
 } from './app-identity';
 import { bakeIdentity, type ParseChunk } from './bake-identity';
+import type { BuildComponent } from './build-metadata';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
 import type { BundlerBuildContext } from './register-build';
 import {
@@ -100,6 +101,10 @@ interface WebpackCompilerLike {
 
 /** The webpack-compatible API a compiler exposes (webpack 5 as `compiler.webpack`, Rspack as `compiler.rspack`). */
 interface BundlerApi {
+  /** webpack's own release (`compiler.webpack.version`). */
+  version?: string;
+  /** Rspack's own release (`compiler.rspack.rspackVersion`); its `version` is the webpack it mirrors. */
+  rspackVersion?: string;
   Compilation?: { PROCESS_ASSETS_STAGE_DEV_TOOLING: number };
   sources?: { RawSource: new (source: string) => unknown };
   DefinePlugin?: DefinePluginCtor;
@@ -270,14 +275,21 @@ function webpackAssetStore(
  * `const production = mode === "production" || !mode` (lib/config/defaults.js). Mirrored exactly, so
  * the plugin agrees with what webpack actually emitted.
  */
-function webpackBuild(mode: string | undefined): BundlerBuildContext {
+function webpackBuild(mode: string | undefined, buildSystem: BuildComponent): BundlerBuildContext {
   const effective = mode === undefined || mode === '' ? 'production' : mode;
-  return { isProduction: effective === 'production', configuration: effective };
+  return { isProduction: effective === 'production', configuration: effective, buildSystem };
+}
+
+/** The slice of a Rollup/Vite plugin context the version probe reads (`this.meta`). */
+interface PluginMetaLike {
+  meta?: { viteVersion?: string; rollupVersion?: string };
 }
 
 /** The slice of esbuild's plugin `build` object the end-of-build upload reads. */
 interface EsbuildBuildLike {
   initialOptions: { outdir?: string; outfile?: string; absWorkingDir?: string; write?: boolean };
+  /** The esbuild API object esbuild hands a plugin: the only place the running esbuild states its version. */
+  esbuild?: { version?: string };
   onEnd(callback: (result: EsbuildEndResult) => void | Promise<void>): void;
 }
 
@@ -493,6 +505,9 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // Vite states it in `configResolved`, before any output is written; Rollup states nothing, and the
   // run then falls back to NODE_ENV. It decides whether the build registers (register-build.ts).
   let viteBuild: BundlerBuildContext = {};
+  // The bundler's own version, which only the plugin context (`this.meta`) states — `buildStart`, not `configResolved`.
+  let viteVersion: string | undefined;
+  let rollupVersion: string | undefined;
 
   // IN-BUILD STAMPING. Stamp the debug-IDs while the output is still in memory, before the bundler
   // writes it and before any plugin hashes it (Subresource Integrity). Returns whether it took, which is
@@ -742,13 +757,18 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       configResolved(config: { isProduction: boolean; mode: string }) {
         viteBuild = { isProduction: config.isProduction, configuration: config.mode };
       },
-      buildStart() {
+      buildStart(this: PluginMetaLike | undefined) {
         announced.clear();
         finishedNames.clear();
+        viteVersion = this?.meta?.viteVersion;
       },
       generateBundle: generateBundleHook,
       writeBundle: (output: OutputLike, bundle?: object) =>
-        uploadForOutput(output, viteBuild, bundle),
+        uploadForOutput(
+          output,
+          { ...viteBuild, buildSystem: { name: 'vite', version: viteVersion } },
+          bundle,
+        ),
     },
     rollup: {
       // Rollup has no `define`: bake the constants into each rendered chunk (with a source map), from the same
@@ -783,13 +803,19 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         );
       },
       // A watch rebuild is a new build: warn again if it is again not baked.
-      buildStart() {
+      buildStart(this: PluginMetaLike | undefined) {
         unbakedOutDirs.clear();
         announced.clear();
         finishedNames.clear();
+        rollupVersion = this?.meta?.rollupVersion;
       },
       generateBundle: generateBundleHook,
-      writeBundle: (output: OutputLike, bundle?: object) => uploadForOutput(output, {}, bundle),
+      writeBundle: (output: OutputLike, bundle?: object) =>
+        uploadForOutput(
+          output,
+          { buildSystem: { name: 'rollup', version: rollupVersion } },
+          bundle,
+        ),
     },
     esbuild: {
       // esbuild's `define` is a plain string map; a key the user already set is kept.
@@ -887,7 +913,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             return;
           }
           const { strayMaps: _stray, ...own } = files;
-          await runPluginUpload(forOutput(outDir), outDir, { bundler: {}, files: own });
+          await runPluginUpload(forOutput(outDir), outDir, {
+            bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
+            files: own,
+          });
         });
       },
     },
@@ -917,7 +946,11 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       }
       compiler.hooks.afterEmit.tapPromise(name, async (compilation?: AssetNamesLike) => {
         const dir = compiler.options.output?.path;
-        const bundler = webpackBuild(compiler.options.mode);
+        // `rspackVersion`, not `version`: Rspack's `version` is the webpack release it mirrors.
+        const bundler = webpackBuild(compiler.options.mode, {
+          name: 'rspack',
+          version: compiler.rspack?.rspackVersion,
+        });
         // Only `development` is skipped: `mode: 'none'` is a legitimate release setting (own minification).
         if (
           typeof dir === 'string' &&
@@ -957,7 +990,13 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           const stamp = preStamped();
           if (stamp.abandoned !== true) {
             await runPluginUpload(forOutput(dir), dir, {
-              bundler: webpackBuild(compiler.options.mode),
+              // `@bugsee/webpack-plugin` may be loaded into Rspack: its `webpack` is then Rspack's mirror of webpack.
+              bundler: webpackBuild(
+                compiler.options.mode,
+                compiler.rspack !== undefined
+                  ? { name: 'rspack', version: compiler.rspack.rspackVersion }
+                  : { name: 'webpack', version: compiler.webpack?.version },
+              ),
               ...ownFilesOf(compilation),
               ...stamp,
               ...(stamp.preStamped ? finalStampNames(compilation) : {}),
