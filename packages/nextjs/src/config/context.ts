@@ -52,6 +52,10 @@ export interface BugseeNextContext {
   forcedMaps?: boolean;
   /** Browser source maps are written for this build (the app asked for them, or Bugsee turned them on). */
   browserMaps?: boolean;
+  /** Nothing will consume a registration marker (Next < 15.4 has no post-build hook): leave none behind. */
+  noRegistrationMarker?: boolean;
+  /** This `next build`'s identity (the registration marker carries it); shared with the build workers through the environment. */
+  buildNonce?: string;
   /** A notice said once per distinct text (a no-op when `silent`). */
   say(message: string): void;
 }

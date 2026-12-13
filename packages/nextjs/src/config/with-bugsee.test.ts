@@ -7,8 +7,13 @@ import type { BugseeNextContext } from './context';
 import { versionAtLeast, type WithBugseeDeps, withBugsee } from './with-bugsee';
 
 vi.mock('./post-build', () => ({ runPostBuild: vi.fn(async () => undefined) }));
+vi.mock('./webpack-registration', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./webpack-registration')>()),
+  ensureWebpackBuildRegistered: vi.fn(async () => undefined),
+}));
 
 import { runPostBuild } from './post-build';
+import { BUILD_NONCE_ENV, ensureWebpackBuildRegistered } from './webpack-registration';
 
 function context(
   overrides: Partial<BugseeNextContext['resolved']> = {},
@@ -129,7 +134,7 @@ describe('withBugsee: composition', () => {
   });
 
   it('adds no define when no identity was found', () => {
-    expect(apply({}, deps(context({ identityDefines: {} }))).compiler).toBeUndefined();
+    expect(apply({}, deps(context({ identityDefines: {} }))).compiler?.define).toBeUndefined();
   });
 
   it('adds nothing at all without a token, the define included', () => {
@@ -273,9 +278,152 @@ describe('withBugsee: Turbopack', () => {
     expect(apply({ webpack: mine }, turbo()).webpack).toBe(mine);
   });
 
-  it('installs the post-build hook only for a Turbopack build', () => {
-    expect(apply({}, deps()).compiler?.runAfterProductionCompile).toBeUndefined();
+  it('installs the Turbopack upload hook only for a Turbopack build', async () => {
+    const metadata = { projectDir: '/a', distDir: '/a/.next' };
+    (runPostBuild as ReturnType<typeof vi.fn>).mockClear();
+    await apply({}, deps()).compiler.runAfterProductionCompile(metadata);
+    expect(runPostBuild).not.toHaveBeenCalled();
     expect(typeof apply({}, turbo()).compiler.runAfterProductionCompile).toBe('function');
+  });
+
+  describe('webpack: the registration fallback', () => {
+    const metadata = { projectDir: '/a', distDir: '/a/.next' };
+
+    it('registers the build after the app’s own hook, with the same context and metadata', async () => {
+      const order: string[] = [];
+      (ensureWebpackBuildRegistered as ReturnType<typeof vi.fn>).mockClear();
+      (ensureWebpackBuildRegistered as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+        order.push('register');
+      });
+      const user = vi.fn(async () => {
+        order.push('user');
+      });
+      const ctx = context();
+      const out = apply(
+        {
+          compiler: {
+            runAfterProductionCompile: user,
+            removeConsole: true,
+            define: { __BUGSEE_APP_VERSION__: '3.2.1' },
+          },
+        },
+        deps(ctx),
+      );
+      expect(out.compiler.removeConsole).toBe(true);
+      await out.compiler.runAfterProductionCompile(metadata);
+      expect(order).toEqual(['user', 'register']);
+      const [calledWith, calledMetadata, calledDeps] = (
+        ensureWebpackBuildRegistered as ReturnType<typeof vi.fn>
+      ).mock.calls[0] as [BugseeNextContext, unknown, { nonce: string }];
+      expect(calledMetadata).toBe(metadata);
+      // the EXTENDED context: the identity the app's own `compiler.define` bakes in labels the registration
+      expect(calledWith.resolved.appVersion).toBe('3.2.1');
+      expect(calledWith.browserMaps).toBe(true);
+      // this build's identity: the one the plugins write into the marker, and the one in the environment the
+      // build workers inherit; it is retired once the hook is done (the next build is another build)
+      expect(calledWith.buildNonce).toEqual(expect.any(String));
+      expect(calledDeps.nonce).toBe(calledWith.buildNonce);
+      expect(process.env[BUILD_NONCE_ENV]).toBeUndefined();
+    });
+
+    describe('the build\u2019s identity (shared with the build workers through the environment)', () => {
+      const saved = process.env[BUILD_NONCE_ENV];
+      const restore = (): void => {
+        if (saved === undefined) {
+          delete process.env[BUILD_NONCE_ENV];
+        } else {
+          process.env[BUILD_NONCE_ENV] = saved;
+        }
+      };
+
+      it('mints one into the environment, once: a worker that loads the config again keeps it', () => {
+        delete process.env[BUILD_NONCE_ENV];
+        try {
+          const first = deps();
+          apply({}, first);
+          const minted = process.env[BUILD_NONCE_ENV];
+          expect(minted).toEqual(expect.any(String));
+          expect(minted).not.toBe('');
+          const worker = deps();
+          apply({}, worker);
+          expect(process.env[BUILD_NONCE_ENV]).toBe(minted);
+        } finally {
+          restore();
+        }
+      });
+
+      it('hands the inherited one to the plugins and to the hook', async () => {
+        process.env[BUILD_NONCE_ENV] = 'inherited-from-main';
+        try {
+          (ensureWebpackBuildRegistered as ReturnType<typeof vi.fn>).mockClear();
+          const ctx = context();
+          const out = apply({}, deps(ctx));
+          await out.compiler.runAfterProductionCompile({ projectDir: '/a', distDir: '/a/.next' });
+          const [calledWith, , calledDeps] = (
+            ensureWebpackBuildRegistered as ReturnType<typeof vi.fn>
+          ).mock.calls[0] as [BugseeNextContext, unknown, { nonce: string }];
+          expect(calledWith.buildNonce).toBe('inherited-from-main');
+          expect(calledDeps.nonce).toBe('inherited-from-main');
+          expect(process.env[BUILD_NONCE_ENV]).toBeUndefined(); // retired with the build
+        } finally {
+          restore();
+        }
+      });
+
+      it('retires it even when the app\u2019s own hook throws', async () => {
+        process.env[BUILD_NONCE_ENV] = 'n';
+        try {
+          const out = apply(
+            {
+              compiler: {
+                runAfterProductionCompile: async () => {
+                  throw new Error('app hook');
+                },
+              },
+            },
+            deps(),
+          );
+          await expect(
+            out.compiler.runAfterProductionCompile({ projectDir: '/a', distDir: '/a/.next' }),
+          ).rejects.toThrow('app hook');
+          expect(process.env[BUILD_NONCE_ENV]).toBeUndefined();
+        } finally {
+          restore();
+        }
+      });
+
+      it('leaves the environment alone for a Turbopack build', () => {
+        delete process.env[BUILD_NONCE_ENV];
+        try {
+          apply({}, turbo());
+          expect(process.env[BUILD_NONCE_ENV]).toBeUndefined();
+        } finally {
+          restore();
+        }
+      });
+    });
+
+    it('keeps the identity define alongside the hook', () => {
+      expect(apply({}, deps()).compiler.define).toBeDefined();
+    });
+
+    it('installs it from exactly 15.4.0, and when the Next version is unknown', () => {
+      for (const version of ['15.4.0', '15.4.0-canary.12', undefined]) {
+        const out = apply({}, deps(context(), { nextVersion: () => version }));
+        expect(typeof out.compiler.runAfterProductionCompile, String(version)).toBe('function');
+      }
+    });
+
+    it('does not install it on a Next that has no hook (15.3 rejects the key)', () => {
+      const out = apply({}, deps(context(), { nextVersion: () => '15.3.0' }));
+      expect(out.compiler?.runAfterProductionCompile).toBeUndefined();
+    });
+
+    it('does not install it without a token', () => {
+      expect(
+        apply({}, deps(context({ enabled: false }))).compiler?.runAfterProductionCompile,
+      ).toBeUndefined();
+    });
   });
 
   it('runs the app’s own hook first, then the upload, with the same metadata', async () => {

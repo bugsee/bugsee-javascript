@@ -9,6 +9,7 @@
 // app's own `webpack` function, `compiler.runAfterProductionCompile`, `compiler.define` and
 // `productionBrowserSourceMaps` are called, kept or extended, never replaced. Nothing runs for `next dev`.
 
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import {
@@ -21,6 +22,7 @@ import { type BugseeNextContext, createBugseeContext, type WithBugseeOptions } f
 import { type PostBuildMetadata, runPostBuild } from './post-build';
 import { NO_HOOK_NOTICE, TURBOPACK_SRI_NOTICE } from './sri';
 import { createNextWebpackPlugin, type NextCompilationKind } from './webpack-plugin';
+import { BUILD_NONCE_ENV, ensureWebpackBuildRegistered } from './webpack-registration';
 
 /** The Next config shapes this accepts. Structural: `next` is not a dependency. */
 // biome-ignore lint/suspicious/noExplicitAny: a user's Next config is open-ended; only the keys read below matter.
@@ -108,12 +110,19 @@ function extendConfig<C extends NextConfigObject>(
   projectDir: string,
   development: boolean,
 ): C {
+  // This build's identity: set once by the process that loads the config first, inherited by the build workers.
+  if (!turbopack) {
+    process.env[BUILD_NONCE_ENV] ||= randomUUID();
+  }
+  const buildNonce = turbopack ? undefined : process.env[BUILD_NONCE_ENV];
   const sri = Boolean(config.experimental?.sri);
   const next: NextConfigObject = { ...config };
   // Whether this build has a way to upload at all: webpack always does (it stamps inside the build, SRI included);
   // Turbopack needs the post-build hook (Next >= 15.4.0) and cannot stamp an SRI build.
   const noHook =
     turbopack && nextVersion !== undefined && !versionAtLeast(nextVersion, MIN_TURBOPACK_HOOK);
+  // Next 15.3 rejects `compiler.runAfterProductionCompile` as an unknown key.
+  const hookMissing = nextVersion !== undefined && !versionAtLeast(nextVersion, MIN_TURBOPACK_HOOK);
   const uploadAvailable = !turbopack || (!noHook && !sri);
   // Bugsee turns browser maps on only when the app said nothing AND an upload is possible.
   // A dry run uploads and deletes nothing, so it would leave the forced maps public: not forced then.
@@ -145,7 +154,9 @@ function extendConfig<C extends NextConfigObject>(
         }),
     },
     nextVersion,
+    ...(buildNonce !== undefined ? { buildNonce } : {}),
     ...(sri ? { sri: true } : {}),
+    ...(!turbopack && hookMissing ? { noRegistrationMarker: true } : {}),
     ...(forced ? { forcedMaps: true } : {}),
     browserMaps: forced || config.productionBrowserSourceMaps === true,
   };
@@ -243,6 +254,24 @@ function extendConfig<C extends NextConfigObject>(
         },
       };
     }
+  }
+  if (!turbopack && !hookMissing) {
+    // The compilations cannot see each other, so none of them can know the build ended unregistered. Next's own
+    // post-build hook (every compilation is over by then) registers it when none did, as Turbopack's run does.
+    const userHook = config.compiler?.runAfterProductionCompile as
+      | ((metadata: PostBuildMetadata) => Promise<void>)
+      | undefined;
+    next.compiler = {
+      ...(next.compiler ?? config.compiler ?? {}),
+      runAfterProductionCompile: async (metadata: PostBuildMetadata) => {
+        try {
+          await userHook?.(metadata);
+          await ensureWebpackBuildRegistered(context, metadata, { nonce: buildNonce });
+        } finally {
+          delete process.env[BUILD_NONCE_ENV]; // the next build in this process is another build
+        }
+      },
+    };
   }
   return next as C;
 }
