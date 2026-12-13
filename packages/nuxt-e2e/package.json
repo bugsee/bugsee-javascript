@@ -11,7 +11,8 @@
   "dependencies": {
     "@bugsee/e2e-kit": "workspace:*",
     "@bugsee/nuxt": "workspace:*",
-    "@bugsee/util": "workspace:*"
+    "@bugsee/util": "workspace:*",
+    "@bugsee/vite-plugin": "workspace:*"
   },
   "devDependencies": {
     "nuxt": "^4.7.1",

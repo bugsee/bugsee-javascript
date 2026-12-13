@@ -15,6 +15,7 @@ export {
   type BuildComponent,
   type BuildMetadata,
   type BuildMetadataContext,
+  detectViteFramework,
   formatBuildSdk,
   formatBuildSystem,
   installedPackageVersion,

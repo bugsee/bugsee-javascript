@@ -1,5 +1,7 @@
 // Fixture Nuxt app for the real-boot e2e. Registers @bugsee/nuxt and points the server SDK at a mock
 // collector (via the NUXT_BUGSEE_ENDPOINT env override at boot — the port is only known at test time).
+import { bugseeVitePlugin } from '@bugsee/vite-plugin';
+
 export default defineNuxtConfig({
   modules: ['@bugsee/nuxt'],
   bugsee: {
@@ -31,6 +33,24 @@ export default defineNuxtConfig({
   // The @bugsee/* + bugsee packages are consumed as TS SOURCE in the workspace — Nuxt/Vite must transpile
   // them (they are not pre-built to JS in dev).
   build: { transpile: [/bugsee/] },
+  // The plain Vite plugin for the browser/SSR builds (build-metadata e2e only): the registration endpoint comes from
+  // BUGSEE_ENDPOINT (a mock collector).
+  ...(process.env.BUGSEE_E2E_BUILD_METADATA
+    ? {
+        vite: {
+          plugins: [
+            bugseeVitePlugin({
+              appToken: 'meta-token',
+              endpoint: process.env.BUGSEE_ENDPOINT,
+              vcs: false,
+              registerBuild: 'always',
+              failOnError: true,
+            }),
+          ],
+        },
+        sourcemap: { client: true },
+      }
+    : {}),
   ssr: true,
   telemetry: false,
   devtools: { enabled: false },
