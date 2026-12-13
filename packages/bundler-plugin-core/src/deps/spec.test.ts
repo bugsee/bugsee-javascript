@@ -125,8 +125,17 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     // ...while an `@` before the first `/` is userinfo, however many there are
     expect(san('https://a@b@host/org/pkg')).toBe('https://host/org/pkg');
     expect(san('https://host:8443/org/pkg')).toBe('https://host:8443/org/pkg');
-    // a file URL and a local path have no userinfo: an `@` in a directory name is a directory name
-    expect(san('file:///home/me/@org/pkg')).toBe('file:///home/me/@org/pkg');
+    // file:// URLs and protocol-relative `//…` follow the same authority rule (userinfo is credentials there too)
+    expect(san('file://u:SECRET@host/x')).toBe('file://host/x');
+    expect(san('//u:SECRET@host/x')).toBe('//host/x');
+    expect(san('//host/x')).toBe('//host/x');
+    expect(san('//host')).toBe('//host');
+    expect(san('//u:SE/CRET@host/x')).toBeUndefined();
+    expect(san('file:///home/me/@org/pkg')).toBeUndefined(); // an `@` after the first `/`: omitted, not guessed
+    expect(san('file://host/@org/pkg')).toBeUndefined();
+    expect(san('file:///home/me/pkg')).toBe('file:///home/me/pkg');
+    expect(san('file://')).toBe('file://');
+    // a local path has no authority: an `@` in a directory name is a directory name
     expect(san('/home/me/@org/pkg')).toBe('/home/me/@org/pkg');
     expect(san('../@org/pkg?x=1')).toBe('../@org/pkg');
     expect(san('user:SE/CRET@h:o/r')).toBe('ssh://h/o/r');

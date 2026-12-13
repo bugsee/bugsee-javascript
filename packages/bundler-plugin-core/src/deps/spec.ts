@@ -8,7 +8,7 @@ import type { NodeKind } from './model';
  *
  * - with a scheme, userinfo is everything up to the LAST `@` of the AUTHORITY (the text after `scheme://` up to the
  *   first `/`; a password can itself contain `@`). An `@` after that first `/` (a path `@`, or an unencoded `/` in a
- *   password) is ambiguous: the URL is omitted, never a host guessed. A `file://` URL and a local path have no userinfo;
+ *   password) is ambiguous: the URL is omitted, never a host guessed. A local path has no userinfo;
  * - the query and fragment are dropped;
  * - an `@` AFTER the first `?`/`#` is ambiguous (userinfo or part of a query): the URL is omitted, the entry kept;
  * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo` (the user is dropped too).
@@ -27,25 +27,33 @@ export function redactUrl(raw: string): string | undefined {
   }
   const body = marker >= 0 ? rest0.slice(0, marker) : rest0;
 
+  // The authority is what follows `scheme://` (or a leading `//`) up to the first `/`: userinfo ends at the LAST `@`
+  // in it. An `@` AFTER that first `/` is a path `@` (`/org/pkg@1.0.git`) or an unencoded `/` inside a password
+  // (`u:p/ss@host/x`): which one is unknowable, so the URL is omitted rather than a host guessed.
+  const withoutUserinfo = (value: string): string | undefined => {
+    const slash = value.indexOf('/');
+    if (slash >= 0 && value.indexOf('@', slash) >= 0) {
+      return undefined;
+    }
+    const authority = slash < 0 ? value : value.slice(0, slash);
+    return value.slice(authority.lastIndexOf('@') + 1);
+  };
+
   let out: string;
   if (scheme !== undefined) {
-    if (scheme.toLowerCase() === 'file') {
-      out = `${scheme}://${body}`; // a file URL has no userinfo: an `@` in its path is just a path
-    } else {
-      // The authority is what follows `scheme://` up to the first `/`: userinfo ends at the LAST `@` in it. An `@`
-      // AFTER that first `/` is a path `@` (`/org/pkg@1.0.git`) or an unencoded `/` inside a password
-      // (`u:p/ss@host/x`): which one is unknowable, so the URL is omitted rather than a host guessed.
-      const slash = body.indexOf('/');
-      if (slash >= 0 && body.indexOf('@', slash) >= 0) {
-        return undefined;
-      }
-      const authority = slash < 0 ? body : body.slice(0, slash);
-      const rest = body.slice(authority.lastIndexOf('@') + 1);
-      if (rest === '') {
-        return undefined;
-      }
-      out = `${scheme}://${rest}`;
+    const rest = withoutUserinfo(body);
+    // `file:///path` has an empty authority on purpose; any other URL without a host is nothing to report
+    if (rest === undefined || (rest === '' && scheme.toLowerCase() !== 'file')) {
+      return undefined;
     }
+    out = `${scheme}://${rest}`;
+  } else if (body.startsWith('//')) {
+    // protocol-relative (`//user:pw@host/x`): the same authority rule
+    const rest = withoutUserinfo(body.slice(2));
+    if (rest === undefined) {
+      return undefined;
+    }
+    out = `//${rest}`;
   } else if (/^(?:\/|\.{1,2}\/)/.test(body)) {
     out = body; // a local path: no userinfo to strip, whatever `@` its directories contain
   } else {
