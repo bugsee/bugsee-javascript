@@ -889,6 +889,28 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
+  it('only CONSECUTIVE overdue ticks count: a tick that finds the read not overdue (a backward clock step) resets the count', async () => {
+    const h = hung();
+    const clock = { t: 0 };
+    const onError = vi.fn();
+    const r = mk(
+      () => ok(),
+      { statfs: h.statfs, now: () => clock.t, statfsTimeoutMs: 5000 },
+      onError,
+    );
+    r.subscribe();
+    clock.t = 6000;
+    r.fs.tick(); // overdue (1)
+    clock.t = 4000;
+    r.fs.tick(); // not overdue: the streak is broken
+    clock.t = 9000;
+    r.fs.tick(); // overdue again, but only the first of a new streak
+    expect(onError).not.toHaveBeenCalled();
+    h.resolvers[0]?.(ok(100));
+    await flush();
+    expect(r.seen).toEqual([{ freeBytes: 100 * MB, totalBytes: 1000 * MB }]); // not discarded as a stale answer
+  });
+
   it('when the hung read finally answers, its stale value is discarded and polling resumes on the next tick', async () => {
     const h = hung();
     const clock = { t: 0 };

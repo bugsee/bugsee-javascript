@@ -256,6 +256,8 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
             ),
           );
         this.#failing = true;
+      } else {
+        this.#overdueTicks = 0; // only CONSECUTIVE overdue ticks count (a backward clock step can make a tick not overdue)
       }
       return;
     }
