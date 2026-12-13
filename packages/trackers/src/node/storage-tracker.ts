@@ -111,6 +111,8 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
   #readId = 0;
   /** The read in flight overran its timeout (reported once); no new read starts until it settles. */
   #hung = false;
+  /** Consecutive ticks that found the read in flight past its timeout; hung is declared on the SECOND (see #read). */
+  #overdueTicks = 0;
   #failing = false;
   /** Bumped by every teardown/restart: a read or timer callback of an older run never reports or emits. */
   #gen = 0;
@@ -212,6 +214,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
     this.#gen += 1;
     this.#inFlight = false;
     this.#hung = false;
+    this.#overdueTicks = 0;
     this.#failing = false;
     this.#last = undefined;
     const timer = this.#timer;
@@ -236,6 +239,12 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
       // until it settles (its late answer is discarded, it is stale), and then polling resumes normally.
       const now = (this.#env.now ?? Date.now)();
       if (now - this.#inFlightSince >= (this.#env.statfsTimeoutMs ?? DEFAULT_STATFS_TIMEOUT_MS)) {
+        // The timers phase runs BEFORE the poll phase, so on a starved host (or after the loop stalled) this tick can fire while
+        // a statfs that long since completed is still undelivered: the first overdue sighting cannot tell "the loop was
+        // blocked" from "the volume is hung". Deliver first (the answer lands before the next tick and clears the read),
+        // judge on the second consecutive sighting. A truly hung volume is reported one interval later; a busy host stays quiet.
+        this.#overdueTicks += 1;
+        if (this.#overdueTicks < 2) return;
         this.#hung = true;
         this.#last = undefined;
         if (!this.#failing)
@@ -251,6 +260,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
     const id = ++this.#readId;
     this.#inFlightSince = (this.#env.now ?? Date.now)();
     this.#inFlight = true;
+    this.#overdueTicks = 0;
     let pending: Promise<StatFsResult>;
     try {
       pending = Promise.resolve(statfs(dataDir));
