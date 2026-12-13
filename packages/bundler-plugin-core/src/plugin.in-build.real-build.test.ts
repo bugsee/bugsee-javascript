@@ -1505,3 +1505,51 @@ describeReal('a finished sibling whose maps stay on disk (deleteMaps: false)', (
     expect(readdirSync(app.out)).toContain('m.js.map'); // deleteMaps: false
   });
 });
+
+// #423: Astro pins `environments.client.build.sourcemap` to the user's value (false by default), and an
+// environment's own value beats the root one, so the plugin's root default never reached that output. The
+// maps the plugin turns on this way must be uploaded and then deleted like any other: a user who pinned
+// `false` must not end up publishing maps.
+describeReal('an environment that pins build.sourcemap to false', () => {
+  // (a fresh object per build: Vite writes the resolved outDir back into the environment it is given)
+  const pinned = () => ({ environments: { client: { build: { sourcemap: false } } } });
+  for (const [label, build] of [
+    ['Vite 8 (Rolldown)', viteBuild],
+    ['Vite 7 (Rollup)', vite7Build],
+  ] as const) {
+    const slug = label.replace(/\W+/g, '');
+    const config = (app: { dir: string; out: string }, extra: object): never =>
+      ({
+        root: app.dir,
+        configFile: false,
+        logLevel: 'silent',
+        base: './',
+        plugins: [bugseeVite(extra)],
+        build: { outDir: app.out, emptyOutDir: true, minify: false },
+        ...pinned(),
+      }) as never;
+
+    it(`${label}: the maps are emitted, stamped, uploaded and then deleted (failOnError on)`, async () => {
+      const app = makeApp(`env-pinned-${slug}`);
+      const before = requests.length;
+      await build(config(app, {}));
+      expectStampedAndUploaded(app.out, before);
+    });
+
+    it(`${label}: with deleteMaps: false the maps are there (so the deletion above is the plugin's)`, async () => {
+      const app = makeApp(`env-pinned-keep-${slug}`);
+      await build(config(app, { deleteMaps: false }));
+      const files = readdirSync(app.out, { recursive: true }) as string[];
+      expect(files.filter((f) => f.endsWith('.map')).length).toBeGreaterThan(0);
+    });
+
+    it(`${label}: a disabled plugin leaves the pin alone: no maps at all`, async () => {
+      const app = makeApp(`env-pinned-off-${slug}`);
+      const before = requests.length;
+      await build(config(app, { disabled: true }));
+      const files = readdirSync(app.out, { recursive: true }) as string[];
+      expect(files.filter((f) => f.endsWith('.map'))).toEqual([]);
+      expect(requests.length).toBe(before);
+    });
+  }
+});

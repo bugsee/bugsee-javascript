@@ -881,11 +881,14 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
        * Returning a PARTIAL config is Vite's own merge protocol — it is deep-merged over the user's, so
        * everything else they set is untouched. Only the default and an explicit `false` are overridden:
        * `'hidden'` and `'inline'` are deliberate production choices, and replacing them would change what
-       * ships to the user's own users.
+       * ships to the user's own users. The same holds per environment (`environments.<name>.build.sourcemap`,
+       * which beats the root value): only an explicit `false` there is overridden (Astro pins its client
+       * environment so, #423).
        */
       config(config: {
         root?: string;
         build?: { sourcemap?: boolean | string };
+        environments?: Record<string, { build?: { sourcemap?: boolean | string } } | undefined>;
         define?: Record<string, unknown>;
       }) {
         // The app's version/build go in whenever one was found, token or not (`identityDefines` is empty
@@ -903,11 +906,27 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         );
         const current = config.build?.sourcemap;
         const wantMaps = resolved.enabled && (current === undefined || current === false);
-        if (!wantMaps && Object.keys(define).length === 0) {
+        // An environment's own `build.sourcemap` beats the root one. Astro pins its client environment to
+        // `false` from the user's config, so the root default never reached the client output and nothing
+        // was uploaded for it (#423). Only an explicit `false` is overridden, like the root rule; an
+        // environment that says nothing inherits the root.
+        const pinnedOff = resolved.enabled
+          ? Object.entries(config.environments ?? {}).filter(
+              ([, environment]) => environment?.build?.sourcemap === false,
+            )
+          : [];
+        if (!wantMaps && pinnedOff.length === 0 && Object.keys(define).length === 0) {
           return undefined;
         }
         return {
           ...(wantMaps ? { build: { sourcemap: true } } : {}),
+          ...(pinnedOff.length > 0
+            ? {
+                environments: Object.fromEntries(
+                  pinnedOff.map(([key]) => [key, { build: { sourcemap: true } }]),
+                ),
+              }
+            : {}),
           ...(Object.keys(define).length > 0 ? { define } : {}),
         };
       },

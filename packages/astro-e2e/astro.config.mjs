@@ -2,7 +2,8 @@ import node from '@astrojs/node';
 import { bugsee } from '@bugsee/astro';
 import { defineConfig } from 'astro/config';
 
-// Opt-in (registration.e2e.ts): the Bugsee Vite plugin with build registration on, pointed at a mock collector.
+// Opt-in (registration.e2e.ts, sourcemaps.e2e.ts): the Bugsee Vite plugin with build registration on and
+// `failOnError: true` (the source-map upload must succeed too), pointed at a mock collector.
 const buildEndpoint = process.env.BUGSEE_E2E_PLUGIN_ENDPOINT;
 const bugseeBuildPlugins =
   buildEndpoint === undefined
@@ -14,8 +15,7 @@ const bugseeBuildPlugins =
           endpoint: buildEndpoint,
           vcs: false,
           registerBuild: 'release',
-          // Astro's client pass has no source map for the upload step to find ("no source maps with a debug-ID were found"), which is an error under failOnError; the registration is what is asserted.
-          failOnError: false,
+          failOnError: true,
         }),
       ];
 

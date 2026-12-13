@@ -14,8 +14,9 @@ const DEFINES = { __BUGSEE_APP_VERSION__: '"1.2.3"', __BUGSEE_APP_BUILD__: '"abc
 
 type ViteConfig = (c: {
   build?: { sourcemap?: boolean | string };
+  environments?: Record<string, { build?: { sourcemap?: boolean | string } }>;
   define?: Record<string, unknown>;
-}) => { build?: unknown; define?: Record<string, string> } | undefined;
+}) => { build?: unknown; environments?: unknown; define?: Record<string, string> } | undefined;
 const viteConfig = (p: UnpluginOptions): ViteConfig =>
   (p.vite as unknown as { config: ViteConfig }).config;
 
@@ -35,6 +36,58 @@ describe('vite config()', () => {
     expect(viteConfig(make({ appToken: 't' }))({ build: { sourcemap: 'hidden' } })).toEqual({
       define: DEFINES,
     });
+  });
+
+  // Astro pins `environments.client.build.sourcemap` from the USER's config (false by default), and an
+  // environment's own value beats the root one, so the root default alone left the client output map-less (#423).
+  it('turns on an environment that pins sourcemap to false, and only that one', () => {
+    expect(
+      viteConfig(make({ appToken: 't' }))({
+        build: { sourcemap: true },
+        environments: {
+          client: { build: { sourcemap: false } },
+          ssr: { build: {} },
+          prerender: {},
+          legacy: { build: { sourcemap: 'hidden' } },
+        },
+      }),
+    ).toEqual({ environments: { client: { build: { sourcemap: true } } }, define: DEFINES });
+  });
+
+  it('turns on every pinned-false environment next to the root default', () => {
+    expect(
+      viteConfig(make({ appToken: 't' }))({
+        environments: {
+          client: { build: { sourcemap: false } },
+          worker: { build: { sourcemap: false } },
+        },
+      }),
+    ).toEqual({
+      build: { sourcemap: true },
+      environments: {
+        client: { build: { sourcemap: true } },
+        worker: { build: { sourcemap: true } },
+      },
+      define: DEFINES,
+    });
+  });
+
+  it('still returns the environment override when nothing else (no root default, no define) would change', () => {
+    expect(
+      viteConfig(make({ appToken: 't' }))({
+        build: { sourcemap: 'hidden' },
+        define: { __BUGSEE_APP_VERSION__: '1', __BUGSEE_APP_BUILD__: '2' },
+        environments: { client: { build: { sourcemap: false } }, odd: undefined as never },
+      }),
+    ).toEqual({ environments: { client: { build: { sourcemap: true } } } });
+  });
+
+  it('leaves a pinned-false environment alone when the plugin is disabled', () => {
+    expect(
+      viteConfig(make({ appToken: 't', disabled: true }))({
+        environments: { client: { build: { sourcemap: false } } },
+      }),
+    ).toBeUndefined();
   });
 
   it('never overrides the user’s own define of the same key', () => {
