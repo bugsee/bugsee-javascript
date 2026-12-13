@@ -463,6 +463,7 @@ are never touched.
   `bugseeVitePlugin`; its Nitro server step only uploads maps the user already enabled via `sourcemap.server`). webpack and Rspack never turn
   maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and says the same warning when an upload was attempted and failed (the abandoned-stamp path says it too; the SRI path keeps its own "were removed" notice).
 - A `rollupOptions.output` ARRAY where only some entries set `sourcemap` counts as the user's: the entries cannot be told apart when the output is written, and never deleting a map the user enabled outranks the cleanup (the other entries' maps stay if the upload fails).
+- Next says nothing about maps swept after a CONFIRMED upload: those are mostly maps nothing could carry (Turbopack's shared runtime map), and a keyed-less map is already reported by the core as left on disk.
 - A size-check FAIL is reached whether or not the maps made it, so `runPluginUpload` records the upload outcome and sets it on the
   `SizeCheckError` (`uploaded`); the "not uploaded" warning follows that, in core and in both Next paths.
 - esbuild: forcing is skipped with `write: false` (the caller writes later; nothing here could sweep). Forced stylesheet maps of a

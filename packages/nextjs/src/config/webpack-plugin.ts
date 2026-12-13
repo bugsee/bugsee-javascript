@@ -646,6 +646,8 @@ export function createNextWebpackPlugin(
         // maps a confirmed upload deleted are already gone (removal tolerates ENOENT).
         if (unconfirmed) {
           const { count } = await discardForcedMaps();
+          // (after a CONFIRMED upload what is swept is mostly maps nothing could carry, e.g. Turbopack's shared runtime map:
+          // no warning for those)
           if (result?.uploaded !== true && count > 0) {
             context.say(UNSYMBOLICATED_NOTICE(kind));
           }

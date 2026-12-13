@@ -143,11 +143,24 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
     expect(forcedOf()).toBeUndefined();
   });
 
-  it('forced for a pinned environment with its own rollupOptions that set no map, under a root that does', async () => {
+  it('NOT forced for a pinned environment with its own rollupOptions: Vite merges, the root output.sourcemap still applies', async () => {
     await build(
       {
         build: { rollupOptions: { output: { sourcemap: 'hidden' } } },
-        environments: { client: { build: { sourcemap: false, rollupOptions: {} } } },
+        environments: { client: { build: { sourcemap: false, rollupOptions: { input: 'a.js' } } } },
+      },
+      'client',
+    );
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('an environment output that turns the map OFF wins over the root, so the pinned environment is forced', async () => {
+    await build(
+      {
+        build: { rollupOptions: { output: { sourcemap: 'hidden' } } },
+        environments: {
+          client: { build: { sourcemap: false, rollupOptions: { output: { sourcemap: false } } } },
+        },
       },
       'client',
     );

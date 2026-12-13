@@ -950,22 +950,25 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         // it enabled their own maps, whatever `build.sourcemap` says, and they are never the plugin's to remove.
         // (an array of outputs counts as the user's if ANY entry sets it: the entries cannot be told apart at the end
         // of the build, and never deleting a map the user enabled outranks cleaning up after the plugin there)
-        const outputOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
-          [build?.rollupOptions, build?.rolldownOptions].some((options) =>
+        const outputSourcemapSettings = (build: ViteBuildLike | undefined): boolean[] =>
+          [build?.rollupOptions, build?.rolldownOptions].flatMap((options) =>
             [options?.output ?? []]
               .flat()
-              .some((o) => o.sourcemap !== undefined && o.sourcemap !== false),
+              .filter((o) => o.sourcemap !== undefined)
+              .map((o) => o.sourcemap !== false),
           );
+        const outputOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
+          outputSourcemapSettings(build).some(Boolean);
         // An environment's own `build.sourcemap` beats the root one. Astro pins its client environment to
         // `false` from the user's config, so the root default never reached the client output and nothing
         // was uploaded for it (#423). Only an explicit `false` is overridden, like the root rule; an
         // environment that says nothing inherits the root.
-        // An environment inherits the root `rollupOptions` unless it sets its own.
-        const environmentOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
-          outputOwnsMaps(build) ||
-          (build?.rollupOptions === undefined &&
-            build?.rolldownOptions === undefined &&
-            outputOwnsMaps(config.build));
+        // Vite deep-merges an environment's `build` over the root one, so an environment's `rollupOptions` never hides the
+        // root `output.sourcemap`: the environment's own output setting decides when it has one, else the root's.
+        const environmentOwnsMaps = (build: ViteBuildLike | undefined): boolean => {
+          const own = outputSourcemapSettings(build);
+          return own.length > 0 ? own.some(Boolean) : outputOwnsMaps(config.build);
+        };
         const pinnedOff = resolved.enabled
           ? Object.entries(config.environments ?? {}).filter(
               ([, environment]) => environment?.build?.sourcemap === false,
