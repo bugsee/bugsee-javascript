@@ -31,6 +31,7 @@ import {
   type RegisterJsBuildResult,
 } from './register-build';
 import type { EnvRecord } from './run-cli';
+import { BuildTimer } from './timings';
 import { resolveVcsMetadata as defaultResolveVcsMetadata, type VcsMetadata } from './vcs';
 
 /** User-facing options for the Bugsee bundler plugin. */
@@ -387,6 +388,12 @@ async function runPluginUploadInner(
     uploadSourcemaps?: typeof defaultUploadSourcemaps;
     resolveVcs?: typeof defaultResolveVcsMetadata;
     registerJsBuild?: typeof defaultRegisterJsBuild;
+    /**
+     * The build's phases so far (timings.ts). The run adds its own — the inject, upload and map deletion —
+     * and registers the lot, so a hook that measured the build passes its timer here. Without one, only the
+     * plugin's own phase exists, and no timings are sent (they would describe the upload, not the build).
+     */
+    timer?: BuildTimer;
     /** What the bundler says about this build — its production signal and configuration name. */
     bundler?: BundlerBuildContext;
     /** The bundles were stamped inside the build (stamp-assets.ts); skip the post-emit inject. */
@@ -443,7 +450,10 @@ async function runPluginUploadInner(
   }
   const uploadSourcemaps = deps.uploadSourcemaps ?? defaultUploadSourcemaps;
   const registerJsBuild = deps.registerJsBuild ?? defaultRegisterJsBuild;
+  const timer = deps.timer ?? new BuildTimer();
   const run = collectVcs(resolved, deps.resolveVcs).then(async (vcs): Promise<PluginRunResult> => {
+    const endOwnPhase = timer.begin('bugsee:sourcemaps', 'bugsee', true);
+    // `finally`: a failed upload (failOnError) still ends the phase, so a joiner or a retry sees it closed.
     const upload = await uploadSourcemaps({
       outDir,
       appToken: resolved.appToken,
@@ -485,7 +495,7 @@ async function runPluginUploadInner(
       ...(deps.resealSri === true ? { resealSri: true } : {}),
       ...(deps.resealDirs !== undefined ? { resealDirs: deps.resealDirs } : {}),
       ...(deps.verifyDirs !== undefined ? { verifyDirs: deps.verifyDirs } : {}),
-    });
+    }).finally(endOwnPhase);
     // AFTER the upload, because the build id is derived from the debug-ids its inject step stamps
     // into the bundles — and regardless of whether the maps made it, because a build exists either
     // way. It reads the ids from the bundles, not the maps, so the map deletion above cannot race it.
@@ -513,6 +523,9 @@ async function runPluginUploadInner(
       // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
       projectRoot: resolved.projectRoot ?? outDir,
       ...(vcs !== undefined ? { vcs } : {}),
+      // Complete as far as it goes: registration is the last thing the run does, so the plugin's own phase is in.
+      timings: timer.tasks(),
+      onNotice: notify(resolved),
       dryRun: resolved.dryRun,
       failOnError: resolved.failOnError,
       ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),

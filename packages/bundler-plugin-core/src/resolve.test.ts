@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { UploadSourcemapsOptions, UploadSourcemapsResult } from './orchestrate';
 import { relativeUnder, resolvePluginOptions, runPluginUpload } from './resolve';
+import { BuildTimer, type TimedTask } from './timings';
 import type { ResolveVcsMetadataOptions, VcsMetadata } from './vcs';
 
 /**
@@ -1125,6 +1126,9 @@ describe('runPluginUpload — build registration', () => {
       // a monorepo those differ.
       projectRoot: '/out/dist',
       vcs,
+      // No hook measured this build: only the plugin's own phase exists (and registration sends none of it).
+      timings: [expect.objectContaining({ path: 'bugsee:sourcemaps', category: 'bugsee' })],
+      onNotice: expect.any(Function),
       dryRun: true,
       failOnError: true,
     });
@@ -1189,6 +1193,40 @@ describe('runPluginUpload — build registration', () => {
         expect.objectContaining({ bundler: { framework: expected } }),
       );
     }
+  });
+
+  it("registers the timer's phases with the plugin's own upload phase added, complete before registering", async () => {
+    let t = 1000;
+    const timer = new BuildTimer(() => (t += 100));
+    timer.record('build:transform', 'transform', 0, 500);
+    let seen: readonly TimedTask[] = [];
+    await runPluginUpload(resolvePluginOptions({ appToken: 't' }, {}), '/out', {
+      uploadSourcemaps: uploaded,
+      registerJsBuild: async (o) => {
+        seen = o.timings ?? [];
+        return { registered: false, reason: 'not-release' };
+      },
+      timer,
+      ...noVcs,
+    });
+    expect(seen).toEqual([
+      { path: 'build:transform', category: 'transform', startMs: 0, endMs: 500 },
+      { path: 'bugsee:sourcemaps', category: 'bugsee', startMs: 1100, endMs: 1200, upload: true },
+    ]);
+  });
+
+  it('closes the plugin phase even when the upload throws (failOnError)', async () => {
+    const timer = new BuildTimer();
+    await expect(
+      runPluginUpload(resolvePluginOptions({ appToken: 't' }, {}), '/out', {
+        uploadSourcemaps: async () => {
+          throw new Error('boom');
+        },
+        timer,
+        ...noVcs,
+      }),
+    ).rejects.toThrow('boom');
+    expect(timer.tasks().map((t) => t.path)).toEqual(['bugsee:sourcemaps']);
   });
 
   it('looks for package.json from an explicit projectRoot when one is given', async () => {

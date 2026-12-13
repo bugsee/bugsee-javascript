@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type RunBugseeCliOptions, runBugseeCli, type SpawnResult } from './run-cli';
+import type { TimingsSummary } from './timings';
 
 /** A named, versioned tool: a bundler or a framework. */
 export interface BuildComponent {
@@ -38,6 +39,8 @@ export interface BuildMetadata {
   plugin_version?: string;
   build_system_version?: string;
   build_sdk_version?: string;
+  /** The inline timings summary (timings.ts); the `timings.json` sidecar rides `--timings`. */
+  timings?: TimingsSummary;
 }
 
 /** The appserver's per-field caps (`BuildMetadataSchema`): it truncates beyond them, so stay inside. */

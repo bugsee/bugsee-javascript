@@ -69,6 +69,12 @@ export interface RunBugseeCliOptions {
    * build pending until the CI job's own global timeout, with no diagnostic.
    */
   timeoutMs?: number;
+  /**
+   * Make sure the CLI's `build registered` line reaches stderr (`failedAfterRegistration` reads it) whatever
+   * `RUST_LOG` says in the user's environment: appends `bugsee_cli::upload::build=info` to the filter (the exact target of the
+   * line, so it also beats a user's more specific filter such as `bugsee_cli::upload=warn`; their other directives stay).
+   */
+  logRegistration?: boolean;
 }
 
 /** A non-zero `bugsee-cli` exit; carries the exit code + captured stderr. */
@@ -81,6 +87,20 @@ export class BugseeCliError extends Error {
     this.code = code;
     this.stderr = stderr;
   }
+}
+
+/**
+ * Did this failed `bugsee-cli upload build` ALREADY register the build? The CLI registers first (the POST) and
+ * uploads the optional sidecars (`--timings`, `--deps`) second, and both failures share the upload exit codes, so
+ * the exit code cannot tell them apart. What it does print, on stderr, is the `build registered` line, and only
+ * after the POST succeeded: so its presence proves the build exists and the failure was a sidecar's. Its absence
+ * proves nothing (the log level can be changed), which falls back to "the registration failed". One place for
+ * every sidecar (timings, dependencies). Log text is not a contract: a structured outcome (a distinct exit code
+ * or a JSON result) is requested in https://github.com/bugsee/bugsee-cli/issues/110, and this parse should be
+ * replaced by it. Fail-safe by construction: no line means "the registration failed", as before.
+ */
+export function failedAfterRegistration(error: unknown): boolean {
+  return error instanceof BugseeCliError && /\bbuild registered\b/.test(error.stderr);
 }
 
 /** The slice of `@bugsee/cli`'s programmatic entry this module uses. */
@@ -206,6 +226,14 @@ export async function runBugseeCli(
   }
   if (options.endpoint !== undefined) {
     childEnv.BUGSEE_ENDPOINT = options.endpoint;
+  }
+  if (options.logRegistration === true) {
+    const filter = childEnv.RUST_LOG;
+    childEnv.RUST_LOG =
+      filter === undefined || filter === ''
+        ? // RUST_LOG unset means the CLI's own default (`bugsee_cli=info`); setting it must not narrow that.
+          'bugsee_cli=info,bugsee_cli::upload::build=info'
+        : `${filter},bugsee_cli::upload::build=info`;
   }
 
   // The watchdog lives HERE rather than in the spawn adapter, so it is in the layer tests can drive. The

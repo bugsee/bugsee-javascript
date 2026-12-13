@@ -302,6 +302,7 @@ describe('withBugsee: Turbopack', () => {
         }),
       }),
       metadata,
+      { timer: expect.objectContaining({ now: expect.any(Function) }) },
     );
     expect(d.ctx.resolved.pluginVersion).toBeUndefined();
     expect(ownPackageVersion('@bugsee/nextjs', { url: import.meta.url })).toMatch(/^\d+\.\d+\.\d+/);
@@ -326,6 +327,35 @@ describe('withBugsee: Turbopack', () => {
       pluginVersion: '7.7.7',
     });
     expect(passed.nextVersion).toBe('16.4.6');
+  });
+
+  it('times the span from config load to the hook as one bundle task, before the app hook runs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1000);
+      const out = apply(
+        {
+          compiler: {
+            runAfterProductionCompile: async () => {
+              vi.setSystemTime(9000); // the app's own hook: not the build's time
+            },
+          },
+        },
+        turbo(),
+      );
+      vi.setSystemTime(4000);
+      await out.compiler.runAfterProductionCompile({ projectDir: '/app', distDir: '/app/.next' });
+      const [, , { timer }] = (runPostBuild as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [
+        unknown,
+        unknown,
+        { timer: { tasks(): unknown[] } },
+      ];
+      expect(timer.tasks()).toEqual([
+        { path: 'next:build', category: 'bundle', startMs: 1000, endMs: 4000 },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('works when the app has no hook of its own', async () => {

@@ -731,7 +731,11 @@ describe.each([
     const registrations = built.uploads
       .filter((body) => body.includes('"build_metadata"'))
       .map(
-        (body) => JSON.parse(body) as { format: string; build_metadata: Record<string, string> },
+        (body) =>
+          JSON.parse(body) as {
+            format: string;
+            build_metadata: Record<string, string> & { timings?: { total_ms?: number } };
+          },
       );
     expect(registrations).toHaveLength(1);
     const metadata = (registrations[0] as (typeof registrations)[number]).build_metadata;
@@ -745,6 +749,7 @@ describe.each([
       ).version,
     );
     expect(metadata.machine).toBeTruthy();
-    expect(metadata).not.toHaveProperty('timings');
+    // The timings summary rides the same object (#402): this build was timed, so it has a wall-clock total.
+    expect(metadata.timings?.total_ms).toBeGreaterThan(0);
   });
 });

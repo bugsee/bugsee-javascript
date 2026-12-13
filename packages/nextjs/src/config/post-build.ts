@@ -10,6 +10,7 @@
 // refuses to run. That build is left exactly as Next wrote it, and the notice says why.
 import { join, resolve } from 'node:path';
 import {
+  BuildTimer,
   type PluginRunResult,
   type ResolvedPluginOptions,
   runPluginUpload,
@@ -25,8 +26,19 @@ export interface PostBuildMetadata {
   distDir: string;
 }
 
+/** A timer holding the phases `base` holds NOW (the compile), for one run to add its own to. */
+function forkTimer(base: BuildTimer): BuildTimer {
+  const fork = new BuildTimer();
+  for (const task of base.tasks()) {
+    fork.record(task.path, task.category, task.startMs, task.endMs, task.upload);
+  }
+  return fork;
+}
+
 /** Seams for tests. */
 export interface PostBuildDeps {
+  /** The build's phases so far (the compile, measured by the hook): registered with the build. */
+  timer?: BuildTimer;
   upload?: typeof runPluginUpload;
   collect?: (dir: string) => Promise<BuildFiles>;
   exists?: (path: string) => Promise<boolean>;
@@ -146,7 +158,13 @@ async function postBuild(
       if (files.scripts.length === 0) {
         return undefined;
       }
-      return upload({ ...resolved, ...options }, dir, { bundler, files });
+      return upload({ ...resolved, ...options }, dir, {
+        bundler,
+        files,
+        // A timer of its own per run, seeded with the build's phases: the runs share the compile but not each
+        // other's upload (a server run that registers in the browser's stead must not carry the browser's upload).
+        ...(deps.timer !== undefined ? { timer: forkTimer(deps.timer) } : {}),
+      });
     };
     // Browser first (it registers the build once); the server and edge output follows its own deletion policy.
     const browser = await runFor(join(distDir, 'static'), client, {});

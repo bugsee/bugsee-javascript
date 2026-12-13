@@ -33,6 +33,7 @@ import {
   stampAssets,
 } from './stamp-assets';
 import { cutAtQuery } from './stamp-files';
+import { BuildTimer } from './timings';
 
 /** The subset of a rollup/vite output-options object we read. */
 export interface OutputLike {
@@ -80,6 +81,11 @@ interface WebpackCompilerLike {
   hooks: {
     afterEmit: {
       tapPromise: (name: string, fn: (compilation?: AssetNamesLike) => Promise<void>) => void;
+    };
+    /** The start of a compile and the end of its build-and-seal: where the timings are read (timings.ts). */
+    compile?: { tap: (name: string, fn: () => void) => void };
+    afterCompile?: {
+      tap: (name: string, fn: (compilation?: ChildCompilationLike) => void) => void;
     };
     /** webpack 5 only. */
     thisCompilation?: {
@@ -291,6 +297,7 @@ interface EsbuildBuildLike {
   /** The esbuild API object esbuild hands a plugin: the only place the running esbuild states its version. */
   esbuild?: { version?: string };
   onEnd(callback: (result: EsbuildEndResult) => void | Promise<void>): void;
+  onStart?(callback: () => void | Promise<void>): void;
 }
 
 /** What esbuild hands `onEnd`: the errors, and (we ask for it) the metafile listing the build's own outputs. */
@@ -347,6 +354,15 @@ function esbuildOutputDir(options: EsbuildBuildLike['initialOptions']): string |
     // The working directory is gone (`process.cwd()` throws) and the path is relative: nothing to upload.
     return undefined;
   }
+}
+
+/**
+ * What `afterCompile` hands over. A CHILD compiler (HtmlWebpackPlugin's, a worker's) inherits the parent's
+ * `afterCompile` taps (`createChildCompiler` skips `compile` but not this one), so a tap must tell its own
+ * compilation from a child's, or every child would record a second `compile` task.
+ */
+interface ChildCompilationLike {
+  compiler?: { isChild?: () => boolean };
 }
 
 /** The compilation handed to `afterEmit`: enough to list every asset this build emitted. */
@@ -551,6 +567,42 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     }
   };
 
+  // Build timings for webpack and Rspack (timings.ts): `compile` -> `afterCompile` is the whole build-and-seal —
+  // module building, optimization and minification — which no compiler hook splits apart (`bundle`), and
+  // `afterCompile` -> `afterEmit` is writing the assets (`emit`). Per compiler, reset by every (re)compile.
+  const tapCompileTimings = (
+    compiler: WebpackCompilerLike,
+  ): { timer: BuildTimer; finishEmit(): BuildTimer } => {
+    const timer = new BuildTimer();
+    let compileStartedAt: number | undefined;
+    let emitStartedAt: number | undefined;
+    compiler.hooks.compile?.tap(name, () => {
+      timer.reset();
+      compileStartedAt = timer.now();
+      emitStartedAt = undefined;
+    });
+    compiler.hooks.afterCompile?.tap(name, (compilation) => {
+      if (compilation?.compiler?.isChild?.() === true) {
+        return;
+      }
+      emitStartedAt = timer.now();
+      if (compileStartedAt !== undefined) {
+        timer.record('compile', 'bundle', compileStartedAt, emitStartedAt);
+      }
+    });
+    return {
+      timer,
+      /** Called at `afterEmit`, once the assets are written: closes the `emit` phase. */
+      finishEmit(): BuildTimer {
+        if (emitStartedAt !== undefined) {
+          timer.record('emit', 'emit', emitStartedAt, timer.now());
+          emitStartedAt = undefined;
+        }
+        return timer;
+      },
+    };
+  };
+
   // webpack 5 and Rspack share the stage: stamp at PROCESS_ASSETS_STAGE_DEV_TOOLING + 1. The source-map
   // plugin emits the maps AT 500 (after minification at 400) and webpack-subresource-integrity /
   // Rspack's SubresourceIntegrityPlugin hash later (measured: after 700), so one stage past 500 sees the
@@ -561,6 +613,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     compiler: WebpackCompilerLike,
     /** A build that will not be uploaded is not stamped either. */
     skip = false,
+    /** Where the stamp's own time is recorded. */
+    timer?: BuildTimer,
   ): (() => InBuildStamp) => {
     let state: InBuildStamp = { preStamped: false };
     const api = compiler.webpack ?? compiler.rspack;
@@ -577,7 +631,12 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       thisCompilation.tap(name, (compilation) => {
         state = { preStamped: false };
         compilation.hooks.processAssets.tapPromise({ name, stage: stage + 1 }, async () => {
-          state = await stampInBuild(webpackAssetStore(compilation, RawSource));
+          const end = timer?.begin('bugsee:stamp', 'bugsee');
+          try {
+            state = await stampInBuild(webpackAssetStore(compilation, RawSource));
+          } finally {
+            end?.();
+          }
         });
       });
     }
@@ -592,6 +651,44 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // a stamp can never carry over to a later build. An output whose write cannot be matched is simply
   // not stamped: the safe answer.
   const stampedOutputs = new WeakMap<object, InBuildStamp>();
+  // Build timings (timings.ts), from what the Rollup hooks let us observe: buildStart -> buildEnd is the module
+  // graph (resolve, load, transform: `transform`), renderStart -> generateBundle is chunk rendering (`bundle`,
+  // which INCLUDES minification — no hook isolates it), and generateBundle -> writeBundle is the write (`emit`).
+  const timer = new BuildTimer();
+  let graphStartedAt: number | undefined;
+  let renderStartedAt: number | undefined;
+  // Outputs of one build render concurrently (Rollup's CLI and `watch`): each times its own render.
+  const renderStartedFor = new WeakMap<object, number>();
+  const writeStartedAt = new WeakMap<object, number>();
+  // What belongs to ONE output (its render, stamp and write): outputs of a build register separately, and each
+  // must carry the build's graph but not its siblings' phases. `timer` itself holds only the shared graph.
+  const outputTimers = new WeakMap<object, BuildTimer>();
+  const timerOf = (output: object): BuildTimer => {
+    let own = outputTimers.get(output);
+    if (own === undefined) {
+      own = new BuildTimer();
+      outputTimers.set(output, own);
+    }
+    return own;
+  };
+  const timingHooks = {
+    buildStart(): void {
+      timer.reset();
+      graphStartedAt = timer.now();
+      renderStartedAt = undefined;
+    },
+    buildEnd(): void {
+      if (graphStartedAt !== undefined) {
+        timer.record('build:transform', 'transform', graphStartedAt, timer.now());
+      }
+    },
+    renderStart(output?: object): void {
+      renderStartedAt = timer.now();
+      if (output !== undefined) {
+        renderStartedFor.set(output, renderStartedAt);
+      }
+    },
+  };
   // Outputs written into one directory announce their names at generateBundle (before ANY of them writes), so
   // the first to write already knows its siblings and leaves their maps to them. Per plugin instance; a new
   // build forgets outputs that never wrote.
@@ -612,6 +709,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     if (isWrite === false || outDir === undefined || !resolved.enabled) {
       return;
     }
+    const renderStart = renderStartedFor.get(output) ?? renderStartedAt;
+    if (renderStart !== undefined) {
+      timerOf(output).record('build:render', 'bundle', renderStart, timer.now());
+    }
     const key = dirKey(outDir);
     const group = announced.get(key) ?? new Map<object, string[]>();
     group.set(output, Object.keys(bundle));
@@ -624,9 +725,16 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           '(an older Rollup, or `sourcemap: "inline"`), so debug-IDs cannot be stamped inside the build; ' +
           'stamping after emit instead (a build that pins Subresource Integrity hashes is then refused).',
       );
+      writeStartedAt.set(output, timer.now());
       return;
     }
-    stampedOutputs.set(output, await stampInBuild(rollupAssetStore(bundle), Object.keys(bundle)));
+    const endStamp = timerOf(output).begin('bugsee:stamp', 'bugsee');
+    try {
+      stampedOutputs.set(output, await stampInBuild(rollupAssetStore(bundle), Object.keys(bundle)));
+    } finally {
+      endStamp();
+    }
+    writeStartedAt.set(output, timer.now());
   };
   // Not `order: 'pre'` by taste: Vite builds `index.html` (and runs `transformIndexHtml`, where an SRI
   // plugin hashes the chunks) in its own generateBundle, so ours must run first. Plugins sharing the
@@ -645,6 +753,15 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   ): Promise<void> => {
     const outDir = resolveOutputDir(output);
     if (outDir !== undefined) {
+      const outputTimer = timerOf(output);
+      outputTimers.delete(output);
+      const writeStart = writeStartedAt.get(output);
+      if (writeStart !== undefined) {
+        outputTimer.record('build:write', 'emit', writeStart, outputTimer.now());
+      }
+      for (const task of timer.tasks()) {
+        outputTimer.record(task.path, task.category, task.startMs, task.endMs);
+      }
       const stamp = stampedOutputs.get(output);
       stampedOutputs.delete(output);
       const key = dirKey(outDir);
@@ -686,6 +803,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       }
       await runPluginUpload(forOutput(outDir), outDir, {
         bundler,
+        timer: outputTimer,
         ...(bundle !== undefined ? { siblingOwnFiles: siblings } : {}),
         ...(bundle !== undefined && siblingsHaveMaps ? { siblingsHaveMaps: true } : {}),
         ...(bundle !== undefined ? { ownFiles: Object.keys(bundle) } : {}),
@@ -773,7 +891,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         announced.clear();
         finishedNames.clear();
         viteVersion = this?.meta?.viteVersion;
+        timingHooks.buildStart();
       },
+      buildEnd: timingHooks.buildEnd,
+      renderStart: timingHooks.renderStart,
       generateBundle: generateBundleHook,
       writeBundle: (output: OutputLike, bundle?: object) =>
         uploadForOutput(
@@ -820,7 +941,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         announced.clear();
         finishedNames.clear();
         rollupVersion = this?.meta?.rollupVersion;
+        timingHooks.buildStart();
       },
+      buildEnd: timingHooks.buildEnd,
+      renderStart: timingHooks.renderStart,
       generateBundle: generateBundleHook,
       writeBundle: (output: OutputLike, bundle?: object) =>
         uploadForOutput(
@@ -875,7 +999,19 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       // watch rebuild.
       setup(build: EsbuildBuildLike) {
         const outDir = esbuildOutputDir(build.initialOptions);
+        // esbuild transforms, bundles and minifies in ONE pass and reports only that it started and ended, so the
+        // build is a single `bundle` task (timings.ts). A build that never announced its start has none.
+        const esbuildTimer = new BuildTimer();
+        let startedAt: number | undefined;
+        build.onStart?.(() => {
+          esbuildTimer.reset();
+          startedAt = esbuildTimer.now();
+        });
         build.onEnd(async (result) => {
+          if (startedAt !== undefined) {
+            esbuildTimer.record('build', 'bundle', startedAt, esbuildTimer.now());
+            startedAt = undefined;
+          }
           // A failed build wrote nothing worth uploading.
           if (result.errors.length > 0 || outDir === undefined) {
             return;
@@ -928,6 +1064,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           await runPluginUpload(forOutput(outDir), outDir, {
             bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
             files: own,
+            timer: esbuildTimer,
           });
         });
       },
@@ -945,7 +1082,12 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       // which keeps the SRI guard that refuses a build whose integrity hashes the stamp would invalidate.
       // A development build that is not uploaded (`afterEmit` skips it) is not stamped either: rspack
       // serve/watch would otherwise spawn the CLI on every rebuild for bundles nothing uses.
-      const preStamped = tapProcessAssetsStamp(compiler, isUnuploadedDevelopment(compiler));
+      const timings = tapCompileTimings(compiler);
+      const preStamped = tapProcessAssetsStamp(
+        compiler,
+        isUnuploadedDevelopment(compiler),
+        timings.timer,
+      );
       // End of the build (#184): upload after emit, as webpack does.
       // Rspack's production default is `devtool: false`: no maps are emitted and the upload silently finds
       // nothing. Said once, like esbuild's `sourcemap: false`.
@@ -973,6 +1115,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           if (stamp.abandoned !== true) {
             await runPluginUpload(forOutput(dir), dir, {
               bundler,
+              timer: timings.finishEmit(),
               ...ownFilesOf(compilation),
               ...stamp,
               ...(stamp.preStamped ? finalStampNames(compilation) : {}),
@@ -994,7 +1137,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       // Unlike Rspack, webpack's `afterEmit` upload has no development gate (and `resolve.ts` documents that
       // webpack is not gated), so skipping the stamp in development would not avoid the CLI: it would only
       // move it to `afterEmit` (inject on disk, then upload) and lose the SRI protection there.
-      const preStamped = tapProcessAssetsStamp(compiler);
+      const timings = tapCompileTimings(compiler);
+      const preStamped = tapProcessAssetsStamp(compiler, false, timings.timer);
 
       compiler.hooks.afterEmit.tapPromise(name, async (compilation?: AssetNamesLike) => {
         const dir = compiler.options.output?.path;
@@ -1009,6 +1153,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
                   ? { name: 'rspack', version: compiler.rspack.rspackVersion }
                   : { name: 'webpack', version: compiler.webpack?.version },
               ),
+              timer: timings.finishEmit(),
               ...ownFilesOf(compilation),
               ...stamp,
               ...(stamp.preStamped ? finalStampNames(compilation) : {}),

@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { BuildTimer } from '@bugsee/bundler-plugin-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { BuildFiles } from './build-files';
 import type { BugseeNextContext } from './context';
@@ -81,6 +82,36 @@ describe('runPostBuild', () => {
       configuration: 'production',
       buildSystem: { name: 'turbopack', version: '16.0.1', via: 'next' },
     });
+  });
+
+  it("hands every upload a timer of its own seeded with the build's phases, none when there is none", async () => {
+    const base = new BuildTimer(() => 7);
+    base.record('next:build', 'bundle', 1, 5);
+    const d = deps({
+      [p('/app/.next/static')]: files('client'),
+      [p('/app/.next/server')]: files('server'),
+    });
+    await runPostBuild(context(), metadata, { ...d, timer: base });
+    const timers = (
+      (d.upload as ReturnType<typeof vi.fn>).mock.calls as Array<
+        [unknown, string, { timer: BuildTimer }]
+      >
+    ).map((call) => call[2].timer);
+    expect(timers).toHaveLength(2);
+    expect(timers[0]).not.toBe(timers[1]);
+    expect(timers[0]).not.toBe(base);
+    for (const t of timers) {
+      expect(t.tasks()).toEqual([{ path: 'next:build', category: 'bundle', startMs: 1, endMs: 5 }]);
+    }
+    // one run's own phase never reaches the other
+    timers[0]?.record('bugsee:sourcemaps', 'bugsee', 5, 9, true);
+    expect(timers[1]?.tasks()).toHaveLength(1);
+    expect(base.tasks()).toHaveLength(1);
+    const bare = deps({ [p('/app/.next/static')]: files('client') });
+    await runPostBuild(context(), metadata, bare);
+    expect(
+      ((bare.upload as ReturnType<typeof vi.fn>).mock.calls[0] as [unknown, string, object])[2],
+    ).not.toHaveProperty('timer');
   });
 
   it('keeps the registration for the server run when the browser run did NOT register the build', async () => {

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BugseeCliError,
+  failedAfterRegistration,
   resolveBugseeCli,
   resolveBugseeCliDetailed,
   runBugseeCli,
@@ -243,6 +244,51 @@ describe('runBugseeCli', () => {
 // purely through a misconfigured `endpoint`) left `writeBundle` pending until the CI job's own global
 // timeout, burning a runner slot and producing no diagnostic. Measured in the review: a 2.5 s child raced
 // against a 1.2 s timer, and the timer won — nothing bounded the wait.
+describe('logRegistration', () => {
+  const envOf = async (env: Record<string, string>, logRegistration?: boolean) => {
+    let seen: Record<string, string | undefined> = {};
+    const spawn = vi.fn(
+      async (_c: string, _a: string[], o: { env: Record<string, string | undefined> }) => {
+        seen = o.env;
+        return { code: 0, stdout: '', stderr: '' };
+      },
+    );
+    await runBugseeCli(['x'], {
+      spawn: spawn as never,
+      env: { BUGSEE_CLI_PATH: '/opt/bugsee-cli', ...env },
+      ...(logRegistration !== undefined ? { logRegistration } : {}),
+    });
+    return seen.RUST_LOG;
+  };
+
+  it('sets the filter when the environment has none', async () => {
+    expect(await envOf({}, true)).toBe('bugsee_cli=info,bugsee_cli::upload::build=info');
+    expect(await envOf({ RUST_LOG: '' }, true)).toBe(
+      'bugsee_cli=info,bugsee_cli::upload::build=info',
+    );
+  });
+
+  it("appends to the user's filter so it wins for the CLI's own target and keeps the rest", async () => {
+    expect(await envOf({ RUST_LOG: 'warn' }, true)).toBe('warn,bugsee_cli::upload::build=info');
+  });
+
+  it('leaves the environment alone by default', async () => {
+    expect(await envOf({ RUST_LOG: 'warn' })).toBe('warn');
+    expect(await envOf({}, false)).toBeUndefined();
+  });
+});
+
+describe('failedAfterRegistration', () => {
+  it('is true only for a CLI error that carries the registration line', () => {
+    expect(failedAfterRegistration(new BugseeCliError('m', 20, 'INFO build registered id=1'))).toBe(
+      true,
+    );
+    expect(failedAfterRegistration(new BugseeCliError('m', 20, 'ERROR POST failed'))).toBe(false);
+    expect(failedAfterRegistration(new Error('build registered'))).toBe(false);
+    expect(failedAfterRegistration('build registered')).toBe(false);
+  });
+});
+
 describe('the spawned CLI is bounded', () => {
   it('aborts and rejects when the child outlives the timeout', async () => {
     const spawn: SpawnFn = (_c, _a, options) =>
