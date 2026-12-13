@@ -66,7 +66,9 @@ export interface StorageEnv {
   /** Poll period in ms (default 5000; Android reads disk every 5 s). */
   intervalMs?: number;
   /**
-   * A read still pending after this many ms is reported as HUNG (default 5000), once per failure streak. At most ONE read
+   * A read still pending after this many ms is reported as HUNG (default 5000), once per failure streak. The verdict needs
+   * TWO consecutive ticks that find it overdue (so it lands up to one `intervalMs` after the timeout: the first sighting may
+   * only be a stalled event loop with a completed answer not yet delivered). At most ONE read
    * is ever outstanding: a hung `statfs` holds a libuv thread, so no new read starts until it settles (its late answer
    * is discarded as stale); the tracker simply has no reading meanwhile.
    */
@@ -214,7 +216,6 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
     this.#gen += 1;
     this.#inFlight = false;
     this.#hung = false;
-    this.#overdueTicks = 0;
     this.#failing = false;
     this.#last = undefined;
     const timer = this.#timer;
