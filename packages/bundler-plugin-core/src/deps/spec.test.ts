@@ -22,28 +22,78 @@ describe('expandBraces', () => {
   });
 });
 
-// The conformance vectors of the URL-redaction rule in bugsee/specs `sdk/build-info/dependencies.md` (#94, commit
-// e60dd17), verbatim: one shared table, so a differential check against the CLI (`sanitize_dep_url`) is a diff of
-// two tables.
+// The conformance vectors of the URL-redaction rule in bugsee/specs `sdk/build-info/dependencies.md` (commit 2468d02),
+// verbatim: one shared table, so a differential check against the CLI (`sanitize_dep_url`) is a diff of two tables.
 const REDACTION_VECTORS: ReadonlyArray<readonly [string, string | undefined]> = [
   ['https://tok@github.com/org/repo.git', 'https://github.com/org/repo.git'],
   ['https://user:pw@host:8443/p/r.git?x=1#f', 'https://host:8443/p/r.git'],
   ['https://host/p?x=1', 'https://host/p'],
+  ['ssh://git@host/org/repo.git', 'ssh://host/org/repo.git'],
   ['https://host/org/pkg@1.0.git', undefined],
   ['https://u:p/ss@host/x', undefined],
   ['https://user:pa#ss@github.com/org/repo.git', undefined],
   ['https://user:pa/ss#x@github.com/org/repo.git', undefined],
   ['https://host/p?email=a@b', undefined],
-  ['ssh://git@host/org/repo.git', 'ssh://host/org/repo.git'],
+  ['ssh://user:pa#ss@host', undefined],
+  ['https://host#a@b', undefined],
+  ['https://tok?x@host', undefined],
+  ['https://u:p@host\\x@1.0', undefined],
+  ['https://registry.npmjs.org/@babel/core/-/core-7.0.0.tgz', undefined],
+  ['https://user%40corp:pw@host/x', 'https://host/x'],
+  ['https://proxy/https%3A%2F%2Fu%3Ap%40h%2Fx.tgz', undefined],
   ['git@github.com:org/repo.git', 'ssh://github.com/org/repo.git'],
-  ['host:/abs/repo.git', 'ssh://host/abs/repo.git'],
+  ['tok#3n@host.com:org/repo', 'ssh://host.com/org/repo'],
+  ['git@host.com:org/repo?token=x', 'ssh://host.com/org/repo'],
+  ['example.com:/abs/repo.git', 'ssh://example.com/abs/repo.git'],
+  ['u.x:pw@h/x', 'h/x'],
+  ['lib@https://github.com/org/repo.git#commit=abc', 'https://github.com/org/repo.git'],
+  ['git@host://x', 'host://x'],
+  ['git@[::1]:org/repo', '[::1]:org/repo'],
+  ['u@:path', undefined],
+  ['@h.com:org/repo', 'h.com:org/repo'],
+  ['file:///Users/me/repo', 'file:///Users/me/repo'],
+  ['git+file:///Users/me/repo.git', 'git+file:///Users/me/repo.git'],
+  ['file://u:p@host/x', 'file://host/x'],
+  ['patch:https%3A%2F%2Fuser%3Apass%40host%2Fx.tgz#./p.patch', undefined],
+  ['file:https%3A%2F%2Fu%3Ap%40host%2Fx.tgz', undefined],
+  ['github:u:p%40host/x', undefined],
+  ['https%3A%2F%2Fuser%3Apass%40host%2Fx.tgz', undefined],
+  ['https://proxy/https%253A%252F%252Fu%253Ap%2540h', undefined],
   ['tok3n@host/org/repo', 'host/org/repo'],
+  ['user:pass@host/x', 'host/x'],
+  ['u:p@github.com/org/repo', 'github.com/org/repo'],
+  ['c:p@host/x', 'host/x'],
+  ['~tok@host/x', 'host/x'],
+  ['u:p@host\\x', 'host\\x'],
+  ['u:p@host/x?next=http://y', 'host/x'],
+  ['tok3n@host:8080/x', 'host:8080/x'],
   ['host/org/pkg@1.0', undefined],
   ['tok#3n@host/org/repo', undefined],
+  ['//u:p@host/x', undefined],
+  ['/\\u:p@host/x', undefined],
+  ['u:p@', undefined],
+  [' https://u:p@host/x ', 'https://host/x'],
+  ['https://u:p@host/x\n@y', undefined],
+  ['github:user:token@host/x', 'host/x'],
+  ['github:tok@org/repo', 'org/repo'],
+  ['exec:u:p@host/x', 'host/x'],
+  ['file:https://u:p@host/x.tgz', undefined],
+  ['patch:pkg@https://user:pass@host/x.tgz#./p.patch::version=1', undefined],
+  ['patch:pkg@https%3A%2F%2Fuser%3Apass%40host%2Fx.tgz#./p.patch', undefined],
   ['/work/deps/pkg', '/work/deps/pkg'],
   ['./pkg?x=1#y', './pkg'],
   ['~/pkg#f', '~/pkg'],
   ['C:/work/pkg', 'C:/work/pkg'],
+  ['github:acme/lib', 'github:acme/lib'],
+  ['file:../pkg', 'file:../pkg'],
+  ['npm:left-pad@1.0.0', 'npm:left-pad@1.0.0'],
+  ['npm:@scope/pkg@1.0.0', 'npm:@scope/pkg@1.0.0'],
+  ['jsr:@std/path@1.0.0', 'jsr:@std/path@1.0.0'],
+  [
+    'patch:lodash@npm%3A4.17.21#./.yarn/patches/l.patch::version=4.17.21',
+    'patch:lodash@npm%3A4.17.21',
+  ],
+  ['localhost:8080?t=1', 'localhost:8080'],
 ];
 
 describe('redactUrl: the spec conformance vectors', () => {
@@ -56,7 +106,8 @@ describe('redactUrl: the spec conformance vectors', () => {
     expect(redactUrl('C:/work/pkg?x#y')).toBe('C:/work/pkg');
     expect(redactUrl('C:')).toBe('C:');
     expect(redactUrl('host\\share:org/repo')).toBe('host\\share:org/repo');
-    expect(redactUrl('xy:org/repo')).toBe('ssh://xy/org/repo');
+    expect(redactUrl('xy:org/repo')).toBe('xy:org/repo'); // no user, no dot in the host: a specifier
+    expect(redactUrl('x.y:org/repo')).toBe('ssh://x.y/org/repo');
   });
 
   it('a one-letter user or host before a colon is NOT a drive: its credentials are still removed', () => {
@@ -73,13 +124,29 @@ describe('redactUrl: the spec conformance vectors', () => {
     }
     expect(redactUrl('user:pass@host/x')).toBe('host/x');
     expect(redactUrl('u:p@github.com/org/repo')).toBe('github.com/org/repo');
-    expect(redactUrl('x:org/repo')).toBe('ssh://x/org/repo');
+    expect(redactUrl('x:org/repo')).toBe('x:org/repo');
   });
 
-  it('what precedes `://` must be a harmless scheme: anything else is omitted', () => {
-    expect(redactUrl('a@b://x/y')).toBeUndefined();
-    expect(redactUrl('a/b://x')).toBeUndefined();
-    expect(redactUrl('://x')).toBeUndefined();
+  it('control characters anywhere but the ends omit the url; ASCII whitespace at the ends is trimmed', () => {
+    for (const c of ['\u0000', '\u000b', '\u001f', '\u007f', '\n']) {
+      expect(redactUrl(`https://host${c}/x`), JSON.stringify(c)).toBeUndefined();
+    }
+    expect(redactUrl('\t\n https://u:p@host/x \r\f')).toBe('https://host/x');
+    expect(redactUrl('https://host/x\u0080')).toBe('https://host/x\u0080'); // C1 is an ordinary character
+  });
+
+  it('an encoded @ in a specifier body is a credential: the closed list needs no %40, else it is an authority form', () => {
+    expect(redactUrl('npm:a%40b@host/x')).toBe('host/x');
+    expect(redactUrl('npm:left-pad%401')).toBeUndefined();
+    expect(redactUrl('git+file:///Users/me/repo.git')).toBe('git+file:///Users/me/repo.git');
+    expect(redactUrl('https://host/x%2540y')).toBeUndefined();
+  });
+
+  it('what precedes `://` must be a whole scheme: anything else is an authority form or ambiguous', () => {
+    expect(redactUrl('a@b://x/y')).toBe('b://x/y'); // not a scheme: an authority form, the userinfo goes
+    expect(redactUrl('a/b://x')).toBe('a/b://x');
+    expect(redactUrl('a:b@c/d@e://x')).toBeUndefined();
+    expect(redactUrl('://x')).toBe('://x');
   });
 });
 
@@ -110,7 +177,7 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     expect(san('ssh://git@github.com/org/repo.git')).toBe(want);
     expect(san('git@github.com:org/repo.git')).toBe(want);
     expect(san('github.com:org/repo.git')).toBe(want);
-    expect(san('user:pw@github.com:org/repo.git')).toBe(want);
+    expect(san('user:pw@github.com:org/repo.git')).toBe('github.com:org/repo.git'); // authority form, not scp
     expect(san('git@host.example:/abs/repo.git')).toBe('ssh://host.example/abs/repo.git');
     expect(san('ssh://git@host:2222/org/repo')).toBe('ssh://host:2222/org/repo');
     expect(san('git+ssh://git@github.com/o/r.git#abc')).toBe('git+ssh://github.com/o/r.git');
@@ -128,13 +195,13 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
   it('IPv6 hosts', () => {
     expect(san('https://[::1]/x')).toBe('https://[::1]/x');
     expect(san('https://u:p@[::1]:8080/x')).toBe('https://[::1]:8080/x');
-    expect(san('git@[::1]:org/repo')).toBe('ssh://[::1]/org/repo');
+    expect(san('git@[::1]:org/repo')).toBe('[::1]:org/repo');
     expect(san('[::1]/x')).toBe('[::1]/x');
   });
 
   it('malformed input never leaks: the secret is dropped, or the url is omitted', () => {
     expect(san('tok3n@host/org/repo')).toBe('host/org/repo');
-    expect(san('1ht!tp://tok3n@host/x')).toBe('1ht!tp://host/x');
+    expect(san('1ht!tp://tok3n@host/x')).toBeUndefined();
     expect(san('')).toBeUndefined();
     expect(san('   ')).toBeUndefined();
     expect(san('?token=abc')).toBeUndefined();
@@ -187,9 +254,9 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     expect(san('https://host:8443/org/pkg')).toBe('https://host:8443/org/pkg');
     // file:// URLs and protocol-relative `//…` follow the same authority rule (userinfo is credentials there too)
     expect(san('file://u:SECRET@host/x')).toBe('file://host/x');
-    expect(san('//u:SECRET@host/x')).toBe('//host/x');
-    expect(san('//host/x')).toBe('//host/x');
-    expect(san('//host')).toBe('//host');
+    expect(san('//u:SECRET@host/x')).toBeUndefined(); // the first slash is the first char: ambiguous (spec vector)
+    expect(san('//host/x')).toBeUndefined(); // a protocol-relative text has an empty authority before its first slash
+    expect(san('//host')).toBeUndefined();
     expect(san('//u:SE/CRET@host/x')).toBeUndefined();
     expect(san('file:///home/me/@org/pkg')).toBeUndefined(); // an `@` after the first `/`: omitted, not guessed
     expect(san('file://host/@org/pkg')).toBeUndefined();

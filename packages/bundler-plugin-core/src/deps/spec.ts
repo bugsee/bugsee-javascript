@@ -2,94 +2,125 @@
 // parsers: the same git URL / tarball URL / `file:` shapes recur across npm, pnpm, Yarn and Bun.
 import type { NodeKind } from './model';
 
+/** Schemes whose `scheme:rest` text is a package specifier (not a network address): `redactUrl` step 1, class 4. */
+const SPECIFIER_SCHEMES: ReadonlySet<string> = new Set([
+  'github',
+  'gitlab',
+  'bitbucket',
+  'gist',
+  'file',
+  'link',
+  'portal',
+  'workspace',
+  'npm',
+  'patch',
+  'catalog',
+  'jsr',
+  'exec',
+]);
+const GIT_SHORTHANDS: ReadonlySet<string> = new Set(['github', 'gitlab', 'bitbucket', 'gist']);
+
+/** Cut the fragment (from the first `#`), then the query (from the first `?`): the earlier of the two wins. */
+function cutQueryAndFragment(value: string): string {
+  const at = value.search(/[#?]/);
+  return at < 0 ? value : value.slice(0, at);
+}
+
 /**
  * What may leave the machine of a dependency's source URL: scheme, host, port, path. Never userinfo, query or fragment.
- * The rule of `sdk/build-info/dependencies.md` (bugsee/specs, "URL redaction"), the same as `sanitize_dep_url` in
- * bugsee-cli and the iOS port, with the same conformance vectors (see `spec.test.ts`). The text is classified first:
+ * This is the ONE algorithm of `sdk/build-info/dependencies.md` (bugsee/specs, "### URL redaction", commit 2468d02),
+ * the same for every producer, with the spec's conformance vectors pinned verbatim in `spec.test.ts`. In short:
  *
- * - URL (`scheme://`) and authority form (`tok3n@host/org/repo`): the ambiguity test runs on the ORIGINAL string. An
- *   `@` after the first `/` (a path `@`, or an unencoded `/` in a password), or after a `#`/`?` that precedes it,
- *   omits the URL (`undefined`; the entry is kept): no host is ever guessed. Otherwise the fragment and query are
- *   cut and the userinfo is everything up to the last `@` of the authority (up to the first `/`).
- * - local path (`/x`, `./x`, `../x`, `~/x`, a drive `C:/x` or `C:\\x`, anything with a backslash): only the fragment and the
- *   query are cut;
- * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo`.
+ * - step 0: trim ASCII whitespace; any remaining control character omits the URL;
+ * - step 1: the FIRST matching class of URL, local path, scp-style, specifier (`github:o/r`, `npm:x@1`, …) or
+ *   authority form (`tok3n@host/org/repo`, a URL without a scheme);
+ * - step 2: local paths and specifiers lose their fragment and query; scp becomes `ssh://host/path`; URL and
+ *   authority form are tested for ambiguity on the ORIGINAL string (an `@` after the first `/` or `\`, or after a
+ *   `#`/`?` before it: omit, never guess), then cut, then everything up to the last `@` of the authority is dropped;
+ * - step 3: an empty result, or one holding an encoded `@` (`%(25)*40`), is omitted.
  *
- * One safety beyond the spec text for a leading `//` (protocol-relative): it is an authority, not a local path.
- * npm's hosting shorthands (`github:owner/repo#ref`) name no host to normalise, so they keep their spelling, minus
- * the fragment.
+ * `undefined` means "omit the url, keep the entry".
  */
 export function redactUrl(raw: string): string | undefined {
-  const text = raw.trim();
+  const text = raw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what step 0 rejects
+  if (/[\u0000-\u001f\u007f]/.test(text)) {
+    return undefined;
+  }
+  const out = redactClassified(text);
+  return out === undefined || out === '' || /%(?:25)*40/i.test(out) ? undefined : out;
+}
+
+function redactClassified(text: string): string | undefined {
+  // 1. URL: what precedes the first `://` is a whole scheme
   const sep = text.indexOf('://');
-  const protocolRelative = text.startsWith('//');
-  const isLocalPath =
-    sep < 0 &&
-    !protocolRelative &&
-    (/^(?:\/|\.{1,2}\/|~)/.test(text) || /^[A-Za-z]:(?:[\\/]|$)/.test(text) || text.includes('\\'));
-
-  let prefix: string | undefined; // the scheme of a URL, kept as written
-  let rest0 = text;
-  if (sep >= 0) {
-    prefix = text.slice(0, sep);
-    // what precedes `://` must itself be harmless text: a `@`, `/`, `#` or `?` there is not a scheme
-    if (prefix === '' || /[@/#?\s]/.test(prefix)) {
-      return undefined;
+  if (sep > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(text.slice(0, sep))) {
+    return redactAuthority(text.slice(sep + 3), text.slice(0, sep));
+  }
+  // 2. local path
+  if (
+    (text.startsWith('/') && text[1] !== '/' && text[1] !== '\\') ||
+    /^(?:\.{1,2}[/\\]|~\/)/.test(text) ||
+    text === '~' ||
+    /^[A-Za-z]:[/\\]/.test(text)
+  ) {
+    return cutQueryAndFragment(text);
+  }
+  // 3. scp-style `[user@]host:path`
+  const scp = /^(?:([^:/\\@]+)@)?([^:/\\@]+):([\s\S]*)$/.exec(text);
+  if (scp !== null) {
+    const [, user, host = '', path = ''] = scp;
+    if (
+      !host.startsWith('[') &&
+      path !== '' &&
+      !path.includes('@') &&
+      !path.startsWith('//') &&
+      !/^\d+(?:[/\\]|$)/.test(path) &&
+      (user !== undefined || host.includes('.'))
+    ) {
+      const cut = cutQueryAndFragment(path);
+      return `ssh://${host}/${cut.startsWith('/') ? cut.slice(1) : cut}`;
     }
-    rest0 = text.slice(sep + 3);
-  } else if (protocolRelative) {
-    rest0 = text.slice(2);
   }
-
-  if (isLocalPath) {
-    const cutAt = text.search(/[#?]/);
-    const path = cutAt >= 0 ? text.slice(0, cutAt) : text;
-    return path === '' ? undefined : path;
+  // 4. specifier
+  const slash = text.search(/[/\\]/);
+  const colon = text.indexOf(':');
+  if (slash < 0 || (colon >= 0 && colon < slash)) {
+    const scheme = colon >= 0 ? text.slice(0, colon) : '';
+    const after = colon >= 0 ? cutQueryAndFragment(text.slice(colon + 1)) : '';
+    const closedList =
+      SPECIFIER_SCHEMES.has(scheme) &&
+      !after.includes(':') &&
+      !/%40/i.test(after) &&
+      !(GIT_SHORTHANDS.has(scheme) && after.includes('@'));
+    if (closedList || !text.includes('@')) {
+      return cutQueryAndFragment(text);
+    }
   }
+  // 5. authority form: a URL without a scheme
+  return redactAuthority(text, undefined);
+}
 
-  const slash = rest0.indexOf('/');
+/** Steps 2 (URL / authority form) and 4 of the spec: `rest` is the text after `scheme://`, or the whole text. */
+function redactAuthority(rest0: string, scheme: string | undefined): string | undefined {
+  const slash = rest0.search(/[/\\]/);
   const marker = rest0.search(/[#?]/);
   if (
     (slash >= 0 && rest0.indexOf('@', slash) >= 0) ||
     (marker >= 0 && (slash < 0 || marker < slash) && rest0.indexOf('@', marker) >= 0)
   ) {
-    return undefined; // ambiguous: a path `@`, or a credential holding a `/`, `#` or `?`
+    return undefined; // ambiguous: a path `@`, or a credential holding a `/`, `\`, `#` or `?`
   }
-  const body = marker >= 0 ? rest0.slice(0, marker) : rest0;
-  const slashInBody = body.indexOf('/');
-  const authority = slashInBody < 0 ? body : body.slice(0, slashInBody);
-  const rest = body.slice(authority.lastIndexOf('@') + 1);
-
-  let out: string;
-  if (prefix !== undefined) {
-    // `file:///path` has an empty authority on purpose; any other URL without a host is nothing to report
-    if (rest === '' && prefix.toLowerCase() !== 'file') {
-      return undefined;
-    }
-    out = `${prefix}://${rest}`;
-  } else if (protocolRelative) {
-    out = `//${rest}`;
-  } else {
-    out = /^(?:github|gitlab|bitbucket|gist):/i.test(rest) ? rest : scpToSsh(rest);
+  const body = cutQueryAndFragment(rest0);
+  const end = body.search(/[/\\]/);
+  const authority = end < 0 ? body : body.slice(0, end);
+  const stripped = body.slice(authority.lastIndexOf('@') + 1);
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  const fileLike = scheme !== undefined && /^(?:.*\+)?file$/i.test(scheme);
+  if ((host === '' && !fileLike) || host.startsWith(':')) {
+    return undefined;
   }
-  return out === '' ? undefined : out;
-}
-
-function scpToSsh(value: string): string {
-  const headEnd = value.indexOf('/') < 0 ? value.length : value.indexOf('/');
-  let colon = -1;
-  if (value.startsWith('[')) {
-    const close = value.indexOf(']');
-    colon = close >= 0 && value[close + 1] === ':' ? close + 1 : -1;
-  } else {
-    colon = value.slice(0, headEnd).indexOf(':');
-  }
-  if (colon < 0) {
-    return value;
-  }
-  const host = value.slice(0, colon);
-  const path = value.slice(colon + 1);
-  return path.startsWith('/') ? `ssh://${host}${path}` : `ssh://${host}/${path}`;
+  return scheme === undefined ? stripped : `${scheme}://${stripped}`;
 }
 
 /**
