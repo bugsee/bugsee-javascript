@@ -218,7 +218,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
     this.#inFlight = false;
     this.#hung = false;
     this.#failing = false;
-
+    this.#last = undefined;
     const timer = this.#timer;
     this.#timer = null;
     if (timer === null) return;
@@ -248,7 +248,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
         this.#overdueTicks += 1;
         if (this.#overdueTicks < 2) return;
         this.#hung = true;
-
+        this.#last = undefined;
         if (!this.#failing)
           this.#onError(
             new Error(
@@ -299,6 +299,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
   #publish(s: StatFsResult): void {
     const { bsize, bavail, blocks } = (s ?? {}) as Partial<Record<keyof StatFsResult, unknown>>;
     if (!isPositive(bsize) || !isCount(bavail) || !isPositive(blocks)) {
+      this.#last = undefined;
       return;
     }
     const freeBytes = bsize * bavail;
