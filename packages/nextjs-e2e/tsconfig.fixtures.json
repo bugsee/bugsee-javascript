@@ -4,7 +4,11 @@
     "jsx": "preserve",
     "lib": ["ES2022", "DOM"],
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "next": ["./node_modules/next16"],
+      "next/*": ["./node_modules/next16/*"]
+    }
   },
   "include": ["fixtures/**/*.ts", "fixtures/**/*.tsx"],
   "exclude": ["node_modules", "fixtures/**/.next", "fixtures/**/node_modules"]
