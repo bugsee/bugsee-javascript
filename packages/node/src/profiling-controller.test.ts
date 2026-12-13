@@ -273,6 +273,25 @@ describe('createProfilingController', () => {
       expect(p.calls.collect).toBe(1);
     });
 
+    it('a LATE tick keeps its segment for the snapshot that follows; an on-time one does not', async () => {
+      const late = { t: 0 };
+      const l = mk(late);
+      late.t = 70_000; // 10s behind its 60s interval
+      l.s.fire();
+      await flush();
+      late.t = 70_100;
+      await l.c.snapshot(late.t);
+      expect(l.p.calls.collect).toBe(1);
+      const onTime = { t: 0 };
+      const o = mk(onTime);
+      onTime.t = 60_000;
+      o.s.fire();
+      await flush();
+      onTime.t = 60_100;
+      await o.c.snapshot(onTime.t);
+      expect(o.p.calls.collect).toBe(2);
+    });
+
     it('an ON-TIME rolling tick retains nothing (its segment predates any later stall)', async () => {
       const now = { t: 0 };
       const { p, s, c } = mk(now);
@@ -387,6 +406,26 @@ describe('createProfilingController', () => {
         now.t = 1300;
         await c.hold(100, 500);
         expect(p.calls.collect).toBe(2);
+      });
+
+      it('is not reused when it ended before the stall was measured (the loop was still blocked at that point)', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 520; // after the last heartbeat (500) but before the block (which held the loop at 600)
+        await c.snapshot(now.t);
+        now.t = 1300;
+        await c.hold(100, 500);
+        expect(p.calls.collect).toBe(2);
+      });
+
+      it('is reused when it ended exactly when the stall was measured', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 600;
+        await c.snapshot(now.t);
+        now.t = 1300;
+        await c.hold(100, 500);
+        expect(p.calls.collect).toBe(1);
       });
 
       it('is not reused when it began after the stall began (a LATER segment misses the stall)', async () => {

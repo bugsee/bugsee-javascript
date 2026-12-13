@@ -38,10 +38,11 @@ export interface ProfilingController {
   /**
    * Collect the current segment for a HANG report and retain it for a few seconds, so the burst of escalation
    * reports (and the profile.json each bundles) all see the stall. Resolves undefined when there is no profile.
-   * A segment ANYONE collected (a report's snapshot, a rolling tick) that straddles the stall's start holds the
-   * stall and is reused: the collect restarts the profiler, so collecting again would yield an empty segment. One
-   * that ended before the stall began, or began after it, is never reused, so a hang cannot be reported with
-   * another one's frames. `startedAt` is the stall's wall-clock start; default `now - stallMs`.
+   * A segment ANYONE collected (a report's snapshot, a rolling tick) that straddles the stall's start and ended
+   * once the stall was measured holds the stall and is reused: the collect restarts the profiler, so collecting
+   * again would yield an empty segment. One that ended earlier, or began after the stall did, is never reused, so
+   * a hang cannot be reported with another one's frames. `startedAt` is the wall-clock time the stall is known to
+   * have begun by (the last heartbeat); default `now - stallMs`, with no measured-time bound.
    */
   hold(stallMs: number, startedAt?: number): Promise<CpuProfile | undefined>;
   /** Stop the rolling timer and the profiler. */
@@ -66,12 +67,21 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
   // Serialize every collect() so the rolling tick and a report never stop+restart the session at once.
   // profiler.collect() resolves (never rejects), so the chain stays settled.
   let chain: Promise<unknown> = Promise.resolve();
-  const collect = (retain: boolean, startedAt?: number): Promise<CpuProfile | undefined> => {
+  const collect = (
+    retain: boolean,
+    startedAt?: number,
+    measuredAt?: number,
+  ): Promise<CpuProfile | undefined> => {
     const next = chain.then(async () => {
       if (startedAt !== undefined) {
-        // A hang's hold(): the segment that straddles the stall's start holds it, whoever collected it.
+        // A hang's hold(): the segment that straddles the stall's start and ends once the stall was measured
+        // (the loop was still blocked then) holds it, whoever collected it.
         const seg = recent.find(
-          (r) => now() - r.at < HOLD_MS && r.since <= startedAt && r.at > startedAt,
+          (r) =>
+            now() - r.at < HOLD_MS &&
+            r.since <= startedAt &&
+            r.at > startedAt &&
+            r.at >= (measuredAt ?? 0),
         );
         if (seg !== undefined) {
           held = { profile: seg.profile, at: seg.at }; // the hang's own bundle snapshot shares it
@@ -124,7 +134,12 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       return profile ? [new CaptureDataEntryBase('profile', now, profile)] : [];
     },
 
-    hold: (stallMs, startedAt) => collect(true, startedAt ?? now() - stallMs),
+    hold: (stallMs, startedAt) =>
+      collect(
+        true,
+        startedAt ?? now() - stallMs,
+        startedAt === undefined ? undefined : startedAt + stallMs,
+      ),
 
     stop() {
       held = undefined;

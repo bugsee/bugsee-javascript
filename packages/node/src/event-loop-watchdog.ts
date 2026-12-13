@@ -71,7 +71,8 @@ export interface EventLoopWatchdogDeps {
   thresholds: HangThresholds;
   /**
    * Called once per newly-crossed level within a hang episode (escalation), with the stall duration and the
-   * wall-clock time the stall BEGAN (the worker's measurement time minus the duration).
+   * wall-clock time the stall began BY: the last heartbeat, the worker's measurement time minus the duration
+   * (the loop may have blocked any time after it, up to a heartbeat interval later).
    */
   onHang: (level: HangLevel, durationMs: number, startedAt: number) => void;
   /** Heartbeat write interval (ms). MUST be < fairMs (normal staleness ≤ this). Default 1000. */
@@ -108,9 +109,10 @@ const start = (wt) => {
   setInterval(() => {
     const last = Number(Atomics.load(view, 0));
     if (last === 0) return;
-    const durationMs = Date.now() - last;
+    const at = Date.now();
+    const durationMs = at - last;
     if (durationMs >= workerData.fairMs) {
-      parentPort.postMessage({ durationMs, at: Date.now() });
+      parentPort.postMessage({ durationMs, at });
       wasHanging = true;
     } else if (wasHanging) {
       parentPort.postMessage({ durationMs: 0, recovered: true });

@@ -5,6 +5,7 @@ import {
   type Scheduler,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
+import { MathMax } from '@bugsee/util';
 import type { CpuProfile } from './cpu-profiler';
 import {
   createEventLoopWatchdog,
@@ -43,6 +44,8 @@ export interface HangDetectionProviderDeps {
   blockingProfile?: (stallMs: number, startedAt: number) => Promise<CpuProfile | undefined>;
   /** Longest wait for the profile before the plain signature report goes out instead (ms). Default 5000. */
   blockingProfileTimeoutMs?: number;
+  /** Wall clock (ms); injectable for tests. Default `Date.now`. */
+  now?: () => number;
   /** Watchdog factory — tests inject a fake to drive onHang without a real worker. Default the real one. */
   createWatchdog?: (deps: EventLoopWatchdogDeps) => EventLoopWatchdog;
 }
@@ -56,10 +59,12 @@ class HangDetectionProvider extends DetectionProviderBase {
   // awaits its profile.
   #pending: Promise<unknown> = Promise.resolve();
   readonly #profileTimeoutMs: number;
+  readonly #now: () => number;
 
   constructor(deps: HangDetectionProviderDeps) {
     super();
     this.#profileTimeoutMs = deps.blockingProfileTimeoutMs ?? 5000;
+    this.#now = deps.now ?? Date.now;
     this.#blockingProfile = deps.blockingProfile;
     const create = deps.createWatchdog ?? createEventLoopWatchdog;
     this.#watchdog = create({
@@ -94,7 +99,9 @@ class HangDetectionProvider extends DetectionProviderBase {
         crash =
           profile !== undefined
             ? hangCrashFromProfile(profile, {
-                windowMs: durationMs,
+                // The whole stall: the watchdog measured it when it fired, but the block ran on (the message is
+                // handled only after it) and the profile ends later still.
+                windowMs: MathMax(durationMs, this.#now() - startedAt),
                 domain,
                 // Stable per level: the measured duration varies per occurrence and must not feed grouping.
                 reason: `Event loop blocked (${domain})`,

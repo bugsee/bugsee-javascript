@@ -38,7 +38,7 @@ function fakeWatchdog() {
   };
   return {
     create,
-    hang: (l: HangLevel, d: number, startedAt = 0) => state.onHang?.(l, d, startedAt),
+    hang: (l: HangLevel, d: number, startedAt = Date.now() - d) => state.onHang?.(l, d, startedAt),
     started: () => state.started,
     stopped: () => state.stopped,
   };
@@ -178,6 +178,56 @@ describe('createHangDetectionProvider', () => {
       fw.hang('fair', 120, 4242);
       await flush();
       expect(asked).toEqual([[120, 4242]]);
+    });
+
+    it('looks back over the WHOLE stall, not just the part the watchdog had measured when it fired', async () => {
+      // The message is handled only after the block ends: the stall began 400ms ago though it was measured at 120.
+      const window: CpuProfile = {
+        ...stalled,
+        nodes: [
+          ...stalled.nodes,
+          {
+            id: 3,
+            callFrame: {
+              functionName: 'spin',
+              url: 'file:///srv/s.js',
+              lineNumber: 0,
+              columnNumber: 0,
+            },
+          },
+        ],
+        // 300ms of `spin`, then 150ms after the block of `crunch`: a 120ms window would see only `crunch`.
+        samples: [3, 3, 3, 3, 3, 3, 2, 2, 2],
+        timeDeltas: [20_000_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000],
+        endTime: 20_000_000 + 8 * 50_000,
+      };
+      const reports: ReportingRequest[] = [];
+      const fw = fakeWatchdog();
+      const provider = createHangDetectionProvider({
+        thresholds: T,
+        createWatchdog: fw.create,
+        blockingProfile: async () => window,
+        now: () => 10_400,
+      });
+      provider.start(fakeClient, (r) => reports.push(r));
+      fw.hang('fair', 120, 10_000);
+      await flush();
+      expect(exceptionOf(reports[0])?.frames[0]?.data?.member).toBe('spin');
+    });
+
+    it('never looks back over less than the stall the watchdog measured (a clock that has not moved on)', async () => {
+      const reports: ReportingRequest[] = [];
+      const fw = fakeWatchdog();
+      const provider = createHangDetectionProvider({
+        thresholds: T,
+        createWatchdog: fw.create,
+        blockingProfile: async () => stalled,
+        now: () => 10_000,
+      });
+      provider.start(fakeClient, (r) => reports.push(r));
+      fw.hang('fair', 3, 10_000);
+      await flush();
+      expect(exceptionOf(reports[0])?.frames[0]?.data?.member).toBe('crunch');
     });
 
     it('looks at a window as long as the stall that was detected', async () => {

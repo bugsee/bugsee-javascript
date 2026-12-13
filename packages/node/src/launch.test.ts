@@ -3245,7 +3245,7 @@ describe('launch — capture recovery', () => {
     await sleep(5);
     const began = Date.now();
     await sleep(5);
-    onHang?.('severe', 12_000, began);
+    onHang?.('severe', 1, began); // measured at 1ms: the stall had only just begun
     await vi.waitFor(() =>
       expect(transport.mock.calls.some(([u]) => u === 'https://s3.test/put')).toBe(true),
     );
@@ -3259,7 +3259,7 @@ describe('launch — capture recovery', () => {
     expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual(cpuProfile);
     expect(cpuProfiler.collect).toHaveBeenCalledTimes(1);
     // The rest of a burst reuses the held segment (the stall length reaches the controller, so it is reusable).
-    onHang?.('medium', 6000, began); // the same episode: the same start
+    onHang?.('medium', 1, began); // the same episode: the same start
     await vi.waitFor(() =>
       expect(transport.mock.calls.filter(([u]) => u === 'https://s3.test/put')).toHaveLength(2),
     );
