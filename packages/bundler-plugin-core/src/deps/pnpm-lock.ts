@@ -205,9 +205,26 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
   };
 
   /** A 9.0 snapshot key of a source package keeps its peer suffix: `https://…/<sha>(react@18.2.0)`. */
+  // Only TRAILING `(name@version)` groups (nested ones included) are peers: a `(` inside the URL, such as one in
+  // credentials, is part of the source and must stay until the URL has been sanitised.
   const withoutPeers = (ref: string): string => {
-    const open = ref.indexOf('(');
-    return open < 0 ? ref : ref.slice(0, open);
+    let end = ref.length;
+    while (ref[end - 1] === ')') {
+      let depth = 0;
+      let open = -1;
+      for (let at = end - 1; at >= 0; at -= 1) {
+        depth += ref[at] === ')' ? 1 : ref[at] === '(' ? -1 : 0;
+        if (depth === 0) {
+          open = at;
+          break;
+        }
+      }
+      if (open < 0 || !ref.slice(open, end).includes('@')) {
+        break;
+      }
+      end = open;
+    }
+    return ref.slice(0, end);
   };
 
   const buildPackage = (rawKey: string, nameHint?: string): LockNode => {

@@ -76,6 +76,39 @@ snapshots:
       });
     });
 
+    it('strips only TRAILING peer groups of a source ref, never a parenthesis inside its credentials', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      g: { specifier: 'git+https://u:pa(ss@h/r.git#abc', version: 'git+https://u:pa(ss@h/r.git#abc(react@18.2.0)(react-dom@18.2.0(react@18.2.0))' }
+snapshots:
+  g@git+https://u:pa(ss@h/r.git#abc(react@18.2.0)(react-dom@18.2.0(react@18.2.0)): {}
+`);
+      const node = parsed.nodes.get(parsed.resolveDirect('', 'g', '') as string);
+      expect(node).toMatchObject({ kind: 'git', url: 'git+https://u:pa(ss@h/r.git#abc' });
+      // the password's `(` is still there for redactUrl to remove with the rest of the userinfo
+    });
+
+    it('a trailing group without a name@version (or an unbalanced one) is not a peer suffix', () => {
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      a: { specifier: 'git+https://h/r.git#abc', version: 'git+https://h/r.git#abc(x)' }
+      b: { specifier: 'git+https://h/s.git#abc', version: 'git+https://h/s.git#abc)' }
+snapshots:
+  a@git+https://h/r.git#abc(x): {}
+  b@git+https://h/s.git#abc): {}
+`);
+      const url = (name: string) =>
+        parsed.nodes.get(parsed.resolveDirect('', name, '') as string)?.url;
+      expect(url('a')).toBe('git+https://h/r.git#abc(x)');
+      expect(url('b')).toBe('git+https://h/s.git#abc)');
+    });
+
     it('keeps the pinned commit of a git source (beside the repository, never in it) so two commits stay two entries', () => {
       const parsed = parsePnpmLockfile(`
 lockfileVersion: '9.0'
