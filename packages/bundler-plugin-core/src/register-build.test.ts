@@ -1068,7 +1068,18 @@ describe('registerJsBuild', () => {
       expect(fetchBaseline).toHaveBeenCalledWith('https://api.x.test', 'tok', {
         packageId: '@acme/web-app',
         buildConfiguration: 'production',
+        excludeUuid: expect.any(String),
       });
+    });
+
+    it('excludes the very uuid it registers from the baseline lookup', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      await registerJsBuild(sizeBase({ fetchBaseline }));
+      const lineup = (
+        fetchBaseline.mock.calls[0] as unknown as [unknown, unknown, { excludeUuid: string }]
+      )[2];
+      expect(lineup.excludeUuid).not.toBe('');
+      expect(lineup.excludeUuid).toBe((calls[0]?.payload as { uuid: string }).uuid);
     });
 
     it('looks the baseline up BEFORE registering, so a build is never its own baseline', async () => {

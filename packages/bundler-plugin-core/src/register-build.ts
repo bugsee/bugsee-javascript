@@ -255,6 +255,7 @@ async function prepareSizeCheck(
   packageId: string | undefined,
   configuration: string | undefined,
   artifactSize: number | undefined,
+  buildUuid: string,
 ): Promise<PreparedSizeCheck | undefined> {
   const gate = options.sizeCheck;
   if (gate === undefined || !gate.enabled) {
@@ -303,6 +304,8 @@ async function prepareSizeCheck(
       ...(configuration !== undefined && configuration !== ''
         ? { buildConfiguration: configuration }
         : {}),
+      // The build about to be registered, so a re-run of it never finds its own first attempt as the baseline.
+      excludeUuid: buildUuid,
     }))().catch((error: unknown) => ({ kind: 'error' as const, error: describeValue(error) }));
   if (lookup.kind === 'baseline') {
     return { compare: { localSize: artifactSize, baseline: lookup.baseline } };
@@ -421,8 +424,14 @@ export async function registerJsBuild(
       : []) {
       say(problem);
     }
+    const uuid = deriveBuildUuid(debugIds, {
+      packageId,
+      version: options.appVersion,
+      build: options.appBuild,
+      configuration: configuration ?? '',
+    });
     // BEFORE the registration, so the lookup can never find this very build as its own baseline.
-    prepared = await prepareSizeCheck(options, packageId, configuration, artifactSize);
+    prepared = await prepareSizeCheck(options, packageId, configuration, artifactSize, uuid);
     if (prepared !== undefined && 'skipped' in prepared && prepared.skipped.notice !== undefined) {
       say(prepared.skipped.notice);
     }
@@ -434,12 +443,7 @@ export async function registerJsBuild(
 
     const timings = buildTimingsPayload(options.timings ?? []);
     const payload: JsBuildPayload = {
-      uuid: deriveBuildUuid(debugIds, {
-        packageId,
-        version: options.appVersion,
-        build: options.appBuild,
-        configuration: configuration ?? '',
-      }),
+      uuid,
       format: 'js',
       version: options.appVersion,
       build: options.appBuild,
