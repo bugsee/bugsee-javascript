@@ -34,7 +34,7 @@
     "@bugsee/core": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7"
+    "@types/node": "^22.20.8"
   },
   "publishConfig": {
     "main": "./dist/index.cjs",

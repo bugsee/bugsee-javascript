@@ -39,7 +39,7 @@
     "@bugsee/util": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "fastify": "^5.12.8"
   },
   "publishConfig": {

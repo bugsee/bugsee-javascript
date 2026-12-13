@@ -21,6 +21,6 @@
     "ajv": "^8.20.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7"
+    "@types/node": "^22.20.8"
   }
 }
