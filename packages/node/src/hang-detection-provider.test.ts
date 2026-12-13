@@ -17,11 +17,14 @@ const noopScheduler: Scheduler = { setInterval: () => 'h', clearInterval: () => 
 // A fake watchdog: captures the onHang callback so a test can drive a hang directly (the real worker/SAB
 // behavior is covered in event-loop-watchdog.test.ts).
 function fakeWatchdog() {
-  const state: { onHang?: (l: HangLevel, d: number) => void; started: boolean; stopped: boolean } =
-    {
-      started: false,
-      stopped: false,
-    };
+  const state: {
+    onHang?: (l: HangLevel, d: number, startedAt: number) => void;
+    started: boolean;
+    stopped: boolean;
+  } = {
+    started: false,
+    stopped: false,
+  };
   const create = (deps: EventLoopWatchdogDeps): EventLoopWatchdog => {
     state.onHang = deps.onHang;
     return {
@@ -35,7 +38,7 @@ function fakeWatchdog() {
   };
   return {
     create,
-    hang: (l: HangLevel, d: number) => state.onHang?.(l, d),
+    hang: (l: HangLevel, d: number, startedAt = 0) => state.onHang?.(l, d, startedAt),
     started: () => state.started,
     stopped: () => state.stopped,
   };
@@ -131,7 +134,9 @@ describe('createHangDetectionProvider', () => {
       samples: [2, 2, 2],
       timeDeltas: [20_000_000, 1000, 1000],
     };
-    const make = (blockingProfile: (stallMs: number) => Promise<CpuProfile | undefined>) => {
+    const make = (
+      blockingProfile: (stallMs: number, startedAt: number) => Promise<CpuProfile | undefined>,
+    ) => {
       const fw = fakeWatchdog();
       const reports: ReportingRequest[] = [];
       const p = createHangDetectionProvider({
@@ -162,6 +167,17 @@ describe('createHangDetectionProvider', () => {
       expect(r.report.labels).toEqual(['AppHang::Severe']);
       // The backend derives the grouping signature from the frames now; the fixed one would override it.
       expect(r.report.signatures).toEqual([]);
+    });
+
+    it('asks for the profile with the stall length AND when it began', async () => {
+      const asked: Array<[number, number]> = [];
+      const { fw } = make(async (stallMs, startedAt) => {
+        asked.push([stallMs, startedAt]);
+        return undefined;
+      });
+      fw.hang('fair', 120, 4242);
+      await flush();
+      expect(asked).toEqual([[120, 4242]]);
     });
 
     it('looks at a window as long as the stall that was detected', async () => {

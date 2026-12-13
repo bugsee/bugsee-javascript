@@ -38,10 +38,12 @@ export interface ProfilingController {
   /**
    * Collect the current segment for a HANG report and retain it for a few seconds, so the burst of escalation
    * reports (and the profile.json each bundles) all see the stall. Resolves undefined when there is no profile.
-   * `stallMs` is the stall's measured length: a retained segment taken before the stall began (an earlier hang's,
-   * or an earlier tick's) is never reused, so a hang cannot be reported with another one's frames.
+   * A segment ANYONE collected (a report's snapshot, a rolling tick) that straddles the stall's start holds the
+   * stall and is reused: the collect restarts the profiler, so collecting again would yield an empty segment. One
+   * that ended before the stall began, or began after it, is never reused, so a hang cannot be reported with
+   * another one's frames. `startedAt` is the stall's wall-clock start; default `now - stallMs`.
    */
-  hold(stallMs: number): Promise<CpuProfile | undefined>;
+  hold(stallMs: number, startedAt?: number): Promise<CpuProfile | undefined>;
   /** Stop the rolling timer and the profiler. */
   stop(): void;
 }
@@ -52,23 +54,43 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
   let handle: unknown;
   let held: { profile: CpuProfile; at: number } | undefined;
   let lastTickAt = now();
+  /**
+   * Every segment collected in the last HOLD_MS, with the time it began (the previous collect, or the start)
+   * and ended. The profiler restarts at each collect, so the segment that holds a stall is gone from the
+   * profiler the moment ANYONE collects it: a report's snapshot assembling when the block starts finishes after
+   * it, and the watchdog's later hold() would collect an empty segment and lose the stall's frames.
+   */
+  let recent: Array<{ profile: CpuProfile; since: number; at: number }> = [];
+  let segmentSince = now();
 
   // Serialize every collect() so the rolling tick and a report never stop+restart the session at once.
   // profiler.collect() resolves (never rejects), so the chain stays settled.
   let chain: Promise<unknown> = Promise.resolve();
-  const collect = (retain: boolean, notBefore?: number): Promise<CpuProfile | undefined> => {
+  const collect = (retain: boolean, startedAt?: number): Promise<CpuProfile | undefined> => {
     const next = chain.then(async () => {
-      if (
-        held !== undefined &&
-        now() - held.at < HOLD_MS &&
-        (notBefore === undefined || held.at > notBefore)
-      ) {
+      if (startedAt !== undefined) {
+        // A hang's hold(): the segment that straddles the stall's start holds it, whoever collected it.
+        const seg = recent.find(
+          (r) => now() - r.at < HOLD_MS && r.since <= startedAt && r.at > startedAt,
+        );
+        if (seg !== undefined) {
+          held = { profile: seg.profile, at: seg.at }; // the hang's own bundle snapshot shares it
+          return seg.profile;
+        }
+      } else if (held !== undefined && now() - held.at < HOLD_MS) {
         return held.profile;
       }
       held = undefined;
+      const since = segmentSince;
       const profile = await profiler.collect();
+      const at = now();
+      segmentSince = at;
+      recent = recent.filter((r) => at - r.at < HOLD_MS);
+      if (profile !== undefined) {
+        recent.push({ profile, since, at });
+      }
       if (retain && profile !== undefined) {
-        held = { profile, at: now() };
+        held = { profile, at };
       }
       return profile;
     });
@@ -102,10 +124,11 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       return profile ? [new CaptureDataEntryBase('profile', now, profile)] : [];
     },
 
-    hold: (stallMs) => collect(true, now() - stallMs),
+    hold: (stallMs, startedAt) => collect(true, startedAt ?? now() - stallMs),
 
     stop() {
       held = undefined;
+      recent = [];
       if (handle !== undefined) {
         scheduler.clearInterval(handle);
         handle = undefined;

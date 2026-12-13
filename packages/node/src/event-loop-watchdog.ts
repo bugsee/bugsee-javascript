@@ -40,6 +40,8 @@ export function evaluateHang(durationMs: number, t: HangThresholds): HangLevel |
 export interface WatchdogMessage {
   /** Current stall duration in ms (0 + recovered:true when the loop resumed after a hang). */
   durationMs: number;
+  /** The worker's wall clock when it measured `durationMs`: the main thread hears of a stall only after it ends. */
+  at?: number;
   recovered?: boolean;
 }
 
@@ -67,8 +69,11 @@ export function validateThresholds(t: HangThresholds): HangThresholds {
 
 export interface EventLoopWatchdogDeps {
   thresholds: HangThresholds;
-  /** Called once per newly-crossed level within a hang episode (escalation), with the stall duration. */
-  onHang: (level: HangLevel, durationMs: number) => void;
+  /**
+   * Called once per newly-crossed level within a hang episode (escalation), with the stall duration and the
+   * wall-clock time the stall BEGAN (the worker's measurement time minus the duration).
+   */
+  onHang: (level: HangLevel, durationMs: number, startedAt: number) => void;
   /** Heartbeat write interval (ms). MUST be < fairMs (normal staleness ≤ this). Default 1000. */
   heartbeatIntervalMs?: number;
   /** Heartbeat timer; injectable for tests. Default global timers. */
@@ -105,7 +110,7 @@ const start = (wt) => {
     if (last === 0) return;
     const durationMs = Date.now() - last;
     if (durationMs >= workerData.fairMs) {
-      parentPort.postMessage({ durationMs });
+      parentPort.postMessage({ durationMs, at: Date.now() });
       wasHanging = true;
     } else if (wasHanging) {
       parentPort.postMessage({ durationMs: 0, recovered: true });
@@ -178,7 +183,7 @@ export function createEventLoopWatchdog(deps: EventLoopWatchdogDeps): EventLoopW
         const level = evaluateHang(msg.durationMs, thresholds);
         if (level !== undefined && RANK[level] > reported) {
           reported = RANK[level];
-          onHang(level, msg.durationMs);
+          onHang(level, msg.durationMs, (msg.at ?? now()) - msg.durationMs);
         }
       });
       // RE-unref AFTER attaching the listener. `spawnWatchdogWorker` already unref'd the worker, but in Node

@@ -3161,7 +3161,7 @@ describe('launch — capture recovery', () => {
   it('reports a main-thread hang as an AppHang error (detectHangs default on)', async () => {
     // A FAKE watchdog (no real worker_threads); the launch captures its onHang and we drive a hang.
     const transport = uploadTransport();
-    let onHang: ((l: HangLevel, d: number) => void) | undefined;
+    let onHang: ((l: HangLevel, d: number, startedAt: number) => void) | undefined;
     let thresholds: { fairMs: number; mediumMs: number; severeMs: number } | undefined;
     launchTracked(
       'tok',
@@ -3179,7 +3179,7 @@ describe('launch — capture recovery', () => {
     );
     expect(onHang).toBeDefined(); // provider built + started (default on)
     expect(thresholds).toEqual({ fairMs: 1234, mediumMs: 5000, severeMs: 10_000 });
-    onHang?.('severe', 12_000);
+    onHang?.('severe', 12_000, Date.now() - 12_000);
     await vi.waitFor(() =>
       expect(transport.mock.calls.some(([u]) => u === 'https://s3.test/put')).toBe(true),
     );
@@ -3225,7 +3225,7 @@ describe('launch — capture recovery', () => {
       collect: vi.fn(async () => cpuProfile),
       stop: async () => cpuProfile,
     };
-    let onHang: ((l: HangLevel, d: number) => void) | undefined;
+    let onHang: ((l: HangLevel, d: number, startedAt: number) => void) | undefined;
     launchTracked(
       'tok',
       baseOptions({
@@ -3240,7 +3240,12 @@ describe('launch — capture recovery', () => {
         },
       }),
     );
-    onHang?.('severe', 12_000);
+    // The stall began after the profiler's segment did, and ended before the collect: wall-clock ms, so real gaps.
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    await sleep(5);
+    const began = Date.now();
+    await sleep(5);
+    onHang?.('severe', 12_000, began);
     await vi.waitFor(() =>
       expect(transport.mock.calls.some(([u]) => u === 'https://s3.test/put')).toBe(true),
     );
@@ -3254,7 +3259,7 @@ describe('launch — capture recovery', () => {
     expect(JSON.parse(strFromU8(files['profile.json'] as Uint8Array))).toEqual(cpuProfile);
     expect(cpuProfiler.collect).toHaveBeenCalledTimes(1);
     // The rest of a burst reuses the held segment (the stall length reaches the controller, so it is reusable).
-    onHang?.('medium', 6000);
+    onHang?.('medium', 6000, began); // the same episode: the same start
     await vi.waitFor(() =>
       expect(transport.mock.calls.filter(([u]) => u === 'https://s3.test/put')).toHaveLength(2),
     );
@@ -3263,7 +3268,7 @@ describe('launch — capture recovery', () => {
 
   it('without profiling a hang ships no crash.json and keeps its AppHang signature', async () => {
     const transport = uploadTransport();
-    let onHang: ((l: HangLevel, d: number) => void) | undefined;
+    let onHang: ((l: HangLevel, d: number, startedAt: number) => void) | undefined;
     launchTracked(
       'tok',
       baseOptions({
@@ -3276,7 +3281,7 @@ describe('launch — capture recovery', () => {
         },
       }),
     );
-    onHang?.('fair', 3000);
+    onHang?.('fair', 3000, Date.now() - 3000);
     await vi.waitFor(() =>
       expect(transport.mock.calls.some(([u]) => u === 'https://s3.test/put')).toBe(true),
     );

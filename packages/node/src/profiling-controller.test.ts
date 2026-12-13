@@ -210,9 +210,10 @@ describe('createProfilingController', () => {
     it('a second hold() within the TTL reuses the held segment instead of collecting an empty one', async () => {
       const now = { t: 0 };
       const { p, c } = mk(now);
+      now.t = 10_000; // the stall began at 5000, inside the segment the profiler began at 0
       await c.hold(STALL);
-      now.t = 2999;
-      expect(await c.hold(STALL)).toEqual(p.profile);
+      now.t = 12_999;
+      expect(await c.hold(STALL, 5000)).toEqual(p.profile);
       expect(p.calls.collect).toBe(1);
     });
 
@@ -279,7 +280,7 @@ describe('createProfilingController', () => {
       s.fire();
       await flush();
       now.t = 62_500;
-      await c.hold(STALL);
+      await c.hold(1000); // a stall that began at 61500, after the tick's segment ended
       expect(p.calls.collect).toBe(2); // hold() collected its own
     });
 
@@ -292,7 +293,8 @@ describe('createProfilingController', () => {
       now.t = 120_100; // 60.1s after the previous tick: on time
       s.fire();
       await flush();
-      await c.hold(STALL);
+      now.t = 120_500;
+      await c.hold(100); // began at 120400, after the tick's segment ended
       expect(p.calls.collect).toBe(3);
     });
 
@@ -315,6 +317,99 @@ describe('createProfilingController', () => {
       now.t = 1000;
       await c.hold(1000); // the stall began at 0
       expect(p.calls.collect).toBe(2);
+    });
+
+    // The #424 race: a report assembling when a block starts finishes its snapshot() collect AFTER the block, which
+    // takes the stall's segment and restarts the profiler. The watchdog's hold() then runs, later, and used to
+    // collect an empty segment, so the hang report shipped without its stall frames. The segment that straddles the
+    // stall's start holds the stall whoever collected it.
+    describe('a segment someone else collected', () => {
+      it('is reused when it straddles the stall start, even though a snapshot (which retains nothing) took it', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t); // took the segment [0, 1000], which holds a stall that began at 500
+        now.t = 1300; // the hang message is handled long after the block ended
+        expect(await c.hold(100, 500)).toEqual(p.profile);
+        expect(p.calls.collect).toBe(1);
+      });
+
+      it('is reused when it began exactly when the stall did', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t); // [0, 1000]
+        now.t = 1300;
+        expect(await c.hold(100, 0)).toEqual(p.profile);
+        expect(p.calls.collect).toBe(1);
+      });
+
+      it("is then shared with the hang report's own snapshot (its profile.json is not an empty segment)", async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t);
+        now.t = 1300;
+        await c.hold(100, 500);
+        const entries = await c.snapshot(now.t);
+        expect(entries).toHaveLength(1);
+        expect(p.calls.collect).toBe(1);
+      });
+
+      it('began when the PREVIOUS collect ended, not when the first one did', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t); // [0, 1000]
+        now.t = 4500;
+        await c.snapshot(now.t); // [1000, 4500]; the first is past the retention window by now
+        now.t = 4600;
+        await c.hold(100, 500); // began at 500, before the second segment did
+        expect(p.calls.collect).toBe(3);
+      });
+
+      it('is forgotten by stop()', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t);
+        c.stop();
+        now.t = 1300;
+        await c.hold(100, 500);
+        expect(p.calls.collect).toBe(2);
+      });
+
+      it('is not reused when it ended before the stall began', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 400;
+        await c.snapshot(now.t);
+        now.t = 1300;
+        await c.hold(100, 500);
+        expect(p.calls.collect).toBe(2);
+      });
+
+      it('is not reused when it began after the stall began (a LATER segment misses the stall)', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t); // [0, 1000] holds the stall
+        now.t = 1100;
+        await c.snapshot(now.t); // [1000, 1100] does not
+        now.t = 1300;
+        await c.hold(100, 500);
+        expect(p.calls.collect).toBe(2); // reused the first, collected nothing new
+      });
+
+      it('is forgotten once older than the retention window', async () => {
+        const now = { t: 0 };
+        const { p, c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t);
+        now.t = 1000 + 3000;
+        await c.hold(100, 500);
+        expect(p.calls.collect).toBe(2);
+      });
     });
 
     it('serializes with snapshot(): a snapshot queued behind a hold reuses its segment', async () => {
