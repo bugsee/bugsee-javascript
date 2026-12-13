@@ -1329,8 +1329,8 @@ function buildLaunch(
         // fixed AppHang::* signature. Late-bound — the controller is built above, but only when profiling is on.
         ...(profilingController !== undefined
           ? {
-              blockingProfile: (stallMs) =>
-                profilingController?.hold(stallMs) ?? Promise.resolve(undefined),
+              blockingProfile: (stallMs, startedAt) =>
+                profilingController?.hold(stallMs, startedAt) ?? Promise.resolve(undefined),
             }
           : {}),
         ...(options.hangWatchdogFactory !== undefined

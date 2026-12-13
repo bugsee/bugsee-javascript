@@ -194,12 +194,28 @@ describe('createEventLoopWatchdog', () => {
     expect(fw.captured.config?.pollMs).toBe(50); // min(1000, floor(100 / 2))
   });
 
+  it("reports when the stall BEGAN, from the worker's own clock (the main thread hears of it only after the block)", () => {
+    const onHang = vi.fn();
+    const fw = fakeWorkerSetup();
+    const wd = createEventLoopWatchdog({
+      thresholds: T,
+      onHang,
+      now: () => 100_000, // the main thread handles the message long after the worker sent it
+      scheduler: fakeScheduler().scheduler,
+      workerFactory: fw.factory,
+    });
+    wd.start();
+    fw.post({ durationMs: 3200, at: 50_000 });
+    expect(onHang).toHaveBeenCalledWith('fair', 3200, 46_800);
+  });
+
   it('escalates onHang once per newly-crossed level (dedup) and re-arms after recovery', () => {
     const onHang = vi.fn();
     const fw = fakeWorkerSetup();
     const wd = createEventLoopWatchdog({
       thresholds: T,
       onHang,
+      now: () => 100_000,
       scheduler: fakeScheduler().scheduler,
       workerFactory: fw.factory,
     });
@@ -210,14 +226,14 @@ describe('createEventLoopWatchdog', () => {
     fw.post({ durationMs: 11_000 }); // severe → report
     fw.post({ durationMs: 12_000 }); // still severe → dedup
     expect(onHang.mock.calls).toEqual([
-      ['fair', 3200],
-      ['medium', 6000],
-      ['severe', 11_000],
+      ['fair', 3200, 96_800],
+      ['medium', 6000, 94_000],
+      ['severe', 11_000, 89_000],
     ]);
     fw.post({ durationMs: 0, recovered: true }); // episode over → re-arm
     fw.post({ durationMs: 3500 }); // new episode → fair again
     expect(onHang).toHaveBeenCalledTimes(4);
-    expect(onHang.mock.calls[3]).toEqual(['fair', 3500]);
+    expect(onHang.mock.calls[3]).toEqual(['fair', 3500, 96_500]);
   });
 
   it('ignores a below-fair stall message', () => {
@@ -283,6 +299,7 @@ describe('createEventLoopWatchdog', () => {
       heartbeatIntervalMs: 20, // < fairMs
     });
     wd.start();
+    let lastBurstStart = 0;
     // The worker is spawned ASYNCHRONOUSLY (worker_threads startup) and can only observe a block
     // that happens AFTER it is polling. A single fixed "spin-up" wait is racy on a loaded CI runner
     // where startup routinely exceeds it (the block then lands before monitoring begins and is never
@@ -291,7 +308,8 @@ describe('createEventLoopWatchdog', () => {
     await vi.waitFor(
       () => {
         if (onHang.mock.calls.length === 0) {
-          const end = Date.now() + 120; // > fairMs (60): a live worker MUST see this stall
+          lastBurstStart = Date.now();
+          const end = lastBurstStart + 120; // > fairMs (60): a live worker MUST see this stall
           while (Date.now() < end) {
             // busy spin — freeze the loop so the heartbeat timer can't refresh the shared buffer
           }
@@ -301,6 +319,9 @@ describe('createEventLoopWatchdog', () => {
       { timeout: 8000, interval: 50 },
     );
     expect(['fair', 'medium', 'severe']).toContain(onHang.mock.calls[0]?.[0]);
+    // The stall began at the last heartbeat, which cannot be after the burst that froze the loop: the worker's own
+    // clock says so. The main thread's clock, read only once the burst is over, would put it inside the burst.
+    expect(onHang.mock.calls[0]?.[2]).toBeLessThanOrEqual(lastBurstStart);
     wd.stop();
   }, 12_000);
 });

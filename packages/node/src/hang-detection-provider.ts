@@ -40,7 +40,10 @@ export interface HangDetectionProviderDeps {
    * The CPU profile covering the stall, when profiling is on. Resolving undefined (or an unusable profile, or
    * rejecting) keeps the plain hang report: a crash.json with no frames would make every hang one issue.
    */
-  blockingProfile?: (stallMs: number) => Promise<CpuProfile | undefined>;
+  blockingProfile?: (
+    stallMs: number,
+    startedAt: number,
+  ) => Promise<{ profile: CpuProfile; lookbackMs?: number } | undefined>;
   /** Longest wait for the profile before the plain signature report goes out instead (ms). Default 5000. */
   blockingProfileTimeoutMs?: number;
   /** Watchdog factory — tests inject a fake to drive onHang without a real worker. Default the real one. */
@@ -64,7 +67,7 @@ class HangDetectionProvider extends DetectionProviderBase {
     const create = deps.createWatchdog ?? createEventLoopWatchdog;
     this.#watchdog = create({
       thresholds: deps.thresholds,
-      onHang: (level, durationMs) => this.#report(level, durationMs),
+      onHang: (level, durationMs, startedAt) => this.#report(level, durationMs, startedAt),
       ...(deps.heartbeatIntervalMs !== undefined
         ? { heartbeatIntervalMs: deps.heartbeatIntervalMs }
         : {}),
@@ -80,7 +83,7 @@ class HangDetectionProvider extends DetectionProviderBase {
     this.#watchdog.stop();
   }
 
-  #report(level: HangLevel, durationMs: number): void {
+  #report(level: HangLevel, durationMs: number, startedAt: number): void {
     const domain = DOMAIN[level];
     const source = this.#blockingProfile;
     if (source === undefined) {
@@ -90,11 +93,13 @@ class HangDetectionProvider extends DetectionProviderBase {
     this.#pending = this.#pending.then(async () => {
       let crash: CrashJson | undefined;
       try {
-        const profile = await this.#withDeadline(source(durationMs));
+        const held = await this.#withDeadline(source(durationMs, startedAt));
         crash =
-          profile !== undefined
-            ? hangCrashFromProfile(profile, {
+          held !== undefined
+            ? hangCrashFromProfile(held.profile, {
                 windowMs: durationMs,
+                // The block ran on after the watchdog measured it, and the report is built after it ends.
+                ...(held.lookbackMs !== undefined ? { lookbackMs: held.lookbackMs } : {}),
                 domain,
                 // Stable per level: the measured duration varies per occurrence and must not feed grouping.
                 reason: `Event loop blocked (${domain})`,
@@ -109,7 +114,7 @@ class HangDetectionProvider extends DetectionProviderBase {
   }
 
   /** A profile source that never settles must not hold back this and every later report: give up with undefined. */
-  #withDeadline(profile: Promise<CpuProfile | undefined>): Promise<CpuProfile | undefined> {
+  #withDeadline<T>(profile: Promise<T | undefined>): Promise<T | undefined> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), this.#profileTimeoutMs);
