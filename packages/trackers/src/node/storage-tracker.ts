@@ -67,8 +67,9 @@ export interface StorageEnv {
   intervalMs?: number;
   /**
    * A read still pending after this many ms is reported as HUNG (default 5000), once per failure streak. The verdict needs
-   * TWO consecutive ticks that find it overdue (so it lands up to one `intervalMs` after the timeout: the first sighting may
-   * only be a stalled event loop with a completed answer not yet delivered). At most ONE read
+   * TWO consecutive ticks that find it overdue (so it lands one `intervalMs` after the first tick that finds it overdue, i.e.
+   * up to about two intervals after the timeout: the first sighting may only be a stalled event loop with a completed answer
+   * not yet delivered). At most ONE read
    * is ever outstanding: a hung `statfs` holds a libuv thread, so no new read starts until it settles (its late answer
    * is discarded as stale); the tracker simply has no reading meanwhile.
    */
@@ -217,7 +218,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
     this.#inFlight = false;
     this.#hung = false;
     this.#failing = false;
-    this.#last = undefined;
+
     const timer = this.#timer;
     this.#timer = null;
     if (timer === null) return;
@@ -247,7 +248,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
         this.#overdueTicks += 1;
         if (this.#overdueTicks < 2) return;
         this.#hung = true;
-        this.#last = undefined;
+
         if (!this.#failing)
           this.#onError(
             new Error(
@@ -298,7 +299,6 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
   #publish(s: StatFsResult): void {
     const { bsize, bavail, blocks } = (s ?? {}) as Partial<Record<keyof StatFsResult, unknown>>;
     if (!isPositive(bsize) || !isCount(bavail) || !isPositive(blocks)) {
-      this.#last = undefined;
       return;
     }
     const freeBytes = bsize * bavail;

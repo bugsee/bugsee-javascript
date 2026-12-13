@@ -865,7 +865,7 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     expect(h.calls()).toBe(2); // polling went on
   });
 
-  it('a read still unanswered on the NEXT tick is reported once, and an answer that arrives between the two ticks resets the count', async () => {
+  it('a read still unanswered on the NEXT tick is reported once, and a NEW read starts its own count', async () => {
     const h = hung();
     const clock = { t: 0 };
     const onError = vi.fn();
@@ -952,6 +952,7 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     r.fs.tick(); // hangs
     clock.t = 6000;
     r.fs.tick();
+    expect(r.tracker.current()).toBeDefined(); // first overdue sighting: no verdict yet, the last reading stands
     r.fs.tick(); // confirmed hung
     expect(r.tracker.current()).toBeUndefined();
   });
