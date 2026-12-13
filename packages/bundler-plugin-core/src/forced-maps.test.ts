@@ -77,6 +77,14 @@ describe('discardForcedMaps', () => {
     expect(notices).toEqual([]);
   });
 
+  it('a build whose only maps are stylesheet maps is not warned about (no stack traces)', async () => {
+    const { result, notices } = run({
+      files: { maps: [], stylesheetMaps: [join(dir, 'assets/a.css.map')] },
+    });
+    expect(await result).toEqual([join(dir, 'assets/a.css.map')]);
+    expect(notices).toEqual([]);
+  });
+
   it('says nothing when the upload deleted every map already', async () => {
     rmSync(join(dir, 'assets'), { recursive: true });
     const { result, notices } = run();

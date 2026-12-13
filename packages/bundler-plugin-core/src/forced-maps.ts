@@ -25,6 +25,15 @@ export interface DiscardForcedMapsOptions {
   remove?: (path: string) => Promise<void>;
 }
 
+/** Where a failed removal goes: `onError`, else a console warning. Also for a caller that must contain the throw. */
+export function reportRemovalFailure(error: unknown, onError?: (error: unknown) => void): void {
+  (
+    onError ??
+    ((e: unknown) =>
+      console.warn(`[bugsee] could not remove the source maps the plugin turned on: ${String(e)}`))
+  )(error);
+}
+
 const removeFile = (path: string): Promise<void> => unlink(path);
 
 /**
@@ -68,7 +77,8 @@ export async function discardForcedMaps(options: DiscardForcedMapsOptions): Prom
       }
     }
   }
-  if (removed.length > 0 && !uploaded) {
+  // (a stylesheet map has no stack traces to symbolicate: a build whose only maps were those loses nothing)
+  if (removed.some((map) => !map.endsWith('.css.map')) && !uploaded) {
     notice(
       `source maps were not uploaded and have been removed from ${outDir} (the plugin turned them on only to upload them); stack traces for this build won't be symbolicated.`,
     );
@@ -77,13 +87,7 @@ export async function discardForcedMaps(options: DiscardForcedMapsOptions): Prom
     throw failures[0];
   }
   for (const error of failures) {
-    (
-      options.onError ??
-      ((e: unknown) =>
-        console.warn(
-          `[bugsee] could not remove the source maps the plugin turned on: ${String(e)}`,
-        ))
-    )(error);
+    reportRemovalFailure(error, options.onError);
   }
   return removed;
 }

@@ -21,7 +21,7 @@ import {
 } from './build-lineup';
 import { type BuildComponent, detectViteFramework } from './build-metadata';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
-import { discardForcedMaps } from './forced-maps';
+import { discardForcedMaps, reportRemovalFailure } from './forced-maps';
 import type { BundlerBuildContext } from './register-build';
 import {
   type BugseePluginOptions,
@@ -353,6 +353,16 @@ interface EsbuildEndResult {
  * another plugin instance's), a nested or concurrent build never waits for anything, and watch mode needs no
  * state between rebuilds.
  */
+/** The slice of a Vite `build` section the forced-maps verdict reads. */
+interface ViteBuildLike {
+  sourcemap?: boolean | string;
+  rollupOptions?: ViteOutputOptionsLike;
+  rolldownOptions?: ViteOutputOptionsLike;
+}
+interface ViteOutputOptionsLike {
+  output?: { sourcemap?: unknown } | Array<{ sourcemap?: unknown }>;
+}
+
 function esbuildOwnFiles(
   result: EsbuildEndResult,
   base: string,
@@ -917,8 +927,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
        */
       config(config: {
         root?: string;
-        build?: { sourcemap?: boolean | string };
-        environments?: Record<string, { build?: { sourcemap?: boolean | string } } | undefined>;
+        build?: ViteBuildLike;
+        environments?: Record<string, { build?: ViteBuildLike } | undefined>;
         define?: Record<string, unknown>;
       }) {
         // The app's version/build go in whenever one was found, token or not (`identityDefines` is empty
@@ -936,6 +946,14 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         );
         const current = config.build?.sourcemap;
         const wantMaps = resolved.enabled && (current === undefined || current === false);
+        // `build.rollupOptions.output.sourcemap` (`rolldownOptions` in Vite 8) beats `build.sourcemap`: a user who set
+        // it enabled their own maps, whatever `build.sourcemap` says, and they are never the plugin's to remove.
+        const outputOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
+          [build?.rollupOptions, build?.rolldownOptions].some((options) =>
+            [options?.output ?? []]
+              .flat()
+              .some((o) => o.sourcemap !== undefined && o.sourcemap !== false),
+          );
         // An environment's own `build.sourcemap` beats the root one. Astro pins its client environment to
         // `false` from the user's config, so the root default never reached the client output and nothing
         // was uploaded for it (#423). Only an explicit `false` is overridden, like the root rule; an
@@ -946,13 +964,13 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             )
           : [];
         // Remembered for the end of the build: maps forced on here are the plugin's own (forced-maps.ts).
-        viteForced.root = wantMaps;
+        viteForced.root = wantMaps && !outputOwnsMaps(config.build);
         viteForced.pinned = new Set(pinnedOff.map(([key]) => key));
         viteForced.ownMaps = new Set(
           Object.entries(config.environments ?? {})
             .filter(([, environment]) => {
               const own = environment?.build?.sourcemap;
-              return own !== undefined && own !== false;
+              return (own !== undefined && own !== false) || outputOwnsMaps(environment?.build);
             })
             .map(([key]) => key),
         );
@@ -1225,7 +1243,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
                 failOnError: resolved.failOnError,
                 notice: say,
                 ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-              }).catch(() => undefined);
+              }).catch((error: unknown) => reportRemovalFailure(error, resolved.onError));
             }
           };
           if (files.scripts.length === 0) {

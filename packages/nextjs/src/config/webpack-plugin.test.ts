@@ -891,9 +891,11 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
         throw Object.assign(new Error('outside'), { unreachableMap: true });
       }),
     });
-    await run('client', context({}, { forcedMaps: true }), d);
+    const ctx = context({}, { forcedMaps: true });
+    await run('client', ctx, d);
     expect(d.upload).not.toHaveBeenCalled();
     expect(d.remove).toHaveBeenCalledTimes(2);
+    expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining("won't be symbolicated"));
   });
 
   it('after a CONFIRMED upload it still removes a forced map that was kept on disk (an unkeyed, restored one)', async () => {

@@ -31,10 +31,8 @@ const make = (options?: BugseePluginOptions, framework = 'vite'): UnpluginOption
 const forcedOf = (call = 0): unknown =>
   (uploadSpy.mock.calls[call]?.[2] as { forcedMaps?: boolean } | undefined)?.forcedMaps;
 
-type ViteConfig = {
-  build?: { sourcemap?: unknown };
-  environments?: Record<string, { build?: { sourcemap?: unknown } }>;
-};
+type ViteBuild = { sourcemap?: unknown; rollupOptions?: unknown; rolldownOptions?: unknown };
+type ViteConfig = { build?: ViteBuild; environments?: Record<string, { build?: ViteBuild }> };
 type WriteCtx = { environment?: { name?: string; config?: { consumer?: string } } };
 const vite = (plugin: UnpluginOptions) =>
   plugin.vite as unknown as {
@@ -52,6 +50,7 @@ beforeEach(() => {
 });
 
 describe('Vite: the upload is told whether the plugin turned the maps on', () => {
+  const build_ = (b: ViteBuild) => build({ build: b });
   const build = async (config: ViteConfig, environment?: string) => {
     const plugin = make();
     vite(plugin).config(config);
@@ -104,6 +103,31 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
   it('forced for an environment that inherits the forced root', async () => {
     await build({ environments: { ssr: { build: { sourcemap: 'hidden' } } } }, 'client');
     expect(forcedOf()).toBe(true);
+  });
+
+  it.each([
+    ['rollupOptions.output', { rollupOptions: { output: { sourcemap: 'hidden' } } }],
+    ['rollupOptions.output (array)', { rollupOptions: { output: [{}, { sourcemap: true }] } }],
+    ['rolldownOptions.output', { rolldownOptions: { output: { sourcemap: 'hidden' } } }],
+  ])('NOT forced when the user set the map through %s', async (_n, build) => {
+    await build_(build);
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('still forced when rollupOptions.output says nothing about maps (or sets false)', async () => {
+    await build_({ rollupOptions: { output: { sourcemap: false } } });
+    expect(forcedOf()).toBe(true);
+    uploadSpy.mockClear();
+    await build_({ rollupOptions: {} });
+    expect(forcedOf()).toBe(true);
+  });
+
+  it('NOT forced for an environment whose own rollupOptions set the map', async () => {
+    await build(
+      { environments: { ssr: { build: { rollupOptions: { output: { sourcemap: true } } } } } },
+      'ssr',
+    );
+    expect(forcedOf()).toBeUndefined();
   });
 
   it('a disabled plugin forces nothing', async () => {
@@ -270,6 +294,27 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
       hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
       await ends[0]?.(outputs('dist/s.css', 'dist/s.css.map'));
       expect(existsSync(join(dir, 'dist/s.css.map'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('under failOnError a failed removal of a stylesheet map is reported, not lost', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
+    try {
+      mkdirSync(join(dir, 'dist/s.css.map'), { recursive: true }); // unlink of a directory fails
+      const onError = vi.fn();
+      const ends: Array<(r: object) => Promise<void>> = [];
+      const initialOptions = { outdir: 'dist', absWorkingDir: dir };
+      const plugin = make({ failOnError: true, onError }, 'esbuild');
+      const hooks = plugin.esbuild as unknown as {
+        config: (o: object) => void;
+        setup: (b: object) => void;
+      };
+      hooks.config(initialOptions);
+      hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+      await ends[0]?.(outputs('dist/s.css', 'dist/s.css.map'));
+      expect(onError).toHaveBeenCalledOnce();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

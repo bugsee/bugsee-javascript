@@ -114,6 +114,17 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     await expect(result).rejects.toThrow('upload exploded');
   });
 
+  it('a failed removal after a failed upload is reported through onError, never lost or thrown over the cause', async () => {
+    const onError = vi.fn();
+    const { result } = await go(
+      'throws',
+      { forcedMaps: true, files: { scripts: [], maps: [join(dir, 'assets')] } },
+      { failOnError: true, onError },
+    );
+    await expect(result).rejects.toThrow('upload exploded');
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
   it('maps the user enabled are untouched, whatever the outcome', async () => {
     for (const outcome of ['not-uploaded', 'uploaded'] as const) {
       writeFileSync(map('a.js.map'), '{}');

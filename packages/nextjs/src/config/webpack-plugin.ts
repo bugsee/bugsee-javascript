@@ -467,7 +467,10 @@ export function createNextWebpackPlugin(
           return { removed: failures.length === 0, failed: failures.length > 0, count: present };
         };
         if (state.abandoned === true) {
-          await discardForcedMaps();
+          const { count } = await discardForcedMaps();
+          if (count > 0) {
+            context.say(UNSYMBOLICATED_NOTICE(kind));
+          }
           if (wouldDiscard && resolved.dryRun) {
             context.say(
               'dry run: nothing was deleted, so the browser source maps Bugsee turned on stay in `.next/static`, publicly served.',
