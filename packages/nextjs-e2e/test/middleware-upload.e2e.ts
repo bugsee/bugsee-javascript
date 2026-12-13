@@ -42,6 +42,17 @@ const link = (target: string, path: string): void => {
 const run = (cwd: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess =>
   spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
 
+// Issue #429: on a count mismatch, say WHICH issues arrived (a bare count hid the identity of the extra one).
+// The bulky `environment` envelope is dropped so the identifying fields (summary, source, description, trace ids)
+// are not cut off.
+const describeIssues = (issues: Array<Record<string, unknown>>): string =>
+  issues
+    .map((issue, i) => {
+      const { environment: _environment, ...identity } = issue;
+      return `#${i} ${JSON.stringify(identity).slice(0, 2000)}`;
+    })
+    .join('\n');
+
 const until = async (predicate: () => boolean, timeoutMs: number): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
   while (!predicate() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
@@ -129,7 +140,14 @@ export const config = { matcher: ['/boom'] };
     }
     await until(() => collector.uploads.length >= uploadsBefore + 2, 30_000);
 
-    expect(collector.issues.length - issuesBefore, log.slice(-2000)).toBe(2);
+    const newIssues = collector.issues.slice(issuesBefore);
+    expect(
+      newIssues.length,
+      `issues that arrived:\n${describeIssues(newIssues)}\nupload issue ids: ${collector.uploads
+        .slice(uploadsBefore)
+        .map((u) => u.issueId)
+        .join(',')}\nserver log:\n${log.slice(-2000)}`,
+    ).toBe(2);
     expect(collector.uploads.length - uploadsBefore, log.slice(-2000)).toBe(2);
     const bundles = parseBundles(collector).slice(uploadsBefore);
     for (const bundle of bundles) assertBundleIntegrity(bundle);
