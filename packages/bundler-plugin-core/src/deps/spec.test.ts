@@ -59,6 +59,8 @@ const REDACTION_VECTORS: ReadonlyArray<readonly [string, string | undefined]> = 
   ['github:u:p%40host/x', undefined],
   ['https%3A%2F%2Fuser%3Apass%40host%2Fx.tgz', undefined],
   ['https://proxy/https%253A%252F%252Fu%253Ap%2540h', undefined],
+  ['github:SECRET?@host:8080', undefined],
+  ['gist:abc#x@y', undefined],
   ['tok3n@host/org/repo', 'host/org/repo'],
   ['user:pass@host/x', 'host/x'],
   ['u:p@github.com/org/repo', 'github.com/org/repo'],
@@ -101,7 +103,7 @@ describe('redactUrl: the spec conformance vectors', () => {
     expect(redactUrl(input)).toBe(output);
   });
 
-  it('a backslash path or a drive (a single letter, then / or \\ or the end) is a local path, never scp-style', () => {
+  it('a backslash path or a drive (a single letter, then / or \\) is a local path, never scp-style', () => {
     expect(redactUrl('C:\\work\\pkg')).toBe('C:\\work\\pkg');
     expect(redactUrl('C:/work/pkg?x#y')).toBe('C:/work/pkg');
     expect(redactUrl('C:')).toBe('C:');
@@ -125,6 +127,12 @@ describe('redactUrl: the spec conformance vectors', () => {
     expect(redactUrl('user:pass@host/x')).toBe('host/x');
     expect(redactUrl('u:p@github.com/org/repo')).toBe('github.com/org/repo');
     expect(redactUrl('x:org/repo')).toBe('x:org/repo');
+  });
+
+  it('a port is digits then / or the end (not a backslash): host.com:8080\\x is scp-style', () => {
+    expect(redactUrl('host.com:8080\\x')).toBe('ssh://host.com/8080\\x');
+    expect(redactUrl('git@host:22\\org')).toBe('ssh://host/22\\org');
+    expect(redactUrl('host.com:8080/x')).toBe('host.com:8080/x');
   });
 
   it('control characters anywhere but the ends omit the url; ASCII whitespace at the ends is trimmed', () => {

@@ -75,7 +75,7 @@ function redactClassified(text: string): string | undefined {
       path !== '' &&
       !path.includes('@') &&
       !path.startsWith('//') &&
-      !/^\d+(?:[/\\]|$)/.test(path) &&
+      !/^\d+(?:\/|$)/.test(path) &&
       (user !== undefined || host.includes('.'))
     ) {
       const cut = cutQueryAndFragment(path);
@@ -92,7 +92,7 @@ function redactClassified(text: string): string | undefined {
       SPECIFIER_SCHEMES.has(scheme) &&
       !after.includes(':') &&
       !/%40/i.test(after) &&
-      !(GIT_SHORTHANDS.has(scheme) && after.includes('@'));
+      !(GIT_SHORTHANDS.has(scheme) && text.includes('@'));
     if (closedList || !text.includes('@')) {
       return cutQueryAndFragment(text);
     }
