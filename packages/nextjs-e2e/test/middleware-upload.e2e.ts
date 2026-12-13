@@ -139,6 +139,9 @@ export const config = { matcher: ['/boom'] };
       expect(res.status, 'the customer error still propagates').toBe(500);
     }
     await until(() => collector.uploads.length >= uploadsBefore + 2, 30_000);
+    // Assert the FINAL counts: wait until the collector has gone quiet, so a late third issue fails here
+    // deterministically rather than slipping past a run that happened to check early (#429).
+    await collector.waitUntilQuiet(3_000, 15_000);
 
     const newIssues = collector.issues.slice(issuesBefore);
     expect(
