@@ -31,6 +31,7 @@ import {
   type RegisterJsBuildResult,
 } from './register-build';
 import type { EnvRecord } from './run-cli';
+import { cutAtQuery } from './stamp-files';
 import { BuildTimer } from './timings';
 import { resolveVcsMetadata as defaultResolveVcsMetadata, type VcsMetadata } from './vcs';
 
@@ -423,6 +424,10 @@ async function runPluginUploadInner(
       maps: readonly string[];
       stylesheetMaps?: readonly string[];
     };
+    /** Absolute paths of every file this build emitted, for `artifact_size`; else `ownFiles`, else the whole directory. */
+    artifactFiles?: readonly string[];
+    /** Measure this directory for `artifact_size` instead of `outDir` (Next: the server run registers the browser size). */
+    artifactDir?: string;
   } = {},
   mine?: readonly string[],
 ): Promise<PluginRunResult | undefined> {
@@ -451,6 +456,10 @@ async function runPluginUploadInner(
   const uploadSourcemaps = deps.uploadSourcemaps ?? defaultUploadSourcemaps;
   const registerJsBuild = deps.registerJsBuild ?? defaultRegisterJsBuild;
   const timer = deps.timer ?? new BuildTimer();
+  // What `artifact_size` sums: the build's own files when the bundler names them (never a sibling's, never the
+  // rest of a shared directory), otherwise everything under the output directory.
+  const artifactFiles =
+    deps.artifactFiles ?? deps.ownFiles?.map((name) => resolvePath(outDir, cutAtQuery(name)));
   const run = collectVcs(resolved, deps.resolveVcs).then(async (vcs): Promise<PluginRunResult> => {
     const endOwnPhase = timer.begin('bugsee:sourcemaps', 'bugsee', true);
     // `finally`: a failed upload (failOnError) still ends the phase, so a joiner or a retry sees it closed.
@@ -513,6 +522,8 @@ async function runPluginUploadInner(
         // An integration's explicit framework outranks one a bundler hook detected.
         ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
       },
+      ...(artifactFiles !== undefined ? { artifactFiles } : {}),
+      ...(deps.artifactDir !== undefined ? { artifactDir: deps.artifactDir } : {}),
       ...(deps.files !== undefined
         ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
         : {}),

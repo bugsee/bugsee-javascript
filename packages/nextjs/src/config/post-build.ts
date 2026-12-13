@@ -154,6 +154,7 @@ async function postBuild(
       dir: string,
       files: BuildFiles,
       options: Partial<ResolvedPluginOptions>,
+      artifactDir?: string,
     ): Promise<PluginRunResult | undefined> => {
       if (files.scripts.length === 0) {
         return undefined;
@@ -164,18 +165,25 @@ async function postBuild(
         // A timer of its own per run, seeded with the build's phases: the runs share the compile but not each
         // other's upload (a server run that registers in the browser's stead must not carry the browser's upload).
         ...(deps.timer !== undefined ? { timer: forkTimer(deps.timer) } : {}),
+        ...(artifactDir !== undefined ? { artifactDir } : {}),
       });
     };
     // Browser first (it registers the build once); the server and edge output follows its own deletion policy.
     const browser = await runFor(join(distDir, 'static'), client, {});
     if (server !== undefined) {
-      await runFor(join(distDir, 'server'), server, {
-        deleteMaps: context.deleteServerMaps,
-        // The build is registered once. When the browser run did not register it (it had nothing to upload because
-        // the app turned browser maps off, or its registration failed without `failOnError`), the server run
-        // registers it instead, so the build record is not lost.
-        ...(browser?.build?.registered === true ? { registerBuild: false } : {}),
-      });
+      await runFor(
+        join(distDir, 'server'),
+        server,
+        {
+          deleteMaps: context.deleteServerMaps,
+          // The build is registered once. When the browser run did not register it (it had nothing to upload because
+          // the app turned browser maps off, or its registration failed without `failOnError`), the server run
+          // registers it instead, so the build record is not lost.
+          ...(browser?.build?.registered === true ? { registerBuild: false } : {}),
+        },
+        // `artifact_size` is the browser output (`.next/static`) whichever run registers; never the server's bytes.
+        join(distDir, 'static'),
+      );
     }
   } finally {
     await discardForced();

@@ -10,7 +10,7 @@
 // plugin neither stamped them (an asset name may not escape the staging directory) nor found their maps, and its
 // directory-wide upload of `.next` swept up the server compilation's half-written files.
 import { stat, unlink } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   type AssetStore,
   BuildTimer,
@@ -562,6 +562,17 @@ export function createNextWebpackPlugin(
               : {}),
             files,
             timer,
+            // `artifact_size` is the BROWSER output: what is served from `.next/static`. The client compilation also
+            // writes manifests into `.next` and `.next/server`; those are not served, so not counted (the same set
+            // Turbopack's walk of `.next/static` measures). The server compilation registers only as a fallback (no
+            // browser maps), and its bytes are not what the client lineup measures: none is sent.
+            artifactFiles:
+              kind === 'client'
+                ? emitted.filter((path) => {
+                    const rel = relative(resolve(outDir, 'static'), path);
+                    return !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+                  })
+                : [],
           });
         } catch (error) {
           if (unconfirmed) {

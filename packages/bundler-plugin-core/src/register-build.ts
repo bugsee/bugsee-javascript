@@ -6,7 +6,8 @@
 //   - ON by default, gated only on "release-like". The analog of AGP's `!isDebuggable` is the
 //     bundler's OWN production signal, not minification and not a name match on the output directory.
 //   - Register-only. A JavaScript build has no single artefact to ship, so `bugsee-cli upload build`
-//     runs with no `--artifact` and the CLI sends `request_artifact_upload: false`.
+//     runs with no `--artifact` and the CLI sends `request_artifact_upload: false`. It does send
+//     `artifact_size` (the emitted bytes of the registered output, artifact-size.ts) so the Builds list shows a size trend.
 //   - A failure never fails the build — reported and contained, like the source-map upload, and
 //     `failOnError` opts into a hard stop.
 //
@@ -15,6 +16,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { measureArtifactSize as defaultMeasureArtifactSize } from './artifact-size';
 import { deriveBuildUuid } from './build-id';
 import {
   type BuildMetadata,
@@ -114,6 +116,11 @@ export interface JsBuildPayload {
   build: string;
   package_id?: string;
   build_configuration?: string;
+  /**
+   * Total RAW bytes of the files this build emitted for the registered output, source maps excluded
+   * (artifact-size.ts). Omitted when nothing was measured.
+   */
+  artifact_size?: number;
   vcs?: VcsMetadata;
   /** Provenance: the CI machine, plugin / bundler / framework / runtime versions (build-metadata.ts). */
   build_metadata?: BuildMetadata;
@@ -149,6 +156,11 @@ export interface RegisterJsBuildOptions {
   onError?: (error: unknown) => void;
   run?: RunFn;
   collectDebugIds?: (dir: string) => Promise<string[]>;
+  /** Absolute paths of the build's own emitted files; absent ⇒ everything under `outDir`. */
+  artifactFiles?: readonly string[];
+  /** Where to measure when it is not `outDir`. */
+  artifactDir?: string;
+  measureArtifactSize?: (outDir: string, files?: readonly string[]) => Promise<number | undefined>;
   findPackageName?: (from: string) => Promise<string | undefined>;
 }
 
@@ -192,6 +204,11 @@ export async function registerJsBuild(
       run: options.run,
       cwd: options.projectRoot,
     });
+    // A size that cannot be measured is a field left out, never a build left unregistered.
+    const artifactSize = await (options.measureArtifactSize ?? defaultMeasureArtifactSize)(
+      options.artifactDir ?? options.outDir,
+      options.artifactFiles,
+    ).catch(() => undefined);
 
     const timings = buildTimingsPayload(options.timings ?? []);
     const payload: JsBuildPayload = {
@@ -209,6 +226,7 @@ export async function registerJsBuild(
       ...(configuration !== undefined && configuration !== ''
         ? { build_configuration: configuration }
         : {}),
+      ...(artifactSize !== undefined ? { artifact_size: artifactSize } : {}),
       ...(options.vcs !== undefined ? { vcs: options.vcs } : {}),
       ...(buildMetadata !== undefined || timings !== undefined
         ? {

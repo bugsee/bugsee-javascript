@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { UploadSourcemapsOptions, UploadSourcemapsResult } from './orchestrate';
 import { relativeUnder, resolvePluginOptions, runPluginUpload } from './resolve';
@@ -1227,6 +1228,42 @@ describe('runPluginUpload — build registration', () => {
       }),
     ).rejects.toThrow('boom');
     expect(timer.tasks().map((t) => t.path)).toEqual(['bugsee:sourcemaps']);
+  });
+
+  it('hands registration the files to measure: explicit, else the build own names, else none', async () => {
+    const registerJsBuild = vi.fn(async () => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    const resolved = resolvePluginOptions({ appToken: 't' }, {});
+    const run = (extra: Record<string, unknown>) =>
+      runPluginUpload(resolved, '/out/dist', {
+        uploadSourcemaps: vi.fn(async () => uploaded()),
+        registerJsBuild,
+        resolveVcs: async () => undefined,
+        ...extra,
+      });
+    const lastCall = () =>
+      (registerJsBuild.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0];
+
+    await run({
+      artifactFiles: ['/out/dist/x.js'],
+      ownFiles: ['y.js'],
+      artifactDir: '/out/static',
+    });
+    expect(lastCall().artifactFiles).toEqual(['/out/dist/x.js']);
+    expect(lastCall().artifactDir).toBe('/out/static');
+
+    // The bundler's own names (relative to the output; webpack's `?query` is not on disk).
+    await run({ ownFiles: ['a.js', 'css/b.css?v=1'] });
+    expect(lastCall().artifactFiles).toEqual([
+      resolvePath('/out/dist', 'a.js'),
+      resolvePath('/out/dist', 'css/b.css'),
+    ]);
+    expect(lastCall()).not.toHaveProperty('artifactDir');
+
+    await run({});
+    expect(lastCall()).not.toHaveProperty('artifactFiles');
   });
 
   it('looks for package.json from an explicit projectRoot when one is given', async () => {
