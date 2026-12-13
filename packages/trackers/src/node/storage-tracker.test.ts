@@ -842,6 +842,75 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     expect(r.tracker.current()).toBeUndefined();
   });
 
+  it('a read that is overdue only because the event loop stalled is NOT reported: its answer is published', async () => {
+    // A starved host runs the interval callback (timers phase) BEFORE it delivers a statfs that already completed (poll phase),
+    // so the first overdue tick cannot tell a stalled loop from a hung volume. Judging there raised a false alarm (#431).
+    const h = hung();
+    const clock = { t: 0 };
+    const onError = vi.fn();
+    const r = mk(
+      () => ok(),
+      { statfs: h.statfs, now: () => clock.t, statfsTimeoutMs: 5000 },
+      onError,
+    );
+    r.subscribe();
+    clock.t = 9000; // the loop was blocked for 9 s
+    r.fs.tick(); // overdue, but the completed answer has not been delivered yet
+    h.resolvers[0]?.(ok(100)); // ... and is delivered right after
+    await flush();
+    expect(onError).not.toHaveBeenCalled();
+    expect(r.seen).toEqual([{ freeBytes: 100 * MB, totalBytes: 1000 * MB }]); // not discarded as stale
+    clock.t = 14_000;
+    r.fs.tick();
+    expect(h.calls()).toBe(2); // polling went on
+  });
+
+  it('a read still unanswered on the NEXT tick is reported once, and a NEW read starts its own count', async () => {
+    const h = hung();
+    const clock = { t: 0 };
+    const onError = vi.fn();
+    const r = mk(
+      () => ok(),
+      { statfs: h.statfs, now: () => clock.t, statfsTimeoutMs: 5000 },
+      onError,
+    );
+    r.subscribe();
+    clock.t = 6000;
+    r.fs.tick(); // first overdue sighting: no verdict
+    expect(onError).not.toHaveBeenCalled();
+    h.resolvers[0]?.(ok(100));
+    await flush();
+    clock.t = 7000;
+    r.fs.tick(); // a NEW read starts (call 2)
+    clock.t = 13_000;
+    r.fs.tick(); // first sighting for THIS read: still no verdict
+    expect(onError).not.toHaveBeenCalled();
+    r.fs.tick(); // second sighting: hung
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('only CONSECUTIVE overdue ticks count: a tick that finds the read not overdue (a backward clock step) resets the count', async () => {
+    const h = hung();
+    const clock = { t: 0 };
+    const onError = vi.fn();
+    const r = mk(
+      () => ok(),
+      { statfs: h.statfs, now: () => clock.t, statfsTimeoutMs: 5000 },
+      onError,
+    );
+    r.subscribe();
+    clock.t = 6000;
+    r.fs.tick(); // overdue (1)
+    clock.t = 4000;
+    r.fs.tick(); // not overdue: the streak is broken
+    clock.t = 9000;
+    r.fs.tick(); // overdue again, but only the first of a new streak
+    expect(onError).not.toHaveBeenCalled();
+    h.resolvers[0]?.(ok(100));
+    await flush();
+    expect(r.seen).toEqual([{ freeBytes: 100 * MB, totalBytes: 1000 * MB }]); // not discarded as a stale answer
+  });
+
   it('when the hung read finally answers, its stale value is discarded and polling resumes on the next tick', async () => {
     const h = hung();
     const clock = { t: 0 };
@@ -853,6 +922,7 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     r.subscribe();
     clock.t = 6000;
     r.fs.tick();
+    r.fs.tick(); // confirmed hung
     h.resolvers[0]?.(ok(100));
     await flush();
     expect(r.seen).toEqual([]);
@@ -872,6 +942,7 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     r.subscribe();
     clock.t = 6000;
     r.fs.tick();
+    r.fs.tick(); // confirmed hung
     h.rejecters[0]?.(new Error('EIO late'));
     await flush();
     expect(onError).toHaveBeenCalledTimes(1);
@@ -903,6 +974,8 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     r.fs.tick(); // hangs
     clock.t = 6000;
     r.fs.tick();
+    expect(r.tracker.current()).toBeDefined(); // first overdue sighting: no verdict yet, the last reading stands
+    r.fs.tick(); // confirmed hung
     expect(r.tracker.current()).toBeUndefined();
   });
 
@@ -917,6 +990,7 @@ describe('StorageTracker (node) — a hung statfs holds ONE thread, never more',
     const off = r.subscribe();
     clock.t = 6000;
     r.fs.tick();
+    r.fs.tick(); // confirmed hung
     off();
     r.subscribe();
     expect(h.calls()).toBe(2);

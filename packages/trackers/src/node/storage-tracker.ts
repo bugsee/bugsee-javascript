@@ -66,7 +66,10 @@ export interface StorageEnv {
   /** Poll period in ms (default 5000; Android reads disk every 5 s). */
   intervalMs?: number;
   /**
-   * A read still pending after this many ms is reported as HUNG (default 5000), once per failure streak. At most ONE read
+   * A read still pending after this many ms is reported as HUNG (default 5000), once per failure streak. The verdict needs
+   * TWO consecutive ticks that find it overdue (so it lands one `intervalMs` after the first tick that finds it overdue, i.e.
+   * up to about two intervals after the timeout: the first sighting may only be a stalled event loop with a completed answer
+   * not yet delivered). At most ONE read
    * is ever outstanding: a hung `statfs` holds a libuv thread, so no new read starts until it settles (its late answer
    * is discarded as stale); the tracker simply has no reading meanwhile.
    */
@@ -109,8 +112,10 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
   /** When the read in flight started (ms), for the abandon rule; and an id so an abandoned read's late answer is ignored. */
   #inFlightSince = 0;
   #readId = 0;
-  /** The read in flight overran its timeout (reported once); no new read starts until it settles. */
+  /** The read in flight was overdue on two consecutive ticks (reported once); no new read starts until it settles. */
   #hung = false;
+  /** Consecutive ticks that found the read in flight past its timeout; hung is declared on the SECOND (see #read). */
+  #overdueTicks = 0;
   #failing = false;
   /** Bumped by every teardown/restart: a read or timer callback of an older run never reports or emits. */
   #gen = 0;
@@ -236,6 +241,12 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
       // until it settles (its late answer is discarded, it is stale), and then polling resumes normally.
       const now = (this.#env.now ?? Date.now)();
       if (now - this.#inFlightSince >= (this.#env.statfsTimeoutMs ?? DEFAULT_STATFS_TIMEOUT_MS)) {
+        // The timers phase runs BEFORE the poll phase, so on a starved host (or after the loop stalled) this tick can fire while
+        // a statfs that long since completed is still undelivered: the first overdue sighting cannot tell "the loop was
+        // blocked" from "the volume is hung". Deliver first (the answer lands before the next tick and clears the read),
+        // judge on the second consecutive sighting. A truly hung volume is reported one interval later; a busy host stays quiet.
+        this.#overdueTicks += 1;
+        if (this.#overdueTicks < 2) return;
         this.#hung = true;
         this.#last = undefined;
         if (!this.#failing)
@@ -245,12 +256,15 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
             ),
           );
         this.#failing = true;
+      } else {
+        this.#overdueTicks = 0; // only CONSECUTIVE overdue ticks count (a backward clock step can make a tick not overdue)
       }
       return;
     }
     const id = ++this.#readId;
     this.#inFlightSince = (this.#env.now ?? Date.now)();
     this.#inFlight = true;
+    this.#overdueTicks = 0;
     let pending: Promise<StatFsResult>;
     try {
       pending = Promise.resolve(statfs(dataDir));
