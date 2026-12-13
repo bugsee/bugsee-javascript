@@ -10,7 +10,8 @@ import type { NodeKind } from './model';
  *   first `/`; a password can itself contain `@`). An `@` after that first `/` (a path `@`, or an unencoded `/` in a
  *   password) is ambiguous: the URL is omitted, never a host guessed. A local path has no userinfo;
  * - the query and fragment are dropped;
- * - an `@` AFTER the first `?`/`#` is ambiguous (userinfo or part of a query): the URL is omitted, the entry kept;
+ * - the ambiguity test runs on the ORIGINAL string, before the query and fragment are cut: an `@` after the first `?`/`#`
+ *   (userinfo or part of a query) omits the URL, the entry kept;
  * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo` (the user is dropped too).
  *
  * npm's hosting shorthands (`github:owner/repo#ref`) name no host to normalise, so they keep their spelling, minus
@@ -65,8 +66,9 @@ export function redactUrl(raw: string): string | undefined {
 }
 
 function scpToSsh(value: string): string {
-  if (/^[A-Za-z]:(?:[\\/]|$)/.test(value)) {
-    return value; // a Windows drive path
+  // not scp-style: anything with a backslash, and a single ASCII letter before the colon (a Windows drive: `C:/x`, `C:x`)
+  if (value.includes('\\') || /^[A-Za-z]:/.test(value)) {
+    return value;
   }
   const headEnd = value.indexOf('/') < 0 ? value.length : value.indexOf('/');
   let colon = -1;

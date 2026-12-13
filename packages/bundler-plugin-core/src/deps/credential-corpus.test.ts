@@ -319,3 +319,38 @@ snapshots:
     expect(versions).toEqual([A, B].sort());
   });
 });
+
+// A password with a parenthesis in a metadata-free pnpm 9 git snapshot: the whole userinfo must reach `redactUrl`.
+describe('a parenthesis inside git credentials', () => {
+  it('never lets a password prefix reach the sidecar', async () => {
+    const url = 'git+https://u:SECRETPREFIX(part@host/r.git)';
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-paren-'));
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'app', dependencies: { g: url } }),
+    );
+    writeFileSync(
+      join(dir, 'pnpm-lock.yaml'),
+      `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      g: { specifier: '${url}', version: '${url}(react@18.2.0)' }
+snapshots:
+  g@${url}(react@18.2.0): {}
+`,
+    );
+    const result = await collectBuildDependencies({
+      from: dir,
+      scope: 'runtime',
+      maxCount: 5000,
+      env: {},
+    });
+    if (!result.collected) {
+      throw new Error(result.reason);
+    }
+    const serialized = JSON.stringify([result.payload, result.warnings ?? []]);
+    expect(serialized).not.toContain('SECRETPREFIX');
+    expect(serialized).not.toContain('part@');
+  });
+});

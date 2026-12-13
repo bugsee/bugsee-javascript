@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LockfileError } from './model';
 import { parsePnpmLockfile } from './pnpm-lock';
+import { redactUrl } from './spec';
 
 describe('parsePnpmLockfile', () => {
   it('rejects what is not a pnpm lockfile', () => {
@@ -89,6 +90,22 @@ snapshots:
       const node = parsed.nodes.get(parsed.resolveDirect('', 'g', '') as string);
       expect(node).toMatchObject({ kind: 'git', url: 'git+https://u:pa(ss@h/r.git#abc' });
       // the password's `(` is still there for redactUrl to remove with the rest of the userinfo
+    });
+
+    it('a parenthesised part of the URL itself is never taken for a peer group (no password prefix survives as a host)', () => {
+      const url = 'git+https://u:prefix(part@host/r.git)';
+      const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      g: { specifier: '${url}', version: '${url}(react@18.2.0)' }
+snapshots:
+  g@${url}(react@18.2.0): {}
+`);
+      const node = parsed.nodes.get(parsed.resolveDirect('', 'g', '') as string);
+      expect(node?.url).toBe(url); // whole: `redactUrl` still sees the `@` that ends the userinfo
+      expect(redactUrl(node?.url ?? '')).toBe('git+https://host/r.git)'); // no `prefix` survives
     });
 
     it('a trailing group without a name@version (or an unbalanced one) is not a peer suffix', () => {

@@ -207,6 +207,16 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
   /** A 9.0 snapshot key of a source package keeps its peer suffix: `https://…/<sha>(react@18.2.0)`. */
   // Only TRAILING `(name@version)` groups (nested ones included) are peers: a `(` inside the URL, such as one in
   // credentials, is part of the source and must stay until the URL has been sanitised.
+  // A peer group reads `name@version` (nested peers allowed); its version has no `/`, `:` or `@`. A parenthesis
+  // that merely sits inside a URL (`u:pre(part@host/r.git)`) is not one, whatever it contains.
+  const isPeerGroup = (inner: string): boolean => {
+    let flat = inner;
+    for (let previous = ''; previous !== flat; ) {
+      previous = flat;
+      flat = flat.replace(/\([^()]*\)/g, '');
+    }
+    return /^(?:@[^/@()\s]+\/)?[^/@()\s]+@[^/@:()\s]+$/.test(flat);
+  };
   const withoutPeers = (ref: string): string => {
     let end = ref.length;
     while (ref[end - 1] === ')') {
@@ -219,7 +229,7 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
           break;
         }
       }
-      if (open < 0 || !ref.slice(open, end).includes('@')) {
+      if (open < 0 || !isPeerGroup(ref.slice(open + 1, end - 1))) {
         break;
       }
       end = open;

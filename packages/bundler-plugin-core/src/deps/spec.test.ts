@@ -22,6 +22,38 @@ describe('expandBraces', () => {
   });
 });
 
+// The conformance vectors of the URL-redaction rule in bugsee/specs `sdk/build-info/dependencies.md` (#94), verbatim:
+// one shared table, so a differential check against the CLI (`sanitize_dep_url`) is a diff of two tables.
+const REDACTION_VECTORS: ReadonlyArray<readonly [string, string | undefined]> = [
+  ['https://tok@github.com/org/repo.git', 'https://github.com/org/repo.git'],
+  ['https://user:pw@host:8443/p/r.git?x=1#f', 'https://host:8443/p/r.git'],
+  ['https://host/org/pkg@1.0.git', undefined],
+  ['https://u:p/ss@host/x', undefined],
+  ['https://user:pa#ss@github.com/org/repo.git', undefined],
+  ['/work/deps/pkg', '/work/deps/pkg'],
+  ['https://host/p?email=a@b', undefined],
+  ['https://user:pa/ss#x@github.com/org/repo.git', undefined],
+  ['C:/work/pkg', 'C:/work/pkg'],
+  ['https://host/p?x=1', 'https://host/p'],
+  ['ssh://git@host/org/repo.git', 'ssh://host/org/repo.git'],
+  ['git@github.com:org/repo.git', 'ssh://github.com/org/repo.git'],
+  ['host:/abs/repo.git', 'ssh://host/abs/repo.git'],
+];
+
+describe('redactUrl: the spec conformance vectors', () => {
+  it.each(REDACTION_VECTORS)('%s', (input, output) => {
+    expect(redactUrl(input)).toBe(output);
+  });
+
+  it('never treats a backslash path or a single-letter "host" as scp-style', () => {
+    expect(redactUrl('C:\\work\\pkg')).toBe('C:\\work\\pkg');
+    expect(redactUrl('C:pkg')).toBe('C:pkg');
+    expect(redactUrl('x:org/repo')).toBe('x:org/repo');
+    expect(redactUrl('host\\share:org/repo')).toBe('host\\share:org/repo');
+    expect(redactUrl('xy:org/repo')).toBe('ssh://xy/org/repo');
+  });
+});
+
 // The cases of `sanitize_dep_url` in bugsee-cli (src/cli/ios_deps.rs): the same inputs give the same outputs.
 describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment, scp -> ssh)', () => {
   const san = redactUrl;
@@ -82,12 +114,12 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     expect(san('https://tok3n@')).toBeUndefined();
     for (const raw of [
       'https://user:SECRET@h/x?k=SECRET#SECRET',
-      'SECRET@h:o/r',
+      'SECRET@host:o/r',
       '1ht!tp://SECRET@h/x',
       'https://u:SE/CRET@h/x',
       'https://us/ER@h/x',
       'https://user/name:SECRET@h/x',
-      'user:SE/CRET@h:o/r',
+      'user:SE/CRET@host:o/r',
       'ssh://git:SE/CRET@h/o/r',
       'C:/SECRET@h/x',
       '\u{fc}:SECRET@h\u{f6}st/x',
@@ -138,7 +170,7 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     // a local path has no authority: an `@` in a directory name is a directory name
     expect(san('/home/me/@org/pkg')).toBe('/home/me/@org/pkg');
     expect(san('../@org/pkg?x=1')).toBe('../@org/pkg');
-    expect(san('user:SE/CRET@h:o/r')).toBe('ssh://h/o/r');
+    expect(san('user:SE/CRET@host:o/r')).toBe('ssh://host/o/r');
     // a password that itself contains an @: everything up to the LAST one is userinfo
     expect(san('https://user:p@ss@host/r.git')).toBe('https://host/r.git');
   });
