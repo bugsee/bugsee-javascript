@@ -112,7 +112,7 @@ export class StorageTracker extends InterceptorBase<StorageEvents> {
   /** When the read in flight started (ms), for the abandon rule; and an id so an abandoned read's late answer is ignored. */
   #inFlightSince = 0;
   #readId = 0;
-  /** The read in flight overran its timeout (reported once); no new read starts until it settles. */
+  /** The read in flight was overdue on two consecutive ticks (reported once); no new read starts until it settles. */
   #hung = false;
   /** Consecutive ticks that found the read in flight past its timeout; hung is declared on the SECOND (see #read). */
   #overdueTicks = 0;
