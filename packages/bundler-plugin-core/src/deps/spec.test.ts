@@ -105,6 +105,8 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
       'https://SE?CRET@h/x',
       'https://user:12?SECRET@h/x',
       'https://user:SE#CRET@h/x',
+      'https://user:pa#ss@github.com/org/repo.git',
+      'git+https://user:pa?ss@github.com/org/repo.git',
     ]) {
       expect(san(raw), raw).toBeUndefined();
     }
