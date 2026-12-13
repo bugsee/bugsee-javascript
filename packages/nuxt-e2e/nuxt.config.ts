@@ -13,7 +13,7 @@ const bugseeBuildPlugins =
           appVersion: '1.0.0',
           endpoint: buildEndpoint,
           vcs: false,
-          registerBuild: true,
+          registerBuild: 'release',
           failOnError: true,
         }),
       ];

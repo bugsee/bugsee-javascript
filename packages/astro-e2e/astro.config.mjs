@@ -13,7 +13,7 @@ const bugseeBuildPlugins =
           appVersion: '1.0.0',
           endpoint: buildEndpoint,
           vcs: false,
-          registerBuild: true,
+          registerBuild: 'release',
           // Astro's client pass has no source map for the upload step to find ("no source maps with a debug-ID were found"), which is an error under failOnError; the registration is what is asserted.
           failOnError: false,
         }),
