@@ -67,6 +67,247 @@ describe('the output hooks actually drive the upload', () => {
     expect(resolved).toMatchObject({ enabled: true, appToken: 'tok', appVersion: '2.1.0' });
   });
 
+  describe('the build role a Vite output states (#412)', () => {
+    const roleOf = () => (uploadSpy.mock.calls[0]?.[2] as { role?: string }).role;
+    type Ctx = { environment?: { config?: { consumer?: string } } };
+    const callWriteBundle = (p: UnpluginOptions, ctx: Ctx | undefined) =>
+      (
+        p.vite as unknown as { writeBundle: (this: Ctx | undefined, o: object) => Promise<void> }
+      ).writeBundle.call(ctx, { dir: '/out' });
+
+    it('is a client output by default (no environment, no SSR flag)', async () => {
+      await viteWriteBundle(makePlugin({ appToken: 'tok' }))({ dir: '/out' });
+      expect(roleOf()).toBe('client');
+    });
+
+    it("is a server output in a Vite 6+ environment whose consumer is 'server'", async () => {
+      await callWriteBundle(makePlugin({ appToken: 'tok' }), {
+        environment: { config: { consumer: 'server' } },
+      });
+      expect(roleOf()).toBe('server');
+    });
+
+    it("is a client output in an environment whose consumer is 'client'", async () => {
+      await callWriteBundle(makePlugin({ appToken: 'tok' }), {
+        environment: { config: { consumer: 'client' } },
+      });
+      expect(roleOf()).toBe('client');
+    });
+
+    it('is a server output when the resolved config is an SSR build (`build.ssr`)', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: 'src/entry.ts' } });
+      await callWriteBundle(plugin, undefined);
+      expect(roleOf()).toBe('server');
+    });
+
+    it('trusts the environment over the last-resolved config flag (createBuilder resolves every environment first)', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: false } }); // client
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: true } }); // ssr, resolved last
+      await callWriteBundle(plugin, { environment: { config: { consumer: 'client' } } });
+      expect(roleOf()).toBe('client');
+    });
+
+    it('states no role for a watch build, which never ends (it registers every build as before)', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: true, watch: {} } });
+      await callWriteBundle(plugin, undefined);
+      expect(roleOf()).toBeUndefined();
+    });
+
+    it('is a client output when `build.ssr` is false or absent', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      const configResolved = (plugin.vite as unknown as { configResolved: (c: object) => void })
+        .configResolved;
+      configResolved({ isProduction: true, mode: 'production', build: { ssr: false } });
+      await callWriteBundle(plugin, undefined);
+      expect(roleOf()).toBe('client');
+    });
+  });
+
+  describe('the buildApp hook flushes held server registrations at the end of a custom builder (#412)', () => {
+    type BuildApp = { order: string; handler: (b: unknown) => Promise<void> };
+    const buildApp = (p: UnpluginOptions) => (p.vite as unknown as { buildApp: BuildApp }).buildApp;
+    const written = async (p: UnpluginOptions, environment: object) =>
+      (
+        p.vite as unknown as { writeBundle: (this: unknown, o: object) => Promise<void> }
+      ).writeBundle.call({ environment }, { dir: '/out' });
+
+    it('runs after the framework builder (order post)', () => {
+      expect(buildApp(makePlugin({ appToken: 'tok' })).order).toBe('post');
+    });
+
+    it.each([
+      [
+        'a non-default client-consumer environment (SvelteKit service worker)',
+        { name: 'serviceWorker', isBuilt: false, config: { consumer: 'client' } },
+      ],
+      [
+        'the default client environment with an explicit input',
+        {
+          name: 'client',
+          isBuilt: false,
+          config: { consumer: 'client', build: { rolldownOptions: { input: 'a.js' } } },
+        },
+      ],
+      [
+        'the default client environment with a rollup input',
+        {
+          name: 'client',
+          isBuilt: false,
+          config: { consumer: 'client', build: { rollupOptions: { input: 'a.js' } } },
+        },
+      ],
+      [
+        'the default client environment with a lib entry',
+        {
+          name: 'client',
+          isBuilt: false,
+          config: { consumer: 'client', build: { lib: { entry: 'a.js' } } },
+        },
+      ],
+    ])('does not flush while %s is still to be built (a later post hook builds it)', async (_n, pending) => {
+      const { gateRegistration, resetBuildLineupsForTests } = await import('./build-lineup');
+      resetBuildLineupsForTests();
+      try {
+        const plugin = makePlugin({ appToken: 'tok' });
+        const ssr = {};
+        const held = vi.fn(async () => 'registered');
+        await gateRegistration('k', 'server', held, false, ssr);
+        await written(plugin, ssr);
+        await buildApp(plugin).handler({ environments: { ssr, other: pending } });
+        expect(held).not.toHaveBeenCalled();
+      } finally {
+        resetBuildLineupsForTests();
+      }
+    });
+
+    it.each([
+      [
+        'the default client environment nobody asked to build (no input)',
+        { name: 'client', isBuilt: false, config: { consumer: 'client' } },
+      ],
+      [
+        'the default client environment as Vite resolves it (`lib: false`, no input)',
+        { name: 'client', isBuilt: false, config: { consumer: 'client', build: { lib: false } } },
+      ],
+      [
+        'a built client environment',
+        {
+          name: 'client',
+          isBuilt: true,
+          config: { consumer: 'client', build: { rolldownOptions: { input: 'a.js' } } },
+        },
+      ],
+      [
+        'a server-consumer environment',
+        { name: 'worker', isBuilt: false, config: { consumer: 'server' } },
+      ],
+      [
+        'an environment of an older Vite (no isBuilt)',
+        { name: 'serviceWorker', config: { consumer: 'client' } },
+      ],
+    ])('flushes despite %s', async (_n, other) => {
+      const { gateRegistration, resetBuildLineupsForTests } = await import('./build-lineup');
+      resetBuildLineupsForTests();
+      try {
+        const plugin = makePlugin({ appToken: 'tok' });
+        const ssr = {};
+        const held = vi.fn(async () => 'registered');
+        await gateRegistration('k', 'server', held, false, ssr);
+        await written(plugin, ssr);
+        await buildApp(plugin).handler({ environments: { ssr, other } });
+        expect(held).toHaveBeenCalledTimes(1);
+      } finally {
+        resetBuildLineupsForTests();
+      }
+    });
+
+    it("flushes only its own builder's held outputs, from whichever plugin instance wrote them", async () => {
+      const { gateRegistration, resetBuildLineupsForTests } = await import('./build-lineup');
+      resetBuildLineupsForTests();
+      try {
+        const [writer, hooked] = [makePlugin({ appToken: 'tok' }), makePlugin({ appToken: 'tok' })];
+        const mine = {};
+        const theirs = {};
+        const heldMine = vi.fn(async () => 'mine');
+        const heldTheirs = vi.fn(async () => 'theirs');
+        await gateRegistration('a', 'server', heldMine, false, mine);
+        await gateRegistration('b', 'server', heldTheirs, false, theirs);
+        await gateRegistration(
+          'c',
+          'server',
+          vi.fn(async () => 'legacy'),
+          false,
+          undefined,
+        );
+        // Vite resolves a plugin per environment (sharedPlugins: false): the instance that saw the write is
+        // not the one whose buildApp hook runs
+        await written(writer, mine);
+        await buildApp(hooked).handler({ environments: { ssr: mine } });
+        expect(heldMine).toHaveBeenCalledTimes(1);
+        expect(heldTheirs).not.toHaveBeenCalled(); // another builder, still building its client
+      } finally {
+        resetBuildLineupsForTests();
+      }
+    });
+
+    it('does not flush while the default client environment has an index.html to build (the Cloudflare plugin builds it)', async () => {
+      const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const { gateRegistration, resetBuildLineupsForTests } = await import('./build-lineup');
+      resetBuildLineupsForTests();
+      const root = mkdtempSync(join(tmpdir(), 'bugsee-index-'));
+      try {
+        writeFileSync(join(root, 'index.html'), '<html></html>');
+        const plugin = makePlugin({ appToken: 'tok' });
+        const ssr = {};
+        const held = vi.fn(async () => 'registered');
+        await gateRegistration('k', 'server', held, false, ssr);
+        await written(plugin, ssr);
+        const client = { name: 'client', isBuilt: false, config: { consumer: 'client', root } };
+        await buildApp(plugin).handler({ environments: { ssr, client } });
+        expect(held).not.toHaveBeenCalled();
+        // and with no index.html it is not asked for
+        rmSync(join(root, 'index.html'));
+        await buildApp(plugin).handler({ environments: { ssr, client } });
+        expect(held).toHaveBeenCalledTimes(1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        resetBuildLineupsForTests();
+      }
+    });
+
+    it('flushes once an environment of THAT builder has written, and not before any has', async () => {
+      const { gateRegistration, resetBuildLineupsForTests } = await import('./build-lineup');
+      resetBuildLineupsForTests();
+      try {
+        const plugin = makePlugin({ appToken: 'tok' });
+        const ssr = {};
+        const held = vi.fn(async () => 'registered');
+        await gateRegistration('k', 'server', held, false, ssr);
+        // Vite's default builder: the hook runs before its environments are built
+        await buildApp(plugin).handler({ environments: { ssr } });
+        await buildApp(plugin).handler(undefined);
+        expect(held).not.toHaveBeenCalled();
+        // a framework builder: its environments are built when the post hook runs
+        await written(plugin, ssr);
+        await buildApp(plugin).handler({ environments: { client: {}, ssr } });
+        expect(held).toHaveBeenCalledTimes(1);
+      } finally {
+        resetBuildLineupsForTests();
+      }
+    });
+  });
+
   it('rollup writeBundle uploads for the DIRECTORY of a single-file output', async () => {
     await rollupWriteBundle(makePlugin({ appToken: 'tok' }))({ file: '/out/legacy/app.js' });
     expect(uploadSpy).toHaveBeenCalledTimes(1);

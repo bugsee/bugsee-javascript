@@ -9,6 +9,12 @@
 // Sharing them is the point: a contract check added here applies to every harness at once.
 
 export {
+  type BuildCollector,
+  clientBuildUuid,
+  debugIdsIn,
+  startBuildCollector,
+} from './build-collector';
+export {
   assertBundleIntegrity,
   assertNoContractViolations,
   assertNoSecrets,

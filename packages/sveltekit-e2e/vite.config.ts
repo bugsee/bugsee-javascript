@@ -9,7 +9,27 @@ import { componentAnnotatePreprocessor } from '../svelte-plugin-component-annota
 // resolve the workspace's extensionless TS source (published consumers get dist anyway).
 // The @bugsee/* + bugsee packages are consumed as TS SOURCE in the workspace — Vite must bundle+transpile
 // them for SSR (not externalize them as pre-built JS).
+// Opt-in (registration.e2e.ts): the Bugsee Vite plugin with build registration on, pointed at a mock collector.
+// Imported lazily so the other e2e (which never sets this) loads no workspace TS source in Kit's plain-Node reload.
+const buildEndpoint = process.env.BUGSEE_E2E_PLUGIN_ENDPOINT;
+const bugseeBuildPlugins =
+  buildEndpoint === undefined
+    ? []
+    : [
+        (await import('@bugsee/vite-plugin')).bugseeVitePlugin({
+          appToken: 'e2e-token',
+          appVersion: '1.0.0',
+          endpoint: buildEndpoint,
+          vcs: false,
+          registerBuild: true,
+          failOnError: true,
+        }),
+      ];
+
 export default defineConfig({
-  plugins: [sveltekit({ adapter: adapter(), preprocess: [componentAnnotatePreprocessor()] })],
+  plugins: [
+    sveltekit({ adapter: adapter(), preprocess: [componentAnnotatePreprocessor()] }),
+    ...bugseeBuildPlugins,
+  ],
   ssr: { noExternal: [/@bugsee\//, 'bugsee'] },
 });

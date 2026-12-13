@@ -49,12 +49,18 @@ Status: **BUILT (slices 1–4), 2026-09-23.** Written 2026-09-19. Closes §6 of
 >   request; a real one makes exactly one `POST /v2/apps/<token>/builds` with the payload plus the
 >   CLI's own `request_artifact_upload: false`.
 >
-> **Known limitation.** Registration is per OUTPUT DIRECTORY, because that is the unit a bundler's
-> write hook reports. A build that writes two outputs (a Vite SSR config, or a meta-framework's
-> client + server passes) registers two builds with different ids. No meta-framework adapter wires the
-> plugin yet (§8 of the audit), so plain Vite/webpack builds are unaffected today; it needs deciding
-> before one does.
->
+> **Client + server outputs of one release register ONE build (#412).** Registration is still decided per
+> OUTPUT DIRECTORY, but a Vite output that states it is a server (SSR) one (`consumer === 'server'` /
+> `build.ssr`) no longer registers when a client output of the same lineup (token, endpoint, version,
+> build, package, configuration) does: SvelteKit, Astro, React Router/Remix and Nuxt run both in one process
+> and used to leave two `js` builds with different ids in one lineup. Client-first, as Next.js does it. A
+> server output is HELD (`build-lineup.ts`) and registers when the process runs out of work (`beforeExit`)
+> only if no client output claimed the lineup, so a server-only `vite build --ssr` keeps its record (a
+> failure there sets the exit code). The role is the environment's `consumer` (Vite 6+), else `build.ssr`;
+> a watch build states none and registers every build as before. A lineup registers at most ONE client output (SvelteKit builds a service worker as a second client output into the same directory). A client output with no stamped bundle (an Astro client pass without islands) registers a waiting server output that has ids instead of itself, at once (Astro exits with `process.exit`, which skips `beforeExit`); the ids are read when an output is written, not at the end. A build that will not register (`registerBuild: false`, non-release) states no role and reads nothing. A held server registration is made at the deterministic end of the build where there is one: the plugin's `buildApp` hook (`order: 'post'`) flushes it once an environment of that builder has written, which covers the frameworks that drive Vite's builder themselves, including those whose CLIs end with `process.exit(0)` (verified in their CLIs; Astro 6+ builds through `createBuilder`; Astro 5 builds through legacy `build()`, where `@bugsee/astro`'s `astro:build:done` flush is the end-of-build step (it only matters when the integration is installed yet no client script is injected, since the integration normally injects one and the client output then registers): `astro`, `@react-router/dev` and `@remix-run/dev` end with `process.exit(0)`; SvelteKit builds through the Vite CLI, and Nuxt and the Vite CLI do not exit explicitly). The flush waits while the builder still has a client-consumer environment that was asked for and is not built (a later plugin's post hook builds it: SvelteKit's service worker, `@cloudflare/vite-plugin`); then the client output claims the lineup, or `beforeExit` makes the record. Otherwise it is made at `beforeExit`. A client-consumer environment other than the default `client` (SvelteKit's service worker, which is still built when every page has `csr = false`) is treated like an empty client: it registers a waiting server output with ids, not itself. Limits: a SERVER-ONLY build driven by legacy `build()` calls (no builder, so no `buildApp` hook) in a process that ends with `process.exit()` (or never runs out of work) does not register, and says so on stderr (for example Astro 5 with `@bugsee/vite-plugin` but WITHOUT `@bugsee/astro`, on a site with no client script; a regression against the old register-at-write, accepted: at write time a later client output cannot be ruled out, and registering then would bring the double record back for every server-first legacy flow); a failed client registration (`failOnError: false`) is not retried with the server output. Source-map upload
+> is untouched: every output directory still uploads. Not covered: client and server built by SEPARATE
+> processes (two npm scripts) are two builds, each registered by its own process.
+
 > **Follow-up (resolved, #183).** `@bugsee/bundler-plugin-core` now depends on `@bugsee/cli ^0.9.0`
 > (the deprecated `@bugsee/bugsee-cli` pin that blocked this is gone).
 
