@@ -912,6 +912,7 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
       deltaBytes: 1,
       deltaPercent: 1,
     });
+    fail.uploaded = true;
     const d = deps({ upload: vi.fn(async () => Promise.reject(fail)) });
     const ctx = context({}, { forcedMaps: true });
     await expect(run('client', ctx, d)).rejects.toBe(fail);

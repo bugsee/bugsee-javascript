@@ -193,7 +193,8 @@ async function postBuild(
         throw error;
       }
       sizeFailure = error;
-      browserUploaded = true;
+      // the verdict follows the upload attempt: whether the maps made it is what the core recorded
+      browserUploaded = error.uploaded === true;
       // Whether the build got registered travels on the verdict: the server run registers it instead when it did not.
       browser = { build: { registered: error.registered } } as PluginRunResult;
     }
@@ -235,7 +236,8 @@ async function postBuild(
     }
   } finally {
     const removed = await discardForced();
-    if (removed > 0 && !browserUploaded) {
+    // (a build with no browser scripts has said so already: no "not uploaded" warning on top)
+    if (removed > 0 && !browserUploaded && client.scripts.length > 0) {
       context.say(UNSYMBOLICATED_NOTICE('browser'));
     }
   }

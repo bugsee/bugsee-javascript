@@ -593,12 +593,16 @@ export async function runPluginUpload(
     });
   };
   let result: PluginRunResult | undefined;
+  const outcome: { uploaded?: boolean } = {};
   try {
-    result = await runPluginUploadInner(resolved, outDir, deps, mine);
+    result = await runPluginUploadInner(resolved, outDir, { ...deps, outcome }, mine);
   } catch (error) {
+    // The verdict of a size check is reached whether or not the maps made it: say which, for the callers.
+    if (error instanceof SizeCheckError) {
+      error.uploaded = outcome.uploaded === true;
+    }
     // the upload failure is the one to report: a failed cleanup must not replace it
-    // a size-check verdict comes after a finished upload: its maps are not "unuploaded"
-    await discard(error instanceof SizeCheckError).catch(() => undefined);
+    await discard(outcome.uploaded === true).catch(() => undefined);
     throw error;
   } finally {
     if (mine !== undefined) {
@@ -672,6 +676,8 @@ async function runPluginUploadInner(
      * temporary files, removed after the upload attempt whatever its outcome (forced-maps.ts).
      */
     forcedMaps?: boolean;
+    /** Filled in by `runPluginUpload`: whether the upload step confirmed the maps (before registration). */
+    outcome?: { uploaded?: boolean };
     /** Absolute paths of every file this build emitted, for `artifact_size`; else `ownFiles`, else the whole directory. */
     artifactFiles?: readonly string[];
     /** Measure this directory for `artifact_size` instead of `outDir` (Next: the server run registers the browser size). */
@@ -755,6 +761,9 @@ async function runPluginUploadInner(
             ...(deps.resealDirs !== undefined ? { resealDirs: deps.resealDirs } : {}),
             ...(deps.verifyDirs !== undefined ? { verifyDirs: deps.verifyDirs } : {}),
           }).finally(timer.begin('bugsee:sourcemaps', 'bugsee', true));
+    if (deps.outcome !== undefined) {
+      deps.outcome.uploaded = upload.uploaded;
+    }
     // AFTER the upload, because the build id is derived from the debug-ids its inject step stamps
     // into the bundles — and regardless of whether the maps made it, because a build exists either
     // way. It reads the ids from the bundles, not the maps, so the map deletion above cannot race it.

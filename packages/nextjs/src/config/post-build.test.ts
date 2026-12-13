@@ -407,6 +407,7 @@ describe('runPostBuild: containment', () => {
       deltaBytes: 1,
       deltaPercent: 1,
     });
+    fail.uploaded = true;
     const ctx = context({}, { forcedMaps: true });
     const d = {
       ...deps({ [p('/app/.next/static')]: files('client') }),

@@ -254,6 +254,34 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
     }
   });
 
+  it('removes forced maps of a stylesheet-only build, and the stylesheet maps next to stray ones', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
+    try {
+      mkdirSync(join(dir, 'dist'));
+      writeFileSync(join(dir, 'dist/s.css.map'), '{}');
+      const ends: Array<(r: object) => Promise<void>> = [];
+      const initialOptions = { outdir: 'dist', absWorkingDir: dir };
+      const plugin = make({ onNotice: () => undefined }, 'esbuild');
+      const hooks = plugin.esbuild as unknown as {
+        config: (o: object) => void;
+        setup: (b: object) => void;
+      };
+      hooks.config(initialOptions);
+      hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+      await ends[0]?.(outputs('dist/s.css', 'dist/s.css.map'));
+      expect(existsSync(join(dir, 'dist/s.css.map'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not force maps on with write: false (nobody here could sweep them)', () => {
+    const initialOptions: Record<string, unknown> = { outdir: 'dist', write: false };
+    const hooks = make({}, 'esbuild').esbuild as unknown as { config: (o: object) => void };
+    hooks.config(initialOptions);
+    expect(initialOptions.sourcemap).toBeUndefined();
+  });
+
   it('keeps stray maps the user asked for', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
     try {

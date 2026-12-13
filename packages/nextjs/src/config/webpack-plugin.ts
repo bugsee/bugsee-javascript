@@ -423,6 +423,7 @@ export function createNextWebpackPlugin(
         // console warning); only `failOnError` rethrows the first. A throwing `onError` aborts like the core's own
         // does. Not on a dry run, which deletes nothing (as the core's own upload never does).
         const wouldDiscard = kind === 'client' && context.forcedMaps === true;
+        let swept = 0; // what the last sweep removed, kept even when it then throws under `failOnError`
         const discardForcedMaps = async (): Promise<{
           removed: boolean;
           failed: boolean;
@@ -439,6 +440,7 @@ export function createNextWebpackPlugin(
             ...emitted.filter((path) => path.endsWith('.map')),
           ]);
           let present = 0;
+          swept = 0;
           for (const map of owned) {
             try {
               // (a remover that does not say counts as having removed it; only `false` is "already gone")
@@ -449,6 +451,7 @@ export function createNextWebpackPlugin(
               failures.push(error);
             }
           }
+          swept = present;
           if (failures.length > 0 && resolved.failOnError) {
             throw failures[0];
           }
@@ -626,8 +629,11 @@ export function createNextWebpackPlugin(
         } catch (error) {
           if (unconfirmed) {
             // the upload failure is the one to report
-            const { count } = await discardForcedMaps().catch(() => ({ count: 0 }));
-            if (count > 0 && result?.uploaded !== true && !(error instanceof SizeCheckError)) {
+            await discardForcedMaps().catch(() => undefined);
+            const uploaded =
+              result?.uploaded === true ||
+              (error instanceof SizeCheckError && error.uploaded === true);
+            if (swept > 0 && !uploaded) {
               context.say(UNSYMBOLICATED_NOTICE(kind));
             }
           }

@@ -1119,6 +1119,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         absWorkingDir?: string;
         sourcemap?: boolean | string;
         metafile?: boolean;
+        write?: boolean;
       }) {
         esbuildForcedMaps = false; // decided per build: one plugin instance may serve several
         const { identityDefines } = identityFromRoot(
@@ -1142,8 +1143,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             'esbuild `sourcemap: false` emits no source maps, so there is nothing to upload (the plugin leaves an explicit false alone). Remove it, or use `sourcemap: "external"`, to symbolicate this build.',
           );
         }
+        // Not with `write: false`: the caller writes the files later, and forced maps would ship (nothing here sweeps).
         if (
           resolved.enabled &&
+          initialOptions.write !== false &&
           initialOptions.sourcemap === undefined &&
           (resolved.uploadInDevelopment || resolved.nodeEnv !== 'development')
         ) {
@@ -1209,22 +1212,26 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             return;
           }
           const files = esbuildOwnFiles(result, esbuildBase(build.initialOptions));
+          // Maps the plugin forced on that nothing will upload: removed, never left in the output. The real cause
+          // the caller reports must not be replaced by a failed removal.
+          const dropForced = async (maps: string[]): Promise<void> => {
+            if (forcedMaps && maps.length > 0) {
+              await discardForcedMaps({
+                outDir,
+                files: { maps },
+                uploaded: false,
+                deleteMaps: resolved.deleteMaps,
+                dryRun: resolved.dryRun,
+                failOnError: resolved.failOnError,
+                notice: say,
+                ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+              }).catch(() => undefined);
+            }
+          };
           if (files.scripts.length === 0) {
+            // Never uploadable, and the plugin is why they exist (stylesheet-only builds, `outExtension` bundles).
+            await dropForced([...files.strayMaps, ...files.stylesheetMaps]);
             if (files.strayMaps.length > 0) {
-              if (forcedMaps) {
-                // never uploadable, and the plugin is why they exist: not left in the output
-                await discardForcedMaps({
-                  outDir,
-                  files: { maps: files.strayMaps },
-                  uploaded: false,
-                  deleteMaps: resolved.deleteMaps,
-                  dryRun: resolved.dryRun,
-                  failOnError: resolved.failOnError,
-                  notice: say,
-                  ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-                  // the real cause (below) must not be replaced by a failed removal
-                }).catch(() => undefined);
-              }
               problem(
                 `esbuild build into ${outDir} emitted maps for outputs that are not .js, .mjs or .cjs (outExtension?), which bugsee-cli cannot stamp, so nothing was uploaded.`,
               );
@@ -1232,6 +1239,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             return; // otherwise a stylesheet-only build: nothing to symbolicate
           }
           if (files.maps.length === 0) {
+            await dropForced(files.stylesheetMaps);
             problem(
               `esbuild build into ${outDir} emitted no .map files, so there is nothing to upload (sourcemap: 'inline' or false?). Use sourcemap: 'external' or 'linked'.`,
             );

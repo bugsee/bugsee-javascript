@@ -73,18 +73,35 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     expect(existsSync(map('a.js.map'))).toBe(false);
   });
 
-  it('a size-check FAIL after the upload is no "not uploaded" warning', async () => {
-    const notices: string[] = [];
-    const resolved = resolvePluginOptions({ appToken: 't', onNotice: (m) => notices.push(m) }, {});
-    const fail = new SizeCheckError('grew', { outcome: 'fail', deltaBytes: 1, deltaPercent: 1 });
-    const uploadSourcemaps = vi.fn(async () => {
-      throw fail;
+  describe.each([
+    ['upload confirmed', true, false],
+    ['upload NOT confirmed', false, true],
+  ])('a size-check FAIL after the upload attempt (%s)', (_name, uploaded, warns) => {
+    it(`${warns ? 'warns' : 'does not warn'} that the removed maps were not uploaded, and marks the verdict`, async () => {
+      const notices: string[] = [];
+      const resolved = resolvePluginOptions(
+        { appToken: 't', onNotice: (m) => notices.push(m), registerBuild: 'always' as const },
+        { NODE_ENV: 'production' },
+      );
+      const fail = new SizeCheckError('grew', { outcome: 'fail', deltaBytes: 1, deltaPercent: 1 });
+      const uploadSourcemaps = vi.fn(async () => ({ injected: true, uploaded, deletedMaps: [] }));
+      const registerJsBuild = vi.fn(async () => {
+        throw fail;
+      });
+      await expect(
+        runPluginUpload(resolved, dir, {
+          uploadSourcemaps,
+          resolveVcs: async () => undefined,
+          registerJsBuild: registerJsBuild as never,
+          bundler: { isProduction: true, configuration: 'production' },
+          forcedMaps: true,
+        }),
+      ).rejects.toBe(fail);
+      expect(registerJsBuild).toHaveBeenCalled();
+      expect(fail.uploaded).toBe(uploaded);
+      expect(existsSync(map('a.js.map'))).toBe(false);
+      expect(notices.some((n) => n.includes("won't be symbolicated"))).toBe(warns);
     });
-    await expect(
-      runPluginUpload(resolved, dir, { uploadSourcemaps, ...noRegister, forcedMaps: true }),
-    ).rejects.toBe(fail);
-    expect(existsSync(map('a.js.map'))).toBe(false);
-    expect(notices).toEqual([]);
   });
 
   it('a failed removal does not replace the upload failure', async () => {

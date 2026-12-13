@@ -240,6 +240,11 @@ export class SizeCheckError extends Error {
   readonly result: SizeCheckResult;
   /** Whether the build was registered before the verdict (a contained registration failure leaves it `false`). */
   readonly registered: boolean;
+  /**
+   * Whether the source maps reached Bugsee before the verdict (set by `runPluginUpload`; the verdict itself is
+   * reached whether or not they did). `undefined`: not known.
+   */
+  uploaded?: boolean;
   constructor(message: string, result: SizeCheckResult, registered = true) {
     super(message);
     this.name = 'BugseeSizeCheckError';
