@@ -27,7 +27,7 @@ import {
   DEFAULT_DEPENDENCIES_SCOPE,
   type DependencyScope,
 } from './deps';
-import { discardForcedMaps, reportRemovalFailure } from './forced-maps';
+import { containRemovalFailure, discardForcedMaps } from './forced-maps';
 import {
   uploadSourcemaps as defaultUploadSourcemaps,
   type UploadSourcemapsResult,
@@ -603,7 +603,7 @@ export async function runPluginUpload(
     }
     // the upload failure is the one to report: a failed cleanup must not replace it
     await discard(outcome.uploaded === true).catch((failure: unknown) =>
-      reportRemovalFailure(failure, resolved.onError),
+      containRemovalFailure(failure, resolved.onError),
     );
     throw error;
   } finally {

@@ -84,7 +84,12 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
         { NODE_ENV: 'production' },
       );
       const fail = new SizeCheckError('grew', { outcome: 'fail', deltaBytes: 1, deltaPercent: 1 });
-      const uploadSourcemaps = vi.fn(async () => ({ injected: true, uploaded, deletedMaps: [] }));
+      const uploadSourcemaps = vi.fn(async () => {
+        if (uploaded) {
+          rmSync(map('a.js.map')); // a confirmed upload deleted the keyed map itself
+        }
+        return { injected: true, uploaded, deletedMaps: [] };
+      });
       const registerJsBuild = vi.fn(async () => {
         throw fail;
       });
@@ -123,6 +128,19 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     );
     await expect(result).rejects.toThrow('upload exploded');
     expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('a throwing onError cannot replace the upload failure while the maps are removed', async () => {
+    const onError = vi.fn(() => {
+      throw new Error('strict reporter');
+    });
+    const { result } = await go(
+      'throws',
+      { forcedMaps: true, files: { scripts: [], maps: [join(dir, 'assets')] } },
+      { failOnError: true, onError },
+    );
+    await expect(result).rejects.toThrow('upload exploded');
+    expect(onError).toHaveBeenCalled();
   });
 
   it('maps the user enabled are untouched, whatever the outcome', async () => {

@@ -122,6 +122,38 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
     expect(forcedOf()).toBe(true);
   });
 
+  it('NOT forced for a pinned environment when the user set rollupOptions.output.sourcemap (root or own)', async () => {
+    await build(
+      {
+        build: { rollupOptions: { output: { sourcemap: 'hidden' } } },
+        environments: { client: { build: { sourcemap: false } } },
+      },
+      'client',
+    );
+    expect(forcedOf()).toBeUndefined();
+    uploadSpy.mockClear();
+    await build(
+      {
+        environments: {
+          client: { build: { sourcemap: false, rollupOptions: { output: { sourcemap: true } } } },
+        },
+      },
+      'client',
+    );
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('forced for a pinned environment with its own rollupOptions that set no map, under a root that does', async () => {
+    await build(
+      {
+        build: { rollupOptions: { output: { sourcemap: 'hidden' } } },
+        environments: { client: { build: { sourcemap: false, rollupOptions: {} } } },
+      },
+      'client',
+    );
+    expect(forcedOf()).toBe(true);
+  });
+
   it('NOT forced for an environment whose own rollupOptions set the map', async () => {
     await build(
       { environments: { ssr: { build: { rollupOptions: { output: { sourcemap: true } } } } } },

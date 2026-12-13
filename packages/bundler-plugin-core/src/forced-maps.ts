@@ -25,6 +25,15 @@ export interface DiscardForcedMapsOptions {
   remove?: (path: string) => Promise<void>;
 }
 
+/** The same, for a catch path that must never replace the error it is already propagating (a throwing `onError` too). */
+export function containRemovalFailure(error: unknown, onError?: (error: unknown) => void): void {
+  try {
+    reportRemovalFailure(error, onError);
+  } catch {
+    // the cause being reported matters more than the reporter
+  }
+}
+
 /** Where a failed removal goes: `onError`, else a console warning. Also for a caller that must contain the throw. */
 export function reportRemovalFailure(error: unknown, onError?: (error: unknown) => void): void {
   (
@@ -77,10 +86,11 @@ export async function discardForcedMaps(options: DiscardForcedMapsOptions): Prom
       }
     }
   }
-  // (a stylesheet map has no stack traces to symbolicate: a build whose only maps were those loses nothing)
-  if (removed.some((map) => !map.endsWith('.css.map')) && !uploaded) {
+  // (a stylesheet map has no stack traces to symbolicate: a build whose only maps were those loses nothing.) What is
+  // still here after a CONFIRMED upload is what it did not take (a map with no debug-ID): also never uploaded.
+  if (removed.some((map) => !map.endsWith('.css.map'))) {
     notice(
-      `source maps were not uploaded and have been removed from ${outDir} (the plugin turned them on only to upload them); stack traces for this build won't be symbolicated.`,
+      `${uploaded ? 'some source maps' : 'source maps'} were not uploaded and have been removed from ${outDir} (the plugin turned them on only to upload them); stack traces ${uploaded ? 'for those bundles' : 'for this build'} won't be symbolicated.`,
     );
   }
   if (failures.length > 0 && options.failOnError) {

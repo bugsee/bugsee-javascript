@@ -451,7 +451,7 @@ are never touched.
 - Core (`forced-maps.ts`, called from `runPluginUpload` in a `finally`-shaped wrapper, `forcedMaps: true` in the deps): after the upload
   attempt (return, contained failure, or a throw under `failOnError`, which is rethrown unchanged) the output's own maps still on disk are
   removed (`ownFiles` when the bundler names them, else the walk of the output with the usual fence; esbuild: exactly its metafile's maps).
-  If nothing was uploaded and something was removed, a notice says: "source maps were not uploaded and have been removed ...; stack traces
+  If something was removed that did not reach Bugsee (the whole upload failed, or a confirmed one left a map with no debug-ID), a notice says: "source maps were not uploaded and have been removed ...; stack traces
   for this build won't be symbolicated". A removal that fails goes through `onError` (thrown under `failOnError`), and never replaces the
   upload failure being reported.
 - Which outputs are "forced" is decided where the config is touched: Vite's `config` hook records the root verdict, the environments
@@ -462,6 +462,7 @@ are never touched.
 - Nuxt, Astro and SvelteKit have no maps path of their own: they use the Vite plugin above (Nuxt's browser build through
   `bugseeVitePlugin`; its Nitro server step only uploads maps the user already enabled via `sourcemap.server`). webpack and Rspack never turn
   maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and says the same warning when an upload was attempted and failed (the abandoned-stamp path says it too; the SRI path keeps its own "were removed" notice).
+- A `rollupOptions.output` ARRAY where only some entries set `sourcemap` counts as the user's: the entries cannot be told apart when the output is written, and never deleting a map the user enabled outranks the cleanup (the other entries' maps stay if the upload fails).
 - A size-check FAIL is reached whether or not the maps made it, so `runPluginUpload` records the upload outcome and sets it on the
   `SizeCheckError` (`uploaded`); the "not uploaded" warning follows that, in core and in both Next paths.
 - esbuild: forcing is skipped with `write: false` (the caller writes later; nothing here could sweep). Forced stylesheet maps of a

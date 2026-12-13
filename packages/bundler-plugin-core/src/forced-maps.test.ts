@@ -71,10 +71,11 @@ describe('discardForcedMaps', () => {
     expect(await result).toEqual([join(dir, 'assets/b.js.map')]);
   });
 
-  it('after a confirmed upload sweeps what is left silently (no "not symbolicated" warning)', async () => {
+  it('after a confirmed upload it sweeps what is left (a map the upload did not take) and says so', async () => {
     const { result, notices } = run({ uploaded: true });
     expect((await result).length).toBe(3);
-    expect(notices).toEqual([]);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('some source maps were not uploaded');
   });
 
   it('a build whose only maps are stylesheet maps is not warned about (no stack traces)', async () => {

@@ -21,7 +21,7 @@ import {
 } from './build-lineup';
 import { type BuildComponent, detectViteFramework } from './build-metadata';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
-import { discardForcedMaps, reportRemovalFailure } from './forced-maps';
+import { containRemovalFailure, discardForcedMaps } from './forced-maps';
 import type { BundlerBuildContext } from './register-build';
 import {
   type BugseePluginOptions,
@@ -948,6 +948,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         const wantMaps = resolved.enabled && (current === undefined || current === false);
         // `build.rollupOptions.output.sourcemap` (`rolldownOptions` in Vite 8) beats `build.sourcemap`: a user who set
         // it enabled their own maps, whatever `build.sourcemap` says, and they are never the plugin's to remove.
+        // (an array of outputs counts as the user's if ANY entry sets it: the entries cannot be told apart at the end
+        // of the build, and never deleting a map the user enabled outranks cleaning up after the plugin there)
         const outputOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
           [build?.rollupOptions, build?.rolldownOptions].some((options) =>
             [options?.output ?? []]
@@ -958,6 +960,12 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         // `false` from the user's config, so the root default never reached the client output and nothing
         // was uploaded for it (#423). Only an explicit `false` is overridden, like the root rule; an
         // environment that says nothing inherits the root.
+        // An environment inherits the root `rollupOptions` unless it sets its own.
+        const environmentOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
+          outputOwnsMaps(build) ||
+          (build?.rollupOptions === undefined &&
+            build?.rolldownOptions === undefined &&
+            outputOwnsMaps(config.build));
         const pinnedOff = resolved.enabled
           ? Object.entries(config.environments ?? {}).filter(
               ([, environment]) => environment?.build?.sourcemap === false,
@@ -965,12 +973,18 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           : [];
         // Remembered for the end of the build: maps forced on here are the plugin's own (forced-maps.ts).
         viteForced.root = wantMaps && !outputOwnsMaps(config.build);
-        viteForced.pinned = new Set(pinnedOff.map(([key]) => key));
+        viteForced.pinned = new Set(
+          pinnedOff
+            .filter(([, environment]) => !environmentOwnsMaps(environment?.build))
+            .map(([key]) => key),
+        );
         viteForced.ownMaps = new Set(
           Object.entries(config.environments ?? {})
             .filter(([, environment]) => {
               const own = environment?.build?.sourcemap;
-              return (own !== undefined && own !== false) || outputOwnsMaps(environment?.build);
+              return (
+                (own !== undefined && own !== false) || environmentOwnsMaps(environment?.build)
+              );
             })
             .map(([key]) => key),
         );
@@ -1243,7 +1257,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
                 failOnError: resolved.failOnError,
                 notice: say,
                 ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-              }).catch((error: unknown) => reportRemovalFailure(error, resolved.onError));
+              }).catch((error: unknown) => containRemovalFailure(error, resolved.onError));
             }
           };
           if (files.scripts.length === 0) {
