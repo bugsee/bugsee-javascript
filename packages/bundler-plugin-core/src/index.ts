@@ -113,6 +113,16 @@ export {
 export { type AssetStore, type StampAssetsOptions, stampAssets } from './stamp-assets';
 export { cutAtQuery, isFencedPath } from './stamp-files';
 export {
+  BuildTimer,
+  buildTimingsPayload,
+  TIMING_CATEGORIES,
+  type TimedTask,
+  type TimingCategory,
+  type TimingsPayload,
+  type TimingsSidecar,
+  type TimingsSummary,
+} from './timings';
+export {
   isWorkingTreeDirty,
   type ResolveVcsMetadataOptions,
   resolveCommitOverride,

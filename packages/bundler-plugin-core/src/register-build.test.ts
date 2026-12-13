@@ -13,6 +13,8 @@ import {
 } from './register-build';
 import { BugseeCliError, type RunBugseeCliOptions } from './run-cli';
 
+import type { TimedTask } from './timings';
+
 const ID_A = '0f3c2a1e-7b1d-5e2a-9c4b-1a2b3c4d5e6f';
 
 describe('resolveRegistration', () => {
@@ -121,6 +123,12 @@ describe('findPackageName', () => {
     expect(await findPackageName(join(root, 'inner'), join(root, 'inner'))).toBeTypeOf('undefined');
   });
 });
+
+const phases: TimedTask[] = [
+  { path: 'build:transform', category: 'transform', startMs: 1000, endMs: 1400 },
+  { path: 'build:write', category: 'emit', startMs: 1400, endMs: 1450 },
+  { path: 'bugsee:sourcemaps', category: 'bugsee', startMs: 1450, endMs: 1550, upload: true },
+];
 
 describe('registerJsBuild', () => {
   type Call = { args: string[]; options: RunBugseeCliOptions; payload?: unknown };
@@ -269,6 +277,167 @@ describe('registerJsBuild', () => {
     expect((calls[0]?.payload as { build_configuration: string }).build_configuration).toBe(
       'production',
     );
+  });
+
+  describe('build timings', () => {
+    it('sends the summary in build_metadata and the sidecar through --timings', async () => {
+      let sidecar: unknown;
+      const inner = recordingRun() as NonNullable<RegisterJsBuildOptions['run']>;
+      const run = vi.fn(async (args: string[], options: RunBugseeCliOptions) => {
+        const at = args.indexOf('--timings');
+        sidecar =
+          at === -1 ? undefined : JSON.parse(await readFile(args[at + 1] as string, 'utf8'));
+        return inner(args, options);
+      }) as unknown as RegisterJsBuildOptions['run'];
+      const result = await registerJsBuild(base({ run, timings: phases }));
+
+      const args = calls[0]?.args as string[];
+      expect(args.slice(0, 2)).toEqual(['upload', 'build']);
+      expect(args.indexOf('--timings')).toBeGreaterThan(args.indexOf('--payload-json'));
+      expect(calls[0]?.payload).toMatchObject({
+        build_metadata: {
+          timings: {
+            transform_ms: 400,
+            emit_ms: 50,
+            // up to the upload's start, not its end (the appserver's definition)
+            total_ms: 450,
+            top_tasks: [
+              { name: 'build:transform', duration_ms: 400 },
+              { name: 'build:write', duration_ms: 50 },
+            ],
+          },
+        },
+      });
+      expect(sidecar).toEqual({
+        schema_version: 1,
+        build_started_at_ms: 1000,
+        wall_clock_ms: 550,
+        tasks: [
+          { path: 'build:transform', category: 'transform', start_ms: 0, end_ms: 400 },
+          { path: 'build:write', category: 'emit', start_ms: 400, end_ms: 450 },
+          { path: 'bugsee:sourcemaps', category: 'bugsee', start_ms: 450, end_ms: 550 },
+        ],
+      });
+      expect(result).toMatchObject({
+        registered: true,
+        payload: { build_metadata: { timings: { total_ms: 450 } } },
+      });
+    });
+
+    it('puts the timings INTO build_metadata next to the provenance fields, as one object', async () => {
+      await registerJsBuild(base({ timings: phases }));
+      const metadata = (calls[0]?.payload as { build_metadata: Record<string, unknown> })
+        .build_metadata;
+      expect(metadata.plugin_version).toEqual(expect.any(String));
+      expect(metadata.timings).toMatchObject({ total_ms: 450 });
+    });
+
+    it('keeps --timings alongside --dry-run, and sends nothing extra without timings', async () => {
+      await registerJsBuild(base({ dryRun: true, timings: phases }));
+      await registerJsBuild(base());
+      expect(calls[0]?.args).toContain('--dry-run');
+      expect(calls[0]?.args).toContain('--timings');
+      expect(calls[1]?.args).not.toContain('--timings');
+      expect(calls[1]?.payload).not.toHaveProperty('build_metadata.timings');
+    });
+
+    it('sends nothing when only the plugin own phases were observed', async () => {
+      await registerJsBuild(base({ timings: [phases[2] as TimedTask] }));
+      expect(calls[0]?.args).not.toContain('--timings');
+      expect(calls[0]?.payload).not.toHaveProperty('build_metadata.timings');
+    });
+
+    describe('a sidecar that fails AFTER the build registered', () => {
+      const registeredThenFailed = (): RegisterJsBuildOptions['run'] =>
+        vi.fn(async () => {
+          throw new BugseeCliError(
+            'bugsee-cli exited 20',
+            20,
+            'INFO bugsee_cli::upload::build: build registered build_id=b1\nERROR upload failed: 503',
+          );
+        });
+
+      it('is a notice, not a failed registration, and never a failOnError throw', async () => {
+        const notices: string[] = [];
+        const onError = vi.fn();
+        const run = registeredThenFailed();
+        const result = await registerJsBuild(
+          base({
+            run,
+            timings: phases,
+            failOnError: true,
+            onError,
+            onNotice: (m) => notices.push(m),
+          }),
+        );
+        expect(result).toMatchObject({ registered: true });
+        expect(onError).not.toHaveBeenCalled();
+        // never re-registered (the run is also used for the machine label, so count the registrations)
+        expect(
+          (run as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[0][0] === 'upload'),
+        ).toHaveLength(1);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toMatch(/registered, but its sidecar upload failed/);
+        // the CLI's own words say why
+        expect(notices[0]).toContain('ERROR upload failed: 503');
+      });
+
+      it('asks the CLI to log the registration line, only when a sidecar rides along', async () => {
+        await registerJsBuild(base({ timings: phases }));
+        await registerJsBuild(base());
+        expect(calls[0]?.options).toMatchObject({ logRegistration: true });
+        expect(calls[1]?.options).not.toHaveProperty('logRegistration');
+      });
+
+      it('warns on the console without onNotice', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+          await registerJsBuild(base({ run: registeredThenFailed(), timings: phases }));
+          expect(String(warn.mock.calls[0]?.[0])).toMatch(/^\[bugsee\] the build was registered/);
+        } finally {
+          warn.mockRestore();
+        }
+      });
+
+      it('a failure with no registration line is still a failed registration', async () => {
+        const onError = vi.fn();
+        const run = vi.fn(async () => {
+          throw new BugseeCliError('bugsee-cli exited 20', 20, 'ERROR registration POST: 503');
+        }) as unknown as RegisterJsBuildOptions['run'];
+        expect(await registerJsBuild(base({ run, timings: phases, onError }))).toEqual({
+          registered: false,
+          reason: 'failed',
+        });
+        expect(onError).toHaveBeenCalledOnce();
+      });
+
+      it('a non-CLI error is never mistaken for one, whatever it says', async () => {
+        const run = vi.fn(async () => {
+          throw new Error('build registered');
+        }) as unknown as RegisterJsBuildOptions['run'];
+        expect(await registerJsBuild(base({ run, timings: phases, onError: vi.fn() }))).toEqual({
+          registered: false,
+          reason: 'failed',
+        });
+      });
+
+      it('without a sidecar even the registration line does not excuse a failure', async () => {
+        const result = await registerJsBuild(
+          base({ run: registeredThenFailed(), onError: vi.fn() }),
+        );
+        expect(result).toEqual({ registered: false, reason: 'failed' });
+      });
+    });
+
+    it('does not leave the sidecar behind', async () => {
+      let path = '';
+      const run = vi.fn(async (args: string[]) => {
+        path = args[args.indexOf('--timings') + 1] as string;
+        return { code: 0, stdout: '', stderr: '' };
+      }) as unknown as RegisterJsBuildOptions['run'];
+      await registerJsBuild(base({ run, timings: phases }));
+      await expect(readFile(path, 'utf8')).rejects.toThrow();
+    });
   });
 
   it('passes --dry-run through, and reports it', async () => {
@@ -548,44 +717,48 @@ describe('registerJsBuild', () => {
         expect(result.registered && result.payload).not.toHaveProperty('dependencies_summary');
       });
 
-      it('a failed list upload (the CLI registers first, uploads the list second) still registers the build', async () => {
+      const REGISTERED = 'INFO build registered id=1\nERROR PUT failed: 503';
+      const guard = async (
+        args: string[],
+      ): Promise<{ code: number; stdout: string; stderr: string } | undefined> =>
+        args[0] === 'build-env' ? { code: 0, stdout: '', stderr: '' } : undefined;
+
+      it('a list upload that failed AFTER the build registered is a notice: one upload, never a second registration', async () => {
         const seen: string[][] = [];
         const run: RegisterJsBuildOptions['run'] = async (args) => {
-          if (args[0] === 'build-env') {
-            return { code: 0, stdout: '', stderr: '' };
+          const probe = await guard(args);
+          if (probe !== undefined) {
+            return probe;
           }
           seen.push(args);
-          if (args.includes('--deps')) {
-            throw new BugseeCliError(
-              'bugsee-cli upload build --deps /x failed (exit 30)',
-              30,
-              'PUT 503',
-            );
-          }
-          return { code: 0, stdout: '', stderr: '' };
+          throw new BugseeCliError(
+            'bugsee-cli upload build --deps /x failed (exit 30)',
+            30,
+            REGISTERED,
+          );
         };
         const onNotice = vi.fn();
         const result = await registerJsBuild(
           base({ run, dependencies: settings, collectDependencies: collected(), onNotice }),
         );
-        expect(seen.map((args) => args.includes('--deps'))).toEqual([true, false]);
+        expect(seen).toHaveLength(1);
+        expect(seen[0]).toContain('--deps');
         expect(String(onNotice.mock.calls[0]?.[0])).toMatch(
-          /dependency list could not be uploaded.*PUT 503/,
+          /registered, but its sidecar upload failed.*PUT failed: 503/,
         );
         expect(result).toMatchObject({ registered: true });
+        expect((result as { payload: object }).payload).toHaveProperty('dependencies_summary');
       });
 
       it('a throwing onNotice does not cost the registration after a failed list upload', async () => {
         const seen: string[][] = [];
         const run: RegisterJsBuildOptions['run'] = async (args) => {
-          if (args[0] === 'build-env') {
-            return { code: 0, stdout: '', stderr: '' };
+          const probe = await guard(args);
+          if (probe !== undefined) {
+            return probe;
           }
           seen.push(args);
-          if (args.includes('--deps')) {
-            throw new BugseeCliError('failed (exit 30)', 30, 'PUT 503');
-          }
-          return { code: 0, stdout: '', stderr: '' };
+          throw new BugseeCliError('failed (exit 30)', 30, REGISTERED);
         };
         const result = await registerJsBuild(
           base({
@@ -597,14 +770,15 @@ describe('registerJsBuild', () => {
             },
           }),
         );
-        expect(seen.map((args) => args.includes('--deps'))).toEqual([true, false]);
+        expect(seen).toHaveLength(1);
         expect(result).toMatchObject({ registered: true });
       });
 
-      it('when registering without the list fails too, THAT is the failure reported', async () => {
+      it('a failure WITHOUT the registration line is a failed registration: reported, never retried (no double POST)', async () => {
         const run = vi.fn(async (args: string[]) => {
-          if (args[0] === 'build-env') {
-            return { code: 0, stdout: '', stderr: '' };
+          const probe = await guard(args);
+          if (probe !== undefined) {
+            return probe;
           }
           throw new BugseeCliError(
             'bugsee-cli upload build failed (exit 30)',
@@ -622,9 +796,102 @@ describe('registerJsBuild', () => {
             onNotice: () => undefined,
           }),
         );
-        expect(run.mock.calls.filter(([args]) => args[0] !== 'build-env')).toHaveLength(2); // the machine-label probe is not an upload
+        expect(run.mock.calls.filter(([args]) => args[0] !== 'build-env')).toHaveLength(1);
         expect(String(onError.mock.calls[0]?.[0])).toMatch(/failed \(exit 30\)/);
         expect(result).toEqual({ registered: false, reason: 'failed' });
+      });
+
+      it('an older CLI that rejects --deps is retried without it, keeping the timings sidecar', async () => {
+        const seen: string[][] = [];
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          const probe = await guard(args);
+          if (probe !== undefined) {
+            return probe;
+          }
+          seen.push(args);
+          if (args.includes('--deps')) {
+            throw new BugseeCliError(
+              'failed (exit 2)',
+              2,
+              "error: unexpected argument '--deps' found",
+            );
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        };
+        const result = await registerJsBuild(
+          base({
+            run,
+            dependencies: settings,
+            collectDependencies: collected(),
+            onNotice: () => undefined,
+            timings: phases,
+          }),
+        );
+        expect(seen.map((args) => [args.includes('--timings'), args.includes('--deps')])).toEqual([
+          [true, true],
+          [true, false],
+        ]);
+        expect(result).toMatchObject({ registered: true });
+        expect((result as { payload: object }).payload).not.toHaveProperty('dependencies_summary');
+      });
+
+      it('after the retry without --deps, a failed timings sidecar is a notice and a failed registration is reported', async () => {
+        const mk = (stderr: string) => {
+          const seen: string[][] = [];
+          const run: RegisterJsBuildOptions['run'] = async (args) => {
+            const probe = await guard(args);
+            if (probe !== undefined) {
+              return probe;
+            }
+            seen.push(args);
+            throw new BugseeCliError(
+              'failed',
+              2,
+              args.includes('--deps') ? "error: unexpected argument '--deps' found" : stderr,
+            );
+          };
+          return { run, seen };
+        };
+        const onNotice = vi.fn();
+        const a = mk(REGISTERED);
+        expect(
+          await registerJsBuild(
+            base({
+              run: a.run,
+              dependencies: settings,
+              collectDependencies: collected(),
+              onNotice,
+              timings: phases,
+            }),
+          ),
+        ).toMatchObject({ registered: true });
+        expect(onNotice).toHaveBeenCalledTimes(2); // not supported, then the failed timings sidecar
+        const b = mk('nope');
+        expect(
+          await registerJsBuild(
+            base({
+              run: b.run,
+              dependencies: settings,
+              collectDependencies: collected(),
+              onNotice,
+              onError: () => undefined,
+              timings: phases,
+            }),
+          ),
+        ).toEqual({ registered: false, reason: 'failed' });
+        // no timings sidecar: the retry's registration line cannot excuse a failure
+        const c = mk(REGISTERED);
+        expect(
+          await registerJsBuild(
+            base({
+              run: c.run,
+              dependencies: settings,
+              collectDependencies: collected(),
+              onNotice,
+              onError: () => undefined,
+            }),
+          ),
+        ).toEqual({ registered: false, reason: 'failed' });
       });
 
       it('a timeout is not retried: it would only double the wait', async () => {

@@ -13,6 +13,7 @@ import { stat, unlink } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import {
   type AssetStore,
+  BuildTimer,
   cutAtQuery,
   type ResolvedPluginOptions,
   runPluginUpload,
@@ -43,11 +44,21 @@ interface CompilationLike {
   updateAsset(name: string, source: unknown): void;
 }
 
+/** What `afterCompile` hands over: enough to tell a child compiler's compilation from the build's own. */
+interface ChildCompilationLike {
+  compiler?: { isChild?: () => boolean };
+}
+
 /** The slice of a webpack compiler this taps. Read from the compiler, never imported (see core's plugin.ts). */
 export interface CompilerLike {
   options: { output?: { path?: string } };
   hooks: {
     thisCompilation: { tap: (name: string, fn: (compilation: CompilationLike) => void) => void };
+    /** Where the compile is timed (timings.ts); a compiler without them is simply not timed. */
+    compile?: { tap: (name: string, fn: () => void) => void };
+    afterCompile?: {
+      tap: (name: string, fn: (compilation?: ChildCompilationLike) => void) => void;
+    };
     afterEmit: {
       tapPromise: (name: string, fn: (compilation: CompilationLike) => Promise<void>) => void;
     };
@@ -263,6 +274,27 @@ export function createNextWebpackPlugin(
       if (!resolved.enabled || (kind !== 'client' && !context.serverSourceMaps)) {
         return;
       }
+      // Timings (timings.ts): compile -> afterCompile is this compilation's whole build-and-seal (`bundle`; no
+      // hook splits minification out) and afterCompile -> afterEmit is the write (`emit`). Next builds the client
+      // compilation last (server and edge before it), and only the one that registers the build reports: its own.
+      const timer = new BuildTimer();
+      let compileStartedAt: number | undefined;
+      let emitStartedAt: number | undefined;
+      compiler.hooks.compile?.tap(PLUGIN, () => {
+        timer.reset();
+        compileStartedAt = timer.now();
+        emitStartedAt = undefined;
+      });
+      compiler.hooks.afterCompile?.tap(PLUGIN, (compilation) => {
+        // A child compiler inherits this tap (webpack's createChildCompiler skips `compile`, not `afterCompile`).
+        if (compilation?.compiler?.isChild?.() === true) {
+          return;
+        }
+        emitStartedAt = timer.now();
+        if (compileStartedAt !== undefined) {
+          timer.record(`next:${kind}:compile`, 'bundle', compileStartedAt, emitStartedAt);
+        }
+      });
       const api = compiler.webpack ?? compiler.rspack;
       const stage = api?.Compilation?.PROCESS_ASSETS_STAGE_DEV_TOOLING;
       const RawSource = api?.sources?.RawSource;
@@ -276,6 +308,7 @@ export function createNextWebpackPlugin(
             { name: PLUGIN, stage: stage + 1 },
             async () => {
               const store = nextAssetStore(compilation, RawSource);
+              const endStamp = timer.begin('bugsee:stamp', 'bugsee');
               try {
                 const { maps, bundles } = await stamp(store, { dryRun: resolved.dryRun });
                 const scripts = compilation
@@ -311,6 +344,8 @@ export function createNextWebpackPlugin(
                   preStamped: false,
                   ...(abandoned ? { abandoned: true } : { failure: error }),
                 };
+              } finally {
+                endStamp();
               }
             },
           );
@@ -321,6 +356,10 @@ export function createNextWebpackPlugin(
         const outDir = compiler.options.output?.path;
         if (typeof outDir !== 'string' || outDir === '') {
           return;
+        }
+        if (emitStartedAt !== undefined) {
+          timer.record(`next:${kind}:emit`, 'emit', emitStartedAt, timer.now());
+          emitStartedAt = undefined;
         }
         const emitted: string[] = [];
         for (const { name } of compilation.getAssets()) {
@@ -522,6 +561,7 @@ export function createNextWebpackPlugin(
                 }
               : {}),
             files,
+            timer,
           });
         } catch (error) {
           if (unconfirmed) {

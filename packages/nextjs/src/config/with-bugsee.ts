@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import {
   APP_BUILD_DEFINE,
   APP_VERSION_DEFINE,
+  BuildTimer,
   ownPackageVersion,
 } from '@bugsee/bundler-plugin-core';
 import { type BugseeNextContext, createBugseeContext, type WithBugseeOptions } from './context';
@@ -219,9 +220,17 @@ function extendConfig<C extends NextConfigObject>(
       const userHook = config.compiler?.runAfterProductionCompile as
         | ((metadata: PostBuildMetadata) => Promise<void>)
         | undefined;
+      // Turbopack exposes no phases and `runAfterProductionCompile` is handed no duration, so the one thing
+      // observable is the span from this config being loaded (the start of `next build`) to the hook firing (the
+      // compile finished): one `bundle` task that also holds Next's own startup (timings.ts, design doc §7).
+      const timer = new BuildTimer();
+      const loadedAt = timer.now();
       next.compiler = {
         ...(next.compiler ?? config.compiler ?? {}),
         runAfterProductionCompile: async (metadata: PostBuildMetadata) => {
+          // Before the app's own hook: its time is not the build's.
+          timer.reset();
+          timer.record('next:build', 'bundle', loadedAt, timer.now());
           await userHook?.(metadata);
           // The config (token file, version, installed Next) was resolved for the working directory at load time;
           // Next says which project it is building. They differ for `next build <dir>` from a monorepo root.
@@ -230,7 +239,7 @@ function extendConfig<C extends NextConfigObject>(
               `the config was resolved for ${projectDir} but Next is building ${metadata.projectDir}: the token file, app version and Next version were looked up in the former. Run \`next build\` from the project directory.`,
             );
           }
-          await runPostBuild(context, metadata);
+          await runPostBuild(context, metadata, { timer });
         },
       };
     }

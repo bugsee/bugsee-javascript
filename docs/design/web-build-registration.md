@@ -172,8 +172,8 @@ size analysis is a separate feature with its own questions (which of 200 chunks 
 and shipping a tarball the worker's extension-keyed parsers cannot read would be worse than shipping
 nothing.
 
-**D6 — the sidecars come later.** `dependencies.json` from a lockfile and `timings.json` from bundler
-phases are additive (`--sidecar NAME=PATH`), and neither is needed for a build to exist.
+**D6 — the sidecars come later** (`timings.json`: built, §7). `dependencies.json` from a lockfile and `timings.json` from bundler
+phases are additive (the CLI's `--deps` / `--timings` flags on `upload build`; `--sidecar NAME=PATH` exists only on `upload build-info`, which makes its own registration), and neither is needed for a build to exist.
 
 **D7 — `build_metadata` is sent, in the mobile shape** (issue #400; feeds bugsee/specs#93). The Builds page
 shows it in its metadata panel. Four keys, all optional, each omitted when unknown (never guessed, never sent
@@ -235,6 +235,74 @@ framework through the `framework` / `pluginVersion` plugin options, which a host
   reads or writes it today, and no second producer exists for a web build, so it is out of scope
   until one does.
 
+## 7. Build timings (#402; the JS vocabulary proposed for bugsee/specs#93)
+
+**What is sent.** As on Android (`TimingsPayloadSerializer.kt`, `BuildTimingService.kt`), two things ride the
+registration: the inline summary `build_metadata.timings` and the `timings.json` sidecar (schema v1:
+`build_started_at_ms`, `wall_clock_ms`, `tasks[{path, category, start_ms, end_ms}]`, offsets relative to
+`build_started_at_ms`, at most 10 000 tasks, the slowest kept). The sidecar goes through the CLI's own
+`upload build --timings <file>`; the summary is part of the `--payload-json` body. Code: `timings.ts`
+(`BuildTimer`, `buildTimingsPayload`), wired in `plugin.ts`, `resolve.ts` and `register-build.ts`.
+
+**Summary shape.** `<category>_ms` per category (sum of the phase durations, zero omitted), `total_ms`
+(the wall-clock span from the first start to the START of the source-map upload, NOT the sum: phases may overlap, and the appserver defines `total_ms` as excluding the upload task, as Android's does; the upload is in the sidecar only, whose `wall_clock_ms` runs to its end, and not in the category sums or `top_tasks`) and `top_tasks[{name,
+duration_ms}]` (the 10 slowest, zero-length phases left out, as Android does).
+
+**Categories.** The mobile ones (`managed_code`, `native`, `resources`, `packaging`) describe Gradle/Xcode work
+and do not fit. Proposed JS vocabulary:
+
+| category | meaning |
+|---|---|
+| `transform` | the module graph: resolve, load, transform (Rollup/Vite `buildStart` to `buildEnd`) |
+| `bundle` | the bundler's rendering of that graph into chunks. Where a bundler does not split its work, the WHOLE build is one `bundle` task, and it then includes the transform and the minification |
+| `minify` | reserved. No bundler hook isolates minification today, so nothing emits it; a phase that cannot be observed is not invented |
+| `emit` | writing the output to disk |
+| `bugsee` | the plugin's own work: debug-ID stamping and the source-map inject, upload and deletion |
+| `other` | anything measured that fits none of the above |
+
+The worker (`jobs/timings.py`, `builds/timings_helpers.py`) validates only `schema_version` and that `tasks` is a
+list, never a category, so the vocabulary is free to be agreed in the spec. The appserver's `sanitizeTimings`
+keeps only `managed_code`, `native`, `resources`, `packaging`, `other` and `total` for now (bugsee-appserver#307
+tracks accepting JS keys), so the SUMMARY is sent whole and the JS keys start showing the day that lands. Until
+then a JS build's summary shows `total_ms` (and `other_ms` when something was classed `other`, which today's
+plugins do not do); the per-phase detail is in the sidecar, which the worker stores untouched, and the viewer
+(bugsee-web-viewer#269) renders its categories. The plugin does not fold JS phases into `other_ms` to fill the gap:
+that would lie about what the time was.
+
+**What each bundler lets us observe** (nothing is split further than this):
+
+| bundler | tasks | source |
+|---|---|---|
+| Vite, Rollup | `build:transform` (`transform`), `build:render` (`bundle`, includes minification: it is chunk rendering and `renderChunk` plugins), `build:write` (`emit`), `bugsee:stamp` | `buildStart`->`buildEnd`; `renderStart`->`generateBundle`; after our own `order: 'pre'` `generateBundle` stamp ->`writeBundle`. A multi-output build records one render/write per output |
+| webpack, Rspack | `compile` (`bundle`: make, optimize and minify in one, no hook splits it), `emit`, `bugsee:stamp` | `compile`->`afterCompile`; `afterCompile`->`afterEmit`; a child compiler's `afterCompile` (it inherits the tap) is ignored; the in-build stamp is timed inside `processAssets`, so it OVERLAPS `compile` |
+| esbuild | `build` (`bundle`: one pass transforms, bundles and minifies) | `onStart`->`onEnd` (plugins registered after ours still run after our `onEnd`, so they are not in the span) |
+| Next.js, webpack | `next:<kind>:compile`, `next:<kind>:emit`, `bugsee:stamp` of the compilation that registers the build (client, or server when there are no browser maps) | the same hooks, per Next compilation. Next runs the client compilation last (server and edge run before it, one after another), so this is that one compilation, not the whole `next build` |
+| Next.js, Turbopack | one `next:build` (`bundle`) | `runAfterProductionCompile` is handed `{projectDir, distDir}` only, no duration, so the span is measured from `next.config` load (the start of `next build`) to the hook firing, before the app's own hook runs. It includes Next's startup |
+| Nuxt | client build: Vite's tasks. Nitro server output: none | `createCompiledHandler` runs on Nitro's `compiled` hook and has no start to measure from; a follow-up could time it from an earlier Nitro hook |
+| Angular uploader | none | it runs AFTER `ng build` (it is handed a finished output directory), so there is no build to time |
+
+**Nothing honest to send means nothing is sent.** Timings are registered only when at least one phase of the BUILD
+(any category but `bugsee`, and taking more than zero time) was observed. The Angular uploader, a Nitro output and an esbuild without `onStart`
+register without timings, because "total time" would otherwise be the upload's, mislabelled as the build's.
+
+**The sidecar is conditional.** The CLI uploads `timings.json` only when the server signs a build-info endpoint (the org's build-info flag); otherwise it logs that the producer's legacy path covers it, exits 0, and the JS plugin, which has no such path, ends up with the summary only.
+
+**Complete before registering.** Registration is the last thing a run does, so every phase has ended by then, the
+plugin's own `bugsee:sourcemaps` (stamp is separate where the bundler stamps in-build) included. The registration
+itself, and the CLI call that carries it, are not in the figure: they are after the snapshot.
+
+**Honest limits.** Overlap (the stamp inside webpack's compile) is why `total_ms` is a span and the category sums
+are not parts of it. `minify` is unobservable. A bundler other than the above (Bun, tsc, tsx) never reaches this
+path (no hook runs). Rollup (its CLI and `watch`, so `vite build --watch`) writes outputs concurrently; the render phase is keyed per output by the options object `renderStart` hands over, so each output times its own. The `build:write` (`emit`) phase starts when our own `order: 'pre'` `generateBundle` ends, so later plugins' `generateBundle` (Vite's HTML build, SRI plugins) count as `emit`. Each output registers separately (one build record per output directory), carrying the build's graph phase and only its own render, stamp, write and upload phases.
+
+**A sidecar that fails after the build registered.** `bugsee-cli upload build` POSTs the registration first and
+uploads the sidecar second, and both failures exit with the same upload codes (`src/upload/build.rs`,
+`error.rs`), so the exit code cannot tell them apart. The CLI does log `build registered` on stderr, and only after
+the POST succeeded, so `failedAfterRegistration` (`run-cli.ts`, shared by every sidecar: timings now,
+dependencies) reads it: when it is present the failure is a NOTICE, the result is `registered: true`, nothing
+is retried (a second POST would double-register) and `failOnError` does not throw. The plugin sets `RUST_LOG` to include `bugsee_cli::upload::build=info` (the line's exact target, so a more specific user filter cannot win) for that call, so a user's filter cannot hide the line. When it is absent anyway (an older CLI), or the call timed out (a timeout carries no stderr), the failure is reported as a failed registration, which can wrongly look like a missing registration (Next/Turbopack would then register the server output too). A
+stable signal (a distinct exit code or a JSON outcome) is asked of the CLI in bugsee/bugsee-cli.
+
 [#8]: https://github.com/bugsee/bugsee-javascript/issues/8
 
 ## 7. Dependencies (the lockfile list, `--deps`)
@@ -278,8 +346,9 @@ members resolve against the root lockfile, and the sidecar covers the built pack
 ### 7.3 Options, failure, limits
 
 `dependencies: boolean | { enabled, scope, maxCount }`, or `BUGSEE_DEPENDENCIES_ENABLED` / `_SCOPE` / `_MAX_COUNT`
-(explicit option wins). A lockfile problem is a notice, never a failed build; a `bugsee-cli` older than `--deps` is retried
-without it. Known limitations and follow-ups:
+(explicit option wins). A lockfile problem is a notice, never a failed build; a `bugsee-cli` older than `--deps` (clap: `unexpected argument '--deps'`, raised before anything is registered) is
+retried once without it. Any other failure is NOT retried: if the CLI printed `build registered` the build exists and the
+failed sidecar is a notice (`failedAfterRegistration`, #415); otherwise it is a failed registration and reported as such. Known limitations and follow-ups:
 
 - Marking which packages are actually in the bundle (via the module graph) is not done; the list is the lockfile graph.
 - The worker's diff identity is `(type, group, name)`, so two versions of one package collide in a build diff.

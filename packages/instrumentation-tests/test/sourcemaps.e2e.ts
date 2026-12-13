@@ -277,6 +277,84 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
     });
   });
 
+  it('sends the build timings: the summary in the payload, the sidecar through --timings (#402)', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'bugsee-timings-e2e-'));
+    const outDir = join(dir, 'dist');
+    mkdirSync(outDir);
+    const debugId = '3f1d2c4b-8a7e-5d6c-9b0a-1e2f3a4b5c6d';
+    writeFileSync(
+      join(outDir, 'app.js'),
+      `console.log(1)\n;!function(){}();\n//# debugId=${debugId}\n//# sourceMappingURL=app.js.map`,
+    );
+    writeFileSync(join(outDir, 'app.js.map'), `{"version":3,"sources":[],"debugId":"${debugId}"}`);
+    // The fake binary captures the payload AND the timings sidecar while they still exist on disk.
+    const logPath = join(dir, 'cli.log');
+    const cliPath = join(dir, 'fake-bugsee-cli.mjs');
+    writeFileSync(
+      cliPath,
+      `#!/usr/bin/env node\nimport { appendFileSync, readFileSync } from 'node:fs';\n` +
+        `const argv = process.argv.slice(2);\n` +
+        `const read = (flag) => { const at = argv.indexOf(flag); return at === -1 ? undefined : JSON.parse(readFileSync(argv[at + 1], 'utf8')); };\n` +
+        `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv, payload: read('--payload-json'), timings: read('--timings') }) + '\\n');\n`,
+    );
+    chmodSync(cliPath, 0o755);
+    process.env.BUGSEE_CLI_PATH = cliPath;
+
+    const plugin = bugseeVitePlugin({
+      appToken: 'e2e-tok',
+      appVersion: '2.0.0',
+      appBuild: '7',
+      vcs: false,
+    });
+    const hooks = (Array.isArray(plugin) ? plugin[0] : plugin) as unknown as {
+      configResolved: (c: { isProduction: boolean; mode: string }) => void;
+      buildStart: () => void;
+      buildEnd: () => void;
+    };
+    hooks.configResolved({ isProduction: true, mode: 'production' });
+    hooks.buildStart();
+    await new Promise((r) => setTimeout(r, 20));
+    hooks.buildEnd();
+    await writeBundleHook(plugin)({ dir: outDir });
+
+    const lines = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (l) =>
+          JSON.parse(l) as {
+            argv: string[];
+            payload?: { build_metadata?: { timings?: Record<string, number> } };
+            timings?: {
+              schema_version: number;
+              build_started_at_ms: number;
+              wall_clock_ms: number;
+              tasks: Array<{ path: string; category: string; start_ms: number; end_ms: number }>;
+            };
+          },
+      );
+    const register = lines.find((l) => l.argv[0] === 'upload') as (typeof lines)[number];
+    expect(register.argv).toContain('--timings');
+    const sidecar = register.timings;
+    expect(sidecar?.schema_version).toBe(1);
+    // The graph the Rollup hooks observed, then the plugin's own inject/upload phase (complete by registration).
+    expect(sidecar?.tasks.map((t) => [t.path, t.category])).toEqual([
+      ['build:transform', 'transform'],
+      ['bugsee:sourcemaps', 'bugsee'],
+    ]);
+    const [transform, own] = sidecar?.tasks as NonNullable<typeof sidecar>['tasks'];
+    expect(transform?.start_ms).toBe(0);
+    expect(transform?.end_ms).toBeGreaterThanOrEqual(15);
+    expect(own?.start_ms).toBeGreaterThanOrEqual(transform?.end_ms as number);
+    expect(sidecar?.wall_clock_ms).toBe(own?.end_ms);
+    const summary = register.payload?.build_metadata?.timings;
+    expect(summary?.transform_ms).toBe((transform?.end_ms as number) - 0);
+    // the upload is in the sidecar only
+    expect(summary?.bugsee_ms).toBeUndefined();
+    // the summary's total stops where the upload starts; the sidecar's wall clock runs to its end
+    expect(summary?.total_ms).toBe(transform?.end_ms);
+  });
+
   it('runtime: a report stack carries the debugId a bundle registered via _bugseeDebugIds', () => {
     const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
     const prev = g._bugseeDebugIds;

@@ -30,7 +30,8 @@ import {
   collectBuildDependencies as defaultCollectBuildDependencies,
 } from './deps';
 import type { RunFn } from './orchestrate';
-import { BugseeCliError, type EnvRecord, runBugseeCli } from './run-cli';
+import { BugseeCliError, type EnvRecord, failedAfterRegistration, runBugseeCli } from './run-cli';
+import { buildTimingsPayload, type TimedTask } from './timings';
 import type { VcsMetadata } from './vcs';
 
 /**
@@ -139,10 +140,16 @@ export interface RegisterJsBuildOptions {
   projectRoot: string;
   /** VCS metadata the plugin already collected for the source-map upload. */
   vcs?: VcsMetadata;
+  /**
+   * The phases the bundler's hooks observed (timings.ts), complete by the time of registration. Sent as the
+   * `build_metadata.timings` summary plus the `timings.json` sidecar; nothing is sent when no phase of the
+   * build itself was observed.
+   */
+  timings?: readonly TimedTask[];
   dryRun?: boolean;
   failOnError?: boolean;
   onError?: (error: unknown) => void;
-  /** Where a skipped dependency list is explained (a notice, not a failure). Default: a console warning. */
+  /** Where a non-fatal problem is said: a skipped dependency list, a sidecar that failed after the build registered. Default: a console warning. */
   onNotice?: (message: string) => void;
   /** The dependency list; omitted (or `enabled: false`) collects nothing. The plugin entry points resolve it on by default. */
   dependencies?: { enabled: boolean; scope: DependencyScope; maxCount: number };
@@ -203,6 +210,7 @@ export async function registerJsBuild(
       cwd: options.projectRoot,
     });
 
+    const timings = buildTimingsPayload(options.timings ?? []);
     const payload: JsBuildPayload = {
       uuid: deriveBuildUuid(debugIds, {
         packageId,
@@ -219,7 +227,14 @@ export async function registerJsBuild(
         ? { build_configuration: configuration }
         : {}),
       ...(options.vcs !== undefined ? { vcs: options.vcs } : {}),
-      ...(buildMetadata !== undefined ? { build_metadata: buildMetadata } : {}),
+      ...(buildMetadata !== undefined || timings !== undefined
+        ? {
+            build_metadata: {
+              ...buildMetadata,
+              ...(timings !== undefined ? { timings: timings.summary } : {}),
+            },
+          }
+        : {}),
     };
 
     // The CLI takes the payload as a FILE. The token is not in it — it travels in the child's
@@ -228,58 +243,93 @@ export async function registerJsBuild(
     const payloadPath = join(scratch, 'payload.json');
     await writeFile(payloadPath, JSON.stringify(payload));
 
-    const run = options.run ?? runBugseeCli;
-    const base = [
-      'upload',
-      'build',
-      '--payload-json',
-      payloadPath,
-      ...(dryRun ? ['--dry-run'] : []),
-    ];
-    const cli = { token: options.appToken, endpoint: options.endpoint };
-
-    // The dependency list rides the registration, but it is a side feature: whatever goes wrong with it, the
-    // build is still registered, without it.
+    // Sidecars ride the same registration, as `--<name> <file>` arguments appended to the base command.
+    const sidecarArgs: string[] = [];
+    if (timings !== undefined) {
+      const timingsPath = join(scratch, 'timings.json');
+      await writeFile(timingsPath, JSON.stringify(timings.sidecar));
+      sidecarArgs.push('--timings', timingsPath);
+    }
+    // The dependency list is a side feature too: whatever goes wrong collecting or preparing it, the build is
+    // still registered, without it.
     const deps = await collectDeps(options, notice, scratch);
-    if (deps === undefined) {
-      await run(base, cli);
-      return { registered: true, dryRun, payload };
+    let sent: JsBuildPayload = payload;
+    const depsArgs: string[] = [];
+    if (deps !== undefined) {
+      const withDeps: JsBuildPayload = { ...payload, dependencies_summary: deps.summary };
+      try {
+        await writeFile(payloadPath, JSON.stringify(withDeps));
+        sent = withDeps;
+        depsArgs.push('--deps', deps.path);
+      } catch (error) {
+        notice(`dependency list skipped: ${String(error)}`);
+        await writeFile(payloadPath, JSON.stringify(payload));
+      }
     }
-    const withDeps: JsBuildPayload = { ...payload, dependencies_summary: deps.summary };
+
+    const run = options.run ?? runBugseeCli;
+    const cli = { token: options.appToken, endpoint: options.endpoint };
+    const attempt = (sidecars: string[]): Promise<unknown> =>
+      run(
+        [
+          'upload',
+          'build',
+          '--payload-json',
+          payloadPath,
+          ...(dryRun ? ['--dry-run'] : []),
+          ...sidecars,
+        ],
+        {
+          ...cli,
+          // A sidecar can fail after the build registered; the registration line is how that is told (run-cli.ts).
+          ...(sidecars.length > 0 ? { logRegistration: true } : {}),
+        },
+      );
+    /** The build IS registered; only an optional sidecar failed: a notice, never a failed registration, never retried. */
+    const sidecarFailed = (error: unknown, what: string): void => {
+      const reason = (error as BugseeCliError).stderr.trim().split('\n').slice(-3).join(' | ');
+      notice(
+        `the build was registered, but its sidecar upload failed (${String(error)}${reason !== '' ? `: ${reason}` : ''}); the build has no ${what} detail.`,
+      );
+    };
+
     try {
-      await writeFile(payloadPath, JSON.stringify(withDeps));
+      await attempt([...sidecarArgs, ...depsArgs]);
     } catch (error) {
-      // Preparing the list's payload is as much a side feature as collecting it.
-      notice(`dependency list skipped: ${String(error)}`);
-      await writeFile(payloadPath, JSON.stringify(payload));
-      await run(base, cli);
-      return { registered: true, dryRun, payload };
-    }
-    try {
-      await run([...base, '--deps', deps.path], cli);
-      return { registered: true, dryRun, payload: withDeps };
-    } catch (error) {
-      // The list is a side feature, so a failure that may come from it must not cost the registration:
-      //  - a bugsee-cli older than `--deps` (an explicit BUGSEE_CLI_PATH can point at one) rejects the argument;
-      //    clap says so on stderr (the error's message only echoes the argv, which always contains `--deps`);
-      //  - otherwise the CLI registers first and uploads the list second, so a failed list upload exits non-zero
-      //    for a build that IS registered.
-      // Either way register once more without the list; if THAT fails too, it is the registration failing and
-      // its error is the one reported. A timeout is not retried: it would only double the wait.
+      // 1. The CLI registers first and uploads the sidecars second, and prints `build registered` once the POST
+      //    succeeded: with that line the build exists, so a second registration would double it. Notice, no retry.
+      if (sidecarArgs.length + depsArgs.length > 0 && failedAfterRegistration(error)) {
+        sidecarFailed(
+          error,
+          depsArgs.length > 0 ? 'sidecar (timings / dependency list)' : 'timings',
+        );
+        return { registered: true, dryRun, payload: sent };
+      }
+      // 2. A bugsee-cli older than `--deps` (an explicit BUGSEE_CLI_PATH can point at one) rejects the argument
+      //    BEFORE registering anything (clap says so on stderr; the error's message only echoes the argv), so
+      //    registering again without the list is safe and it is the only way to register at all.
       const unsupported =
-        error instanceof BugseeCliError && /unexpected argument.*--deps/i.test(error.stderr);
-      if (!unsupported && /timed out/i.test(String(error))) {
-        throw error;
+        depsArgs.length > 0 &&
+        error instanceof BugseeCliError &&
+        /unexpected argument.*--deps/i.test(error.stderr);
+      if (!unsupported) {
+        throw error; // a failed registration (or a timeout): its error is the one reported
       }
       notice(
-        unsupported
-          ? 'the installed bugsee-cli does not support --deps; registering the build without its dependency list. Update @bugsee/cli.'
-          : `the dependency list could not be uploaded (${String(error)}${error instanceof BugseeCliError ? `: ${error.stderr.trim()}` : ''}); registering the build without it.`,
+        'the installed bugsee-cli does not support --deps; registering the build without its dependency list. Update @bugsee/cli.',
       );
       await writeFile(payloadPath, JSON.stringify(payload));
-      await run(base, cli);
+      try {
+        await attempt(sidecarArgs);
+      } catch (retryError) {
+        if (sidecarArgs.length === 0 || !failedAfterRegistration(retryError)) {
+          throw retryError;
+        }
+        sidecarFailed(retryError, 'timings');
+      }
       return { registered: true, dryRun, payload };
     }
+    return { registered: true, dryRun, payload: sent };
   } catch (error) {
     if (options.failOnError === true) {
       throw error;
