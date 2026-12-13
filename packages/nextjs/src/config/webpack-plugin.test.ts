@@ -301,6 +301,38 @@ describe('createNextWebpackPlugin', () => {
     ]);
     // The server follows the server deletion policy and never registers the build.
     expect(resolved).toMatchObject({ deleteMaps: false, registerBuild: false });
+    // ...and contributes no artifact_size: that number is the BROWSER output.
+    expect((options as { artifactFiles?: string[] }).artifactFiles).toEqual([]);
+  });
+
+  it('measures artifact_size over every file the browser compilation emitted', async () => {
+    const d = deps();
+    const fake = fakeCompiler({ path: p('/out/.next') });
+    createNextWebpackPlugin(context(), 'client', d).apply(fake.compiler);
+    const c = fakeCompilation({
+      'static/chunks/a.js': 'x',
+      'static/chunks/a.js.map': 'm',
+      'static/css/s.css': 'c',
+      'static/..odd.js': 'x', // a name that merely STARTS with two dots is still inside static
+      // The client compilation also writes manifests outside `.next/static`; they are not served.
+      'build-manifest.json': 'x',
+      'server/middleware-build-manifest.js': 'x',
+    });
+    fake.startCompilation(c.compilation);
+    await c.run();
+    await fake.emit(c.compilation);
+    const [, , options] = (d.upload as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      unknown,
+      unknown,
+      { artifactFiles: string[] },
+    ];
+    // Only what was emitted by THIS compilation under `.next/static`; maps are dropped later, by the measurement.
+    expect(options.artifactFiles).toEqual([
+      p('/out/.next/static/chunks/a.js'),
+      p('/out/.next/static/chunks/a.js.map'),
+      p('/out/.next/static/css/s.css'),
+      p('/out/.next/static/..odd.js'),
+    ]);
   });
 
   it('gives the client the client policy: deleted maps, the build registered', async () => {

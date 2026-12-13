@@ -292,6 +292,23 @@ describe('runPostBuild', () => {
     expect(resolved.registerBuild).toBe('release');
   });
 
+  it('measures the BROWSER output for artifact_size, whichever run registers the build', async () => {
+    type Call = [unknown, string, { artifactDir?: string }];
+    const both = deps({
+      [p('/app/.next/static')]: files('client'),
+      [p('/app/.next/server')]: files('server'),
+    });
+    await runPostBuild(context(), metadata, both);
+    const [first, second] = (both.upload as ReturnType<typeof vi.fn>).mock.calls as [Call, Call];
+    // The browser run measures its own directory; the server run is pointed at the browser's, never its own.
+    expect(first[2].artifactDir).toBeUndefined();
+    expect(second[2].artifactDir).toBe(p('/app/.next/static'));
+    const fallback = deps({ [p('/app/.next/server')]: files('s') });
+    await runPostBuild(context(), metadata, fallback);
+    const [call] = (fallback.upload as ReturnType<typeof vi.fn>).mock.calls as [Call];
+    expect(call[2].artifactDir).toBe(p('/app/.next/static'));
+  });
+
   it('stays quiet about shared maps when there are none', async () => {
     const ctx = context();
     await runPostBuild(ctx, metadata, deps({ [p('/app/.next/static')]: files('c') }));

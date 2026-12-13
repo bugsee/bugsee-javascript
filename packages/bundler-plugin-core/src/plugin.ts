@@ -1061,10 +1061,16 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             return;
           }
           const { strayMaps: _stray, ...own } = files;
+          // `artifact_size` sums every output esbuild reports (css, assets too), not only the scripts above.
+          const base = esbuildBase(build.initialOptions);
+          const artifactFiles = Object.keys(result.metafile.outputs).map((file) =>
+            resolve(base, file),
+          );
           await runPluginUpload(forOutput(outDir), outDir, {
             bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
             files: own,
             timer: esbuildTimer,
+            artifactFiles,
           });
         });
       },
