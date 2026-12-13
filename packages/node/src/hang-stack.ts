@@ -30,8 +30,8 @@ export interface HangCrashOptions {
   windowMs: number;
   /**
    * How far back from the profile's end the stall can reach, when that is more than `windowMs`: the block ran on
-   * after the watchdog measured it, and the report is assembled after it ends. Counts the stall, not what came
-   * after.
+   * after the watchdog measured it, and the report is assembled after it ends. Counts back from the profile's end,
+   * so it can reach work that ran after the block as well; what dominates is still the stall.
    */
   lookbackMs?: number;
   /** `AppHang::Fair|Medium|Severe`. */

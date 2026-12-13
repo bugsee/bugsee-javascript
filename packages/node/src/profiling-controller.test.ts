@@ -210,10 +210,10 @@ describe('createProfilingController', () => {
     it('a second hold() within the TTL reuses the held segment instead of collecting an empty one', async () => {
       const now = { t: 0 };
       const { p, c } = mk(now);
-      now.t = 10_000; // the stall began at 5000, inside the segment the profiler began at 0
+      now.t = 10_000; // the stall began at 4000 and was measured at 9000, inside the segment the profiler began at 0
       await c.hold(STALL);
       now.t = 12_999;
-      expect((await c.hold(STALL, 5000))?.profile).toEqual(p.profile);
+      expect((await c.hold(STALL, 4000))?.profile).toEqual(p.profile);
       expect(p.calls.collect).toBe(1);
     });
 
@@ -444,14 +444,58 @@ describe('createProfilingController', () => {
         expect(p.calls.collect).toBe(2);
       });
 
-      it('is reused when it ended exactly when the stall was measured', async () => {
+      it('is not reused when it ended exactly when the stall was measured (that is not after the block)', async () => {
         const now = { t: 0 };
         const { p, c } = mk(now);
         now.t = 600;
         await c.snapshot(now.t);
         now.t = 1300;
         await c.hold(100, 500);
-        expect(p.calls.collect).toBe(1);
+        expect(p.calls.collect).toBe(2);
+      });
+
+      it('is reused when it began between the last heartbeat and the block (it still holds the whole block)', async () => {
+        const now = { t: 0 };
+        const { c, p } = mk(now);
+        now.t = 520; // after the last heartbeat (500); the block began after this collect
+        await c.snapshot(now.t);
+        now.t = 1000; // a collect issued before the block, completing after it
+        await c.snapshot(now.t);
+        now.t = 1300;
+        const held = await c.hold(100, 500);
+        expect(p.calls.collect).toBe(2); // reused, not collected afresh
+        expect(held?.lookbackMs).toBe(480); // [520, 1000]
+      });
+
+      it('is not reused when it began exactly when the stall was measured (that is not before the block)', async () => {
+        const now = { t: 0 };
+        const { c } = mk(now);
+        now.t = 600;
+        await c.snapshot(now.t); // [0, 600]
+        now.t = 1000;
+        await c.snapshot(now.t); // [600, 1000]
+        now.t = 1300;
+        expect(await c.hold(100, 500)).toBeUndefined();
+      });
+
+      it('gives up on a fresh segment that began exactly when the stall was measured', async () => {
+        const now = { t: 0 };
+        const { c } = mk(now);
+        now.t = 600;
+        await c.snapshot(now.t);
+        c.stop();
+        now.t = 1300;
+        expect(await c.hold(100, 500)).toBeUndefined();
+      });
+
+      it('gives up when the segment that held the stall is gone (a fresh one began after the block)', async () => {
+        const now = { t: 0 };
+        const { c } = mk(now);
+        now.t = 700;
+        await c.snapshot(now.t);
+        c.stop(); // forgets the recorded segments
+        now.t = 1300;
+        expect(await c.hold(100, 500)).toBeUndefined(); // the fresh segment began at 700, after the stall was measured (600)
       });
 
       it('is not reused when it began after the stall began (a LATER segment misses the stall)', async () => {
@@ -462,8 +506,9 @@ describe('createProfilingController', () => {
         now.t = 1100;
         await c.snapshot(now.t); // [1000, 1100] does not
         now.t = 1300;
-        await c.hold(100, 500);
+        const held = await c.hold(100, 500);
         expect(p.calls.collect).toBe(2); // reused the first, collected nothing new
+        expect(held?.lookbackMs).toBe(500); // the first segment, [0, 1000]
       });
 
       it('is forgotten once older than the retention window', async () => {

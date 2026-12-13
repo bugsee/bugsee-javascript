@@ -52,11 +52,12 @@ export interface ProfilingController {
   /**
    * Collect the current segment for a HANG report and retain it for a few seconds, so the burst of escalation
    * reports (and the profile.json each bundles) all see the stall. Resolves undefined when there is no profile.
-   * A segment ANYONE collected (a report's snapshot, a rolling tick) that straddles the stall's start and ended
-   * once the stall was measured holds the stall and is reused: the collect restarts the profiler, so collecting
-   * again would yield an empty segment. One that ended earlier, or began after the stall did, is never reused, so
-   * a hang cannot be reported with another one's frames. `startedAt` is the wall-clock time the stall is known to
-   * have begun by (the last heartbeat); default `now - stallMs`, with no measured-time bound.
+   * A segment ANYONE collected (a report's snapshot, a rolling tick) that was running when the stall was measured
+   * holds the stall and is reused: the collect restarts the profiler, so collecting again would yield an empty
+   * segment. One that ended earlier, or began later, is never reused, so a hang cannot be reported with another
+   * one's frames. `startedAt` is the wall-clock time the stall is known to have begun by (the last heartbeat; the
+   * block may start up to one heartbeat later), `startedAt + stallMs` the moment it was measured; default
+   * `now - stallMs`, taken as the measurement time.
    */
   hold(stallMs: number, startedAt?: number): Promise<HeldProfile | undefined>;
   /** Stop the rolling timer and the profiler. */
@@ -81,21 +82,14 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
   // Serialize every collect() so the rolling tick and a report never stop+restart the session at once.
   // profiler.collect() resolves (never rejects), so the chain stays settled.
   let chain: Promise<unknown> = Promise.resolve();
-  const collect = (
-    retain: boolean,
-    startedAt?: number,
-    measuredAt?: number,
-  ): Promise<Segment | undefined> => {
+  const collect = (retain: boolean, measuredAt?: number): Promise<Segment | undefined> => {
     const next = chain.then(async () => {
-      if (startedAt !== undefined) {
-        // A hang's hold(): the segment that straddles the stall's start and ends once the stall was measured
-        // (the loop was still blocked then) holds it, whoever collected it.
+      if (measuredAt !== undefined) {
+        // A hang's hold(): the segment that was running when the stall was measured holds the stall, whoever
+        // collected it. A collect only ever COMPLETES on the main thread, never during the block, so a segment that
+        // began before the measurement began before the block, and one that ended after it ended after the block.
         const seg = recent.find(
-          (r) =>
-            now() - r.at < HOLD_MS &&
-            r.since <= startedAt &&
-            r.at > startedAt &&
-            r.at >= (measuredAt ?? 0),
+          (r) => now() - r.at < HOLD_MS && r.since < measuredAt && r.at > measuredAt,
         );
         if (seg !== undefined) {
           held = seg; // the hang's own bundle snapshot shares it
@@ -153,12 +147,13 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
 
     hold: async (stallMs, startedAt) => {
       const start = startedAt ?? now() - stallMs;
-      const segment = await collect(
-        true,
-        start,
-        startedAt === undefined ? undefined : startedAt + stallMs,
-      );
-      if (segment === undefined) {
+      // The instant the stall was known to be under way. Without the watchdog's own clock, the best that can be said
+      // is that it began `stallMs` ago.
+      const measuredAt = startedAt === undefined ? start : start + stallMs;
+      const segment = await collect(true, measuredAt);
+      // A segment that began after the measurement began after the block: it cannot hold the stall (the one that
+      // did is gone: expired, or dropped by stop()), and counting its frames would blame whatever ran since.
+      if (segment === undefined || (startedAt !== undefined && segment.since >= measuredAt)) {
         return undefined;
       }
       // Counted back from the segment's END (the profile's end), over the part of it the stall can be in.
