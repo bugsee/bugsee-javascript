@@ -9,7 +9,9 @@
     "noUncheckedIndexedAccess": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noImplicitReturns": true
+    "noImplicitReturns": true,
+    "allowUnreachableCode": false,
+    "noFallthroughCasesInSwitch": true
   },
   "include": ["./.nuxt/nuxt.node.d.ts", "nuxt.config.ts", "test/**/*.ts", "vitest.config.ts"],
   "exclude": ["node_modules", ".nuxt/dist", ".output"]

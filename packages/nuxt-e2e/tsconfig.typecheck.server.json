@@ -1,0 +1,11 @@
+{
+  "extends": "./.nuxt/tsconfig.server.json",
+  "include": ["./.nuxt/types/nitro-nuxt.d.ts", "./.nuxt/types/nitro.d.ts", "server/**/*"],
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "allowUnreachableCode": false
+  }
+}
