@@ -83,6 +83,23 @@ describe('resolvePluginOptions', () => {
     expect(resolvePluginOptions({}, { BUGSEE_APP_TOKEN: ' t ' }).appToken).toBe(' t ');
   });
 
+  it('treats a blank endpoint (option or variable) as unset', () => {
+    expect(
+      resolvePluginOptions({ appToken: 't' }, { BUGSEE_ENDPOINT: '  ' }).endpoint,
+    ).toBeUndefined();
+    expect(resolvePluginOptions({ appToken: 't', endpoint: '' }, {}).endpoint).toBeUndefined();
+    expect(resolvePluginOptions({ appToken: 't', endpoint: ' https://x.test ' }, {}).endpoint).toBe(
+      'https://x.test',
+    );
+    // A blank option is no option: the variable still applies, so the baseline lookup and the CLI agree.
+    expect(
+      resolvePluginOptions(
+        { appToken: 't', endpoint: ' ' },
+        { BUGSEE_ENDPOINT: 'https://env.test' },
+      ).endpoint,
+    ).toBe('https://env.test');
+  });
+
   it('uses explicit options, preferring them over env vars', () => {
     const r = resolvePluginOptions(
       { appToken: 'opt-tok', appVersion: '2.0.0', appBuild: '9', endpoint: 'https://opt.test' },
@@ -1065,6 +1082,16 @@ describe('resolvePluginOptions — build registration', () => {
     ).toBe('release');
   });
 
+  it('resolves the size check from the sizeCheck option and BUGSEE_SIZE_CHECK_*, off by default', () => {
+    expect(resolvePluginOptions({ appToken: 't' }, {}).sizeCheck).toEqual({ enabled: false });
+    expect(
+      resolvePluginOptions(
+        { appToken: 't', sizeCheck: { enabled: true, failPercent: 10 } },
+        { BUGSEE_SIZE_CHECK_FAIL_PCT: '99', BUGSEE_SIZE_CHECK_WARNING_BYTES: '5' },
+      ).sizeCheck,
+    ).toEqual({ enabled: true, failPercent: 10, warningBytes: 5 });
+  });
+
   it('carries packageId and NODE_ENV through', () => {
     const resolved = resolvePluginOptions(
       { appToken: 't', packageId: 'com.acme.web' },
@@ -1269,6 +1296,7 @@ describe('runPluginUpload — build registration', () => {
       appBuild: '4',
       endpoint: 'https://e.test',
       setting: 'always',
+      sizeCheck: { enabled: false },
       bundler: { isProduction: true, configuration: 'production' },
       env: { NODE_ENV: 'production' },
       packageId: 'com.acme.web',
@@ -1306,6 +1334,42 @@ describe('runPluginUpload — build registration', () => {
         packageManagerAgent: 'pnpm/9.1.0 npm/? node/v22.0.0',
       }),
     );
+  });
+
+  it('hands registration the files to measure: explicit, else the build own names, else none', async () => {
+    const registerJsBuild = vi.fn(async () => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    const resolved = resolvePluginOptions({ appToken: 't' }, {});
+    const run = (extra: Record<string, unknown>) =>
+      runPluginUpload(resolved, '/out/dist', {
+        uploadSourcemaps: vi.fn(async () => uploaded()),
+        registerJsBuild,
+        resolveVcs: async () => undefined,
+        ...extra,
+      });
+    const lastCall = () =>
+      (registerJsBuild.mock.calls.at(-1) as unknown as [Record<string, unknown>])[0];
+
+    await run({
+      artifactFiles: ['/out/dist/x.js'],
+      ownFiles: ['y.js'],
+      artifactDir: '/out/static',
+    });
+    expect(lastCall().artifactFiles).toEqual(['/out/dist/x.js']);
+    expect(lastCall().artifactDir).toBe('/out/static');
+
+    // The bundler's own names (relative to the output; webpack's `?query` is not on disk).
+    await run({ ownFiles: ['a.js', 'css/b.css?v=1'] });
+    expect(lastCall().artifactFiles).toEqual([
+      resolvePath('/out/dist', 'a.js'),
+      resolvePath('/out/dist', 'css/b.css'),
+    ]);
+    expect(lastCall()).not.toHaveProperty('artifactDir');
+
+    await run({});
+    expect(lastCall()).not.toHaveProperty('artifactFiles');
   });
 
   it('hands the registration the integration`s framework and plugin version, under what the bundler reported', async () => {

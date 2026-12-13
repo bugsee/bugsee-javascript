@@ -224,8 +224,13 @@ export async function runBugseeCli(
   if (options.token !== undefined) {
     childEnv.BUGSEE_APP_TOKEN = options.token;
   }
-  if (options.endpoint !== undefined) {
-    childEnv.BUGSEE_ENDPOINT = options.endpoint;
+  // One endpoint for the CLI and for the plugin's own baseline lookup (which trims, and treats blank as the default):
+  // padded is trimmed, blank (an explicit one, or the inherited variable) is removed rather than passed on.
+  const endpoint = (options.endpoint ?? childEnv.BUGSEE_ENDPOINT)?.trim();
+  if (endpoint === undefined || endpoint === '') {
+    delete childEnv.BUGSEE_ENDPOINT;
+  } else {
+    childEnv.BUGSEE_ENDPOINT = endpoint;
   }
   if (options.logRegistration === true) {
     const filter = childEnv.RUST_LOG;

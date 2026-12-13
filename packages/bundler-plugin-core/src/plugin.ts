@@ -1184,8 +1184,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           await runPluginUpload(forOutput(outDir), outDir, {
             bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
             files: own,
-            timer: esbuildTimer,
             artifactFiles,
+            timer: esbuildTimer,
           });
         });
       },

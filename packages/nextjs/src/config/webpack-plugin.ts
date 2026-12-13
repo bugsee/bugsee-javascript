@@ -582,7 +582,6 @@ export function createNextWebpackPlugin(
                 }
               : {}),
             files,
-            timer,
             // `artifact_size` is the BROWSER output: what is served from `.next/static`. The client compilation also
             // writes manifests into `.next` and `.next/server`; those are not served, so not counted (the same set
             // Turbopack's walk of `.next/static` measures). The server compilation registers only as a fallback (no
@@ -591,9 +590,12 @@ export function createNextWebpackPlugin(
               kind === 'client'
                 ? emitted.filter((path) => {
                     const rel = relative(resolve(outDir, 'static'), path);
-                    return !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+                    return (
+                      rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+                    );
                   })
                 : [],
+            timer,
           });
           if (result?.build?.registered === true && context.noRegistrationMarker !== true) {
             await mark(distDirOf(kind, outDir), context.buildNonce);

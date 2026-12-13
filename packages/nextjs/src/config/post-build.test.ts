@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { BuildTimer } from '@bugsee/bundler-plugin-core';
+import { BuildTimer, SizeCheckError } from '@bugsee/bundler-plugin-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { BuildFiles } from './build-files';
 import type { BugseeNextContext } from './context';
@@ -384,6 +384,139 @@ describe('runPostBuild: containment', () => {
     await expect(runPostBuild(context({ failOnError: true }), metadata, d)).rejects.toThrow(
       'disk on fire',
     );
+  });
+
+  it('rethrows a size-check FAIL even without failOnError, and reports nothing as skipped', async () => {
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    const onError = vi.fn();
+    const d = {
+      ...deps({ [p('/app/.next/static')]: files('client') }),
+      upload: vi.fn(async () => Promise.reject(fail)),
+    };
+    await expect(runPostBuild(context({ onError }), metadata, d)).rejects.toBe(fail);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a size-check FAIL from the browser run still lets the server run finish, then rethrows it', async () => {
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    const upload = vi.fn(async (_r: unknown, dir: string) =>
+      dir === p('/app/.next/static')
+        ? Promise.reject(fail)
+        : ({ build: { registered: false } } as never),
+    );
+    const d = {
+      ...deps({
+        [p('/app/.next/static')]: files('client'),
+        [p('/app/.next/server')]: files('server'),
+      }),
+      upload,
+    };
+    await expect(runPostBuild(context(), metadata, d)).rejects.toBe(fail);
+    expect(upload).toHaveBeenCalledTimes(2);
+    // The build was registered by the browser run: the server run must not register it again.
+    expect((upload.mock.calls[1] as unknown as [{ registerBuild: unknown }])[0].registerBuild).toBe(
+      false,
+    );
+  });
+
+  it('a size-check FAIL wins over an ordinary failure of the server run, and carries whether the build registered', async () => {
+    const fail = new SizeCheckError(
+      'Bugsee size check: grew',
+      { outcome: 'fail', deltaBytes: 1, deltaPercent: 1 },
+      false,
+    );
+    const upload = vi.fn(async (_r: unknown, dir: string) =>
+      dir === p('/app/.next/static') ? Promise.reject(fail) : Promise.reject(new Error('disk')),
+    );
+    const d = {
+      ...deps({
+        [p('/app/.next/static')]: files('client'),
+        [p('/app/.next/server')]: files('server'),
+      }),
+      upload,
+    };
+    const onError = vi.fn();
+    await expect(runPostBuild(context({ onError }), metadata, d)).rejects.toBe(fail);
+    // The server failure is not lost behind the verdict.
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'disk' }));
+    // The browser registration failed, so the server run registers the build instead, without judging the size again.
+    expect((upload.mock.calls[1] as unknown as [{ sizeCheck?: unknown }])[0].sizeCheck).toEqual({
+      enabled: false,
+    });
+    expect(
+      (upload.mock.calls[1] as unknown as [{ registerBuild?: unknown }])[0].registerBuild,
+    ).toBe('release');
+  });
+
+  it('a server-run failure without a size-check FAIL is contained as before', async () => {
+    const onError = vi.fn();
+    const d = {
+      ...deps({
+        [p('/app/.next/static')]: files('client'),
+        [p('/app/.next/server')]: files('server'),
+      }),
+      upload: vi.fn(async (_r: unknown, dir: string) =>
+        dir === p('/app/.next/server')
+          ? Promise.reject(new Error('disk'))
+          : ({ build: { registered: true } } as never),
+      ),
+    };
+    await expect(runPostBuild(context({ onError }), metadata, d)).resolves.toBeUndefined();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'disk' }));
+  });
+
+  it('a throwing onError cannot replace the held size-check FAIL', async () => {
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    const onError = vi.fn(() => {
+      throw new Error('reporter broke');
+    });
+    const d = {
+      ...deps({
+        [p('/app/.next/static')]: files('client'),
+        [p('/app/.next/server')]: files('server'),
+      }),
+      upload: vi.fn(async (_r: unknown, dir: string) =>
+        dir === p('/app/.next/static') ? Promise.reject(fail) : Promise.reject(new Error('disk')),
+      ),
+    };
+    await expect(runPostBuild(context({ onError }), metadata, d)).rejects.toBe(fail);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('warns on the console about a server failure behind a size-check FAIL when there is no onError', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    const d = {
+      ...deps({
+        [p('/app/.next/static')]: files('client'),
+        [p('/app/.next/server')]: files('server'),
+      }),
+      upload: vi.fn(async (_r: unknown, dir: string) =>
+        dir === p('/app/.next/static') ? Promise.reject(fail) : Promise.reject(new Error('disk')),
+      ),
+    };
+    try {
+      await expect(runPostBuild(context(), metadata, d)).rejects.toBe(fail);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('disk'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('an unreadable bundle on disk does not fail the build', async () => {

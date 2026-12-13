@@ -74,6 +74,8 @@ export {
   type RegisterJsBuildOptions,
   type RegisterJsBuildResult,
   registerJsBuild,
+  SizeCheckError,
+  type SizeCheckReport,
 } from './register-build';
 export {
   type BugseePluginOptions,
@@ -97,6 +99,14 @@ export {
   type SpawnResult,
   spawnProcess,
 } from './run-cli';
+export {
+  evaluateSizeCheck,
+  type ResolvedSizeCheck,
+  resolveSizeCheck,
+  type SizeCheckOptions,
+  type SizeCheckResult,
+  type SizeCheckThresholds,
+} from './size-check';
 export {
   findIntegrityMismatches,
   findSriProtectedScripts,

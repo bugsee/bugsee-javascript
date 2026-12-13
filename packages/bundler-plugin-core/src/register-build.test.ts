@@ -10,6 +10,7 @@ import {
   type RegisterJsBuildOptions,
   registerJsBuild,
   resolveRegistration,
+  SizeCheckError,
 } from './register-build';
 import { BugseeCliError, type RunBugseeCliOptions } from './run-cli';
 
@@ -1028,6 +1029,590 @@ describe('registerJsBuild', () => {
     for (const path of seen) {
       await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
     }
+  });
+
+  describe('size check (#405)', () => {
+    const baseline = {
+      kind: 'baseline',
+      baseline: { artifactSize: 1000, version: '1.3.0', build: '41' },
+    } as const;
+    const sizeBase = (over: Partial<RegisterJsBuildOptions> = {}): RegisterJsBuildOptions =>
+      base({
+        measureArtifactSize: async () => 1100,
+        sizeCheck: { enabled: true, warningPercent: 5, failPercent: 20 },
+        fetchBaseline: vi.fn(async () => baseline),
+        onNotice: vi.fn(),
+        ...over,
+      });
+
+    it('does nothing at all when off: no lookup, no notice, no field', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ sizeCheck: { enabled: false, failPercent: 1 }, fetchBaseline, onNotice }),
+      );
+      expect(fetchBaseline).not.toHaveBeenCalled();
+      expect(onNotice).not.toHaveBeenCalled();
+      expect(result).not.toHaveProperty('sizeCheck');
+      expect(calls).toHaveLength(1);
+    });
+
+    it('does nothing when no sizeCheck is given', async () => {
+      const result = await registerJsBuild(base());
+      expect(result).not.toHaveProperty('sizeCheck');
+    });
+
+    it('looks up the lineup it registers, with the endpoint and token', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      await registerJsBuild(sizeBase({ fetchBaseline, endpoint: 'https://api.x.test' }));
+      expect(fetchBaseline).toHaveBeenCalledWith('https://api.x.test', 'tok', {
+        packageId: '@acme/web-app',
+        buildConfiguration: 'production',
+      });
+    });
+
+    it('looks the baseline up BEFORE registering, so a build is never its own baseline', async () => {
+      const order: string[] = [];
+      await registerJsBuild(
+        sizeBase({
+          fetchBaseline: async () => {
+            order.push('baseline');
+            return baseline;
+          },
+          run: async (args) => {
+            // The CLI also answers the build_metadata machine label; only `upload build` is the registration.
+            if (args[0] === 'upload' && args[1] === 'build') {
+              order.push('register');
+            }
+            return { code: 0, stdout: '', stderr: '' };
+          },
+        }),
+      );
+      expect(order).toEqual(['baseline', 'register']);
+    });
+
+    it('looks the baseline up at the collector the CLI registers with: the option, else the process BUGSEE_ENDPOINT', async () => {
+      const seen: Array<string | undefined> = [];
+      const fetchBaseline = async (endpoint: string | undefined) => {
+        seen.push(endpoint);
+        return baseline;
+      };
+      const saved = process.env.BUGSEE_ENDPOINT;
+      try {
+        // `env` is the NODE_ENV input; the CLI inherits `process.env`, so that is where the variable is read.
+        process.env.BUGSEE_ENDPOINT = 'https://env.test';
+        await registerJsBuild(sizeBase({ fetchBaseline, endpoint: 'https://opt.test' }));
+        await registerJsBuild(sizeBase({ fetchBaseline, endpoint: undefined }));
+        delete process.env.BUGSEE_ENDPOINT;
+        await registerJsBuild(sizeBase({ fetchBaseline, endpoint: undefined }));
+      } finally {
+        if (saved === undefined) {
+          delete process.env.BUGSEE_ENDPOINT;
+        } else {
+          process.env.BUGSEE_ENDPOINT = saved;
+        }
+      }
+      expect(seen).toEqual(['https://opt.test', 'https://env.test', undefined]);
+    });
+
+    describe('the verdict is still given when a sidecar failed after the build registered', () => {
+      const REGISTERED_THEN_503 = 'INFO build registered id=1\nERROR PUT failed: 503';
+      const collection = {
+        schema_version: 1,
+        truncated: false,
+        collection_config: { scope: 'runtime', include_selected_reason: false, max_count: 5000 },
+      } as const;
+      const deps = {
+        dependencies: { enabled: true, scope: 'runtime', maxCount: 5000 } as const,
+        collectDependencies: async () => ({
+          collected: true as const,
+          lockfile: '/proj/yarn.lock',
+          payload: {
+            sidecar: { ...collection, dependencies: [] },
+            summary: {
+              total: 0,
+              direct: 0,
+              transitive: 0,
+              by_type: { library: 0, project: 0, file: 0 },
+              truncated: false,
+              collected_at: '2026-01-01T00:00:00.000Z',
+              collection_config: collection.collection_config,
+            },
+          },
+        }),
+      };
+      const probe = (args: string[]) =>
+        args[0] === 'build-env' ? { code: 0, stdout: '', stderr: '' } : undefined;
+
+      it('a FAIL still rejects after a timings upload that failed once registered', async () => {
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          const answered = probe(args);
+          if (answered !== undefined) {
+            return answered;
+          }
+          throw new BugseeCliError('failed (exit 30)', 30, REGISTERED_THEN_503);
+        };
+        await expect(
+          registerJsBuild(
+            sizeBase({ run, timings: phases, measureArtifactSize: async () => 1300 }),
+          ),
+        ).rejects.toBeInstanceOf(SizeCheckError);
+      });
+
+      it('a WARN is still printed', async () => {
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          const answered = probe(args);
+          if (answered !== undefined) {
+            return answered;
+          }
+          throw new BugseeCliError('failed (exit 30)', 30, REGISTERED_THEN_503);
+        };
+        const onNotice = vi.fn();
+        const result = await registerJsBuild(
+          sizeBase({ run, timings: phases, onNotice, measureArtifactSize: async () => 1100 }),
+        );
+        expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('exceeds warning threshold'));
+        expect(result).toMatchObject({ registered: true, sizeCheck: { status: 'warn' } });
+      });
+
+      it('after the retry without --deps (an older CLI), a FAIL still rejects', async () => {
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          const answered = probe(args);
+          if (answered !== undefined) {
+            return answered;
+          }
+          if (args.includes('--deps')) {
+            throw new BugseeCliError(
+              'failed (exit 2)',
+              2,
+              "error: unexpected argument '--deps' found",
+            );
+          }
+          return { code: 0, stdout: '', stderr: '' };
+        };
+        await expect(
+          registerJsBuild(sizeBase({ run, ...deps, measureArtifactSize: async () => 1300 })),
+        ).rejects.toBeInstanceOf(SizeCheckError);
+      });
+
+      it('after the retry whose own sidecar failed once registered, a FAIL still rejects', async () => {
+        const run: RegisterJsBuildOptions['run'] = async (args) => {
+          const answered = probe(args);
+          if (answered !== undefined) {
+            return answered;
+          }
+          if (args.includes('--deps')) {
+            throw new BugseeCliError(
+              'failed (exit 2)',
+              2,
+              "error: unexpected argument '--deps' found",
+            );
+          }
+          throw new BugseeCliError('failed (exit 30)', 30, REGISTERED_THEN_503);
+        };
+        await expect(
+          registerJsBuild(
+            sizeBase({ run, ...deps, timings: phases, measureArtifactSize: async () => 1300 }),
+          ),
+        ).rejects.toBeInstanceOf(SizeCheckError);
+      });
+    });
+
+    it('a pass is silent and reports the measurement', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ measureArtifactSize: async () => 1010, onNotice }),
+      );
+      expect(onNotice).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        registered: true,
+        sizeCheck: { status: 'pass', message: expect.stringContaining('1000 B → 1010 B') },
+      });
+    });
+
+    it('a warn prints the message once and the build still registers', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ measureArtifactSize: async () => 1100, onNotice }),
+      );
+      expect(onNotice).toHaveBeenCalledTimes(1);
+      expect(onNotice).toHaveBeenCalledWith(
+        'Bugsee size check: 1000 B → 1.1 KB (+10%, +100 B) vs version 1.3.0 (41) — exceeds warning threshold 5%',
+      );
+      expect(result).toMatchObject({ registered: true, sizeCheck: { status: 'warn' } });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('a fail rejects with the message — AFTER registering, and without failOnError', async () => {
+      const failure = registerJsBuild(sizeBase({ measureArtifactSize: async () => 1300 }));
+      await expect(failure).rejects.toBeInstanceOf(SizeCheckError);
+      await expect(failure).rejects.toThrow(
+        'Bugsee size check: 1000 B → 1.3 KB (+30%, +300 B) vs version 1.3.0 (41) — exceeds fail threshold 20%',
+      );
+      // The build exists on the dashboard: the gate fails the BUILD, it does not hide the build.
+      expect(calls).toHaveLength(1);
+    });
+
+    it('with failOnError, a FAIL verdict outranks the registration error, and a pass lets that error through', async () => {
+      const run = async () => {
+        throw new Error('cli down');
+      };
+      await expect(
+        registerJsBuild(
+          sizeBase({ failOnError: true, measureArtifactSize: async () => 1300, run }),
+        ),
+      ).rejects.toBeInstanceOf(SizeCheckError);
+      await expect(
+        registerJsBuild(
+          sizeBase({ failOnError: true, measureArtifactSize: async () => 1010, run }),
+        ),
+      ).rejects.toThrow('cli down');
+    });
+
+    it('with failOnError, a malformed baseline body (the server was reached) is a notice and a skip, not a failure', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({
+          failOnError: true,
+          onNotice,
+          fetchBaseline: async () => ({ kind: 'error', error: 'bad body', malformed: true }),
+        }),
+      );
+      expect(result).toMatchObject({
+        registered: true,
+        sizeCheck: { status: 'skipped', reason: 'lookup-failed' },
+      });
+      expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('bad body'));
+    });
+
+    it('with failOnError, a failed lookup does not replace a failed registration error', async () => {
+      await expect(
+        registerJsBuild(
+          sizeBase({
+            failOnError: true,
+            fetchBaseline: async () => ({ kind: 'error', error: 'ECONNREFUSED' }),
+            run: async () => {
+              throw new Error('cli down');
+            },
+          }),
+        ),
+      ).rejects.toThrow('cli down');
+    });
+
+    it('with failOnError, the registration error is still reported when a FAIL outranks it', async () => {
+      const onError = vi.fn();
+      await expect(
+        registerJsBuild(
+          sizeBase({
+            failOnError: true,
+            onError,
+            measureArtifactSize: async () => 1300,
+            run: async () => {
+              throw new Error('cli down');
+            },
+          }),
+        ),
+      ).rejects.toMatchObject({ name: 'BugseeSizeCheckError', registered: false });
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'cli down' }));
+    });
+
+    it('a fail still fails when the registration itself failed and was contained', async () => {
+      const onError = vi.fn();
+      await expect(
+        registerJsBuild(
+          sizeBase({
+            measureArtifactSize: async () => 1300,
+            onError,
+            run: async () => {
+              throw new Error('cli down');
+            },
+          }),
+        ),
+      ).rejects.toBeInstanceOf(SizeCheckError);
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('a throwing onError cannot replace the FAIL verdict (either path)', async () => {
+      const onError = vi.fn(() => {
+        throw new Error('reporter broke');
+      });
+      const run = async () => {
+        throw new Error('cli down');
+      };
+      await expect(
+        registerJsBuild(sizeBase({ measureArtifactSize: async () => 1300, onError, run })),
+      ).rejects.toBeInstanceOf(SizeCheckError);
+      await expect(
+        registerJsBuild(
+          sizeBase({ failOnError: true, measureArtifactSize: async () => 1300, onError, run }),
+        ),
+      ).rejects.toBeInstanceOf(SizeCheckError);
+      expect(onError).toHaveBeenCalledTimes(2);
+      // What is reported is the registration failure, not the verdict.
+      expect(onError).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: 'cli down' }));
+      expect(onError).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: 'cli down' }));
+    });
+
+    it('contains a lookup that rejects with an unprintable value', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({
+          onNotice,
+          fetchBaseline: async () => {
+            throw { toString: null };
+          },
+        }),
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(calls).toHaveLength(1);
+      expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('[unprintable object]'));
+    });
+
+    it('the default onError survives an unprintable registration error', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const result = await registerJsBuild(
+          sizeBase({
+            run: async () => {
+              throw { toString: null };
+            },
+          }),
+        );
+        expect(result).toMatchObject({ registered: false, reason: 'failed' });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('[unprintable object]'));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('carries the evaluation on the error', async () => {
+      const error = (await registerJsBuild(
+        sizeBase({ measureArtifactSize: async () => 1300 }),
+      ).catch((e: unknown) => e)) as SizeCheckError;
+      expect(error.name).toBe('BugseeSizeCheckError');
+      expect(error.result).toMatchObject({ outcome: 'fail', deltaBytes: 300 });
+    });
+
+    it('says on the verdict whether the build got registered', async () => {
+      const ok = (await registerJsBuild(sizeBase({ measureArtifactSize: async () => 1300 })).catch(
+        (e: unknown) => e,
+      )) as SizeCheckError;
+      expect(ok.registered).toBe(true);
+      const failed = (await registerJsBuild(
+        sizeBase({
+          measureArtifactSize: async () => 1300,
+          onError: vi.fn(),
+          run: async () => {
+            throw new Error('cli down');
+          },
+        }),
+      ).catch((e: unknown) => e)) as SizeCheckError;
+      expect(failed.registered).toBe(false);
+    });
+
+    it('with no baseline yet (the first build) it skips, silently', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ fetchBaseline: async () => ({ kind: 'none' }), onNotice }),
+      );
+      expect(onNotice).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        registered: true,
+        sizeCheck: { status: 'skipped', reason: 'no-baseline' },
+      });
+    });
+
+    it('with the server unreachable it warns, skips and never fails the build', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({
+          fetchBaseline: async () => ({ kind: 'error', error: 'ECONNREFUSED' }),
+          onNotice,
+          measureArtifactSize: async () => 9_999_999,
+        }),
+      );
+      expect(onNotice).toHaveBeenCalledWith(
+        'size check skipped: the baseline lookup failed (ECONNREFUSED)',
+      );
+      expect(result).toMatchObject({
+        registered: true,
+        sizeCheck: { status: 'skipped', reason: 'lookup-failed' },
+      });
+    });
+
+    it('a lookup that throws is a skipped check, and the build is still registered', async () => {
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({
+          fetchBaseline: () => {
+            throw new Error('boom');
+          },
+          onNotice,
+        }),
+      );
+      expect(result).toMatchObject({
+        registered: true,
+        sizeCheck: { status: 'skipped', reason: 'lookup-failed' },
+      });
+      expect(onNotice).toHaveBeenCalledWith(
+        expect.stringContaining('the baseline lookup failed (Error: boom)'),
+      );
+      expect(calls).toHaveLength(1);
+    });
+
+    it('with the server unreachable and failOnError it fails, AFTER registering', async () => {
+      await expect(
+        registerJsBuild(
+          sizeBase({
+            failOnError: true,
+            fetchBaseline: async () => ({ kind: 'error', error: 'ECONNREFUSED' }),
+          }),
+        ),
+      ).rejects.toThrow('size check baseline lookup failed (ECONNREFUSED)');
+      expect(calls).toHaveLength(1);
+    });
+
+    it('failOnError does not turn a first build (no baseline) into a failure', async () => {
+      const result = await registerJsBuild(
+        sizeBase({ failOnError: true, fetchBaseline: async () => ({ kind: 'none' }) }),
+      );
+      expect(result).toMatchObject({ registered: true });
+    });
+
+    it('tells the user about a malformed threshold, before comparing with the rest', async () => {
+      const onNotice = vi.fn();
+      await registerJsBuild(
+        sizeBase({
+          sizeCheck: {
+            enabled: true,
+            failPercent: 20,
+            invalid: ['ignoring X=1..0: not a finite number'],
+          },
+          measureArtifactSize: async () => 1010,
+          onNotice,
+        }),
+      );
+      expect(onNotice).toHaveBeenCalledTimes(1);
+      expect(onNotice).toHaveBeenCalledWith('ignoring X=1..0: not a finite number');
+    });
+
+    it('says nothing about a malformed setting while the check is off', async () => {
+      const onNotice = vi.fn();
+      await registerJsBuild(
+        sizeBase({ sizeCheck: { enabled: false, invalid: ['ignoring X'] }, onNotice }),
+      );
+      expect(onNotice).not.toHaveBeenCalled();
+    });
+
+    it('treats thresholds that are all off (0, negative, NaN) as no threshold: no lookup, even with failOnError', async () => {
+      const fetchBaseline = vi.fn(async () => ({ kind: 'error' as const, error: 'down' }));
+      const result = await registerJsBuild(
+        sizeBase({
+          failOnError: true,
+          sizeCheck: { enabled: true, failBytes: 0, warningPercent: -1, failPercent: Number.NaN },
+          fetchBaseline,
+        }),
+      );
+      expect(fetchBaseline).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ registered: true, sizeCheck: { reason: 'no-threshold' } });
+    });
+
+    it('says so when it is enabled with no threshold, and does not look anything up', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ sizeCheck: { enabled: true }, fetchBaseline, onNotice }),
+      );
+      expect(fetchBaseline).not.toHaveBeenCalled();
+      expect(onNotice).toHaveBeenCalledWith(
+        'size check is enabled but no threshold is set (warningPercent, failPercent, warningBytes, failBytes); skipping',
+      );
+      expect(result).toMatchObject({ sizeCheck: { status: 'skipped', reason: 'no-threshold' } });
+    });
+
+    it('skips, saying why, when there is no package_id to look the lineup up by', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ findPackageName: async () => undefined, fetchBaseline, onNotice }),
+      );
+      expect(fetchBaseline).not.toHaveBeenCalled();
+      expect(onNotice).toHaveBeenCalledWith(
+        'size check skipped: no package_id (set `packageId`, or give the project a package.json name)',
+      );
+      expect(result).toMatchObject({ sizeCheck: { status: 'skipped', reason: 'no-package-id' } });
+    });
+
+    it('skips, saying why, when nothing was measured', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(
+        sizeBase({ measureArtifactSize: async () => undefined, fetchBaseline, onNotice }),
+      );
+      expect(fetchBaseline).not.toHaveBeenCalled();
+      expect(onNotice).toHaveBeenCalledWith('size check skipped: no output was measured');
+      expect(result).toMatchObject({
+        sizeCheck: { status: 'skipped', reason: 'no-artifact-size' },
+      });
+    });
+
+    it('does no network on a dry run, and says so', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      const onNotice = vi.fn();
+      const result = await registerJsBuild(sizeBase({ dryRun: true, fetchBaseline, onNotice }));
+      expect(fetchBaseline).not.toHaveBeenCalled();
+      expect(onNotice).toHaveBeenCalledWith('size check skipped: dry run');
+      expect(result).toMatchObject({ sizeCheck: { status: 'skipped', reason: 'dry-run' } });
+    });
+
+    it('is not evaluated for a build that is not registered', async () => {
+      const fetchBaseline = vi.fn(async () => baseline);
+      const result = await registerJsBuild(
+        sizeBase({ bundler: { isProduction: false }, fetchBaseline }),
+      );
+      expect(result).toEqual({ registered: false, reason: 'not-release' });
+      expect(fetchBaseline).not.toHaveBeenCalled();
+    });
+
+    it('a throwing notice sink never fails a warn', async () => {
+      const onNotice = vi.fn(() => {
+        throw new Error('logger broke');
+      });
+      await expect(
+        registerJsBuild(sizeBase({ measureArtifactSize: async () => 1100, onNotice })),
+      ).resolves.toMatchObject({ registered: true, sizeCheck: { status: 'warn' } });
+    });
+
+    it('prints notices with the plugin prefix on the console by default', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        await registerJsBuild(
+          sizeBase({ onNotice: undefined, measureArtifactSize: async () => 1100 }),
+        );
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^\[bugsee\] Bugsee size check: /));
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('looks up over the real fetch when none is injected', async () => {
+      const real = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            result: { build: { artifact_size: 1000, version: '1', build: '2' } },
+          }),
+        ),
+      );
+      try {
+        const result = await registerJsBuild(
+          sizeBase({ fetchBaseline: undefined, measureArtifactSize: async () => 1010 }),
+        );
+        expect(result).toMatchObject({ sizeCheck: { status: 'pass' } });
+        expect(String(real.mock.calls[0]?.[0])).toContain('/v2/apps/tok/builds/baseline?');
+      } finally {
+        real.mockRestore();
+      }
+    });
   });
 
   describe('build_metadata', () => {

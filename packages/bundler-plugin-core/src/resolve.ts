@@ -39,6 +39,7 @@ import {
   resolveRegistration,
 } from './register-build';
 import type { EnvRecord } from './run-cli';
+import { type ResolvedSizeCheck, resolveSizeCheck, type SizeCheckOptions } from './size-check';
 import { cutAtQuery } from './stamp-files';
 import { BuildTimer } from './timings';
 import { resolveVcsMetadata as defaultResolveVcsMetadata, type VcsMetadata } from './vcs';
@@ -153,6 +154,121 @@ export interface BugseePluginOptions {
    * under devDependencies; those apps want `'all'` until packages are matched against the bundle itself.
    */
   dependencies?: boolean | BuildDependenciesOptions;
+
+  /**
+   * Warn or FAIL the build when its `artifact_size` grew past a threshold against the previous build of the same
+   * `package_id` + `build_configuration` (#405). Off by default. The same options and `BUGSEE_SIZE_CHECK_*`
+   * variables as the Android Gradle plugin and the iOS tools
+an;
+option;
+wins;
+over;
+its;
+variable.
+   *
+   * - `enabled` (`BUGSEE_SIZE_CHECK_ENABLED`)
+: master
+switch. Default `false`.
+* - `warningPercent` / `failPercent` (`BUGSEE_SIZE_CHECK_WARNING_PCT` / `_FAIL_PCT`): growth in percent.
+   * - `warningBytes` / `failBytes` (`BUGSEE_SIZE_CHECK_WARNING_BYTES` / `_FAIL_BYTES`): growth in bytes.
+   *
+   * Each gate is independent and `0`/unset disables it. FAIL
+if either fail
+gate;
+is;
+reached,
+else WARN
+if either
+   * warning gate
+is;
+a;
+build;
+that;
+did;
+not;
+grow;
+never;
+triggers;
+anything.A;
+warning;
+is;
+printed;
+a;
+FAIL;
+rejects;
+the * bundler;
+build;
+with the message (the build is registered first, so it still shows on the dashboard).
+   *
+   * A
+build;
+that;
+registers;
+several;
+outputs;
+into;
+one;
+lineup (a Vite client + SSR pair, a webpack multi-compiler)
+   * compares
+each;
+output;
+with the one
+registered;
+before;
+it, so;
+gate;
+only;
+one;
+of;
+them (`registerBuild: false` on
+   * the others). A
+re - run;
+of;
+the;
+very;
+same;
+failed;
+build;
+finds;
+it;
+already;
+registered;
+and;
+compares;
+with itself.
+   *
+   * Runs wherever
+the;
+build;
+is;
+registered(see`registerBuild`);
+and;
+compares;
+what;
+registration;
+measured, so;
+a * development;
+build, a;
+dry;
+run, a;
+first;
+build (no baseline yet)
+and;
+an;
+unreachable;
+server;
+all;
+just;
+skip.Only * `failOnError: true`;
+turns;
+an;
+unreachable;
+server;
+into;
+a;
+failure.
+   */
+  sizeCheck?: SizeCheckOptions;
   /**
    * The build's `package_id`. Default: the `name` of the nearest package.json at or above the build
    * output (or {@link BugseePluginOptions.projectRoot}), scope included.
@@ -273,6 +389,8 @@ export interface ResolvedPluginOptions {
   onNotice: ((message: string) => void) | undefined;
   /** Which builds register. Default `'release'`. */
   registerBuild: RegisterBuildSetting;
+  /** The size-check gate, options over `BUGSEE_SIZE_CHECK_*` over off. */
+  sizeCheck: ResolvedSizeCheck;
   /** Explicit `package_id`; `undefined` means "the nearest package.json". */
   packageId: string | undefined;
   /** The dependency list sent with the registration. */
@@ -327,10 +445,15 @@ export function resolveIdentity(
   };
 }
 
-/** Merge plugin options with env vars, apply defaults, and decide whether the plugin is active. */
 /** In-flight uploads, keyed by output directory. Entries are removed as each run settles. */
 const runsByDir = new Map<string, Promise<PluginRunResult | undefined>>();
 
+function blankToUndefined(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed === '' ? undefined : trimmed;
+}
+
+/** Merge plugin options with env vars, apply defaults, and decide whether the plugin is active. */
 export function resolvePluginOptions(
   options: BugseePluginOptions,
   env: EnvRecord,
@@ -345,7 +468,7 @@ export function resolvePluginOptions(
     enabled: !options.disabled && appToken !== '',
     appToken,
     ...resolveIdentity(options, env, undefined, deps),
-    endpoint: options.endpoint ?? env.BUGSEE_ENDPOINT,
+    endpoint: blankToUndefined(options.endpoint) ?? blankToUndefined(env.BUGSEE_ENDPOINT),
     deleteMaps: options.deleteMaps ?? true,
     dryRun: options.dryRun ?? false,
     stripSourcesContent: options.stripSourcesContent ?? false,
@@ -360,6 +483,7 @@ export function resolvePluginOptions(
     onNotice: options.onNotice,
     registerBuild:
       options.registerBuild ?? registerBuildFromEnv(env.BUGSEE_REGISTER_BUILD) ?? 'release',
+    sizeCheck: resolveSizeCheck(options.sizeCheck, env),
     packageId: options.packageId,
     dependencies: resolveDependencies(options.dependencies, env),
     packageManagerAgent: env.npm_config_user_agent,
@@ -543,11 +667,11 @@ async function runPluginUploadInner(
   }
   const uploadSourcemaps = deps.uploadSourcemaps ?? defaultUploadSourcemaps;
   const registerJsBuild = deps.registerJsBuild ?? defaultRegisterJsBuild;
-  const timer = deps.timer ?? new BuildTimer();
   // What `artifact_size` sums: the build's own files when the bundler names them (never a sibling's, never the
   // rest of a shared directory), otherwise everything under the output directory.
   const artifactFiles =
     deps.artifactFiles ?? deps.ownFiles?.map((name) => resolvePath(outDir, cutAtQuery(name)));
+  const timer = deps.timer ?? new BuildTimer();
   const run = collectVcs(resolved, deps.resolveVcs).then(async (vcs): Promise<PluginRunResult> => {
     // `finally`: a failed upload (failOnError) still ends the phase, so a joiner or a retry sees it closed.
     const upload: UploadSourcemapsResult =
@@ -652,6 +776,7 @@ async function runPluginUploadInner(
           appBuild: resolved.appBuild,
           endpoint: resolved.endpoint,
           setting: resolved.registerBuild,
+          sizeCheck: resolved.sizeCheck,
           // The integration's plugin version sits under what the bundler hook reported; its framework sits over it.
           bundler: {
             ...(resolved.pluginVersion !== undefined

@@ -69,7 +69,7 @@ export default defineNuxtConfig({
 });
 ```
 
-Presets that package the output in their own `compiled` hook (for example `azure-functions` zips it) run before this step, so their archive holds the unstamped bundles and the maps. A failed upload is reported and does not fail the build unless `failOnError: true`.
+Presets that package the output in their own `compiled` hook (for example `azure-functions` zips it) run before this step, so their archive holds the unstamped bundles and the maps. A failed upload is reported and does not fail the build unless `failOnError: true`; the one exception is a size-check FAIL (`sizeCheck` / `BUGSEE_SIZE_CHECK_*`), which always does.
 
 ## Links
 
