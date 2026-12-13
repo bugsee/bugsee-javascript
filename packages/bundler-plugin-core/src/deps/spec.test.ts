@@ -10,6 +10,7 @@ import {
   parseNpmAlias,
   posixDir,
   redactUrl,
+  shareableUrl,
 } from './spec';
 
 describe('expandBraces', () => {
@@ -97,6 +98,40 @@ const REDACTION_VECTORS: ReadonlyArray<readonly [string, string | undefined]> = 
   ],
   ['localhost:8080?t=1', 'localhost:8080'],
 ];
+
+describe('shareableUrl: the privacy rule (a local path or file: url is never emitted)', () => {
+  it.each([
+    ['https://tok@github.com/org/repo.git', 'https://github.com/org/repo.git'],
+    ['github:acme/lib#v1', 'github:acme/lib'],
+    ['git@github.com:org/repo.git', 'ssh://github.com/org/repo.git'],
+    ['host/org/repo', 'host/org/repo'],
+  ])('keeps the redacted %s', (raw, want) => {
+    expect(shareableUrl(raw)).toBe(want);
+  });
+
+  it.each([
+    'git+file:///Users/alice/src/fork.git',
+    'file:///home/alice/x',
+    'FILE:../pkg',
+    'x+file://u:p@host/x',
+    'file:../pkg',
+    '/Users/alice/pkg',
+    './pkg',
+    '../pkg',
+    '.\\pkg',
+    '..\\pkg',
+    '~/pkg',
+    '~',
+    'C:/Users/alice/pkg',
+    'C:\\Users\\alice',
+  ])('drops %s', (raw) => {
+    expect(shareableUrl(raw)).toBeUndefined();
+  });
+
+  it('drops what redactUrl omits', () => {
+    expect(shareableUrl('https://host/org/pkg@1.0.git')).toBeUndefined();
+  });
+});
 
 describe('redactUrl: the spec conformance vectors', () => {
   it.each(REDACTION_VECTORS)('%s', (input, output) => {

@@ -8,7 +8,7 @@
 //   - One entry per resolved package: the same package at two versions is two entries.
 //   - Direct entries first, then transitives, each sorted: a truncated list keeps the most important part.
 import type { EdgeKind, LockNode, Manifest, NodeKind, ParsedLockfile } from './model';
-import { gitCommit, redactUrl } from './spec';
+import { gitCommit, redactUrl, shareableUrl } from './spec';
 
 export type DependencyScope = 'runtime' | 'all';
 
@@ -209,7 +209,8 @@ export function collectDependencies(
       }
     }
     // A git source's URL is sent without its fragment, so the commit it pins moves into `version`.
-    const gitUrl = node.kind === 'git' && node.url !== undefined ? redactUrl(node.url) : undefined;
+    const gitUrl =
+      node.kind === 'git' && node.url !== undefined ? shareableUrl(node.url) : undefined;
     const version =
       node.kind === 'git' && node.url !== undefined
         ? (gitCommit(node.url) ?? node.version)

@@ -219,8 +219,10 @@ Chosen by reading the consumers, not by analogy with Maven:
 - `type`: registry packages are `library`; workspace packages and `link:`/`portal:` are `project` (no version); `file:`,
   tarball and `exec:` are `file`; git dependencies are `library` without an ecosystem (OSV cannot resolve them), with a
   sanitised `url` (the bugsee-cli `sanitize_dep_url` rule: userinfo up to the LAST `@`, query and fragment dropped, scp-style
-  `git@host:org/repo` as `ssh://host/org/repo`, the url omitted when it cannot be parsed safely) and the pinned commit, which
-  the url no longer carries, in `version`.
+  `git@host:org/repo` as `ssh://host/org/repo`, the url omitted when it cannot be parsed safely; the rule is the final one of bugsee/specs `sdk/build-info/dependencies.md`,
+  its 66 vectors pinned in `spec.test.ts`) and the pinned commit, which the url no longer carries, in `version`. The url of a
+  local-path or `file:` / `*+file:` source is never sent (it would carry the developer's user name): the entry is kept,
+  its `url` key dropped (`shareableUrl`).
 - `scope` on a direct entry is the manifest section (`dependencies`, `optionalDependencies`, `peerDependencies`,
   `devDependencies`); transitives carry none. When a name sits in several sections: dependencies > optional > peer > dev.
 - Scope option: `runtime` (default: dependencies, optional, and peers the lockfile resolved) or `all` (adds dev).

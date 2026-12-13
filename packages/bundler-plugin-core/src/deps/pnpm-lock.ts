@@ -19,7 +19,7 @@ import {
   type NodeKind,
   type ParsedLockfile,
 } from './model';
-import { posixDir, redactUrl } from './spec';
+import { posixDir, shareableUrl } from './spec';
 
 type Rec = Record<string, unknown>;
 
@@ -257,7 +257,7 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
       // a URL sanitised
       (source
         ? (nameHint ??
-          (/^[a-z][a-z0-9+.-]*:/i.test(ref) ? (redactUrl(ref) ?? 'unknown') : 'unknown'))
+          (/^[a-z][a-z0-9+.-]*:/i.test(ref) ? (shareableUrl(ref) ?? 'unknown') : 'unknown'))
         : ref);
     const version = str(meta.version) ?? (source ? undefined : stripSuffix(ref));
     const kind: NodeKind = source ? kindOfSource(ref, resolution) : 'registry';

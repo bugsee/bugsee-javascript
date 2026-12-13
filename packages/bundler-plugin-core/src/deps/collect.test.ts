@@ -292,6 +292,35 @@ describe('collectDependencies', () => {
     expect(JSON.stringify(entries)).not.toMatch(/ss@|token|u:p/);
   });
 
+  it("never sends the url of a local-path or file: git source (it would carry the developer's user name)", () => {
+    const l = lock({
+      a: {
+        name: 'a',
+        version: '1.0.0',
+        kind: 'git',
+        url: 'git+file:///Users/alice/src/fork.git#0123456789abcdef0123456789abcdef01234567',
+      },
+      b: { name: 'b', version: '1.0.0', kind: 'git', url: 'file:///home/alice/b' },
+      c: { name: 'c', version: '1.0.0', kind: 'git', url: '/Users/alice/c' },
+      d: { name: 'd', version: '1.0.0', kind: 'git', url: 'C:/Users/alice/d' },
+      e: { name: 'e', version: '1.0.0', kind: 'git', url: 'https://h/o/e.git' },
+    });
+    const { entries } = collectDependencies(
+      l,
+      '',
+      { dependencies: { a: '1', b: '1', c: '1', d: '1', e: '1' } },
+      RUNTIME,
+    );
+    const by = Object.fromEntries(entries.map((e) => [e.name, e]));
+    for (const name of ['a', 'b', 'c', 'd']) {
+      expect(by[name], name).toBeDefined();
+      expect(by[name], name).not.toHaveProperty('url');
+    }
+    expect(by.a?.version).toBe('0123456789abcdef0123456789abcdef01234567'); // the entry and its commit are kept
+    expect(by.e).toMatchObject({ url: 'https://h/o/e.git' });
+    expect(JSON.stringify(entries)).not.toMatch(/alice/);
+  });
+
   it('two git revisions of one name get distinct ids that never carry a raw lockfile key', () => {
     const l = lock(
       {

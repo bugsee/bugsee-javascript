@@ -51,6 +51,24 @@ export function redactUrl(raw: string): string | undefined {
   return out === undefined || out === '' || /%(?:25)*40/i.test(out) ? undefined : out;
 }
 
+/**
+ * The privacy rule on top of {@link redactUrl} (kept out of it so its conformance vectors stay): a producer MUST NOT
+ * emit the url of a source that is a local path or a `file:` / `*+file:` URL (`git+file:///Users/alice/src/fork.git`
+ * would send the user name). The entry stays; only its `url` key is dropped. Use this wherever a url is EMITTED.
+ */
+export function shareableUrl(raw: string): string | undefined {
+  const url = redactUrl(raw);
+  if (url === undefined) {
+    return undefined;
+  }
+  const isLocal =
+    url.startsWith('/') ||
+    url === '~' ||
+    /^(?:\.{1,2}[/\\]|~\/|[A-Za-z]:[/\\])/.test(url) ||
+    /^(?:[A-Za-z][A-Za-z0-9+.-]*\+)?file:/i.test(url);
+  return isLocal ? undefined : url;
+}
+
 function redactClassified(text: string): string | undefined {
   // 1. URL: what precedes the first `://` is a whole scheme
   const sep = text.indexOf('://');
