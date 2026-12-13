@@ -27,6 +27,7 @@ import {
   DEFAULT_DEPENDENCIES_SCOPE,
   type DependencyScope,
 } from './deps';
+import { discardForcedMaps } from './forced-maps';
 import {
   uploadSourcemaps as defaultUploadSourcemaps,
   type UploadSourcemapsResult,
@@ -570,8 +571,33 @@ export async function runPluginUpload(
     group.add(mine);
     ownersByDir.set(key, group);
   }
+  // Source maps the PLUGIN turned on are its own temporary files (forced-maps.ts): after the attempt, whatever its
+  // outcome (a failed upload under `failOnError: false`, a throw under `failOnError: true`), none may stay in the output.
+  const discard = async (uploaded: boolean): Promise<void> => {
+    if (deps.forcedMaps !== true || deps.registerOnly === true) {
+      return;
+    }
+    await discardForcedMaps({
+      outDir,
+      uploaded,
+      deleteMaps: resolved.deleteMaps,
+      dryRun: resolved.dryRun,
+      failOnError: resolved.failOnError,
+      notice: notify(resolved),
+      ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+      ...(deps.files !== undefined ? { files: deps.files } : {}),
+      ...(deps.files === undefined && deps.ownFiles !== undefined
+        ? { ownFiles: deps.ownFiles }
+        : {}),
+    });
+  };
+  let result: PluginRunResult | undefined;
   try {
-    return await runPluginUploadInner(resolved, outDir, deps, mine);
+    result = await runPluginUploadInner(resolved, outDir, deps, mine);
+  } catch (error) {
+    // the upload failure is the one to report: a failed cleanup must not replace it
+    await discard(false).catch(() => undefined);
+    throw error;
   } finally {
     if (mine !== undefined) {
       const group = ownersByDir.get(key);
@@ -581,6 +607,8 @@ export async function runPluginUpload(
       }
     }
   }
+  await discard(result?.uploaded === true);
+  return result;
 }
 
 async function runPluginUploadInner(
@@ -637,6 +665,11 @@ async function runPluginUploadInner(
       maps: readonly string[];
       stylesheetMaps?: readonly string[];
     };
+    /**
+     * The plugin itself turned this output's source maps on (the user's config had them off): they are its
+     * temporary files, removed after the upload attempt whatever its outcome (forced-maps.ts).
+     */
+    forcedMaps?: boolean;
     /** Absolute paths of every file this build emitted, for `artifact_size`; else `ownFiles`, else the whole directory. */
     artifactFiles?: readonly string[];
     /** Measure this directory for `artifact_size` instead of `outDir` (Next: the server run registers the browser size). */

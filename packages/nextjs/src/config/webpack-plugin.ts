@@ -15,8 +15,10 @@ import {
   type AssetStore,
   BuildTimer,
   cutAtQuery,
+  type PluginRunResult,
   type ResolvedPluginOptions,
   runPluginUpload,
+  SizeCheckError,
   stampAssets,
 } from '@bugsee/bundler-plugin-core';
 import { type BuildFiles, partitionBuildFiles, readTail } from './build-files';
@@ -25,6 +27,13 @@ import { FALLBACK_SRI_NOTICE, sriManifestNear } from './sri';
 import { markRegistered } from './webpack-registration';
 
 /** Which of Next's three webpack compilations a plugin instance serves. */
+/**
+ * The warning for browser maps Bugsee turned on and then had to remove because they never reached Bugsee: the build
+ * ships without them (they were public), so its browser stack traces cannot be symbolicated.
+ */
+export const UNSYMBOLICATED_NOTICE = (kind: string): string =>
+  `the ${kind} source maps were not uploaded and have been removed (Bugsee turned them on only to upload them); stack traces for this build won't be symbolicated.`;
+
 export type NextCompilationKind = 'client' | 'server' | 'edge';
 
 /** The slice of a webpack compilation the stamp and the file list read and write. */
@@ -88,7 +97,7 @@ export interface WebpackPluginDeps {
   /** The end of a file as text (default: reads the last 16 KiB). */
   tail?: (path: string) => Promise<string>;
   /** Delete a file (default `fs.unlink`; a file that is already gone is fine). */
-  remove?: (path: string) => Promise<void>;
+  remove?: (path: string) => Promise<boolean | undefined>;
   /** Leave the "this build was registered" marker in a build's `distDir` (default: writes the file). */
   markRegistered?: (distDir: string, nonce?: string) => Promise<void>;
 }
@@ -113,14 +122,16 @@ interface InBuildStamp {
 /** Stands in for each leading `../` of an asset name inside the staging directory. */
 const UP = '__bugsee_up__';
 
-/** Delete a file; one that is already gone is not an error. */
-export async function removeFile(path: string): Promise<void> {
+/** Delete a file; one that is already gone is not an error. Whether it was there (`false`: it was already gone). */
+export async function removeFile(path: string): Promise<boolean> {
   try {
     await unlink(path);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw error;
     }
+    return false;
   }
 }
 
@@ -412,10 +423,14 @@ export function createNextWebpackPlugin(
         // console warning); only `failOnError` rethrows the first. A throwing `onError` aborts like the core's own
         // does. Not on a dry run, which deletes nothing (as the core's own upload never does).
         const wouldDiscard = kind === 'client' && context.forcedMaps === true;
-        const discardForcedMaps = async (): Promise<{ removed: boolean; failed: boolean }> => {
+        const discardForcedMaps = async (): Promise<{
+          removed: boolean;
+          failed: boolean;
+          count: number;
+        }> => {
           // Not on a dry run, and not with `deleteMaps: false` (an explicit "keep", as the core's own upload honours).
           if (!wouldDiscard || resolved.dryRun || resolved.deleteMaps === false) {
-            return { removed: false, failed: false };
+            return { removed: false, failed: false, count: 0 };
           }
           const failures: unknown[] = [];
           const owned = new Set([
@@ -423,9 +438,13 @@ export function createNextWebpackPlugin(
             ...files.stylesheetMaps,
             ...emitted.filter((path) => path.endsWith('.map')),
           ]);
+          let present = 0;
           for (const map of owned) {
             try {
-              await remove(map);
+              // (a remover that does not say counts as having removed it; only `false` is "already gone")
+              if ((await remove(map)) !== false) {
+                present += 1;
+              }
             } catch (error) {
               failures.push(error);
             }
@@ -442,7 +461,7 @@ export function createNextWebpackPlugin(
                 ))
             )(error);
           }
-          return { removed: failures.length === 0, failed: failures.length > 0 };
+          return { removed: failures.length === 0, failed: failures.length > 0, count: present };
         };
         if (state.abandoned === true) {
           await discardForcedMaps();
@@ -562,8 +581,9 @@ export function createNextWebpackPlugin(
         // The maps Bugsee itself turned on are public in `.next/static`: when the upload is not confirmed (or
         // throws), they must not be left there. Not with `deleteMaps: false`, which is an explicit "keep them".
         const unconfirmed = wouldDiscard && resolved.deleteMaps !== false;
+        let result: PluginRunResult | undefined;
         try {
-          const result = await upload(forKind, outDir, {
+          result = await upload(forKind, outDir, {
             bundler: {
               isProduction: true,
               configuration: 'production',
@@ -605,14 +625,21 @@ export function createNextWebpackPlugin(
           }
         } catch (error) {
           if (unconfirmed) {
-            await discardForcedMaps().catch(() => undefined); // the upload failure is the one to report
+            // the upload failure is the one to report
+            const { count } = await discardForcedMaps().catch(() => ({ count: 0 }));
+            if (count > 0 && !(error instanceof SizeCheckError)) {
+              context.say(UNSYMBOLICATED_NOTICE(kind));
+            }
           }
           throw error;
         }
         // Whatever is still on disk (an upload that failed, or a map that was never keyed and so was kept) goes;
         // maps a confirmed upload deleted are already gone (removal tolerates ENOENT).
         if (unconfirmed) {
-          await discardForcedMaps();
+          const { count } = await discardForcedMaps();
+          if (result?.uploaded !== true && count > 0) {
+            context.say(UNSYMBOLICATED_NOTICE(kind));
+          }
         }
       });
     },

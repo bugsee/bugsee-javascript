@@ -1,0 +1,130 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type BugseePluginOptions, resolvePluginOptions, runPluginUpload } from './resolve';
+
+// The whole run, both outcomes, over a real directory: the maps the plugin turned on (`forcedMaps`) are gone
+// afterwards whether the upload worked or not; maps the user enabled are left exactly as they were.
+let dir: string;
+const map = (name: string) => join(dir, 'assets', name);
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-run-'));
+  mkdirSync(join(dir, 'assets'));
+  writeFileSync(map('a.js.map'), '{}');
+  writeFileSync(map('a.css.map'), '{}');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const noRegister = {
+  resolveVcs: async (): Promise<undefined> => undefined,
+  registerJsBuild: vi.fn(async () => undefined) as never,
+};
+
+const go = async (
+  outcome: 'uploaded' | 'not-uploaded' | 'throws',
+  deps: {
+    forcedMaps?: boolean;
+    ownFiles?: string[];
+    files?: { scripts: string[]; maps: string[]; stylesheetMaps?: string[] };
+  } = { forcedMaps: true },
+  options: BugseePluginOptions = {},
+) => {
+  const notices: string[] = [];
+  const resolved = resolvePluginOptions(
+    { appToken: 't', onNotice: (m) => notices.push(m), onError: () => undefined, ...options },
+    {},
+  );
+  const uploadSourcemaps = vi.fn(async () => {
+    if (outcome === 'throws') {
+      throw new Error('upload exploded');
+    }
+    // A confirmed upload deleted the keyed script map itself; the stylesheet map is what is left over.
+    if (outcome === 'uploaded') {
+      rmSync(map('a.js.map'));
+    }
+    return { injected: true, uploaded: outcome === 'uploaded', deletedMaps: [] };
+  });
+  const result = runPluginUpload(resolved, dir, { uploadSourcemaps, ...noRegister, ...deps });
+  return { result, notices, uploadSourcemaps };
+};
+
+describe('runPluginUpload and the maps the plugin turned on', () => {
+  it('upload succeeded: nothing of the forced maps is left, and no warning', async () => {
+    const { result, notices } = await go('uploaded');
+    await result;
+    expect(existsSync(map('a.js.map'))).toBe(false);
+    expect(existsSync(map('a.css.map'))).toBe(false);
+    expect(notices).toEqual([]);
+  });
+
+  it('upload failed (contained, failOnError off): the maps are removed and the build is said not to be symbolicated', async () => {
+    const { result, notices } = await go('not-uploaded');
+    await result;
+    expect(existsSync(map('a.js.map'))).toBe(false);
+    expect(existsSync(map('a.css.map'))).toBe(false);
+    expect(notices.join('\n')).toContain("won't be symbolicated");
+  });
+
+  it('upload threw under failOnError: the maps are removed and the upload failure is what is thrown', async () => {
+    const { result } = await go('throws', { forcedMaps: true }, { failOnError: true });
+    await expect(result).rejects.toThrow('upload exploded');
+    expect(existsSync(map('a.js.map'))).toBe(false);
+  });
+
+  it('a failed removal does not replace the upload failure', async () => {
+    const { result } = await go(
+      'throws',
+      { forcedMaps: true, files: { scripts: [], maps: [join(dir, 'assets')] } },
+      { failOnError: true },
+    );
+    // unlinking a directory fails (EISDIR / EPERM): the cleanup error is dropped, the upload failure stands
+    await expect(result).rejects.toThrow('upload exploded');
+  });
+
+  it('maps the user enabled are untouched, whatever the outcome', async () => {
+    for (const outcome of ['not-uploaded', 'uploaded'] as const) {
+      writeFileSync(map('a.js.map'), '{}');
+      const { result, notices } = await go(outcome, {});
+      await result;
+      expect(existsSync(map('a.css.map'))).toBe(true);
+      expect(notices).toEqual([]);
+    }
+  });
+
+  it('only this output’s files when it names them (a sibling output keeps its maps)', async () => {
+    const { result } = await go('not-uploaded', {
+      forcedMaps: true,
+      ownFiles: ['assets/a.js.map'],
+    });
+    await result;
+    expect(existsSync(map('a.js.map'))).toBe(false);
+    expect(existsSync(map('a.css.map'))).toBe(true);
+  });
+
+  it('exactly the caller-named files (esbuild)', async () => {
+    const { result } = await go('not-uploaded', {
+      forcedMaps: true,
+      files: { scripts: [], maps: [map('a.js.map')], stylesheetMaps: [map('a.css.map')] },
+    });
+    await result;
+    expect(existsSync(map('a.js.map'))).toBe(false);
+    expect(existsSync(map('a.css.map'))).toBe(false);
+  });
+
+  it('a dry run and deleteMaps: false keep them, and say so', async () => {
+    for (const options of [{ dryRun: true }, { deleteMaps: false }]) {
+      writeFileSync(map('a.js.map'), '{}');
+      const { result, notices } = await go('not-uploaded', { forcedMaps: true }, options);
+      await result;
+      expect(existsSync(map('a.js.map'))).toBe(true);
+      expect(notices.join('\n')).toMatch(/dry run|deleteMaps: false/);
+    }
+  });
+
+  it('a register-only run touches no map', async () => {
+    const { result } = await go('not-uploaded', { forcedMaps: true, registerOnly: true } as never);
+    await result;
+    expect(existsSync(map('a.js.map'))).toBe(true);
+  });
+});

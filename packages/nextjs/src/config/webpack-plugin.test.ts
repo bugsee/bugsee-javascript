@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { SizeCheckError } from '@bugsee/bundler-plugin-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { BugseeNextContext } from './context';
@@ -897,31 +898,66 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
 
   it('after a CONFIRMED upload it still removes a forced map that was kept on disk (an unkeyed, restored one)', async () => {
     const d = deps({ upload: vi.fn(async () => ({ uploaded: true }) as never) });
-    await run('client', context({}, { forcedMaps: true }), d);
+    const confirmedCtx = context({}, { forcedMaps: true });
+    await run('client', confirmedCtx, d);
     expect(d.upload).toHaveBeenCalledTimes(1);
+    expect(confirmedCtx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
     // the sweep tolerates what the upload already deleted (removeFile ignores ENOENT) and takes what is left
     expect(d.remove).toHaveBeenCalledWith(p('/out/.next/static/a.js.map'));
   });
 
+  it('says nothing about symbolication when a size-check FAIL follows the upload', async () => {
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    const d = deps({ upload: vi.fn(async () => Promise.reject(fail)) });
+    const ctx = context({}, { forcedMaps: true });
+    await expect(run('client', ctx, d)).rejects.toBe(fail);
+    expect(d.remove).toHaveBeenCalled();
+    expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+  });
+
+  it('says nothing about symbolication when the maps were already gone (a confirmed upload deleted them)', async () => {
+    const d = deps({
+      upload: vi.fn(async () => {
+        throw new Error('registration broke');
+      }),
+      remove: vi.fn(async () => false),
+    });
+    const ctx = context({}, { forcedMaps: true });
+    await expect(run('client', ctx, d)).rejects.toThrow('registration broke');
+    expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+  });
+
   it('deletes them when the upload ran but was NOT confirmed (contained failure), and when it throws', async () => {
     const unconfirmed = deps(); // resolves undefined: nothing confirmed
-    await run('client', context({}, { forcedMaps: true }), unconfirmed);
+    const unconfirmedCtx = context({}, { forcedMaps: true });
+    await run('client', unconfirmedCtx, unconfirmed);
+    expect(unconfirmedCtx.say).toHaveBeenCalledWith(
+      expect.stringContaining("won't be symbolicated"),
+    );
     expect(unconfirmed.remove).toHaveBeenCalledWith(p('/out/.next/static/a.js.map'));
     expect(unconfirmed.remove).toHaveBeenCalledWith(p('/out/.next/static/a.css.map'));
 
     const notUploaded = deps({ upload: vi.fn(async () => ({ uploaded: false }) as never) });
-    await run('client', context({}, { forcedMaps: true }), notUploaded);
+    const notUploadedCtx = context({}, { forcedMaps: true });
+    await run('client', notUploadedCtx, notUploaded);
     expect(notUploaded.remove).toHaveBeenCalledTimes(2);
+    expect(notUploadedCtx.say).toHaveBeenCalledWith(
+      expect.stringContaining("won't be symbolicated"),
+    );
 
     const throwing = deps({
       upload: vi.fn(async () => {
         throw new Error('upload broke');
       }),
     });
-    await expect(run('client', context({}, { forcedMaps: true }), throwing)).rejects.toThrow(
-      'upload broke',
-    );
+    const throwingCtx = context({}, { forcedMaps: true });
+    await expect(run('client', throwingCtx, throwing)).rejects.toThrow('upload broke');
     expect(throwing.remove).toHaveBeenCalledTimes(2);
+    expect(throwingCtx.say).toHaveBeenCalledWith(expect.stringContaining("won't be symbolicated"));
   });
 
   it('keeps them with deleteMaps: false, on a dry run, when the app asked for them, and on a server compilation', async () => {
@@ -1129,8 +1165,9 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
 
   it('tries every removal, then reports each failure (partial removal is reported, not hidden)', async () => {
     const onError = vi.fn();
-    const remove = vi.fn(async (path: string) => {
+    const remove = vi.fn(async (path: string): Promise<boolean | undefined> => {
       if (path.endsWith('a.js.map')) throw new Error(`EPERM ${path}`);
+      return undefined;
     });
     const ctx = context({ onError }, { sri: true, forcedMaps: true });
     await run('client', ctx, deps({ stamp: failing(), remove }));
@@ -1284,9 +1321,9 @@ describe('removeFile', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bugsee-rmf-'));
     try {
       writeFileSync(join(dir, 'a.map'), 'm');
-      await removeFile(join(dir, 'a.map'));
+      await expect(removeFile(join(dir, 'a.map'))).resolves.toBe(true);
       expect(existsSync(join(dir, 'a.map'))).toBe(false);
-      await expect(removeFile(join(dir, 'gone.map'))).resolves.toBeUndefined();
+      await expect(removeFile(join(dir, 'gone.map'))).resolves.toBe(false);
       mkdirSync(join(dir, 'd'));
       await expect(removeFile(join(dir, 'd'))).rejects.toThrow();
     } finally {

@@ -1,0 +1,235 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { UnpluginOptions } from 'unplugin';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BugseePluginOptions } from './resolve';
+
+// Source maps the plugin turns on are its own temporary files (forced-maps.ts). Here: which builds the bundler
+// hooks flag as `forcedMaps` (only the maps the plugin enabled, never the user's), and that an output nothing will
+// upload has them removed. The upload itself is stubbed; plugin.real-build.test.ts and resolve.forced-maps.test.ts
+// cover the removal through the real run.
+const { uploadSpy } = vi.hoisted(() => ({
+  uploadSpy: vi.fn(async (_resolved: unknown, _outDir: string, _deps?: unknown) => undefined),
+}));
+vi.mock('./resolve', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./resolve')>()),
+  runPluginUpload: uploadSpy,
+}));
+const { stampSpy } = vi.hoisted(() => ({
+  stampSpy: vi.fn(async (_store: unknown, _options?: unknown) => ({ stamped: [] as string[] })),
+}));
+vi.mock('./stamp-assets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./stamp-assets')>()),
+  stampAssets: stampSpy,
+}));
+
+const { bugseeUnpluginFactory } = await import('./plugin');
+const make = (options?: BugseePluginOptions, framework = 'vite'): UnpluginOptions =>
+  bugseeUnpluginFactory({ appToken: 'tok', ...options }, { framework } as never) as UnpluginOptions;
+
+const forcedOf = (call = 0): unknown =>
+  (uploadSpy.mock.calls[call]?.[2] as { forcedMaps?: boolean } | undefined)?.forcedMaps;
+
+type ViteConfig = {
+  build?: { sourcemap?: unknown };
+  environments?: Record<string, { build?: { sourcemap?: unknown } }>;
+};
+type WriteCtx = { environment?: { name?: string; config?: { consumer?: string } } };
+const vite = (plugin: UnpluginOptions) =>
+  plugin.vite as unknown as {
+    config: (c: ViteConfig) => unknown;
+    writeBundle: (this: WriteCtx | undefined, o: object, b?: object) => Promise<void>;
+    generateBundle: {
+      handler: (o: object, b: object, w?: boolean) => Promise<void>;
+    };
+  };
+
+beforeEach(() => {
+  uploadSpy.mockClear();
+  stampSpy.mockReset();
+  stampSpy.mockImplementation(async () => ({ stamped: [] }));
+});
+
+describe('Vite: the upload is told whether the plugin turned the maps on', () => {
+  const build = async (config: ViteConfig, environment?: string) => {
+    const plugin = make();
+    vite(plugin).config(config);
+    await vite(plugin).writeBundle.call(
+      environment === undefined ? undefined : { environment: { name: environment } },
+      { dir: '/out' },
+    );
+  };
+
+  it('forced when build.sourcemap was unset', async () => {
+    await build({});
+    expect(forcedOf()).toBe(true);
+  });
+
+  it('forced when build.sourcemap was false', async () => {
+    await build({ build: { sourcemap: false } });
+    expect(forcedOf()).toBe(true);
+  });
+
+  it.each([
+    true,
+    'hidden',
+    'inline',
+  ])('NOT forced when the user set build.sourcemap: %s', async (value) => {
+    await build({ build: { sourcemap: value } });
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('forced for an environment pinned to false (Astro client), the root being the users own', async () => {
+    await build(
+      { build: { sourcemap: true }, environments: { client: { build: { sourcemap: false } } } },
+      'client',
+    );
+    expect(forcedOf()).toBe(true);
+  });
+
+  it('NOT forced for a sibling environment that inherits the user root map', async () => {
+    await build(
+      { build: { sourcemap: true }, environments: { client: { build: { sourcemap: false } } } },
+      'ssr',
+    );
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('NOT forced for an environment that sets its own map while the root was forced', async () => {
+    await build({ environments: { ssr: { build: { sourcemap: 'hidden' } } } }, 'ssr');
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('forced for an environment that inherits the forced root', async () => {
+    await build({ environments: { ssr: { build: { sourcemap: 'hidden' } } } }, 'client');
+    expect(forcedOf()).toBe(true);
+  });
+
+  it('a disabled plugin forces nothing', async () => {
+    const plugin = make({ disabled: true });
+    vite(plugin).config({});
+    await vite(plugin).writeBundle.call(undefined, { dir: '/out' });
+    expect(forcedOf()).toBeUndefined();
+  });
+});
+
+describe('Vite: an output nothing will upload loses the maps the plugin turned on', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-plugin-'));
+    mkdirSync(join(dir, 'assets'));
+    writeFileSync(join(dir, 'assets/a.js.map'), '{}');
+    writeFileSync(join(dir, 'assets/other.js.map'), '{}'); // not in the bundle: not this build's
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const abandon = async (config: ViteConfig, options?: BugseePluginOptions) => {
+    stampSpy.mockImplementation(async () => {
+      throw Object.assign(new Error('map is unreachable'), { unreachableMap: true });
+    });
+    const notices: string[] = [];
+    const plugin = make({ onNotice: (m) => notices.push(m), onError: () => undefined, ...options });
+    vite(plugin).config(config);
+    const bundle = { 'assets/a.js': {}, 'assets/a.js.map': {} };
+    const output = { dir };
+    await vite(plugin).generateBundle.handler(output, bundle, true);
+    await vite(plugin).writeBundle.call(undefined, output, bundle);
+    return notices;
+  };
+
+  it('removes the build’s own forced map and says the build is not symbolicated', async () => {
+    const notices = await abandon({});
+    expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(false);
+    expect(existsSync(join(dir, 'assets/other.js.map'))).toBe(true);
+    expect(notices.join('\n')).toContain("won't be symbolicated");
+    expect(uploadSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a map the user enabled', async () => {
+    await abandon({ build: { sourcemap: true } });
+    expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);
+  });
+
+  it('keeps the maps with deleteMaps: false', async () => {
+    await abandon({}, { deleteMaps: false });
+    expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);
+  });
+});
+
+describe('esbuild: the upload is told whether the plugin turned the maps on', () => {
+  const run = async (initialOptions: Record<string, unknown>, result: object) => {
+    const ends: Array<(r: object) => Promise<void>> = [];
+    const plugin = make({}, 'esbuild');
+    const hooks = plugin.esbuild as unknown as {
+      config: (o: object) => void;
+      setup: (b: object) => void;
+    };
+    hooks.config(initialOptions);
+    hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+    await ends[0]?.(result);
+  };
+  const outputs = (...files: string[]) => ({
+    errors: [],
+    metafile: { outputs: Object.fromEntries(files.map((f) => [f, {}])) },
+  });
+
+  it('forced when the plugin set sourcemap itself', async () => {
+    await run({ outdir: 'dist' }, outputs('dist/a.js', 'dist/a.js.map'));
+    expect(forcedOf()).toBe(true);
+  });
+
+  it.each([
+    'external',
+    'linked',
+    true,
+    false,
+  ])('NOT forced when the user set sourcemap: %s', async (value) => {
+    await run({ outdir: 'dist', sourcemap: value }, outputs('dist/a.js', 'dist/a.js.map'));
+    expect(forcedOf()).toBeUndefined();
+  });
+
+  it('removes forced maps whose bundle the CLI cannot stamp (outExtension), under their own notice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
+    try {
+      mkdirSync(join(dir, 'dist'));
+      writeFileSync(join(dir, 'dist/a.bundle.jsx.map'), '{}');
+      const notices: string[] = [];
+      const plugin = make({ onNotice: (m) => notices.push(m) }, 'esbuild');
+      const ends: Array<(r: object) => Promise<void>> = [];
+      const initialOptions = { outdir: 'dist', absWorkingDir: dir };
+      const hooks = plugin.esbuild as unknown as {
+        config: (o: object) => void;
+        setup: (b: object) => void;
+      };
+      hooks.config(initialOptions);
+      hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+      await ends[0]?.(outputs('dist/a.bundle.jsx', 'dist/a.bundle.jsx.map'));
+      expect(existsSync(resolve(dir, 'dist/a.bundle.jsx.map'))).toBe(false);
+      expect(notices.join('\n')).toContain("won't be symbolicated");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps stray maps the user asked for', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
+    try {
+      mkdirSync(join(dir, 'dist'));
+      writeFileSync(join(dir, 'dist/a.bundle.jsx.map'), '{}');
+      const ends: Array<(r: object) => Promise<void>> = [];
+      const initialOptions = { outdir: 'dist', absWorkingDir: dir, sourcemap: 'external' };
+      const plugin = make({ onNotice: () => undefined }, 'esbuild');
+      const hooks = plugin.esbuild as unknown as {
+        config: (o: object) => void;
+        setup: (b: object) => void;
+      };
+      hooks.config(initialOptions);
+      hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+      await ends[0]?.(outputs('dist/a.bundle.jsx', 'dist/a.bundle.jsx.map'));
+      expect(existsSync(resolve(dir, 'dist/a.bundle.jsx.map'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

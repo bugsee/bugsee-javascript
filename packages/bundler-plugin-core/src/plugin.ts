@@ -21,6 +21,7 @@ import {
 } from './build-lineup';
 import { type BuildComponent, detectViteFramework } from './build-metadata';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
+import { discardForcedMaps } from './forced-maps';
 import type { BundlerBuildContext } from './register-build';
 import {
   type BugseePluginOptions,
@@ -785,6 +786,19 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       stampBundle(output, bundle, isWrite),
   };
 
+  // Vite: which outputs have source maps the PLUGIN turned on (the `config` hook below decides), by environment name.
+  // `forcedRoot`: the root `build.sourcemap` was unset or false and became true; an environment that sets its own
+  // (`ownMaps`, the user's choice) never inherits it. `pinned`: environments that said `false` and were overridden.
+  const viteForced = { root: false, pinned: new Set<string>(), ownMaps: new Set<string>() };
+  const viteForcesMapsFor = (environmentName: string | undefined): boolean =>
+    environmentName === undefined
+      ? viteForced.root
+      : viteForced.pinned.has(environmentName) ||
+        (viteForced.root && !viteForced.ownMaps.has(environmentName));
+
+  // esbuild: the plugin set `sourcemap: 'external'` itself (the user's options had none), so the maps are its own.
+  let esbuildForcedMaps = false;
+
   const uploadForOutput = async (
     output: OutputLike,
     bundler: BundlerBuildContext,
@@ -794,6 +808,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     role?: BuildRole,
     /** Vite only: the environment that wrote the output. */
     owner?: object,
+    /** The plugin itself turned this output's source maps on (forced-maps.ts). */
+    forcedMaps?: boolean,
   ): Promise<void> => {
     const outDir = resolveOutputDir(output);
     if (outDir !== undefined) {
@@ -843,10 +859,24 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         announced.delete(key);
       }
       if (stamp?.abandoned === true) {
+        // Nothing will upload this output, so the maps the plugin turned on only expose the source.
+        if (forcedMaps === true) {
+          await discardForcedMaps({
+            outDir,
+            uploaded: false,
+            deleteMaps: resolved.deleteMaps,
+            dryRun: resolved.dryRun,
+            failOnError: resolved.failOnError,
+            notice: say,
+            ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+            ...(bundle !== undefined ? { ownFiles: Object.keys(bundle) } : {}),
+          });
+        }
         return;
       }
       await runPluginUpload(forOutput(outDir), outDir, {
         bundler,
+        ...(forcedMaps === true ? { forcedMaps: true } : {}),
         timer: outputTimer,
         ...(role !== undefined ? { role } : {}),
         ...(owner !== undefined ? { owner } : {}),
@@ -915,6 +945,17 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
               ([, environment]) => environment?.build?.sourcemap === false,
             )
           : [];
+        // Remembered for the end of the build: maps forced on here are the plugin's own (forced-maps.ts).
+        viteForced.root = wantMaps;
+        viteForced.pinned = new Set(pinnedOff.map(([key]) => key));
+        viteForced.ownMaps = new Set(
+          Object.entries(config.environments ?? {})
+            .filter(([, environment]) => {
+              const own = environment?.build?.sourcemap;
+              return own !== undefined && own !== false;
+            })
+            .map(([key]) => key),
+        );
         if (!wantMaps && pinnedOff.length === 0 && Object.keys(define).length === 0) {
           return undefined;
         }
@@ -998,7 +1039,9 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       renderStart: timingHooks.renderStart,
       generateBundle: generateBundleHook,
       writeBundle(
-        this: { environment?: { config?: { consumer?: string } } & object } | undefined,
+        this:
+          | { environment?: { name?: string; config?: { consumer?: string } } & object }
+          | undefined,
         output: OutputLike,
         bundle?: object,
       ) {
@@ -1015,6 +1058,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           bundle,
           viteWatch ? undefined : server ? 'server' : 'client',
           this?.environment,
+          viteForcesMapsFor(this?.environment?.name),
         );
       },
     },
@@ -1103,6 +1147,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           (resolved.uploadInDevelopment || resolved.nodeEnv !== 'development')
         ) {
           initialOptions.sourcemap = 'external';
+          esbuildForcedMaps = true;
         }
         // The metafile is how the plugin learns which files THIS build wrote (see `esbuildOwnFiles`).
         if (resolved.enabled) {
@@ -1163,6 +1208,19 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           const files = esbuildOwnFiles(result, esbuildBase(build.initialOptions));
           if (files.scripts.length === 0) {
             if (files.strayMaps.length > 0) {
+              if (esbuildForcedMaps) {
+                // never uploadable, and the plugin is why they exist: not left in the output
+                await discardForcedMaps({
+                  outDir,
+                  files: { maps: files.strayMaps },
+                  uploaded: false,
+                  deleteMaps: resolved.deleteMaps,
+                  dryRun: resolved.dryRun,
+                  failOnError: resolved.failOnError,
+                  notice: say,
+                  ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+                });
+              }
               problem(
                 `esbuild build into ${outDir} emitted maps for outputs that are not .js, .mjs or .cjs (outExtension?), which bugsee-cli cannot stamp, so nothing was uploaded.`,
               );
@@ -1184,6 +1242,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           await runPluginUpload(forOutput(outDir), outDir, {
             bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
             files: own,
+            ...(esbuildForcedMaps ? { forcedMaps: true } : {}),
             artifactFiles,
             timer: esbuildTimer,
           });
