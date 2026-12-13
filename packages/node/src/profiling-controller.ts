@@ -78,11 +78,16 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
    */
   let recent: Segment[] = [];
   let segmentSince = now();
+  let epoch = 0; // bumped by stop(): a collect still in flight then must not record its segment
 
   // Serialize every collect() so the rolling tick and a report never stop+restart the session at once.
   // profiler.collect() resolves (never rejects), so the chain stays settled.
   let chain: Promise<unknown> = Promise.resolve();
-  const collect = (retain: boolean, measuredAt?: number): Promise<Segment | undefined> => {
+  const collect = (
+    retain: boolean,
+    measuredAt?: number,
+    record = true,
+  ): Promise<Segment | undefined> => {
     const next = chain.then(async () => {
       if (measuredAt !== undefined) {
         // A hang's hold(): the segment that was running when the stall was measured holds the stall, whoever
@@ -100,6 +105,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       }
       held = undefined;
       const since = segmentSince;
+      const generation = epoch;
       const profile = await profiler.collect();
       const at = now();
       segmentSince = at;
@@ -108,7 +114,11 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
         return undefined;
       }
       const segment = { profile, since, at };
-      recent.push(segment);
+      // Not kept when stop() ran meanwhile, nor for an on-time tick: that one ended before any later stall was
+      // measured, and recording it would pin a whole window's profile in memory for nothing.
+      if (record && generation === epoch) {
+        recent.push(segment);
+      }
       if (retain) {
         held = segment;
       }
@@ -136,7 +146,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
           return;
         }
         held = undefined; // never keep a stale segment for a whole window
-        void collect(late);
+        void collect(late, undefined, late);
       }, rollingIntervalMs);
     },
 
@@ -166,6 +176,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
     stop() {
       held = undefined;
       recent = [];
+      epoch += 1;
       if (handle !== undefined) {
         scheduler.clearInterval(handle);
         handle = undefined;

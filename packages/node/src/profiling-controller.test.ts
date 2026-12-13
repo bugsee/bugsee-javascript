@@ -488,6 +488,42 @@ describe('createProfilingController', () => {
         expect(await c.hold(100, 500)).toBeUndefined();
       });
 
+      it('is not recorded for an on-time rolling tick (it ended before any later stall was measured)', async () => {
+        const now = { t: 0 };
+        const { p, s, c } = mk(now);
+        now.t = 60_000;
+        s.fire();
+        await flush();
+        now.t = 60_500;
+        // Were the tick's [0, 60000] segment kept, it would straddle this stall's measurement at 59600 and be reused.
+        expect(await c.hold(100, 59_500)).toBeUndefined(); // the fresh segment began after the stall was measured
+        expect(p.calls.collect).toBe(2);
+      });
+
+      it('is not recorded by a collect that was still in flight when stop() ran', async () => {
+        const p = fakeProfiler({ defer: true });
+        const s = fakeScheduler();
+        const now = { t: 0 };
+        const c = createProfilingController({
+          profiler: p.profiler,
+          scheduler: s.scheduler,
+          rollingIntervalMs: 60_000,
+          now: () => now.t,
+        });
+        c.start();
+        const snap = c.snapshot(1);
+        await flush();
+        c.stop();
+        now.t = 1000;
+        p.resolveNext(aProfile());
+        await snap;
+        const held = c.hold(100, 500);
+        await flush();
+        expect(p.calls.collect).toBe(2); // collected afresh: the stale [0, 1000] was not recorded
+        p.resolveNext(aProfile());
+        await held;
+      });
+
       it('gives up when the segment that held the stall is gone (a fresh one began after the block)', async () => {
         const now = { t: 0 };
         const { c } = mk(now);
