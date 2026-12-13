@@ -4,7 +4,7 @@
 // a WARN with `warning: `, which a bundler's own logging makes redundant), so one CI config and one log grep for
 // `Bugsee size check` work across platforms:
 //
-//   GET /v2/apps/<token>/builds/baseline?package_id=&format=js&build_configuration=   -> { build: {...} | null }
+//   GET /v2/apps/<token>/builds/baseline?package_id=&format=js&build_configuration=&exclude_uuid=   -> { build: {...} | null }
 //
 // Off by default. Every infrastructure problem (no baseline yet, server unreachable, bad status) is "skip" and never
 // fails the build — the one exception is the user's own `failOnError`, which already means "stop me when Bugsee

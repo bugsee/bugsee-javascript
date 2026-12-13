@@ -101,7 +101,12 @@ interface Built {
   error?: Error;
   notices: string[];
   /** The registration payloads the fake CLI received, across ALL builds of the test file. */
-  registered: { artifact_size?: number; package_id?: string; build_configuration?: string }[];
+  registered: {
+    uuid?: string;
+    artifact_size?: number;
+    package_id?: string;
+    build_configuration?: string;
+  }[];
 }
 
 let buildRuns = 0;
@@ -197,7 +202,10 @@ describe('size check — real Vite build, mock collector (#405)', () => {
       package_id: '@acme/size-e2e',
       format: 'js',
       build_configuration: 'production',
+      // The build about to be registered is never its own baseline (a CI re-run of a failed build).
+      exclude_uuid: expect.any(String),
     });
+    expect(url.searchParams.get('exclude_uuid')).toBe(result.registered.at(-1)?.uuid);
   });
 
   it('WARN: past a warning threshold it prints, and the build still succeeds and registers', async () => {
