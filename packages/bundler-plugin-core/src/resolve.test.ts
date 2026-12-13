@@ -1079,6 +1079,37 @@ describe('runPluginUpload — build registration', () => {
     deletedMaps: [],
   });
 
+  it('registerOnly registers the build without stamping, uploading or deleting anything', async () => {
+    const uploadSourcemaps = vi.fn(async () => uploaded());
+    const registerJsBuild = vi.fn(async () => ({
+      registered: true as const,
+      dryRun: false,
+      payload: {} as never,
+    }));
+    const resolved = resolvePluginOptions(
+      { appToken: 't', appVersion: '1.0.0', appBuild: '4', registerBuild: 'always' },
+      {},
+    );
+    const timer = new BuildTimer();
+    const result = await runPluginUpload(resolved, '/out/dist', {
+      ...noVcs,
+      uploadSourcemaps,
+      registerJsBuild,
+      registerOnly: true,
+      timer,
+      files: { scripts: ['/out/dist/a.js'], maps: [] },
+    });
+    expect(uploadSourcemaps).not.toHaveBeenCalled();
+    expect(timer.tasks().map((t) => t.path)).toEqual([]); // no upload phase to time
+    expect(registerJsBuild).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      injected: false,
+      uploaded: false,
+      deletedMaps: [],
+      build: { registered: true },
+    });
+  });
+
   it('registers after the source-map upload, with the same build context', async () => {
     const order: string[] = [];
     const uploadSourcemaps = vi.fn(async () => {

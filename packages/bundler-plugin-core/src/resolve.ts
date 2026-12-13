@@ -416,6 +416,11 @@ async function runPluginUploadInner(
     /** An output of this directory that has maps already wrote and finished in this build. */
     siblingsHaveMaps?: boolean;
     /**
+     * Register the build only: no stamp, upload or map deletion. For a caller that finds, after its outputs were
+     * uploaded, that nobody registered the build (what a Turbopack server run does for a browser run that did not).
+     */
+    registerOnly?: boolean;
+    /**
      * The build's own outputs (esbuild's metafile). The run then touches exactly these files, never joins another
      * run of the same directory, and registers from these bundles only.
      */
@@ -461,50 +466,52 @@ async function runPluginUploadInner(
   const artifactFiles =
     deps.artifactFiles ?? deps.ownFiles?.map((name) => resolvePath(outDir, cutAtQuery(name)));
   const run = collectVcs(resolved, deps.resolveVcs).then(async (vcs): Promise<PluginRunResult> => {
-    const endOwnPhase = timer.begin('bugsee:sourcemaps', 'bugsee', true);
     // `finally`: a failed upload (failOnError) still ends the phase, so a joiner or a retry sees it closed.
-    const upload = await uploadSourcemaps({
-      outDir,
-      appToken: resolved.appToken,
-      appVersion: resolved.appVersion,
-      appBuild: resolved.appBuild,
-      endpoint: resolved.endpoint,
-      deleteMaps: resolved.deleteMaps,
-      dryRun: resolved.dryRun,
-      stripSourcesContent: resolved.stripSourcesContent,
-      failOnError: resolved.failOnError,
-      onNotice: notify(resolved),
-      ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-      // Omitted, not sent empty: absence is how the backend tells "no VCS context" from "known empty".
-      ...(vcs !== undefined ? { vcs } : {}),
-      // Omitted unless true, so the orchestrator's argument stays exactly what it was for every
-      // build that did not take the in-build path.
-      ...(deps.preStamped === true ? { preStamped: true } : {}),
-      ...(deps.stampedBundles !== undefined ? { stampedBundles: deps.stampedBundles } : {}),
-      ...(deps.stampedMaps !== undefined ? { stampedMaps: deps.stampedMaps } : {}),
-      ...(deps.siblingsHaveMaps === true ? { siblingsHaveMaps: true } : {}),
-      ...(deps.ownFiles !== undefined
-        ? {
-            ownFiles: deps.ownFiles,
-            siblingOwnFiles: [
-              ...(deps.siblingOwnFiles ?? []),
-              ...[...ownersByDir].flatMap(([dir, group]) => {
-                const prefix = relativeUnder(dirKey0, dir);
-                return prefix === undefined
-                  ? []
-                  : [...group]
-                      .filter((names) => names !== mine)
-                      .flat()
-                      .map((name) => (prefix === '' ? name : `${prefix}/${name}`));
-              }),
-            ],
-          }
-        : {}),
-      ...(deps.files !== undefined ? { files: deps.files } : {}),
-      ...(deps.resealSri === true ? { resealSri: true } : {}),
-      ...(deps.resealDirs !== undefined ? { resealDirs: deps.resealDirs } : {}),
-      ...(deps.verifyDirs !== undefined ? { verifyDirs: deps.verifyDirs } : {}),
-    }).finally(endOwnPhase);
+    const upload: UploadSourcemapsResult =
+      deps.registerOnly === true
+        ? { injected: false, uploaded: false, deletedMaps: [] }
+        : await uploadSourcemaps({
+            outDir,
+            appToken: resolved.appToken,
+            appVersion: resolved.appVersion,
+            appBuild: resolved.appBuild,
+            endpoint: resolved.endpoint,
+            deleteMaps: resolved.deleteMaps,
+            dryRun: resolved.dryRun,
+            stripSourcesContent: resolved.stripSourcesContent,
+            failOnError: resolved.failOnError,
+            onNotice: notify(resolved),
+            ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+            // Omitted, not sent empty: absence is how the backend tells "no VCS context" from "known empty".
+            ...(vcs !== undefined ? { vcs } : {}),
+            // Omitted unless true, so the orchestrator's argument stays exactly what it was for every
+            // build that did not take the in-build path.
+            ...(deps.preStamped === true ? { preStamped: true } : {}),
+            ...(deps.stampedBundles !== undefined ? { stampedBundles: deps.stampedBundles } : {}),
+            ...(deps.stampedMaps !== undefined ? { stampedMaps: deps.stampedMaps } : {}),
+            ...(deps.siblingsHaveMaps === true ? { siblingsHaveMaps: true } : {}),
+            ...(deps.ownFiles !== undefined
+              ? {
+                  ownFiles: deps.ownFiles,
+                  siblingOwnFiles: [
+                    ...(deps.siblingOwnFiles ?? []),
+                    ...[...ownersByDir].flatMap(([dir, group]) => {
+                      const prefix = relativeUnder(dirKey0, dir);
+                      return prefix === undefined
+                        ? []
+                        : [...group]
+                            .filter((names) => names !== mine)
+                            .flat()
+                            .map((name) => (prefix === '' ? name : `${prefix}/${name}`));
+                    }),
+                  ],
+                }
+              : {}),
+            ...(deps.files !== undefined ? { files: deps.files } : {}),
+            ...(deps.resealSri === true ? { resealSri: true } : {}),
+            ...(deps.resealDirs !== undefined ? { resealDirs: deps.resealDirs } : {}),
+            ...(deps.verifyDirs !== undefined ? { verifyDirs: deps.verifyDirs } : {}),
+          }).finally(timer.begin('bugsee:sourcemaps', 'bugsee', true));
     // AFTER the upload, because the build id is derived from the debug-ids its inject step stamps
     // into the bundles — and regardless of whether the maps made it, because a build exists either
     // way. It reads the ids from the bundles, not the maps, so the map deletion above cannot race it.

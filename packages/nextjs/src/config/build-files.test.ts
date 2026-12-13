@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectBuildFiles,
+  collectScriptFiles,
   mapPointerOf,
   pairByPointer,
   partitionBuildFiles,
@@ -378,5 +379,35 @@ describe('collectBuildFiles', () => {
     } finally {
       chmodSync(join(root, 'locked'), 0o755);
     }
+  });
+});
+
+describe('collectScriptFiles', () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'bugsee-bf-'));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const put = (rel: string): void => {
+    mkdirSync(join(root, rel, '..'), { recursive: true });
+    writeFileSync(join(root, rel), 'code();\n');
+  };
+
+  it('lists every script, mapped or not (the maps may be deleted already), and nothing else', async () => {
+    put('app/page.js');
+    put('app/page.js.map');
+    put('chunks/lonely.mjs');
+    put('chunks/style.css');
+    put('node_modules/x/a.js');
+    const parts = await collectScriptFiles(root);
+    expect(parts.scripts).toEqual([join(root, 'app/page.js'), join(root, 'chunks/lonely.mjs')]);
+    expect(parts.maps).toEqual([]);
+    expect(parts.stylesheetMaps).toEqual([]);
+  });
+
+  it('finds nothing in a directory that does not exist', async () => {
+    expect((await collectScriptFiles(join(root, 'nope'))).scripts).toEqual([]);
   });
 });

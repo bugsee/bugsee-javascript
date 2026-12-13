@@ -11,6 +11,7 @@ const contexts = vi.hoisted(
       sri?: boolean;
       forcedMaps?: boolean;
       browserMaps?: boolean;
+      noRegistrationMarker?: boolean;
       resolved: { appVersion?: string; appBuild?: string };
     }>,
 );
@@ -145,5 +146,25 @@ describe('withBugsee: what the plugins are told about the build', () => {
     expect(run({ productionBrowserSourceMaps: true }).seen?.browserMaps).toBe(true);
     expect(run({ productionBrowserSourceMaps: false }).seen?.browserMaps).toBe(false);
     expect(run({}, { dryRun: true }).seen?.browserMaps).toBe(false);
+  });
+});
+
+describe('withBugsee: the registration marker is only left where the post-build hook will consume it', () => {
+  const marker = (nextVersion: string | undefined, env: Record<string, string> = {}) => {
+    contexts.length = 0;
+    const out = withBugsee(
+      {},
+      {},
+      { env, cwd: () => '/app', createContext: () => context, nextVersion: () => nextVersion },
+    ) as { webpack?: Webpack };
+    out.webpack?.({}, { dev: false, isServer: false });
+    return contexts[0]?.noRegistrationMarker;
+  };
+
+  it('is suppressed on a Next that has no hook (< 15.4), and only there', () => {
+    expect(marker('15.3.9')).toBe(true);
+    expect(marker('15.4.0')).toBeUndefined();
+    expect(marker('16.4.6')).toBeUndefined();
+    expect(marker(undefined)).toBeUndefined();
   });
 });

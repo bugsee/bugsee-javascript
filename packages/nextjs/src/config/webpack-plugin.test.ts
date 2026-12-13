@@ -7,6 +7,7 @@ import type { BugseeNextContext } from './context';
 import {
   type CompilerLike,
   createNextWebpackPlugin,
+  distDirOf,
   nextAssetStore,
   pairRecorded,
   removeFile,
@@ -1638,5 +1639,81 @@ describe('createNextWebpackPlugin: build timings', () => {
     const c = fakeCompilation({ 'chunks/1.js': 'x', 'chunks/1.js.map': 'm' });
     fake.startCompilation(c.compilation);
     await expect(c.run()).rejects.toThrow('nope');
+  });
+});
+
+describe('createNextWebpackPlugin: leaves a marker when it registered the build', () => {
+  const emitted = async (
+    kind: 'client' | 'server' | 'edge',
+    outPath: string,
+    uploadResult: unknown,
+    over: Partial<WebpackPluginDeps> = {},
+  ) => {
+    const markRegistered = vi.fn(async () => undefined);
+    const d = deps({ upload: vi.fn(async () => uploadResult) as never, markRegistered, ...over });
+    const fake = fakeCompiler({ path: outPath });
+    createNextWebpackPlugin(context({}, { buildNonce: 'nonce-1' }), kind, d).apply(fake.compiler);
+    const c = fakeCompilation({ 'a.js': 'x', 'a.js.map': 'm' });
+    fake.startCompilation(c.compilation);
+    await c.run();
+    await fake.emit(c.compilation);
+    return markRegistered;
+  };
+
+  it('marks the distDir: the client output IS it, the server and edge outputs sit in `server`', async () => {
+    expect(
+      await emitted('client', p('/out/.next'), { build: { registered: true } }),
+    ).toHaveBeenCalledWith(p('/out/.next'), 'nonce-1');
+    for (const kind of ['server', 'edge'] as const) {
+      expect(
+        await emitted(kind, p('/out/.next/server'), { build: { registered: true } }),
+      ).toHaveBeenCalledWith(p('/out/.next'), 'nonce-1');
+    }
+  });
+
+  it('marks nothing when no hook will consume the marker (Next < 15.4)', async () => {
+    const markRegistered = vi.fn(async () => undefined);
+    const d = deps({
+      upload: vi.fn(async () => ({ build: { registered: true } })) as never,
+      markRegistered,
+    });
+    const fake = fakeCompiler({ path: p('/out/.next') });
+    createNextWebpackPlugin(context({}, { noRegistrationMarker: true }), 'client', d).apply(
+      fake.compiler,
+    );
+    const c = fakeCompilation({ 'a.js': 'x', 'a.js.map': 'm' });
+    fake.startCompilation(c.compilation);
+    await c.run();
+    await fake.emit(c.compilation);
+    expect(d.upload).toHaveBeenCalledTimes(1);
+    expect(markRegistered).not.toHaveBeenCalled();
+  });
+
+  it('marks nothing when the registration did not happen', async () => {
+    for (const result of [
+      { build: { registered: false, reason: 'failed' } },
+      { build: undefined },
+      undefined,
+    ]) {
+      expect(await emitted('client', p('/out/.next'), result)).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('distDirOf', () => {
+  it('is the output itself for the browser compilation', () => {
+    expect(distDirOf('client', p('/out/.next'))).toBe(p('/out/.next'));
+  });
+
+  it('is the parent of the `server` directory for server and edge, however deep the output sits in it', () => {
+    for (const kind of ['server', 'edge'] as const) {
+      expect(distDirOf(kind, p('/out/.next/server'))).toBe(p('/out/.next'));
+      expect(distDirOf(kind, p('/out/.next/server/chunks'))).toBe(p('/out/.next'));
+    }
+  });
+
+  it('uses the nearest `server` above the output, and the parent when there is none', () => {
+    expect(distDirOf('server', p('/server/app/.next/server'))).toBe(p('/server/app/.next'));
+    expect(distDirOf('server', p('/out/.next/elsewhere'))).toBe(p('/out/.next'));
   });
 });

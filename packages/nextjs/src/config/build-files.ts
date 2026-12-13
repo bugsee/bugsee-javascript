@@ -194,3 +194,16 @@ export async function pairByPointer(
 export async function collectBuildFiles(dir: string): Promise<BuildFiles> {
   return pairByPointer(await listFiles(dir));
 }
+
+/**
+ * Every script under `dir` (recursively), with or without a map beside it; none when `dir` does not exist. What a
+ * registration reads the debug-IDs from: the bundles carry them, so it needs no map, and a confirmed upload may
+ * have deleted the maps already.
+ */
+export async function collectScriptFiles(dir: string): Promise<BuildFiles> {
+  return {
+    scripts: (await listFiles(dir)).filter((file) => SCRIPT.test(file)).sort(),
+    maps: [],
+    stylesheetMaps: [],
+  };
+}
