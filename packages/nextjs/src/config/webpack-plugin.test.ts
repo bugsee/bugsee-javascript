@@ -75,8 +75,15 @@ type Compilation = ReturnType<typeof fakeCompilation>['compilation'];
 
 /** A fake compiler: records taps and lets the test fire them. */
 function fakeCompiler(
-  options: { path?: string; api?: boolean; version?: string; rspackVersion?: string } = {},
+  options: {
+    path?: string;
+    api?: boolean;
+    version?: string;
+    rspackVersion?: string;
+    timing?: boolean;
+  } = {},
 ) {
+  const timingTaps: Record<string, () => void> = {};
   let onThis: ((c: Compilation) => void) | undefined;
   let onEmit: ((c: Compilation) => Promise<void>) | undefined;
   const compiler = {
@@ -86,6 +93,12 @@ function fakeCompiler(
       afterEmit: {
         tapPromise: (_n: string, fn: (c: Compilation) => Promise<void>) => (onEmit = fn),
       },
+      ...(options.timing === true
+        ? {
+            compile: { tap: (_n: string, fn: () => void) => (timingTaps.compile = fn) },
+            afterCompile: { tap: (_n: string, fn: () => void) => (timingTaps.afterCompile = fn) },
+          }
+        : {}),
     },
     ...(options.api === false
       ? {}
@@ -104,6 +117,8 @@ function fakeCompiler(
     compiler,
     startCompilation: (c: Compilation) => (onThis as (c: Compilation) => void)(c),
     emit: (c: Compilation) => (onEmit as (c: Compilation) => Promise<void>)(c),
+    compile: () => (timingTaps.compile as () => void)(),
+    afterCompile: () => (timingTaps.afterCompile as () => void)(),
     hasThis: () => onThis !== undefined,
     hasEmit: () => onEmit !== undefined,
   };
@@ -1473,5 +1488,123 @@ describe('the real existence check', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('createNextWebpackPlugin: build timings', () => {
+  const phasesOf = (d: WebpackPluginDeps) => {
+    const [, , options] = (d.upload as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      unknown,
+      string,
+      {
+        timer: {
+          tasks(): Array<{ path: string; category: string; startMs: number; endMs: number }>;
+        };
+      },
+    ];
+    return options.timer.tasks().map((t) => [t.path, t.category, t.startMs, t.endMs]);
+  };
+
+  it('times the compile, the plugin stamp and the write, and hands the timer to the upload', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const stampDeps = deps();
+      stampDeps.stamp = vi.fn(async () => {
+        vi.setSystemTime(1500);
+        return { stamped: [], maps: {}, bundles: 1 };
+      }) as never;
+      const fake = fakeCompiler({ path: p('/out/.next/static'), timing: true });
+      createNextWebpackPlugin(context(), 'client', stampDeps).apply(fake.compiler);
+      const c = fakeCompilation({ 'chunks/1.js': 'x', 'chunks/1.js.map': 'm' });
+      vi.setSystemTime(1000);
+      fake.compile();
+      fake.startCompilation(c.compilation);
+      vi.setSystemTime(1400);
+      await c.run();
+      vi.setSystemTime(1800);
+      fake.afterCompile();
+      vi.setSystemTime(1900);
+      await fake.emit(c.compilation);
+      expect(phasesOf(stampDeps)).toEqual([
+        ['bugsee:stamp', 'bugsee', 1400, 1500],
+        ['next:client:compile', 'bundle', 1000, 1800],
+        ['next:client:emit', 'emit', 1800, 1900],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a recompile starts clean, and an end without a start records nothing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const d = deps();
+      const fake = fakeCompiler({ path: p('/out/.next/static'), timing: true });
+      createNextWebpackPlugin(context(), 'client', d).apply(fake.compiler);
+      const c = fakeCompilation({ 'chunks/1.js': 'x', 'chunks/1.js.map': 'm' });
+      fake.startCompilation(c.compilation);
+      vi.setSystemTime(2000);
+      fake.afterCompile(); // no compile before it: only the write can be timed
+      vi.setSystemTime(2100);
+      await fake.emit(c.compilation);
+      expect(phasesOf(d)).toEqual([['next:client:emit', 'emit', 2000, 2100]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a child compiler's inherited afterCompile", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const d = deps();
+      const taps: Record<string, (c?: unknown) => void> = {};
+      const fake = fakeCompiler({ path: p('/out/.next/static'), timing: true });
+      const hooks = (fake.compiler as unknown as { hooks: Record<string, { tap: unknown }> }).hooks;
+      hooks.compile = { tap: (_n: string, fn: () => void) => (taps.compile = fn) };
+      hooks.afterCompile = {
+        tap: (_n: string, fn: (c?: unknown) => void) => (taps.afterCompile = fn),
+      };
+      createNextWebpackPlugin(context(), 'client', d).apply(fake.compiler);
+      const c = fakeCompilation({ 'chunks/1.js': 'x', 'chunks/1.js.map': 'm' });
+      fake.startCompilation(c.compilation);
+      vi.setSystemTime(1000);
+      taps.compile?.();
+      vi.setSystemTime(1100);
+      taps.afterCompile?.({ compiler: { isChild: () => true } });
+      vi.setSystemTime(1800);
+      taps.afterCompile?.({ compiler: { isChild: () => false } });
+      vi.setSystemTime(1900);
+      await fake.emit(c.compilation);
+      expect(phasesOf(d)).toEqual([
+        ['next:client:compile', 'bundle', 1000, 1800],
+        ['next:client:emit', 'emit', 1800, 1900],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a compiler without the compile hooks is not timed, and still uploads', async () => {
+    const d = deps();
+    const fake = fakeCompiler({ path: p('/out/.next/static') });
+    createNextWebpackPlugin(context(), 'client', d).apply(fake.compiler);
+    const c = fakeCompilation({ 'chunks/1.js': 'x', 'chunks/1.js.map': 'm' });
+    fake.startCompilation(c.compilation);
+    await c.run();
+    await fake.emit(c.compilation);
+    expect(phasesOf(d).map(([path]) => path)).toEqual(['bugsee:stamp']);
+  });
+
+  it('closes the stamp phase when the stamp throws', async () => {
+    const d = deps({
+      stamp: vi.fn(async () => {
+        throw new Error('nope');
+      }) as never,
+    });
+    const fake = fakeCompiler({ path: p('/out/.next/static') });
+    createNextWebpackPlugin(context({ failOnError: true }), 'client', d).apply(fake.compiler);
+    const c = fakeCompilation({ 'chunks/1.js': 'x', 'chunks/1.js.map': 'm' });
+    fake.startCompilation(c.compilation);
+    await expect(c.run()).rejects.toThrow('nope');
   });
 });

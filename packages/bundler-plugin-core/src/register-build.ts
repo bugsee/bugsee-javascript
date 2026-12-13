@@ -23,7 +23,13 @@ import {
 } from './build-metadata';
 import { collectDebugIds as defaultCollectDebugIds } from './debug-ids';
 import type { RunFn } from './orchestrate';
-import { type EnvRecord, runBugseeCli } from './run-cli';
+import {
+  type BugseeCliError,
+  type EnvRecord,
+  failedAfterRegistration,
+  runBugseeCli,
+} from './run-cli';
+import { buildTimingsPayload, type TimedTask } from './timings';
 import type { VcsMetadata } from './vcs';
 
 /**
@@ -130,6 +136,14 @@ export interface RegisterJsBuildOptions {
   projectRoot: string;
   /** VCS metadata the plugin already collected for the source-map upload. */
   vcs?: VcsMetadata;
+  /**
+   * The phases the bundler's hooks observed (timings.ts), complete by the time of registration. Sent as the
+   * `build_metadata.timings` summary plus the `timings.json` sidecar; nothing is sent when no phase of the
+   * build itself was observed.
+   */
+  timings?: readonly TimedTask[];
+  /** Where a non-fatal problem (a sidecar that failed after the build registered) is said. Default: a console warning. */
+  onNotice?: (message: string) => void;
   dryRun?: boolean;
   failOnError?: boolean;
   onError?: (error: unknown) => void;
@@ -155,6 +169,11 @@ export async function registerJsBuild(
     return { registered: false, reason: decision.reason };
   }
   const dryRun = options.dryRun ?? false;
+  const notice =
+    options.onNotice ??
+    ((message: string): void => {
+      console.warn(`[bugsee] ${message}`);
+    });
   const onError =
     options.onError ??
     ((error: unknown): void => {
@@ -174,6 +193,7 @@ export async function registerJsBuild(
       cwd: options.projectRoot,
     });
 
+    const timings = buildTimingsPayload(options.timings ?? []);
     const payload: JsBuildPayload = {
       uuid: deriveBuildUuid(debugIds, {
         packageId,
@@ -190,7 +210,14 @@ export async function registerJsBuild(
         ? { build_configuration: configuration }
         : {}),
       ...(options.vcs !== undefined ? { vcs: options.vcs } : {}),
-      ...(buildMetadata !== undefined ? { build_metadata: buildMetadata } : {}),
+      ...(buildMetadata !== undefined || timings !== undefined
+        ? {
+            build_metadata: {
+              ...buildMetadata,
+              ...(timings !== undefined ? { timings: timings.summary } : {}),
+            },
+          }
+        : {}),
     };
 
     // The CLI takes the payload as a FILE. The token is not in it — it travels in the child's
@@ -199,10 +226,42 @@ export async function registerJsBuild(
     const payloadPath = join(scratch, 'payload.json');
     await writeFile(payloadPath, JSON.stringify(payload));
 
-    await (options.run ?? runBugseeCli)(
-      ['upload', 'build', '--payload-json', payloadPath, ...(dryRun ? ['--dry-run'] : [])],
-      { token: options.appToken, endpoint: options.endpoint },
-    );
+    // Sidecars ride the same registration, as `--<name> <file>` arguments appended to the base command.
+    const sidecarArgs: string[] = [];
+    if (timings !== undefined) {
+      const timingsPath = join(scratch, 'timings.json');
+      await writeFile(timingsPath, JSON.stringify(timings.sidecar));
+      sidecarArgs.push('--timings', timingsPath);
+    }
+
+    try {
+      await (options.run ?? runBugseeCli)(
+        [
+          'upload',
+          'build',
+          '--payload-json',
+          payloadPath,
+          ...(dryRun ? ['--dry-run'] : []),
+          ...sidecarArgs,
+        ],
+        {
+          token: options.appToken,
+          endpoint: options.endpoint,
+          // A sidecar can fail after the build registered; the registration line is how that is told (run-cli.ts).
+          ...(sidecarArgs.length > 0 ? { logRegistration: true } : {}),
+        },
+      );
+    } catch (error) {
+      // The build IS registered; only an optional sidecar failed. That is a notice, never a failed registration
+      // (and so never a failed build under `failOnError`), and never retried: a second POST would double-register.
+      if (sidecarArgs.length === 0 || !failedAfterRegistration(error)) {
+        throw error;
+      }
+      const reason = (error as BugseeCliError).stderr.trim().split('\n').slice(-3).join(' | ');
+      notice(
+        `the build was registered, but its sidecar upload failed (${String(error)}${reason !== '' ? `: ${reason}` : ''}); the build has no timings detail.`,
+      );
+    }
     return { registered: true, dryRun, payload };
   } catch (error) {
     if (options.failOnError === true) {
