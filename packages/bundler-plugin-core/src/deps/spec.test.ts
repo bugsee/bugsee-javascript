@@ -92,7 +92,7 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
       'C:/SECRET@h/x',
       '\u{fc}:SECRET@h\u{f6}st/x',
     ]) {
-      const out = san(raw) as string;
+      const out = san(raw) ?? ''; // omitted is as safe as redacted
       for (const frag of ['SECRET', 'CRET', 'ER@', 'user:', 'SE/', 'SE?', 'SE#', '12?']) {
         expect(out, `${raw} -> ${out} leaks ${frag}`).not.toContain(frag);
       }
@@ -108,7 +108,25 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     ]) {
       expect(san(raw), raw).toBeUndefined();
     }
-    expect(san('https://user:SE/CRET@h/x')).toBe('https://h/x');
+    // a `/` before the `@` (an unencoded `/` in a password, or a path `@`): omitted, no host is ever guessed
+    for (const raw of [
+      'https://user:SE/CRET@h/x',
+      'https://us/ER@h/x',
+      'https://user/name:SECRET@h/x',
+      'ssh://git:SE/CRET@h/o/r',
+      'https://host/org/pkg@1.0.git',
+      'https://registry.example/@scope/pkg',
+      'git+https://host/org/pkg@1.0.git#abc',
+    ]) {
+      expect(san(raw), raw).toBeUndefined();
+    }
+    // ...while an `@` before the first `/` is userinfo, however many there are
+    expect(san('https://a@b@host/org/pkg')).toBe('https://host/org/pkg');
+    expect(san('https://host:8443/org/pkg')).toBe('https://host:8443/org/pkg');
+    // a file URL and a local path have no userinfo: an `@` in a directory name is a directory name
+    expect(san('file:///home/me/@org/pkg')).toBe('file:///home/me/@org/pkg');
+    expect(san('/home/me/@org/pkg')).toBe('/home/me/@org/pkg');
+    expect(san('../@org/pkg?x=1')).toBe('../@org/pkg');
     expect(san('user:SE/CRET@h:o/r')).toBe('ssh://h/o/r');
     // a password that itself contains an @: everything up to the LAST one is userinfo
     expect(san('https://user:p@ss@host/r.git')).toBe('https://host/r.git');

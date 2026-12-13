@@ -6,7 +6,9 @@ import type { NodeKind } from './model';
  * What may leave the machine of a dependency's source URL: scheme, host, port, path. Never userinfo, query or fragment.
  * The same rule as `sanitize_dep_url` in bugsee-cli (src/cli/ios_deps.rs) and the iOS port, with the same test cases:
  *
- * - userinfo is everything up to the LAST `@` of the string (a password can itself contain `@` or `/`);
+ * - with a scheme, userinfo is everything up to the LAST `@` of the AUTHORITY (the text after `scheme://` up to the
+ *   first `/`; a password can itself contain `@`). An `@` after that first `/` (a path `@`, or an unencoded `/` in a
+ *   password) is ambiguous: the URL is omitted, never a host guessed. A `file://` URL and a local path have no userinfo;
  * - the query and fragment are dropped;
  * - an `@` AFTER the first `?`/`#` is ambiguous (userinfo or part of a query): the URL is omitted, the entry kept;
  * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo` (the user is dropped too).
@@ -20,27 +22,36 @@ export function redactUrl(raw: string): string | undefined {
   const scheme = split?.[1];
   const rest0 = split?.[2] ?? trimmed;
   const marker = rest0.search(/[#?]/);
-  const at = rest0.lastIndexOf('@');
-  if (marker >= 0 && at >= 0 && marker < at) {
+  if (marker >= 0 && rest0.lastIndexOf('@') > marker) {
     return undefined;
   }
-  let rest = at >= 0 ? rest0.slice(at + 1) : rest0;
-  const cut = rest.search(/[#?]/);
-  rest = cut >= 0 ? rest.slice(0, cut) : rest;
+  const body = marker >= 0 ? rest0.slice(0, marker) : rest0;
 
   let out: string;
   if (scheme !== undefined) {
     if (scheme.toLowerCase() === 'file') {
-      out = `${scheme}://${rest}`;
-    } else if (rest === '') {
-      return undefined;
+      out = `${scheme}://${body}`; // a file URL has no userinfo: an `@` in its path is just a path
     } else {
+      // The authority is what follows `scheme://` up to the first `/`: userinfo ends at the LAST `@` in it. An `@`
+      // AFTER that first `/` is a path `@` (`/org/pkg@1.0.git`) or an unencoded `/` inside a password
+      // (`u:p/ss@host/x`): which one is unknowable, so the URL is omitted rather than a host guessed.
+      const slash = body.indexOf('/');
+      if (slash >= 0 && body.indexOf('@', slash) >= 0) {
+        return undefined;
+      }
+      const authority = slash < 0 ? body : body.slice(0, slash);
+      const rest = body.slice(authority.lastIndexOf('@') + 1);
+      if (rest === '') {
+        return undefined;
+      }
       out = `${scheme}://${rest}`;
     }
-  } else if (/^(?:github|gitlab|bitbucket|gist):/i.test(rest)) {
-    out = rest;
+  } else if (/^(?:\/|\.{1,2}\/)/.test(body)) {
+    out = body; // a local path: no userinfo to strip, whatever `@` its directories contain
   } else {
-    out = scpToSsh(rest);
+    const at = body.lastIndexOf('@');
+    const rest = at >= 0 ? body.slice(at + 1) : body;
+    out = /^(?:github|gitlab|bitbucket|gist):/i.test(rest) ? rest : scpToSsh(rest);
   }
   return out === '' ? undefined : out;
 }
