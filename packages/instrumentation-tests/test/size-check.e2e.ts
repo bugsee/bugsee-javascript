@@ -190,10 +190,12 @@ describe('size check — real Vite build, mock collector (#405)', () => {
 
   it('PASS: within the thresholds the build succeeds silently', async () => {
     baseline = { artifact_size: Math.round(size / 1.02), version: '1.9.0', build: '8' };
+    const registeredBefore = (await build({ registerBuild: false })).registered.length;
     lookups.length = 0;
     const result = await build(gate);
     expect(result.error).toBeUndefined();
     expect(result.notices).toEqual([]);
+    expect(result.registered.length).toBe(registeredBefore + 1);
     expect(lookups).toHaveLength(1);
     // The lookup names this build's lineup, in the shape the appserver expects.
     const url = new URL(lookups[0] as string, endpoint);
