@@ -1,4 +1,5 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
+import { MathMax } from '@bugsee/util';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
 
 // The rolling CPU-profiling controller (node diagnostics). It runs the V8 sampling profiler
@@ -30,6 +31,19 @@ const HOLD_MS = 3000; // any report in that window shares the held segment, not 
 /** A rolling tick this much later than its interval ran behind a block: its segment may hold a stall. */
 const LATE_TICK_MS = 250;
 
+/** A collected profile segment: when it began (the previous collect, or the start) and ended (wall clock). */
+interface Segment {
+  profile: CpuProfile;
+  since: number;
+  at: number;
+}
+
+/** What hold() resolves: the profile, and how far back from its end the stall can reach (ms). */
+export interface HeldProfile {
+  profile: CpuProfile;
+  lookbackMs: number;
+}
+
 export interface ProfilingController {
   /** Start sampling + the rolling-restart timer. */
   start(): void;
@@ -44,7 +58,7 @@ export interface ProfilingController {
    * a hang cannot be reported with another one's frames. `startedAt` is the wall-clock time the stall is known to
    * have begun by (the last heartbeat); default `now - stallMs`, with no measured-time bound.
    */
-  hold(stallMs: number, startedAt?: number): Promise<CpuProfile | undefined>;
+  hold(stallMs: number, startedAt?: number): Promise<HeldProfile | undefined>;
   /** Stop the rolling timer and the profiler. */
   stop(): void;
 }
@@ -53,7 +67,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
   const { profiler, scheduler, rollingIntervalMs } = deps;
   const now = deps.now ?? Date.now;
   let handle: unknown;
-  let held: { profile: CpuProfile; at: number } | undefined;
+  let held: Segment | undefined;
   let lastTickAt = now();
   /**
    * Every segment collected in the last HOLD_MS, with the time it began (the previous collect, or the start)
@@ -61,7 +75,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
    * profiler the moment ANYONE collects it: a report's snapshot assembling when the block starts finishes after
    * it, and the watchdog's later hold() would collect an empty segment and lose the stall's frames.
    */
-  let recent: Array<{ profile: CpuProfile; since: number; at: number }> = [];
+  let recent: Segment[] = [];
   let segmentSince = now();
 
   // Serialize every collect() so the rolling tick and a report never stop+restart the session at once.
@@ -71,7 +85,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
     retain: boolean,
     startedAt?: number,
     measuredAt?: number,
-  ): Promise<CpuProfile | undefined> => {
+  ): Promise<Segment | undefined> => {
     const next = chain.then(async () => {
       if (startedAt !== undefined) {
         // A hang's hold(): the segment that straddles the stall's start and ends once the stall was measured
@@ -84,11 +98,11 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
             r.at >= (measuredAt ?? 0),
         );
         if (seg !== undefined) {
-          held = { profile: seg.profile, at: seg.at }; // the hang's own bundle snapshot shares it
-          return seg.profile;
+          held = seg; // the hang's own bundle snapshot shares it
+          return seg;
         }
       } else if (held !== undefined && now() - held.at < HOLD_MS) {
-        return held.profile;
+        return held;
       }
       held = undefined;
       const since = segmentSince;
@@ -96,13 +110,15 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
       const at = now();
       segmentSince = at;
       recent = recent.filter((r) => at - r.at < HOLD_MS);
-      if (profile !== undefined) {
-        recent.push({ profile, since, at });
+      if (profile === undefined) {
+        return undefined;
       }
-      if (retain && profile !== undefined) {
-        held = { profile, at };
+      const segment = { profile, since, at };
+      recent.push(segment);
+      if (retain) {
+        held = segment;
       }
-      return profile;
+      return segment;
     });
     chain = next;
     return next;
@@ -110,6 +126,7 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
 
   return {
     start() {
+      segmentSince = now(); // the first segment begins when sampling does, not when the controller was built
       void profiler.start();
       lastTickAt = now();
       handle = scheduler.setInterval(() => {
@@ -130,16 +147,26 @@ export function createProfilingController(deps: ProfilingControllerDeps): Profil
     },
 
     async snapshot(now: number): Promise<CaptureDataEntry[]> {
-      const profile = await collect(false);
-      return profile ? [new CaptureDataEntryBase('profile', now, profile)] : [];
+      const segment = await collect(false);
+      return segment ? [new CaptureDataEntryBase('profile', now, segment.profile)] : [];
     },
 
-    hold: (stallMs, startedAt) =>
-      collect(
+    hold: async (stallMs, startedAt) => {
+      const start = startedAt ?? now() - stallMs;
+      const segment = await collect(
         true,
-        startedAt ?? now() - stallMs,
+        start,
         startedAt === undefined ? undefined : startedAt + stallMs,
-      ),
+      );
+      if (segment === undefined) {
+        return undefined;
+      }
+      // Counted back from the segment's END (the profile's end), over the part of it the stall can be in.
+      return {
+        profile: segment.profile,
+        lookbackMs: segment.at - MathMax(start, segment.since),
+      };
+    },
 
     stop() {
       held = undefined;

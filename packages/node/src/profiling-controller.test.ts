@@ -189,7 +189,7 @@ describe('createProfilingController', () => {
 
     it('collects the segment and returns the profile', async () => {
       const { p, c } = mk({ t: 0 });
-      expect(await c.hold(STALL)).toEqual(p.profile);
+      expect((await c.hold(STALL))?.profile).toEqual(p.profile);
       expect(p.calls.collect).toBe(1);
     });
 
@@ -213,7 +213,7 @@ describe('createProfilingController', () => {
       now.t = 10_000; // the stall began at 5000, inside the segment the profiler began at 0
       await c.hold(STALL);
       now.t = 12_999;
-      expect(await c.hold(STALL, 5000)).toEqual(p.profile);
+      expect((await c.hold(STALL, 5000))?.profile).toEqual(p.profile);
       expect(p.calls.collect).toBe(1);
     });
 
@@ -349,7 +349,7 @@ describe('createProfilingController', () => {
         now.t = 1000;
         await c.snapshot(now.t); // took the segment [0, 1000], which holds a stall that began at 500
         now.t = 1300; // the hang message is handled long after the block ended
-        expect(await c.hold(100, 500)).toEqual(p.profile);
+        expect((await c.hold(100, 500))?.profile).toEqual(p.profile);
         expect(p.calls.collect).toBe(1);
       });
 
@@ -359,7 +359,7 @@ describe('createProfilingController', () => {
         now.t = 1000;
         await c.snapshot(now.t); // [0, 1000]
         now.t = 1300;
-        expect(await c.hold(100, 0)).toEqual(p.profile);
+        expect((await c.hold(100, 0))?.profile).toEqual(p.profile);
         expect(p.calls.collect).toBe(1);
       });
 
@@ -396,6 +396,32 @@ describe('createProfilingController', () => {
         now.t = 1300;
         await c.hold(100, 500);
         expect(p.calls.collect).toBe(2);
+      });
+
+      it('reports how far back the stall can reach: from the segment end to the stall start', async () => {
+        const now = { t: 0 };
+        const { c } = mk(now);
+        now.t = 1000;
+        await c.snapshot(now.t); // [0, 1000]
+        now.t = 1300;
+        expect((await c.hold(100, 500))?.lookbackMs).toBe(500); // reused: 1000 - 500
+      });
+
+      it("reports the lookback of a segment that began after the stall did as that segment's own span", async () => {
+        const now = { t: 0 };
+        const { c } = mk(now);
+        now.t = 520; // after the last heartbeat (500), before the block
+        await c.snapshot(now.t);
+        now.t = 1300;
+        // collected fresh: [520, 1300] holds the whole block, and nothing before it
+        expect((await c.hold(100, 500))?.lookbackMs).toBe(780);
+      });
+
+      it('derives the stall start from the stall length when none is given', async () => {
+        const now = { t: 0 };
+        const { c } = mk(now);
+        now.t = 10_000;
+        expect((await c.hold(4000))?.lookbackMs).toBe(4000); // [0, 10000], the stall began at 6000
       });
 
       it('is not reused when it ended before the stall began', async () => {
@@ -465,7 +491,7 @@ describe('createProfilingController', () => {
       const snap = c.snapshot(5);
       await flush();
       p.resolveNext(aProfile({ endTime: 7 }));
-      expect(await held).toEqual(aProfile({ endTime: 7 }));
+      expect((await held)?.profile).toEqual(aProfile({ endTime: 7 }));
       expect((await snap)[0]?.data).toEqual(aProfile({ endTime: 7 }));
       expect(p.calls.collect).toBe(1);
     });

@@ -142,7 +142,10 @@ describe('createHangDetectionProvider', () => {
       const p = createHangDetectionProvider({
         thresholds: T,
         createWatchdog: fw.create,
-        blockingProfile,
+        blockingProfile: async (stallMs, startedAt) => {
+          const profile = await blockingProfile(stallMs, startedAt);
+          return profile === undefined ? undefined : { profile };
+        },
       });
       p.start(fakeClient, (r) => reports.push(r));
       return { fw, reports, p };
@@ -180,8 +183,8 @@ describe('createHangDetectionProvider', () => {
       expect(asked).toEqual([[120, 4242]]);
     });
 
-    it('looks back over the WHOLE stall, not just the part the watchdog had measured when it fired', async () => {
-      // The message is handled only after the block ends: the stall began 400ms ago though it was measured at 120.
+    it('passes the lookback the profile source reports to the frame window (the block ran on after it was measured)', async () => {
+      // The stall was measured at 120ms but ran 450ms: 300ms of `spin`, then 150ms after the block of `crunch`.
       const window: CpuProfile = {
         ...stalled,
         nodes: [
@@ -196,7 +199,6 @@ describe('createHangDetectionProvider', () => {
             },
           },
         ],
-        // 300ms of `spin`, then 150ms after the block of `crunch`: a 120ms window would see only `crunch`.
         samples: [3, 3, 3, 3, 3, 3, 2, 2, 2],
         timeDeltas: [20_000_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000],
         endTime: 20_000_000 + 8 * 50_000,
@@ -206,28 +208,17 @@ describe('createHangDetectionProvider', () => {
       const provider = createHangDetectionProvider({
         thresholds: T,
         createWatchdog: fw.create,
-        blockingProfile: async () => window,
-        now: () => 10_400,
+        blockingProfile: async () => ({ profile: window, lookbackMs: 400 }),
       });
       provider.start(fakeClient, (r) => reports.push(r));
-      fw.hang('fair', 120, 10_000);
+      fw.hang('fair', 120);
       await flush();
       expect(exceptionOf(reports[0])?.frames[0]?.data?.member).toBe('spin');
-    });
-
-    it('never looks back over less than the stall the watchdog measured (a clock that has not moved on)', async () => {
-      const reports: ReportingRequest[] = [];
-      const fw = fakeWatchdog();
-      const provider = createHangDetectionProvider({
-        thresholds: T,
-        createWatchdog: fw.create,
-        blockingProfile: async () => stalled,
-        now: () => 10_000,
-      });
-      provider.start(fakeClient, (r) => reports.push(r));
-      fw.hang('fair', 3, 10_000);
+      // The same profile without the lookback sees only the 120ms measured: `crunch`.
+      const plain = make(async () => window);
+      plain.fw.hang('fair', 120);
       await flush();
-      expect(exceptionOf(reports[0])?.frames[0]?.data?.member).toBe('crunch');
+      expect(exceptionOf(plain.reports[0])?.frames[0]?.data?.member).toBe('crunch');
     });
 
     it('looks at a window as long as the stall that was detected', async () => {
@@ -336,7 +327,7 @@ describe('createHangDetectionProvider', () => {
       const p = createHangDetectionProvider({
         thresholds: T,
         createWatchdog: fw.create,
-        blockingProfile: async () => stalled,
+        blockingProfile: async () => ({ profile: stalled }),
       });
       let first = true;
       p.start(fakeClient, (r) => {
@@ -376,8 +367,8 @@ describe('createHangDetectionProvider', () => {
         blockingProfile: () => {
           calls += 1;
           return calls === 1
-            ? new Promise<CpuProfile | undefined>(() => {})
-            : Promise.resolve(stalled);
+            ? new Promise<{ profile: CpuProfile } | undefined>(() => {})
+            : Promise.resolve({ profile: stalled });
         },
       });
       p.start(fakeClient, (r) => reports.push(r));
