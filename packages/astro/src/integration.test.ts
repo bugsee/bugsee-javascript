@@ -81,6 +81,43 @@ describe('bugsee() integration', () => {
   });
 });
 
+describe('build registration flush (astro:build:done)', () => {
+  const KEY = Symbol.for('bugsee.bundlerPlugin.flushRegistrations');
+  const done = (): unknown =>
+    (bugsee({ appToken: 't' }).hooks['astro:build:done'] as unknown as () => Promise<void>)();
+
+  it('flushes the registrations the Bugsee Vite plugin held, and finishes only once they are made', async () => {
+    let settle: () => void = () => undefined;
+    const flush = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    (globalThis as Record<symbol, unknown>)[KEY] = flush;
+    try {
+      let finished = false;
+      const hook = done() as Promise<void>;
+      hook.then(() => {
+        finished = true;
+      });
+      await Promise.resolve();
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(flush).toHaveBeenCalledWith();
+      expect(finished).toBe(false);
+      settle();
+      await hook;
+      expect(finished).toBe(true);
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[KEY];
+    }
+  });
+
+  it('does nothing when the Vite plugin is not in use', async () => {
+    await expect(done()).resolves.toBeUndefined();
+  });
+});
+
 describe('the generated module sources', () => {
   it('clientInitScript imports + calls registerClient with the appToken + opts', () => {
     const code = clientInitScript('tok', { captureLogs: false });

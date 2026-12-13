@@ -18,8 +18,9 @@ import {
   type FixedIdentity,
   findAppIdentity,
 } from './app-identity';
+import { type BuildRole, gateRegistration } from './build-lineup';
 import type { BuildComponent } from './build-metadata';
-import { collectDebugIdsOf } from './debug-ids';
+import { collectDebugIds, collectDebugIdsOf } from './debug-ids';
 import {
   uploadSourcemaps as defaultUploadSourcemaps,
   type UploadSourcemapsResult,
@@ -27,8 +28,10 @@ import {
 import {
   type BundlerBuildContext,
   registerJsBuild as defaultRegisterJsBuild,
+  findPackageName,
   type RegisterBuildSetting,
   type RegisterJsBuildResult,
+  resolveRegistration,
 } from './register-build';
 import type { EnvRecord } from './run-cli';
 import { cutAtQuery } from './stamp-files';
@@ -397,6 +400,13 @@ async function runPluginUploadInner(
     timer?: BuildTimer;
     /** What the bundler says about this build — its production signal and configuration name. */
     bundler?: BundlerBuildContext;
+    /**
+     * Whether this output is a client or a server build (only Vite states it). A server output does not
+     * register a second build when a client output of the same lineup does (build-lineup.ts).
+     */
+    role?: BuildRole;
+    /** The Vite environment that wrote the output (build-lineup.ts: a builder flushes only its own). */
+    owner?: object;
     /** The bundles were stamped inside the build (stamp-assets.ts); skip the post-emit inject. */
     preStamped?: boolean;
     /** Stamp a build that pins its script hashes, then re-write the hashes (see `UploadSourcemapsOptions.resealSri`). */
@@ -515,40 +525,100 @@ async function runPluginUploadInner(
     // AFTER the upload, because the build id is derived from the debug-ids its inject step stamps
     // into the bundles — and regardless of whether the maps made it, because a build exists either
     // way. It reads the ids from the bundles, not the maps, so the map deletion above cannot race it.
-    const build = await registerJsBuild({
-      outDir,
-      appToken: resolved.appToken,
-      appVersion: resolved.appVersion,
-      appBuild: resolved.appBuild,
-      endpoint: resolved.endpoint,
-      setting: resolved.registerBuild,
-      // The integration's plugin version sits under what the bundler hook reported; its framework sits over it.
-      bundler: {
-        ...(resolved.pluginVersion !== undefined ? { pluginVersion: resolved.pluginVersion } : {}),
-        ...deps.bundler,
-        // An integration's explicit framework outranks one a bundler hook detected.
-        ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
-      },
-      ...(artifactFiles !== undefined ? { artifactFiles } : {}),
-      ...(deps.artifactDir !== undefined ? { artifactDir: deps.artifactDir } : {}),
-      ...(deps.files !== undefined
-        ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
-        : {}),
-      env: resolved.nodeEnv !== undefined ? { NODE_ENV: resolved.nodeEnv } : {},
-      ...(resolved.packageId !== undefined ? { packageId: resolved.packageId } : {}),
-      // The nearest package.json above the OUTPUT names the package that built it. The process cwd
-      // does not: in a monorepo it is usually the workspace root. It is also the one input here that
-      // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
-      projectRoot: resolved.projectRoot ?? outDir,
-      ...(vcs !== undefined ? { vcs } : {}),
-      // Complete as far as it goes: registration is the last thing the run does, so the plugin's own phase is in.
-      timings: timer.tasks(),
-      onNotice: notify(resolved),
-      dryRun: resolved.dryRun,
-      failOnError: resolved.failOnError,
-      ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-    });
-    return { ...upload, build };
+    // The package registration will name: the nearest package.json above the output, so two packages built in
+    // one process never share a lineup. Read only when a role is stated (every other bundler skips the gate).
+    // A build that will not register (`registerBuild: false`, a non-release build) states no role: skipped costs nothing.
+    // A dry run registers nothing for real: it must not claim the lineup a real build of the same release registers.
+    const role =
+      deps.role !== undefined &&
+      !resolved.dryRun &&
+      resolveRegistration(
+        resolved.registerBuild,
+        deps.bundler ?? {},
+        resolved.nodeEnv !== undefined ? { NODE_ENV: resolved.nodeEnv } : {},
+      ).register
+        ? deps.role
+        : undefined;
+    const packageId =
+      role === undefined
+        ? undefined
+        : (resolved.packageId ??
+          // A lookup that fails (a deleted working directory) must not fail the build: the lineup has no package.
+          (await findPackageName(resolved.projectRoot ?? outDir).catch(() => undefined)));
+    const lineup = JSON.stringify([
+      resolved.appToken,
+      resolved.endpoint,
+      resolved.appVersion,
+      resolved.appBuild,
+      packageId,
+      deps.bundler?.configuration,
+    ]);
+    // A role is stated: read the ids NOW, while the output is on disk (a held registration runs at the end of the
+    // process, after a framework may have cleaned up). An output with no stamped bundle at all (an Astro client
+    // pass without islands) is told apart (`empty`): it must not shadow a server output that has ids (build-lineup.ts).
+    const roleIds =
+      role === undefined
+        ? undefined
+        : await (deps.files !== undefined
+            ? collectDebugIdsOf(deps.files.scripts)
+            : collectDebugIds(outDir));
+    // A client-consumer environment other than the default `client` (SvelteKit's service worker, which is still built
+    // when every page has `csr = false` and the client is not) is no better a record than an empty client: it must
+    // not drop a waiting server output that has ids.
+    const ownerName = (deps.owner as { name?: unknown } | undefined)?.name;
+    const secondaryClient =
+      role === 'client' && typeof ownerName === 'string' && ownerName !== 'client';
+    const build = await gateRegistration(
+      lineup,
+      role,
+      () =>
+        registerJsBuild({
+          outDir,
+          appToken: resolved.appToken,
+          appVersion: resolved.appVersion,
+          appBuild: resolved.appBuild,
+          endpoint: resolved.endpoint,
+          setting: resolved.registerBuild,
+          // The integration's plugin version sits under what the bundler hook reported; its framework sits over it.
+          bundler: {
+            ...(resolved.pluginVersion !== undefined
+              ? { pluginVersion: resolved.pluginVersion }
+              : {}),
+            ...deps.bundler,
+            // An integration's explicit framework outranks one a bundler hook detected.
+            ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
+          },
+          ...(artifactFiles !== undefined ? { artifactFiles } : {}),
+          ...(deps.artifactDir !== undefined ? { artifactDir: deps.artifactDir } : {}),
+          ...(roleIds !== undefined
+            ? { collectDebugIds: async () => roleIds }
+            : deps.files !== undefined
+              ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
+              : {}),
+          env: resolved.nodeEnv !== undefined ? { NODE_ENV: resolved.nodeEnv } : {},
+          // The package that selected the lineup: a deferred registration must not look it up again (the output's
+          // manifest may be gone by then).
+          ...(packageId !== undefined
+            ? { packageId }
+            : resolved.packageId !== undefined
+              ? { packageId: resolved.packageId }
+              : {}),
+          // The nearest package.json above the OUTPUT names the package that built it. The process cwd
+          // does not: in a monorepo it is usually the workspace root. It is also the one input here that
+          // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
+          projectRoot: resolved.projectRoot ?? outDir,
+          ...(vcs !== undefined ? { vcs } : {}),
+          // Complete as far as it goes: registration is the last thing the run does, so the plugin's own phase is in.
+          timings: timer.tasks(),
+          onNotice: notify(resolved),
+          dryRun: resolved.dryRun,
+          failOnError: resolved.failOnError,
+          ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
+        }),
+      roleIds?.length === 0 || secondaryClient,
+      deps.owner,
+    );
+    return { ...upload, ...(build !== undefined ? { build } : {}) };
   });
   // The ORIGINAL promise is stored, so a joiner sees the same outcome — including the same failure. The
   // cleanup rides a separate, already-handled chain: storing `run.finally(…)` instead would create a

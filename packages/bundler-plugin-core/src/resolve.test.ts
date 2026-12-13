@@ -1,5 +1,8 @@
-import { resolve as resolvePath } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve as resolvePath } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flushPendingRegistrations, resetBuildLineupsForTests } from './build-lineup';
 import type { UploadSourcemapsOptions, UploadSourcemapsResult } from './orchestrate';
 import { relativeUnder, resolvePluginOptions, runPluginUpload } from './resolve';
 import { BuildTimer, type TimedTask } from './timings';
@@ -1418,5 +1421,402 @@ describe('runPluginUpload — re-sealing', () => {
     expect('resealSri' in sent).toBe(false);
     expect('resealDirs' in sent).toBe(false);
     expect('verifyDirs' in sent).toBe(false);
+  });
+});
+
+describe('runPluginUpload: one build record per lineup (#412)', () => {
+  afterEach(() => resetBuildLineupsForTests());
+  const resolved = resolvePluginOptions(
+    { appToken: 'tok', appVersion: '1.0.0', appBuild: '7', registerBuild: 'always' },
+    {},
+  );
+  const upload = vi.fn(async () => ({ uploaded: 0 }) as never);
+  const run = (outDir: string, role: 'client' | 'server' | undefined, registerJsBuild: unknown) =>
+    runPluginUpload(resolved, outDir, {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: registerJsBuild as never,
+      ...(role !== undefined ? { role } : {}),
+      ...noVcs,
+    });
+  const registered = () =>
+    vi.fn(async (_options?: unknown) => ({
+      registered: true as const,
+      dryRun: false,
+      payload: {} as never,
+    }));
+
+  it('a dry run states no role: it never claims the lineup a real build registers', async () => {
+    const dry = resolvePluginOptions(
+      {
+        appToken: 'tok',
+        appVersion: '1.0.0',
+        appBuild: '7',
+        registerBuild: 'always',
+        dryRun: true,
+      },
+      {},
+    );
+    const dryRegister = registered();
+    await runPluginUpload(dry, '/out/dry', {
+      uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+      registerJsBuild: dryRegister as never,
+      role: 'client',
+      ...noVcs,
+    });
+    // registered at once (no gate), and the lineup is still free for the real build
+    expect(dryRegister).toHaveBeenCalledTimes(1);
+    const real = registered();
+    await runPluginUpload(resolved, '/out/real', {
+      uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+      registerJsBuild: real as never,
+      role: 'client',
+      ...noVcs,
+    });
+    expect(real).toHaveBeenCalledTimes(1);
+  });
+
+  it('a package lookup that fails does not fail the build: the lineup just has no package', async () => {
+    const register = registered();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-pkg-')));
+    try {
+      const spy = vi.spyOn(process, 'cwd').mockImplementation(() => {
+        throw new Error('ENOENT: uv_cwd');
+      });
+      try {
+        await runPluginUpload(
+          resolvePluginOptions(
+            {
+              appToken: 'tok',
+              appVersion: '1.0.0',
+              appBuild: '7',
+              registerBuild: 'always',
+              projectRoot: '.',
+            },
+            {},
+          ),
+          root,
+          {
+            uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+            registerJsBuild: register as never,
+            role: 'client',
+            ...noVcs,
+          },
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(register).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the deferred registration sends the package that selected the lineup', async () => {
+    const register = registered();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-pkgid-')));
+    try {
+      writeFileSync(join(root, 'package.json'), '{"name":"server-app"}');
+      await runPluginUpload(resolved, root, {
+        uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+        registerJsBuild: register as never,
+        role: 'server',
+        ...noVcs,
+      });
+      rmSync(join(root, 'package.json'));
+      await flushPendingRegistrations();
+      expect(register.mock.calls[0]?.[0]).toMatchObject({ packageId: 'server-app' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('registers a client output, and not the server output of the same release, whichever finishes first', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-order-')));
+    try {
+      const out = (name: string, id: string): string => {
+        const dir = join(root, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'a.js'), `x;\n//# debugId=${id}\n`);
+        return dir;
+      };
+      const client = out('client', '22222222-2222-4222-8222-222222222222');
+      const server = out('server', '33333333-3333-4333-8333-333333333333');
+      for (const order of [
+        [server, client],
+        [client, server],
+      ]) {
+        resetBuildLineupsForTests();
+        const register = registered();
+        const results = [];
+        for (const dir of order) {
+          results.push(await run(dir, dir === client ? 'client' : 'server', register));
+        }
+        const label = order.map((d) => d.slice(root.length + 1)).join(' then ');
+        // registered by the client output itself, before anything is flushed
+        expect(register, label).toHaveBeenCalledTimes(1);
+        expect(register.mock.calls[0]?.[0], label).toMatchObject({ outDir: client });
+        await flushPendingRegistrations();
+        expect(register, label).toHaveBeenCalledTimes(1);
+        expect(results.filter((r) => r?.build !== undefined)).toHaveLength(1);
+      }
+      // the source-map upload ran for every output regardless
+      expect(upload).toHaveBeenCalledTimes(4);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('still registers a server-only release, at the end', async () => {
+    const register = registered();
+    const result = await run('only-server', 'server', register);
+    expect(result?.build).toBeUndefined();
+    expect(register).not.toHaveBeenCalled();
+    await flushPendingRegistrations();
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register.mock.calls[0]?.[0]).toMatchObject({ outDir: 'only-server' });
+  });
+
+  it('a build that will not register states no role and reads nothing (registerBuild: false / not a release)', async () => {
+    const off = resolvePluginOptions({ appToken: 'tok', registerBuild: false }, {});
+    const register = registered();
+    await runPluginUpload(off, 'o', {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: register as never,
+      role: 'server',
+      ...noVcs,
+    });
+    await flushPendingRegistrations();
+    // handed straight to registerJsBuild (which declines), never held for the end of the process
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register.mock.calls[0]?.[0]).not.toHaveProperty('collectDebugIds');
+  });
+
+  it('registers every output that states no role, as before', async () => {
+    const register = registered();
+    await run('a', undefined, register);
+    await run('b', undefined, register);
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps packages apart: a client output of one package does not silence the server-only output of another', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-pkg-')));
+    try {
+      for (const name of ['a', 'b']) {
+        mkdirSync(join(root, name, 'dist'), { recursive: true });
+        writeFileSync(join(root, name, 'package.json'), JSON.stringify({ name: `pkg-${name}` }));
+      }
+      const register = registered();
+      await run(join(root, 'a', 'dist'), 'client', register);
+      await run(join(root, 'b', 'dist'), 'server', register);
+      await flushPendingRegistrations();
+      expect(register).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a client output with no stamped bundle does not shadow a server output that has ids', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-empty-')));
+    try {
+      const stamped = (dir: string, id: string | undefined) => {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), '{"name":"p"}');
+        writeFileSync(
+          join(dir, 'a.js'),
+          `console.log(1);\n${id === undefined ? '' : `//# debugId=${id}\n`}`,
+        );
+      };
+      const server = join(root, 'server');
+      const client = join(root, 'client');
+      stamped(server, '11111111-1111-4111-8111-111111111111');
+      stamped(client, undefined);
+      // server first (Astro): the waiting server record is made as soon as the empty client arrives, not at the
+      // end of the process (Astro exits with `process.exit`), and from the ids read when the server wrote.
+      const register = registered();
+      await run(server, 'server', register);
+      expect(register).not.toHaveBeenCalled();
+      await run(client, 'client', register);
+      expect(register).toHaveBeenCalledTimes(1);
+      const collect = register.mock.calls[0]?.[0] as { collectDebugIds: () => Promise<string[]> };
+      expect(await collect.collectDebugIds()).toEqual(['11111111-1111-4111-8111-111111111111']);
+      await flushPendingRegistrations();
+      expect(register).toHaveBeenCalledTimes(1);
+
+      // client first: nothing better is waiting, so the empty client registers itself and a later server is dropped
+      resetBuildLineupsForTests();
+      const again = registered();
+      await run(client, 'client', again);
+      await run(server, 'server', again);
+      await flushPendingRegistrations();
+      expect(again).toHaveBeenCalledTimes(1);
+      expect(again.mock.calls[0]?.[0]).toMatchObject({ outDir: client });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('Astro without islands: prerender, ssr, then an empty client registers the ssr output (the prerender directory is deleted later)', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-astro-')));
+    try {
+      const out = (name: string, id: string | undefined): string => {
+        const dir = join(root, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'a.js'), `x;\n${id === undefined ? '' : `//# debugId=${id}\n`}`);
+        return dir;
+      };
+      const prerender = out('prerender', '55555555-5555-4555-8555-555555555555');
+      const ssr = out('ssr', '66666666-6666-4666-8666-666666666666');
+      const client = out('client', undefined);
+      const register = registered();
+      await run(prerender, 'server', register);
+      await run(ssr, 'server', register);
+      await run(client, 'client', register);
+      expect(register).toHaveBeenCalledTimes(1);
+      expect(register.mock.calls[0]?.[0]).toMatchObject({ outDir: ssr });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a server output from a named environment (Astro ssr / prerender) is a record of its own: the last one with ids is held', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-named-')));
+    try {
+      const out = (name: string, id: string): string => {
+        const dir = join(root, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'a.js'), `x;\n//# debugId=${id}\n`);
+        return dir;
+      };
+      const prerender = out('prerender', '99999999-9999-4999-8999-999999999991');
+      const ssr = out('ssr', '99999999-9999-4999-8999-999999999992');
+      const register = registered();
+      await run(prerender, 'server', register);
+      await runPluginUpload(resolved, ssr, {
+        uploadSourcemaps: upload as never,
+        registerJsBuild: register as never,
+        role: 'server',
+        owner: { name: 'ssr' },
+        ...noVcs,
+      });
+      await flushPendingRegistrations();
+      expect(register).toHaveBeenCalledTimes(1);
+      expect(register.mock.calls[0]?.[0]).toMatchObject({ outDir: ssr });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a secondary client environment (SvelteKit service worker with csr = false) registers the waiting server output, not itself', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-sw2-')));
+    try {
+      const out = (name: string, id: string): string => {
+        const dir = join(root, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'a.js'), `x;\n//# debugId=${id}\n`);
+        return dir;
+      };
+      const server = out('server', '77777777-7777-4777-8777-777777777777');
+      const worker = out('worker', '88888888-8888-4888-8888-888888888888');
+      const register = registered();
+      await run(server, 'server', register);
+      await runPluginUpload(resolved, worker, {
+        uploadSourcemaps: upload as never,
+        registerJsBuild: register as never,
+        role: 'client',
+        owner: { name: 'serviceWorker' },
+        ...noVcs,
+      });
+      expect(register).toHaveBeenCalledTimes(1);
+      expect(register.mock.calls[0]?.[0]).toMatchObject({ outDir: server });
+      // the default client environment IS a record of its own
+      resetBuildLineupsForTests();
+      const again = registered();
+      await run(server, 'server', again);
+      await runPluginUpload(resolved, worker, {
+        uploadSourcemaps: upload as never,
+        registerJsBuild: again as never,
+        role: 'client',
+        owner: { name: 'client' },
+        ...noVcs,
+      });
+      expect(again).toHaveBeenCalledTimes(1);
+      expect(again.mock.calls[0]?.[0]).toMatchObject({ outDir: worker });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a second client output of one release (SvelteKit service worker, same directory) registers nothing more', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-sw-')));
+    try {
+      writeFileSync(join(root, 'package.json'), '{"name":"p"}');
+      writeFileSync(join(root, 'a.js'), 'x;\n//# debugId=44444444-4444-4444-8444-444444444444\n');
+      const register = registered();
+      await run(root, 'client', register);
+      const second = await run(root, 'client', register);
+      expect(register).toHaveBeenCalledTimes(1);
+      expect(second?.build).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['token', { appToken: 'other' }],
+    ['endpoint', { endpoint: 'http://other.example' }],
+    ['build', { appBuild: '8' }],
+    ['version', { appVersion: '9.9.9' }],
+  ])('a different %s is another lineup', async (_name, change) => {
+    const other = resolvePluginOptions(
+      { appToken: 'tok', appVersion: '1.0.0', appBuild: '7', registerBuild: 'always', ...change },
+      {},
+    );
+    const register = registered();
+    await run('c', 'client', register);
+    await runPluginUpload(other, 's', {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: register as never,
+      role: 'server',
+      ...noVcs,
+    });
+    await flushPendingRegistrations();
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it('a different configuration (Vite mode) is another lineup', async () => {
+    const register = registered();
+    await runPluginUpload(resolved, 'c', {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: register as never,
+      role: 'client',
+      bundler: { configuration: 'production' },
+      ...noVcs,
+    });
+    await runPluginUpload(resolved, 's', {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: register as never,
+      role: 'server',
+      bundler: { configuration: 'staging' },
+      ...noVcs,
+    });
+    await flushPendingRegistrations();
+    expect(register).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps releases apart: another version is another lineup', async () => {
+    const other = resolvePluginOptions(
+      { appToken: 'tok', appVersion: '2.0.0', appBuild: '7', registerBuild: 'always' },
+      {},
+    );
+    const register = registered();
+    await run('v1-client', 'client', register);
+    await runPluginUpload(other, 'v2-server', {
+      uploadSourcemaps: upload as never,
+      registerJsBuild: register as never,
+      role: 'server',
+      ...noVcs,
+    });
+    await flushPendingRegistrations();
+    expect(register).toHaveBeenCalledTimes(2);
   });
 });
