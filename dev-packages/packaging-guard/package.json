@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "test:unit": "vitest run",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@bugsee/adapter-kit": "workspace:*",
