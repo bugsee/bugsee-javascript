@@ -189,6 +189,27 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
     expect(forcedOf()).toBeUndefined();
   });
 
+  it('one plugin instance serving two builds decides per build', async () => {
+    const plugin = make({}, 'esbuild');
+    const hooks = plugin.esbuild as unknown as {
+      config: (o: object) => void;
+      setup: (b: object) => void;
+    };
+    const ends: Array<(r: object) => Promise<void>> = [];
+    const first = { outdir: 'dist' };
+    const second = { outdir: 'dist', sourcemap: 'linked' };
+    for (const o of [first, second]) {
+      hooks.config(o);
+      hooks.setup({
+        initialOptions: o,
+        onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb),
+      });
+    }
+    await ends[0]?.(outputs('dist/a.js', 'dist/a.js.map'));
+    await ends[1]?.(outputs('dist/a.js', 'dist/a.js.map'));
+    expect([forcedOf(0), forcedOf(1)]).toEqual([true, undefined]);
+  });
+
   it('removes forced maps whose bundle the CLI cannot stamp (outExtension), under their own notice', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
     try {
@@ -207,6 +228,27 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
       await ends[0]?.(outputs('dist/a.bundle.jsx', 'dist/a.bundle.jsx.map'));
       expect(existsSync(resolve(dir, 'dist/a.bundle.jsx.map'))).toBe(false);
       expect(notices.join('\n')).toContain("won't be symbolicated");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('under failOnError a failed removal of a stray map does not replace the real cause', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
+    try {
+      mkdirSync(join(dir, 'dist/a.bundle.jsx.map'), { recursive: true }); // unlink of a directory fails
+      const ends: Array<(r: object) => Promise<void>> = [];
+      const initialOptions = { outdir: 'dist', absWorkingDir: dir };
+      const plugin = make({ failOnError: true }, 'esbuild');
+      const hooks = plugin.esbuild as unknown as {
+        config: (o: object) => void;
+        setup: (b: object) => void;
+      };
+      hooks.config(initialOptions);
+      hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+      await expect(
+        ends[0]?.(outputs('dist/a.bundle.jsx', 'dist/a.bundle.jsx.map')),
+      ).rejects.toThrow('outExtension');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

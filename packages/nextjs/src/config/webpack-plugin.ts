@@ -26,7 +26,6 @@ import type { BugseeNextContext } from './context';
 import { FALLBACK_SRI_NOTICE, sriManifestNear } from './sri';
 import { markRegistered } from './webpack-registration';
 
-/** Which of Next's three webpack compilations a plugin instance serves. */
 /**
  * The warning for browser maps Bugsee turned on and then had to remove because they never reached Bugsee: the build
  * ships without them (they were public), so its browser stack traces cannot be symbolicated.
@@ -34,6 +33,7 @@ import { markRegistered } from './webpack-registration';
 export const UNSYMBOLICATED_NOTICE = (kind: string): string =>
   `the ${kind} source maps were not uploaded and have been removed (Bugsee turned them on only to upload them); stack traces for this build won't be symbolicated.`;
 
+/** Which of Next's three webpack compilations a plugin instance serves. */
 export type NextCompilationKind = 'client' | 'server' | 'edge';
 
 /** The slice of a webpack compilation the stamp and the file list read and write. */
@@ -627,7 +627,7 @@ export function createNextWebpackPlugin(
           if (unconfirmed) {
             // the upload failure is the one to report
             const { count } = await discardForcedMaps().catch(() => ({ count: 0 }));
-            if (count > 0 && !(error instanceof SizeCheckError)) {
+            if (count > 0 && result?.uploaded !== true && !(error instanceof SizeCheckError)) {
               context.say(UNSYMBOLICATED_NOTICE(kind));
             }
           }

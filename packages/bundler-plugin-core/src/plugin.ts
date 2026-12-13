@@ -1120,6 +1120,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         sourcemap?: boolean | string;
         metafile?: boolean;
       }) {
+        esbuildForcedMaps = false; // decided per build: one plugin instance may serve several
         const { identityDefines } = identityFromRoot(
           initialOptions.absWorkingDir,
           fixedIdentityFromDefines(initialOptions.define),
@@ -1158,6 +1159,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       // `writeBundle` mapping carries no esbuild result, so the hook is registered here; it runs on every
       // watch rebuild.
       setup(build: EsbuildBuildLike) {
+        // This build's verdict (its own `config` ran just before), not whatever a later build decides.
+        const forcedMaps = esbuildForcedMaps;
         const outDir = esbuildOutputDir(build.initialOptions);
         // esbuild transforms, bundles and minifies in ONE pass and reports only that it started and ended, so the
         // build is a single `bundle` task (timings.ts). A build that never announced its start has none.
@@ -1208,7 +1211,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           const files = esbuildOwnFiles(result, esbuildBase(build.initialOptions));
           if (files.scripts.length === 0) {
             if (files.strayMaps.length > 0) {
-              if (esbuildForcedMaps) {
+              if (forcedMaps) {
                 // never uploadable, and the plugin is why they exist: not left in the output
                 await discardForcedMaps({
                   outDir,
@@ -1219,7 +1222,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
                   failOnError: resolved.failOnError,
                   notice: say,
                   ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-                });
+                  // the real cause (below) must not be replaced by a failed removal
+                }).catch(() => undefined);
               }
               problem(
                 `esbuild build into ${outDir} emitted maps for outputs that are not .js, .mjs or .cjs (outExtension?), which bugsee-cli cannot stamp, so nothing was uploaded.`,
@@ -1242,7 +1246,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           await runPluginUpload(forOutput(outDir), outDir, {
             bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
             files: own,
-            ...(esbuildForcedMaps ? { forcedMaps: true } : {}),
+            ...(forcedMaps ? { forcedMaps: true } : {}),
             artifactFiles,
             timer: esbuildTimer,
           });

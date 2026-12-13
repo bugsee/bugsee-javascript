@@ -461,7 +461,8 @@ are never touched.
 - Not on a dry run and not with `deleteMaps: false` (both explicit "leave things alone"); a notice says the maps stay.
 - Nuxt, Astro and SvelteKit have no maps path of their own: they use the Vite plugin above (Nuxt's browser build through
   `bugseeVitePlugin`; its Nitro server step only uploads maps the user already enabled via `sourcemap.server`). webpack and Rspack never turn
-  maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and now says the same warning.
+  maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and says the same warning when an upload was attempted and failed (its abandoned-stamp and SRI paths keep their own "were removed" notices).
+- Known limit: "forced" is judged from the config as merged when the plugin's `config` hook runs; a plugin ordered after it that sets `build.sourcemap` later wins in Vite but is still treated as forced.
 - `keepMapsOnUploadFailure` (retry the upload by hand) was considered and NOT added: it would have to be honoured by four independent
   sweeps (core, webpack, Turbopack, the abandoned paths), each needing the upload verdict, and the safe default is the point. A team that
   wants the maps for a manual retry sets `deleteMaps: false` (maps stay, said) or enables the maps itself.

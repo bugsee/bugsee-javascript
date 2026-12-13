@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SizeCheckError } from './register-build';
 import { type BugseePluginOptions, resolvePluginOptions, runPluginUpload } from './resolve';
 
 // The whole run, both outcomes, over a real directory: the maps the plugin turned on (`forcedMaps`) are gone
@@ -70,6 +71,20 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     const { result } = await go('throws', { forcedMaps: true }, { failOnError: true });
     await expect(result).rejects.toThrow('upload exploded');
     expect(existsSync(map('a.js.map'))).toBe(false);
+  });
+
+  it('a size-check FAIL after the upload is no "not uploaded" warning', async () => {
+    const notices: string[] = [];
+    const resolved = resolvePluginOptions({ appToken: 't', onNotice: (m) => notices.push(m) }, {});
+    const fail = new SizeCheckError('grew', { outcome: 'fail', deltaBytes: 1, deltaPercent: 1 });
+    const uploadSourcemaps = vi.fn(async () => {
+      throw fail;
+    });
+    await expect(
+      runPluginUpload(resolved, dir, { uploadSourcemaps, ...noRegister, forcedMaps: true }),
+    ).rejects.toBe(fail);
+    expect(existsSync(map('a.js.map'))).toBe(false);
+    expect(notices).toEqual([]);
   });
 
   it('a failed removal does not replace the upload failure', async () => {

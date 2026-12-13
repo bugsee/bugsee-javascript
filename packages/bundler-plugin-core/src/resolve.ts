@@ -39,6 +39,7 @@ import {
   type RegisterBuildSetting,
   type RegisterJsBuildResult,
   resolveRegistration,
+  SizeCheckError,
 } from './register-build';
 import type { EnvRecord } from './run-cli';
 import { type ResolvedSizeCheck, resolveSizeCheck, type SizeCheckOptions } from './size-check';
@@ -596,7 +597,8 @@ export async function runPluginUpload(
     result = await runPluginUploadInner(resolved, outDir, deps, mine);
   } catch (error) {
     // the upload failure is the one to report: a failed cleanup must not replace it
-    await discard(false).catch(() => undefined);
+    // a size-check verdict comes after a finished upload: its maps are not "unuploaded"
+    await discard(error instanceof SizeCheckError).catch(() => undefined);
     throw error;
   } finally {
     if (mine !== undefined) {

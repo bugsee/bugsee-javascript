@@ -919,6 +919,19 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
     expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
   });
 
+  it('says nothing about symbolication when a step AFTER a confirmed upload throws', async () => {
+    const d = deps({
+      upload: vi.fn(async () => ({ uploaded: true, build: { registered: true } }) as never),
+      markRegistered: vi.fn(async () => {
+        throw new Error('EACCES');
+      }),
+    });
+    const ctx = context({}, { forcedMaps: true });
+    await expect(run('client', ctx, d)).rejects.toThrow('EACCES');
+    expect(d.remove).toHaveBeenCalled();
+    expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+  });
+
   it('says nothing about symbolication when the maps were already gone (a confirmed upload deleted them)', async () => {
     const d = deps({
       upload: vi.fn(async () => {
