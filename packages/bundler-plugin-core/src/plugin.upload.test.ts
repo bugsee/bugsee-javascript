@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { UnpluginOptions } from 'unplugin';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BugseePluginOptions, ResolvedPluginOptions } from './resolve';
@@ -99,7 +102,12 @@ describe('the output hooks actually drive the upload', () => {
   // What the BUNDLER says about the build is what decides whether it registers — the analog of
   // AGP's `isDebuggable`. Each bundler says it differently, so each hook has to pass it on.
   describe('hands the bundler’s own production signal to the run', () => {
-    type ConfigResolved = (config: { isProduction: boolean; mode: string }) => void;
+    type ConfigResolved = (config: {
+      isProduction: boolean;
+      mode: string;
+      root?: string;
+      plugins?: Array<{ name: string }>;
+    }) => void;
     const viteConfigResolved = (p: UnpluginOptions): ConfigResolved =>
       (p.vite as unknown as { configResolved: ConfigResolved }).configResolved;
     const bundlerOf = (call: number) =>
@@ -119,6 +127,34 @@ describe('the output hooks actually drive the upload', () => {
       viteConfigResolved(plugin)({ isProduction: false, mode: 'development' });
       await viteWriteBundle(plugin)({ dir: '/out' });
       expect(bundlerOf(0)).toMatchObject({ isProduction: false, configuration: 'development' });
+    });
+
+    it('vite: the framework its resolved plugin list names, with the version installed at its root', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'bugsee-vite-fw-'));
+      mkdirSync(join(root, 'node_modules', '@sveltejs', 'kit'), { recursive: true });
+      writeFileSync(
+        join(root, 'node_modules', '@sveltejs', 'kit', 'package.json'),
+        JSON.stringify({ version: '2.5.0' }),
+      );
+      try {
+        const plugin = makePlugin({ appToken: 'tok' });
+        const config = { isProduction: true, mode: 'production', root };
+        viteConfigResolved(plugin)({
+          ...config,
+          plugins: [{ name: 'vite-plugin-sveltekit-setup' }],
+        });
+        await viteWriteBundle(plugin)({ dir: '/out' });
+        expect(bundlerOf(0)).toMatchObject({ framework: { name: 'sveltekit', version: '2.5.0' } });
+        // Named by a plugin but not installed (never guessed), and a config with no plugin list.
+        viteConfigResolved(plugin)({ ...config, plugins: [{ name: 'astro:build' }] });
+        await viteWriteBundle(plugin)({ dir: '/out' });
+        expect(bundlerOf(1)).not.toHaveProperty('framework');
+        viteConfigResolved(plugin)({ isProduction: true, mode: 'production' });
+        await viteWriteBundle(plugin)({ dir: '/out' });
+        expect(bundlerOf(2)).not.toHaveProperty('framework');
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it('rollup: nothing, so the run falls back to NODE_ENV', async () => {

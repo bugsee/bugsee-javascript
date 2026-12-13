@@ -1161,6 +1161,36 @@ describe('runPluginUpload — build registration', () => {
     );
   });
 
+  it('an integration`s explicit framework outranks one the bundler hook detected, which is kept when none was given', async () => {
+    const registerJsBuild = vi.fn(async () => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    const detected = { name: 'sveltekit', version: '2.0.0' };
+    for (const [given, expected] of [
+      [
+        { name: 'nuxt', version: '4.1.0' },
+        { name: 'nuxt', version: '4.1.0' },
+      ],
+      [undefined, detected],
+    ] as const) {
+      registerJsBuild.mockClear();
+      const resolved = resolvePluginOptions(
+        { appToken: 't', ...(given !== undefined ? { framework: given } : {}) },
+        {},
+      );
+      await runPluginUpload(resolved, '/out', {
+        uploadSourcemaps: uploaded,
+        registerJsBuild,
+        bundler: { framework: detected },
+        ...noVcs,
+      });
+      expect(registerJsBuild).toHaveBeenCalledWith(
+        expect.objectContaining({ bundler: { framework: expected } }),
+      );
+    }
+  });
+
   it('looks for package.json from an explicit projectRoot when one is given', async () => {
     const registerJsBuild = vi.fn(async () => ({
       registered: false as const,

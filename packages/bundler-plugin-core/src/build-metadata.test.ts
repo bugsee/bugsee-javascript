@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   BUILD_METADATA_LIMITS,
+  detectViteFramework,
   formatBuildSdk,
   formatBuildSystem,
   installedPackageVersion,
@@ -279,5 +280,88 @@ describe('package version lookups', () => {
 
   it('ownPackageVersion defaults to this package, read from its manifest', () => {
     expect(ownPackageVersion()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+});
+
+describe('detectViteFramework', () => {
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'bugsee-fw-'));
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const install = async (pkg: string, version: string) => {
+    await mkdir(join(root, 'node_modules', pkg), { recursive: true });
+    await writeFile(join(root, 'node_modules', pkg, 'package.json'), JSON.stringify({ version }));
+  };
+  const plugins = (...names: string[]) => names.map((name) => ({ name }));
+
+  // The names are the REAL ones each framework registers: read from the installed packages (SvelteKit, Astro, Nuxt) and from
+  // the published `@react-router/dev` 8.5.4 / `@remix-run/dev` 2.17.5 tarballs (no fixture of either is installed here).
+  it.each([
+    [
+      'sveltekit',
+      '@sveltejs/kit',
+      ['vite-plugin-svelte', 'vite-plugin-sveltekit-setup', 'vite-plugin-sveltekit-compile'],
+    ],
+    ['astro', 'astro', ['astro:build', 'vite:define']],
+    ['astro', 'astro', ['astro:content-imports']],
+    ['react-router', '@react-router/dev', ['react-router']],
+    ['react-router', '@react-router/dev', ['react-router:dot-server']],
+    ['react-router', '@react-router/dev', ['react-router/rsc']],
+    ['react-router', '@react-router/dev', ['react-router/rsc/typegen']],
+    ['remix', '@remix-run/dev', ['remix']],
+    ['remix', '@remix-run/dev', ['remix-virtual-modules']],
+    ['remix', '@remix-run/dev', ['remix-dot-server']],
+    ['remix', '@remix-run/dev', ['remix-route-exports']],
+    ['nuxt', 'nuxt', ['vite:vue', 'nuxt:components', 'nuxt:head']],
+    [
+      'react-router',
+      '@react-router/dev',
+      ['react-router', 'react-router:dot-server', 'react-router:route-exports'],
+    ],
+    ['remix', '@remix-run/dev', ['remix', 'remix-dot-server', 'remix-route-exports']],
+  ])('recognises %s from its plugin names and reports the installed version', async (name, pkg, names) => {
+    await install(pkg, '9.8.7');
+    expect(detectViteFramework(plugins(...names), root)).toEqual({ name, version: '9.8.7' });
+  });
+
+  it('never guesses: a framework without an installed version, or no evidence, is undefined', async () => {
+    expect(detectViteFramework(plugins('astro:build'), root)).toBeUndefined();
+    await install('astro', '5.0.0');
+    await install('nuxt', '4.0.0');
+    await install('@sveltejs/kit', '2.0.0');
+    await install('@react-router/dev', '8.0.0');
+    await install('@remix-run/dev', '2.0.0');
+    expect(
+      detectViteFramework(
+        plugins(
+          'vite:vue',
+          'react-router-like',
+          'astroid',
+          'astro',
+          'nuxt',
+          'nuxtjs-other',
+          'vite-plugin-sveltekit',
+          'react-router-build-end',
+          'remix-flat-routes',
+          'remixed',
+          'react-router/other',
+          'react-router/rscx',
+        ),
+        root,
+      ),
+    ).toBeUndefined();
+    expect(detectViteFramework([], root)).toBeUndefined();
+    expect(detectViteFramework(undefined, root)).toBeUndefined();
+    expect(detectViteFramework([{}, { name: 1 }, null] as never, root)).toBeUndefined();
+    expect(detectViteFramework(plugins('astro:build'), undefined)).toBeUndefined();
+  });
+
+  it('is ambiguous (omitted) when two frameworks both claim the build', async () => {
+    await install('astro', '5.0.0');
+    await install('nuxt', '4.0.0');
+    expect(detectViteFramework(plugins('astro:build', 'nuxt:head'), root)).toBeUndefined();
   });
 });

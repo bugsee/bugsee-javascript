@@ -496,11 +496,12 @@ async function runPluginUploadInner(
       appBuild: resolved.appBuild,
       endpoint: resolved.endpoint,
       setting: resolved.registerBuild,
-      // What the integration said (the framework, its package version) under what the bundler hook reported.
+      // The integration's plugin version sits under what the bundler hook reported; its framework sits over it.
       bundler: {
-        ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
         ...(resolved.pluginVersion !== undefined ? { pluginVersion: resolved.pluginVersion } : {}),
         ...deps.bundler,
+        // An integration's explicit framework outranks one a bundler hook detected.
+        ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
       },
       ...(deps.files !== undefined
         ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }

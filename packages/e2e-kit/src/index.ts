@@ -25,3 +25,8 @@ export {
   type MockCollector,
   startMockCollector,
 } from './collector';
+export {
+  type BuildRegistration,
+  type RegistrationCollector,
+  startRegistrationCollector,
+} from './registration-collector';

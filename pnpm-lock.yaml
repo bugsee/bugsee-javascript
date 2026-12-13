@@ -335,6 +335,9 @@ importers:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+      '@bugsee/vite-plugin':
+        specifier: workspace:*
+        version: link:../vite-plugin
     devDependencies:
       '@astrojs/node':
         specifier: ^11.1.12
@@ -1192,6 +1195,9 @@ importers:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+      '@bugsee/vite-plugin':
+        specifier: workspace:*
+        version: link:../vite-plugin
     devDependencies:
       nuxt:
         specifier: ^4.7.1
@@ -1459,6 +1465,9 @@ importers:
       '@bugsee/util':
         specifier: workspace:*
         version: link:../util
+      '@bugsee/vite-plugin':
+        specifier: workspace:*
+        version: link:../vite-plugin
     devDependencies:
       '@sveltejs/adapter-cloudflare':
         specifier: 9.0.1
