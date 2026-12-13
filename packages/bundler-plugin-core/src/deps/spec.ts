@@ -4,72 +4,78 @@ import type { NodeKind } from './model';
 
 /**
  * What may leave the machine of a dependency's source URL: scheme, host, port, path. Never userinfo, query or fragment.
- * The same rule as `sanitize_dep_url` in bugsee-cli (src/cli/ios_deps.rs) and the iOS port, with the same test cases:
+ * The rule of `sdk/build-info/dependencies.md` (bugsee/specs, "URL redaction"), the same as `sanitize_dep_url` in
+ * bugsee-cli and the iOS port, with the same conformance vectors (see `spec.test.ts`). The text is classified first:
  *
- * - with a scheme, userinfo is everything up to the LAST `@` of the AUTHORITY (the text after `scheme://` up to the
- *   first `/`; a password can itself contain `@`). An `@` after that first `/` (a path `@`, or an unencoded `/` in a
- *   password) is ambiguous: the URL is omitted, never a host guessed. A local path has no userinfo;
- * - the query and fragment are dropped;
- * - the ambiguity test runs on the ORIGINAL string, before the query and fragment are cut: an `@` after the first `?`/`#`
- *   (userinfo or part of a query) omits the URL, the entry kept;
- * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo` (the user is dropped too).
+ * - URL (`scheme://`) and authority form (`tok3n@host/org/repo`): the ambiguity test runs on the ORIGINAL string. An
+ *   `@` after the first `/` (a path `@`, or an unencoded `/` in a password), or after a `#`/`?` that precedes it,
+ *   omits the URL (`undefined`; the entry is kept): no host is ever guessed. Otherwise the fragment and query are
+ *   cut and the userinfo is everything up to the last `@` of the authority (up to the first `/`).
+ * - local path (`/x`, `./x`, `../x`, `~/x`, a drive `C:/x` or `C:\\x`, anything with a backslash): only the fragment and the
+ *   query are cut;
+ * - scp-style `git@host:org/repo` becomes `ssh://host/org/repo`.
  *
+ * One safety beyond the spec text for a leading `//` (protocol-relative): it is an authority, not a local path.
  * npm's hosting shorthands (`github:owner/repo#ref`) name no host to normalise, so they keep their spelling, minus
  * the fragment.
  */
 export function redactUrl(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  const split = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/s.exec(trimmed);
-  const scheme = split?.[1];
-  const rest0 = split?.[2] ?? trimmed;
+  const text = raw.trim();
+  const sep = text.indexOf('://');
+  const protocolRelative = text.startsWith('//');
+  const isLocalPath =
+    sep < 0 &&
+    !protocolRelative &&
+    (/^(?:\/|\.{1,2}\/|~)/.test(text) || /^[A-Za-z]:(?:[\\/]|$)/.test(text) || text.includes('\\'));
+
+  let prefix: string | undefined; // the scheme of a URL, kept as written
+  let rest0 = text;
+  if (sep >= 0) {
+    prefix = text.slice(0, sep);
+    // what precedes `://` must itself be harmless text: a `@`, `/`, `#` or `?` there is not a scheme
+    if (prefix === '' || /[@/#?\s]/.test(prefix)) {
+      return undefined;
+    }
+    rest0 = text.slice(sep + 3);
+  } else if (protocolRelative) {
+    rest0 = text.slice(2);
+  }
+
+  if (isLocalPath) {
+    const cutAt = text.search(/[#?]/);
+    const path = cutAt >= 0 ? text.slice(0, cutAt) : text;
+    return path === '' ? undefined : path;
+  }
+
+  const slash = rest0.indexOf('/');
   const marker = rest0.search(/[#?]/);
-  if (marker >= 0 && rest0.lastIndexOf('@') > marker) {
-    return undefined;
+  if (
+    (slash >= 0 && rest0.indexOf('@', slash) >= 0) ||
+    (marker >= 0 && (slash < 0 || marker < slash) && rest0.indexOf('@', marker) >= 0)
+  ) {
+    return undefined; // ambiguous: a path `@`, or a credential holding a `/`, `#` or `?`
   }
   const body = marker >= 0 ? rest0.slice(0, marker) : rest0;
-
-  // The authority is what follows `scheme://` (or a leading `//`) up to the first `/`: userinfo ends at the LAST `@`
-  // in it. An `@` AFTER that first `/` is a path `@` (`/org/pkg@1.0.git`) or an unencoded `/` inside a password
-  // (`u:p/ss@host/x`): which one is unknowable, so the URL is omitted rather than a host guessed.
-  const withoutUserinfo = (value: string): string | undefined => {
-    const slash = value.indexOf('/');
-    if (slash >= 0 && value.indexOf('@', slash) >= 0) {
-      return undefined;
-    }
-    const authority = slash < 0 ? value : value.slice(0, slash);
-    return value.slice(authority.lastIndexOf('@') + 1);
-  };
+  const slashInBody = body.indexOf('/');
+  const authority = slashInBody < 0 ? body : body.slice(0, slashInBody);
+  const rest = body.slice(authority.lastIndexOf('@') + 1);
 
   let out: string;
-  if (scheme !== undefined) {
-    const rest = withoutUserinfo(body);
+  if (prefix !== undefined) {
     // `file:///path` has an empty authority on purpose; any other URL without a host is nothing to report
-    if (rest === undefined || (rest === '' && scheme.toLowerCase() !== 'file')) {
+    if (rest === '' && prefix.toLowerCase() !== 'file') {
       return undefined;
     }
-    out = `${scheme}://${rest}`;
-  } else if (body.startsWith('//')) {
-    // protocol-relative (`//user:pw@host/x`): the same authority rule
-    const rest = withoutUserinfo(body.slice(2));
-    if (rest === undefined) {
-      return undefined;
-    }
+    out = `${prefix}://${rest}`;
+  } else if (protocolRelative) {
     out = `//${rest}`;
-  } else if (/^(?:\/|\.{1,2}\/)/.test(body)) {
-    out = body; // a local path: no userinfo to strip, whatever `@` its directories contain
   } else {
-    const at = body.lastIndexOf('@');
-    const rest = at >= 0 ? body.slice(at + 1) : body;
     out = /^(?:github|gitlab|bitbucket|gist):/i.test(rest) ? rest : scpToSsh(rest);
   }
   return out === '' ? undefined : out;
 }
 
 function scpToSsh(value: string): string {
-  // not scp-style: anything with a backslash, and a single ASCII letter before the colon (a Windows drive: `C:/x`, `C:x`)
-  if (value.includes('\\') || /^[A-Za-z]:/.test(value)) {
-    return value;
-  }
   const headEnd = value.indexOf('/') < 0 ? value.length : value.indexOf('/');
   let colon = -1;
   if (value.startsWith('[')) {

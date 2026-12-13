@@ -22,22 +22,28 @@ describe('expandBraces', () => {
   });
 });
 
-// The conformance vectors of the URL-redaction rule in bugsee/specs `sdk/build-info/dependencies.md` (#94), verbatim:
-// one shared table, so a differential check against the CLI (`sanitize_dep_url`) is a diff of two tables.
+// The conformance vectors of the URL-redaction rule in bugsee/specs `sdk/build-info/dependencies.md` (#94, commit
+// e60dd17), verbatim: one shared table, so a differential check against the CLI (`sanitize_dep_url`) is a diff of
+// two tables.
 const REDACTION_VECTORS: ReadonlyArray<readonly [string, string | undefined]> = [
   ['https://tok@github.com/org/repo.git', 'https://github.com/org/repo.git'],
   ['https://user:pw@host:8443/p/r.git?x=1#f', 'https://host:8443/p/r.git'],
+  ['https://host/p?x=1', 'https://host/p'],
   ['https://host/org/pkg@1.0.git', undefined],
   ['https://u:p/ss@host/x', undefined],
   ['https://user:pa#ss@github.com/org/repo.git', undefined],
-  ['/work/deps/pkg', '/work/deps/pkg'],
-  ['https://host/p?email=a@b', undefined],
   ['https://user:pa/ss#x@github.com/org/repo.git', undefined],
-  ['C:/work/pkg', 'C:/work/pkg'],
-  ['https://host/p?x=1', 'https://host/p'],
+  ['https://host/p?email=a@b', undefined],
   ['ssh://git@host/org/repo.git', 'ssh://host/org/repo.git'],
   ['git@github.com:org/repo.git', 'ssh://github.com/org/repo.git'],
   ['host:/abs/repo.git', 'ssh://host/abs/repo.git'],
+  ['tok3n@host/org/repo', 'host/org/repo'],
+  ['host/org/pkg@1.0', undefined],
+  ['tok#3n@host/org/repo', undefined],
+  ['/work/deps/pkg', '/work/deps/pkg'],
+  ['./pkg?x=1#y', './pkg'],
+  ['~/pkg#f', '~/pkg'],
+  ['C:/work/pkg', 'C:/work/pkg'],
 ];
 
 describe('redactUrl: the spec conformance vectors', () => {
@@ -45,12 +51,35 @@ describe('redactUrl: the spec conformance vectors', () => {
     expect(redactUrl(input)).toBe(output);
   });
 
-  it('never treats a backslash path or a single-letter "host" as scp-style', () => {
+  it('a backslash path or a drive (a single letter, then / or \\ or the end) is a local path, never scp-style', () => {
     expect(redactUrl('C:\\work\\pkg')).toBe('C:\\work\\pkg');
-    expect(redactUrl('C:pkg')).toBe('C:pkg');
-    expect(redactUrl('x:org/repo')).toBe('x:org/repo');
+    expect(redactUrl('C:/work/pkg?x#y')).toBe('C:/work/pkg');
+    expect(redactUrl('C:')).toBe('C:');
     expect(redactUrl('host\\share:org/repo')).toBe('host\\share:org/repo');
     expect(redactUrl('xy:org/repo')).toBe('ssh://xy/org/repo');
+  });
+
+  it('a one-letter user or host before a colon is NOT a drive: its credentials are still removed', () => {
+    for (const raw of [
+      'user:pass@host/x',
+      'u:p@github.com/org/repo',
+      'u:pass@host:org/repo',
+      'x:pass@host/x',
+    ]) {
+      const out = redactUrl(raw) ?? '';
+      expect(out, raw).not.toContain('pass');
+      expect(out, raw).not.toContain('p@');
+      expect(out, raw).not.toContain('@');
+    }
+    expect(redactUrl('user:pass@host/x')).toBe('host/x');
+    expect(redactUrl('u:p@github.com/org/repo')).toBe('github.com/org/repo');
+    expect(redactUrl('x:org/repo')).toBe('ssh://x/org/repo');
+  });
+
+  it('what precedes `://` must be a harmless scheme: anything else is omitted', () => {
+    expect(redactUrl('a@b://x/y')).toBeUndefined();
+    expect(redactUrl('a/b://x')).toBeUndefined();
+    expect(redactUrl('://x')).toBeUndefined();
   });
 });
 
@@ -105,7 +134,7 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
 
   it('malformed input never leaks: the secret is dropped, or the url is omitted', () => {
     expect(san('tok3n@host/org/repo')).toBe('host/org/repo');
-    expect(san('1ht!tp://tok3n@host/x')).toBe('host/x');
+    expect(san('1ht!tp://tok3n@host/x')).toBe('1ht!tp://host/x');
     expect(san('')).toBeUndefined();
     expect(san('   ')).toBeUndefined();
     expect(san('?token=abc')).toBeUndefined();
@@ -121,7 +150,6 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
       'https://user/name:SECRET@h/x',
       'user:SE/CRET@host:o/r',
       'ssh://git:SE/CRET@h/o/r',
-      'C:/SECRET@h/x',
       '\u{fc}:SECRET@h\u{f6}st/x',
     ]) {
       const out = san(raw) ?? ''; // omitted is as safe as redacted
@@ -170,7 +198,7 @@ describe('redactUrl (the CLI rule: userinfo to the LAST @, no query, no fragment
     // a local path has no authority: an `@` in a directory name is a directory name
     expect(san('/home/me/@org/pkg')).toBe('/home/me/@org/pkg');
     expect(san('../@org/pkg?x=1')).toBe('../@org/pkg');
-    expect(san('user:SE/CRET@host:o/r')).toBe('ssh://host/o/r');
+    expect(san('user:SE/CRET@host:o/r')).toBeUndefined(); // an unencoded / in the credentials: ambiguous
     // a password that itself contains an @: everything up to the LAST one is userinfo
     expect(san('https://user:p@ss@host/r.git')).toBe('https://host/r.git');
   });
