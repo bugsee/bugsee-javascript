@@ -44,6 +44,8 @@ async function build(): Promise<void> {
       // vitest sets NODE_ENV=test, which Vite builds as a non-release build (and a non-release build registers nothing).
       NODE_ENV: 'production',
       BUGSEE_E2E_PLUGIN_ENDPOINT: collector.url,
+      // An inherited flag would swap this fixture's plugin for the build-metadata one (nuxt.config.ts).
+      BUGSEE_E2E_BUILD_METADATA: '',
       BUGSEE_ENDPOINT: collector.url,
       NODE_OPTIONS: `--import ${tsxLoader}`,
     },

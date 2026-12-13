@@ -1445,6 +1445,91 @@ describe('runPluginUpload: one build record per lineup (#412)', () => {
       payload: {} as never,
     }));
 
+  it('a dry run states no role: it never claims the lineup a real build registers', async () => {
+    const dry = resolvePluginOptions(
+      {
+        appToken: 'tok',
+        appVersion: '1.0.0',
+        appBuild: '7',
+        registerBuild: 'always',
+        dryRun: true,
+      },
+      {},
+    );
+    const dryRegister = registered();
+    await runPluginUpload(dry, '/out/dry', {
+      uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+      registerJsBuild: dryRegister as never,
+      role: 'client',
+      ...noVcs,
+    });
+    // registered at once (no gate), and the lineup is still free for the real build
+    expect(dryRegister).toHaveBeenCalledTimes(1);
+    const real = registered();
+    await runPluginUpload(resolved, '/out/real', {
+      uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+      registerJsBuild: real as never,
+      role: 'client',
+      ...noVcs,
+    });
+    expect(real).toHaveBeenCalledTimes(1);
+  });
+
+  it('a package lookup that fails does not fail the build: the lineup just has no package', async () => {
+    const register = registered();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-pkg-')));
+    try {
+      const spy = vi.spyOn(process, 'cwd').mockImplementation(() => {
+        throw new Error('ENOENT: uv_cwd');
+      });
+      try {
+        await runPluginUpload(
+          resolvePluginOptions(
+            {
+              appToken: 'tok',
+              appVersion: '1.0.0',
+              appBuild: '7',
+              registerBuild: 'always',
+              projectRoot: '.',
+            },
+            {},
+          ),
+          root,
+          {
+            uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+            registerJsBuild: register as never,
+            role: 'client',
+            ...noVcs,
+          },
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(register).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the deferred registration sends the package that selected the lineup', async () => {
+    const register = registered();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-pkgid-')));
+    try {
+      writeFileSync(join(root, 'package.json'), '{"name":"server-app"}');
+      await runPluginUpload(resolved, root, {
+        uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+        registerJsBuild: register as never,
+        role: 'server',
+        ...noVcs,
+      });
+      rmSync(join(root, 'package.json'));
+      await flushPendingRegistrations();
+      expect(register.mock.calls[0]?.[0]).toMatchObject({ packageId: 'server-app' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('registers a client output, and not the server output of the same release, whichever finishes first', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-order-')));
     try {

@@ -528,8 +528,10 @@ async function runPluginUploadInner(
     // The package registration will name: the nearest package.json above the output, so two packages built in
     // one process never share a lineup. Read only when a role is stated (every other bundler skips the gate).
     // A build that will not register (`registerBuild: false`, a non-release build) states no role: skipped costs nothing.
+    // A dry run registers nothing for real: it must not claim the lineup a real build of the same release registers.
     const role =
       deps.role !== undefined &&
+      !resolved.dryRun &&
       resolveRegistration(
         resolved.registerBuild,
         deps.bundler ?? {},
@@ -540,7 +542,9 @@ async function runPluginUploadInner(
     const packageId =
       role === undefined
         ? undefined
-        : (resolved.packageId ?? (await findPackageName(resolved.projectRoot ?? outDir)));
+        : (resolved.packageId ??
+          // A lookup that fails (a deleted working directory) must not fail the build: the lineup has no package.
+          (await findPackageName(resolved.projectRoot ?? outDir).catch(() => undefined)));
     const lineup = JSON.stringify([
       resolved.appToken,
       resolved.endpoint,
@@ -592,7 +596,13 @@ async function runPluginUploadInner(
               ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
               : {}),
           env: resolved.nodeEnv !== undefined ? { NODE_ENV: resolved.nodeEnv } : {},
-          ...(resolved.packageId !== undefined ? { packageId: resolved.packageId } : {}),
+          // The package that selected the lineup: a deferred registration must not look it up again (the output's
+          // manifest may be gone by then).
+          ...(packageId !== undefined
+            ? { packageId }
+            : resolved.packageId !== undefined
+              ? { packageId: resolved.packageId }
+              : {}),
           // The nearest package.json above the OUTPUT names the package that built it. The process cwd
           // does not: in a monorepo it is usually the workspace root. It is also the one input here that
           // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
