@@ -107,7 +107,7 @@ function ownFilesOf(dir: string): string[] {
   return found;
 }
 
-/** Upload the source maps of an Angular build. Never throws for an upload failure unless `failOnError` is set. */
+/** Upload the source maps of an Angular build. Never throws for an upload failure unless `failOnError` is set (a size-check FAIL always throws). */
 export async function uploadAngularSourcemaps(
   options: AngularUploadOptions,
   deps: AngularUploadDeps = {},

@@ -104,9 +104,12 @@ describe('runBugseeCli — properties', () => {
           // Present ONLY when supplied. Setting them unconditionally would write `undefined` over an
           // inherited BUGSEE_ENDPOINT / BUGSEE_APP_TOKEN and silently un-configure the CLI.
           expect('BUGSEE_APP_TOKEN' in childEnv).toBe(token !== undefined);
-          expect('BUGSEE_ENDPOINT' in childEnv).toBe(endpoint !== undefined);
+          // The endpoint goes out trimmed, and a blank one is not sent at all (the plugin's own baseline lookup reads a
+          // blank endpoint as the default, so the CLI must not be handed a different, blank one).
+          const sent = endpoint?.trim();
+          expect('BUGSEE_ENDPOINT' in childEnv).toBe(sent !== undefined && sent !== '');
           expect(childEnv.BUGSEE_APP_TOKEN).toBe(token);
-          expect(childEnv.BUGSEE_ENDPOINT).toBe(endpoint);
+          if (sent !== undefined && sent !== '') expect(childEnv.BUGSEE_ENDPOINT).toBe(sent);
         },
       ),
       { numRuns: 300 },

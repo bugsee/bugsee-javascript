@@ -170,8 +170,8 @@ reverse-DNS.
 
 **D4 — failure is contained, exactly as on mobile.** Registration runs inside the same
 `try`/`onError` the source-map upload already uses, and `failOnError` opts into a hard failure. No
-size-check for web in the first slice (there is no artifact to ship, so no analysis; D5 adds a scalar size, and the baseline query is
-`ipa`-only anyway).
+size-check for web in the first slice (there is no artifact to ship, so no analysis); D5 adds the scalar size and D8 the
+gate on top of it.
 
 **D5 — no artifact bytes, but an `artifact_size` (updated for #403).** `request_artifact_upload: false`
 always: web bundle size ANALYSIS (shipping bytes) stays a separate feature. What IS sent is a scalar
@@ -224,6 +224,20 @@ and `build_configuration` and `artifact_size > 0` and `size_analysis_status` in
 `ready|unavailable|failed`. A register-only `js` build is `unavailable`, so it qualifies as both head and
 baseline: **no server change is needed** for the trend. Anything in the appserver or viewer that still
 treats `js` as register-only is tracked in bugsee/bugsee-appserver#305.
+
+**D8 — the size-check gate (#405), mobile parity.** `sizeCheck: { enabled, warningPercent, failPercent, warningBytes,
+failBytes }` with `BUGSEE_SIZE_CHECK_{ENABLED,WARNING_PCT,FAIL_PCT,WARNING_BYTES,FAIL_BYTES}` (an option wins over its
+variable; off by default; `0`/unset/malformed disables a gate) — the names, trigger rule (FAIL if either fail gate is reached,
+else WARN; fail wins; percent before bytes; a build that did not grow never triggers) and message of the Android Gradle
+plugin and the iOS agent / `bugsee-cli` (the message is the same summary line; the CLI prefixes a WARN with `warning: `, JS does not; Android names the gate `failPercent 10%`, iOS and JS `fail threshold 10%`). It uses the same baseline call, `GET /v2/apps/<token>/builds/baseline?package_id=&
+format=js&build_configuration=` (`{ build: null }` ⇒ first build), made BEFORE the registration so a build can never be its
+own baseline, and evaluated AFTER it, so a build that fails the gate is still on the dashboard. It runs wherever a build is
+registered, against the `artifact_size` D5 measured. A WARN goes to `onNotice`; a FAIL rejects the bundler build with the message
+(a `SizeCheckError`, thrown regardless of `failOnError`: a threshold the user configured is the one thing meant to fail a
+build). Everything infrastructural is contained, as on mobile: no baseline yet (silent), server unreachable / non-2xx / bad body
+(a notice, then skip), a malformed threshold (`BUGSEE_SIZE_CHECK_FAIL_PCT=10..0`: a notice naming it, shown when the check is enabled and the build registers; that gate is off, as on Android), enabled with no threshold, no `package_id`, nothing measured, a dry run (each a notice, then skip). The
+single deliberate difference from mobile: `failOnError: true` turns an unreachable baseline server into a failure (after the build is registered), because that
+option already means "stop me when Bugsee cannot be reached". `@bugsee/nextjs` and `@bugsee/nuxt` rethrow a FAIL even though they otherwise contain upload errors. *Known limitations:* a re-run of a build that FAILED finds that registered build as its own baseline and passes (the appserver does not exclude it; Android and iOS behave the same, since they also register before failing), and — inherited from D5 — a build that registers several outputs of one package in one lineup compares later outputs against the earlier one's size; set `registerBuild: false` on all but one output. `@bugsee/nextjs` `silent: true` also hides WARN lines. On Next **webpack with `productionBrowserSourceMaps: false`** the registering server compilation measures nothing (D5), so the gate is inactive there (it prints `size check skipped: no output was measured`); Turbopack measures `.next/static` and does run it. *Known limitation:* the lookup is a direct `fetch`, so unlike every `bugsee-cli` call it does not follow `HTTP_PROXY`/`HTTPS_PROXY` (unless `NODE_USE_ENV_PROXY` is set), has no custom-CA handling and makes one attempt of 15 s (no retry of 5xx); behind such a proxy the gate skips with a notice (or, with `failOnError`, fails). The CLI has no format-agnostic baseline subcommand (its size check is `xcode`/`ipa`-only); tracked in bugsee/bugsee-cli#121, after which the lookup moves to the CLI.
 
 **D6 — the sidecars come later** (`timings.json`: built, §7). `dependencies.json` from a lockfile and `timings.json` from bundler
 phases are additive (the CLI's `--deps` / `--timings` flags on `upload build`; `--sidecar NAME=PATH` exists only on `upload build-info`, which makes its own registration), and neither is needed for a build to exist.

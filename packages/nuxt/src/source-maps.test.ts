@@ -1,7 +1,11 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ownPackageVersion, type ResolvedPluginOptions } from '@bugsee/bundler-plugin-core';
+import {
+  ownPackageVersion,
+  type ResolvedPluginOptions,
+  SizeCheckError,
+} from '@bugsee/bundler-plugin-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCompiledHandler, resolveServerSourceMaps } from './source-maps';
 
@@ -267,6 +271,23 @@ describe('createCompiledHandler', () => {
         },
       })(prod),
     ).rejects.toBe(boom);
+  });
+
+  it('rethrows a size-check FAIL even without failOnError', async () => {
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    const onError = vi.fn();
+    await expect(
+      createCompiledHandler(resolved({ onError }), {
+        upload: async () => {
+          throw fail;
+        },
+      })(prod),
+    ).rejects.toBe(fail);
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('defaults to the real runPluginUpload (a disabled plugin is a no-op)', async () => {

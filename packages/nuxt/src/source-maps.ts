@@ -13,6 +13,7 @@ import {
   resolveIdentity,
   resolvePluginOptions,
   runPluginUpload,
+  SizeCheckError,
 } from '@bugsee/bundler-plugin-core';
 
 /** The slice of Nitro the upload reads. */
@@ -75,7 +76,8 @@ export function resolveServerSourceMaps(
 }
 
 /** The Nitro `compiled` handler: stamp, upload and delete for the finished server output. Never throws unless
- *  `failOnError` is set (a telemetry step must not be able to break a deploy). */
+ *  `failOnError` is set or the size check FAILs (a telemetry step must not be able to break a deploy; a configured size
+ *  threshold is meant to). */
 export function createCompiledHandler(
   resolved: ResolvedPluginOptions,
   deps: ServerSourceMapsDeps = {},
@@ -96,7 +98,8 @@ export function createCompiledHandler(
     try {
       await upload(resolved, dir, { bundler: { isProduction: true, configuration: 'production' } });
     } catch (error) {
-      if (resolved.failOnError) {
+      // A size-check FAIL is the one verdict meant to fail the build, whatever `failOnError` says.
+      if (resolved.failOnError || error instanceof SizeCheckError) {
         throw error;
       }
       try {

@@ -27,6 +27,8 @@ Options
   --keep-maps                 Keep the local .map files after uploading
   --strip-sources-content     Upload maps without their embedded source
   --fail-on-error             Exit non-zero when the upload fails (default: warn and exit 0)
+                              (a size-check FAIL always exits 1; configure it with BUGSEE_SIZE_CHECK_ENABLED,
+                              _WARNING_PCT, _FAIL_PCT, _WARNING_BYTES, _FAIL_BYTES)
   --upload-in-development     Also upload from a development configuration
   --no-vcs                    Do not capture the commit / branch
   -h, --help                  Show this help

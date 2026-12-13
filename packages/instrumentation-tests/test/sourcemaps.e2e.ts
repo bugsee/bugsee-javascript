@@ -194,6 +194,8 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
       version: '2.0.0',
       build: '7',
       build_configuration: 'production',
+      // The raw bytes of what the build shipped: the bundle, and NOT its source map.
+      artifact_size: Buffer.byteLength(bundle),
       // Provenance: the CLI's machine label, this plugin, the bundler's own signal (this test drives `configResolved`
       // by hand, so no bundler version is known and none is invented), and the Node the build ran on.
       build_metadata: {
@@ -201,8 +203,6 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
         plugin_version: ownPackageVersion(),
         build_sdk_version: `node ${process.versions.node}`,
       },
-      // The raw bytes of what the build shipped: the bundle, and NOT its source map.
-      artifact_size: Buffer.byteLength(bundle),
     });
     // The token is in the child's environment, never in the file written to disk.
     expect(JSON.stringify(register.payload)).not.toContain('e2e-tok');

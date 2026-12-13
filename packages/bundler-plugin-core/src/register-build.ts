@@ -9,7 +9,8 @@
 //     runs with no `--artifact` and the CLI sends `request_artifact_upload: false`. It does send
 //     `artifact_size` (the emitted bytes of the registered output, artifact-size.ts) so the Builds list shows a size trend.
 //   - A failure never fails the build — reported and contained, like the source-map upload, and
-//     `failOnError` opts into a hard stop.
+//     `failOnError` opts into a hard stop. The one exception is a size-check FAIL (size-check.ts): a threshold
+//     the user configured is MEANT to fail the build.
 //
 // Runs AFTER the source-map upload and its map deletion, which it can because it reads the build's
 // debug-ids from the bundles rather than the maps (debug-ids.ts).
@@ -33,6 +34,18 @@ import {
 } from './deps';
 import type { RunFn } from './orchestrate';
 import { BugseeCliError, type EnvRecord, failedAfterRegistration, runBugseeCli } from './run-cli';
+import {
+  type Baseline,
+  type BaselineLookup,
+  fetchBaseline as defaultFetchBaseline,
+  describeValue,
+  evaluateSizeCheck,
+  formatSizeCheckMessage,
+  isActiveThreshold,
+  type Lineup,
+  type ResolvedSizeCheck,
+  type SizeCheckResult,
+} from './size-check';
 import { buildTimingsPayload, type TimedTask } from './timings';
 import type { VcsMetadata } from './vcs';
 
@@ -171,13 +184,177 @@ export interface RegisterJsBuildOptions {
   artifactDir?: string;
   measureArtifactSize?: (outDir: string, files?: readonly string[]) => Promise<number | undefined>;
   findPackageName?: (from: string) => Promise<string | undefined>;
+  /** The resolved size-check gate (`resolveSizeCheck`). Absent or `enabled: false` ⇒ no check, no lookup. */
+  sizeCheck?: ResolvedSizeCheck;
+  /** Baseline lookup seam (default: the real `GET /builds/baseline`). */
+  fetchBaseline?: (
+    endpoint: string | undefined,
+    appToken: string,
+    lineup: Lineup,
+  ) => Promise<BaselineLookup>;
 }
 
-export type RegisterJsBuildResult =
-  | { registered: true; dryRun: boolean; payload: JsBuildPayload }
-  | { registered: false; reason: 'disabled' | 'not-release' | 'failed' };
+/** Why a requested size check did not compare anything. */
+export type SizeCheckSkipReason =
+  | 'dry-run'
+  | 'no-threshold'
+  | 'no-package-id'
+  | 'no-artifact-size'
+  | 'no-baseline'
+  | 'lookup-failed';
 
-/** Register this build, or say why not. Contained: returns `reason: 'failed'` unless `failOnError`. */
+/** What the size check concluded; present on a result only when the check was enabled. */
+export type SizeCheckReport =
+  | { status: 'pass' | 'warn'; message: string }
+  | { status: 'skipped'; reason: SizeCheckSkipReason };
+
+export type RegisterJsBuildResult =
+  | { registered: true; dryRun: boolean; payload: JsBuildPayload; sizeCheck?: SizeCheckReport }
+  | {
+      registered: false;
+      reason: 'disabled' | 'not-release' | 'failed';
+      sizeCheck?: SizeCheckReport;
+    };
+
+/** Reports an error to a sink that may itself throw; the verdict and registration must survive it. */
+function report(sink: (error: unknown) => void, error: unknown): void {
+  try {
+    sink(error);
+  } catch {
+    // a broken reporter is not the build's problem
+  }
+}
+
+/**
+ * The size check's FAIL verdict. Thrown regardless of `failOnError`: a threshold the user configured is the one
+ * thing that is MEANT to fail a build (everything infrastructural is contained instead).
+ */
+export class SizeCheckError extends Error {
+  readonly result: SizeCheckResult;
+  /** Whether the build was registered before the verdict (a contained registration failure leaves it `false`). */
+  readonly registered: boolean;
+  constructor(message: string, result: SizeCheckResult, registered = true) {
+    super(message);
+    this.name = 'BugseeSizeCheckError';
+    this.result = result;
+    this.registered = registered;
+  }
+}
+
+/** What to do about the size check before registering. */
+type PreparedSizeCheck =
+  /** The check will not compare anything. */
+  | { skipped: { reason: SizeCheckSkipReason; notice?: string } }
+  /** The check will compare after registering. */
+  | { compare: { localSize: number; baseline: Baseline } }
+  /** The lookup failed and `failOnError` asks for that to stop the build (after it is registered). */
+  | { fail: string };
+
+async function prepareSizeCheck(
+  options: RegisterJsBuildOptions,
+  packageId: string | undefined,
+  configuration: string | undefined,
+  artifactSize: number | undefined,
+): Promise<PreparedSizeCheck | undefined> {
+  const gate = options.sizeCheck;
+  if (gate === undefined || !gate.enabled) {
+    return undefined;
+  }
+  if (options.dryRun === true) {
+    return { skipped: { reason: 'dry-run', notice: 'size check skipped: dry run' } };
+  }
+  if (
+    !isActiveThreshold(gate.warningPercent) &&
+    !isActiveThreshold(gate.failPercent) &&
+    !isActiveThreshold(gate.warningBytes) &&
+    !isActiveThreshold(gate.failBytes)
+  ) {
+    return {
+      skipped: {
+        reason: 'no-threshold',
+        notice:
+          'size check is enabled but no threshold is set (warningPercent, failPercent, warningBytes, failBytes); skipping',
+      },
+    };
+  }
+  if (packageId === undefined || packageId === '') {
+    return {
+      skipped: {
+        reason: 'no-package-id',
+        notice:
+          'size check skipped: no package_id (set `packageId`, or give the project a package.json name)',
+      },
+    };
+  }
+  if (artifactSize === undefined) {
+    return {
+      skipped: {
+        reason: 'no-artifact-size',
+        notice: 'size check skipped: no output was measured',
+      },
+    };
+  }
+  // An injected lookup may throw; the default never does. Either way it must not cost the build its registration.
+  const find = options.fetchBaseline ?? defaultFetchBaseline;
+  const lookup: BaselineLookup = await (async () =>
+    // The same collector the CLI registers with: it inherits `process.env`, so its variable when no endpoint was given.
+    find(options.endpoint ?? process.env.BUGSEE_ENDPOINT, options.appToken, {
+      packageId,
+      ...(configuration !== undefined && configuration !== ''
+        ? { buildConfiguration: configuration }
+        : {}),
+    }))().catch((error: unknown) => ({ kind: 'error' as const, error: describeValue(error) }));
+  if (lookup.kind === 'baseline') {
+    return { compare: { localSize: artifactSize, baseline: lookup.baseline } };
+  }
+  if (lookup.kind === 'none') {
+    return { skipped: { reason: 'no-baseline' } }; // a first build: nothing to compare, nothing to say
+  }
+  // The server could not be asked. Contained like every other infrastructure failure, unless the user opted
+  // into stopping on those.
+  return options.failOnError === true && lookup.malformed !== true
+    ? { fail: `size check baseline lookup failed (${lookup.error})` }
+    : {
+        skipped: {
+          reason: 'lookup-failed',
+          notice: `size check skipped: the baseline lookup failed (${lookup.error})`,
+        },
+      };
+}
+
+/** Evaluate the prepared comparison now that the build is registered (or its registration was contained). */
+function conclude(
+  result: RegisterJsBuildResult,
+  options: RegisterJsBuildOptions,
+  prepared: PreparedSizeCheck | undefined,
+  say: (message: string) => void,
+): RegisterJsBuildResult {
+  if (prepared === undefined) {
+    return result;
+  }
+  if ('fail' in prepared) {
+    throw new Error(prepared.fail);
+  }
+  if (!('compare' in prepared)) {
+    return { ...result, sizeCheck: { status: 'skipped', reason: prepared.skipped.reason } };
+  }
+  const { localSize, baseline } = prepared.compare;
+  const verdict = evaluateSizeCheck(
+    localSize,
+    baseline.artifactSize,
+    options.sizeCheck ?? { enabled: false },
+  );
+  const message = formatSizeCheckMessage(localSize, baseline, verdict);
+  if (verdict.outcome === 'fail') {
+    throw new SizeCheckError(message, verdict, result.registered);
+  }
+  if (verdict.outcome === 'warn') {
+    say(message);
+  }
+  return { ...result, sizeCheck: { status: verdict.outcome, message } };
+}
+
+/** Register this build, or say why not. Contained: returns `reason: 'failed'` unless `failOnError`; a size-check FAIL throws `SizeCheckError` regardless. */
 export async function registerJsBuild(
   options: RegisterJsBuildOptions,
 ): Promise<RegisterJsBuildResult> {
@@ -206,26 +383,54 @@ export async function registerJsBuild(
   const onError =
     options.onError ??
     ((error: unknown): void => {
-      console.warn(`[bugsee] build registration skipped: ${String(error)}`);
+      console.warn(`[bugsee] build registration skipped: ${describeValue(error)}`);
     });
 
+  // A sink that throws must never cost the build a verdict or a registration.
+  const say = (message: string): void => {
+    try {
+      (
+        options.onNotice ??
+        ((text: string): void => {
+          console.warn(`[bugsee] ${text}`);
+        })
+      )(message);
+    } catch {
+      // the verdict is returned or thrown regardless
+    }
+  };
+
   let scratch: string | undefined;
+  let prepared: PreparedSizeCheck | undefined;
+  let outcome: RegisterJsBuildResult;
   try {
     const debugIds = await (options.collectDebugIds ?? defaultCollectDebugIds)(options.outDir);
     const packageId =
       options.packageId ??
       (await (options.findPackageName ?? findPackageName)(options.projectRoot));
     const configuration = options.bundler.configuration ?? options.env.NODE_ENV;
-    const buildMetadata = await resolveBuildMetadata({
-      context: options.bundler,
-      run: options.run,
-      cwd: options.projectRoot,
-    });
     // A size that cannot be measured is a field left out, never a build left unregistered.
     const artifactSize = await (options.measureArtifactSize ?? defaultMeasureArtifactSize)(
       options.artifactDir ?? options.outDir,
       options.artifactFiles,
     ).catch(() => undefined);
+
+    // A threshold the user configured but we could not read is said so, never dropped silently.
+    for (const problem of options.sizeCheck?.enabled === true
+      ? (options.sizeCheck.invalid ?? [])
+      : []) {
+      say(problem);
+    }
+    // BEFORE the registration, so the lookup can never find this very build as its own baseline.
+    prepared = await prepareSizeCheck(options, packageId, configuration, artifactSize);
+    if (prepared !== undefined && 'skipped' in prepared && prepared.skipped.notice !== undefined) {
+      say(prepared.skipped.notice);
+    }
+    const buildMetadata = await resolveBuildMetadata({
+      context: options.bundler,
+      run: options.run,
+      cwd: options.projectRoot,
+    });
 
     const timings = buildTimingsPayload(options.timings ?? []);
     const payload: JsBuildPayload = {
@@ -311,8 +516,11 @@ export async function registerJsBuild(
       );
     };
 
+    // Every way out of this block ends in `outcome`, never a `return`: the size verdict below must still be given
+    // after a sidecar that failed once the build was registered, or after the retry without `--deps`.
     try {
       await attempt([...sidecarArgs, ...depsArgs]);
+      outcome = { registered: true, dryRun, payload: sent };
     } catch (error) {
       // 1. The CLI registers first and uploads the sidecars second, and prints `build registered` once the POST
       //    succeeded: with that line the build exists, so a second registration would double it. Notice, no retry.
@@ -321,39 +529,49 @@ export async function registerJsBuild(
           error,
           depsArgs.length > 0 ? 'sidecar (timings / dependency list)' : 'timings',
         );
-        return { registered: true, dryRun, payload: sent };
-      }
-      // 2. A bugsee-cli older than `--deps` (an explicit BUGSEE_CLI_PATH can point at one) rejects the argument
-      //    BEFORE registering anything (clap says so on stderr; the error's message only echoes the argv), so
-      //    registering again without the list is safe and it is the only way to register at all.
-      const unsupported =
-        depsArgs.length > 0 &&
-        error instanceof BugseeCliError &&
-        /unexpected argument.*--deps/i.test(error.stderr);
-      if (!unsupported) {
-        throw error; // a failed registration (or a timeout): its error is the one reported
-      }
-      notice(
-        'the installed bugsee-cli does not support --deps; registering the build without its dependency list. Update @bugsee/cli.',
-      );
-      await writeFile(payloadPath, JSON.stringify(payload));
-      try {
-        await attempt(sidecarArgs);
-      } catch (retryError) {
-        if (sidecarArgs.length === 0 || !failedAfterRegistration(retryError)) {
-          throw retryError;
+        outcome = { registered: true, dryRun, payload: sent };
+      } else {
+        // 2. A bugsee-cli older than `--deps` (an explicit BUGSEE_CLI_PATH can point at one) rejects the argument
+        //    BEFORE registering anything (clap says so on stderr; the error's message only echoes the argv), so
+        //    registering again without the list is safe and it is the only way to register at all.
+        const unsupported =
+          depsArgs.length > 0 &&
+          error instanceof BugseeCliError &&
+          /unexpected argument.*--deps/i.test(error.stderr);
+        if (!unsupported) {
+          throw error; // a failed registration (or a timeout): its error is the one reported
         }
-        sidecarFailed(retryError, 'timings');
+        notice(
+          'the installed bugsee-cli does not support --deps; registering the build without its dependency list. Update @bugsee/cli.',
+        );
+        await writeFile(payloadPath, JSON.stringify(payload));
+        try {
+          await attempt(sidecarArgs);
+        } catch (retryError) {
+          if (sidecarArgs.length === 0 || !failedAfterRegistration(retryError)) {
+            throw retryError;
+          }
+          sidecarFailed(retryError, 'timings');
+        }
+        outcome = { registered: true, dryRun, payload };
       }
-      return { registered: true, dryRun, payload };
     }
-    return { registered: true, dryRun, payload: sent };
   } catch (error) {
     if (options.failOnError === true) {
+      // A FAIL verdict is what the user most needs to read, and the one thing meant to fail the build; it outranks
+      // the registration error, which is thrown otherwise.
+      if (prepared !== undefined && 'compare' in prepared) {
+        try {
+          conclude({ registered: false, reason: 'failed' }, options, prepared, say);
+        } catch (verdict) {
+          report(onError, error); // the registration failure is still reported
+          throw verdict;
+        }
+      }
       throw error;
     }
-    onError(error);
-    return { registered: false, reason: 'failed' };
+    report(onError, error);
+    outcome = { registered: false, reason: 'failed' };
   } finally {
     if (scratch !== undefined) {
       try {
@@ -364,6 +582,8 @@ export async function registerJsBuild(
       }
     }
   }
+  // Outside the try: a FAIL verdict is the build's, not a contained failure of the registration.
+  return conclude(outcome, options, prepared, say);
 }
 
 /**

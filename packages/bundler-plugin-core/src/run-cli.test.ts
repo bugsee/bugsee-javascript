@@ -200,6 +200,32 @@ describe('runBugseeCli', () => {
     expect(calls[0]?.options.env?.BUGSEE_ENDPOINT).toBe('https://api.custom.test');
   });
 
+  it('hands the CLI the trimmed endpoint, and no blank BUGSEE_ENDPOINT at all', async () => {
+    const run = async (
+      env: Record<string, string>,
+      endpoint?: string,
+    ): Promise<Record<string, string | undefined> | undefined> => {
+      const { spawn, calls } = fakeSpawn({ code: 0 });
+      await runBugseeCli(['x'], { spawn, env, ...(endpoint !== undefined ? { endpoint } : {}) });
+      return calls[0]?.options.env as Record<string, string | undefined> | undefined;
+    };
+    // The inherited variable: padded is trimmed, blank is removed (the lookup treats both as the default).
+    expect((await run({ BUGSEE_ENDPOINT: '  https://env.test ' }))?.BUGSEE_ENDPOINT).toBe(
+      'https://env.test',
+    );
+    expect(await run({ BUGSEE_ENDPOINT: '   ' })).not.toHaveProperty('BUGSEE_ENDPOINT');
+    expect(await run({ BUGSEE_ENDPOINT: '' })).not.toHaveProperty('BUGSEE_ENDPOINT');
+    // An explicit endpoint wins and is trimmed; a blank one does not override the variable with blanks.
+    expect(
+      (await run({ BUGSEE_ENDPOINT: 'https://env.test' }, ' https://opt.test '))?.BUGSEE_ENDPOINT,
+    ).toBe('https://opt.test');
+    expect(await run({ BUGSEE_ENDPOINT: 'https://env.test' }, '  ')).not.toHaveProperty(
+      'BUGSEE_ENDPOINT',
+    );
+    // Unrelated variables are untouched.
+    expect((await run({ KEEP: '1', BUGSEE_ENDPOINT: ' ' }))?.KEEP).toBe('1');
+  });
+
   it('does NOT set the token env var when no token is given (keeps the base env)', async () => {
     const { spawn, calls } = fakeSpawn({ code: 0 });
     await runBugseeCli(['x'], { spawn, env: { EXISTING: '1' } });

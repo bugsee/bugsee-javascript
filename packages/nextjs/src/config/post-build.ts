@@ -14,6 +14,7 @@ import {
   type PluginRunResult,
   type ResolvedPluginOptions,
   runPluginUpload,
+  SizeCheckError,
 } from '@bugsee/bundler-plugin-core';
 import { type BuildFiles, collectBuildFiles } from './build-files';
 import type { BugseeNextContext } from './context';
@@ -56,11 +57,12 @@ export async function runPostBuild(
     return;
   }
   // Next rethrows whatever this hook throws and fails the build, so a telemetry step must not throw (an unreadable
-  // bundle, a full disk): it is reported, and only `failOnError` lets it stop the build.
+  // bundle, a full disk): it is reported, and only `failOnError` (or a size-check FAIL, which is meant to fail the build) lets it stop the build.
   try {
     await postBuild(context, metadata, deps);
   } catch (error) {
-    if (resolved.failOnError) {
+    // A size-check FAIL is the one verdict meant to fail the build, whatever `failOnError` says.
+    if (resolved.failOnError || error instanceof SizeCheckError) {
       throw error;
     }
     (
@@ -162,6 +164,7 @@ async function postBuild(
       return upload({ ...resolved, ...options }, dir, {
         bundler,
         files,
+        ...(artifactDir !== undefined ? { artifactDir } : {}),
         // A timer of its own per run, seeded with the build's phases: the runs share the compile but not each
         // other's upload (a server run that registers in the browser's stead must not carry the browser's upload).
         ...(deps.timer !== undefined ? { timer: forkTimer(deps.timer) } : {}),
@@ -169,21 +172,56 @@ async function postBuild(
       });
     };
     // Browser first (it registers the build once); the server and edge output follows its own deletion policy.
-    const browser = await runFor(join(distDir, 'static'), client, {});
-    if (server !== undefined) {
-      await runFor(
-        join(distDir, 'server'),
-        server,
-        {
-          deleteMaps: context.deleteServerMaps,
-          // The build is registered once. When the browser run did not register it (it had nothing to upload because
-          // the app turned browser maps off, or its registration failed without `failOnError`), the server run
-          // registers it instead, so the build record is not lost.
-          ...(browser?.build?.registered === true ? { registerBuild: false } : {}),
-        },
-        // `artifact_size` is the browser output (`.next/static`) whichever run registers; never the server's bytes.
-        join(distDir, 'static'),
-      );
+    // A size-check FAIL comes from the browser run AFTER it registered; the server output must still be stamped,
+    // uploaded and cleaned up (as on webpack, where its compilation is independent), so the verdict is held and
+    // rethrown once the server run is done.
+    let sizeFailure: SizeCheckError | undefined;
+    let browser: PluginRunResult | undefined;
+    try {
+      browser = await runFor(join(distDir, 'static'), client, {});
+    } catch (error) {
+      if (!(error instanceof SizeCheckError)) {
+        throw error;
+      }
+      sizeFailure = error;
+      // Whether the build got registered travels on the verdict: the server run registers it instead when it did not.
+      browser = { build: { registered: error.registered } } as PluginRunResult;
+    }
+    try {
+      if (server !== undefined) {
+        await runFor(
+          join(distDir, 'server'),
+          server,
+          {
+            deleteMaps: context.deleteServerMaps,
+            // The build is registered once. When the browser run did not register it (it had nothing to upload because
+            // the app turned browser maps off, or its registration failed without `failOnError`), the server run
+            // registers it instead, so the build record is not lost.
+            ...(browser?.build?.registered === true ? { registerBuild: false } : {}),
+            // The verdict already stands (held above); the server run must not look it up and judge it again.
+            ...(sizeFailure !== undefined ? { sizeCheck: { enabled: false } } : {}),
+          },
+          // `artifact_size` is the browser output (`.next/static`) whichever run registers; never the server's bytes.
+          join(distDir, 'static'),
+        );
+      }
+    } catch (error) {
+      // The verdict wins over an ordinary failure of the server run (which `runPostBuild` would contain, losing
+      // the verdict), but that failure is still reported.
+      if (sizeFailure === undefined) {
+        throw error;
+      }
+      try {
+        (
+          resolved.onError ??
+          ((e: unknown) => console.warn(`[bugsee] source-map upload skipped: ${String(e)}`))
+        )(error);
+      } catch {
+        // a broken reporter must not replace the verdict that is about to be rethrown
+      }
+    }
+    if (sizeFailure !== undefined) {
+      throw sizeFailure;
     }
   } finally {
     await discardForced();
