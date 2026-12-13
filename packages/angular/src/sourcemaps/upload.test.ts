@@ -105,6 +105,61 @@ describe('uploadAngularSourcemaps', () => {
     expect(notices).toEqual([]);
   });
 
+  describe('build_metadata inputs', () => {
+    const installed = async (pkg: string, version: string) =>
+      write(`node_modules/${pkg}/package.json`, JSON.stringify({ name: pkg, version }));
+
+    it('names the Angular CLI that is installed as the build system, and Angular as the framework', async () => {
+      await builtApp();
+      await installed('@angular/cli', '21.0.0');
+      await installed('@angular/core', '21.0.1');
+      const runPluginUpload = ran();
+      await uploadAngularSourcemaps(base({ cwd }), { runPluginUpload });
+      const [resolved, , deps] = runPluginUpload.mock.calls[0] as [
+        Record<string, unknown>,
+        string,
+        { bundler: Record<string, unknown> },
+      ];
+      expect(deps.bundler.buildSystem).toEqual({ name: 'angular-cli', version: '21.0.0' });
+      expect(resolved.framework).toEqual({ name: 'angular', version: '21.0.1' });
+      expect(resolved.pluginVersion).toMatch(/^\d+\.\d+\.\d+/);
+    });
+
+    it('leaves a version unknown when nothing is installed for the workspace', async () => {
+      await builtApp();
+      const runPluginUpload = ran();
+      const lookups: string[] = [];
+      await uploadAngularSourcemaps(base({ cwd }), {
+        runPluginUpload,
+        installedVersion: (pkg: string) => {
+          lookups.push(pkg);
+          return undefined;
+        },
+      });
+      const [resolved, , deps] = runPluginUpload.mock.calls[0] as [
+        Record<string, unknown>,
+        string,
+        { bundler: { buildSystem: unknown } },
+      ];
+      expect(lookups.sort()).toEqual(['@angular/cli', '@angular/core']);
+      expect(deps.bundler.buildSystem).toEqual({ name: 'angular-cli', version: undefined });
+      expect(resolved.framework).toEqual({ name: 'angular', version: undefined });
+    });
+
+    it('takes an explicit framework / plugin version from the options', async () => {
+      await builtApp();
+      const runPluginUpload = ran();
+      await uploadAngularSourcemaps(
+        base({ cwd, framework: { name: 'ionic', version: '8.0.0' }, pluginVersion: '5.5.5' }),
+        { runPluginUpload },
+      );
+      expect(runPluginUpload.mock.calls[0]?.[0]).toMatchObject({
+        framework: { name: 'ionic', version: '8.0.0' },
+        pluginVersion: '5.5.5',
+      });
+    });
+  });
+
   it("names this build's own files, so foreign files under fenced directories are never deleted", async () => {
     await builtApp();
     await write('dist/demo/browser/assets/img/logo.png', 'x');

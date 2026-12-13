@@ -8,6 +8,7 @@ import {
   type BugseePluginOptions,
   loadBuildPluginEnv,
   mergeBuildPluginEnv,
+  ownPackageVersion,
   type ResolvedPluginOptions,
   resolveIdentity,
   resolvePluginOptions,
@@ -34,6 +35,8 @@ export function resolveServerSourceMaps(
   appToken: string,
   rootDir: string | undefined,
   deps: ServerSourceMapsDeps = {},
+  /** The Nuxt this build runs under (`@nuxt/kit` `getNuxtVersion`), for `build_metadata`. */
+  nuxtVersion?: string,
 ): ResolvedPluginOptions | undefined {
   if (option === undefined || option === false) {
     return undefined;
@@ -59,6 +62,15 @@ export function resolveServerSourceMaps(
     // Identity from the Nuxt project (not the process cwd, which in a monorepo is the workspace root).
     ...resolveIdentity(given, merged, rootDir),
     projectRoot: base.projectRoot ?? rootDir,
+    // Build provenance (`build_metadata`): the Nuxt this ran under and the @bugsee/nuxt that drove it. Nitro
+    // states no version of its own, so the build system is left out rather than guessed.
+    framework: given.framework ?? { name: 'nuxt', version: nuxtVersion },
+    pluginVersion:
+      given.pluginVersion ??
+      ownPackageVersion('@bugsee/nuxt', {
+        url: import.meta.url,
+        dir: typeof __dirname === 'string' ? __dirname : undefined,
+      }),
   };
 }
 

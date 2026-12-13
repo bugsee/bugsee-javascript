@@ -18,6 +18,7 @@ import {
   type FixedIdentity,
   findAppIdentity,
 } from './app-identity';
+import type { BuildComponent } from './build-metadata';
 import { collectDebugIdsOf } from './debug-ids';
 import {
   DEFAULT_DEPENDENCIES_MAX_COUNT,
@@ -124,6 +125,10 @@ export interface BugseePluginOptions {
    * Android plugin and the iOS agent ship (`!isDebuggable`; a `Release*` configuration). `'always'`
    * registers every build; `false` none.
    *
+   * The registration carries `build_metadata` (build machine, plugin / bundler / framework / Node versions).
+   * Off CI `machine` is the LOCAL HOSTNAME (possibly personal, e.g. `Jane-MacBook-Pro`), as on the Android and
+   * iOS plugins; on CI it is the runner label.
+   *
    * Register-only: no artefact bytes are uploaded. A failure never fails the build unless
    * `failOnError` is set, exactly as for the source-map upload.
    */
@@ -157,6 +162,13 @@ export interface BugseePluginOptions {
    * webpack are not gated by this option.)
    */
   uploadInDevelopment?: boolean;
+  /**
+   * For INTEGRATIONS (`@bugsee/nextjs`, `@bugsee/nuxt`, …): the framework this build is of, recorded as
+   * `build_metadata.build_sdk_version`. A version that is unknown leaves it out.
+   */
+  framework?: BuildComponent;
+  /** For integrations: the version of the `@bugsee` package that ran. Default: this core's version. */
+  pluginVersion?: string;
 }
 
 export interface BuildDependenciesOptions {
@@ -264,6 +276,10 @@ export interface ResolvedPluginOptions {
   packageManagerAgent: string | undefined;
   /** Whether a build the bundler calls development still uploads. Default false. */
   uploadInDevelopment: boolean;
+  /** The framework this build is of, when an integration said (`BugseePluginOptions.framework`). */
+  framework: BuildComponent | undefined;
+  /** The `@bugsee` package version an integration reported (`BugseePluginOptions.pluginVersion`). */
+  pluginVersion: string | undefined;
   /**
    * `define` entries that bake the app's version/build into its bundle (`__BUGSEE_APP_VERSION__`,
    * `__BUGSEE_APP_BUILD__`, JSON-encoded). Only values that were actually found are present — never the
@@ -343,6 +359,8 @@ export function resolvePluginOptions(
     dependencies: resolveDependencies(options.dependencies, env),
     packageManagerAgent: env.npm_config_user_agent,
     uploadInDevelopment: options.uploadInDevelopment ?? false,
+    framework: options.framework,
+    pluginVersion: options.pluginVersion,
     nodeEnv: env.NODE_ENV,
   };
 }
@@ -551,7 +569,12 @@ async function runPluginUploadInner(
       appBuild: resolved.appBuild,
       endpoint: resolved.endpoint,
       setting: resolved.registerBuild,
-      bundler: deps.bundler ?? {},
+      // What the integration said (the framework, its package version) under what the bundler hook reported.
+      bundler: {
+        ...(resolved.framework !== undefined ? { framework: resolved.framework } : {}),
+        ...(resolved.pluginVersion !== undefined ? { pluginVersion: resolved.pluginVersion } : {}),
+        ...deps.bundler,
+      },
       ...(deps.files !== undefined
         ? { collectDebugIds: () => collectDebugIdsOf(deps.files?.scripts ?? []) }
         : {}),

@@ -111,26 +111,26 @@ describe('the output hooks actually drive the upload', () => {
       const plugin = makePlugin({ appToken: 'tok' });
       viteConfigResolved(plugin)({ isProduction: true, mode: 'staging' });
       await viteWriteBundle(plugin)({ dir: '/out' });
-      expect(bundlerOf(0)).toEqual({ isProduction: true, configuration: 'staging' });
+      expect(bundlerOf(0)).toMatchObject({ isProduction: true, configuration: 'staging' });
     });
 
     it('vite: a dev-mode build says so', async () => {
       const plugin = makePlugin({ appToken: 'tok' });
       viteConfigResolved(plugin)({ isProduction: false, mode: 'development' });
       await viteWriteBundle(plugin)({ dir: '/out' });
-      expect(bundlerOf(0)).toEqual({ isProduction: false, configuration: 'development' });
+      expect(bundlerOf(0)).toMatchObject({ isProduction: false, configuration: 'development' });
     });
 
     it('rollup: nothing, so the run falls back to NODE_ENV', async () => {
       await rollupWriteBundle(makePlugin({ appToken: 'tok' }))({ dir: '/out' });
-      expect(bundlerOf(0)).toEqual({});
+      expect(bundlerOf(0)).not.toHaveProperty('isProduction');
     });
 
     it('webpack: its mode, read when the build is emitted', async () => {
       const { compiler, taps } = fakeCompiler('/build/out', 'production');
       (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)(compiler);
       await taps[0]?.fn();
-      expect(bundlerOf(0)).toEqual({ isProduction: true, configuration: 'production' });
+      expect(bundlerOf(0)).toMatchObject({ isProduction: true, configuration: 'production' });
     });
 
     it("webpack: 'development' and 'none' are not production", async () => {
@@ -139,7 +139,7 @@ describe('the output hooks actually drive the upload', () => {
         const { compiler, taps } = fakeCompiler('/build/out', mode);
         (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)(compiler);
         await taps[0]?.fn();
-        expect(bundlerOf(0)).toEqual({ isProduction: false, configuration: mode });
+        expect(bundlerOf(0)).toMatchObject({ isProduction: false, configuration: mode });
       }
     });
 
@@ -151,7 +151,84 @@ describe('the output hooks actually drive the upload', () => {
       const { compiler, taps } = fakeCompiler('/build/out');
       (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)(compiler);
       await taps[0]?.fn();
-      expect(bundlerOf(0)).toEqual({ isProduction: true, configuration: 'production' });
+      expect(bundlerOf(0)).toMatchObject({ isProduction: true, configuration: 'production' });
+    });
+  });
+
+  // `build_metadata.build_system_version`: each bundler states its own version in its own place.
+  describe('hands the bundler’s own name and version to the run', () => {
+    const bundlerOf = (call: number) =>
+      (uploadSpy.mock.calls[call]?.[2] as { bundler?: { buildSystem?: unknown } } | undefined)
+        ?.bundler?.buildSystem;
+    type BuildStart = (this: unknown) => void;
+    const buildStart = (hooks: unknown): BuildStart =>
+      (hooks as { buildStart: BuildStart }).buildStart;
+
+    it('vite: `this.meta.viteVersion`, read at buildStart', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      buildStart(plugin.vite).call({ meta: { viteVersion: '7.1.3', rollupVersion: '4.0.0' } });
+      await viteWriteBundle(plugin)({ dir: '/out' });
+      expect(bundlerOf(0)).toEqual({ name: 'vite', version: '7.1.3' });
+    });
+
+    it('vite: unknown when the plugin context carries no meta', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      buildStart(plugin.vite).call(undefined);
+      await viteWriteBundle(plugin)({ dir: '/out' });
+      expect(bundlerOf(0)).toEqual({ name: 'vite', version: undefined });
+    });
+
+    it('rollup: `this.meta.rollupVersion`', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      buildStart(plugin.rollup).call({ meta: { rollupVersion: '4.50.0' } });
+      await rollupWriteBundle(plugin)({ dir: '/out' });
+      expect(bundlerOf(0)).toEqual({ name: 'rollup', version: '4.50.0' });
+    });
+
+    it('rollup: unknown without a context', async () => {
+      const plugin = makePlugin({ appToken: 'tok' });
+      buildStart(plugin.rollup).call(undefined);
+      await rollupWriteBundle(plugin)({ dir: '/out' });
+      expect(bundlerOf(0)).toEqual({ name: 'rollup', version: undefined });
+    });
+
+    it('webpack: `compiler.webpack.version`', async () => {
+      const { compiler, taps } = fakeCompiler('/build/out', 'production');
+      (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)({
+        ...compiler,
+        webpack: { version: '5.101.0' },
+      });
+      await taps[0]?.fn();
+      expect(bundlerOf(0)).toEqual({ name: 'webpack', version: '5.101.0' });
+    });
+
+    it('the webpack plugin loaded into Rspack reports rspack, not the webpack it mirrors', async () => {
+      const { compiler, taps } = fakeCompiler('/build/out', 'production');
+      (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)({
+        ...compiler,
+        webpack: { version: '5.75.0' },
+        rspack: { rspackVersion: '1.5.0' },
+      });
+      await taps[0]?.fn();
+      expect(bundlerOf(0)).toEqual({ name: 'rspack', version: '1.5.0' });
+    });
+
+    it('Rspack that states no rspackVersion is rspack of unknown version, never the mirrored webpack', async () => {
+      const { compiler, taps } = fakeCompiler('/build/out', 'production');
+      (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)({
+        ...compiler,
+        webpack: { version: '5.75.0' },
+        rspack: {},
+      });
+      await taps[0]?.fn();
+      expect(bundlerOf(0)).toEqual({ name: 'rspack', version: undefined });
+    });
+
+    it('webpack: unknown when the compiler does not state it', async () => {
+      const { compiler, taps } = fakeCompiler('/build/out', 'production');
+      (makePlugin({ appToken: 'tok' }).webpack as (c: unknown) => void)(compiler);
+      await taps[0]?.fn();
+      expect(bundlerOf(0)).toEqual({ name: 'webpack', version: undefined });
     });
   });
 

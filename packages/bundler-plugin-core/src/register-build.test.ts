@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveBuildUuid } from './build-id';
+import { ownPackageVersion } from './build-metadata';
 import type { DependenciesPayload } from './deps';
 import {
   findPackageName,
@@ -124,9 +125,16 @@ describe('findPackageName', () => {
 describe('registerJsBuild', () => {
   type Call = { args: string[]; options: RunBugseeCliOptions; payload?: unknown };
   let calls: Call[];
+  let machineCalls: string[][];
+  /** What `bugsee-cli build-env machine-label` prints in these tests (empty: the CLI had no answer). */
+  let machineLabel: string;
 
   const recordingRun = (): RegisterJsBuildOptions['run'] =>
     vi.fn(async (args: string[], options: RunBugseeCliOptions) => {
+      if (args[0] === 'build-env') {
+        machineCalls.push(args);
+        return { code: 0, stdout: `${machineLabel}\n`, stderr: '' };
+      }
       const at = args.indexOf('--payload-json');
       // Read the payload WHILE the CLI would be reading it — it is cleaned up afterwards.
       const payload =
@@ -152,6 +160,8 @@ describe('registerJsBuild', () => {
 
   beforeEach(() => {
     calls = [];
+    machineCalls = [];
+    machineLabel = '';
   });
 
   it('registers through `upload build` with no artefact', async () => {
@@ -183,6 +193,11 @@ describe('registerJsBuild', () => {
       version: '1.4.0',
       build: '42',
       build_configuration: 'production',
+      // Only what is known: no machine (the CLI said nothing), no build system (the bundler gave none).
+      build_metadata: {
+        plugin_version: ownPackageVersion(),
+        build_sdk_version: `node ${process.versions.node}`,
+      },
     });
   });
 
@@ -500,6 +515,9 @@ describe('registerJsBuild', () => {
         const seen: string[][] = [];
         const payloads: unknown[] = [];
         const run: RegisterJsBuildOptions['run'] = async (args) => {
+          if (args[0] === 'build-env') {
+            return { code: 0, stdout: '', stderr: '' };
+          }
           seen.push(args);
           payloads.push(
             JSON.parse(await readFile(args[args.indexOf('--payload-json') + 1] as string, 'utf8')),
@@ -533,6 +551,9 @@ describe('registerJsBuild', () => {
       it('a failed list upload (the CLI registers first, uploads the list second) still registers the build', async () => {
         const seen: string[][] = [];
         const run: RegisterJsBuildOptions['run'] = async (args) => {
+          if (args[0] === 'build-env') {
+            return { code: 0, stdout: '', stderr: '' };
+          }
           seen.push(args);
           if (args.includes('--deps')) {
             throw new BugseeCliError(
@@ -557,6 +578,9 @@ describe('registerJsBuild', () => {
       it('a throwing onNotice does not cost the registration after a failed list upload', async () => {
         const seen: string[][] = [];
         const run: RegisterJsBuildOptions['run'] = async (args) => {
+          if (args[0] === 'build-env') {
+            return { code: 0, stdout: '', stderr: '' };
+          }
           seen.push(args);
           if (args.includes('--deps')) {
             throw new BugseeCliError('failed (exit 30)', 30, 'PUT 503');
@@ -578,7 +602,10 @@ describe('registerJsBuild', () => {
       });
 
       it('when registering without the list fails too, THAT is the failure reported', async () => {
-        const run = vi.fn(async () => {
+        const run = vi.fn(async (args: string[]) => {
+          if (args[0] === 'build-env') {
+            return { code: 0, stdout: '', stderr: '' };
+          }
           throw new BugseeCliError(
             'bugsee-cli upload build failed (exit 30)',
             30,
@@ -595,13 +622,16 @@ describe('registerJsBuild', () => {
             onNotice: () => undefined,
           }),
         );
-        expect(run).toHaveBeenCalledTimes(2);
+        expect(run.mock.calls.filter(([args]) => args[0] !== 'build-env')).toHaveLength(2); // the machine-label probe is not an upload
         expect(String(onError.mock.calls[0]?.[0])).toMatch(/failed \(exit 30\)/);
         expect(result).toEqual({ registered: false, reason: 'failed' });
       });
 
       it('a timeout is not retried: it would only double the wait', async () => {
-        const run = vi.fn(async () => {
+        const run = vi.fn(async (args: string[]) => {
+          if (args[0] === 'build-env') {
+            return { code: 0, stdout: '', stderr: '' };
+          }
           throw new Error('bugsee-cli upload build --deps /x timed out after 120000ms');
         });
         const result = await registerJsBuild(
@@ -612,7 +642,7 @@ describe('registerJsBuild', () => {
             onError: () => undefined,
           }),
         );
-        expect(run).toHaveBeenCalledOnce();
+        expect(run.mock.calls.filter(([args]) => args[0] !== 'build-env')).toHaveLength(1);
         expect(result).toEqual({ registered: false, reason: 'failed' });
       });
     });
@@ -668,6 +698,9 @@ describe('registerJsBuild', () => {
   it('removes the payload file afterwards, on success and on failure', async () => {
     const seen: string[] = [];
     const run: RegisterJsBuildOptions['run'] = async (args) => {
+      if (args[0] === 'build-env') {
+        return { code: 0, stdout: '', stderr: '' };
+      }
       seen.push(args[args.indexOf('--payload-json') + 1] as string);
       if (seen.length === 2) {
         throw new Error('boom');
@@ -681,6 +714,53 @@ describe('registerJsBuild', () => {
     for (const path of seen) {
       await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
     }
+  });
+
+  describe('build_metadata', () => {
+    const metadataOf = (): unknown =>
+      (calls[0]?.payload as { build_metadata?: unknown }).build_metadata;
+
+    it('carries the CI machine from `bugsee-cli build-env machine-label`, the CLI being the one resolver', async () => {
+      machineLabel = 'github-actions:runner-7';
+      await registerJsBuild(base());
+      expect(machineCalls).toEqual([['build-env', 'machine-label']]);
+      expect(metadataOf()).toMatchObject({ machine: 'github-actions:runner-7' });
+    });
+
+    it('records the bundler as `<bundler> <version>` and the framework with the runtime', async () => {
+      await registerJsBuild(
+        base({
+          bundler: {
+            isProduction: true,
+            buildSystem: { name: 'vite', version: '7.1.3' },
+            framework: { name: 'next', version: '16.0.1' },
+            pluginVersion: '1.2.3',
+          },
+        }),
+      );
+      expect(metadataOf()).toEqual({
+        plugin_version: '1.2.3',
+        build_system_version: 'vite 7.1.3',
+        build_sdk_version: `next 16.0.1; node ${process.versions.node}`,
+      });
+    });
+
+    it('sends no timings: they are a separate feature', async () => {
+      await registerJsBuild(base());
+      expect(metadataOf()).not.toHaveProperty('timings');
+    });
+
+    it('still registers when the machine label cannot be had (an old CLI)', async () => {
+      const run: RegisterJsBuildOptions['run'] = async (args, options) => {
+        if (args[0] === 'build-env') {
+          throw new Error('unrecognized subcommand');
+        }
+        return recordingRun()?.(args, options) as never;
+      };
+      const result = await registerJsBuild(base({ run }));
+      expect(result.registered).toBe(true);
+      expect(metadataOf()).not.toHaveProperty('machine');
+    });
   });
 
   describe('with its real defaults — no seam injected', () => {

@@ -109,6 +109,8 @@ Your own config is kept: your `webpack` function runs first and its result is ex
 
 Options are those of the Bugsee bundler plugins (`appToken`, `appVersion`, `appBuild`, `endpoint`, `deleteMaps`, `dryRun`, `failOnError`, `stripSourcesContent`, `disabled`, `vcs`, `commit`, `allowDirtyCommit`, `registerBuild`, `onError`, `onNotice`, see `@bugsee/webpack-plugin`), plus:
 
+Registering the build sends `build_metadata` (build machine, plugin / Next / bundler / Node versions). Off CI the machine is this computer's hostname (for example `Jane-MacBook-Pro`), as on the Android and iOS plugins; `registerBuild: false` sends none of it.
+
 | Option | Default | |
 | --- | --- | --- |
 | `serverSourceMaps` | `true` | Emit and upload server and edge maps. With webpack the server and edge compilations get `devtool: "source-map"` if you left it unset; Next's own `experimental.serverSourceMaps` is never changed. |
