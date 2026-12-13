@@ -41,8 +41,8 @@ importers:
         specifier: 18.2.0
         version: 18.2.0
       tb:
-        specifier: http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz
-        version: http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz
+        specifier: https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz
+        version: https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz
       use-sync-external-store:
         specifier: 1.2.0
         version: 1.2.0(react@18.2.0)
@@ -128,8 +128,8 @@ packages:
     resolution: {integrity: sha512-/3IjMdb2L9QbBdWiW5e3P2/npwMBaU9mHCSCUzNln0ZCYbcfTsGbTJrU/kGemdH2IWmB2ioZ+zkxtmq6g09fGQ==}
     engines: {node: '>=0.10.0'}
 
-  tb@http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz:
-    resolution: {tarball: http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz}
+  tb@https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz:
+    resolution: {tarball: https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz}
     version: 1.0.0
 
   use-sync-external-store@1.2.0:
@@ -182,7 +182,7 @@ snapshots:
     dependencies:
       loose-envify: 1.4.0
 
-  tb@http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz: {}
+  tb@https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz: {}
 
   use-sync-external-store@1.2.0(react@18.2.0):
     dependencies:

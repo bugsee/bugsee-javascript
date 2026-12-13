@@ -129,4 +129,16 @@ kill "$CRED_PID" 2>/dev/null
 # t?-1.0.0.tgz[?token=FAKE-Q-123]` (tarballs behind a static server), installed with npm 6/11, pnpm 7/8/9, Yarn 1 and
 # Bun against throwaway local servers. Yarn 4 cannot clone from the credentialed remote, so it has no cred-git case.
 
+# The credential fixtures are static text the parser never fetches, and an `http://` dependency in a committed
+# package.json is a CodeQL "unencrypted download" alert. After generating, rewrite the throwaway server's address
+# in every cred-* / cred-git-* / plain-git-* / cred-tarballs-* file (manifests, lockfiles, .npmrc, bunfig.toml,
+# .yarnrc.yml) to a host that can never resolve, keeping the fake token and the paths:
+#   http://[userinfo@]127.0.0.1:4712x  ->  https://[userinfo@]registry.invalid   (git+http likewise)
+#   pnpm 5/6 keys  127.0.0.1+4712x     ->  registry.invalid
+rewrite_fixture_hosts() {
+  find "$1" -type f ! -path '*/node_modules/*' -print0 | xargs -0 perl -pi -e \
+    's#(git\+)?http://([^/\s"\x27]*@)?127\.0\.0\.1:4712[345]#${1}https://${2}registry.invalid#g; s#127\.0\.0\.1\+4712[345]#registry.invalid#g; s#(https?)://127\.0\.0\.1:4712[345]#https://registry.invalid#g'
+}
+for d in "$OUT"/cred-* "$OUT"/plain-git-*; do [ -d "$d" ] && rewrite_fixture_hosts "$d"; done
+
 echo "done: $OUT (copy the manifests and lockfiles of the cases you want over the committed ones)"

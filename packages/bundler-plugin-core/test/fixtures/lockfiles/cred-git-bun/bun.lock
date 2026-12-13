@@ -5,11 +5,11 @@
     "": {
       "name": "app",
       "dependencies": {
-        "gdep": "git+http://oauth2:SECRETX@127.0.0.1:47125/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b",
+        "gdep": "git+https://oauth2:SECRETX@registry.invalid/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b",
       },
     },
   },
   "packages": {
-    "gdep": ["gdep@git+http://oauth2:SECRETX@127.0.0.1:47125/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b", {}, "c631523a5f2fd78fbe3f1b91110154eefc54dc6b"],
+    "gdep": ["gdep@git+https://oauth2:SECRETX@registry.invalid/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b", {}, "c631523a5f2fd78fbe3f1b91110154eefc54dc6b"],
   }
 }

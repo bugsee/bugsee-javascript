@@ -185,12 +185,12 @@ async function collectDir(dir: string) {
 }
 
 describe.each([
-  ['cred-git-npm6', 'git+http://127.0.0.1:47125/grepo.git', GIT],
-  ['cred-git-npm11', 'git+http://127.0.0.1:47125/grepo.git', GIT],
-  ['cred-git-pnpm7', 'http://127.0.0.1:47125/grepo.git', GIT],
-  ['cred-git-pnpm8', 'http://127.0.0.1:47125/grepo.git', GIT],
-  ['cred-git-yarn1', 'git+http://127.0.0.1:47125/grepo.git', GIT],
-  ['cred-git-bun', 'git+http://127.0.0.1:47125/grepo.git', GIT],
+  ['cred-git-npm6', 'git+https://registry.invalid/grepo.git', GIT],
+  ['cred-git-npm11', 'git+https://registry.invalid/grepo.git', GIT],
+  ['cred-git-pnpm7', 'https://registry.invalid/grepo.git', GIT],
+  ['cred-git-pnpm8', 'https://registry.invalid/grepo.git', GIT],
+  ['cred-git-yarn1', 'git+https://registry.invalid/grepo.git', GIT],
+  ['cred-git-bun', 'git+https://registry.invalid/grepo.git', GIT],
   ['plain-git-pnpm7', 'git://127.0.0.1:9419/grepo.git', GIT],
   ['plain-git-pnpm8', 'git://127.0.0.1:9419/grepo.git', GIT],
 ])('%s', (dir, url, version) => {

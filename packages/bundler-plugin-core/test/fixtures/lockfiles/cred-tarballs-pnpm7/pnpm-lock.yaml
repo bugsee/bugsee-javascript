@@ -2,17 +2,17 @@ lockfileVersion: 5.4
 
 specifiers:
   debug: 4.3.4
-  tb: http://deploy:FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz
-  tp: http://127.0.0.1:47124/tp-1.0.0.tgz
-  tq: http://127.0.0.1:47124/tq-1.0.0.tgz?token=FAKE-Q-123
-  tu: http://FAKE-U-123@127.0.0.1:47124/tu-1.0.0.tgz
+  tb: https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz
+  tp: https://registry.invalid/tp-1.0.0.tgz
+  tq: https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123
+  tu: https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz
 
 dependencies:
   debug: 4.3.4
   tb: '@deploy+FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz'
-  tp: '@127.0.0.1+47124/tp-1.0.0.tgz'
-  tq: '@127.0.0.1+47124/tq-1.0.0.tgz?token=FAKE-Q-123'
-  tu: '@FAKE-U-123@127.0.0.1+47124/tu-1.0.0.tgz'
+  tp: '@registry.invalid/tp-1.0.0.tgz'
+  tq: '@registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123'
+  tu: '@FAKE-U-123@registry.invalid/tu-1.0.0.tgz'
 
 packages:
 
@@ -32,26 +32,26 @@ packages:
     resolution: {integrity: sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==}
     dev: false
 
-  '@127.0.0.1+47124/tp-1.0.0.tgz':
-    resolution: {tarball: http://127.0.0.1:47124/tp-1.0.0.tgz}
+  '@registry.invalid/tp-1.0.0.tgz':
+    resolution: {tarball: https://registry.invalid/tp-1.0.0.tgz}
     name: tp
     version: 1.0.0
     dev: false
 
-  '@127.0.0.1+47124/tq-1.0.0.tgz?token=FAKE-Q-123':
-    resolution: {tarball: http://127.0.0.1:47124/tq-1.0.0.tgz?token=FAKE-Q-123}
+  '@registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123':
+    resolution: {tarball: https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123}
     name: tq
     version: 1.0.0
     dev: false
 
-  '@FAKE-U-123@127.0.0.1+47124/tu-1.0.0.tgz':
-    resolution: {tarball: http://FAKE-U-123@127.0.0.1:47124/tu-1.0.0.tgz}
+  '@FAKE-U-123@registry.invalid/tu-1.0.0.tgz':
+    resolution: {tarball: https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz}
     name: tu
     version: 1.0.0
     dev: false
 
   '@deploy+FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz':
-    resolution: {tarball: http://deploy:FAKE-B-123@127.0.0.1:47124/tb-1.0.0.tgz}
+    resolution: {tarball: https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz}
     name: tb
     version: 1.0.0
     dev: false

@@ -13,7 +13,7 @@
     "local-tgz": "file:../../vendor/local-tgz-1.0.0.tgz",
     "my-ms": "npm:ms@2.1.3",
     "react": "18.2.0",
-    "tb": "http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz",
+    "tb": "https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz",
     "use-sync-external-store": "1.2.0"
   },
   "devDependencies": {

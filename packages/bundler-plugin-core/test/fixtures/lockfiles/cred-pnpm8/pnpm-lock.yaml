@@ -41,7 +41,7 @@ importers:
         specifier: 18.2.0
         version: 18.2.0
       tb:
-        specifier: http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz
+        specifier: https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz
         version: '@deploy+FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz'
       use-sync-external-store:
         specifier: 1.2.0
@@ -152,7 +152,7 @@ packages:
     dev: false
 
   '@deploy+FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz':
-    resolution: {tarball: http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz}
+    resolution: {tarball: https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz}
     name: tb
     version: 1.0.0
     dev: false

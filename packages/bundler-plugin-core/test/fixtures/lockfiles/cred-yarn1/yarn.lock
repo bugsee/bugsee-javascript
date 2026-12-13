@@ -4,7 +4,7 @@
 
 "@private/priv@1.0.0":
   version "1.0.0"
-  resolved "http://127.0.0.1:47123/@private/priv/-/priv-1.0.0.tgz#39db929908655131a99801603c322113c517824f"
+  resolved "https://registry.invalid/@private/priv/-/priv-1.0.0.tgz#39db929908655131a99801603c322113c517824f"
   integrity sha512-yT+pfGJrGMYXa317rzETG17Sq4tWTbiiQD/EHkbeRGwIdRA1U+zpsHT9BFoX1p/+P0JFhT5Bq2+hvCE6a0XK1A==
 
 "@sindresorhus/is@4.6.0":
@@ -84,9 +84,9 @@ react@18.2.0:
   dependencies:
     loose-envify "^1.1.0"
 
-"tb@http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz":
+"tb@https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz":
   version "1.0.0"
-  resolved "http://deploy:FAKE-TOKEN-0123456789@127.0.0.1:47123/tb-1.0.0.tgz#66c6631db4f392646b2a0e62c9bbb7ebe219c828"
+  resolved "https://deploy:FAKE-TOKEN-0123456789@registry.invalid/tb-1.0.0.tgz#66c6631db4f392646b2a0e62c9bbb7ebe219c828"
 
 use-sync-external-store@1.2.0:
   version "1.2.0"

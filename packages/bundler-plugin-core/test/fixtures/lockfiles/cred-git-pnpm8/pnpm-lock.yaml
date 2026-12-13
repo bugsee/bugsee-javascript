@@ -6,13 +6,13 @@ settings:
 
 dependencies:
   gdep:
-    specifier: git+http://oauth2:SECRETX@127.0.0.1:47125/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b
-    version: oauth2+SECRETX@127.0.0.1+47125/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b
+    specifier: git+https://oauth2:SECRETX@registry.invalid/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b
+    version: oauth2+SECRETX@registry.invalid/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b
 
 packages:
 
-  oauth2+SECRETX@127.0.0.1+47125/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b:
-    resolution: {commit: c631523a5f2fd78fbe3f1b91110154eefc54dc6b, repo: http://oauth2:SECRETX@127.0.0.1:47125/grepo.git, type: git}
+  oauth2+SECRETX@registry.invalid/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b:
+    resolution: {commit: c631523a5f2fd78fbe3f1b91110154eefc54dc6b, repo: https://oauth2:SECRETX@registry.invalid/grepo.git, type: git}
     name: gdep
     version: 1.0.0
     dev: false
