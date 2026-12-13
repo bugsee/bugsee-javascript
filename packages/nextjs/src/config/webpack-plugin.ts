@@ -632,7 +632,20 @@ export function createNextWebpackPlugin(
         } catch (error) {
           if (unconfirmed) {
             // the upload failure is the one to report
-            await discardForcedMaps().catch(() => undefined);
+            await discardForcedMaps().catch((failure: unknown) => {
+              // reported, never thrown over the upload failure (a throwing reporter included)
+              try {
+                (
+                  resolved.onError ??
+                  ((e: unknown) =>
+                    console.warn(
+                      `[bugsee] could not remove the browser source maps Bugsee turned on: ${String(e)}`,
+                    ))
+                )(failure);
+              } catch {
+                // the upload failure is the one to report
+              }
+            });
             const uploaded =
               result?.uploaded === true ||
               (error instanceof SizeCheckError && error.uploaded === true);

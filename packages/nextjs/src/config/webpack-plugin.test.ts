@@ -922,6 +922,23 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
     expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
   });
 
+  it('under failOnError a failed removal after a failed upload is reported, and never replaces the upload failure', async () => {
+    const onError = vi.fn(() => {
+      throw new Error('strict reporter');
+    });
+    const d = deps({
+      upload: vi.fn(async () => {
+        throw new Error('upload broke');
+      }),
+      remove: vi.fn(async () => {
+        throw new Error('EACCES');
+      }),
+    });
+    const ctx = context({ failOnError: true, onError }, { forcedMaps: true });
+    await expect(run('client', ctx, d)).rejects.toThrow('upload broke');
+    expect(onError).toHaveBeenCalled();
+  });
+
   it('says nothing about symbolication when a step AFTER a confirmed upload throws', async () => {
     const d = deps({
       upload: vi.fn(async () => ({ uploaded: true, build: { registered: true } }) as never),
