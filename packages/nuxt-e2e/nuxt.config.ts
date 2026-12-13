@@ -2,7 +2,24 @@
 // collector (via the NUXT_BUGSEE_ENDPOINT env override at boot — the port is only known at test time).
 import { bugseeVitePlugin } from '@bugsee/vite-plugin';
 
+// Opt-in (registration.e2e.ts): the Bugsee Vite plugin with build registration on, pointed at a mock collector.
+const buildEndpoint = process.env.BUGSEE_E2E_PLUGIN_ENDPOINT;
+const bugseeBuildPlugins =
+  buildEndpoint === undefined
+    ? []
+    : [
+        bugseeVitePlugin({
+          appToken: 'e2e-token',
+          appVersion: '1.0.0',
+          endpoint: buildEndpoint,
+          vcs: false,
+          registerBuild: 'release',
+          failOnError: true,
+        }),
+      ];
+
 export default defineNuxtConfig({
+  vite: { plugins: bugseeBuildPlugins },
   modules: ['@bugsee/nuxt'],
   bugsee: {
     appToken: 'e2e-token',

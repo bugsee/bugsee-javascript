@@ -28,6 +28,12 @@ interface ProfileNode {
 export interface HangCrashOptions {
   /** The trailing slice of the profile to look at, in ms: the measured stall, not older work. */
   windowMs: number;
+  /**
+   * How far back from the profile's end the stall can reach, when that is more than `windowMs`: the block ran on
+   * after the watchdog measured it, and the report is assembled after it ends. Counts back from the profile's end,
+   * so it can reach work that ran after the block as well; what dominates is still the stall.
+   */
+  lookbackMs?: number;
   /** `AppHang::Fair|Medium|Severe`. */
   domain: string;
   /** The exception reason, e.g. `Event loop blocked for 6000ms`. */
@@ -140,7 +146,7 @@ export function hangCrashFromProfile(
 
   // Self samples per call site over the trailing window, newest first. `timeDeltas[i]` is the gap before sample
   // i, and the newest sample may itself be older than the profile's end (the loop was idle since).
-  const windowUs = options.windowMs * 1000;
+  const windowUs = MathMax(options.windowMs, options.lookbackMs ?? 0) * 1000;
   const counts = new Map<number, number>();
   let elapsedUs = 0;
   if (timeDeltas !== undefined) {

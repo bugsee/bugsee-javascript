@@ -186,6 +186,53 @@ describe('registerJsBuild', () => {
     expect(result).toMatchObject({ registered: true, dryRun: false });
   });
 
+  describe('artifact_size', () => {
+    it('sends the measured size', async () => {
+      const measure = vi.fn(async () => 1234);
+      await registerJsBuild(base({ measureArtifactSize: measure }));
+      expect((calls[0]?.payload as { artifact_size?: number }).artifact_size).toBe(1234);
+      // Measured over the output directory when nothing narrower is given.
+      expect(measure).toHaveBeenCalledWith('/out', undefined);
+    });
+
+    it('measures the build own files, or another directory, when told to', async () => {
+      const measure = vi.fn(async () => 7);
+      await registerJsBuild(
+        base({ measureArtifactSize: measure, artifactFiles: ['/out/a.js'], artifactDir: '/other' }),
+      );
+      expect(measure).toHaveBeenCalledWith('/other', ['/out/a.js']);
+    });
+
+    it('a measurement that throws leaves the field out and still registers', async () => {
+      const result = await registerJsBuild(
+        base({
+          measureArtifactSize: async () => {
+            throw new Error('disk gone');
+          },
+        }),
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(calls[0]?.payload).not.toHaveProperty('artifact_size');
+    });
+
+    it('omits the field when nothing was measured (never sends 0)', async () => {
+      await registerJsBuild(base({ measureArtifactSize: async () => undefined }));
+      expect(calls[0]?.payload).not.toHaveProperty('artifact_size');
+    });
+
+    it('measures the real files on disk by default, source maps excluded', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'bugsee-size-'));
+      try {
+        await writeFile(join(dir, 'a.js'), 'x'.repeat(100));
+        await writeFile(join(dir, 'a.js.map'), 'm'.repeat(999));
+        await registerJsBuild(base({ outDir: dir }));
+        expect((calls[0]?.payload as { artifact_size?: number }).artifact_size).toBe(100);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('sends the JavaScript-build payload', async () => {
     await registerJsBuild(base());
 

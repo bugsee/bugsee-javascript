@@ -79,6 +79,12 @@ export interface MockCollector {
    * mid-scenario. Assert it is empty — `assertNoContractViolations` does exactly that.
    */
   violations: ContractViolation[];
+  /**
+   * Resolve once no request (other than a CORS preflight) has reached the collector for `quietMs`, or after
+   * `maxMs` at the latest. Lets a test assert a FINAL count (issues/uploads) after the SDK has gone quiet,
+   * so a late extra report fails deterministically instead of slipping past a passing run.
+   */
+  waitUntilQuiet: (quietMs: number, maxMs: number) => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -142,6 +148,7 @@ export async function startMockCollector(): Promise<MockCollector> {
   const issueByUploadPath = new Map<string, string>();
 
   let base = '';
+  let lastRequestAt = Date.now();
 
   const server: Server = createServer((req, res) => {
     const url = req.url ?? '/';
@@ -156,6 +163,7 @@ export async function startMockCollector(): Promise<MockCollector> {
       return;
     }
 
+    lastRequestAt = Date.now();
     void (async () => {
       try {
         if (method === 'POST' && url.endsWith('/v2/sessions')) {
@@ -275,6 +283,12 @@ export async function startMockCollector(): Promise<MockCollector> {
     violations,
     get echoHits() {
       return echoHits;
+    },
+    waitUntilQuiet: async (quietMs, maxMs) => {
+      const deadline = Date.now() + maxMs;
+      while (Date.now() - lastRequestAt < quietMs && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
     },
     close: () =>
       new Promise<void>((resolve) => {

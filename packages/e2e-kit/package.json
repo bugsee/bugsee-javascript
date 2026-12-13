@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@bugsee/bundler-plugin-core": "workspace:*",
     "@bugsee/protocol": "workspace:*",
     "@bugsee/util": "workspace:*",
     "ajv": "^8.20.0"

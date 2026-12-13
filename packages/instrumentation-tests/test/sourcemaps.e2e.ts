@@ -123,10 +123,8 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
     // As `sourcemaps inject` leaves a bundle: the runtime stub, then the id comment, LAST. The fake
     // binary below does not stamp anything, so the stamp is written as the real one would have.
     const debugId = '3f1d2c4b-8a7e-5d6c-9b0a-1e2f3a4b5c6d';
-    writeFileSync(
-      join(outDir, 'app.js'),
-      `console.log(1)\n;!function(){}();\n//# debugId=${debugId}\n//# sourceMappingURL=app.js.map`,
-    );
+    const bundle = `console.log(1)\n;!function(){}();\n//# debugId=${debugId}\n//# sourceMappingURL=app.js.map`;
+    writeFileSync(join(outDir, 'app.js'), bundle);
     writeFileSync(join(outDir, 'app.js.map'), `{"version":3,"sources":[],"debugId":"${debugId}"}`);
 
     // Records argv + token, and — for `upload build` — the payload file's CONTENT, captured while the
@@ -203,6 +201,8 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
         plugin_version: ownPackageVersion(),
         build_sdk_version: `node ${process.versions.node}`,
       },
+      // The raw bytes of what the build shipped: the bundle, and NOT its source map.
+      artifact_size: Buffer.byteLength(bundle),
     });
     // The token is in the child's environment, never in the file written to disk.
     expect(JSON.stringify(register.payload)).not.toContain('e2e-tok');

@@ -347,7 +347,13 @@ describe.each(
       }
       expect(
         crashes.some((c) => c.exception.frames.some((f) => f.data?.member === 'e2eHangSpin')),
-        `e2eHangSpin is in none of the ${crashes.length} hang crash.json(s)`,
+        [
+          `e2eHangSpin is in none of the ${crashes.length} hang crash.json(s)`,
+          ...crashes.map(
+            (c, i) =>
+              `  [${i}] ${c.exception.domain}: ${c.exception.frames.map((f) => f.data?.member ?? '?').join(' < ') || '(no frames)'}`,
+          ),
+        ].join('\n'),
       ).toBe(true);
     });
   });

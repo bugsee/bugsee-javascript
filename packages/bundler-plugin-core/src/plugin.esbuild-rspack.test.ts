@@ -116,6 +116,17 @@ describe("esbuild: upload of the build's own files at the end of the build", () 
     expect(bundlerOf(0)).toEqual({ buildSystem: { name: 'esbuild', version: undefined } });
   });
 
+  it('measures artifact_size over EVERY output the metafile lists (css and assets too), not only the scripts', async () => {
+    await esbuildRun({ appToken: 'tok' }, { outdir: 'dist', absWorkingDir: '/proj/app' }).end(
+      outputsOf('dist/a.js', 'dist/a.js.map', 'dist/style.css', 'dist/logo.svg'),
+    );
+    expect((uploadSpy.mock.calls[0]?.[2] as { artifactFiles?: string[] }).artifactFiles).toEqual(
+      ['dist/a.js', 'dist/a.js.map', 'dist/style.css', 'dist/logo.svg'].map((f) =>
+        resolve('/proj/app', f),
+      ),
+    );
+  });
+
   it('resolves paths against the cwd when there is no absWorkingDir', async () => {
     await esbuildRun({ appToken: 'tok' }, { outdir: 'dist' }).end();
     expect(filesOf(0)?.maps).toEqual([resolve('dist/a.js.map')]);

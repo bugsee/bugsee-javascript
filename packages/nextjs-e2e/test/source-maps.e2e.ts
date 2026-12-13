@@ -93,6 +93,8 @@ interface Spec {
   failInBuildStamp?: boolean;
   /** Register the build for real, with `bugsee-cli upload build` replaced by a recorder (no backend has that endpoint). */
   recordRegistrations?: boolean;
+  /** The first registration attempt fails (the recorder exits non-zero); later ones succeed. */
+  failFirstRegistration?: boolean;
 }
 
 /** The real bugsee-cli binary, as the core resolves it. */
@@ -147,6 +149,9 @@ interface Built {
 
 const link = (target: string, path: string): void => {
   mkdirSync(dirname(path), { recursive: true });
+  if (existsSync(path)) {
+    return; // a second build in the same fixture (cleanDistDir: false)
+  }
   symlinkSync(realpathSync(target), path, 'dir');
 };
 
@@ -213,6 +218,11 @@ const { appendFileSync, readFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === 'upload' && args[1] === 'build') {
   const file = args[args.indexOf('--payload-json') + 1];
+  if (${spec.failFirstRegistration === true} && !require('node:fs').existsSync(${JSON.stringify(join(dir, 'first-registration.seen'))})) {
+    require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'first-registration.seen'))}, '');
+    process.stderr.write('stub: the first registration is refused\\n');
+    process.exit(12);
+  }
   appendFileSync(${JSON.stringify(registrationLog)}, readFileSync(file, 'utf8') + '\\n');
   process.exit(0);
 }
@@ -436,6 +446,142 @@ describe.each(MATRIX)('withBugsee — build registration ($name)', (spec) => {
       version: '9.8.7',
       build: '42',
     });
+  });
+});
+
+// Webpack decides statically which compilation registers; Turbopack decides at runtime. Each path below used to leave
+// a webpack build registered ZERO times while Turbopack registers once (#411): exactly one now. (The fallback registers
+// over the server output, so its build id derives from other debug-IDs than the client's would: only the shape is asserted.)
+const DROP_CLIENT_MAPS = `productionBrowserSourceMaps: true,
+  webpack(config, { isServer, webpack }) {
+    if (!isServer) config.plugins.push({ apply(compiler) {
+      compiler.hooks.thisCompilation.tap('drop-maps', (c) => {
+        c.hooks.processAssets.tap({ name: 'drop-maps', stage: webpack.Compilation.PROCESS_ASSETS_STAGE_REPORT }, () => {
+          for (const a of c.getAssets()) if (a.name.endsWith('.map')) c.deleteAsset(a.name);
+        });
+      });
+    } });
+    return config;
+  },`;
+
+describe.each([
+  {
+    name: 'client-registration-fails',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    failFirstRegistration: true,
+  },
+  {
+    name: 'client-no-pairs',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    nextConfig: DROP_CLIENT_MAPS,
+  },
+  {
+    // The confirmed uploads delete the maps of BOTH outputs, so nothing but the stamped scripts is left to register from.
+    name: 'client-registration-fails-maps-deleted',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    failFirstRegistration: true,
+    options: 'deleteServerMaps: true,',
+  },
+  {
+    // The server compilation registers when the app has no browser maps; the hook must not register again.
+    name: 'browser-maps-off',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    nextConfig: 'productionBrowserSourceMaps: false,',
+  },
+  {
+    name: 'client-gives-up-sri',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    nextConfig: "experimental: { sri: { algorithm: 'sha256' } },",
+    failInBuildStamp: true,
+  },
+  {
+    name: 'client-gives-up-sri-15',
+    next: 'next' as const,
+    args: [],
+    nextConfig: "experimental: { sri: { algorithm: 'sha256' } },",
+    failInBuildStamp: true,
+  },
+] as Spec[])('withBugsee — webpack registers exactly once when the registering compilation fails ($name)', (spec) => {
+  let built: Built;
+  beforeAll(async () => {
+    built = await build({
+      ...spec,
+      name: `${spec.name}-register`,
+      options: `registerBuild: true, failOnError: false, ${spec.options ?? ''}`,
+      recordRegistrations: true,
+    });
+  });
+
+  it('builds, and records the build exactly once', () => {
+    expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
+    expect(built.registrations, built.log).toHaveLength(1);
+    expect(built.registrations[0]).toMatchObject({
+      format: 'js',
+      build_configuration: 'production',
+      version: '9.8.7',
+      build: '42',
+    });
+  });
+});
+
+// `webpackBuildWorker` runs the compilations in a separate worker from the one the post-build hook runs in: nothing in
+// memory is shared, so the marker on disk must carry the decision. Happy path AND a failing registration, one record each.
+describe.each([
+  { name: 'worker-happy', next: 'next16' as const, args: ['--webpack'] },
+  {
+    name: 'worker-fallback',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    failFirstRegistration: true,
+  },
+  { name: 'worker-happy-15', next: 'next' as const, args: [] },
+  { name: 'worker-fallback-15', next: 'next' as const, args: [], failFirstRegistration: true },
+] as Spec[])('withBugsee — webpackBuildWorker registers exactly once ($name)', (spec) => {
+  it('records the build exactly once', async () => {
+    const built = await build({
+      ...spec,
+      name: `${spec.name}-register`,
+      nextConfig: 'experimental: { webpackBuildWorker: true },',
+      options: 'registerBuild: true, failOnError: false,',
+      recordRegistrations: true,
+    });
+    expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
+    expect(built.registrations).toHaveLength(1);
+  });
+});
+
+// `cleanDistDir: false` keeps `.next` between builds. The first build registers and then dies before Next's post-build
+// hook can consume its marker; the second needs the fallback, and the stale marker must not suppress it.
+describe('withBugsee — a stale registration marker from a previous build (cleanDistDir: false)', () => {
+  it('does not stop the second build from being registered', async () => {
+    const common = {
+      name: 'stale-marker-register',
+      next: 'next16' as const,
+      args: ['--webpack'],
+      options: 'registerBuild: true, failOnError: false,',
+      recordRegistrations: true,
+    };
+    const first = await build({
+      ...common,
+      nextConfig:
+        "cleanDistDir: false, compiler: { runAfterProductionCompile: async () => { throw new Error('first build dies'); } },",
+    });
+    expect(first.status).not.toBe(0);
+    expect(first.registrations).toHaveLength(1);
+    expect(existsSync(join(first.dir, '.next', 'bugsee-build-registered'))).toBe(true);
+    // Straight away on purpose: the marker names its build, so no timestamp window can mistake it for this one's.
+    const second = await build({
+      ...common,
+      nextConfig: 'cleanDistDir: false,',
+      failFirstRegistration: true,
+    });
+    expect(second.status, second.log.split('\n').slice(-60).join('\n')).toBe(0);
+    expect(second.registrations.slice(first.registrations.length), second.log).toHaveLength(1);
   });
 });
 

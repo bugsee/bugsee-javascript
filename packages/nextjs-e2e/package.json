@@ -6,13 +6,15 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test:e2e": "vitest run"
+    "test:e2e": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.fixtures.json"
   },
   "dependencies": {
     "@bugsee/e2e-kit": "workspace:*",
     "@bugsee/nextjs": "workspace:*"
   },
   "devDependencies": {
+    "@types/react": "^18.3.31",
     "next": "^15.5.29",
     "next16": "npm:next@16.4.6",
     "playwright": "^1.65.1",

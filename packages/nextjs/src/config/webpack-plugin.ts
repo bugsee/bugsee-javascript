@@ -10,7 +10,7 @@
 // plugin neither stamped them (an asset name may not escape the staging directory) nor found their maps, and its
 // directory-wide upload of `.next` swept up the server compilation's half-written files.
 import { stat, unlink } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   type AssetStore,
   BuildTimer,
@@ -22,6 +22,7 @@ import {
 import { type BuildFiles, partitionBuildFiles, readTail } from './build-files';
 import type { BugseeNextContext } from './context';
 import { FALLBACK_SRI_NOTICE, sriManifestNear } from './sri';
+import { markRegistered } from './webpack-registration';
 
 /** Which of Next's three webpack compilations a plugin instance serves. */
 export type NextCompilationKind = 'client' | 'server' | 'edge';
@@ -88,6 +89,8 @@ export interface WebpackPluginDeps {
   tail?: (path: string) => Promise<string>;
   /** Delete a file (default `fs.unlink`; a file that is already gone is fine). */
   remove?: (path: string) => Promise<void>;
+  /** Leave the "this build was registered" marker in a build's `distDir` (default: writes the file). */
+  markRegistered?: (distDir: string, nonce?: string) => Promise<void>;
 }
 
 const PLUGIN = 'bugsee-next';
@@ -244,6 +247,23 @@ export function pairRecorded(
   return { ...base, scripts: [...scripts].sort(), maps: [...maps].sort(), pairs };
 }
 
+/**
+ * The build's `distDir`, from a compilation's output path: Next's browser compilation writes into `distDir` itself, the
+ * server and edge ones into `<distDir>/server` or a directory below it (`server/chunks`, measured).
+ */
+export function distDirOf(kind: NextCompilationKind, outDir: string): string {
+  if (kind === 'client') {
+    return outDir;
+  }
+  let dir = outDir;
+  for (let parent = dirname(dir); parent !== dir; dir = parent, parent = dirname(dir)) {
+    if (basename(dir) === 'server') {
+      return parent;
+    }
+  }
+  return dirname(outDir);
+}
+
 /** The webpack plugin for one Next compilation. */
 export function createNextWebpackPlugin(
   context: BugseeNextContext,
@@ -256,6 +276,7 @@ export function createNextWebpackPlugin(
   const hasSriManifest = deps.hasSriManifest ?? ((dir: string) => sriManifestNear(dir));
   const remove = deps.remove ?? removeFile;
   const tail = deps.tail ?? readTail;
+  const mark = deps.markRegistered ?? markRegistered;
   const { resolved } = context;
   // Only the browser compilation registers the build (once per `next build`), and only it follows the client
   // deletion policy: `.next/static` is public, `.next/server` is not.
@@ -539,7 +560,7 @@ export function createNextWebpackPlugin(
         // throws), they must not be left there. Not with `deleteMaps: false`, which is an explicit "keep them".
         const unconfirmed = wouldDiscard && resolved.deleteMaps !== false;
         try {
-          await upload(forKind, outDir, {
+          const result = await upload(forKind, outDir, {
             bundler: {
               isProduction: true,
               configuration: 'production',
@@ -562,7 +583,21 @@ export function createNextWebpackPlugin(
               : {}),
             files,
             timer,
+            // `artifact_size` is the BROWSER output: what is served from `.next/static`. The client compilation also
+            // writes manifests into `.next` and `.next/server`; those are not served, so not counted (the same set
+            // Turbopack's walk of `.next/static` measures). The server compilation registers only as a fallback (no
+            // browser maps), and its bytes are not what the client lineup measures: none is sent.
+            artifactFiles:
+              kind === 'client'
+                ? emitted.filter((path) => {
+                    const rel = relative(resolve(outDir, 'static'), path);
+                    return !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+                  })
+                : [],
           });
+          if (result?.build?.registered === true && context.noRegistrationMarker !== true) {
+            await mark(distDirOf(kind, outDir), context.buildNonce);
+          }
         } catch (error) {
           if (unconfirmed) {
             await discardForcedMaps().catch(() => undefined); // the upload failure is the one to report

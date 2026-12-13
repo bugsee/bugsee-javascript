@@ -17,11 +17,14 @@ const noopScheduler: Scheduler = { setInterval: () => 'h', clearInterval: () => 
 // A fake watchdog: captures the onHang callback so a test can drive a hang directly (the real worker/SAB
 // behavior is covered in event-loop-watchdog.test.ts).
 function fakeWatchdog() {
-  const state: { onHang?: (l: HangLevel, d: number) => void; started: boolean; stopped: boolean } =
-    {
-      started: false,
-      stopped: false,
-    };
+  const state: {
+    onHang?: (l: HangLevel, d: number, startedAt: number) => void;
+    started: boolean;
+    stopped: boolean;
+  } = {
+    started: false,
+    stopped: false,
+  };
   const create = (deps: EventLoopWatchdogDeps): EventLoopWatchdog => {
     state.onHang = deps.onHang;
     return {
@@ -35,7 +38,7 @@ function fakeWatchdog() {
   };
   return {
     create,
-    hang: (l: HangLevel, d: number) => state.onHang?.(l, d),
+    hang: (l: HangLevel, d: number, startedAt = Date.now() - d) => state.onHang?.(l, d, startedAt),
     started: () => state.started,
     stopped: () => state.stopped,
   };
@@ -131,13 +134,18 @@ describe('createHangDetectionProvider', () => {
       samples: [2, 2, 2],
       timeDeltas: [20_000_000, 1000, 1000],
     };
-    const make = (blockingProfile: (stallMs: number) => Promise<CpuProfile | undefined>) => {
+    const make = (
+      blockingProfile: (stallMs: number, startedAt: number) => Promise<CpuProfile | undefined>,
+    ) => {
       const fw = fakeWatchdog();
       const reports: ReportingRequest[] = [];
       const p = createHangDetectionProvider({
         thresholds: T,
         createWatchdog: fw.create,
-        blockingProfile,
+        blockingProfile: async (stallMs, startedAt) => {
+          const profile = await blockingProfile(stallMs, startedAt);
+          return profile === undefined ? undefined : { profile };
+        },
       });
       p.start(fakeClient, (r) => reports.push(r));
       return { fw, reports, p };
@@ -162,6 +170,55 @@ describe('createHangDetectionProvider', () => {
       expect(r.report.labels).toEqual(['AppHang::Severe']);
       // The backend derives the grouping signature from the frames now; the fixed one would override it.
       expect(r.report.signatures).toEqual([]);
+    });
+
+    it('asks for the profile with the stall length AND when it began', async () => {
+      const asked: Array<[number, number]> = [];
+      const { fw } = make(async (stallMs, startedAt) => {
+        asked.push([stallMs, startedAt]);
+        return undefined;
+      });
+      fw.hang('fair', 120, 4242);
+      await flush();
+      expect(asked).toEqual([[120, 4242]]);
+    });
+
+    it('passes the lookback the profile source reports to the frame window (the block ran on after it was measured)', async () => {
+      // The stall was measured at 120ms but ran 450ms: 300ms of `spin`, then 150ms after the block of `crunch`.
+      const window: CpuProfile = {
+        ...stalled,
+        nodes: [
+          ...stalled.nodes,
+          {
+            id: 3,
+            callFrame: {
+              functionName: 'spin',
+              url: 'file:///srv/s.js',
+              lineNumber: 0,
+              columnNumber: 0,
+            },
+          },
+        ],
+        samples: [3, 3, 3, 3, 3, 3, 2, 2, 2],
+        timeDeltas: [20_000_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000],
+        endTime: 20_000_000 + 8 * 50_000,
+      };
+      const reports: ReportingRequest[] = [];
+      const fw = fakeWatchdog();
+      const provider = createHangDetectionProvider({
+        thresholds: T,
+        createWatchdog: fw.create,
+        blockingProfile: async () => ({ profile: window, lookbackMs: 400 }),
+      });
+      provider.start(fakeClient, (r) => reports.push(r));
+      fw.hang('fair', 120);
+      await flush();
+      expect(exceptionOf(reports[0])?.frames[0]?.data?.member).toBe('spin');
+      // The same profile without the lookback sees only the 120ms measured: `crunch`.
+      const plain = make(async () => window);
+      plain.fw.hang('fair', 120);
+      await flush();
+      expect(exceptionOf(plain.reports[0])?.frames[0]?.data?.member).toBe('crunch');
     });
 
     it('looks at a window as long as the stall that was detected', async () => {
@@ -270,7 +327,7 @@ describe('createHangDetectionProvider', () => {
       const p = createHangDetectionProvider({
         thresholds: T,
         createWatchdog: fw.create,
-        blockingProfile: async () => stalled,
+        blockingProfile: async () => ({ profile: stalled }),
       });
       let first = true;
       p.start(fakeClient, (r) => {
@@ -310,8 +367,8 @@ describe('createHangDetectionProvider', () => {
         blockingProfile: () => {
           calls += 1;
           return calls === 1
-            ? new Promise<CpuProfile | undefined>(() => {})
-            : Promise.resolve(stalled);
+            ? new Promise<{ profile: CpuProfile } | undefined>(() => {})
+            : Promise.resolve({ profile: stalled });
         },
       });
       p.start(fakeClient, (r) => reports.push(r));

@@ -2,7 +2,8 @@
 // vite/rollup `writeBundle`, webpack/rspack `afterEmit` and esbuild `onEnd`. The per-bundler entry points (@bugsee/vite-plugin,
 // @bugsee/webpack-plugin) are thin wrappers over `bugseeUnplugin`. The output-dir resolver is a pure,
 // tested helper; the framework hook registration is thin glue exercised by the real-build e2e (SM-B/SM-C).
-import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createUnplugin, type UnpluginFactory, type UnpluginInstance } from 'unplugin';
 import {
   APP_BUILD_DEFINE,
@@ -12,6 +13,12 @@ import {
   UNBAKEABLE_IDENTITY,
 } from './app-identity';
 import { bakeIdentity, type ParseChunk } from './bake-identity';
+import {
+  type BuildRole,
+  flushPendingRegistrations,
+  hasEnvironmentWritten,
+  noteEnvironmentWritten,
+} from './build-lineup';
 import { type BuildComponent, detectViteFramework } from './build-metadata';
 import { loadBuildPluginEnv, mergeBuildPluginEnv } from './env-file';
 import type { BundlerBuildContext } from './register-build';
@@ -43,6 +50,37 @@ export interface OutputLike {
   format?: string;
   /** Whether Rollup emits `'use strict'` for the non-`es` formats (default true). */
   strict?: boolean;
+}
+
+/** The slice of a Vite (6+) environment the `buildApp` hook reads. */
+interface ViteEnvironmentLike {
+  name?: string;
+  isBuilt?: boolean;
+  config?: {
+    consumer?: string;
+    root?: string;
+    build?: {
+      lib?: unknown;
+      rollupOptions?: { input?: unknown };
+      rolldownOptions?: { input?: unknown };
+    };
+  };
+}
+
+/** A client-consumer environment that is not built yet and was asked for (see the `buildApp` hook). */
+function clientStillToBuild(env: ViteEnvironmentLike): boolean {
+  if (env.config?.consumer !== 'client' || env.isBuilt !== false) {
+    return false;
+  }
+  const build = env.config.build;
+  return (
+    env.name !== 'client' ||
+    Boolean(build?.lib) ||
+    Boolean(build?.rollupOptions?.input) ||
+    Boolean(build?.rolldownOptions?.input) ||
+    // Vite's own default input, and what @cloudflare/vite-plugin builds the client from
+    (env.config.root !== undefined && existsSync(join(env.config.root, 'index.html')))
+  );
 }
 
 /** Resolve the build output directory from a rollup/vite output-options object. */
@@ -524,6 +562,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // The bundler's own version, which only the plugin context (`this.meta`) states — `buildStart`, not `configResolved`.
   let viteVersion: string | undefined;
   let rollupVersion: string | undefined;
+  let viteSsrConfig = false;
+  let viteWatch = false;
 
   // IN-BUILD STAMPING. Stamp the debug-IDs while the output is still in memory, before the bundler
   // writes it and before any plugin hashes it (Subresource Integrity). Returns whether it took, which is
@@ -750,6 +790,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     bundler: BundlerBuildContext,
     /** The final bundle at writeBundle: every name this build emitted. */
     bundle?: object,
+    /** Vite only: a client or a server (SSR) output. Decides whether it registers a build (build-lineup.ts). */
+    role?: BuildRole,
+    /** Vite only: the environment that wrote the output. */
+    owner?: object,
   ): Promise<void> => {
     const outDir = resolveOutputDir(output);
     if (outDir !== undefined) {
@@ -804,6 +848,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       await runPluginUpload(forOutput(outDir), outDir, {
         bundler,
         timer: outputTimer,
+        ...(role !== undefined ? { role } : {}),
+        ...(owner !== undefined ? { owner } : {}),
         ...(bundle !== undefined ? { siblingOwnFiles: siblings } : {}),
         ...(bundle !== undefined && siblingsHaveMaps ? { siblingsHaveMaps: true } : {}),
         ...(bundle !== undefined ? { ownFiles: Object.keys(bundle) } : {}),
@@ -835,11 +881,14 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
        * Returning a PARTIAL config is Vite's own merge protocol — it is deep-merged over the user's, so
        * everything else they set is untouched. Only the default and an explicit `false` are overridden:
        * `'hidden'` and `'inline'` are deliberate production choices, and replacing them would change what
-       * ships to the user's own users.
+       * ships to the user's own users. The same holds per environment (`environments.<name>.build.sourcemap`,
+       * which beats the root value): only an explicit `false` there is overridden (Astro pins its client
+       * environment so, #423).
        */
       config(config: {
         root?: string;
         build?: { sourcemap?: boolean | string };
+        environments?: Record<string, { build?: { sourcemap?: boolean | string } } | undefined>;
         define?: Record<string, unknown>;
       }) {
         // The app's version/build go in whenever one was found, token or not (`identityDefines` is empty
@@ -857,11 +906,27 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         );
         const current = config.build?.sourcemap;
         const wantMaps = resolved.enabled && (current === undefined || current === false);
-        if (!wantMaps && Object.keys(define).length === 0) {
+        // An environment's own `build.sourcemap` beats the root one. Astro pins its client environment to
+        // `false` from the user's config, so the root default never reached the client output and nothing
+        // was uploaded for it (#423). Only an explicit `false` is overridden, like the root rule; an
+        // environment that says nothing inherits the root.
+        const pinnedOff = resolved.enabled
+          ? Object.entries(config.environments ?? {}).filter(
+              ([, environment]) => environment?.build?.sourcemap === false,
+            )
+          : [];
+        if (!wantMaps && pinnedOff.length === 0 && Object.keys(define).length === 0) {
           return undefined;
         }
         return {
           ...(wantMaps ? { build: { sourcemap: true } } : {}),
+          ...(pinnedOff.length > 0
+            ? {
+                environments: Object.fromEntries(
+                  pinnedOff.map(([key]) => [key, { build: { sourcemap: true } }]),
+                ),
+              }
+            : {}),
           ...(Object.keys(define).length > 0 ? { define } : {}),
         };
       },
@@ -877,6 +942,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         mode: string;
         root?: string;
         plugins?: ReadonlyArray<{ name?: unknown }>;
+        build?: { ssr?: unknown; watch?: unknown };
       }) {
         const framework = detectViteFramework(config.plugins, config.root);
         viteBuild = {
@@ -886,6 +952,41 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           // list of the resolved config is how they are recognised. An integration's explicit framework wins.
           ...(framework !== undefined ? { framework } : {}),
         };
+        // The classic SSR flag (a `build.ssr` pass, Vite 5 and every framework that still drives one). Only the
+        // fallback for a build without environments: `createBuilder` resolves every environment's config before
+        // any builds, so this one flag (last resolved wins, usually ssr) says nothing about a given output.
+        viteSsrConfig = config.build?.ssr !== undefined && config.build.ssr !== false;
+        // A watch build never ends, so a held server registration would never be made (and every rebuild would
+        // be dropped): it registers every build as before.
+        viteWatch = config.build?.watch !== undefined && config.build.watch !== null;
+      },
+      /**
+       * The deterministic end of a build for a framework that drives Vite's builder itself (SvelteKit, Astro,
+       * React Router; Astro and React Router end their CLIs with `process.exit(0)`, which skips the `beforeExit` flush of a held server
+       * registration, build-lineup.ts). `order: 'post'` runs after their own `buildApp`, so their environments
+       * are built; with Vite's default builder the hook runs BEFORE any environment is built, and (nothing of
+       * this builder written yet) flushes nothing.
+       *
+       * "Post" is not "last": a plugin listed after this one may build a client environment in its own post hook
+       * (SvelteKit's service worker, `@cloudflare/vite-plugin`'s client). Flushing then would register the server
+       * output before the client output of the same release claims the lineup. So nothing is flushed while the
+       * builder still has a client-consumer environment that is not built and was asked for: one that is not the
+       * default `client`, or the default one with an explicit input. That release is then made by the client
+       * output, or at `beforeExit` if none comes.
+       */
+      buildApp: {
+        order: 'post' as const,
+        async handler(builder: { environments?: Record<string, ViteEnvironmentLike> } | undefined) {
+          const environments = Object.values(builder?.environments ?? {});
+          if (
+            environments.some((env) => hasEnvironmentWritten(env)) &&
+            !environments.some(clientStillToBuild)
+          ) {
+            await flushPendingRegistrations(
+              (owner) => owner !== undefined && environments.includes(owner),
+            );
+          }
+        },
       },
       buildStart(this: PluginMetaLike | undefined) {
         announced.clear();
@@ -896,12 +997,26 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
       buildEnd: timingHooks.buildEnd,
       renderStart: timingHooks.renderStart,
       generateBundle: generateBundleHook,
-      writeBundle: (output: OutputLike, bundle?: object) =>
-        uploadForOutput(
+      writeBundle(
+        this: { environment?: { config?: { consumer?: string } } & object } | undefined,
+        output: OutputLike,
+        bundle?: object,
+      ) {
+        // Vite 6+ names the environment's consumer per output (one config can build both), and that answer is
+        // final; the config flag covers a build that has no environments.
+        if (this?.environment !== undefined) {
+          noteEnvironmentWritten(this.environment);
+        }
+        const consumer = this?.environment?.config?.consumer;
+        const server = consumer === undefined ? viteSsrConfig : consumer === 'server';
+        return uploadForOutput(
           output,
           { ...viteBuild, buildSystem: { name: 'vite', version: viteVersion } },
           bundle,
-        ),
+          viteWatch ? undefined : server ? 'server' : 'client',
+          this?.environment,
+        );
+      },
     },
     rollup: {
       // Rollup has no `define`: bake the constants into each rendered chunk (with a source map), from the same
@@ -1061,10 +1176,16 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             return;
           }
           const { strayMaps: _stray, ...own } = files;
+          // `artifact_size` sums every output esbuild reports (css, assets too), not only the scripts above.
+          const base = esbuildBase(build.initialOptions);
+          const artifactFiles = Object.keys(result.metafile.outputs).map((file) =>
+            resolve(base, file),
+          );
           await runPluginUpload(forOutput(outDir), outDir, {
             bundler: { buildSystem: { name: 'esbuild', version: build.esbuild?.version } },
             files: own,
             timer: esbuildTimer,
+            artifactFiles,
           });
         });
       },

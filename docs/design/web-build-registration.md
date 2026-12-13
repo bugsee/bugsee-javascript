@@ -49,12 +49,18 @@ Status: **BUILT (slices 1–4), 2026-09-23.** Written 2026-09-19. Closes §6 of
 >   request; a real one makes exactly one `POST /v2/apps/<token>/builds` with the payload plus the
 >   CLI's own `request_artifact_upload: false`.
 >
-> **Known limitation.** Registration is per OUTPUT DIRECTORY, because that is the unit a bundler's
-> write hook reports. A build that writes two outputs (a Vite SSR config, or a meta-framework's
-> client + server passes) registers two builds with different ids. No meta-framework adapter wires the
-> plugin yet (§8 of the audit), so plain Vite/webpack builds are unaffected today; it needs deciding
-> before one does.
->
+> **Client + server outputs of one release register ONE build (#412).** Registration is still decided per
+> OUTPUT DIRECTORY, but a Vite output that states it is a server (SSR) one (`consumer === 'server'` /
+> `build.ssr`) no longer registers when a client output of the same lineup (token, endpoint, version,
+> build, package, configuration) does: SvelteKit, Astro, React Router/Remix and Nuxt run both in one process
+> and used to leave two `js` builds with different ids in one lineup. Client-first, as Next.js does it. A
+> server output is HELD (`build-lineup.ts`) and registers when the process runs out of work (`beforeExit`)
+> only if no client output claimed the lineup, so a server-only `vite build --ssr` keeps its record (a
+> failure there sets the exit code). The role is the environment's `consumer` (Vite 6+), else `build.ssr`;
+> a watch build states none and registers every build as before. A lineup registers at most ONE client output (SvelteKit builds a service worker as a second client output into the same directory). A client output with no stamped bundle (an Astro client pass without islands) registers a waiting server output that has ids instead of itself, at once (Astro exits with `process.exit`, which skips `beforeExit`); the ids are read when an output is written, not at the end. A build that will not register (`registerBuild: false`, non-release) states no role and reads nothing. A held server registration is made at the deterministic end of the build where there is one: the plugin's `buildApp` hook (`order: 'post'`) flushes it once an environment of that builder has written, which covers the frameworks that drive Vite's builder themselves, including those whose CLIs end with `process.exit(0)` (verified in their CLIs; Astro 6+ builds through `createBuilder`; Astro 5 builds through legacy `build()`, where `@bugsee/astro`'s `astro:build:done` flush is the end-of-build step (it only matters when the integration is installed yet no client script is injected, since the integration normally injects one and the client output then registers): `astro`, `@react-router/dev` and `@remix-run/dev` end with `process.exit(0)`; SvelteKit builds through the Vite CLI, and Nuxt and the Vite CLI do not exit explicitly). The flush waits while the builder still has a client-consumer environment that was asked for and is not built (a later plugin's post hook builds it: SvelteKit's service worker, `@cloudflare/vite-plugin`); then the client output claims the lineup, or `beforeExit` makes the record. Otherwise it is made at `beforeExit`. A client-consumer environment other than the default `client` (SvelteKit's service worker, which is still built when every page has `csr = false`) is treated like an empty client: it registers a waiting server output with ids, not itself. Limits: a SERVER-ONLY build driven by legacy `build()` calls (no builder, so no `buildApp` hook) in a process that ends with `process.exit()` (or never runs out of work) does not register, and says so on stderr (for example Astro 5 with `@bugsee/vite-plugin` but WITHOUT `@bugsee/astro`, on a site with no client script; a regression against the old register-at-write, accepted: at write time a later client output cannot be ruled out, and registering then would bring the double record back for every server-first legacy flow); a failed client registration (`failOnError: false`) is not retried with the server output. Source-map upload
+> is untouched: every output directory still uploads. Not covered: client and server built by SEPARATE
+> processes (two npm scripts) are two builds, each registered by its own process.
+
 > **Follow-up (resolved, #183).** `@bugsee/bundler-plugin-core` now depends on `@bugsee/cli ^0.9.0`
 > (the deprecated `@bugsee/bugsee-cli` pin that blocked this is gone).
 
@@ -164,13 +170,60 @@ reverse-DNS.
 
 **D4 — failure is contained, exactly as on mobile.** Registration runs inside the same
 `try`/`onError` the source-map upload already uses, and `failOnError` opts into a hard failure. No
-size-check for web in the first slice (there is no artifact to measure, and the baseline query is
+size-check for web in the first slice (there is no artifact to ship, so no analysis; D5 adds a scalar size, and the baseline query is
 `ipa`-only anyway).
 
-**D5 — no artifact bytes in the first slice.** `request_artifact_upload: false` always. Web bundle
-size analysis is a separate feature with its own questions (which of 200 chunks is "the artifact"?),
-and shipping a tarball the worker's extension-keyed parsers cannot read would be worse than shipping
-nothing.
+**D5 — no artifact bytes, but an `artifact_size` (updated for #403).** `request_artifact_upload: false`
+always: web bundle size ANALYSIS (shipping bytes) stays a separate feature. What IS sent is a scalar
+`artifact_size`, so the Builds list shows a size and the appserver computes the size trend with no
+server change (see below).
+
+*Definition (the contract for bugsee/specs#93).* `artifact_size` is the total **raw** (uncompressed;
+the one exception is a standalone compressed file, below)
+bytes of the files a build emitted for ONE output directory, **excluding source maps** (`*.map`, any
+case) and excluding anything the plugin deleted. It is **measured from the files on disk after the
+plugin finished** (debug-id stamp, map upload, map deletion), so every bundler gives the same answer; the
+debug-id stub `inject` appends is shipped bytes and is counted. Symlinks, directories and missing files
+count for nothing. When nothing was measured the field is OMITTED, never sent as 0 (the backend drops
+`<= 0` anyway). Compressed sizes belong to size analysis.
+
+*Which files, per bundler* (a bundler that names no files — Rollup without a bundle, webpack without `getAssets` — falls back to the directory walk, which goes 32 levels deep and never enters `node_modules`). Whatever the list, the same three rules apply: source maps (and their compressed copies) are never counted; **anything under a `.vite/` directory inside the output** (Vite's `manifest.json` / `ssr-manifest.json`, build metadata for server integration) is not counted; and a **pre-compressed `.gz` / `.br` / `.zst` file (chained suffixes like `.gz.br` included) is not counted when its uncompressed sibling, or the copy it was made from, is also emitted** in the same listing (they are alternate encodings of one asset, so a compression plugin would otherwise inflate the size by up to ~2x), while a standalone compressed file with no sibling is shipped bytes and counts at its compressed size (a build that keeps only `.gz` and `.br` copies, with the originals deleted, therefore reports their sum: the raw size is unknowable from the output).
+
+| Bundler | Files summed |
+| --- | --- |
+| Vite / Rollup | the output's bundle entries (`ownFiles`) — not `public/` copies, not a sibling output's files |
+| webpack / Rspack | the compilation's assets (`ownFiles`, `?query` stripped) |
+| esbuild | every `metafile.outputs` entry (css and assets too, not only scripts) |
+| Next.js, webpack | the **client** compilation's assets under `.next/static` (its manifests in `.next` / `.next/server` are not served, so not counted) |
+| Next.js, Turbopack | everything under `.next/static` (walk) |
+| Angular | the uploader's own listing of the browser output (`ownFiles`: every file, `assets/` copies included; it skips dot-directories and the `node_modules`/`src`/`test`/`tests`/`__tests__` directories, and stops 8 levels deep) |
+| Nuxt and anything else | everything under the registered output directory (walk; a `node_modules` directory is never entered, so Nitro's traced dependencies are not counted) |
+
+*Server output.* Each registration is one output directory and measures that directory. Next.js is the
+exception, because it is always a browser app with a server beside it: its `artifact_size` is **always
+the browser output (`.next/static`)**; server and edge bundles (`.next/server`) are never counted, and
+when the server run registers the build as a fallback (no browser maps, or on Turbopack a browser run that did not register) it still measures
+`.next/static` on Turbopack and sends none on webpack (the client assets are not guaranteed to be on
+disk yet). A server-only build (a Node target, the Nuxt Nitro output) therefore reports the size of the
+server output it registers, under the same `format: js` lineup; the trend compares like with like
+because the baseline is matched on `(application, package_id, format, build_configuration)`.
+
+*Known limitation.* Registration happens once per output directory, so a build that registers several
+outputs of one package (a Vite client + SSR pair, a webpack multi-compiler, Nuxt with both plugins and no
+`registerBuild: false`) registers several builds in ONE lineup, and each one's trend is measured against
+whichever registered last. That double registration predates `artifact_size` (see the header on keeping a
+client and a server bundle out of the same baseline); the fix is to register once per build or to key the
+lineup by output, not to change what a size means. Until then, set `registerBuild: false` on all but the
+browser output.
+
+*Backend (verified against appserver `builds.service.js`).* `sanitizeArtifactSize` accepts any finite
+number `> 0` and truncates it; build creation stores it and, for a register-only build
+(`request_artifact_upload` false), computes `size_diff_summary` synchronously via
+`computeArtifactDiffSummary` — baseline = the latest earlier build with the same `package_id`, `format`
+and `build_configuration` and `artifact_size > 0` and `size_analysis_status` in
+`ready|unavailable|failed`. A register-only `js` build is `unavailable`, so it qualifies as both head and
+baseline: **no server change is needed** for the trend. Anything in the appserver or viewer that still
+treats `js` as register-only is tracked in bugsee/bugsee-appserver#305.
 
 **D6 — the sidecars come later** (`timings.json`: built, §7). `dependencies.json` from a lockfile and `timings.json` from bundler
 phases are additive (the CLI's `--deps` / `--timings` flags on `upload build`; `--sidecar NAME=PATH` exists only on `upload build-info`, which makes its own registration), and neither is needed for a build to exist.

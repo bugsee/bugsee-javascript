@@ -50,6 +50,33 @@ const opts = {
   reason: 'Event loop blocked (AppHang::Severe)',
 };
 
+describe('hangCrashFromProfile lookback', () => {
+  // 600ms of `render` (node 5), then 300ms of `parse` (node 3) after the block, samples 100ms apart.
+  const spinThenTail = () => profile(TREE, [5, 5, 5, 5, 5, 5, 3, 3, 3], 100_000);
+  const member = (c: ReturnType<typeof hangCrashFromProfile>) =>
+    c?.exception.frames[0]?.data?.member;
+
+  it('counts back over the lookback when the stall reaches further than the measured window', () => {
+    // A 300ms window sees only the tail.
+    const tail = hangCrashFromProfile(spinThenTail(), { ...opts, windowMs: 300 });
+    const whole = hangCrashFromProfile(spinThenTail(), { ...opts, windowMs: 300, lookbackMs: 900 });
+    expect(member(tail)).toBe('parse');
+    expect(member(whole)).toBe('render');
+  });
+
+  it('ignores a lookback shorter than the window', () => {
+    const a = hangCrashFromProfile(spinThenTail(), { ...opts, windowMs: 900 });
+    const b = hangCrashFromProfile(spinThenTail(), { ...opts, windowMs: 900, lookbackMs: 10 });
+    expect(member(b)).toBe(member(a));
+  });
+
+  it('still needs a profile that spans the measured window, whatever the lookback', () => {
+    expect(
+      hangCrashFromProfile(spinThenTail(), { ...opts, windowMs: 20_000, lookbackMs: 900 }),
+    ).toBeUndefined();
+  });
+});
+
 describe('hangCrashFromProfile', () => {
   it('builds a crash.json whose frames are the hottest stack (leaf first), 1-based, with the AppHang domain', () => {
     const crash = hangCrashFromProfile(profile(TREE, [3, 3, 3, 5]), opts);
