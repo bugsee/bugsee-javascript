@@ -1,0 +1,71 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      debug:
+        specifier: 4.3.4
+        version: 4.3.4
+      tb:
+        specifier: https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz
+        version: https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz
+      tp:
+        specifier: https://registry.invalid/tp-1.0.0.tgz
+        version: https://registry.invalid/tp-1.0.0.tgz
+      tq:
+        specifier: https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123
+        version: https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123
+      tu:
+        specifier: https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz
+        version: https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz
+
+packages:
+
+  debug@4.3.4:
+    resolution: {integrity: sha512-PRWFHuSU3eDtQJPvnNY7Jcket1j0t5OuOsFzPPzsekD52Zl8qUfFIPEiswXqIvHWGVHOgX+7G/vCNNhehwxfkQ==}
+    engines: {node: '>=6.0'}
+    peerDependencies:
+      supports-color: '*'
+    peerDependenciesMeta:
+      supports-color:
+        optional: true
+
+  ms@2.1.2:
+    resolution: {integrity: sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==}
+
+  tb@https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz:
+    resolution: {tarball: https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz}
+    version: 1.0.0
+
+  tp@https://registry.invalid/tp-1.0.0.tgz:
+    resolution: {tarball: https://registry.invalid/tp-1.0.0.tgz}
+    version: 1.0.0
+
+  tq@https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123:
+    resolution: {tarball: https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123}
+    version: 1.0.0
+
+  tu@https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz:
+    resolution: {tarball: https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz}
+    version: 1.0.0
+
+snapshots:
+
+  debug@4.3.4:
+    dependencies:
+      ms: 2.1.2
+
+  ms@2.1.2: {}
+
+  tb@https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz: {}
+
+  tp@https://registry.invalid/tp-1.0.0.tgz: {}
+
+  tq@https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123: {}
+
+  tu@https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz: {}

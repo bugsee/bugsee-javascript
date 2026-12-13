@@ -24,13 +24,15 @@ import {
   resolveBuildMetadata,
 } from './build-metadata';
 import { collectDebugIds as defaultCollectDebugIds } from './debug-ids';
-import type { RunFn } from './orchestrate';
 import {
-  type BugseeCliError,
-  type EnvRecord,
-  failedAfterRegistration,
-  runBugseeCli,
-} from './run-cli';
+  type CollectDependenciesInput,
+  type CollectDependenciesResult,
+  type DependenciesSummary,
+  type DependencyScope,
+  collectBuildDependencies as defaultCollectBuildDependencies,
+} from './deps';
+import type { RunFn } from './orchestrate';
+import { BugseeCliError, type EnvRecord, failedAfterRegistration, runBugseeCli } from './run-cli';
 import { buildTimingsPayload, type TimedTask } from './timings';
 import type { VcsMetadata } from './vcs';
 
@@ -124,6 +126,8 @@ export interface JsBuildPayload {
   vcs?: VcsMetadata;
   /** Provenance: the CI machine, plugin / bundler / framework / runtime versions (build-metadata.ts). */
   build_metadata?: BuildMetadata;
+  /** The scalar roll-up of the dependency list sent as the `--deps` sidecar. Omitted when none was collected. */
+  dependencies_summary?: DependenciesSummary;
 }
 
 export interface RegisterJsBuildOptions {
@@ -149,11 +153,16 @@ export interface RegisterJsBuildOptions {
    * build itself was observed.
    */
   timings?: readonly TimedTask[];
-  /** Where a non-fatal problem (a sidecar that failed after the build registered) is said. Default: a console warning. */
-  onNotice?: (message: string) => void;
   dryRun?: boolean;
   failOnError?: boolean;
   onError?: (error: unknown) => void;
+  /** Where a non-fatal problem is said: a skipped dependency list, a sidecar that failed after the build registered. Default: a console warning. */
+  onNotice?: (message: string) => void;
+  /** The dependency list; omitted (or `enabled: false`) collects nothing. The plugin entry points resolve it on by default. */
+  dependencies?: { enabled: boolean; scope: DependencyScope; maxCount: number };
+  /** The user agent of the package manager running the build, when several lockfiles are present. */
+  packageManagerAgent?: string;
+  collectDependencies?: (input: CollectDependenciesInput) => Promise<CollectDependenciesResult>;
   run?: RunFn;
   collectDebugIds?: (dir: string) => Promise<string[]>;
   /** Absolute paths of the build's own emitted files; absent ⇒ everything under `outDir`. */
@@ -181,11 +190,19 @@ export async function registerJsBuild(
     return { registered: false, reason: decision.reason };
   }
   const dryRun = options.dryRun ?? false;
-  const notice =
+  const sink =
     options.onNotice ??
     ((message: string): void => {
       console.warn(`[bugsee] ${message}`);
     });
+  // a notice is best-effort: a throwing sink must never cost a registration (or fail a build)
+  const notice = (message: string): void => {
+    try {
+      sink(message);
+    } catch {
+      // ignored
+    }
+  };
   const onError =
     options.onError ??
     ((error: unknown): void => {
@@ -251,36 +268,86 @@ export async function registerJsBuild(
       await writeFile(timingsPath, JSON.stringify(timings.sidecar));
       sidecarArgs.push('--timings', timingsPath);
     }
+    // The dependency list is a side feature too: whatever goes wrong collecting or preparing it, the build is
+    // still registered, without it.
+    const deps = await collectDeps(options, notice, scratch);
+    let sent: JsBuildPayload = payload;
+    const depsArgs: string[] = [];
+    if (deps !== undefined) {
+      const withDeps: JsBuildPayload = { ...payload, dependencies_summary: deps.summary };
+      try {
+        await writeFile(payloadPath, JSON.stringify(withDeps));
+        sent = withDeps;
+        depsArgs.push('--deps', deps.path);
+      } catch (error) {
+        notice(`dependency list skipped: ${String(error)}`);
+        await writeFile(payloadPath, JSON.stringify(payload));
+      }
+    }
 
-    try {
-      await (options.run ?? runBugseeCli)(
+    const run = options.run ?? runBugseeCli;
+    const cli = { token: options.appToken, endpoint: options.endpoint };
+    const attempt = (sidecars: string[]): Promise<unknown> =>
+      run(
         [
           'upload',
           'build',
           '--payload-json',
           payloadPath,
           ...(dryRun ? ['--dry-run'] : []),
-          ...sidecarArgs,
+          ...sidecars,
         ],
         {
-          token: options.appToken,
-          endpoint: options.endpoint,
+          ...cli,
           // A sidecar can fail after the build registered; the registration line is how that is told (run-cli.ts).
-          ...(sidecarArgs.length > 0 ? { logRegistration: true } : {}),
+          ...(sidecars.length > 0 ? { logRegistration: true } : {}),
         },
       );
-    } catch (error) {
-      // The build IS registered; only an optional sidecar failed. That is a notice, never a failed registration
-      // (and so never a failed build under `failOnError`), and never retried: a second POST would double-register.
-      if (sidecarArgs.length === 0 || !failedAfterRegistration(error)) {
-        throw error;
-      }
+    /** The build IS registered; only an optional sidecar failed: a notice, never a failed registration, never retried. */
+    const sidecarFailed = (error: unknown, what: string): void => {
       const reason = (error as BugseeCliError).stderr.trim().split('\n').slice(-3).join(' | ');
       notice(
-        `the build was registered, but its sidecar upload failed (${String(error)}${reason !== '' ? `: ${reason}` : ''}); the build has no timings detail.`,
+        `the build was registered, but its sidecar upload failed (${String(error)}${reason !== '' ? `: ${reason}` : ''}); the build has no ${what} detail.`,
       );
+    };
+
+    try {
+      await attempt([...sidecarArgs, ...depsArgs]);
+    } catch (error) {
+      // 1. The CLI registers first and uploads the sidecars second, and prints `build registered` once the POST
+      //    succeeded: with that line the build exists, so a second registration would double it. Notice, no retry.
+      if (sidecarArgs.length + depsArgs.length > 0 && failedAfterRegistration(error)) {
+        sidecarFailed(
+          error,
+          depsArgs.length > 0 ? 'sidecar (timings / dependency list)' : 'timings',
+        );
+        return { registered: true, dryRun, payload: sent };
+      }
+      // 2. A bugsee-cli older than `--deps` (an explicit BUGSEE_CLI_PATH can point at one) rejects the argument
+      //    BEFORE registering anything (clap says so on stderr; the error's message only echoes the argv), so
+      //    registering again without the list is safe and it is the only way to register at all.
+      const unsupported =
+        depsArgs.length > 0 &&
+        error instanceof BugseeCliError &&
+        /unexpected argument.*--deps/i.test(error.stderr);
+      if (!unsupported) {
+        throw error; // a failed registration (or a timeout): its error is the one reported
+      }
+      notice(
+        'the installed bugsee-cli does not support --deps; registering the build without its dependency list. Update @bugsee/cli.',
+      );
+      await writeFile(payloadPath, JSON.stringify(payload));
+      try {
+        await attempt(sidecarArgs);
+      } catch (retryError) {
+        if (sidecarArgs.length === 0 || !failedAfterRegistration(retryError)) {
+          throw retryError;
+        }
+        sidecarFailed(retryError, 'timings');
+      }
+      return { registered: true, dryRun, payload };
     }
-    return { registered: true, dryRun, payload };
+    return { registered: true, dryRun, payload: sent };
   } catch (error) {
     if (options.failOnError === true) {
       throw error;
@@ -296,5 +363,41 @@ export async function registerJsBuild(
         // failure, nor replace the error of one that did not. It holds no secret — see above.
       }
     }
+  }
+}
+
+/**
+ * Collect the dependency list and write its sidecar next to the payload. Never throws: a list that cannot be
+ * produced is a notice and `undefined`, so the registration goes ahead without it.
+ */
+async function collectDeps(
+  options: RegisterJsBuildOptions,
+  notice: (message: string) => void,
+  scratch: string,
+): Promise<{ summary: DependenciesSummary; path: string } | undefined> {
+  const settings = options.dependencies;
+  if (settings === undefined || !settings.enabled) {
+    return undefined;
+  }
+  try {
+    const result = await (options.collectDependencies ?? defaultCollectBuildDependencies)({
+      from: options.projectRoot,
+      scope: settings.scope,
+      maxCount: settings.maxCount,
+      env: { npm_config_user_agent: options.packageManagerAgent },
+    });
+    if (!result.collected) {
+      notice(`dependency list skipped: ${result.reason}`);
+      return undefined;
+    }
+    for (const warning of result.warnings ?? []) {
+      notice(`dependency list: ${warning}`);
+    }
+    const path = join(scratch, 'dependencies.json');
+    await writeFile(path, JSON.stringify(result.payload.sidecar));
+    return { summary: result.payload.summary, path };
+  } catch (error) {
+    notice(`dependency list skipped: ${String(error)}`);
+    return undefined;
   }
 }

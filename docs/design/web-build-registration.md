@@ -357,3 +357,54 @@ is retried (a second POST would double-register) and `failOnError` does not thro
 stable signal (a distinct exit code or a JSON outcome) is asked of the CLI in bugsee/bugsee-cli.
 
 [#8]: https://github.com/bugsee/bugsee-javascript/issues/8
+
+## 7. Dependencies (the lockfile list, `--deps`)
+
+The registration also carries the build's npm dependency list, which is what switches on the Dependencies tab and the
+vulnerability scan. It follows Android's `DependencyPayloadSerializer` (schema v1): a sidecar
+`{schema_version, truncated, collection_config, dependencies[]}` handed to `bugsee-cli upload build --deps`, plus
+`dependencies_summary` inline in the registration payload. Code: `packages/bundler-plugin-core/src/deps/`.
+
+### 7.1 The npm convention (feeds bugsee/specs#93)
+
+Chosen by reading the consumers, not by analogy with Maven:
+
+- The worker (`builds/vuln_scan_helpers.py::_ext_dep_to_query`) scans only `type == 'library'` entries with a name and a
+  version, maps `ecosystem: 'npm'` to OSV's `npm`, and for every ecosystem other than Maven and Swift URLs sends `name`
+  VERBATIM and ignores `group`. So the scope stays inside `name` (`@angular/core`), `group` is always `''`, and
+  `ecosystem` is `'npm'`. `src/deps/osv-contract.test.ts` mirrors that function and asserts the exact OSV name for a scoped
+  and an unscoped package.
+- `id` is `<type>::<name>` (`library::@scope/name`; `project::`, `file::` likewise); `@<version>` is appended only when the same name appears at several versions.
+- `type`: registry packages are `library`; workspace packages and `link:`/`portal:` are `project` (no version); `file:`,
+  tarball and `exec:` are `file`; git dependencies are `library` without an ecosystem (OSV cannot resolve them), with a
+  sanitised `url` (the bugsee-cli `sanitize_dep_url` rule: userinfo up to the LAST `@`, query and fragment dropped, scp-style
+  `git@host:org/repo` as `ssh://host/org/repo`, the url omitted when it cannot be parsed safely; the rule is the final one of bugsee/specs `sdk/build-info/dependencies.md`,
+  its 66 vectors pinned in `spec.test.ts`) and the pinned commit, which the url no longer carries, in `version`. The url of a
+  local-path or `file:` / `*+file:` source is never sent (it would carry the developer's user name): the entry is kept,
+  its `url` key dropped (`shareableUrl`).
+- `scope` on a direct entry is the manifest section (`dependencies`, `optionalDependencies`, `peerDependencies`,
+  `devDependencies`); transitives carry none. When a name sits in several sections: dependencies > optional > peer > dev.
+- Scope option: `runtime` (default: dependencies, optional, and peers the lockfile resolved) or `all` (adds dev).
+  `collection_config` records it, `max_count` defaults to 5000 (entries sorted direct-first, `truncated` set, dangling
+  `parents` dropped).
+
+### 7.2 Lockfiles and discovery
+
+npm (`package-lock.json` v1/2/3, `npm-shrinkwrap.json`), pnpm (5.4, 6.0, 9.0), Yarn classic and Berry, Bun (`bun.lock`,
+and `bun.lockb` through `bun bun.lockb`, skipped with an actionable notice when `bun` is absent). The directory is
+walked upward from the built package to the first lockfile (stopping after a `.git`). With several managers present the
+`packageManager` field wins, then the running manager's `npm_config_user_agent`, then pnpm > yarn > bun > npm. Monorepo
+members resolve against the root lockfile, and the sidecar covers the built package's own graph only.
+
+### 7.3 Options, failure, limits
+
+`dependencies: boolean | { enabled, scope, maxCount }`, or `BUGSEE_DEPENDENCIES_ENABLED` / `_SCOPE` / `_MAX_COUNT`
+(explicit option wins). A lockfile problem is a notice, never a failed build; a `bugsee-cli` older than `--deps` (clap: `unexpected argument '--deps'`, raised before anything is registered) is
+retried once without it. Any other failure is NOT retried: if the CLI printed `build registered` the build exists and the
+failed sidecar is a notice (`failedAfterRegistration`, #415); otherwise it is a failed registration and reported as such. Known limitations and follow-ups:
+
+- Marking which packages are actually in the bundle (via the module graph) is not done; the list is the lockfile graph.
+- The worker's diff identity is `(type, group, name)`, so two versions of one package collide in a build diff.
+- The viewer has no npm scope descriptions (its fallback says "Gradle configuration").
+- A package nested in a repository but not a workspace member is read from the nearest (root) lockfile without a warning (pnpm alone refuses it).
+- Registry tarballs whose URL lacks `/-/` (GitHub Packages, URLs with a query) are typed `file` for npm, Yarn 1 and `bun.lockb`, so they are not scanned.

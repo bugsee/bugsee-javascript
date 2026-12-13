@@ -24,6 +24,16 @@ export {
   resolveMachineLabel,
 } from './build-metadata';
 export {
+  type CollectDependenciesInput,
+  type CollectDependenciesResult,
+  collectBuildDependencies,
+  DEFAULT_DEPENDENCIES_MAX_COUNT,
+  DEFAULT_DEPENDENCIES_SCOPE,
+  type DependenciesPayload,
+  type DependenciesSummary,
+  type DependencyScope,
+} from './deps';
+export {
   DOCTOR_CHECK_IDS,
   DOCTOR_SCHEMA_VERSION,
   type DoctorCheckId,
@@ -67,6 +77,7 @@ export {
 } from './register-build';
 export {
   type BugseePluginOptions,
+  type BuildDependenciesOptions,
   notify,
   type PluginRunResult,
   type ResolvedIdentity,

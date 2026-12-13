@@ -1,0 +1,7 @@
+{
+  "name": "app",
+  "version": "1.0.0",
+  "dependencies": {
+    "gdep": "git+https://oauth2:SECRETX@registry.invalid/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b"
+  }
+}

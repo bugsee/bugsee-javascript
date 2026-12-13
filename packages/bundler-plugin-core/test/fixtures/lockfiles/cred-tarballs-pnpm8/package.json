@@ -1,0 +1,6 @@
+{"name":"app","version":"1.0.0","private":true,"dependencies":{
+ "debug":"4.3.4",
+ "tb":"https://deploy:FAKE-B-123@registry.invalid/tb-1.0.0.tgz",
+ "tq":"https://registry.invalid/tq-1.0.0.tgz?token=FAKE-Q-123",
+ "tu":"https://FAKE-U-123@registry.invalid/tu-1.0.0.tgz",
+ "tp":"https://registry.invalid/tp-1.0.0.tgz"}}

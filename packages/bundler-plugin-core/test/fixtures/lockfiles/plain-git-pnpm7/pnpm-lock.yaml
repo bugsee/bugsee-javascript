@@ -1,0 +1,15 @@
+lockfileVersion: 5.4
+
+specifiers:
+  gdep: git://127.0.0.1:9419/grepo.git#c631523a5f2fd78fbe3f1b91110154eefc54dc6b
+
+dependencies:
+  gdep: 127.0.0.1+9419/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b
+
+packages:
+
+  127.0.0.1+9419/grepo/c631523a5f2fd78fbe3f1b91110154eefc54dc6b:
+    resolution: {commit: c631523a5f2fd78fbe3f1b91110154eefc54dc6b, repo: git://127.0.0.1:9419/grepo.git, type: git}
+    name: gdep
+    version: 1.0.0
+    dev: false
