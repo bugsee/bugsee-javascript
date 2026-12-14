@@ -4,7 +4,7 @@
 // a WARN with `warning: `, which a bundler's own logging makes redundant), so one CI config and one log grep for
 // `Bugsee size check` work across platforms:
 //
-//   GET /v2/apps/<token>/builds/baseline?package_id=&format=js&build_configuration=   -> { build: {...} | null }
+//   GET /v2/apps/<token>/builds/baseline?package_id=&format=js&build_configuration=&exclude_uuid=   -> { build: {...} | null }
 //
 // Off by default. Every infrastructure problem (no baseline yet, server unreachable, bad status) is "skip" and never
 // fails the build — the one exception is the user's own `failOnError`, which already means "stop me when Bugsee
@@ -320,6 +320,8 @@ export type BaselineLookup =
 export interface Lineup {
   packageId: string;
   buildConfiguration?: string;
+  /** The build about to be registered; never returned as its own baseline (a CI re-run of a failed build). */
+  excludeUuid?: string;
 }
 
 /** `GET /v2/apps/<token>/builds/baseline`, tolerating an endpoint written with `/v1`, `/v2` or a trailing slash. */
@@ -335,6 +337,11 @@ export function baselineUrl(
   const query = new URLSearchParams({ package_id: lineup.packageId, format: 'js' });
   if (lineup.buildConfiguration !== undefined && lineup.buildConfiguration !== '') {
     query.set('build_configuration', lineup.buildConfiguration);
+  }
+  // A blank value is a 400 server-side, so it is sent only when there is something to exclude.
+  const exclude = lineup.excludeUuid?.trim() ?? '';
+  if (exclude !== '') {
+    query.set('exclude_uuid', exclude);
   }
   return `${base}/v2/apps/${encodeURIComponent(appToken)}/builds/baseline?${query.toString()}`;
 }

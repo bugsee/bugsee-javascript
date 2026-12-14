@@ -513,6 +513,18 @@ describe('baselineUrl', () => {
     );
   });
 
+  it('sends exclude_uuid only when it is non-blank (a blank value is a 400)', () => {
+    const url = (excludeUuid?: string): string =>
+      baselineUrl('https://h', 'T', { packageId: 'p', excludeUuid });
+    expect(url('abc-123')).toBe(
+      'https://h/v2/apps/T/builds/baseline?package_id=p&format=js&exclude_uuid=abc-123',
+    );
+    expect(url(' abc ')).toContain('&exclude_uuid=abc');
+    expect(url('')).not.toContain('exclude_uuid');
+    expect(url('   ')).not.toContain('exclude_uuid');
+    expect(url(undefined)).not.toContain('exclude_uuid');
+  });
+
   it('defaults the endpoint, tolerates /v1 /v2 and a trailing slash, omits an absent configuration', () => {
     expect(baselineUrl(undefined, 'T', { packageId: 'p' })).toBe(
       'https://api.bugsee.com/v2/apps/T/builds/baseline?package_id=p&format=js',
