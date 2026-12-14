@@ -1820,14 +1820,49 @@ describe('runPluginUpload: one build record per lineup (#412)', () => {
     }
   });
 
-  it('an output measured as empty or unreadable carries no size', async () => {
-    const register = registered();
-    await runOwn('/definitely/not/here', register);
-    await flushPendingRegistrations();
-    const sent = register.mock.calls[0]?.[0] as {
-      measureArtifactSize: () => Promise<number | undefined>;
-    };
-    expect(await sent.measureArtifactSize()).toBeUndefined();
+  it('an output measured as empty or missing carries no size', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-size3-')));
+    try {
+      for (const dir of [join(root, 'empty'), '/definitely/not/here']) {
+        resetBuildLineupsForTests();
+        mkdirSync(join(root, 'empty'), { recursive: true });
+        const register = registered();
+        await runOwn(dir, register);
+        await flushPendingRegistrations();
+        const sent = register.mock.calls[0]?.[0] as {
+          measureArtifactSize: () => Promise<number | undefined>;
+        };
+        expect(await sent.measureArtifactSize()).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('measures after the upload step and from ownFiles, for a client output too', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-size4-')));
+    try {
+      writeFileSync(join(root, 'a.js'), 'a'.repeat(10));
+      writeFileSync(join(root, 'sibling.js'), 'b'.repeat(500));
+      const register = registered();
+      await runPluginUpload(resolved, root, {
+        // the upload step stamps the bundle: the bytes it appends are part of the size
+        uploadSourcemaps: vi.fn(async () => {
+          writeFileSync(join(root, 'a.js'), 'a'.repeat(25));
+          return { uploaded: 0 } as never;
+        }) as never,
+        registerJsBuild: register as never,
+        role: 'client',
+        ownFiles: ['a.js'],
+        ...noVcs,
+      });
+      const sent = register.mock.calls[0]?.[0] as {
+        measureArtifactSize: () => Promise<number | undefined>;
+      };
+      expect(await sent.measureArtifactSize()).toBe(25);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('registers a client output, and not the server output of the same release, whichever finishes first', async () => {

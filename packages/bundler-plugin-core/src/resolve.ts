@@ -765,8 +765,11 @@ async function runPluginUploadInner(
     const roleSize =
       role === undefined
         ? undefined
-        : // (never rejects: every read inside swallows its own failure and leaves the file out)
-          await measureArtifactSize(deps.artifactDir ?? outDir, artifactFiles);
+        : // A size that cannot be measured is a field left out, never a failed run (as in registerJsBuild).
+          await measureArtifactSize(deps.artifactDir ?? outDir, artifactFiles).catch(
+            /* v8 ignore next -- measureArtifactSize swallows every read failure itself; defensive only */
+            () => undefined,
+          );
     // A client-consumer environment other than the default `client` (SvelteKit's service worker, which is still built
     // when every page has `csr = false` and the client is not) is no better a record than an empty client: it must
     // not drop a waiting server output that has ids.
