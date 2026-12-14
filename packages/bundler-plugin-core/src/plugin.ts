@@ -363,6 +363,17 @@ interface ViteOutputOptionsLike {
   output?: { sourcemap?: unknown } | Array<{ sourcemap?: unknown }>;
 }
 
+/**
+ * The names of a Rollup/Vite bundle, minus application assets that merely end in `.map` (an import of `vendor.map?url`
+ * is emitted as an asset that records the file it was copied from): those are the application's, never generated maps.
+ */
+function generatedNames(bundle: object): string[] {
+  const entries = bundle as Record<string, { originalFileNames?: readonly string[] } | undefined>;
+  return Object.keys(bundle).filter(
+    (name) => !(name.endsWith('.map') && (entries[name]?.originalFileNames?.length ?? 0) > 0),
+  );
+}
+
 function esbuildOwnFiles(
   result: EsbuildEndResult,
   base: string,
@@ -773,7 +784,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
     }
     const key = dirKey(outDir);
     const group = announced.get(key) ?? new Map<object, string[]>();
-    group.set(output, Object.keys(bundle));
+    group.set(output, generatedNames(bundle));
     announced.set(key, group);
     stampedOutputs.set(output, { preStamped: false });
     const unstampable = rollupUnstampableMaps(bundle);
@@ -886,7 +897,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             failOnError: resolved.failOnError,
             notice: say,
             ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
-            ...(bundle !== undefined ? { ownFiles: Object.keys(bundle) } : {}),
+            ...(bundle !== undefined ? { ownFiles: generatedNames(bundle) } : {}),
           });
         }
         return;
@@ -899,7 +910,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         ...(owner !== undefined ? { owner } : {}),
         ...(bundle !== undefined ? { siblingOwnFiles: siblings } : {}),
         ...(bundle !== undefined && siblingsHaveMaps ? { siblingsHaveMaps: true } : {}),
-        ...(bundle !== undefined ? { ownFiles: Object.keys(bundle) } : {}),
+        ...(bundle !== undefined ? { ownFiles: generatedNames(bundle) } : {}),
         ...(stamp?.preStamped === true
           ? {
               preStamped: true,

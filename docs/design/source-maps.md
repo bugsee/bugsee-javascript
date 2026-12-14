@@ -480,6 +480,7 @@ are never touched.
   nothing is swept and the existing notice stands.
 - esbuild: a metafile output named `*.map` that has `inputs` is an application asset copied by `loader: { '.map': 'file' }`, not a generated
   map, so it is never swept.
+- Vite/Rollup: a bundle asset named `*.map` that records `originalFileNames` (an import such as `vendor.map?url`) is the application's own, never swept.
 - Known limit: uploads go in batches of 200 maps; if a later batch fails after an earlier one succeeded, the upload is recorded as not
   confirmed, so the warning says the whole build is unsymbolicated although the first batches reached Bugsee. Wording only: the maps are
   removed either way.

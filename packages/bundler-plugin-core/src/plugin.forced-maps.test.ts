@@ -243,6 +243,25 @@ describe('Vite: an output nothing will upload loses the maps the plugin turned o
     expect(uploadSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps an application asset named *.map (a bundler-copied import, not a generated map)', async () => {
+    writeFileSync(join(dir, 'assets/vendor-1.map'), '{}');
+    stampSpy.mockImplementation(async () => {
+      throw Object.assign(new Error('map is unreachable'), { unreachableMap: true });
+    });
+    const plugin = make({ onNotice: () => undefined, onError: () => undefined });
+    vite(plugin).config({});
+    const bundle = {
+      'assets/a.js': {},
+      'assets/a.js.map': {},
+      'assets/vendor-1.map': { type: 'asset', originalFileNames: ['vendor.map'] },
+    };
+    const output = { dir };
+    await vite(plugin).generateBundle.handler(output, bundle, true);
+    await vite(plugin).writeBundle.call(undefined, output, bundle);
+    expect(existsSync(join(dir, 'assets/vendor-1.map'))).toBe(true);
+    expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(false);
+  });
+
   it('keeps a map the user enabled', async () => {
     await abandon({ build: { sourcemap: true } });
     expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);
