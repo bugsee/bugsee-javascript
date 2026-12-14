@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "test:e2e": "vitest run",
-    "typecheck": "nuxi prepare && tsc --noEmit -p tsconfig.typecheck.json && tsc --noEmit -p tsconfig.typecheck.server.json"
+    "typecheck": "nuxi prepare && vue-tsc --noEmit -p .nuxt/tsconfig.app.json && tsc --noEmit -p tsconfig.typecheck.json && tsc --noEmit -p tsconfig.typecheck.server.json"
   },
   "dependencies": {
     "@bugsee/e2e-kit": "workspace:*",
