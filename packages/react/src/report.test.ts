@@ -532,6 +532,7 @@ describe('reportReactError before the launch settles (issue #253)', () => {
       expect(shownChain(reused)).toEqual([['offline', undefined]]);
     });
 
+    // Relies on settle() (Node same-delay timer FIFO order, real timers): it would not hold under jsdom or fake timers.
     it('only its OWN link is removed: one another caller attached meanwhile stays', async () => {
       const finish = launching();
       const reused = new Error('offline');
