@@ -51,6 +51,19 @@ const go = async (
 };
 
 describe('runPluginUpload and the maps the plugin turned on', () => {
+  it('hands the forced verdict to the upload so its messages agree with the removal', async () => {
+    const forced = await go('not-uploaded');
+    await forced.result;
+    expect(forced.uploadSourcemaps).toHaveBeenCalledWith(
+      expect.objectContaining({ forcedMaps: true }),
+    );
+    const user = await go('not-uploaded', {});
+    await user.result;
+    expect((user.uploadSourcemaps.mock.calls[0] as unknown[] | undefined)?.[0]).not.toHaveProperty(
+      'forcedMaps',
+    );
+  });
+
   it('upload succeeded: nothing of the forced maps is left, and no warning', async () => {
     const { result, notices } = await go('uploaded');
     await result;

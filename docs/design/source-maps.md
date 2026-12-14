@@ -464,6 +464,7 @@ are never touched.
   maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and says the same warning when an upload was attempted and failed (the abandoned-stamp path says it too; the SRI path keeps its own "were removed" notice).
 - A `rollupOptions.output` ARRAY where only some entries set `sourcemap` counts as the user's: the entries cannot be told apart when the output is written, and never deleting a map the user enabled outranks the cleanup (the other entries' maps stay if the upload fails).
 - Next says nothing about maps swept after a CONFIRMED upload: those are mostly maps nothing could carry (Turbopack's shared runtime map), and a keyed-less map is already reported by the core as left on disk.
+- The upload step is told the maps are forced (`forcedMaps`), so what it says about a script map with no debug-ID agrees with what the run then does: "removed from the output" (also in the error thrown under `failOnError`), not "left on disk". With `deleteMaps: false` or on a dry run nothing is removed and the old wording stands.
 - A size-check FAIL is reached whether or not the maps made it, so `runPluginUpload` records the upload outcome and sets it on the
   `SizeCheckError` (`uploaded`); the "not uploaded" warning follows that, in core and in both Next paths.
 - esbuild: forcing is skipped with `write: false` (the caller writes later; nothing here could sweep). Forced stylesheet maps of a

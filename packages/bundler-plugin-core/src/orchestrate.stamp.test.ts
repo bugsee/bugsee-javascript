@@ -628,6 +628,31 @@ describe('a pre-stamped directory upload names its files (never the directory)',
     expect(notices[0]).not.toContain('not part of this build');
   });
 
+  it('says an unkeyed map is REMOVED, not left on disk, when the plugin turned the maps on', async () => {
+    await writeFile(join(dir, 'a.js.map'), keyed);
+    await writeFile(join(dir, 'vendor.js.map'), '{"version":3}');
+    const { run } = record();
+    const notices: string[] = [];
+    await uploadSourcemaps(
+      opts({ run, forcedMaps: true, onNotice: (m: string) => notices.push(m) }),
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('vendor.js.map');
+    expect(notices[0]).toContain('removed from the output');
+    expect(notices[0]).not.toContain('left on disk');
+  });
+
+  it('keeps saying left on disk for forced maps with deleteMaps: false (nothing removes them)', async () => {
+    await writeFile(join(dir, 'a.js.map'), keyed);
+    await writeFile(join(dir, 'vendor.js.map'), '{"version":3}');
+    const { run } = record();
+    const notices: string[] = [];
+    await uploadSourcemaps(
+      opts({ run, forcedMaps: true, deleteMaps: false, onNotice: (m: string) => notices.push(m) }),
+    );
+    expect(notices.join('\n')).toContain('left on disk');
+  });
+
   it('uploads and deletes a keyed map of ANY name (index.map), and deletes nothing that was not uploaded', async () => {
     await writeFile(join(dir, 'index.map'), keyed);
     await mkdir(join(dir, 'test'));

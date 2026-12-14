@@ -35,6 +35,60 @@ const base = {
   listMapFiles: async () => [] as string[],
 };
 
+describe('uploadSourcemaps: a map with no debug-ID after a confirmed upload', () => {
+  const unkeyed = async (maps: readonly string[]) => ({
+    deletable: [] as string[],
+    kept: [...maps],
+  });
+  const go = async (extra: object) => {
+    const { run } = fakeRun();
+    const onError = vi.fn();
+    await uploadSourcemaps({
+      ...base,
+      listMapFiles: async () => ['/build/dist/a.js.map'],
+      partitionMaps: unkeyed,
+      deleteMapFiles: async () => [],
+      run,
+      onError,
+      ...extra,
+    });
+    return String((onError.mock.calls[0]?.[0] as Error | undefined)?.message);
+  };
+
+  it('is said to be left on disk when it is', async () => {
+    const message = await go({});
+    expect(message).toContain('were not uploaded and were left on disk');
+  });
+
+  it('is said to be REMOVED when the plugin turned the maps on (the run removes them next)', async () => {
+    const message = await go({ forcedMaps: true });
+    expect(message).toContain('were not uploaded and are removed from the output');
+    expect(message).not.toContain('left on disk');
+  });
+
+  it('reports nothing about unuploaded maps with deleteMaps: false (nothing is removed or kept by this step)', async () => {
+    const { run } = fakeRun();
+    const onError = vi.fn();
+    await uploadSourcemaps({ ...base, forcedMaps: true, deleteMaps: false, run, onError });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('under failOnError the thrown message agrees with what the run does', async () => {
+    const { run } = fakeRun();
+    await expect(
+      uploadSourcemaps({
+        ...base,
+        listMapFiles: async () => ['/build/dist/a.js.map'],
+        partitionMaps: unkeyed,
+        deleteMapFiles: async () => [],
+        run,
+        failOnError: true,
+        forcedMaps: true,
+      }),
+    ).rejects.toThrow('are removed from the output');
+  });
+});
+
 describe('uploadSourcemaps', () => {
   it('runs `sourcemaps inject` then `debug-files upload` (in that order) with the right argv', async () => {
     const { run, calls } = fakeRun();

@@ -65,6 +65,12 @@ export interface UploadSourcemapsOptions {
    * would rather their code did not leave the build machine. The maps on disk are not modified.
    */
   stripSourcesContent?: boolean;
+  /**
+   * The plugin turned this build's source maps on itself, and `runPluginUpload` removes the ones still on disk
+   * afterwards (forced-maps.ts). Only changes what a map that was not uploaded is SAID to have happened to: removed,
+   * not "left on disk". The removal is not done here.
+   */
+  forcedMaps?: boolean;
   /** Injectable `bugsee-cli` runner (default {@link runBugseeCli}). */
   run?: RunFn;
   /**
@@ -277,6 +283,8 @@ export async function uploadSourcemaps(
   const run = options.run ?? runBugseeCli;
   const files = options.files;
   const deleteMaps = options.deleteMaps ?? true;
+  // What happens to a map nothing uploaded: the run removes it (forced maps) or it stays.
+  const removesUnuploaded = options.forcedMaps === true && deleteMaps && !dryRun;
   const dryFlag = dryRun ? ['--dry-run'] : [];
   // `inject` refuses a hashed build unless told the hashes are re-written afterwards, which resealSri does.
   const resealing = options.resealSri === true;
@@ -888,7 +896,7 @@ export async function uploadSourcemaps(
       const noticed = kept.filter(notFenced);
       if (noticed.length > 0) {
         (options.onNotice ?? ((m: string) => console.warn(`[bugsee] ${m}`)))(
-          `${noticed.length} source map(s) in ${outDir} have no readable debug-ID, so they were not uploaded (left on disk untouched): ${noticed.join(', ')}`,
+          `${noticed.length} source map(s) in ${outDir} have no readable debug-ID, so they were not uploaded (${removesUnuploaded ? 'removed from the output: the plugin turned the maps on' : 'left on disk untouched'}): ${noticed.join(', ')}`,
         );
       }
       // An output with no maps of its own while a sibling output of the directory has some has nothing to
@@ -985,7 +993,7 @@ export async function uploadSourcemaps(
       deletedMaps = await (options.deleteMapFiles ?? defaultDeleteMapFiles)(outDir, deletable);
       if (kept.length > 0) {
         const failure = new Error(
-          `${kept.length} source map(s) have no readable debug-ID, so they were not uploaded and were left on disk: ${kept.join(', ')}`,
+          `${kept.length} source map(s) have no readable debug-ID, so they were not uploaded and ${removesUnuploaded ? 'are removed from the output (the plugin turned the maps on)' : 'were left on disk'}: ${kept.join(', ')}`,
         );
         if (options.failOnError === true) {
           throw failure;
