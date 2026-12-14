@@ -969,8 +969,11 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         // setting then still applies.
         const environmentOwnsMaps = (build: ViteBuildLike | undefined): boolean => {
           const own = outputSourcemapSettings(build);
-          const concatenated = [build?.rollupOptions, build?.rolldownOptions].some((options) =>
-            Array.isArray(options?.output),
+          // (Vite concatenates when EITHER side is an array)
+          const concatenated = [build, config.build].some((b) =>
+            [b?.rollupOptions, b?.rolldownOptions].some((options) =>
+              Array.isArray(options?.output),
+            ),
           );
           return own.length > 0 && !concatenated
             ? own.some(Boolean)
@@ -1287,12 +1290,10 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             );
             return;
           }
-          // Forced maps nothing can upload (their bundle is not a script the CLI stamps) are removed with the rest after
-          // the run, whatever its outcome: handed over as stylesheet maps (never sent, deleted with the uploaded ones).
+          // Forced maps nothing can upload (their bundle is not a script the CLI stamps) are removed after the run,
+          // whatever its outcome, by the forced-maps cleanup (which also says so): handed over as `strayMaps`.
           const { strayMaps, ...ownFiles } = files;
-          const own = forcedMaps
-            ? { ...ownFiles, stylesheetMaps: [...ownFiles.stylesheetMaps, ...strayMaps] }
-            : ownFiles;
+          const own = forcedMaps && strayMaps.length > 0 ? { ...ownFiles, strayMaps } : ownFiles;
           // `artifact_size` sums every output esbuild reports (css, assets too), not only the scripts above.
           const base = esbuildBase(build.initialOptions);
           const artifactFiles = Object.keys(result.metafile.outputs).map((file) =>

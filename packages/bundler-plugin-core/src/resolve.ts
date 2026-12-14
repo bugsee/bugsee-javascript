@@ -679,6 +679,8 @@ async function runPluginUploadInner(
       scripts: readonly string[];
       maps: readonly string[];
       stylesheetMaps?: readonly string[];
+      /** Forced maps the upload never handles (no stampable bundle): removed by the forced-maps cleanup only. */
+      strayMaps?: readonly string[];
     };
     /**
      * The plugin itself turned this output's source maps on (the user's config had them off): they are its

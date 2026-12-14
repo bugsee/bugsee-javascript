@@ -1014,9 +1014,24 @@ export async function uploadSourcemaps(
       }
       deletedMaps = await (options.deleteMapFiles ?? defaultDeleteMapFiles)(outDir, deletable);
       if (kept.length > 0) {
-        const failure = new Error(
-          `${kept.length} source map(s) have no readable debug-ID, so they were not uploaded and ${removesUnuploaded ? 'are removed from the output (the plugin turned the maps on)' : 'were left on disk'}: ${kept.join(', ')}`,
-        );
+        // Forced maps: this build's own are removed next (forced-maps.ts), a map it did not emit stays where it is.
+        const removedKept = removesUnuploaded
+          ? kept.filter((map) => files !== undefined || own(map))
+          : [];
+        const leftKept = kept.filter((map) => !removedKept.includes(map));
+        const parts = [
+          ...(removedKept.length > 0
+            ? [
+                `${removedKept.length} source map(s) have no readable debug-ID, so they were not uploaded and are removed from the output (the plugin turned the maps on): ${removedKept.join(', ')}`,
+              ]
+            : []),
+          ...(leftKept.length > 0
+            ? [
+                `${leftKept.length} source map(s) have no readable debug-ID, so they were not uploaded and were left on disk: ${leftKept.join(', ')}`,
+              ]
+            : []),
+        ];
+        const failure = new Error(parts.join('; '));
         if (options.failOnError === true) {
           throw failure;
         }

@@ -10,7 +10,12 @@ import { listOutputMaps, ownedBy } from './stamp-files';
 export interface DiscardForcedMapsOptions {
   outDir: string;
   /** A caller that knows its own files exactly (esbuild's metafile): precisely these are removed. */
-  files?: { maps: readonly string[]; stylesheetMaps?: readonly string[] };
+  files?: {
+    maps: readonly string[];
+    stylesheetMaps?: readonly string[];
+    /** Maps the upload never handles (no stampable bundle): removed here only. */
+    strayMaps?: readonly string[];
+  };
   /** The names this output emitted, relative to `outDir`: with them, never a sibling's or a stale map. */
   ownFiles?: readonly string[];
   /** Whether the maps reached Bugsee. Only changes the wording of the warning. */
@@ -66,7 +71,11 @@ export async function discardForcedMaps(options: DiscardForcedMapsOptions): Prom
   }
   let targets: string[];
   if (options.files !== undefined) {
-    targets = [...options.files.maps, ...(options.files.stylesheetMaps ?? [])];
+    targets = [
+      ...options.files.maps,
+      ...(options.files.stylesheetMaps ?? []),
+      ...(options.files.strayMaps ?? []),
+    ];
   } else {
     const own = ownedBy(outDir, options.ownFiles);
     const listed = await (options.list ?? listOutputMaps)(outDir);

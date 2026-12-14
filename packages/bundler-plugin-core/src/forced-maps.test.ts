@@ -66,6 +66,14 @@ describe('discardForcedMaps', () => {
     expect(existsSync(join(dir, 'assets/b.js.map'))).toBe(true);
   });
 
+  it('removes the stray maps a caller names (and warns, after a confirmed upload too: nothing uploaded them)', async () => {
+    const stray = join(dir, 'assets/b.js.map');
+    const { result, notices } = run({ uploaded: true, files: { maps: [], strayMaps: [stray] } });
+    expect(await result).toEqual([stray]);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('some source maps were not uploaded');
+  });
+
   it('accepts a files list without stylesheet maps', async () => {
     const { result } = run({ files: { maps: [join(dir, 'assets/b.js.map')] } });
     expect(await result).toEqual([join(dir, 'assets/b.js.map')]);

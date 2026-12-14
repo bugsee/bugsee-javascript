@@ -98,6 +98,29 @@ describe('uploadSourcemaps: a map with no debug-ID after a confirmed upload', ()
     expect(outcome.uploaded).toBeUndefined();
   });
 
+  it("forced maps: the failure names this build's own unkeyed maps as removed, a map it did not emit as left on disk", async () => {
+    const { run } = fakeRun();
+    const onError = vi.fn();
+    await uploadSourcemaps({
+      ...base,
+      listMapFiles: async () => ['/build/dist/own.js.map', '/build/dist/old.js.map'],
+      partitionMaps: unkeyed,
+      deleteMapFiles: async () => [],
+      ownFiles: ['own.js.map'],
+      forcedMaps: true,
+      run,
+      onError,
+    });
+    const message = String((onError.mock.calls[0]?.[0] as Error).message);
+    expect(message).toMatch(/own\.js\.map/);
+    const [removed, left] = message.split('; ');
+    expect(removed).toContain('removed from the output');
+    expect(removed).toContain('own.js.map');
+    expect(removed).not.toContain('old.js.map');
+    expect(left).toContain('left on disk');
+    expect(left).toContain('old.js.map');
+  });
+
   it('is said to be left on disk when it is', async () => {
     const message = await go({});
     expect(message).toContain('were not uploaded and were left on disk');

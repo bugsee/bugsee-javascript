@@ -109,10 +109,9 @@ describe("esbuild: upload of the build's own files at the end of the build", () 
       // Only the maps of the build's own scripts are named to the CLI: a stylesheet map has no debug-id and would
       // fail the whole call; it is deleted with the rest instead.
       maps: ['dist/a.js.map', 'dist/b.mjs.map'].map((f) => resolve('/proj/app', f)),
-      // (esbuild forced the maps on here, so the stray one, whose bundle the CLI cannot stamp, is removed with them)
-      stylesheetMaps: ['dist/style.css.map', 'dist/orphan.txt.map'].map((f) =>
-        resolve('/proj/app', f),
-      ),
+      stylesheetMaps: [resolve('/proj/app', 'dist/style.css.map')],
+      // (esbuild forced the maps on here, so the stray one, whose bundle the CLI cannot stamp, is named for removal)
+      strayMaps: [resolve('/proj/app', 'dist/orphan.txt.map')],
     });
     // esbuild states nothing about production, so the run falls back to NODE_ENV. It does say which esbuild this is,
     // but only when handed its API object: absent here, the version stays unknown.

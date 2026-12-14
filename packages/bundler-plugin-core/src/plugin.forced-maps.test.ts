@@ -182,6 +182,19 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
     expect(forcedOf()).toBeUndefined();
   });
 
+  it('a ROOT output array is concatenated with an environment output object too: the root map setting still applies', async () => {
+    await build(
+      {
+        build: { rollupOptions: { output: [{ sourcemap: 'hidden' }] } },
+        environments: {
+          client: { build: { sourcemap: false, rollupOptions: { output: { sourcemap: false } } } },
+        },
+      },
+      'client',
+    );
+    expect(forcedOf()).toBeUndefined();
+  });
+
   it('NOT forced for an environment whose own rollupOptions set the map', async () => {
     await build(
       { environments: { ssr: { build: { rollupOptions: { output: { sourcemap: true } } } } } },
@@ -404,15 +417,14 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
 
   it('hands stray maps to the run (to be removed on any outcome) only when the plugin forced the maps', async () => {
     const files = (call: number) =>
-      (uploadSpy.mock.calls[call]?.[2] as { files?: { stylesheetMaps?: string[] } }).files
-        ?.stylesheetMaps;
+      (uploadSpy.mock.calls[call]?.[2] as { files?: { strayMaps?: string[] } }).files?.strayMaps;
     await run({ outdir: 'dist' }, outputs('dist/a.js', 'dist/a.js.map', 'dist/o.txt.map'));
     await run(
       { outdir: 'dist', sourcemap: 'external' },
       outputs('dist/a.js', 'dist/a.js.map', 'dist/o.txt.map'),
     );
     expect(files(0)?.some((f) => f.endsWith('o.txt.map'))).toBe(true);
-    expect(files(1)?.some((f) => f.endsWith('o.txt.map'))).toBe(false);
+    expect(files(1)).toBeUndefined();
   });
 
   it('does not force maps on with write: false (nobody here could sweep them)', () => {

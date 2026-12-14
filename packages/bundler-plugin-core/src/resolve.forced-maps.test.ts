@@ -147,6 +147,7 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
       bundler: { isProduction: true, configuration: 'production' },
       forcedMaps: true,
     };
+    writeFileSync(map('b.js.map'), '{}'); // left on disk by the confirmed upload (e.g. no debug-ID)
     const owner = runPluginUpload(resolved, dir, deps);
     await new Promise((r) => setImmediate(r));
     const joiner = runPluginUpload(resolved, dir, deps); // same directory, no ownFiles: joins the in-flight run
@@ -156,7 +157,11 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     await expect(joiner).rejects.toBe(boom);
     expect((boom as Error & { uploaded?: boolean }).uploaded).toBe(true);
     expect(uploadSourcemaps).toHaveBeenCalledTimes(1);
-    expect(notices.some((n) => n.includes("won't be symbolicated"))).toBe(false);
+    // a script map the upload did not take is swept after the CONFIRMED upload: said with the confirmed wording
+    // (a joiner that took the upload for unconfirmed would say "source maps were not uploaded" instead)
+    const warned = notices.filter((n) => n.includes("won't be symbolicated"));
+    expect(warned.length).toBeGreaterThan(0);
+    expect(warned.every((n) => n.includes('some source maps were not uploaded'))).toBe(true);
   });
 
   it('a failed removal does not replace the upload failure', async () => {
