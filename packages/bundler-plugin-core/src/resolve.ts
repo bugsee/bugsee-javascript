@@ -18,6 +18,7 @@ import {
   type FixedIdentity,
   findAppIdentity,
 } from './app-identity';
+import { measureArtifactSize } from './artifact-size';
 import { type BuildRole, gateRegistration } from './build-lineup';
 import type { BuildComponent } from './build-metadata';
 import { collectDebugIds, collectDebugIdsOf } from './debug-ids';
@@ -759,6 +760,13 @@ async function runPluginUploadInner(
         : await (deps.files !== undefined
             ? collectDebugIdsOf(deps.files.scripts)
             : collectDebugIds(outDir));
+    // The size is read NOW for the same reason: a held registration may run after the directory is gone. The number
+    // is what `registerJsBuild` would have measured (same directory, same files), carried instead of re-read.
+    const roleSize =
+      role === undefined
+        ? undefined
+        : // (never rejects: every read inside swallows its own failure and leaves the file out)
+          await measureArtifactSize(deps.artifactDir ?? outDir, artifactFiles);
     // A client-consumer environment other than the default `client` (SvelteKit's service worker, which is still built
     // when every page has `csr = false` and the client is not) is no better a record than an empty client: it must
     // not drop a waiting server output that has ids.
@@ -788,6 +796,7 @@ async function runPluginUploadInner(
           },
           ...(artifactFiles !== undefined ? { artifactFiles } : {}),
           ...(deps.artifactDir !== undefined ? { artifactDir: deps.artifactDir } : {}),
+          ...(role !== undefined ? { measureArtifactSize: async () => roleSize } : {}),
           ...(roleIds !== undefined
             ? { collectDebugIds: async () => roleIds }
             : deps.files !== undefined
