@@ -36,7 +36,7 @@
     "@bugsee/protocol": "workspace:*",
     "@bugsee/rrweb": "workspace:*",
     "@bugsee/util": "workspace:*",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.4"
   },
   "devDependencies": {
     "jsdom": "^25.0.1"
