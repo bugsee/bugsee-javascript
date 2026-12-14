@@ -416,7 +416,9 @@ describe('reportReactError before the launch settles (issue #253)', () => {
     // and win the core's instance dedup, so the stack must already go with the error it files.
     expect(displayOnlyContextOf(err)?.stack).toBe(STACK_LINK);
     finish();
-    await new Promise((r) => setTimeout(r, 10));
+    // By CONDITION, never a fixed sleep (issue #451: a 10 ms sleep missed the delivery timer on a loaded CI runner, and the late
+    // delivery then leaked into the next test's client).
+    await vi.waitFor(() => expect(logException).toHaveBeenCalledTimes(1));
     setCarrierPendingLaunch(undefined);
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
@@ -492,7 +494,12 @@ describe('reportReactError before the launch settles (issue #253)', () => {
       );
       return (client?: Bugsee) => finish(client);
     };
-    const settle = () => new Promise((r) => setTimeout(r, 10));
+    // Drains the held deliveries by ORDER, not by wall time (issue #451): each is a setTimeout(0) queued in the microtasks after the launch
+    // settles, so a timer queued after those microtasks have run fires after every one of them.
+    const settle = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    };
 
     it('dropped because the backlog is full (50 held): nothing stays attached, and the next report of the instance shows none', async () => {
       const { client, logException } = fakeClient();
@@ -504,6 +511,7 @@ describe('reportReactError before the launch settles (issue #253)', () => {
       expect(shownChain(reused)).toEqual([['offline', undefined]]);
       finish(client);
       await settle();
+      await vi.waitFor(() => expect(logException).toHaveBeenCalledTimes(50)); // every filler delivered: the backlog is empty again
       setCarrierPendingLaunch(undefined);
       expect(logException.mock.calls.map(([e]) => e)).not.toContain(reused);
       reportReactError(reused, { getClient: () => client });
@@ -519,10 +527,12 @@ describe('reportReactError before the launch settles (issue #253)', () => {
       expect(displayOnlyContextOf(reused)?.stack).toBe('React component stack:\n    in Dropped');
       finish(); // disabled / failed launch
       await settle();
+      await vi.waitFor(() => expect(displayOnlyContextOf(reused)).toBeUndefined()); // the drop ran
       expect(displayOnlyContextOf(reused)).toBeUndefined();
       expect(shownChain(reused)).toEqual([['offline', undefined]]);
     });
 
+    // Relies on settle() (Node same-delay timer FIFO order, real timers): it would not hold under jsdom or fake timers.
     it('only its OWN link is removed: one another caller attached meanwhile stays', async () => {
       const finish = launching();
       const reused = new Error('offline');
