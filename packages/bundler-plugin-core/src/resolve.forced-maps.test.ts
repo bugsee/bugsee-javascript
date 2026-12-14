@@ -122,6 +122,43 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     });
   });
 
+  it('a registration error after a confirmed upload carries uploaded:true, a joined caller does not overwrite it, and no false warning', async () => {
+    const notices: string[] = [];
+    const resolved = resolvePluginOptions(
+      { appToken: 't', onNotice: (m) => notices.push(m), registerBuild: 'always' as const },
+      { NODE_ENV: 'production' },
+    );
+    const boom = new Error('registration broke');
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const uploadSourcemaps = vi.fn(async () => {
+      await gate;
+      rmSync(map('a.js.map')); // a confirmed upload deleted the keyed map itself
+      return { injected: true, uploaded: true, deletedMaps: [] };
+    });
+    const deps = {
+      uploadSourcemaps,
+      resolveVcs: async () => undefined,
+      registerJsBuild: (async () => {
+        throw boom;
+      }) as never,
+      bundler: { isProduction: true, configuration: 'production' },
+      forcedMaps: true,
+    };
+    const owner = runPluginUpload(resolved, dir, deps);
+    await new Promise((r) => setImmediate(r));
+    const joiner = runPluginUpload(resolved, dir, deps); // same directory, no ownFiles: joins the in-flight run
+    await new Promise((r) => setImmediate(r));
+    release();
+    await expect(owner).rejects.toBe(boom);
+    await expect(joiner).rejects.toBe(boom);
+    expect((boom as Error & { uploaded?: boolean }).uploaded).toBe(true);
+    expect(uploadSourcemaps).toHaveBeenCalledTimes(1);
+    expect(notices.some((n) => n.includes("won't be symbolicated"))).toBe(false);
+  });
+
   it('a failed removal does not replace the upload failure', async () => {
     const { result } = await go(
       'throws',

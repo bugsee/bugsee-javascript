@@ -18,7 +18,6 @@ import {
   type PluginRunResult,
   type ResolvedPluginOptions,
   runPluginUpload,
-  SizeCheckError,
   stampAssets,
 } from '@bugsee/bundler-plugin-core';
 import { type BuildFiles, partitionBuildFiles, readTail } from './build-files';
@@ -444,7 +443,8 @@ export function createNextWebpackPlugin(
           for (const map of owned) {
             try {
               // (a remover that does not say counts as having removed it; only `false` is "already gone")
-              if ((await remove(map)) !== false) {
+              // Only script maps count: a stylesheet map carries no stack traces, so removing one is no reason to warn.
+              if ((await remove(map)) !== false && !map.endsWith('.css.map')) {
                 present += 1;
               }
             } catch (error) {
@@ -646,9 +646,10 @@ export function createNextWebpackPlugin(
                 // the upload failure is the one to report
               }
             });
+            // (core says on the error whether the maps made it before it failed: a size-check verdict, a registration error)
             const uploaded =
               result?.uploaded === true ||
-              (error instanceof SizeCheckError && error.uploaded === true);
+              (error as { uploaded?: boolean } | null)?.uploaded === true;
             if (swept > 0 && !uploaded) {
               context.say(UNSYMBOLICATED_NOTICE(kind));
             }

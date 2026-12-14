@@ -71,6 +71,11 @@ export interface UploadSourcemapsOptions {
    * not "left on disk". The removal is not done here.
    */
   forcedMaps?: boolean;
+  /**
+   * Set to `{ uploaded: true }` as soon as the upload is CONFIRMED, before any map is deleted: a failure of the
+   * deletion that follows must not make the upload look unconfirmed (to the caller or in the result).
+   */
+  outcome?: { uploaded?: boolean };
   /** Injectable `bugsee-cli` runner (default {@link runBugseeCli}). */
   run?: RunFn;
   /**
@@ -478,6 +483,7 @@ export async function uploadSourcemaps(
   let original: StampSnapshot | undefined;
   let sealOriginal: StampSnapshot | undefined;
   let restoredAny = false;
+  let uploadConfirmed = false;
   try {
     if (options.preStamped === true) {
       // 0'. Stamped in the build, so this run rewrites nothing and cannot break SRI. What it CAN do is
@@ -894,9 +900,20 @@ export async function uploadSourcemaps(
       // (ownership is applied once, when deciding what to delete)
       unuploadableMaps = everything.filter((map) => !isUploadableMap(map));
       const noticed = kept.filter(notFenced);
-      if (noticed.length > 0) {
-        (options.onNotice ?? ((m: string) => console.warn(`[bugsee] ${m}`)))(
-          `${noticed.length} source map(s) in ${outDir} have no readable debug-ID, so they were not uploaded (${removesUnuploaded ? 'removed from the output: the plugin turned the maps on' : 'left on disk untouched'}): ${noticed.join(', ')}`,
+      // Only this build's own maps are removed (forced maps): a foreign unkeyed map beside them is left alone.
+      const removedUnkeyed = removesUnuploaded
+        ? noticed.filter((map) => options.ownFiles === undefined || mineByName(map))
+        : [];
+      const leftUnkeyed = noticed.filter((map) => !removedUnkeyed.includes(map));
+      const say = options.onNotice ?? ((m: string) => console.warn(`[bugsee] ${m}`));
+      if (removedUnkeyed.length > 0) {
+        say(
+          `${removedUnkeyed.length} source map(s) in ${outDir} have no readable debug-ID, so they were not uploaded (removed from the output: the plugin turned the maps on): ${removedUnkeyed.join(', ')}`,
+        );
+      }
+      if (leftUnkeyed.length > 0) {
+        say(
+          `${leftUnkeyed.length} source map(s) in ${outDir} have no readable debug-ID, so they were not uploaded (left on disk untouched): ${leftUnkeyed.join(', ')}`,
         );
       }
       // An output with no maps of its own while a sibling output of the directory has some has nothing to
@@ -930,6 +947,11 @@ export async function uploadSourcemaps(
       }
     }
 
+    // Confirmed: past here only the deletion of local maps can still fail, and that is not the upload's outcome.
+    uploadConfirmed = !dryRun && (!explicitUpload || uploadedMaps.length > 0);
+    if (uploadConfirmed && options.outcome !== undefined) {
+      options.outcome.uploaded = true;
+    }
     // A dry run stops here: nothing was uploaded, so nothing justifies deleting the only copy of the
     // user's maps.
     if (dryRun) {
@@ -1015,7 +1037,7 @@ export async function uploadSourcemaps(
       throw error;
     }
     onError(error);
-    return { injected: false, uploaded: false, deletedMaps: [], ...vcsEcho };
+    return { injected: false, uploaded: uploadConfirmed, deletedMaps: [], ...vcsEcho };
   } finally {
     // Cleanup must never fail a build whose upload already succeeded, nor mask the error being reported:
     // removing the spill directory can fail (EPERM/EBUSY under antivirus on Windows). Said, not thrown.

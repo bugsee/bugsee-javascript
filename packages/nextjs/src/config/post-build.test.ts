@@ -594,6 +594,28 @@ describe('runPostBuild: containment', () => {
       expect(gone.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
     });
 
+    it('no warning when a registration error follows the confirmed upload (core marks it on the error)', async () => {
+      const boom = setup(
+        async () => {
+          throw Object.assign(new Error('registration broke'), { uploaded: true });
+        },
+        { onError: vi.fn() },
+      );
+      await runPostBuild(boom.ctx, metadata, boom.d); // contained: reported through onError
+      expect(boom.remove).toHaveBeenCalled();
+      expect(boom.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+    });
+
+    it('removing only a stylesheet map is no reason to warn about symbolication', async () => {
+      const failing = setup(async () => ({ uploaded: false }));
+      failing.remove.mockImplementation(async (path: string) => {
+        if (path.endsWith('c.js.map')) throw new Error('EACCES');
+        return undefined;
+      });
+      await runPostBuild(failing.ctx, metadata, failing.d);
+      expect(failing.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+    });
+
     it('warns when the upload throws (the maps are removed, nothing reached Bugsee)', async () => {
       const boom = setup(
         async () => {

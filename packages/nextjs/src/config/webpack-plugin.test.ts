@@ -908,6 +908,30 @@ describe('createNextWebpackPlugin: no public maps Bugsee asked for when nothing 
     expect(d.remove).toHaveBeenCalledWith(p('/out/.next/static/a.js.map'));
   });
 
+  it('says nothing about symbolication when ANY error follows a confirmed upload (core marks it on the error)', async () => {
+    const boom = Object.assign(new Error('registration broke'), { uploaded: true });
+    const d = deps({ upload: vi.fn(async () => Promise.reject(boom)) });
+    const ctx = context({}, { forcedMaps: true });
+    await expect(run('client', ctx, d)).rejects.toBe(boom);
+    expect(d.remove).toHaveBeenCalled();
+    expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+  });
+
+  it('removing only a stylesheet map is no reason to warn about symbolication (the script map failed to go)', async () => {
+    const d = deps({
+      upload: vi.fn(async () => {
+        throw new Error('upload broke');
+      }),
+      remove: vi.fn(async (path: string): Promise<boolean | undefined> => {
+        if (path.endsWith('a.js.map')) throw new Error('EACCES');
+        return undefined;
+      }),
+    });
+    const ctx = context({ onError: vi.fn() }, { forcedMaps: true });
+    await expect(run('client', ctx, d)).rejects.toThrow('upload broke');
+    expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+  });
+
   it('says nothing about symbolication when a size-check FAIL follows the upload', async () => {
     const fail = new SizeCheckError('Bugsee size check: grew', {
       outcome: 'fail',

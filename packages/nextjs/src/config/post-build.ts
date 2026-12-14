@@ -102,7 +102,8 @@ async function postBuild(
     for (const map of [...client.maps, ...client.stylesheetMaps, ...(client.strayMaps ?? [])]) {
       try {
         // (a remover that does not say counts as having removed it; only `false` is "already gone")
-        if ((await remove(map)) !== false) {
+        // Only script maps count: a stylesheet map carries no stack traces, so removing one is no reason to warn.
+        if ((await remove(map)) !== false && !map.endsWith('.css.map')) {
           present += 1;
         }
       } catch (error) {
@@ -189,12 +190,12 @@ async function postBuild(
       browser = await runFor(join(distDir, 'static'), client, {});
       browserUploaded = browser?.uploaded === true;
     } catch (error) {
+      // core says on the error whether the maps made it before it failed (a size-check verdict, a registration error)
+      browserUploaded = (error as { uploaded?: boolean } | null)?.uploaded === true;
       if (!(error instanceof SizeCheckError)) {
         throw error;
       }
       sizeFailure = error;
-      // the verdict follows the upload attempt: whether the maps made it is what the core recorded
-      browserUploaded = error.uploaded === true;
       // Whether the build got registered travels on the verdict: the server run registers it instead when it did not.
       browser = { build: { registered: error.registered } } as PluginRunResult;
     }

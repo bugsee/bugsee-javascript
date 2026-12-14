@@ -465,6 +465,14 @@ are never touched.
 - A `rollupOptions.output` ARRAY where only some entries set `sourcemap` counts as the user's: the entries cannot be told apart when the output is written, and never deleting a map the user enabled outranks the cleanup (the other entries' maps stay if the upload fails).
 - Next says nothing about maps swept after a CONFIRMED upload: those are mostly maps nothing could carry (Turbopack's shared runtime map), and a keyed-less map is already reported by the core as left on disk.
 - The upload step is told the maps are forced (`forcedMaps`), so what it says about a script map with no debug-ID agrees with what the run then does: "removed from the output" (also in the error thrown under `failOnError`), not "left on disk". With `deleteMaps: false` or on a dry run nothing is removed and the old wording stands.
+- The upload outcome is recorded the moment the upload is confirmed, BEFORE any map is deleted (`outcome` handed to `uploadSourcemaps`):
+  a failing deletion after a confirmed upload neither makes the result `uploaded: false` nor triggers the "not uploaded" warning. Core sets
+  `uploaded` on any error that escapes `runPluginUpload` (size-check verdict, registration error), which the Next sweeps read; a call that
+  joined another run's in-flight upload claims no outcome of its own.
+- The "no debug-ID: removed from the output" notice names only this build's own maps; a foreign unkeyed map beside them is reported as left on disk.
+- An environment's `rollupOptions.output` ARRAY is concatenated with the root's output by Vite (objects are merged key by key), so the root's
+  `sourcemap` still applies to it. esbuild maps nothing can upload (`outExtension` bundles) are handed to the run as maps to remove on any outcome
+  when the plugin forced them, also in a build that has script maps. Only script maps count for the "won't be symbolicated" warning in the Next sweeps.
 - A size-check FAIL is reached whether or not the maps made it, so `runPluginUpload` records the upload outcome and sets it on the
   `SizeCheckError` (`uploaded`); the "not uploaded" warning follows that, in core and in both Next paths.
 - esbuild: forcing is skipped with `write: false` (the caller writes later; nothing here could sweep). Forced stylesheet maps of a

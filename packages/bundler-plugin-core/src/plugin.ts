@@ -965,9 +965,16 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         // environment that says nothing inherits the root.
         // Vite deep-merges an environment's `build` over the root one, so an environment's `rollupOptions` never hides the
         // root `output.sourcemap`: the environment's own output setting decides when it has one, else the root's.
+        // An environment's output ARRAY is concatenated with the root's output, not merged over it: the root's
+        // setting then still applies.
         const environmentOwnsMaps = (build: ViteBuildLike | undefined): boolean => {
           const own = outputSourcemapSettings(build);
-          return own.length > 0 ? own.some(Boolean) : outputOwnsMaps(config.build);
+          const concatenated = [build?.rollupOptions, build?.rolldownOptions].some((options) =>
+            Array.isArray(options?.output),
+          );
+          return own.length > 0 && !concatenated
+            ? own.some(Boolean)
+            : own.some(Boolean) || outputOwnsMaps(config.build);
         };
         const pinnedOff = resolved.enabled
           ? Object.entries(config.environments ?? {}).filter(
@@ -1274,13 +1281,18 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
             return; // otherwise a stylesheet-only build: nothing to symbolicate
           }
           if (files.maps.length === 0) {
-            await dropForced(files.stylesheetMaps);
+            await dropForced([...files.strayMaps, ...files.stylesheetMaps]);
             problem(
               `esbuild build into ${outDir} emitted no .map files, so there is nothing to upload (sourcemap: 'inline' or false?). Use sourcemap: 'external' or 'linked'.`,
             );
             return;
           }
-          const { strayMaps: _stray, ...own } = files;
+          // Forced maps nothing can upload (their bundle is not a script the CLI stamps) are removed with the rest after
+          // the run, whatever its outcome: handed over as stylesheet maps (never sent, deleted with the uploaded ones).
+          const { strayMaps, ...ownFiles } = files;
+          const own = forcedMaps
+            ? { ...ownFiles, stylesheetMaps: [...ownFiles.stylesheetMaps, ...strayMaps] }
+            : ownFiles;
           // `artifact_size` sums every output esbuild reports (css, assets too), not only the scripts above.
           const base = esbuildBase(build.initialOptions);
           const artifactFiles = Object.keys(result.metafile.outputs).map((file) =>

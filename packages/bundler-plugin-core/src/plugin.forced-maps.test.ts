@@ -167,6 +167,21 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
     expect(forcedOf()).toBe(true);
   });
 
+  it('an environment output ARRAY is concatenated with the root output: the root map setting still applies', async () => {
+    await build(
+      {
+        build: { rollupOptions: { output: { sourcemap: 'hidden' } } },
+        environments: {
+          client: {
+            build: { sourcemap: false, rollupOptions: { output: [{ sourcemap: false }] } },
+          },
+        },
+      },
+      'client',
+    );
+    expect(forcedOf()).toBeUndefined();
+  });
+
   it('NOT forced for an environment whose own rollupOptions set the map', async () => {
     await build(
       { environments: { ssr: { build: { rollupOptions: { output: { sourcemap: true } } } } } },
@@ -363,6 +378,41 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('removes forced stray maps when a copied .js asset makes the script list non-empty but the map list empty', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-forced-esbuild-'));
+    try {
+      mkdirSync(join(dir, 'dist'));
+      writeFileSync(join(dir, 'dist/copy.js'), 'x');
+      writeFileSync(join(dir, 'dist/a.bundle.jsx.map'), '{}');
+      const ends: Array<(r: object) => Promise<void>> = [];
+      const initialOptions = { outdir: 'dist', absWorkingDir: dir };
+      const plugin = make({ onNotice: () => undefined }, 'esbuild');
+      const hooks = plugin.esbuild as unknown as {
+        config: (o: object) => void;
+        setup: (b: object) => void;
+      };
+      hooks.config(initialOptions);
+      hooks.setup({ initialOptions, onEnd: (cb: (r: object) => Promise<void>) => ends.push(cb) });
+      await ends[0]?.(outputs('dist/copy.js', 'dist/a.bundle.jsx', 'dist/a.bundle.jsx.map'));
+      expect(existsSync(join(dir, 'dist/a.bundle.jsx.map'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('hands stray maps to the run (to be removed on any outcome) only when the plugin forced the maps', async () => {
+    const files = (call: number) =>
+      (uploadSpy.mock.calls[call]?.[2] as { files?: { stylesheetMaps?: string[] } }).files
+        ?.stylesheetMaps;
+    await run({ outdir: 'dist' }, outputs('dist/a.js', 'dist/a.js.map', 'dist/o.txt.map'));
+    await run(
+      { outdir: 'dist', sourcemap: 'external' },
+      outputs('dist/a.js', 'dist/a.js.map', 'dist/o.txt.map'),
+    );
+    expect(files(0)?.some((f) => f.endsWith('o.txt.map'))).toBe(true);
+    expect(files(1)?.some((f) => f.endsWith('o.txt.map'))).toBe(false);
   });
 
   it('does not force maps on with write: false (nobody here could sweep them)', () => {

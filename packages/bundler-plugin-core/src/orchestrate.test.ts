@@ -55,6 +55,49 @@ describe('uploadSourcemaps: a map with no debug-ID after a confirmed upload', ()
     return String((onError.mock.calls[0]?.[0] as Error | undefined)?.message);
   };
 
+  it('a failed deletion AFTER the confirmed upload does not make the upload look failed (result, outcome, failOnError)', async () => {
+    const throwing = async () => {
+      throw new Error('EPERM');
+    };
+    const keyed = async (maps: readonly string[]) => ({
+      deletable: [...maps],
+      kept: [] as string[],
+    });
+    const common = {
+      ...base,
+      listMapFiles: async () => ['/build/dist/a.js.map'],
+      partitionMaps: keyed,
+      deleteMapFiles: throwing,
+    };
+    const outcome: { uploaded?: boolean } = {};
+    const result = await uploadSourcemaps({
+      ...common,
+      run: fakeRun().run,
+      onError: vi.fn(),
+      outcome,
+    });
+    expect(result.uploaded).toBe(true);
+    expect(outcome.uploaded).toBe(true);
+    const strict: { uploaded?: boolean } = {};
+    await expect(
+      uploadSourcemaps({ ...common, run: fakeRun().run, failOnError: true, outcome: strict }),
+    ).rejects.toThrow('EPERM');
+    expect(strict.uploaded).toBe(true);
+  });
+
+  it('a failed UPLOAD leaves the outcome unconfirmed', async () => {
+    const outcome: { uploaded?: boolean } = {};
+    const run = vi.fn(async (args: string[]): Promise<SpawnResult> => {
+      if (args[0] === 'debug-files') {
+        throw new Error('network');
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const result = await uploadSourcemaps({ ...base, run, onError: vi.fn(), outcome });
+    expect(result.uploaded).toBe(false);
+    expect(outcome.uploaded).toBeUndefined();
+  });
+
   it('is said to be left on disk when it is', async () => {
     const message = await go({});
     expect(message).toContain('were not uploaded and were left on disk');

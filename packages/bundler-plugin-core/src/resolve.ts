@@ -39,7 +39,6 @@ import {
   type RegisterBuildSetting,
   type RegisterJsBuildResult,
   resolveRegistration,
-  SizeCheckError,
 } from './register-build';
 import type { EnvRecord } from './run-cli';
 import { type ResolvedSizeCheck, resolveSizeCheck, type SizeCheckOptions } from './size-check';
@@ -593,16 +592,24 @@ export async function runPluginUpload(
     });
   };
   let result: PluginRunResult | undefined;
-  const outcome: { uploaded?: boolean } = {};
+  const outcome: { uploaded?: boolean; joined?: boolean } = {};
   try {
     result = await runPluginUploadInner(resolved, outDir, { ...deps, outcome }, mine);
   } catch (error) {
-    // The verdict of a size check is reached whether or not the maps made it: say which, for the callers.
-    if (error instanceof SizeCheckError) {
-      error.uploaded = outcome.uploaded === true;
+    // A failure AFTER the upload (a size-check verdict, a registration error) is reached whether or not the maps
+    // made it: say which, on the error, for the callers (a joined call has no outcome of its own: the owner says).
+    if (!outcome.joined && typeof error === 'object' && error !== null) {
+      try {
+        (error as { uploaded?: boolean }).uploaded = outcome.uploaded === true;
+      } catch {
+        // a frozen error cannot carry it: the callers then treat the upload as unconfirmed
+      }
     }
+    const confirmed = outcome.joined
+      ? (error as { uploaded?: boolean } | null)?.uploaded === true
+      : outcome.uploaded === true;
     // the upload failure is the one to report: a failed cleanup must not replace it
-    await discard(outcome.uploaded === true).catch((failure: unknown) =>
+    await discard(confirmed).catch((failure: unknown) =>
       containRemovalFailure(failure, resolved.onError),
     );
     throw error;
@@ -679,7 +686,7 @@ async function runPluginUploadInner(
      */
     forcedMaps?: boolean;
     /** Filled in by `runPluginUpload`: whether the upload step confirmed the maps (before registration). */
-    outcome?: { uploaded?: boolean };
+    outcome?: { uploaded?: boolean; joined?: boolean };
     /** Absolute paths of every file this build emitted, for `artifact_size`; else `ownFiles`, else the whole directory. */
     artifactFiles?: readonly string[];
     /** Measure this directory for `artifact_size` instead of `outDir` (Next: the server run registers the browser size). */
@@ -705,6 +712,10 @@ async function runPluginUploadInner(
       break;
     }
     if (deps.ownFiles === undefined) {
+      // (the owner's run, not ours: it records the upload outcome, and this call must not claim one)
+      if (deps.outcome !== undefined) {
+        deps.outcome.joined = true;
+      }
       return inFlight;
     }
     await inFlight.catch(() => undefined);
@@ -733,6 +744,7 @@ async function runPluginUploadInner(
             failOnError: resolved.failOnError,
             onNotice: notify(resolved),
             ...(deps.forcedMaps === true ? { forcedMaps: true } : {}),
+            ...(deps.outcome !== undefined ? { outcome: deps.outcome } : {}),
             ...(resolved.onError !== undefined ? { onError: resolved.onError } : {}),
             // Omitted, not sent empty: absence is how the backend tells "no VCS context" from "known empty".
             ...(vcs !== undefined ? { vcs } : {}),
