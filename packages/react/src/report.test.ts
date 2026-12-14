@@ -416,7 +416,9 @@ describe('reportReactError before the launch settles (issue #253)', () => {
     // and win the core's instance dedup, so the stack must already go with the error it files.
     expect(displayOnlyContextOf(err)?.stack).toBe(STACK_LINK);
     finish();
-    await new Promise((r) => setTimeout(r, 10));
+    // By CONDITION, never a fixed sleep (issue #451: a 10 ms sleep missed the delivery timer on a loaded CI runner, and the late
+    // delivery then leaked into the next test's client).
+    await vi.waitFor(() => expect(logException).toHaveBeenCalledTimes(1));
     setCarrierPendingLaunch(undefined);
     expect(logException).toHaveBeenCalledTimes(1);
     expect(logException.mock.calls[0]?.[0]).toBe(err);
