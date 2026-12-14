@@ -192,6 +192,12 @@ function uploadTransport() {
   return fn;
 }
 
+// The crash/rejection exit runs only AFTER the report flush settles (real async I/O), so how long it takes is load-dependent.
+// `vi.waitFor` defaults to a 1 s budget, which a loaded CI runner overran (#443). Poll for the SAME outcome with a budget
+// well inside the per-test timeout instead; a genuinely missing exit still fails, just later.
+const waitForExit = (exit: ReturnType<typeof vi.fn>) =>
+  vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1), { timeout: 20_000, interval: 10 });
+
 // --- harness -----------------------------------------------------------------------------------
 
 const clients: ReturnType<typeof launch>[] = [];
@@ -902,7 +908,7 @@ describe('launch', () => {
     const error = new Error('logged then rethrown');
     void client.logException(error);
     fp.fire('uncaughtException', error); // the SAME object reaches the detector
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
     const issues = transport.mock.calls.filter(([url]) => url.endsWith('/v2/issues'));
     expect(issues).toHaveLength(1);
     expect(JSON.parse((issues[0]?.[1] as HttpRequestOptions).body as string)).toMatchObject({
@@ -935,7 +941,7 @@ describe('launch', () => {
     const fp = fakeProcess();
     launchTracked('tok', baseOptions({ process: fp.proc, captureStore: memStore() }));
     fp.fire('unhandledRejection', new Error('rejected'));
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
     expect(fp.stderr.join('')).toContain('rejected');
   });
 
@@ -1102,7 +1108,7 @@ describe('launch', () => {
 
     // preserve-specific outcome (warn would stay alive): the rejection ends the process like Node's own default.
     fp.fire('unhandledRejection', new Error('rejected'));
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
   });
 
   it('does NOT exit when the HOST also handles unhandled rejections', async () => {
@@ -1200,13 +1206,13 @@ describe('launch', () => {
       const a = emitterProcess();
       const first = launch('tok', baseOptions({ process: a.proc, captureStore: memStore() }));
       a.ee.emit('uncaughtException', new Error('nobody handles it'));
-      await vi.waitFor(() => expect(a.exit).toHaveBeenCalledWith(1));
+      await waitForExit(a.exit);
       expect(a.written.join('')).toContain('nobody handles it');
       await first.stop();
       const b = emitterProcess();
       const second = launch('tok', baseOptions({ process: b.proc, captureStore: memStore() }));
       b.ee.emit('unhandledRejection', new Error('nobody handles this'), Promise.resolve());
-      await vi.waitFor(() => expect(b.exit).toHaveBeenCalledWith(1));
+      await waitForExit(b.exit);
       await second.stop();
       const c = emitterProcess();
       launchTracked('tok', baseOptions({ process: c.proc }));
@@ -1257,7 +1263,7 @@ describe('launch', () => {
       expect(p.exit).not.toHaveBeenCalled();
       expect(p.written.join('')).toBe('');
       p.ee.emit('uncaughtException', new Error('nobody handles this one'));
-      await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+      await waitForExit(p.exit);
       expect(p.written.join('')).toContain('nobody handles this one');
       await client.stop();
     });
@@ -1272,7 +1278,7 @@ describe('launch', () => {
       const error = new Error('same turn');
       p.ee.emit('uncaughtException', error);
       expect(hostSaw).toEqual([error]);
-      await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+      await waitForExit(p.exit);
       await client.stop();
     });
 
@@ -1332,7 +1338,7 @@ describe('launch', () => {
         );
         const made = deadlines();
         p.ee.emit('uncaughtException', new Error('fatal'));
-        await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+        await waitForExit(p.exit);
         expect(made).toContain(FLUSH_MS); // the client's deadline (the pipeline's own may add one)
         await client.stop();
       });
@@ -1360,7 +1366,7 @@ describe('launch', () => {
         );
         const made = deadlines();
         p.ee.emit('unhandledRejection', new Error('fatal rejection'), Promise.resolve());
-        await vi.waitFor(() => expect(p.exit).toHaveBeenCalledWith(1));
+        await waitForExit(p.exit);
         expect(made).toContain(FLUSH_MS);
         await client.stop();
       });
@@ -1536,7 +1542,7 @@ describe('launch', () => {
     const fp = fakeProcess();
     launchTracked('tok', baseOptions({ process: fp.proc, captureStore: memStore() }));
     fp.fire('uncaughtException', new Error('boom'));
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
     expect(fp.stderr.join('')).toContain('boom');
     expect(fp.stderr.join('')).toContain('launch.test'); // the real stack, not just the message
   });
@@ -1548,7 +1554,7 @@ describe('launch', () => {
     (fp.proc as unknown as { stderr?: unknown }).stderr = undefined;
     launchTracked('tok', baseOptions({ process: fp.proc, captureStore: memStore() }));
     expect(() => fp.fire('uncaughtException', new Error('boom'))).not.toThrow();
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
   });
 
   it('removes the rejection policy listener on stop() — a stopped SDK owns nothing', async () => {
@@ -1587,7 +1593,7 @@ describe('launch', () => {
     // rejection is captured, the report assembled and flushed, and only then does the process exit), so
     // `setTimeout(20)` was a bet that the machine finishes in 20 ms. A loaded 2-core CI runner does not,
     // and these three failed there while passing locally on every Node version available here.
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1)); // Node's own outcome, preserved
+    await waitForExit(fp.exit); // Node's own outcome, preserved
     expect(fp.stderr.join('')).toContain('rejected');
   });
 
@@ -1631,7 +1637,7 @@ describe('launch', () => {
     // rejection is captured, the report assembled and flushed, and only then does the process exit), so
     // `setTimeout(20)` was a bet that the machine finishes in 20 ms. A loaded 2-core CI runner does not,
     // and these three failed there while passing locally on every Node version available here.
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
   });
 
   it('still exits on a rejection under `preserve` with exitOnUncaught left at its default', async () => {
@@ -1642,7 +1648,7 @@ describe('launch', () => {
     // rejection is captured, the report assembled and flushed, and only then does the process exit), so
     // `setTimeout(20)` was a bet that the machine finishes in 20 ms. A loaded 2-core CI runner does not,
     // and these three failed there while passing locally on every Node version available here.
-    await vi.waitFor(() => expect(fp.exit).toHaveBeenCalledWith(1));
+    await waitForExit(fp.exit);
   });
 
   it('installs no uncaughtException handler when detectCrashes is false', () => {
