@@ -929,7 +929,10 @@ describe('launch', () => {
     // deleting the handler would drop this to 1, so this pins the handler's presence.
     expect(fp.count('uncaughtException')).toBe(2);
     fp.fire('uncaughtException', new Error('boom'));
-    await vi.waitFor(() => expect(transport.mock.calls.length).toBeGreaterThanOrEqual(3));
+    await vi.waitFor(() => expect(transport.mock.calls.length).toBeGreaterThanOrEqual(3), {
+      timeout: 20_000, // the crash report build alone took 1.7 s on a loaded runner (see above); default 1 s is not a bound
+      interval: 10,
+    });
     expect(fp.exit).not.toHaveBeenCalled();
   });
 
