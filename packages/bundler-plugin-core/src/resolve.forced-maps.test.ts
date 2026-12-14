@@ -153,8 +153,12 @@ describe('runPluginUpload and the maps the plugin turned on', () => {
     const joiner = runPluginUpload(resolved, dir, deps); // same directory, no ownFiles: joins the in-flight run
     await new Promise((r) => setImmediate(r));
     release();
-    await expect(owner).rejects.toBe(boom);
-    await expect(joiner).rejects.toBe(boom);
+    // (both handled at once: a rejection nobody is awaiting yet would be reported as unhandled)
+    const settled = await Promise.allSettled([owner, joiner]);
+    expect(settled.map((r) => (r.status === 'rejected' ? r.reason : undefined))).toEqual([
+      boom,
+      boom,
+    ]);
     expect((boom as Error & { uploaded?: boolean }).uploaded).toBe(true);
     expect(uploadSourcemaps).toHaveBeenCalledTimes(1);
     // a script map the upload did not take is swept after the CONFIRMED upload: said with the confirmed wording
