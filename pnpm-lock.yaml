@@ -82,7 +82,7 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@edge-runtime/vm@5.0.0)(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(@vitest/coverage-v8@4.1.12)(jsdom@25.0.1)(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
       vue-tsc:
-        specifier: 3.4.1
+        specifier: ^3.4.1
         version: 3.4.1(typescript@6.0.3)
 
   dev-packages/otel3-compat:
