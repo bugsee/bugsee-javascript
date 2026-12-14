@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { measureArtifactSize } from './artifact-size';
 import { flushPendingRegistrations, resetBuildLineupsForTests } from './build-lineup';
 import type { UploadSourcemapsOptions, UploadSourcemapsResult } from './orchestrate';
 import { relativeUnder, resolvePluginOptions, runPluginUpload } from './resolve';
@@ -1746,6 +1747,119 @@ describe('runPluginUpload: one build record per lineup (#412)', () => {
       rmSync(join(root, 'package.json'));
       await flushPendingRegistrations();
       expect(register.mock.calls[0]?.[0]).toMatchObject({ packageId: 'server-app' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const runOwn = (outDir: string, register: unknown) =>
+    runPluginUpload(resolved, outDir, {
+      uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+      registerJsBuild: register as never,
+      role: 'server',
+      ...noVcs,
+    });
+
+  it('a held output carries the size measured when it was written, not one read at the flush (#448)', async () => {
+    const register = registered();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-size-')));
+    try {
+      const out = join(root, 'prerender');
+      mkdirSync(out);
+      writeFileSync(join(out, 'a.js'), `x;\n//# debugId=11111111-1111-4111-8111-111111111111\n`);
+      writeFileSync(join(out, 'b.js'), 'y'.repeat(100));
+      writeFileSync(join(out, 'a.js.map'), 'z'.repeat(500));
+      await runOwn(out, register);
+      const expected = await measureArtifactSize(out);
+      expect(expected).toBeGreaterThan(100);
+      rmSync(out, { recursive: true, force: true });
+      await flushPendingRegistrations();
+      const sent = register.mock.calls[0]?.[0] as {
+        measureArtifactSize: (
+          dir: string,
+          files?: readonly string[],
+        ) => Promise<number | undefined>;
+      };
+      expect(await sent.measureArtifactSize(out)).toBe(expected);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the held size honors artifactDir and artifactFiles', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-size2-')));
+    try {
+      const out = join(root, 'server');
+      const other = join(root, 'client');
+      mkdirSync(out);
+      mkdirSync(other);
+      writeFileSync(join(out, 'a.js'), 'a'.repeat(10));
+      writeFileSync(join(out, 'own.js'), 'b'.repeat(7));
+      writeFileSync(join(other, 'c.js'), 'c'.repeat(300));
+      const sizeOf = async (extra: Record<string, unknown>): Promise<number | undefined> => {
+        resetBuildLineupsForTests();
+        const register = registered();
+        await runPluginUpload(resolved, out, {
+          uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+          registerJsBuild: register as never,
+          role: 'server',
+          ...extra,
+          ...noVcs,
+        });
+        await flushPendingRegistrations();
+        const sent = register.mock.calls[0]?.[0] as {
+          measureArtifactSize: () => Promise<number | undefined>;
+        };
+        return sent.measureArtifactSize();
+      };
+      expect(await sizeOf({})).toBe(17);
+      expect(await sizeOf({ artifactDir: other })).toBe(300);
+      expect(await sizeOf({ artifactFiles: [join(out, 'own.js')] })).toBe(7);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('an output measured as empty or missing carries no size', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-size3-')));
+    try {
+      for (const dir of [join(root, 'empty'), '/definitely/not/here']) {
+        resetBuildLineupsForTests();
+        mkdirSync(join(root, 'empty'), { recursive: true });
+        const register = registered();
+        await runOwn(dir, register);
+        await flushPendingRegistrations();
+        const sent = register.mock.calls[0]?.[0] as {
+          measureArtifactSize: () => Promise<number | undefined>;
+        };
+        expect(await sent.measureArtifactSize()).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('measures after the upload step and from ownFiles, for a client output too', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bugsee-lineup-size4-')));
+    try {
+      writeFileSync(join(root, 'a.js'), 'a'.repeat(10));
+      writeFileSync(join(root, 'sibling.js'), 'b'.repeat(500));
+      const register = registered();
+      await runPluginUpload(resolved, root, {
+        // the upload step stamps the bundle: the bytes it appends are part of the size
+        uploadSourcemaps: vi.fn(async () => {
+          writeFileSync(join(root, 'a.js'), 'a'.repeat(25));
+          return { uploaded: 0 } as never;
+        }) as never,
+        registerJsBuild: register as never,
+        role: 'client',
+        ownFiles: ['a.js'],
+        ...noVcs,
+      });
+      const sent = register.mock.calls[0]?.[0] as {
+        measureArtifactSize: () => Promise<number | undefined>;
+      };
+      expect(await sent.measureArtifactSize()).toBe(25);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
