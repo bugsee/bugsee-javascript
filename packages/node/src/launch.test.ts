@@ -195,8 +195,8 @@ function uploadTransport() {
 // The crash/rejection exit runs only AFTER the report flush settles (real async I/O), so how long it takes is load-dependent.
 // `vi.waitFor` defaults to a 1 s budget, which a loaded CI runner overran (#443). Poll for the SAME outcome with a budget
 // well inside the per-test timeout instead; a genuinely missing exit still fails, just later.
-const waitForExit = (exit: ReturnType<typeof vi.fn>) =>
-  vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1), { timeout: 20_000, interval: 10 });
+const waitForExit = (exit: ReturnType<typeof vi.fn>, timeout = 20_000) =>
+  vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1), { timeout, interval: 10 });
 
 // --- harness -----------------------------------------------------------------------------------
 
@@ -1205,17 +1205,18 @@ describe('launch', () => {
     });
 
     it('with NO host handler, node’s outcome is kept: exit 1 on an exception and a rejection, SIGTERM re-raised once', async () => {
+      // Two sequential exit waits share the 30 s test timeout: 10 s each keeps a hang failing on the assertion, not the timeout.
       // launch() is a per-process singleton: each process gets its own client, stopped before the next
       const a = emitterProcess();
       const first = launch('tok', baseOptions({ process: a.proc, captureStore: memStore() }));
       a.ee.emit('uncaughtException', new Error('nobody handles it'));
-      await waitForExit(a.exit);
+      await waitForExit(a.exit, 10_000);
       expect(a.written.join('')).toContain('nobody handles it');
       await first.stop();
       const b = emitterProcess();
       const second = launch('tok', baseOptions({ process: b.proc, captureStore: memStore() }));
       b.ee.emit('unhandledRejection', new Error('nobody handles this'), Promise.resolve());
-      await waitForExit(b.exit);
+      await waitForExit(b.exit, 10_000);
       await second.stop();
       const c = emitterProcess();
       launchTracked('tok', baseOptions({ process: c.proc }));
@@ -1592,7 +1593,7 @@ describe('launch', () => {
       baseOptions({ process: fp.proc, captureStore: memStore(), exitOnUncaught: false }),
     );
     fp.fire('unhandledRejection', new Error('rejected'));
-    // `vi.waitFor`, like its four siblings above — not a fixed sleep. The exit path is asynchronous (the
+    // `waitForExit` (a polled `vi.waitFor`), like the other exit waits above — not a fixed sleep. The exit path is asynchronous (the
     // rejection is captured, the report assembled and flushed, and only then does the process exit), so
     // `setTimeout(20)` was a bet that the machine finishes in 20 ms. A loaded 2-core CI runner does not,
     // and these three failed there while passing locally on every Node version available here.
@@ -1636,7 +1637,7 @@ describe('launch', () => {
     (fp.proc as unknown as { execArgv: string[] }).execArgv = ['--unhandled-rejections=throw'];
     launchTracked('tok', baseOptions({ process: fp.proc, captureStore: memStore() }));
     fp.fire('unhandledRejection', new Error('rejected'));
-    // `vi.waitFor`, like its four siblings above — not a fixed sleep. The exit path is asynchronous (the
+    // `waitForExit` (a polled `vi.waitFor`), like the other exit waits above — not a fixed sleep. The exit path is asynchronous (the
     // rejection is captured, the report assembled and flushed, and only then does the process exit), so
     // `setTimeout(20)` was a bet that the machine finishes in 20 ms. A loaded 2-core CI runner does not,
     // and these three failed there while passing locally on every Node version available here.
@@ -1647,7 +1648,7 @@ describe('launch', () => {
     const fp = fakeProcess();
     launchTracked('tok', baseOptions({ process: fp.proc, captureStore: memStore() }));
     fp.fire('unhandledRejection', new Error('rejected'));
-    // `vi.waitFor`, like its four siblings above — not a fixed sleep. The exit path is asynchronous (the
+    // `waitForExit` (a polled `vi.waitFor`), like the other exit waits above — not a fixed sleep. The exit path is asynchronous (the
     // rejection is captured, the report assembled and flushed, and only then does the process exit), so
     // `setTimeout(20)` was a bet that the machine finishes in 20 ms. A loaded 2-core CI runner does not,
     // and these three failed there while passing locally on every Node version available here.
