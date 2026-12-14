@@ -367,7 +367,14 @@ function esbuildOwnFiles(
   result: EsbuildEndResult,
   base: string,
 ): { scripts: string[]; maps: string[]; stylesheetMaps: string[]; strayMaps: string[] } {
-  const outputs = Object.keys(result.metafile?.outputs ?? {}).map((file) => resolve(base, file));
+  const emitted = result.metafile?.outputs ?? {};
+  // A generated map has no inputs; a file named `*.map` that does (`loader: { '.map': 'file' }` copying an
+  // application asset) is the application's, not a map the build generated.
+  const isCopiedAsset = (file: string): boolean =>
+    Object.keys((emitted[file] as { inputs?: object } | undefined)?.inputs ?? {}).length > 0;
+  const outputs = Object.keys(emitted)
+    .filter((file) => !(file.endsWith('.map') && isCopiedAsset(file)))
+    .map((file) => resolve(base, file));
   const scripts = outputs.filter((file) => /\.[cm]?js$/.test(file));
   const owned = new Set(scripts);
   return {

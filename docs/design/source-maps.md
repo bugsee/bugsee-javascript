@@ -478,6 +478,11 @@ are never touched.
 - esbuild: forcing is skipped with `write: false` (the caller writes later; nothing here could sweep). Forced stylesheet maps of a
   build with no uploadable script are removed too. With no metafile (another plugin turned it off) the build's own files are unknown, so
   nothing is swept and the existing notice stands.
+- esbuild: a metafile output named `*.map` that has `inputs` is an application asset copied by `loader: { '.map': 'file' }`, not a generated
+  map, so it is never swept.
+- Known limit: uploads go in batches of 200 maps; if a later batch fails after an earlier one succeeded, the upload is recorded as not
+  confirmed, so the warning says the whole build is unsymbolicated although the first batches reached Bugsee. Wording only: the maps are
+  removed either way.
 - Known limit: "forced" is judged from the config as merged when the plugin's `config` hook runs; a plugin ordered after it that sets `build.sourcemap` later wins in Vite but is still treated as forced.
 - `keepMapsOnUploadFailure` (retry the upload by hand) was considered and NOT added: it would have to be honoured by four independent
   sweeps (core, webpack, Turbopack, the abandoned paths), each needing the upload verdict, and the safe default is the point. A team that

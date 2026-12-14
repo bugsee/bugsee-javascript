@@ -427,6 +427,27 @@ describe('esbuild: the upload is told whether the plugin turned the maps on', ()
     expect(files(1)).toBeUndefined();
   });
 
+  it('never treats a copied asset that is named like a map as a stray map (it is the application, not a map)', async () => {
+    const files = () =>
+      (uploadSpy.mock.calls.at(-1)?.[2] as { files?: { strayMaps?: string[] } }).files?.strayMaps;
+    await run(
+      { outdir: 'dist' },
+      {
+        errors: [],
+        metafile: {
+          outputs: {
+            'dist/a.js': {},
+            'dist/a.js.map': {},
+            'dist/vendor-1.map': { inputs: { 'vendor.map': { bytesInOutput: 5 } } },
+            'dist/o.txt.map': {},
+          },
+        },
+      },
+    );
+    expect(files()?.some((f) => f.endsWith('vendor-1.map'))).toBe(false);
+    expect(files()?.some((f) => f.endsWith('o.txt.map'))).toBe(true);
+  });
+
   it('does not force maps on with write: false (nobody here could sweep them)', () => {
     const initialOptions: Record<string, unknown> = { outdir: 'dist', write: false };
     const hooks = make({}, 'esbuild').esbuild as unknown as { config: (o: object) => void };
