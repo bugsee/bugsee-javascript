@@ -9,6 +9,7 @@
 // instrumentation-tests/test/sveltekit-edge-waituntil.e2e.ts (Miniflare `dispatchFetch`). The worker log is
 // only checked for the absence of the SDK's own "no waitUntil" warning, a best-effort signal.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertNoContractViolations } from '@bugsee/e2e-kit';
@@ -29,11 +30,31 @@ async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boo
   }
   return predicate();
 }
-async function probeUntilUp(url: string, timeoutMs: number): Promise<boolean> {
+// An OS-assigned free port. A fixed port let ANY listener on it (a concurrent gate in another worktree, a
+// leaked workerd from an aborted run) answer the readiness probe while OUR `wrangler dev` died with "Address
+// already in use": the throw then hit a foreign worker whose bundles go to a different collector, i.e.
+// "no bundle reached the collector".
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number };
+      probe.close(() => resolve(port));
+    });
+  });
+}
+// `alive` makes readiness mean "OUR worker is up": a wrangler that exited (e.g. lost a port race) fails fast
+// instead of letting a foreign listener satisfy the probe.
+async function probeUntilUp(
+  url: string,
+  timeoutMs: number,
+  alive: () => boolean,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && alive()) {
     try {
-      if ((await fetch(url)).ok) return true;
+      if ((await fetch(url)).ok && alive()) return true;
     } catch {
       // not up yet
     }
@@ -46,11 +67,12 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
   let collector: MockCollector;
   let worker: ChildProcess;
   let workerLog = '';
-  const port = 3740;
-  const base = `http://127.0.0.1:${port}`;
+  let base = '';
 
   beforeAll(async () => {
     collector = await startMockCollector();
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
     const env = {
       ...process.env,
       BUGSEE_ENDPOINT: collector.url,
@@ -78,9 +100,13 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     const onData = (d: Buffer) => {
       workerLog += d;
     };
+    let exited = false;
+    worker.once('exit', () => {
+      exited = true;
+    });
     worker.stdout?.on('data', onData);
     worker.stderr?.on('data', onData);
-    if (!(await probeUntilUp(`${base}/`, 90_000)))
+    if (!(await probeUntilUp(`${base}/`, 90_000, () => !exited)))
       throw new Error(`wrangler dev did not come up:\n${workerLog}`);
   });
 
