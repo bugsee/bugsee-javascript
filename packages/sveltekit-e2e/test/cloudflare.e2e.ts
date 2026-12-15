@@ -44,17 +44,19 @@ function freePort(): Promise<number> {
     });
   });
 }
-// `alive` makes readiness mean "OUR worker is up": a wrangler that exited (e.g. lost a port race) fails fast
+// `state` makes readiness mean "OUR worker is up": a wrangler that exited (e.g. lost a port race) fails fast
 // instead of letting a foreign listener satisfy the probe.
 async function probeUntilUp(
   url: string,
   timeoutMs: number,
-  alive: () => boolean,
+  state: () => 'pending' | 'ready' | 'dead',
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && alive()) {
+  while (Date.now() < deadline) {
+    if (state() === 'dead') return false;
     try {
-      if ((await fetch(url)).ok && alive()) return true;
+      if (state() === 'ready' && (await fetch(url, { signal: AbortSignal.timeout(5_000) })).ok)
+        return true;
     } catch {
       // not up yet
     }
@@ -71,8 +73,6 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
 
   beforeAll(async () => {
     collector = await startMockCollector();
-    const port = await freePort();
-    base = `http://127.0.0.1:${port}`;
     const env = {
       ...process.env,
       BUGSEE_ENDPOINT: collector.url,
@@ -82,6 +82,9 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     const build = spawnSync(bin('vite'), ['build'], { cwd: cfDir, env, encoding: 'utf8' });
     if (build.status !== 0) throw new Error(`vite build failed:\n${build.stdout}\n${build.stderr}`);
 
+    // Picked AFTER the (slow, synchronous) build so the free-to-bind window is as short as possible.
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
     worker = spawn(
       bin('wrangler'),
       [
@@ -90,6 +93,8 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
         '.svelte-kit/cloudflare/worker/wrangler.json',
         '--port',
         String(port),
+        '--ip',
+        '127.0.0.1', // the address freePort checked and `base` targets
         '--inspector-port',
         '0',
       ],
@@ -100,14 +105,23 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     const onData = (d: Buffer) => {
       workerLog += d;
     };
-    let exited = false;
-    worker.once('exit', () => {
-      exited = true;
+    let exited: string | undefined;
+    worker.once('exit', (code, signal) => {
+      exited = `exit code ${code}, signal ${signal}`;
     });
+    worker.once('error', (e) => {
+      exited = `spawn error: ${String(e)}`;
+    });
+    // Ready = OUR wrangler announced OUR port AND is still alive; a foreign listener cannot satisfy that.
+    const ready = () => new RegExp(`Ready on http://[^\\s]*:${port}\\b`).test(workerLog);
     worker.stdout?.on('data', onData);
     worker.stderr?.on('data', onData);
-    if (!(await probeUntilUp(`${base}/`, 90_000, () => !exited)))
-      throw new Error(`wrangler dev did not come up:\n${workerLog}`);
+    if (
+      !(await probeUntilUp(`${base}/`, 90_000, () =>
+        exited !== undefined ? 'dead' : ready() ? 'ready' : 'pending',
+      ))
+    )
+      throw new Error(`wrangler dev did not come up (${exited ?? 'timed out'}):\n${workerLog}`);
   });
 
   afterAll(async () => {
