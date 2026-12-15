@@ -117,11 +117,16 @@ export interface BuildOutcome {
  * CLI, empty output, anything else): the caller then falls back to the exit code, as before. Never throws.
  */
 export function parseBuildOutcome(stdout: string): BuildOutcome | undefined {
+  // The whole of stdout, else its last non-empty line: a launcher or banner may print before the CLI's object.
+  const lines = stdout.trim().split('\n');
   let value: unknown;
-  try {
-    value = JSON.parse(stdout.trim());
-  } catch {
-    return undefined;
+  for (const candidate of [stdout.trim(), lines[lines.length - 1] as string]) {
+    try {
+      value = JSON.parse(candidate);
+      break;
+    } catch {
+      // try the next candidate
+    }
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return undefined;

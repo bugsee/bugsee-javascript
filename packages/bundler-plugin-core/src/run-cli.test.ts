@@ -565,6 +565,12 @@ describe('parseBuildOutcome', () => {
     });
   });
 
+  it('finds the object on the last line after noise, and when it is pretty-printed', () => {
+    expect(parseBuildOutcome('banner\n{"build_registered":true}\n')?.buildRegistered).toBe(true);
+    expect(parseBuildOutcome('{\n  "build_registered": true\n}\n')?.buildRegistered).toBe(true);
+    expect(parseBuildOutcome('{"build_registered":true}\ntrailing noise')).toBeUndefined();
+  });
+
   it('drops malformed failure entries', () => {
     expect(
       parseBuildOutcome(
