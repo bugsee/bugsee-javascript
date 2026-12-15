@@ -276,3 +276,22 @@ describe('parseYarnClassicLockfile missing required edges', () => {
     expect(parsed.nodes.get('workspace:w')?.missing).toEqual(['ghost']);
   });
 });
+
+describe('parseYarnClassicLockfile missing edges: optional overrides', () => {
+  it('a name also in optionalDependencies is optional, in a block and in a workspace manifest', () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}a@^1:\n  version "1.0.0"\n  dependencies:\n    fsevents "1"\n  optionalDependencies:\n    fsevents "1"\n`,
+      [
+        {
+          name: 'w',
+          dir: 'w',
+          manifest: { dependencies: { fsevents: '1' }, optionalDependencies: { fsevents: '1' } },
+        },
+      ],
+    );
+    expect(
+      parsed.nodes.get(parsed.resolveDirect('', 'a', '^1') as string)?.missing,
+    ).toBeUndefined();
+    expect(parsed.nodes.get('workspace:w')?.missing).toBeUndefined();
+  });
+});

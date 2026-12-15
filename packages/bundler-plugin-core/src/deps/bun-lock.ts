@@ -201,7 +201,10 @@ export function parseBunLockfile(text: string): ParsedLockfile {
         const child = found === undefined ? undefined : build(found);
         if (child !== undefined) {
           node.edges.push({ kind: edgeKind, target: child.key });
-        } else if (edgeKind === 'prod') {
+        } else if (
+          edgeKind === 'prod' &&
+          !(isRec(declared.optionalDependencies) && depName in declared.optionalDependencies)
+        ) {
           noteMissing(node, depName);
         }
       }

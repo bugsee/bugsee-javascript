@@ -19,6 +19,8 @@ interface NpmEntry {
   version?: string;
   resolved?: string;
   link?: boolean;
+  /** Set on entries flattened from a v1 tree, whose `requires` cannot tell optional from required. */
+  v1?: boolean;
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -58,6 +60,7 @@ function flattenV1(
     const path = `${prefix}${NM}${name}`;
     const alias = typeof entry.version === 'string' ? parseNpmAlias(entry.version) : undefined;
     out[path] = {
+      v1: true,
       ...(alias !== undefined
         ? { name: alias.name, version: alias.version }
         : { version: entry.version }),
@@ -220,7 +223,11 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
         const found = find(target, name);
         if (found !== undefined) {
           node.edges.push({ kind, target: build(found).key } satisfies LockEdge);
-        } else if (kind === 'prod') {
+        } else if (
+          kind === 'prod' &&
+          entry.v1 !== true &&
+          entry.optionalDependencies?.[name] === undefined
+        ) {
           noteMissing(node, name);
         }
       }

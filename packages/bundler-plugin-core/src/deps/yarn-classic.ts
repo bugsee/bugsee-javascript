@@ -192,7 +192,7 @@ export function parseYarnClassicLockfile(
         const target = resolveDescriptor(name, range);
         if (target !== undefined) {
           node.edges.push({ kind, target });
-        } else if (kind === 'prod') {
+        } else if (kind === 'prod' && !block.optionalDeps.has(name)) {
           noteMissing(node, name);
         }
       }
@@ -227,7 +227,7 @@ export function parseYarnClassicLockfile(
         const target = resolveIn(name, range, ws.dir || '.');
         if (target !== undefined) {
           node.edges.push({ kind, target });
-        } else if (kind === 'prod') {
+        } else if (kind === 'prod' && ws.manifest.optionalDependencies?.[name] === undefined) {
           noteMissing(node, name);
         }
       }

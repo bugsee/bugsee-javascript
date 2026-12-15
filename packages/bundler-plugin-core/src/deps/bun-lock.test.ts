@@ -249,3 +249,29 @@ describe('parseBunLockfile missing required edges', () => {
     expect(parsed.nodes.get(parsed.resolveDirect('', 'b', '1') as string)?.missing).toBeUndefined();
   });
 });
+
+describe('parseBunLockfile missing edges: optional overrides and workspaces', () => {
+  it('a name also in optionalDependencies is optional; a workspace entry reports its own missing deps', () => {
+    const parsed = parseBunLockfile(
+      lock(
+        {
+          a: [
+            'a@1.0.0',
+            '',
+            { dependencies: { fsevents: '1' }, optionalDependencies: { fsevents: '1' } },
+            'sha512-x',
+          ],
+          w: ['w@workspace:packages/w'],
+        },
+        {
+          '': { name: 'root', dependencies: { a: '1', w: 'workspace:*' } },
+          'packages/w': { name: 'w', dependencies: { ghost: '1' } },
+        },
+      ),
+    );
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'a', '1') as string)?.missing).toBeUndefined();
+    parsed.resolveDirect('', 'w', 'workspace:*');
+    const w = [...parsed.nodes.values()].find((n) => n.kind === 'workspace');
+    expect(w?.missing).toEqual(['ghost']);
+  });
+});
