@@ -597,7 +597,12 @@ describe.each([
     args: ['--webpack'],
     failFirstRegistration: true,
   },
-  { name: 'fallback-symbolicates-15', next: 'next' as const, args: [], failFirstRegistration: true },
+  {
+    name: 'fallback-symbolicates-15',
+    next: 'next' as const,
+    args: [],
+    failFirstRegistration: true,
+  },
   {
     // Nothing but the stamped scripts is left on disk to register from, and the confirmed uploads removed the maps.
     name: 'fallback-symbolicates-maps-deleted',
