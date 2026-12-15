@@ -481,3 +481,50 @@ describe('parseYarnBerryLockfile missing required edges', () => {
     expect(parsed.nodes.get('b@npm:1.0.0')?.missing).toBeUndefined();
   });
 });
+
+describe('parseYarnBerryLockfile missing edges: ambiguity and workspace records', () => {
+  it('a name locked at several versions is ambiguous, not missing; a dev dependency of a workspace is never missing', () => {
+    const parsed = parseYarnBerryLockfile(
+      `${META}
+"a@npm:1":
+  version: 1.0.0
+  resolution: "a@npm:1.0.0"
+  dependencies:
+    a: "npm:1"
+    lodash: "npm:^9"
+    lonely: "npm:^1"
+
+"lodash@npm:3":
+  version: 3.0.0
+  resolution: "lodash@npm:3.0.0"
+
+"lodash@npm:4":
+  version: 4.0.0
+  resolution: "lodash@npm:4.0.0"
+
+"root@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "root@workspace:."
+  dependencies:
+    a: "npm:1"
+    dev-ghost: "npm:1"
+    prod-ghost: "npm:1"
+  languageName: unknown
+  linkType: soft
+`,
+      [
+        {
+          name: 'root',
+          dir: '',
+          manifest: {
+            dependencies: { a: '1', 'prod-ghost': '1' },
+            devDependencies: { 'dev-ghost': '1' },
+          },
+        },
+      ],
+    );
+    expect(parsed.nodes.get('a@npm:1.0.0')?.missing).toEqual(['lonely']);
+    const root = [...parsed.nodes.values()].find((n) => n.kind === 'workspace');
+    expect(root?.missing).toEqual(['prod-ghost']);
+  });
+});

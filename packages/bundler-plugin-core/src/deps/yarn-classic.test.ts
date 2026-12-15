@@ -295,3 +295,15 @@ describe('parseYarnClassicLockfile missing edges: optional overrides', () => {
     expect(parsed.nodes.get('workspace:w')?.missing).toBeUndefined();
   });
 });
+
+describe('parseYarnClassicLockfile missing edges: workspace dependencies', () => {
+  it('a registry block depending on a workspace package resolves it and reports nothing missing', () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}plugin@^1:\n  version "1.0.0"\n  dependencies:\n    "@x/core" "^2.0.0"\n`,
+      [{ name: '@x/core', dir: 'packages/core', manifest: {} }],
+    );
+    const plugin = parsed.nodes.get(parsed.resolveDirect('', 'plugin', '^1') as string);
+    expect(plugin?.missing).toBeUndefined();
+    expect(plugin?.edges).toEqual([{ kind: 'prod', target: 'workspace:@x/core' }]);
+  });
+});

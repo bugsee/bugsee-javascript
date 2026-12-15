@@ -182,23 +182,6 @@ export function parseYarnClassicLockfile(
   const resolveDescriptor = (name: string, range: string, importerDir = '.'): string | undefined =>
     byDescriptor.get(`${name}@${range}`) ?? resolvePath(name, range, importerDir);
 
-  for (const { node, block } of pending) {
-    const groups: Array<[EdgeKind, Map<string, string>]> = [
-      ['prod', block.deps],
-      ['optional', block.optionalDeps],
-    ];
-    for (const [kind, deps] of groups) {
-      for (const [name, range] of deps) {
-        const target = resolveDescriptor(name, range);
-        if (target !== undefined) {
-          node.edges.push({ kind, target });
-        } else if (kind === 'prod' && !block.optionalDeps.has(name)) {
-          noteMissing(node, name);
-        }
-      }
-    }
-  }
-
   // Workspace packages: not in the file, so their nodes and edges come from their manifests.
   const workspaceKey = (name: string): string => `workspace:${name}`;
   const workspaceByName = new Map(workspaces.map((ws) => [ws.name, ws]));
@@ -214,6 +197,23 @@ export function parseYarnClassicLockfile(
   const resolveIn = (name: string, range: string, importerDir = '.'): string | undefined =>
     resolveDescriptor(name, range, importerDir) ??
     (workspaceByName.has(name) ? workspaceKey(name) : undefined);
+  for (const { node, block } of pending) {
+    const groups: Array<[EdgeKind, Map<string, string>]> = [
+      ['prod', block.deps],
+      ['optional', block.optionalDeps],
+    ];
+    for (const [kind, deps] of groups) {
+      for (const [name, range] of deps) {
+        const target = resolveIn(name, range);
+        if (target !== undefined) {
+          node.edges.push({ kind, target });
+        } else if (kind === 'prod' && !block.optionalDeps.has(name)) {
+          noteMissing(node, name);
+        }
+      }
+    }
+  }
+
   for (const ws of workspaces) {
     const node = nodes.get(workspaceKey(ws.name)) as LockNode;
     const sections: Array<[EdgeKind, Record<string, string> | undefined]> = [

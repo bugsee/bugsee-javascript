@@ -265,7 +265,11 @@ describe('parseBunLockfile missing edges: optional overrides and workspaces', ()
         },
         {
           '': { name: 'root', dependencies: { a: '1', w: 'workspace:*' } },
-          'packages/w': { name: 'w', dependencies: { ghost: '1' } },
+          'packages/w': {
+            name: 'w',
+            dependencies: { ghost: '1' },
+            devDependencies: { 'dev-ghost': '1' },
+          },
         },
       ),
     );
