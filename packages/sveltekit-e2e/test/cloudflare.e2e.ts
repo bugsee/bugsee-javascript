@@ -78,6 +78,8 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
       BUGSEE_ENDPOINT: collector.url,
       WRANGLER_SEND_METRICS: 'false',
       CI: 'true',
+      FORCE_COLOR: '0', // the readiness line is matched as plain text
+      NO_COLOR: '1',
     };
     const build = spawnSync(bin('vite'), ['build'], { cwd: cfDir, env, encoding: 'utf8' });
     if (build.status !== 0) throw new Error(`vite build failed:\n${build.stdout}\n${build.stderr}`);
@@ -106,7 +108,7 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
       workerLog += d;
     };
     let exited: string | undefined;
-    worker.once('exit', (code, signal) => {
+    worker.once('close', (code, signal) => {
       exited = `exit code ${code}, signal ${signal}`;
     });
     worker.once('error', (e) => {
