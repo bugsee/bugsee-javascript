@@ -27,6 +27,8 @@ import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deriveBuildUuid } from '@bugsee/bundler-plugin-core';
+import { applyDebugIds, parseV8Stack } from '@bugsee/core';
 import { type Browser, chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startServer } from './support/start-server';
@@ -182,7 +184,7 @@ const Lazy = dynamic(() => import('./lazy/lazy.jsx'), { ssr: false });
 const version = typeof __BUGSEE_APP_VERSION__ === 'undefined' ? 'none' : __BUGSEE_APP_VERSION__;
 export default function Page() {
   const [n, setN] = useState(0);
-  return <main><button onClick={() => setN(n + 1)}>count {n} v{version}</button><Lazy /></main>;
+  return <main><button onClick={() => setN(n + 1)}>count {n} v{version}</button><button id="boom" onClick={() => { throw new Error('bugsee-e2e-boom'); }}>boom</button><Lazy /></main>;
 }
 `,
   );
@@ -404,6 +406,45 @@ async function openInBrowser(dir: string): Promise<Page> {
   }
 }
 
+/**
+ * `next start` the build, open `/` in headless Chromium and click the button that throws from the page's own bundle.
+ * Returns the uncaught error's stack and the debug-id registrations the page's bundles made.
+ */
+async function crashInBrowser(
+  dir: string,
+): Promise<{ stack: string; registrations: Record<string, string> }> {
+  const server = await startNext(dir);
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const thrown = new Promise<Error>((resolve) =>
+      page.on('pageerror', (e) => {
+        if (e.message.includes('bugsee-e2e-boom')) resolve(e);
+      }),
+    );
+    await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'load', timeout: 60_000 });
+    // The lazy component renders only on the client: once it is there, React has hydrated and the click is handled.
+    await page.waitForSelector('#lazy', { timeout: 30_000 });
+    await page.locator('#boom').click({ timeout: 15_000 });
+    const error = await Promise.race([
+      thrown,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('the click never produced the page error')), 15_000),
+      ),
+    ]);
+    const registrations = await page.evaluate(
+      () => (globalThis as { _bugseeDebugIds?: Record<string, string> })._bugseeDebugIds ?? {},
+    );
+    return { stack: error.stack ?? '', registrations };
+  } finally {
+    try {
+      await context.close();
+    } finally {
+      await server.stop();
+    }
+  }
+}
+
 /** The assertions every build that was stamped must satisfy once it is OPEN in a browser. */
 function expectRuns(page: Page, options: { stamped: boolean }): void {
   expect(page.failed, 'a request failed (a stale chunk URL 404s)').toEqual([]);
@@ -543,6 +584,80 @@ describe.each([
     const size = (built.registrations[0] as { artifact_size?: unknown }).artifact_size;
     expect(typeof size, built.log).toBe('number');
     expect(size as number).toBeGreaterThan(0);
+  });
+});
+
+// #447: when the registration falls back to the server scripts, the build record is derived from SERVER debug-IDs only
+// (its payload carries a derived uuid, never a list of ids). A browser crash must still symbolicate: each frame carries
+// its bundle's own debug-ID, and the browser maps were uploaded under exactly those ids, independent of the record.
+describe.each([
+  {
+    name: 'fallback-symbolicates-16',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    failFirstRegistration: true,
+  },
+  { name: 'fallback-symbolicates-15', next: 'next' as const, args: [], failFirstRegistration: true },
+  {
+    // Nothing but the stamped scripts is left on disk to register from, and the confirmed uploads removed the maps.
+    name: 'fallback-symbolicates-maps-deleted',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    failFirstRegistration: true,
+    options: 'deleteServerMaps: true,',
+  },
+] as Spec[])('withBugsee — a browser crash symbolicates when the build record is server-only ($name)', (spec) => {
+  it('stamps the crashing frame with a debug-ID whose map was uploaded', async () => {
+    const built = await build({
+      ...spec,
+      name: `${spec.name}-register`,
+      options: `registerBuild: true, failOnError: false, ${spec.options ?? ''}`,
+      recordRegistrations: true,
+    });
+    expect(built.status, built.log.split('\n').slice(-60).join('\n')).toBe(0);
+    // The fallback ran: one record, and it names no debug-ID at all.
+    expect(built.registrations, built.log).toHaveLength(1);
+    // And it was derived from the SERVER output's debug-IDs, not the browser's (the uuid is a hash of the ids).
+    const idsOf = (files: string[]): string[] =>
+      files.map(debugIdOf).filter((id): id is string => id !== undefined);
+    const identity = {
+      packageId: `${spec.name}-register`,
+      version: '9.8.7',
+      build: '42',
+      configuration: 'production',
+    };
+    // Every stamped script under the output, as the plugin's own collector reads it (not only those with a map of their own).
+    const stampedIn = (dir: string): string[] =>
+      idsOf(walk(dir).filter((f) => /\.(?:[cm]?js)$/.test(f)));
+    const serverIds = stampedIn(join(built.dir, '.next', 'server'));
+    const clientIds = stampedIn(join(built.dir, '.next', 'static'));
+    expect(serverIds.length).toBeGreaterThan(0);
+    expect(clientIds.length).toBeGreaterThan(0);
+    expect(built.registrations[0]?.uuid).toBe(deriveBuildUuid(serverIds, identity));
+    expect(built.registrations[0]?.uuid).not.toBe(deriveBuildUuid(clientIds, identity));
+    expect(existsSync(join(built.dir, 'first-registration.seen'))).toBe(true);
+
+    const crash = await crashInBrowser(built.dir);
+    const frames = parseV8Stack(crash.stack);
+    applyDebugIds(frames, { globalObject: { _bugseeDebugIds: crash.registrations } });
+    const bundleFrames = frames.filter((f) => /\/_next\/static\/.*\.js$/.test(f.file ?? ''));
+    expect(bundleFrames.length, crash.stack).toBeGreaterThan(0);
+    // A map upload's metadata is keyed by the map's debug-id: `{"uuid":"<debug-id>",...,"format":"sourcemap"}`.
+    const sent = built.uploads.join('\n');
+    expect(
+      bundleFrames.filter((f) => f.debugId === undefined).map((f) => f.file),
+      `frames without a debug-id; registered: ${JSON.stringify(crash.registrations)}`,
+    ).toEqual([]);
+    for (const frame of bundleFrames) {
+      expect(sent, `the map for ${frame.file} (${frame.debugId}) was not uploaded`).toMatch(
+        new RegExp(`"uuid":"${frame.debugId}"[^}]*"format":"sourcemap"`),
+      );
+    }
+    // The registered ids are the very ones stamped on disk (the join key the backend resolves by).
+    const stamped = new Set(clientBundles(built.dir).map(debugIdOf));
+    for (const frame of bundleFrames) {
+      expect(stamped.has(frame.debugId), `${frame.file} (${frame.debugId})`).toBe(true);
+    }
   });
 });
 
