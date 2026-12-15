@@ -283,9 +283,12 @@ export function createNextWebpackPlugin(
   const forKind: ResolvedPluginOptions = {
     ...resolved,
     deleteMaps: kind === 'client' ? resolved.deleteMaps : context.deleteServerMaps,
-    // Once per `next build`: the browser compilation, or the server one when the app has no browser maps.
+    // Once per `next build`: the browser compilation. With no browser maps the registration is deferred to Next's
+    // post-build hook (webpack-registration.ts), which runs once `.next/static` is complete and so can measure it
+    // (`artifact_size`, the size check). Only a Next with no such hook has the server compilation register itself.
     registerBuild:
-      kind === 'client' || (kind === 'server' && context.browserMaps === false)
+      kind === 'client' ||
+      (kind === 'server' && context.browserMaps === false && context.noRegistrationMarker === true)
         ? resolved.registerBuild
         : false,
   };
@@ -585,7 +588,7 @@ export function createNextWebpackPlugin(
             // `artifact_size` is the BROWSER output: what is served from `.next/static`. The client compilation also
             // writes manifests into `.next` and `.next/server`; those are not served, so not counted (the same set
             // Turbopack's walk of `.next/static` measures). The server compilation registers only as a fallback (no
-            // browser maps), and its bytes are not what the client lineup measures: none is sent.
+            // browser maps) on a Next without the post-build hook, where `.next/static` is not complete yet: none is sent.
             artifactFiles:
               kind === 'client'
                 ? emitted.filter((path) => {
