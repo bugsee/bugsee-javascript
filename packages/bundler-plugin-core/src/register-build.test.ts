@@ -264,6 +264,13 @@ describe('registerJsBuild', () => {
       expect(result).toMatchObject({ registered: true, dryRun: true });
     });
 
+    it('a dry run we asked for is exempt even when the CLI does not echo dry_run', async () => {
+      const result = await registerJsBuild(
+        base({ run: jsonRun('{"build_registered":false}'), dryRun: true }),
+      );
+      expect(result).toMatchObject({ registered: true, dryRun: true });
+    });
+
     it('stdout that is not the object (an unrelated line) falls back to the exit code', async () => {
       const result = await registerJsBuild(base({ run: jsonRun('build-123\n') }));
       expect(result).toMatchObject({ registered: true });

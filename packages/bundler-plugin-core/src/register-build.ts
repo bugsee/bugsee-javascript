@@ -546,7 +546,7 @@ export async function registerJsBuild(
       if (outcome === undefined) {
         return; // not the structured object: exit 0 means registered, as before
       }
-      if (!outcome.buildRegistered && !outcome.dryRun) {
+      if (!outcome.buildRegistered && !outcome.dryRun && !dryRun) {
         throw new Error('bugsee-cli exited 0 but reported build_registered: false');
       }
       // The build IS registered. Optional uploads that failed are a warning, never a failed build, never a retry.
