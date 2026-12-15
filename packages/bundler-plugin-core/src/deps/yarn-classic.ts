@@ -16,6 +16,7 @@ import {
   type EdgeKind,
   LockfileError,
   type LockNode,
+  noteMissing,
   type ParsedLockfile,
   type WorkspacePackage,
 } from './model';
@@ -191,6 +192,8 @@ export function parseYarnClassicLockfile(
         const target = resolveDescriptor(name, range);
         if (target !== undefined) {
           node.edges.push({ kind, target });
+        } else if (kind === 'prod') {
+          noteMissing(node, name);
         }
       }
     }
@@ -224,6 +227,8 @@ export function parseYarnClassicLockfile(
         const target = resolveIn(name, range, ws.dir || '.');
         if (target !== undefined) {
           node.edges.push({ kind, target });
+        } else if (kind === 'prod') {
+          noteMissing(node, name);
         }
       }
     }

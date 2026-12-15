@@ -223,3 +223,29 @@ describe('parseBunLockfile', () => {
     expect(parsed.resolveDirect('', 'a', '')).toBe('a');
   });
 });
+
+describe('parseBunLockfile missing required edges', () => {
+  it('lists required dependencies with no entry; optional and peer ones are not', () => {
+    const parsed = parseBunLockfile(
+      lock(
+        {
+          a: [
+            'a@1.0.0',
+            '',
+            {
+              dependencies: { b: '1', ghost: '1' },
+              optionalDependencies: { 'opt-gone': '1' },
+              peerDependencies: { 'peer-gone': '1' },
+            },
+            'sha512-x',
+          ],
+          b: ['b@1.0.0', '', {}, 'sha512-y'],
+        },
+        { '': { name: 'root', dependencies: { a: '1' } } },
+      ),
+    );
+    const a = parsed.nodes.get(parsed.resolveDirect('', 'a', '1') as string);
+    expect(a?.missing).toEqual(['ghost']);
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'b', '1') as string)?.missing).toBeUndefined();
+  });
+});

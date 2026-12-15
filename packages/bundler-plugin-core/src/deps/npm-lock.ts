@@ -9,6 +9,7 @@ import {
   LockfileError,
   type LockNode,
   type NodeKind,
+  noteMissing,
   type ParsedLockfile,
 } from './model';
 import { classifyResolved, classifySource, expandBraces, parseNpmAlias, posixDir } from './spec';
@@ -219,6 +220,8 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
         const found = find(target, name);
         if (found !== undefined) {
           node.edges.push({ kind, target: build(found).key } satisfies LockEdge);
+        } else if (kind === 'prod') {
+          noteMissing(node, name);
         }
       }
     }

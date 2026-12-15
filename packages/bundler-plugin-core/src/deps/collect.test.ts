@@ -96,6 +96,30 @@ describe('collectDependencies', () => {
     expect(all.unresolved).toEqual(['dev-gone']);
   });
 
+  it('missingRequired is the distinct, sorted names missing from REACHED packages only', () => {
+    const l = lock({
+      a: { name: 'a', version: '1' },
+      b: { name: 'b', version: '1' },
+      off: { name: 'off', version: '1' },
+    });
+    (l.nodes.get('a') as LockNode).edges.push({ kind: 'prod', target: 'b' });
+    (l.nodes.get('a') as LockNode).missing = ['zed', 'alpha'];
+    (l.nodes.get('b') as LockNode).missing = ['alpha'];
+    (l.nodes.get('off') as LockNode).missing = ['unreached'];
+    const { missingRequired } = collectDependencies(l, '', { dependencies: { a: '1' } }, RUNTIME);
+    expect(missingRequired).toEqual(['alpha', 'zed']);
+    const none = collectDependencies(l, '', { dependencies: { off: '1' } }, RUNTIME);
+    expect(none.missingRequired).toEqual(['unreached']);
+    expect(
+      collectDependencies(
+        lock({ c: { name: 'c', version: '1' } }),
+        '',
+        { dependencies: { c: '1' } },
+        RUNTIME,
+      ).missingRequired,
+    ).toEqual([]);
+  });
+
   it('ignores malformed manifest sections and ranges', () => {
     const l = lock({ a: { name: 'a', version: '1' } });
     const manifest = {
@@ -553,6 +577,7 @@ describe('collectDependencies', () => {
         entries: [],
         truncated: true,
         unresolved: [],
+        missingRequired: [],
       });
       expect(
         collectDependencies(l, '', manifest, { scope: 'runtime', maxCount: -5 }).entries,

@@ -133,10 +133,15 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   }
 
   const importerDir = posixDir(relative(lock.dir, packageDir));
-  const { entries, truncated, unresolved } = collectDependencies(parsed, importerDir, manifest, {
-    scope: input.scope,
-    maxCount: input.maxCount,
-  });
+  const { entries, truncated, unresolved, missingRequired } = collectDependencies(
+    parsed,
+    importerDir,
+    manifest,
+    {
+      scope: input.scope,
+      maxCount: input.maxCount,
+    },
+  );
   const declared =
     Object.keys(manifest.dependencies ?? {}).length +
     Object.keys(manifest.optionalDependencies ?? {}).length +
@@ -156,6 +161,11 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   if (unresolved.length > 0) {
     warnings.push(
       `${unresolved.length} declared dependenc${unresolved.length === 1 ? 'y is' : 'ies are'} not in ${lock.file} (${unresolved.slice(0, 5).join(', ')}${unresolved.length > 5 ? ', …' : ''}), so the list may be incomplete. Is the lockfile out of date?`,
+    );
+  }
+  if (missingRequired.length > 0) {
+    warnings.push(
+      `${missingRequired.length} required transitive dependenc${missingRequired.length === 1 ? 'y is' : 'ies are'} not in ${lock.file} (${missingRequired.slice(0, 5).join(', ')}${missingRequired.length > 5 ? ', …' : ''}), so the list may be incomplete.`,
     );
   }
   const devOnly = Object.keys(manifest.devDependencies ?? {}).length;

@@ -458,3 +458,26 @@ describe('parseYarnBerryLockfile', () => {
     });
   });
 });
+
+describe('parseYarnBerryLockfile missing required edges', () => {
+  it('a required dependency with no entry is missing; one marked optional in dependenciesMeta is not', () => {
+    const parsed = parseYarnBerryLockfile(`${META}
+"a@npm:1":
+  version: 1.0.0
+  resolution: "a@npm:1.0.0"
+  dependencies:
+    b: "npm:1"
+    ghost: "npm:1"
+    opt-gone: "npm:1"
+  dependenciesMeta:
+    opt-gone:
+      optional: true
+
+"b@npm:1":
+  version: 1.0.0
+  resolution: "b@npm:1.0.0"
+`);
+    expect(parsed.nodes.get('a@npm:1.0.0')?.missing).toEqual(['ghost']);
+    expect(parsed.nodes.get('b@npm:1.0.0')?.missing).toBeUndefined();
+  });
+});

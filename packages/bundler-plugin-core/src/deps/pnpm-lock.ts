@@ -17,6 +17,7 @@ import {
   LockfileError,
   type LockNode,
   type NodeKind,
+  noteMissing,
   type ParsedLockfile,
 } from './model';
 import { posixDir, shareableUrl } from './spec';
@@ -291,11 +292,11 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
       for (const [depName, value] of Object.entries(group)) {
         const depRef = str(value);
         const target = depRef === undefined ? undefined : resolveRef('', depName, depRef);
+        const kind = section === 'dependencies' && depName in peers ? 'peer' : edgeKind;
         if (target !== undefined) {
-          node.edges.push({
-            kind: section === 'dependencies' && depName in peers ? 'peer' : edgeKind,
-            target,
-          });
+          node.edges.push({ kind, target });
+        } else if (kind === 'prod') {
+          noteMissing(node, depName);
         }
       }
     }
@@ -311,6 +312,8 @@ export function parsePnpmLockfile(text: string): ParsedLockfile {
         const target = resolveRef(dir, depName, dep.ref);
         if (target !== undefined) {
           node.edges.push({ kind: dep.kind, target });
+        } else if (dep.kind === 'prod') {
+          noteMissing(node, depName);
         }
       }
     }

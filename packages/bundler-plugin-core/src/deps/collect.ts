@@ -43,6 +43,8 @@ export interface CollectedDependencies {
   truncated: boolean;
   /** Declared (dependencies, and devDependencies in `all`) names the lockfile does not resolve. */
   unresolved: string[];
+  /** Distinct, sorted names of REQUIRED dependencies of the collected packages that the lockfile has no node for. */
+  missingRequired: string[];
 }
 
 type Section = 'dependencies' | 'optionalDependencies' | 'peerDependencies' | 'devDependencies';
@@ -135,6 +137,16 @@ export function collectDependencies(
       queue.push(edge.target);
     }
   }
+
+  // Required transitive dependencies with no installed node: valid lockfiles omit some (platform-specific
+  // packages, `--omit` installs), so this is a notice, never a failure.
+  const missing = new Set<string>();
+  for (const node of reached.values()) {
+    for (const name of node.missing ?? []) {
+      missing.add(name);
+    }
+  }
+  const missingRequired = [...missing].sort(compare);
 
   // Nodes the lockfile keeps apart but that are ONE package on the wire (pnpm lists a package once per peer
   // resolution, and once more when patched) are merged. Workspace and link nodes are their own identity.
@@ -246,5 +258,5 @@ export function collectDependencies(
       }
     }
   }
-  return { entries: kept, truncated, unresolved };
+  return { entries: kept, truncated, unresolved, missingRequired };
 }

@@ -247,3 +247,32 @@ unquoted@^1:
     });
   });
 });
+
+describe('parseYarnClassicLockfile missing required edges', () => {
+  it('a required dependency with no entry is missing; an optional one is not', () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}a@^1:\n  version "1.0.0"\n  dependencies:\n    b "^1"\n    ghost "^1"\n  optionalDependencies:\n    opt-gone "1"\n\nb@^1:\n  version "1.0.0"\n`,
+    );
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'a', '^1') as string)?.missing).toEqual([
+      'ghost',
+    ]);
+    expect(
+      parsed.nodes.get(parsed.resolveDirect('', 'b', '^1') as string)?.missing,
+    ).toBeUndefined();
+  });
+
+  it('a workspace package lists its own unresolved prod dependencies, not dev, peer or optional ones', () => {
+    const ws: WorkspacePackage = {
+      name: 'w',
+      dir: 'packages/w',
+      manifest: {
+        dependencies: { ghost: '1' },
+        optionalDependencies: { o: '1' },
+        peerDependencies: { p: '1' },
+        devDependencies: { d: '1' },
+      },
+    };
+    const parsed = parseYarnClassicLockfile(HEADER, [ws]);
+    expect(parsed.nodes.get('workspace:w')?.missing).toEqual(['ghost']);
+  });
+});

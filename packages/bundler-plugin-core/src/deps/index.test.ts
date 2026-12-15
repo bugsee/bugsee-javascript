@@ -172,6 +172,30 @@ describe('collectBuildDependencies', () => {
       expect.stringMatching(/1 declared dependency is not in .*package-lock\.json \(not-locked\)/),
     ]);
 
+    const transitive = await copyFixture('npm11-single', 'transitive-gap');
+    const lockPath = join(transitive, 'package-lock.json');
+    const lockJson = JSON.parse(await readFile(lockPath, 'utf8')) as {
+      packages: Record<string, { dependencies?: Record<string, string> }>;
+    };
+    const direct = Object.keys(
+      (
+        JSON.parse(await readFile(join(transitive, 'package.json'), 'utf8')) as {
+          dependencies: Record<string, string>;
+        }
+      ).dependencies,
+    )[0] as string;
+    const entry = lockJson.packages[`node_modules/${direct}`] as {
+      dependencies?: Record<string, string>;
+    };
+    entry.dependencies = { ...entry.dependencies, 'ghost-b': '1', 'ghost-a': '1' };
+    await writeFile(lockPath, JSON.stringify(lockJson));
+    const gap = await collectBuildDependencies({ ...base, from: transitive });
+    expect(gap.collected && gap.warnings).toEqual([
+      expect.stringMatching(
+        /2 required transitive dependencies are not in .*package-lock\.json \(ghost-a, ghost-b\), so the list may be incomplete\./,
+      ),
+    ]);
+
     const devOnly = await copyFixture('npm11-single', 'dev-only');
     await writeFile(
       join(devOnly, 'package.json'),
