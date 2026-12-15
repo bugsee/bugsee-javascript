@@ -140,7 +140,7 @@ export function parseBuildOutcome(stdout: string): BuildOutcome | undefined {
         return [];
       }
       const { sidecar, reason } = f as Record<string, unknown>;
-      return [{ sidecar: String(sidecar), reason: String(reason) }];
+      return typeof sidecar === 'string' && typeof reason === 'string' ? [{ sidecar, reason }] : [];
     }),
   };
 }

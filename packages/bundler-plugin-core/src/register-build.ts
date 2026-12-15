@@ -522,7 +522,13 @@ export async function registerJsBuild(
           ...(sidecars.length > 0 ? { logRegistration: true } : {}),
         },
       );
+    // Learned once per registration: an older CLI rejects --json every time, so do not pay a doomed spawn again.
+    let jsonSupported = true;
     const attempt = async (sidecars: string[]): Promise<void> => {
+      if (!jsonSupported) {
+        await runBuild(sidecars, false);
+        return;
+      }
       let result: SpawnResult;
       try {
         result = await runBuild(sidecars, true);
@@ -530,6 +536,7 @@ export async function registerJsBuild(
         // A bugsee-cli older than `--json` rejects the argument (clap, on stderr) BEFORE registering anything, so
         // asking again without it is safe; the exit code and the registration line decide, as they used to.
         if (error instanceof BugseeCliError && /unexpected argument.*--json/i.test(error.stderr)) {
+          jsonSupported = false;
           await runBuild(sidecars, false);
           return;
         }

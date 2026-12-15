@@ -568,7 +568,7 @@ describe('parseBuildOutcome', () => {
   it('drops malformed failure entries', () => {
     expect(
       parseBuildOutcome(
-        '{"build_registered":true,"sidecar_failures":[null,3,{"sidecar":"deps","reason":"r"}]}',
+        '{"build_registered":true,"sidecar_failures":[null,3,{"sidecar":"deps"},{"reason":"r"},{"sidecar":"deps","reason":"r"}]}',
       )?.sidecarFailures,
     ).toEqual([{ sidecar: 'deps', reason: 'r' }]);
   });

@@ -229,7 +229,7 @@ describe('registerJsBuild', () => {
       const notices: string[] = [];
       const onError = vi.fn();
       const run = jsonRun(
-        '{"build_registered":true,"build_id":"b1","sidecar_failures":[{"sidecar":"timings","reason":"503"},{"sidecar":"deps","reason":"boom"}],"dry_run":false}',
+        '{"build_registered":true,"build_id":"b1","sidecar_failures":[{"sidecar":"timings","reason":"503"},{"sidecar":"dependencies","reason":"boom"}],"dry_run":false}',
       );
       const result = await registerJsBuild(
         base({
@@ -245,7 +245,7 @@ describe('registerJsBuild', () => {
       expect(upload(run)).toHaveLength(1);
       expect(notices).toHaveLength(2);
       expect(notices[0]).toMatch(/registered, but its timings upload failed \(503\)/);
-      expect(notices[1]).toMatch(/registered, but its deps upload failed \(boom\)/);
+      expect(notices[1]).toMatch(/registered, but its dependencies upload failed \(boom\)/);
     });
 
     it('exit 0 with build_registered: false is a failed registration', async () => {
@@ -287,6 +287,8 @@ describe('registerJsBuild', () => {
       );
       expect(result).toMatchObject({ registered: true });
       expect(seen.map((a) => a.includes('--json'))).toEqual([true, false]);
+      expect(seen[1]).toContain('--timings');
+      expect(seen[1]).toEqual(seen[0]?.filter((a) => a !== '--json'));
       expect(notices[0]).toMatch(/sidecar upload failed/);
     });
 
@@ -298,6 +300,39 @@ describe('registerJsBuild', () => {
         return { code: 0, stdout: '', stderr: '' };
       };
       expect(await registerJsBuild(base({ run }))).toMatchObject({ registered: true });
+    });
+
+    it('a CLI that rejects both --json and --deps: --json is probed once, the list is dropped, nothing registers twice', async () => {
+      const seen: string[][] = [];
+      const run: RegisterJsBuildOptions['run'] = async (args) => {
+        if (args[0] === 'build-env') {
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        seen.push(args);
+        const bad = args.includes('--json') ? '--json' : args.includes('--deps') ? '--deps' : '';
+        if (bad !== '') {
+          throw new BugseeCliError('x', 2, `error: unexpected argument '${bad}' found`);
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      };
+      const result = await registerJsBuild(
+        base({
+          run,
+          onNotice: () => undefined,
+          dependencies: { enabled: true, scope: 'prod', maxCount: 10 } as never,
+          collectDependencies: async () =>
+            ({
+              collected: true,
+              payload: { summary: { count: 1 }, sidecar: { deps: [] } },
+            }) as never,
+        }),
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(seen.map((a) => [a.includes('--json'), a.includes('--deps')])).toEqual([
+        [true, true],
+        [false, true],
+        [false, false],
+      ]);
     });
 
     it('any other failure with --json is a failed registration, not retried', async () => {
