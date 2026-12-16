@@ -260,7 +260,7 @@ export function classifyResolved(
     typeof evidence.version === 'string' &&
     SEMVER.test(evidence.version) &&
     // Yarn 1 ends EVERY resolved URL with `#<sha1>`: that is a checksum, not a pinned git commit
-    gitCommit(resolved.replace(/#.*$/, '')) === undefined
+    gitCommit(resolved.replace(/#[0-9a-f]{40}$/i, '')) === undefined
   ) {
     return undefined;
   }

@@ -471,6 +471,9 @@ describe('classifyResolved with registry evidence', () => {
     expect(classifyResolved(codeload, ok)?.kind).toBe('file');
     // Yarn 1's trailing `#<sha1>` checksum is not a git commit
     expect(classifyResolved(`${gh}#${sha}`, ok)).toBeUndefined();
+    // an explicit commit pin in the fragment is still a pin
+    expect(classifyResolved(`${gh}#commit=abcdef1234567`, ok)?.kind).toBe('file');
+    expect(classifyResolved(`${gh}#abcdef1234567`, ok)?.kind).toBe('file');
     expect(classifyResolved('file:vendor/x.tgz', ok)?.kind).toBe('file');
     expect(classifyResolved('git+ssh://git@github.com/a/b.git#abc', ok)?.kind).toBe('git');
   });

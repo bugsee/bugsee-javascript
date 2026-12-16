@@ -137,23 +137,6 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
     throw new LockfileError('neither `packages` nor `dependencies` present');
   }
 
-  // Names someone DECLARED as a URL (`"x": "https://…/x.tgz"`): a deliberate tarball source, not a registry download.
-  const declaredUrls = new Set<string>();
-  for (const entry of Object.values(packages)) {
-    for (const group of [
-      entry.dependencies,
-      entry.optionalDependencies,
-      entry.peerDependencies,
-      entry.devDependencies,
-    ]) {
-      for (const [dep, range] of Object.entries(group ?? {})) {
-        if (typeof range === 'string' && isRemoteTarball(range)) {
-          declaredUrls.add(dep);
-        }
-      }
-    }
-  }
-
   const rootEntry = (packages[''] ?? {}) as NpmEntry & { workspaces?: unknown };
   const globs = workspaceGlobs(rootEntry);
 
@@ -197,6 +180,26 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
     return path;
   };
 
+  // Installations someone DECLARED as a URL (`"x": "https://…/x.tgz"`): a deliberate tarball source, not a registry
+  // download. Tracked per installation (the entry the declaring package resolves the name to), not per bare name.
+  const declaredUrls = new Set<string>();
+  for (const [path, entry] of Object.entries(packages)) {
+    for (const group of [
+      entry.dependencies,
+      entry.optionalDependencies,
+      entry.peerDependencies,
+      entry.devDependencies,
+    ]) {
+      for (const [dep, range] of Object.entries(group ?? {})) {
+        const found =
+          typeof range === 'string' && isRemoteTarball(range) ? find(path, dep) : undefined;
+        if (found !== undefined) {
+          declaredUrls.add(targetOf(found));
+        }
+      }
+    }
+  }
+
   const nodes = new Map<string, LockNode>();
   const build = (path: string): LockNode => {
     const target = targetOf(path);
@@ -217,7 +220,7 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
         ? classifyResolved(entry.resolved, {
             integrity: entry.integrity,
             version: entry.version,
-            declaredAsUrl: declaredUrls.has(nameFromPath(target)),
+            declaredAsUrl: declaredUrls.has(target),
           })
         : undefined;
     const source = fromResolved ?? fromVersion;
