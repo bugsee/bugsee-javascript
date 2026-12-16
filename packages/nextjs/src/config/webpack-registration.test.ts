@@ -280,6 +280,23 @@ describe('ensureWebpackBuildRegistered', () => {
     }
   });
 
+  it('browserMaps:false + deleteServerMaps:true: registers over the surviving server scripts although their maps are gone (#439)', async () => {
+    const scriptsOnly: BuildFiles = { scripts: ['/d/s.js'], maps: [], stylesheetMaps: [] };
+    const d = setup({ [p('/app/.next/server')]: scriptsOnly });
+    const ctx = context({}, { browserMaps: false, deleteServerMaps: true });
+    await ensureWebpackBuildRegistered(ctx, metadata, d);
+    expect(d.upload).toHaveBeenCalledTimes(1);
+    expect(d.upload).toHaveBeenCalledWith(
+      expect.anything(),
+      p('/app/.next/server'),
+      expect.objectContaining({
+        files: scriptsOnly,
+        registerOnly: true,
+        artifactDir: p('/app/.next/static'),
+      }),
+    );
+  });
+
   it('registers over the browser scripts only when the app has browser maps (as Turbopack does)', async () => {
     const client = files('client');
     for (const browserMaps of [false, undefined, true]) {

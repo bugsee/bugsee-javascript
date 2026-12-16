@@ -493,6 +493,14 @@ describe.each([
     nextConfig: 'productionBrowserSourceMaps: false,',
   },
   {
+    // The confirmed server upload deletes the server maps; the hook must still register from the surviving scripts.
+    name: 'browser-maps-off-delete-server-maps',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    nextConfig: 'productionBrowserSourceMaps: false,',
+    options: 'deleteServerMaps: true,',
+  },
+  {
     name: 'client-gives-up-sri',
     next: 'next16' as const,
     args: ['--webpack'],
@@ -528,8 +536,8 @@ describe.each([
     });
   });
 
-  it('browser-maps-off measures the finished .next/static as artifact_size (#439)', () => {
-    if (spec.name !== 'browser-maps-off') {
+  it('browser-maps-off* measures the finished .next/static as artifact_size (#439)', () => {
+    if (!spec.name.startsWith('browser-maps-off')) {
       return;
     }
     const size = (built.registrations[0] as { artifact_size?: unknown }).artifact_size;
