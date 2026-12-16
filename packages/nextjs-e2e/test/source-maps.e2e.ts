@@ -486,11 +486,19 @@ describe.each([
     options: 'deleteServerMaps: true,',
   },
   {
-    // The server compilation registers when the app has no browser maps; the hook must not register again.
+    // With no browser maps the post-build hook registers (the server compilation defers to it) and measures `.next/static` (#439).
     name: 'browser-maps-off',
     next: 'next16' as const,
     args: ['--webpack'],
     nextConfig: 'productionBrowserSourceMaps: false,',
+  },
+  {
+    // The confirmed server upload deletes the server maps; the hook must still register from the surviving scripts.
+    name: 'browser-maps-off-delete-server-maps',
+    next: 'next16' as const,
+    args: ['--webpack'],
+    nextConfig: 'productionBrowserSourceMaps: false,',
+    options: 'deleteServerMaps: true,',
   },
   {
     name: 'client-gives-up-sri',
@@ -526,6 +534,15 @@ describe.each([
       version: '9.8.7',
       build: '42',
     });
+  });
+
+  it('browser-maps-off* measures the finished .next/static as artifact_size (#439)', () => {
+    if (!spec.name.startsWith('browser-maps-off')) {
+      return;
+    }
+    const size = (built.registrations[0] as { artifact_size?: unknown }).artifact_size;
+    expect(typeof size, built.log).toBe('number');
+    expect(size as number).toBeGreaterThan(0);
   });
 });
 

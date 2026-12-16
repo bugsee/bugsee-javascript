@@ -1391,12 +1391,16 @@ describe('createNextWebpackPlugin: queries, recorded maps, registration', () => 
     expect(d.upload).toHaveBeenCalledTimes(1);
   });
 
-  it('the server compilation registers the build only when the app writes no browser maps', async () => {
-    const reg = async (browserMaps: boolean | undefined, kind: 'client' | 'server' | 'edge') => {
+  it('the server compilation never registers while the post-build hook can (it would measure no browser output)', async () => {
+    const reg = async (
+      browserMaps: boolean | undefined,
+      kind: 'client' | 'server' | 'edge',
+      extra: Partial<BugseeNextContext> = {},
+    ) => {
       const d = deps();
       const fake = fakeCompiler({ path: p('/o') });
       createNextWebpackPlugin(
-        context({}, { ...(browserMaps === undefined ? {} : { browserMaps }) }),
+        context({}, { ...(browserMaps === undefined ? {} : { browserMaps }), ...extra }),
         kind,
         d,
       ).apply(fake.compiler);
@@ -1407,7 +1411,16 @@ describe('createNextWebpackPlugin: queries, recorded maps, registration', () => 
         registerBuild: unknown;
       };
     };
-    expect((await reg(false, 'server')).registerBuild).toBe('release');
+    // Deferred to the post-build hook, which measures `.next/static` once the client compilation is done.
+    expect((await reg(false, 'server')).registerBuild).toBe(false);
+    // No hook (Next < 15.4): the server compilation is the only place left to register from.
+    expect((await reg(false, 'server', { noRegistrationMarker: true })).registerBuild).toBe(
+      'release',
+    );
+    expect((await reg(true, 'server', { noRegistrationMarker: true })).registerBuild).toBe(false);
+    expect((await reg(undefined, 'server', { noRegistrationMarker: true })).registerBuild).toBe(
+      false,
+    );
     expect((await reg(true, 'server')).registerBuild).toBe(false);
     expect((await reg(undefined, 'server')).registerBuild).toBe(false);
     expect((await reg(false, 'edge')).registerBuild).toBe(false);

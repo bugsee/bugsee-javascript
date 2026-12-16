@@ -1,7 +1,7 @@
 // One build record per `next build --webpack`, however the compilations end.
 //
-// Webpack decides statically which compilation registers (the browser one, or the server one when the app has no
-// browser maps). That is wrong whenever the chosen one ends WITHOUT registering: its registration failed with
+// Webpack decides statically which compilation registers (the browser one; with no browser maps, the server one only on
+// a Next without this hook, else this hook registers). That is wrong whenever the chosen one ends WITHOUT registering: its registration failed with
 // `failOnError: false`, it found no script/map pairs, or it gave up before uploading (an abandoned stamp, the SRI
 // fallback). Turbopack decides at runtime instead (the server run registers whenever the browser run did not,
 // post-build.ts), so the build was recorded exactly once there and zero times here.
@@ -12,7 +12,7 @@
 // hook, which runs in the main process once every compilation is over, registers the build when no marker is there.
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { runPluginUpload } from '@bugsee/bundler-plugin-core';
+import { runPluginUpload, SizeCheckError } from '@bugsee/bundler-plugin-core';
 import { collectScriptFiles } from './build-files';
 import type { BugseeNextContext } from './context';
 
@@ -83,7 +83,7 @@ async function consumeMarker(distDir: string, nonce: string): Promise<boolean> {
  * (the browser run having failed to), else over the browser output when the app has browser maps. That last step
  * goes one past Turbopack, which registers nothing when there is no server output and its browser run failed or
  * found no pairs: a build that exists is recorded. An app with no browser maps and no server output registers
- * nothing, as there. Contained like the post-build upload: only `failOnError` lets it fail the build.
+ * nothing, as there. Contained like the post-build upload: only `failOnError` (or a size-check FAIL) lets it fail the build.
  */
 export async function ensureWebpackBuildRegistered(
   context: BugseeNextContext,
@@ -121,9 +121,13 @@ export async function ensureWebpackBuildRegistered(
       },
       files,
       registerOnly: true,
+      // `artifact_size` is the BROWSER output, whichever output the files come from: the client compilation is
+      // finished by now, so `.next/static` is complete (and absent, so omitted, when the app has no browser output).
+      artifactDir: join(distDir, 'static'),
     });
   } catch (error) {
-    if (resolved.failOnError) {
+    // A size-check FAIL is the one verdict meant to fail the build, whatever `failOnError` says.
+    if (resolved.failOnError || error instanceof SizeCheckError) {
       throw error;
     }
     (

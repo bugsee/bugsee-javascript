@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { SizeCheckError } from '@bugsee/bundler-plugin-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { BuildFiles } from './build-files';
 import type { BugseeNextContext } from './context';
@@ -247,6 +248,7 @@ describe('ensureWebpackBuildRegistered', () => {
       },
       files: server,
       registerOnly: true,
+      artifactDir: p('/app/.next/static'),
     });
   });
 
@@ -276,6 +278,23 @@ describe('ensureWebpackBuildRegistered', () => {
         expect.objectContaining({ files: client, registerOnly: true }),
       );
     }
+  });
+
+  it('browserMaps:false + deleteServerMaps:true: registers over the surviving server scripts although their maps are gone (#439)', async () => {
+    const scriptsOnly: BuildFiles = { scripts: ['/d/s.js'], maps: [], stylesheetMaps: [] };
+    const d = setup({ [p('/app/.next/server')]: scriptsOnly });
+    const ctx = context({}, { browserMaps: false, deleteServerMaps: true });
+    await ensureWebpackBuildRegistered(ctx, metadata, d);
+    expect(d.upload).toHaveBeenCalledTimes(1);
+    expect(d.upload).toHaveBeenCalledWith(
+      expect.anything(),
+      p('/app/.next/server'),
+      expect.objectContaining({
+        files: scriptsOnly,
+        registerOnly: true,
+        artifactDir: p('/app/.next/static'),
+      }),
+    );
   });
 
   it('registers over the browser scripts only when the app has browser maps (as Turbopack does)', async () => {
@@ -329,6 +348,29 @@ describe('ensureWebpackBuildRegistered', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('a size-check FAIL fails the build even without failOnError, and is not reported as a skip', async () => {
+    const d = setup({ [p('/app/.next/server')]: files('s') });
+    const verdict = new SizeCheckError('too big', {} as never);
+    d.upload = vi.fn(async () => {
+      throw verdict;
+    }) as never;
+    const onError = vi.fn();
+    await expect(ensureWebpackBuildRegistered(context({ onError }), metadata, d)).rejects.toBe(
+      verdict,
+    );
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('measures the browser output (.next/static) when registering from the browser scripts too', async () => {
+    const d = setup({ [p('/app/.next/static')]: files('c') });
+    await ensureWebpackBuildRegistered(context({}, { serverSourceMaps: false }), metadata, d);
+    expect(d.upload).toHaveBeenCalledWith(
+      expect.anything(),
+      p('/app/.next/static'),
+      expect.objectContaining({ artifactDir: p('/app/.next/static') }),
+    );
   });
 
   it('lets failOnError stop the build', async () => {
