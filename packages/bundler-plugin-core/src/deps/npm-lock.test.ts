@@ -243,3 +243,55 @@ describe('parseNpmLockfile', () => {
     });
   });
 });
+
+describe('parseNpmLockfile missing required edges', () => {
+  it('lists only REQUIRED dependencies with no installed node; optional, peer and dev ones are not', () => {
+    const parsed = parseNpmLockfile(
+      v3({
+        '': { name: 'root' },
+        'node_modules/a': {
+          version: '1.0.0',
+          dependencies: { b: '1', gone: '1', 'also-gone': '1' },
+          optionalDependencies: { 'opt-gone': '1' },
+          peerDependencies: { 'peer-gone': '1' },
+          devDependencies: { 'dev-gone': '1' },
+        },
+        'node_modules/b': { version: '1.0.0' },
+      }),
+    );
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'a', '') as string)?.missing).toEqual([
+      'gone',
+      'also-gone',
+    ]);
+    expect(parsed.nodes.get('node_modules/b')?.missing).toBeUndefined();
+  });
+
+  it('a v1 `requires` entry the tree lacks is NOT reported (it cannot tell optional from required)', () => {
+    const parsed = parseNpmLockfile(
+      JSON.stringify({
+        lockfileVersion: 1,
+        dependencies: { a: { version: '1.0.0', requires: { ghost: '1' } } },
+      }),
+    );
+    parsed.resolveDirect('', 'a', '');
+    expect(parsed.nodes.get('node_modules/a')?.missing).toBeUndefined();
+  });
+});
+
+describe('parseNpmLockfile missing edges: optional overrides and v1', () => {
+  it('a name also listed in optionalDependencies is optional (npm 6 era packages list both)', () => {
+    const parsed = parseNpmLockfile(
+      v3({
+        '': { name: 'root' },
+        'node_modules/a': {
+          version: '1.0.0',
+          dependencies: { fsevents: '1', ghost: '1' },
+          optionalDependencies: { fsevents: '1' },
+        },
+      }),
+    );
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'a', '') as string)?.missing).toEqual([
+      'ghost',
+    ]);
+  });
+});

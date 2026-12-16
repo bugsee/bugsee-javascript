@@ -36,6 +36,16 @@ export interface LockNode {
   /** Git / tarball location, credentials already removed. */
   url?: string;
   edges: LockEdge[];
+  /**
+   * Names of REQUIRED dependencies (not optional, not peer, not dev) this package lists that have no node in the
+   * lockfile, so no edge could be made. Absent when every required dependency resolved.
+   */
+  missing?: string[];
+}
+
+/** Record a required dependency the lockfile has no node for. */
+export function noteMissing(node: LockNode, name: string): void {
+  node.missing = [...(node.missing ?? []), name];
 }
 
 /** The slice of a package.json the collector reads. Every field is optional: it is untrusted JSON. */

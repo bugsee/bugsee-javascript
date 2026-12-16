@@ -12,6 +12,7 @@ import {
   LockfileError,
   type LockNode,
   type NodeKind,
+  noteMissing,
   type ParsedLockfile,
 } from './model';
 import { classifySource, posixDir } from './spec';
@@ -200,6 +201,11 @@ export function parseBunLockfile(text: string): ParsedLockfile {
         const child = found === undefined ? undefined : build(found);
         if (child !== undefined) {
           node.edges.push({ kind: edgeKind, target: child.key });
+        } else if (
+          edgeKind === 'prod' &&
+          !(isRec(declared.optionalDependencies) && depName in declared.optionalDependencies)
+        ) {
+          noteMissing(node, depName);
         }
       }
     }

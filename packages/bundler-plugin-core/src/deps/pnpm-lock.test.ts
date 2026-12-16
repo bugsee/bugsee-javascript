@@ -426,3 +426,52 @@ snapshots:
     });
   });
 });
+
+describe('parsePnpmLockfile missing required edges', () => {
+  it('a required snapshot dependency with no snapshot is missing; optional and peer ones are not', () => {
+    const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      a: { specifier: '1', version: 1.0.0 }
+packages:
+  a@1.0.0:
+    resolution: { integrity: sha512-x }
+    peerDependencies: { peer-gone: '1' }
+  b@1.0.0:
+    resolution: { integrity: sha512-y }
+snapshots:
+  a@1.0.0:
+    dependencies:
+      b: 1.0.0
+      ghost: 9.9.9
+      peer-gone: 1.0.0
+    optionalDependencies:
+      opt-gone: 1.0.0
+  b@1.0.0: {}
+`);
+    const a = parsed.nodes.get(parsed.resolveDirect('', 'a', '1') as string);
+    expect(a?.missing).toEqual(['ghost']);
+  });
+
+  it('a workspace importer lists its unresolved prod dependencies, not dev ones', () => {
+    const parsed = parsePnpmLockfile(`
+lockfileVersion: '9.0'
+importers:
+  .: {}
+  packages/w:
+    dependencies:
+      ghost: { specifier: '1', version: 1.0.0 }
+    devDependencies:
+      dev-ghost: { specifier: '1', version: 1.0.0 }
+  packages/x:
+    dependencies:
+      w: { specifier: 'workspace:*', version: link:../w }
+`);
+    const x = parsed.nodes.get(parsed.resolveDirect('packages/x', 'w', 'workspace:*') as string);
+    expect(x).toBeDefined();
+    const w = parsed.nodes.get('importer:packages/w');
+    expect(w?.missing).toEqual(['ghost']);
+  });
+});

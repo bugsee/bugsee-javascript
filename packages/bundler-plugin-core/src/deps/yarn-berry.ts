@@ -16,6 +16,7 @@ import {
   LockfileError,
   type LockNode,
   type NodeKind,
+  noteMissing,
   type ParsedLockfile,
   type WorkspacePackage,
 } from './model';
@@ -228,6 +229,9 @@ export function parseYarnBerryLockfile(
       const target = typeof range === 'string' ? lookup(name, range, true) : undefined;
       if (target !== undefined && target !== key) {
         node.edges.push({ kind: kindOf(name), target });
+      } else if (target === undefined && !byName.has(name) && kindOf(name) === 'prod') {
+        // A name locked under SEVERAL versions is ambiguous (an overridden range), not absent.
+        noteMissing(node, name);
       }
     }
   }

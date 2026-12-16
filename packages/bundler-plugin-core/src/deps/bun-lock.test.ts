@@ -223,3 +223,59 @@ describe('parseBunLockfile', () => {
     expect(parsed.resolveDirect('', 'a', '')).toBe('a');
   });
 });
+
+describe('parseBunLockfile missing required edges', () => {
+  it('lists required dependencies with no entry; optional and peer ones are not', () => {
+    const parsed = parseBunLockfile(
+      lock(
+        {
+          a: [
+            'a@1.0.0',
+            '',
+            {
+              dependencies: { b: '1', ghost: '1' },
+              optionalDependencies: { 'opt-gone': '1' },
+              peerDependencies: { 'peer-gone': '1' },
+            },
+            'sha512-x',
+          ],
+          b: ['b@1.0.0', '', {}, 'sha512-y'],
+        },
+        { '': { name: 'root', dependencies: { a: '1' } } },
+      ),
+    );
+    const a = parsed.nodes.get(parsed.resolveDirect('', 'a', '1') as string);
+    expect(a?.missing).toEqual(['ghost']);
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'b', '1') as string)?.missing).toBeUndefined();
+  });
+});
+
+describe('parseBunLockfile missing edges: optional overrides and workspaces', () => {
+  it('a name also in optionalDependencies is optional; a workspace entry reports its own missing deps', () => {
+    const parsed = parseBunLockfile(
+      lock(
+        {
+          a: [
+            'a@1.0.0',
+            '',
+            { dependencies: { fsevents: '1' }, optionalDependencies: { fsevents: '1' } },
+            'sha512-x',
+          ],
+          w: ['w@workspace:packages/w'],
+        },
+        {
+          '': { name: 'root', dependencies: { a: '1', w: 'workspace:*' } },
+          'packages/w': {
+            name: 'w',
+            dependencies: { ghost: '1' },
+            devDependencies: { 'dev-ghost': '1' },
+          },
+        },
+      ),
+    );
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'a', '1') as string)?.missing).toBeUndefined();
+    parsed.resolveDirect('', 'w', 'workspace:*');
+    const w = [...parsed.nodes.values()].find((n) => n.kind === 'workspace');
+    expect(w?.missing).toEqual(['ghost']);
+  });
+});

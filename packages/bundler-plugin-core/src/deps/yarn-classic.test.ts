@@ -247,3 +247,63 @@ unquoted@^1:
     });
   });
 });
+
+describe('parseYarnClassicLockfile missing required edges', () => {
+  it('a required dependency with no entry is missing; an optional one is not', () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}a@^1:\n  version "1.0.0"\n  dependencies:\n    b "^1"\n    ghost "^1"\n  optionalDependencies:\n    opt-gone "1"\n\nb@^1:\n  version "1.0.0"\n`,
+    );
+    expect(parsed.nodes.get(parsed.resolveDirect('', 'a', '^1') as string)?.missing).toEqual([
+      'ghost',
+    ]);
+    expect(
+      parsed.nodes.get(parsed.resolveDirect('', 'b', '^1') as string)?.missing,
+    ).toBeUndefined();
+  });
+
+  it('a workspace package lists its own unresolved prod dependencies, not dev, peer or optional ones', () => {
+    const ws: WorkspacePackage = {
+      name: 'w',
+      dir: 'packages/w',
+      manifest: {
+        dependencies: { ghost: '1' },
+        optionalDependencies: { o: '1' },
+        peerDependencies: { p: '1' },
+        devDependencies: { d: '1' },
+      },
+    };
+    const parsed = parseYarnClassicLockfile(HEADER, [ws]);
+    expect(parsed.nodes.get('workspace:w')?.missing).toEqual(['ghost']);
+  });
+});
+
+describe('parseYarnClassicLockfile missing edges: optional overrides', () => {
+  it('a name also in optionalDependencies is optional, in a block and in a workspace manifest', () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}a@^1:\n  version "1.0.0"\n  dependencies:\n    fsevents "1"\n  optionalDependencies:\n    fsevents "1"\n`,
+      [
+        {
+          name: 'w',
+          dir: 'w',
+          manifest: { dependencies: { fsevents: '1' }, optionalDependencies: { fsevents: '1' } },
+        },
+      ],
+    );
+    expect(
+      parsed.nodes.get(parsed.resolveDirect('', 'a', '^1') as string)?.missing,
+    ).toBeUndefined();
+    expect(parsed.nodes.get('workspace:w')?.missing).toBeUndefined();
+  });
+});
+
+describe('parseYarnClassicLockfile missing edges: workspace dependencies', () => {
+  it('a registry block depending on a workspace package resolves it and reports nothing missing', () => {
+    const parsed = parseYarnClassicLockfile(
+      `${HEADER}plugin@^1:\n  version "1.0.0"\n  dependencies:\n    "@x/core" "^2.0.0"\n`,
+      [{ name: '@x/core', dir: 'packages/core', manifest: {} }],
+    );
+    const plugin = parsed.nodes.get(parsed.resolveDirect('', 'plugin', '^1') as string);
+    expect(plugin?.missing).toBeUndefined();
+    expect(plugin?.edges).toEqual([{ kind: 'prod', target: 'workspace:@x/core' }]);
+  });
+});

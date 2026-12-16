@@ -172,6 +172,52 @@ describe('collectBuildDependencies', () => {
       expect.stringMatching(/1 declared dependency is not in .*package-lock\.json \(not-locked\)/),
     ]);
 
+    const transitive = await copyFixture('npm11-single', 'transitive-gap');
+    const lockPath = join(transitive, 'package-lock.json');
+    const lockJson = JSON.parse(await readFile(lockPath, 'utf8')) as {
+      packages: Record<string, { dependencies?: Record<string, string> }>;
+    };
+    const direct = Object.keys(
+      (
+        JSON.parse(await readFile(join(transitive, 'package.json'), 'utf8')) as {
+          dependencies: Record<string, string>;
+        }
+      ).dependencies,
+    )[0] as string;
+    const entry = lockJson.packages[`node_modules/${direct}`] as {
+      dependencies?: Record<string, string>;
+    };
+    entry.dependencies = { ...entry.dependencies, 'ghost-b': '1', 'ghost-a': '1' };
+    await writeFile(lockPath, JSON.stringify(lockJson));
+    const gap = await collectBuildDependencies({ ...base, from: transitive });
+    expect(gap.collected && gap.warnings).toEqual([
+      expect.stringMatching(
+        /2 required transitive dependencies are not in .*package-lock\.json \(ghost-a, ghost-b\), so the list may be incomplete\./,
+      ),
+    ]);
+
+    const names = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'];
+    const many = await copyFixture('npm11-single', 'transitive-many');
+    const manyLock = JSON.parse(await readFile(join(many, 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { dependencies?: Record<string, string> }>;
+    };
+    (
+      manyLock.packages[`node_modules/${direct}`] as { dependencies?: Record<string, string> }
+    ).dependencies = Object.fromEntries(names.map((n) => [n, '1']));
+    await writeFile(join(many, 'package-lock.json'), JSON.stringify(manyLock));
+    const manyResult = await collectBuildDependencies({ ...base, from: many });
+    expect(manyResult.collected && manyResult.warnings).toEqual([
+      expect.stringContaining('6 required transitive dependencies are not in'),
+    ]);
+    expect(manyResult.collected && manyResult.warnings?.[0]).toContain('(n1, n2, n3, n4, n5, …)');
+    const one = await copyFixture('npm11-single', 'transitive-one');
+    manyLock.packages[`node_modules/${direct}`] = { dependencies: { solo: '1' } };
+    await writeFile(join(one, 'package-lock.json'), JSON.stringify(manyLock));
+    const oneResult = await collectBuildDependencies({ ...base, from: one });
+    expect(oneResult.collected && oneResult.warnings?.[0]).toContain(
+      '1 required transitive dependency is not in',
+    );
+
     const devOnly = await copyFixture('npm11-single', 'dev-only');
     await writeFile(
       join(devOnly, 'package.json'),
