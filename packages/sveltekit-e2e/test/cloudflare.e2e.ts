@@ -9,6 +9,7 @@
 // instrumentation-tests/test/sveltekit-edge-waituntil.e2e.ts (Miniflare `dispatchFetch`). The worker log is
 // only checked for the absence of the SDK's own "no waitUntil" warning, a best-effort signal.
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertNoContractViolations } from '@bugsee/e2e-kit';
@@ -29,11 +30,33 @@ async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boo
   }
   return predicate();
 }
-async function probeUntilUp(url: string, timeoutMs: number): Promise<boolean> {
+// An OS-assigned free port. A fixed port let ANY listener on it (a concurrent gate in another worktree, a
+// leaked workerd from an aborted run) answer the readiness probe while OUR `wrangler dev` died with "Address
+// already in use": the throw then hit a foreign worker whose bundles go to a different collector, i.e.
+// "no bundle reached the collector".
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number };
+      probe.close(() => resolve(port));
+    });
+  });
+}
+// `state` makes readiness mean "OUR worker is up": a wrangler that exited (e.g. lost a port race) fails fast
+// instead of letting a foreign listener satisfy the probe.
+async function probeUntilUp(
+  url: string,
+  timeoutMs: number,
+  state: () => 'pending' | 'ready' | 'dead',
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (state() === 'dead') return false;
     try {
-      if ((await fetch(url)).ok) return true;
+      if (state() === 'ready' && (await fetch(url, { signal: AbortSignal.timeout(5_000) })).ok)
+        return true;
     } catch {
       // not up yet
     }
@@ -46,8 +69,7 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
   let collector: MockCollector;
   let worker: ChildProcess;
   let workerLog = '';
-  const port = 3740;
-  const base = `http://127.0.0.1:${port}`;
+  let base = '';
 
   beforeAll(async () => {
     collector = await startMockCollector();
@@ -56,10 +78,16 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
       BUGSEE_ENDPOINT: collector.url,
       WRANGLER_SEND_METRICS: 'false',
       CI: 'true',
+      FORCE_COLOR: '0', // the readiness line is matched as plain text
+      NO_COLOR: '1',
+      WRANGLER_LOG: 'log', // the readiness line is logged at info level; a caller's error/none would hide it
     };
     const build = spawnSync(bin('vite'), ['build'], { cwd: cfDir, env, encoding: 'utf8' });
     if (build.status !== 0) throw new Error(`vite build failed:\n${build.stdout}\n${build.stderr}`);
 
+    // Picked AFTER the (slow, synchronous) build so the free-to-bind window is as short as possible.
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
     worker = spawn(
       bin('wrangler'),
       [
@@ -68,6 +96,8 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
         '.svelte-kit/cloudflare/worker/wrangler.json',
         '--port',
         String(port),
+        '--ip',
+        '127.0.0.1', // the address freePort checked and `base` targets
         '--inspector-port',
         '0',
       ],
@@ -78,10 +108,23 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
     const onData = (d: Buffer) => {
       workerLog += d;
     };
+    let exited: string | undefined;
+    worker.once('close', (code, signal) => {
+      exited = `exit code ${code}, signal ${signal}`;
+    });
+    worker.once('error', (e) => {
+      exited = `spawn error: ${String(e)}`;
+    });
+    // Ready = OUR wrangler announced OUR port AND is still alive; a foreign listener cannot satisfy that.
+    const ready = () => new RegExp(`Ready on http://[^\\s]*:${port}\\b`).test(workerLog);
     worker.stdout?.on('data', onData);
     worker.stderr?.on('data', onData);
-    if (!(await probeUntilUp(`${base}/`, 90_000)))
-      throw new Error(`wrangler dev did not come up:\n${workerLog}`);
+    if (
+      !(await probeUntilUp(`${base}/`, 90_000, () =>
+        exited !== undefined ? 'dead' : ready() ? 'ready' : 'pending',
+      ))
+    )
+      throw new Error(`wrangler dev did not come up (${exited ?? 'timed out'}):\n${workerLog}`);
   });
 
   afterAll(async () => {
