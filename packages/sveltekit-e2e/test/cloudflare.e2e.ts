@@ -80,6 +80,7 @@ describe('@bugsee/sveltekit/edge — real SvelteKit 3 + adapter-cloudflare 9 (wo
       CI: 'true',
       FORCE_COLOR: '0', // the readiness line is matched as plain text
       NO_COLOR: '1',
+      WRANGLER_LOG: 'log', // the readiness line is logged at info level; a caller's error/none would hide it
     };
     const build = spawnSync(bin('vite'), ['build'], { cwd: cfDir, env, encoding: 'utf8' });
     if (build.status !== 0) throw new Error(`vite build failed:\n${build.stdout}\n${build.stderr}`);
