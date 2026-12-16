@@ -12,12 +12,20 @@ import {
   noteMissing,
   type ParsedLockfile,
 } from './model';
-import { classifyResolved, classifySource, expandBraces, parseNpmAlias, posixDir } from './spec';
+import {
+  classifyResolved,
+  classifySource,
+  expandBraces,
+  isRemoteTarball,
+  parseNpmAlias,
+  posixDir,
+} from './spec';
 
 interface NpmEntry {
   name?: string;
   version?: string;
   resolved?: string;
+  integrity?: string;
   link?: boolean;
   /** Set on entries flattened from a v1 tree, whose `requires` cannot tell optional from required. */
   v1?: boolean;
@@ -129,6 +137,23 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
     throw new LockfileError('neither `packages` nor `dependencies` present');
   }
 
+  // Names someone DECLARED as a URL (`"x": "https://…/x.tgz"`): a deliberate tarball source, not a registry download.
+  const declaredUrls = new Set<string>();
+  for (const entry of Object.values(packages)) {
+    for (const group of [
+      entry.dependencies,
+      entry.optionalDependencies,
+      entry.peerDependencies,
+      entry.devDependencies,
+    ]) {
+      for (const [dep, range] of Object.entries(group ?? {})) {
+        if (typeof range === 'string' && isRemoteTarball(range)) {
+          declaredUrls.add(dep);
+        }
+      }
+    }
+  }
+
   const rootEntry = (packages[''] ?? {}) as NpmEntry & { workspaces?: unknown };
   const globs = workspaceGlobs(rootEntry);
 
@@ -188,7 +213,13 @@ export function parseNpmLockfile(text: string): ParsedLockfile {
     const fromVersion =
       typeof entry.version === 'string' ? classifySource(entry.version) : undefined;
     const fromResolved =
-      typeof entry.resolved === 'string' ? classifyResolved(entry.resolved) : undefined;
+      typeof entry.resolved === 'string'
+        ? classifyResolved(entry.resolved, {
+            integrity: entry.integrity,
+            version: entry.version,
+            declaredAsUrl: declaredUrls.has(nameFromPath(target)),
+          })
+        : undefined;
     const source = fromResolved ?? fromVersion;
     // A link is named for the dependency that points at it, a registry entry for its (possibly aliased) package.
     const name = entry.name ?? nameFromPath(isLink ? path : target);

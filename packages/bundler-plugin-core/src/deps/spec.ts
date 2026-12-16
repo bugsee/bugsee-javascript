@@ -225,15 +225,46 @@ export function classifySource(spec: string): { kind: NodeKind; url?: string } |
   return undefined;
 }
 
+/** What a lockfile entry says besides `resolved`: enough to tell a registry download from a remote-tarball dependency. */
+export interface ResolvedEvidence {
+  integrity?: unknown;
+  version?: unknown;
+  /** The dependency was DECLARED as a URL (`"pkg": "https://…/pkg.tgz"`): a deliberate tarball source. */
+  declaredAsUrl?: boolean;
+}
+
+const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
+
 /**
  * Classify the URL a lockfile says a package was `resolved` from. A registry tarball (`…/name/-/name-1.0.0.tgz`)
  * is the normal case and says nothing (`undefined`); git, `file:` and any other tarball are sources.
+ *
+ * Registries do not all serve tarballs under `/-/` (GitHub Packages: `…/download/@acme/ui/1.2.0/<sha>`, or a URL
+ * with a query string). An `http(s)` URL that is not git, with an `integrity` and a semver `version`, is a registry
+ * download unless the dependency was declared as that URL (`evidence.declaredAsUrl`) or the URL pins a git commit.
  */
-export function classifyResolved(resolved: string): { kind: NodeKind; url?: string } | undefined {
+export function classifyResolved(
+  resolved: string,
+  evidence: ResolvedEvidence = {},
+): { kind: NodeKind; url?: string } | undefined {
   if (/^https?:\/\/[^#?]*\/-\/[^#?/]+(?:#.*)?$/i.test(resolved)) {
     return undefined;
   }
-  return classifySource(resolved);
+  const source = classifySource(resolved);
+  if (
+    source?.kind === 'file' &&
+    isRemoteTarball(resolved) &&
+    evidence.declaredAsUrl !== true &&
+    typeof evidence.integrity === 'string' &&
+    evidence.integrity !== '' &&
+    typeof evidence.version === 'string' &&
+    SEMVER.test(evidence.version) &&
+    // Yarn 1 ends EVERY resolved URL with `#<sha1>`: that is a checksum, not a pinned git commit
+    gitCommit(resolved.replace(/#.*$/, '')) === undefined
+  ) {
+    return undefined;
+  }
+  return source;
 }
 
 /** `name` and the version from an `npm:` alias target (`npm:@scope/bar@1.2.3` -> `@scope/bar`, `1.2.3`). */

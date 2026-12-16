@@ -20,7 +20,13 @@ import {
   type ParsedLockfile,
   type WorkspacePackage,
 } from './model';
-import { classifyResolved, classifySource, gitCommit, parseNpmAlias } from './spec';
+import {
+  classifyResolved,
+  classifySource,
+  gitCommit,
+  isRemoteTarball,
+  parseNpmAlias,
+} from './spec';
 
 interface Block {
   descriptors: string[];
@@ -133,7 +139,13 @@ export function parseYarnClassicLockfile(
     }
     const alias = parseNpmAlias(range);
     const resolved = block.fields.get('resolved') ?? '';
-    const source = classifySource(range) ?? classifyResolved(resolved);
+    const source =
+      classifySource(range) ??
+      classifyResolved(resolved, {
+        integrity: block.fields.get('integrity'),
+        version: block.fields.get('version'),
+        declaredAsUrl: block.descriptors.some((d) => isRemoteTarball(splitDescriptor(d).range)),
+      });
     const isLink = range.startsWith('link:') || range.startsWith('portal:');
     const kind = isLink ? 'link' : (source?.kind ?? 'registry');
     const version = block.fields.get('version');

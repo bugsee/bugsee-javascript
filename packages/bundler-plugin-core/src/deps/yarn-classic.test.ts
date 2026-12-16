@@ -124,6 +124,39 @@ unquoted@^1:
     ]);
   });
 
+  it('a registry tarball outside /-/ is registry; a URL range with integrity stays a file', () => {
+    const parsed = parseYarnClassicLockfile(`${HEADER}
+"gh@^1.2.0":
+  version "1.2.0"
+  resolved "https://npm.pkg.github.com/download/@acme/gh/1.2.0/abc#0123456789abcdef0123456789abcdef01234567"
+  integrity sha512-x
+
+"url@https://cdn.example.com/url-1.0.0.tgz":
+  version "1.0.0"
+  resolved "https://cdn.example.com/url-1.0.0.tgz#h"
+  integrity sha512-y
+`);
+    expect(parsed.nodes.get('yarn:gh@^1.2.0')).toMatchObject({
+      kind: 'registry',
+      version: '1.2.0',
+    });
+    expect(parsed.nodes.get('yarn:gh@^1.2.0')).not.toHaveProperty('url');
+    expect(parsed.nodes.get('yarn:url@https://cdn.example.com/url-1.0.0.tgz')).toMatchObject({
+      kind: 'file',
+      url: 'https://cdn.example.com/url-1.0.0.tgz',
+    });
+  });
+
+  it('a block merging a semver range with a URL range stays a file (the URL is not the first descriptor)', () => {
+    const parsed = parseYarnClassicLockfile(`${HEADER}
+"x@^1.0.0", "x@https://cdn.example.com/x-1.0.0.tgz":
+  version "1.0.0"
+  resolved "https://cdn.example.com/x-1.0.0.tgz#0123456789abcdef0123456789abcdef01234567"
+  integrity sha512-y
+`);
+    expect(parsed.nodes.get('yarn:x@^1.0.0')).toMatchObject({ kind: 'file' });
+  });
+
   it('an alias reports the real package; git keeps its URL as written (redacted where it is sent); link is a link', () => {
     expect(at('my-ms', 'npm:ms@2.1.3')).toMatchObject({
       name: 'ms',

@@ -442,6 +442,40 @@ describe('classifyResolved', () => {
   });
 });
 
+describe('classifyResolved with registry evidence', () => {
+  const gh = 'https://npm.pkg.github.com/download/@acme/ui/1.2.0/0123abcd';
+  const ok = { integrity: 'sha512-x', version: '1.2.0' };
+  it('a non-/-/ or query-string URL with integrity and a semver version is a registry download', () => {
+    expect(classifyResolved(gh, ok)).toBeUndefined();
+    expect(classifyResolved('https://reg.example.com/x/-/x-1.0.0.tgz?token=1', ok)).toBeUndefined();
+    expect(
+      classifyResolved(gh, { integrity: 'sha1-x', version: '1.2.0-beta.1+b2' }),
+    ).toBeUndefined();
+  });
+  it('stays a file source without integrity, without a semver version, or when declared as a URL', () => {
+    const file = { kind: 'file', url: gh };
+    expect(classifyResolved(gh)).toEqual(file);
+    expect(classifyResolved(gh, { version: '1.2.0' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: '', version: '1.2.0' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: 5, version: '1.2.0' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: 'sha512-x' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: 'sha512-x', version: 'local-dir' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: 'sha512-x', version: '1.2' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: 'sha512-x', version: '1.2.0 x' })).toEqual(file);
+    expect(classifyResolved(gh, { integrity: 'sha512-x', version: 'v1.2.0' })).toEqual(file);
+    expect(classifyResolved(gh, { ...ok, declaredAsUrl: true })).toEqual(file);
+  });
+  it('a git commit tarball, a file: URL and a git URL are never registry downloads', () => {
+    const sha = 'a'.repeat(40);
+    const codeload = `https://codeload.github.com/o/r/tar.gz/${sha}`;
+    expect(classifyResolved(codeload, ok)?.kind).toBe('file');
+    // Yarn 1's trailing `#<sha1>` checksum is not a git commit
+    expect(classifyResolved(`${gh}#${sha}`, ok)).toBeUndefined();
+    expect(classifyResolved('file:vendor/x.tgz', ok)?.kind).toBe('file');
+    expect(classifyResolved('git+ssh://git@github.com/a/b.git#abc', ok)?.kind).toBe('git');
+  });
+});
+
 describe('parseNpmAlias', () => {
   it('splits npm:name@version, scoped or not', () => {
     expect(parseNpmAlias('npm:ms@2.1.3')).toEqual({ name: 'ms', version: '2.1.3' });
