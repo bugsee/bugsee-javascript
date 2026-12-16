@@ -199,6 +199,8 @@ interface ProviderProbe {
   name?: string;
   canShutdown?: boolean;
   recording?: boolean;
+  /** Why the probe tracer threw, if it did. */
+  error?: string;
 }
 
 /** A real SDK provider is registered, not the API's no-op: it can shut down and its tracers record spans. */
@@ -270,8 +272,13 @@ describe('with the OpenTelemetry peers installed', () => {
     '  const real = provider.getDelegate ? provider.getDelegate() : provider;\n' +
     '  const ctor = real && real.constructor;\n' +
     '  let recording = false;\n' +
-    '  try { recording = real.getTracer("probe").startSpan("probe").isRecording() === true; } catch {}\n' +
-    '  return { name: ctor && ctor.name, canShutdown: typeof real.shutdown === "function", recording };\n' +
+    '  let error;\n' +
+    '  try {\n' +
+    '    const span = real.getTracer("probe").startSpan("probe");\n' +
+    '    recording = span.isRecording() === true;\n' +
+    '    span.end();\n' +
+    '  } catch (e) { error = String(e); }\n' +
+    '  return { name: ctor && ctor.name, canShutdown: typeof real.shutdown === "function", recording, error };\n' +
     '};\n' +
     'export async function GET() {\n' +
     '  let seen = describe(trace.getTracerProvider());\n' +
