@@ -194,13 +194,18 @@ async function probeStartedApp<T>(
   }
 }
 
-/**
- * A real SDK provider is registered, not the API's no-op. The class name is NOT asserted: webpack bundles (and
- * minifies) an installed peer, and Bugsee wraps the provider in a Proxy that binds methods (`bound <name>`).
- */
-function expectRealProvider(name: string | undefined): void {
-  expect(name, 'a provider class name').toBeTruthy();
-  expect(name).not.toMatch(/^(bound )?(Noop|Proxy)TracerProvider$/);
+interface ProviderProbe {
+  /** `constructor.name` of the registered provider: diagnostic only, never asserted on (see the probe route). */
+  name?: string;
+  canShutdown?: boolean;
+  recording?: boolean;
+}
+
+/** A real SDK provider is registered, not the API's no-op: it can shut down and its tracers record spans. */
+function expectRealProvider(probe: ProviderProbe): void {
+  const seen = `probe saw ${JSON.stringify(probe)}`;
+  expect(probe.canShutdown, `a provider with shutdown(); ${seen}`).toBe(true);
+  expect(probe.recording, `a tracer whose spans record; ${seen}`).toBe(true);
 }
 
 const builds = [
@@ -253,18 +258,28 @@ describe('a clean install of @bugsee/nextjs (no OpenTelemetry installed)', () =>
 // emitted chunk, so anything that breaks that resolution silently turns the zero-config provider off. Build and START
 // the app per bundler and ask the running server which tracer provider is registered globally.
 describe('with the OpenTelemetry peers installed', () => {
+  // The provider is identified by BEHAVIOUR, never by `constructor.name` (#395): the name is whatever the bundler's
+  // minifier left (`BasicTracerProvider` under webpack, `ap` under Turbopack), Bugsee's Proxy prefixes it with
+  // `bound `, and an anonymous class would read as ''. A real SDK provider is the one that can `shutdown()` and
+  // hands out tracers whose spans record; the API's Noop/Proxy providers do neither. The probe polls until that
+  // holds (registration is fire-and-forget) instead of stopping at the first provider that merely is not Noop/Proxy.
   const probeRoute =
     "import { trace } from '@opentelemetry/api';\n" +
     'export const dynamic = "force-dynamic";\n' +
+    'const describe = (provider) => {\n' +
+    '  const real = provider.getDelegate ? provider.getDelegate() : provider;\n' +
+    '  const ctor = real && real.constructor;\n' +
+    '  let recording = false;\n' +
+    '  try { recording = real.getTracer("probe").startSpan("probe").isRecording() === true; } catch {}\n' +
+    '  return { name: ctor && ctor.name, canShutdown: typeof real.shutdown === "function", recording };\n' +
+    '};\n' +
     'export async function GET() {\n' +
-    '  let name = "";\n' +
-    '  for (let i = 0; i < 100; i++) {\n' +
-    '    const provider = trace.getTracerProvider();\n' +
-    '    name = (provider.getDelegate ? provider.getDelegate() : provider).constructor.name;\n' +
-    '    if (name !== "NoopTracerProvider" && name !== "ProxyTracerProvider") break;\n' +
+    '  let seen = describe(trace.getTracerProvider());\n' +
+    '  for (let i = 0; i < 100 && !(seen.canShutdown && seen.recording); i++) {\n' +
     '    await new Promise((r) => setTimeout(r, 100));\n' +
+    '    seen = describe(trace.getTracerProvider());\n' +
     '  }\n' +
-    '  return Response.json({ provider: name });\n' +
+    '  return Response.json(seen);\n' +
     '}\n';
 
   const bundlers = [
@@ -308,8 +323,8 @@ describe('with the OpenTelemetry peers installed', () => {
       `next build failed:\n${`${built.stdout}\n${built.stderr}`.split('\n').slice(-60).join('\n')}`,
     ).toBe(0);
 
-    const body = await probeStartedApp<{ provider?: string }>(nextBin, env, '/api/probe');
-    expectRealProvider(body.provider);
+    const body = await probeStartedApp<ProviderProbe>(nextBin, env, '/api/probe');
+    expectRealProvider(body);
   });
   // webpack is deliberately NOT told to ignore the peers: an INSTALLED peer stays in its module graph, so it is
   // bundled into the server chunks and a standalone / serverless deployment needs nothing from node_modules for it.
