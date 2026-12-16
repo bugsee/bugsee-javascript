@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.fixtures.json"
   },
   "dependencies": {
+    "@bugsee/bundler-plugin-core": "workspace:*",
+    "@bugsee/core": "workspace:*",
     "@bugsee/e2e-kit": "workspace:*",
     "@bugsee/nextjs": "workspace:*"
   },
