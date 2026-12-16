@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BugseeCliError,
   failedAfterRegistration,
+  parseBuildOutcome,
   resolveBugseeCli,
   resolveBugseeCliDetailed,
   runBugseeCli,
@@ -532,5 +533,61 @@ describe('the default child_process adapter (real processes)', () => {
       { resolveBinary: nodeBin, timeoutMs: 10_000 },
     );
     expect(result.stdout).toBe('eof');
+  });
+});
+
+describe('parseBuildOutcome', () => {
+  it('reads the bugsee-cli upload build --json object', () => {
+    expect(
+      parseBuildOutcome(
+        ' {"build_registered":true,"build_id":"b1","sidecar_failures":[{"sidecar":"timings","reason":"r"}],"dry_run":false}\n',
+      ),
+    ).toEqual({
+      buildRegistered: true,
+      buildId: 'b1',
+      dryRun: false,
+      sidecarFailures: [{ sidecar: 'timings', reason: 'r' }],
+    });
+  });
+
+  it('defaults: no build_id, no failures, dry_run only when exactly true', () => {
+    expect(parseBuildOutcome('{"build_registered":false,"dry_run":true}')).toEqual({
+      buildRegistered: false,
+      dryRun: true,
+      sidecarFailures: [],
+    });
+    expect(
+      parseBuildOutcome('{"build_registered":true,"dry_run":"yes","sidecar_failures":"x"}'),
+    ).toEqual({
+      buildRegistered: true,
+      dryRun: false,
+      sidecarFailures: [],
+    });
+  });
+
+  it('finds the object on the last line after noise, and when it is pretty-printed', () => {
+    expect(parseBuildOutcome('banner\n{"build_registered":true}\n')?.buildRegistered).toBe(true);
+    expect(parseBuildOutcome('{\n  "build_registered": true\n}\n')?.buildRegistered).toBe(true);
+    expect(parseBuildOutcome('{"build_registered":true}\ntrailing noise')).toBeUndefined();
+  });
+
+  it('drops malformed failure entries', () => {
+    expect(
+      parseBuildOutcome(
+        '{"build_registered":true,"sidecar_failures":[null,3,{"sidecar":"deps"},{"reason":"r"},{"sidecar":"deps","reason":"r"}]}',
+      )?.sidecarFailures,
+    ).toEqual([{ sidecar: 'deps', reason: 'r' }]);
+  });
+
+  it.each([
+    '',
+    'build-123',
+    '[]',
+    'null',
+    '5',
+    '{"build_registered":"true"}',
+    '{}',
+  ])('is undefined for %j', (stdout) => {
+    expect(parseBuildOutcome(stdout)).toBeUndefined();
   });
 });

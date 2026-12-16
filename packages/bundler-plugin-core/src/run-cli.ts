@@ -95,12 +95,59 @@ export class BugseeCliError extends Error {
  * the exit code cannot tell them apart. What it does print, on stderr, is the `build registered` line, and only
  * after the POST succeeded: so its presence proves the build exists and the failure was a sidecar's. Its absence
  * proves nothing (the log level can be changed), which falls back to "the registration failed". One place for
- * every sidecar (timings, dependencies). Log text is not a contract: a structured outcome (a distinct exit code
- * or a JSON result) is requested in https://github.com/bugsee/bugsee-cli/issues/110, and this parse should be
- * replaced by it. Fail-safe by construction: no line means "the registration failed", as before.
+ * every sidecar (timings, dependencies). Log text is not a contract: it is only the FALLBACK for a bugsee-cli
+ * that predates `upload build --json` (parseBuildOutcome below, bugsee-cli#110), which is the structured
+ * outcome. Fail-safe by construction: no line means "the registration failed", as before.
  */
 export function failedAfterRegistration(error: unknown): boolean {
   return error instanceof BugseeCliError && /\bbuild registered\b/.test(error.stderr);
+}
+
+/** The structured outcome of `bugsee-cli upload build --json` (one JSON object on stdout). */
+export interface BuildOutcome {
+  buildRegistered: boolean;
+  buildId?: string;
+  dryRun: boolean;
+  /** Optional uploads (deps / timings) that failed AFTER a successful registration; the CLI still exits 0. */
+  sidecarFailures: { sidecar: string; reason: string }[];
+}
+
+/**
+ * Parse the `--json` stdout of `bugsee-cli upload build`. `undefined` when stdout is not that object (an older
+ * CLI, empty output, anything else): the caller then falls back to the exit code, as before. Never throws.
+ */
+export function parseBuildOutcome(stdout: string): BuildOutcome | undefined {
+  // The whole of stdout, else its last non-empty line: a launcher or banner may print before the CLI's object.
+  const lines = stdout.trim().split('\n');
+  let value: unknown;
+  for (const candidate of [stdout.trim(), lines[lines.length - 1] as string]) {
+    try {
+      value = JSON.parse(candidate);
+      break;
+    } catch {
+      // try the next candidate
+    }
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const o = value as Record<string, unknown>;
+  if (typeof o.build_registered !== 'boolean') {
+    return undefined;
+  }
+  const failures = Array.isArray(o.sidecar_failures) ? o.sidecar_failures : [];
+  return {
+    buildRegistered: o.build_registered,
+    ...(typeof o.build_id === 'string' ? { buildId: o.build_id } : {}),
+    dryRun: o.dry_run === true,
+    sidecarFailures: failures.flatMap((f: unknown) => {
+      if (typeof f !== 'object' || f === null) {
+        return [];
+      }
+      const { sidecar, reason } = f as Record<string, unknown>;
+      return typeof sidecar === 'string' && typeof reason === 'string' ? [{ sidecar, reason }] : [];
+    }),
+  };
 }
 
 /** The slice of `@bugsee/cli`'s programmatic entry this module uses. */

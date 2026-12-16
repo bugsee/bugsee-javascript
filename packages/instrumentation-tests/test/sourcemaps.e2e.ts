@@ -178,7 +178,8 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
     const register = lines[3] as (typeof lines)[number];
     // Register-only: no artefact, and nothing but the payload file on argv.
     expect(register.argv.slice(2, 3)).toEqual(['--payload-json']);
-    expect(register.argv).toHaveLength(4);
+    expect(register.argv[4]).toBe('--json');
+    expect(register.argv).toHaveLength(5);
     expect(register.token).toBe('e2e-tok');
     expect(register.endpoint).toBe('https://api.e2e.test');
 

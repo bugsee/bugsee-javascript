@@ -33,7 +33,14 @@ import {
   collectBuildDependencies as defaultCollectBuildDependencies,
 } from './deps';
 import type { RunFn } from './orchestrate';
-import { BugseeCliError, type EnvRecord, failedAfterRegistration, runBugseeCli } from './run-cli';
+import {
+  BugseeCliError,
+  type EnvRecord,
+  failedAfterRegistration,
+  parseBuildOutcome,
+  runBugseeCli,
+  type SpawnResult,
+} from './run-cli';
 import {
   type Baseline,
   type BaselineLookup,
@@ -496,22 +503,59 @@ export async function registerJsBuild(
 
     const run = options.run ?? runBugseeCli;
     const cli = { token: options.appToken, endpoint: options.endpoint };
-    const attempt = (sidecars: string[]): Promise<unknown> =>
+    const runBuild = (sidecars: string[], json: boolean): Promise<SpawnResult> =>
       run(
         [
           'upload',
           'build',
           '--payload-json',
           payloadPath,
+          // The structured outcome (bugsee-cli#110). Before the sidecars, so an older CLI names THIS flag first.
+          ...(json ? ['--json'] : []),
           ...(dryRun ? ['--dry-run'] : []),
           ...sidecars,
         ],
         {
           ...cli,
-          // A sidecar can fail after the build registered; the registration line is how that is told (run-cli.ts).
+          // The fallback for a CLI without --json: a sidecar can fail after the build registered, and the
+          // registration line is how that is told (run-cli.ts).
           ...(sidecars.length > 0 ? { logRegistration: true } : {}),
         },
       );
+    // Learned once per registration: an older CLI rejects --json every time, so do not pay a doomed spawn again.
+    let jsonSupported = true;
+    const attempt = async (sidecars: string[]): Promise<void> => {
+      if (!jsonSupported) {
+        await runBuild(sidecars, false);
+        return;
+      }
+      let result: SpawnResult;
+      try {
+        result = await runBuild(sidecars, true);
+      } catch (error) {
+        // A bugsee-cli older than `--json` rejects the argument (clap, on stderr) BEFORE registering anything, so
+        // asking again without it is safe; the exit code and the registration line decide, as they used to.
+        if (error instanceof BugseeCliError && /unexpected argument.*--json/i.test(error.stderr)) {
+          jsonSupported = false;
+          await runBuild(sidecars, false);
+          return;
+        }
+        throw error;
+      }
+      const outcome = parseBuildOutcome(result.stdout);
+      if (outcome === undefined) {
+        return; // not the structured object: exit 0 means registered, as before
+      }
+      if (!outcome.buildRegistered && !outcome.dryRun && !dryRun) {
+        throw new Error('bugsee-cli exited 0 but reported build_registered: false');
+      }
+      // The build IS registered. Optional uploads that failed are a warning, never a failed build, never a retry.
+      for (const failure of outcome.sidecarFailures) {
+        notice(
+          `the build was registered, but its ${failure.sidecar} upload failed (${failure.reason}); the build has no ${failure.sidecar} detail.`,
+        );
+      }
+    };
     /** The build IS registered; only an optional sidecar failed: a notice, never a failed registration, never retried. */
     const sidecarFailed = (error: unknown, what: string): void => {
       const reason = (error as BugseeCliError).stderr.trim().split('\n').slice(-3).join(' | ');

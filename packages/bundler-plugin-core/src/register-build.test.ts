@@ -187,6 +187,174 @@ describe('registerJsBuild', () => {
     expect(result).toMatchObject({ registered: true, dryRun: false });
   });
 
+  describe('the structured outcome (bugsee-cli upload build --json, #445)', () => {
+    const jsonRun = (stdout: string): RegisterJsBuildOptions['run'] =>
+      vi.fn(async (args: string[]) => {
+        if (args[0] === 'build-env') {
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        return { code: 0, stdout, stderr: '' };
+      });
+    const upload = (run: RegisterJsBuildOptions['run']): string[][] =>
+      (run as ReturnType<typeof vi.fn>).mock.calls
+        .map((c) => c[0] as string[])
+        .filter((a) => a[0] === 'upload');
+
+    it('asks for --json, right after the payload argument', async () => {
+      await registerJsBuild(base());
+      expect(calls[0]?.args.slice(0, 5)).toEqual([
+        'upload',
+        'build',
+        '--payload-json',
+        expect.any(String),
+        '--json',
+      ]);
+    });
+
+    it('build_registered: true is a registered build, with no notice', async () => {
+      const notices: string[] = [];
+      const result = await registerJsBuild(
+        base({
+          run: jsonRun(
+            '{"build_registered":true,"build_id":"b1","sidecar_failures":[],"dry_run":false}',
+          ),
+          onNotice: (m) => notices.push(m),
+        }),
+      );
+      expect(result).toMatchObject({ registered: true, dryRun: false });
+      expect(notices).toEqual([]);
+    });
+
+    it('sidecar_failures are a warning per sidecar: still registered, never retried, even with failOnError', async () => {
+      const notices: string[] = [];
+      const onError = vi.fn();
+      const run = jsonRun(
+        '{"build_registered":true,"build_id":"b1","sidecar_failures":[{"sidecar":"timings","reason":"503"},{"sidecar":"dependencies","reason":"boom"}],"dry_run":false}',
+      );
+      const result = await registerJsBuild(
+        base({
+          run,
+          timings: phases,
+          failOnError: true,
+          onError,
+          onNotice: (m) => notices.push(m),
+        }),
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(onError).not.toHaveBeenCalled();
+      expect(upload(run)).toHaveLength(1);
+      expect(notices).toHaveLength(2);
+      expect(notices[0]).toMatch(/registered, but its timings upload failed \(503\)/);
+      expect(notices[1]).toMatch(/registered, but its dependencies upload failed \(boom\)/);
+    });
+
+    it('exit 0 with build_registered: false is a failed registration', async () => {
+      const onError = vi.fn();
+      const result = await registerJsBuild(
+        base({ run: jsonRun('{"build_registered":false,"dry_run":false}'), onError }),
+      );
+      expect(result).toEqual({ registered: false, reason: 'failed' });
+      expect(String(onError.mock.calls[0]?.[0])).toMatch(/build_registered: false/);
+    });
+
+    it('a dry run reporting build_registered: false is a successful dry run', async () => {
+      const result = await registerJsBuild(
+        base({ run: jsonRun('{"build_registered":false,"dry_run":true}'), dryRun: true }),
+      );
+      expect(result).toMatchObject({ registered: true, dryRun: true });
+    });
+
+    it('a dry run we asked for is exempt even when the CLI does not echo dry_run', async () => {
+      const result = await registerJsBuild(
+        base({ run: jsonRun('{"build_registered":false}'), dryRun: true }),
+      );
+      expect(result).toMatchObject({ registered: true, dryRun: true });
+    });
+
+    it('stdout that is not the object (an unrelated line) falls back to the exit code', async () => {
+      const result = await registerJsBuild(base({ run: jsonRun('build-123\n') }));
+      expect(result).toMatchObject({ registered: true });
+    });
+
+    it('a CLI without --json: asked again without it, once, and the legacy registration line still decides', async () => {
+      const notices: string[] = [];
+      const seen: string[][] = [];
+      const run: RegisterJsBuildOptions['run'] = async (args) => {
+        if (args[0] === 'build-env') {
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        seen.push(args);
+        if (args.includes('--json')) {
+          throw new BugseeCliError('x', 2, "error: unexpected argument '--json' found");
+        }
+        throw new BugseeCliError('x', 20, 'INFO build registered id=1\nERROR PUT failed: 503');
+      };
+      const result = await registerJsBuild(
+        base({ run, timings: phases, onNotice: (m) => notices.push(m) }),
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(seen.map((a) => a.includes('--json'))).toEqual([true, false]);
+      expect(seen[1]).toContain('--timings');
+      expect(seen[1]).toEqual(seen[0]?.filter((a) => a !== '--json'));
+      expect(notices[0]).toMatch(/sidecar upload failed/);
+    });
+
+    it('a CLI without --json succeeding plainly registers', async () => {
+      const run: RegisterJsBuildOptions['run'] = async (args) => {
+        if (args.includes('--json')) {
+          throw new BugseeCliError('x', 2, "error: unexpected argument '--json' found");
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      };
+      expect(await registerJsBuild(base({ run }))).toMatchObject({ registered: true });
+    });
+
+    it('a CLI that rejects both --json and --deps: --json is probed once, the list is dropped, nothing registers twice', async () => {
+      const seen: string[][] = [];
+      const run: RegisterJsBuildOptions['run'] = async (args) => {
+        if (args[0] === 'build-env') {
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        seen.push(args);
+        const bad = args.includes('--json') ? '--json' : args.includes('--deps') ? '--deps' : '';
+        if (bad !== '') {
+          throw new BugseeCliError('x', 2, `error: unexpected argument '${bad}' found`);
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      };
+      const result = await registerJsBuild(
+        base({
+          run,
+          onNotice: () => undefined,
+          dependencies: { enabled: true, scope: 'prod', maxCount: 10 } as never,
+          collectDependencies: async () =>
+            ({
+              collected: true,
+              payload: { summary: { count: 1 }, sidecar: { deps: [] } },
+            }) as never,
+        }),
+      );
+      expect(result).toMatchObject({ registered: true });
+      expect(seen.map((a) => [a.includes('--json'), a.includes('--deps')])).toEqual([
+        [true, true],
+        [false, true],
+        [false, false],
+      ]);
+    });
+
+    it('any other failure with --json is a failed registration, not retried', async () => {
+      const run = vi.fn(async (args: string[]) => {
+        if (args[0] === 'build-env') {
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        throw new BugseeCliError('x', 20, 'ERROR 503');
+      });
+      const result = await registerJsBuild(base({ run, onError: () => undefined }));
+      expect(result).toEqual({ registered: false, reason: 'failed' });
+      expect(upload(run)).toHaveLength(1);
+    });
+  });
+
   describe('artifact_size', () => {
     it('sends the measured size', async () => {
       const measure = vi.fn(async () => 1234);
@@ -584,7 +752,7 @@ describe('registerJsBuild', () => {
         payload: { payload: Record<string, unknown>; deps: unknown };
       };
       expect(args.slice(0, 4)).toEqual(['upload', 'build', '--payload-json', expect.any(String)]);
-      expect(args[4]).toBe('--deps');
+      expect(args[5]).toBe('--deps');
       expect(payload.deps).toEqual(sidecar);
       expect(payload.payload.dependencies_summary).toEqual(summary);
       expect(payload.payload.format).toBe('js');
