@@ -62,6 +62,70 @@ describe('parseNpmLockfile', () => {
       ]);
     });
 
+    it('a registry serving tarballs outside /-/ is registry; a declared URL with integrity stays a file', () => {
+      const parsed = parseNpmLockfile(
+        v3({
+          '': {
+            name: 'root',
+            dependencies: { gh: '^1.2.0', url: 'https://cdn.example.com/url-1.0.0.tgz' },
+          },
+          'node_modules/holder': {
+            version: '1.0.0',
+            resolved: 'https://registry.npmjs.org/holder/-/holder-1.0.0.tgz',
+            optionalDependencies: { opt: 'https://cdn.example.com/opt-1.0.0.tgz' },
+            peerDependencies: { peer: 'https://cdn.example.com/peer-1.0.0.tgz' },
+            devDependencies: { dev: 'https://cdn.example.com/dev-1.0.0.tgz' },
+            dependencies: { gh: 'https://cdn.example.com/gh-1.2.0.tgz' },
+          },
+          'node_modules/gh': {
+            version: '1.2.0',
+            resolved: 'https://npm.pkg.github.com/download/@acme/gh/1.2.0/abc',
+            integrity: 'sha512-x',
+          },
+          'node_modules/opt': {
+            version: '1.0.0',
+            resolved: 'https://cdn.example.com/opt-1.0.0.tgz',
+            integrity: 'sha512-z',
+          },
+          'node_modules/peer': {
+            version: '1.0.0',
+            resolved: 'https://cdn.example.com/peer-1.0.0.tgz',
+            integrity: 'sha512-z',
+          },
+          'node_modules/dev': {
+            version: '1.0.0',
+            resolved: 'https://cdn.example.com/dev-1.0.0.tgz',
+            integrity: 'sha512-z',
+          },
+          'node_modules/holder/node_modules/gh': {
+            version: '1.2.0',
+            resolved: 'https://cdn.example.com/gh-1.2.0.tgz',
+            integrity: 'sha512-n',
+          },
+          'node_modules/url': {
+            version: '1.0.0',
+            resolved: 'https://cdn.example.com/url-1.0.0.tgz',
+            integrity: 'sha512-y',
+          },
+        }),
+      );
+      const at = (n: string) => parsed.nodes.get(parsed.resolveDirect('', n, '') as string);
+      for (const n of ['opt', 'peer', 'dev']) {
+        expect(at(n)).toMatchObject({ kind: 'file' });
+      }
+      expect(at('gh')).toMatchObject({ kind: 'registry', version: '1.2.0' });
+      // the nested copy `holder` declared as a URL is a file; the root `gh` (a registry download) is not affected
+      const nested = parsed.nodes.get(
+        parsed.resolveDirect('node_modules/holder', 'gh', '') as string,
+      );
+      expect(nested).toMatchObject({ kind: 'file', url: 'https://cdn.example.com/gh-1.2.0.tgz' });
+      expect(at('gh')).not.toHaveProperty('url');
+      expect(at('url')).toMatchObject({
+        kind: 'file',
+        url: 'https://cdn.example.com/url-1.0.0.tgz',
+      });
+    });
+
     it('classifies registry, aliased, git, file, tarball and linked entries', () => {
       const parsed = parseNpmLockfile(
         v3({
