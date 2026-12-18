@@ -99,6 +99,21 @@ describe('runCliSizeCheck', () => {
     expect(args).not.toContain('--fail-on-error');
   });
 
+  it('sends a percent below the CLI resolution (1e-12) as off, keeping the other gates alive', async () => {
+    const run = ok(verdictDoc());
+    await runCliSizeCheck(
+      run,
+      input({ thresholds: { warningPercent: 1e-13, failPercent: 1e-12 } }),
+    );
+    const args = (run as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string[];
+    expect(args.slice(args.indexOf('--warning-pct'), args.indexOf('--warning-bytes'))).toEqual([
+      '--warning-pct',
+      '0',
+      '--fail-pct',
+      '1e-12',
+    ]);
+  });
+
   it('omits a blank build configuration and asks for --fail-on-error when told to', async () => {
     const run = ok(verdictDoc());
     await runCliSizeCheck(run, input({ buildConfiguration: '', failOnError: true }));

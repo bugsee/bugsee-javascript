@@ -240,7 +240,7 @@ single deliberate difference from mobile: `failOnError: true` turns an unreachab
 option already means "stop me when Bugsee cannot be reached". `@bugsee/nextjs` and `@bugsee/nuxt` rethrow a FAIL even though they otherwise contain upload errors. *Known limitations:* a re-run of a build that FAILED does not find its first attempt as its own baseline, because `exclude_uuid` names it (the uuid is derived from the debug ids, or from package/version/build/configuration when there are none, so with debug ids it matches only while the output is unchanged), and — inherited from D5 — a build that registers several outputs of one package in one lineup compares later outputs against the earlier one's size; set `registerBuild: false` on all but one output. `@bugsee/nextjs` `silent: true` also hides WARN lines. On Next **webpack with `productionBrowserSourceMaps: false`** the registration is deferred from the server compilation to Next's post-build hook (`ensureWebpackBuildRegistered`), which measures the finished `.next/static` like Turbopack, so the gate runs there too; that hook registration carries no build timings, names webpack by the Next version, and measures the whole of `.next/static` (so with `cleanDistDir: false` files left by earlier builds are counted, as on Turbopack); only a Next without that hook (< 15.4) still registers from the server compilation and skips the gate (`size check skipped: no output was measured`). *Known limitation (superseded by D8a, #438):* only the fallback for an old CLI is a direct `fetch` (no `HTTP_PROXY` support, no retry).
 
 **D8a — the check runs through the CLI (#438, bugsee-cli >= 0.10.0).** The plugin no longer queries the baseline itself:
-before registering it runs `bugsee-cli build size-check --package-id <id> --format js [--build-configuration <cfg>]
+before registering it runs `bugsee-cli build size-check --package-id=<id> --format js [--build-configuration=<cfg>]
 --artifact-size <bytes> --exclude-uuid <the uuid about to be registered> --warning-pct/--fail-pct/--warning-bytes/--fail-bytes
 [--fail-on-error] --json` and reads the verdict from stdout (`pass|warn|fail|skipped`, `reason`, `message`, `delta_bytes`,
 `delta_pct`, `triggered_by`), so the lookup rides the CLI's HTTP stack (proxy variables, OS trust store, retries) and the
@@ -257,7 +257,7 @@ the verdict is the CLI's, but the message is re-worded by the plugin's own evalu
 CLI prints percents at one decimal: a 0.27% gate would read 0.3%); a baseline answer the server gave but the CLI could not
 use is exit 30, so under `failOnError` it now stops the build (the direct path contained it as "malformed"); a baseline with
 no usable `artifact_size` is `baseline_has_no_size` (silent, like a first build); an artifact of 0 bytes is skipped
-(`no-artifact-size`; the CLI rejects it with exit 20); exit 20 / an unreadable answer are a contained skip even under `failOnError`.
+(`no-artifact-size`; the CLI rejects it with exit 20); a percent gate below 1e-12 is sent as off (the CLI would refuse it with exit 20 and drop the other gates); exit 20 / an unreadable answer are a contained skip even under `failOnError`.
 
 **D6 — the sidecars come later** (`timings.json`: built, §7). `dependencies.json` from a lockfile and `timings.json` from bundler
 phases are additive (the CLI's `--deps` / `--timings` flags on `upload build`; `--sidecar NAME=PATH` exists only on `upload build-info`, which makes its own registration), and neither is needed for a build to exist.

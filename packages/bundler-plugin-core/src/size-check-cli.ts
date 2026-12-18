@@ -21,6 +21,9 @@ import {
 /** Upper bound for one CLI size check: the CLI documents ~4 minutes for a hung host (2 attempts, 120 s each). */
 const TIMEOUT_MS = 300_000;
 
+/** The smallest percent gate bugsee-cli can represent (`MIN_PCT`). */
+const MIN_PERCENT = 1e-12;
+
 /** Largest byte threshold sent: well above any artifact, and exactly representable (the CLI parses an i64). */
 const MAX_BYTES = Number.MAX_SAFE_INTEGER;
 
@@ -81,7 +84,8 @@ function lastLine(stderr: string, appToken: string): string {
 /** A gate that is off is sent as `0`, which the CLI reads as disabled: it must not fall back to its own env var. */
 function flags(thresholds: SizeCheckThresholds): string[] {
   const pct = (value: number | undefined): string =>
-    value !== undefined && Number.isFinite(value) && value > 0 ? String(value) : '0';
+    // Below 1e-12 percent the CLI refuses the flag (exit 20) and would drop the other gates with it: off, as its env var is.
+    value !== undefined && Number.isFinite(value) && value >= MIN_PERCENT ? String(value) : '0';
   const bytes = (value: number | undefined): string =>
     value !== undefined && Number.isFinite(value) && value > 0
       ? String(Math.min(Math.ceil(value), MAX_BYTES))
