@@ -201,6 +201,15 @@ export function isGitSpec(spec: string): boolean {
     /^https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/#?]+\/[^/#?]+\/?(?:[#?]|$)/i.test(
       spec,
     ) ||
+    // GitLab nests repositories in subgroups (`gitlab.com/g/sub/r`): two or more segments, but never a `/-/` page
+    // (archive, raw file) nor a tarball / zip download
+    /^https?:\/\/(?:www\.)?gitlab\.com\/(?!(?:[^/#?]+\/)*-(?:[/#?]|$))(?![^#?]*\.(?:tgz|tar|tar\.gz|zip)(?:[#?]|$))[^/#?]+(?:\/[^/#?]+)+\/?(?:[#?]|$)/i.test(
+      spec,
+    ) ||
+    // a codeload tarball of ONE commit (`/tar.gz/<40 hex>`) is that commit of a GitHub repository
+    /^https?:\/\/codeload\.github\.com\/[^/#?]+\/[^/#?]+\/tar\.gz\/[0-9a-f]{40}(?:[#?]|$)/i.test(
+      spec,
+    ) ||
     // `owner/repo#ref`: npm's shorthand. A scoped name (`@a/b`) is a package name, not a repository.
     /^[\w.-]+\/[\w.-]+(?:#.*)?$/.test(spec)
   );

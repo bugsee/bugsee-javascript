@@ -120,6 +120,7 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
                 parseYarnCatalogs(
                   await readFile(join(lock.dir, '.yarnrc.yml'), 'utf8').catch(() => ''),
                 ),
+                rootManifest.resolutions,
               )
             : parseYarnClassicLockfile(text, await workspaces());
           break;

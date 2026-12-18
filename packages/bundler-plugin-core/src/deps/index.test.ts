@@ -307,6 +307,32 @@ describe('collectBuildDependencies', () => {
     ).toBe('npm');
   });
 
+  it('Yarn Berry: the root package.json `resolutions` scope a dependent to its own locator', async () => {
+    const dir = await copyFixture('yarn4-single', 'berry-scoped');
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'app',
+        dependencies: { send: '0.18.0' },
+        resolutions: { 'send/debug': '4.3.4' },
+      }),
+    );
+    const entry = (name: string, version: string, deps = '') =>
+      `"${name}@npm:${version}":\n  version: ${version}\n  resolution: "${name}@npm:${version}"\n${deps}  languageName: node\n  linkType: hard\n\n`;
+    await writeFile(
+      join(dir, 'yarn.lock'),
+      `__metadata:\n  version: 8\n\n"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n  dependencies:\n    send: "npm:0.18.0"\n  languageName: unknown\n  linkType: soft\n\n` +
+        entry('debug', '2.6.9') +
+        entry('debug', '4.3.4') +
+        entry('send', '0.18.0', '  dependencies:\n    debug: "npm:2.6.9"\n'),
+    );
+    const result = await collectBuildDependencies({ ...base, from: dir });
+    expect(
+      result.collected &&
+        result.payload.sidecar.dependencies.map((e) => `${e.name}@${e.version}`).sort(),
+    ).toEqual(['debug@4.3.4', 'send@0.18.0']);
+  });
+
   it('honours the packageManager field when two lockfiles are present', async () => {
     const dir = await copyFixture('npm11-single', 'two-locks');
     await cp(join(FIXTURES, 'yarn1-single/yarn.lock'), join(dir, 'yarn.lock'));

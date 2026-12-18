@@ -137,6 +137,7 @@ export function parseYarnBerryLockfile(
   text: string,
   workspaces: readonly WorkspacePackage[] = [],
   catalogs: YarnCatalogs = { default: {}, named: {} },
+  resolutions: unknown = {},
 ): ParsedLockfile {
   let doc: unknown;
   try {
@@ -210,6 +211,20 @@ export function parseYarnBerryLockfile(
     overridable: boolean,
     declaredBy?: string, // the locator (a node key) of the package whose manifest declared it
   ): string | undefined => {
+    // A path-scoped `resolutions` entry (`send/debug`, `**/send/debug`) overrides what the dependent recorded
+    const table = isRec(resolutions) ? resolutions : {};
+    const parent = declaredBy === undefined ? undefined : nodes.get(declaredBy)?.name;
+    const pathScoped =
+      parent === undefined
+        ? undefined
+        : (table[`${parent}/${name}`] ?? table[`**/${parent}/${name}`]);
+    if (typeof pathScoped === 'string') {
+      const hit =
+        byDescriptor.get(`${name}@${pathScoped}`) ?? byDescriptor.get(`${name}@npm:${pathScoped}`);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
     // `catalog:` / `catalog:<name>` stands for the range the project's catalog gives the package
     let range = declared;
     if (declared.startsWith('catalog:')) {

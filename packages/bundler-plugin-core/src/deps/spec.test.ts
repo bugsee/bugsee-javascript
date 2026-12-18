@@ -376,6 +376,13 @@ describe('isGitSpec', () => {
     'https://gitlab.com/a/b/#main',
     'https://www.github.com/a/b?x=1',
     'https://bitbucket.org/a/b#v1',
+    // GitLab nests repositories in subgroups: any number of path segments
+    'https://gitlab.com/g/sub/r#v1',
+    'https://gitlab.com/g/sub/deeper/r/',
+    'https://www.gitlab.com/g/sub/r?x=1',
+    // a codeload tarball of one commit is that commit of a git repository
+    'https://codeload.github.com/o/r/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    'https://codeload.github.com/o/r/tar.gz/4DCFFF4ED9E36AD761A1A24D3899C832382D7254#x',
   ])('%s is git', (spec) => expect(isGitSpec(spec)).toBe(true));
   it.each([
     '^1.0.0',
@@ -386,6 +393,14 @@ describe('isGitSpec', () => {
     'https://x.com/y.tgz',
     'https://github.com/a/b/archive/v1.tar.gz',
     'https://github.com/a',
+    'https://gitlab.com/g/sub/r/-/archive/main/r-main.tar.gz',
+    'https://gitlab.com/g/sub/r/-/raw/main/x',
+    'https://gitlab.com/g/sub/r/repository/archive.tar.gz?ref=main',
+    'https://gitlab.com/g/sub/r/download.zip',
+    'https://gitlab.com/g',
+    'https://codeload.github.com/o/r/tar.gz/main',
+    'https://codeload.github.com/o/r/zip/4dcfff4ed9e36ad761a1a24d3899c832382d7254',
+    'https://codeload.github.com/o/r/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254/x',
     'workspace:*',
     '',
   ])('%s is not git', (spec) => expect(isGitSpec(spec)).toBe(false));
@@ -417,6 +432,17 @@ describe('classifySource', () => {
     expect(classifySource('https://u:p@x.com/a.tgz')).toEqual({
       kind: 'file',
       url: 'https://u:p@x.com/a.tgz',
+    });
+  });
+  it('a codeload tarball written as the spec is a git source, not a file', () => {
+    const url = 'https://codeload.github.com/o/r/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254';
+    expect(classifySource(url)).toEqual({ kind: 'git', url });
+    expect(classifyResolved(url)).toEqual({ kind: 'git', url });
+  });
+  it('a GitLab subgroup repository page is a git source', () => {
+    expect(classifySource('https://gitlab.com/g/sub/r#v1')).toEqual({
+      kind: 'git',
+      url: 'https://gitlab.com/g/sub/r#v1',
     });
   });
   it('a registry range is not a source', () => {
@@ -468,7 +494,7 @@ describe('classifyResolved with registry evidence', () => {
   it('a git commit tarball, a file: URL and a git URL are never registry downloads', () => {
     const sha = 'a'.repeat(40);
     const codeload = `https://codeload.github.com/o/r/tar.gz/${sha}`;
-    expect(classifyResolved(codeload, ok)?.kind).toBe('file');
+    expect(classifyResolved(codeload, ok)?.kind).toBe('git');
     // Yarn 1's trailing `#<sha1>` checksum is not a git commit
     expect(classifyResolved(`${gh}#${sha}`, ok)).toBeUndefined();
     // an explicit commit pin in the fragment is still a pin
