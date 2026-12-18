@@ -150,8 +150,9 @@ export function gitCommit(raw: string): string | undefined {
   const value = raw.trim();
   return (
     /#(?:[^#]*&)?commit=([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
-    /#([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
+    // the path pin comes before a trailing `#<hex>`: Yarn 1 ends `/tar.gz/<commit>` with a `#<sha1>` CHECKSUM
     /\/tar\.gz\/([0-9a-f]{40})(?:[/?#]|$)/i.exec(value)?.[1] ??
+    /#([0-9a-f]{7,40})$/i.exec(value)?.[1] ??
     /[?&](?:sha|ref)=([0-9a-f]{40})(?:[&#]|$)/i.exec(value)?.[1] ??
     /\/(?:get|archive)\/([0-9a-f]{40})\.tar\.gz(?:[?#]|$)/i.exec(value)?.[1]
   );
@@ -199,6 +200,17 @@ export function isGitSpec(spec: string): boolean {
     /^https?:\/\/[^#?]*\.git(?:[#?]|$)/i.test(spec) ||
     // a repository page on a known host (`https://github.com/o/r#1.0.2`), not a file inside one
     /^https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/#?]+\/[^/#?]+\/?(?:[#?]|$)/i.test(
+      spec,
+    ) ||
+    // GitLab nests repositories in subgroups (`gitlab.com/g/sub/r`): two or more segments, but never a `/-/` page,
+    // nor a legacy sub-route (blob, raw, tree, repository, builds, uploads, archive) WITH a path after it (a project
+    // may be NAMED `archive`; a subgroup of that name followed by a project is indistinguishable from a route),
+    // nor a tarball / zip download
+    /^https?:\/\/(?:www\.)?gitlab\.com\/(?!api\/)(?![^/#?]+\/[^/#?]+\/(?:[^/#?]+\/)*(?:-|blob|raw|tree|repository|builds|uploads|archive|commit|commits)\/[^/#?])(?![^#?]*\.(?:tgz|tar|tar\.gz|zip)(?:[#?]|$))[^/#?]+(?:\/[^/#?]+)+\/?(?:[#?]|$)/i.test(
+      spec,
+    ) ||
+    // a codeload tarball of ONE commit (`/tar.gz/<40 hex>`) is that commit of a GitHub repository
+    /^https?:\/\/codeload\.github\.com\/[^/#?]+\/[^/#?]+\/tar\.gz\/[0-9a-f]{40}(?:[#?]|$)/i.test(
       spec,
     ) ||
     // `owner/repo#ref`: npm's shorthand. A scoped name (`@a/b`) is a package name, not a repository.

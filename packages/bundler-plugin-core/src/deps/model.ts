@@ -58,6 +58,8 @@ export interface Manifest {
   peerDependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   workspaces?: unknown;
+  /** Yarn: `{ "name" | "parent/name": range }`; untrusted. */
+  resolutions?: unknown;
 }
 
 export interface ParsedLockfile {

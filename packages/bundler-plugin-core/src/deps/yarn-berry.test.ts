@@ -189,6 +189,216 @@ describe('parseYarnBerryLockfile', () => {
     expect(at('a', 'npm:^1.0.0', 'packages/unknown')).toMatchObject({ name: 'a' });
   });
 
+  describe('path-scoped `resolutions` pick the locator of the dependent they apply to', () => {
+    const lock = `__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    express: "npm:4.19.2"
+    send: "npm:0.18.0"
+  languageName: unknown
+  linkType: soft
+
+"debug@npm:2.6.9":
+  version: 2.6.9
+  resolution: "debug@npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"debug@npm:4.3.4":
+  version: 4.3.4
+  resolution: "debug@npm:4.3.4"
+  dependencies:
+    ms: "npm:2.1.2"
+  languageName: node
+  linkType: hard
+
+"express@npm:4.19.2":
+  version: 4.19.2
+  resolution: "express@npm:4.19.2"
+  dependencies:
+    debug: "npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"ms@npm:2.1.2":
+  version: 2.1.2
+  resolution: "ms@npm:2.1.2"
+  languageName: node
+  linkType: hard
+
+"ms@npm:2.1.3":
+  version: 2.1.3
+  resolution: "ms@npm:2.1.3"
+  languageName: node
+  linkType: hard
+
+"humanize-ms@npm:1.2.1":
+  version: 1.2.1
+  resolution: "humanize-ms@npm:1.2.1"
+  languageName: node
+  linkType: hard
+
+"send@npm:0.18.0":
+  version: 0.18.0
+  resolution: "send@npm:0.18.0"
+  dependencies:
+    debug: "npm:2.6.9"
+  languageName: node
+  linkType: hard
+`;
+    const versionsOf = (
+      parsed: ReturnType<typeof parseYarnBerryLockfile>,
+      from: string,
+      range: string,
+    ) =>
+      (parsed.nodes.get(parsed.resolveDirect('', from, range) as string)?.edges ?? []).map(
+        (e) => parsed.nodes.get(e.target)?.version,
+      );
+
+    it('send/debug moves only send; express keeps the descriptor it asked for', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'send/debug': '4.3.4' });
+      expect(versionsOf(parsed, 'send', 'npm:0.18.0')).toEqual(['4.3.4']);
+      expect(versionsOf(parsed, 'express', 'npm:4.19.2')).toEqual(['2.6.9']);
+    });
+
+    it('a resolution scoped to the workspace applies to resolveDirect as it does to its edges', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'app/debug': '4.3.4' });
+      const direct = parsed.resolveDirect('', 'send', 'npm:0.18.0');
+      expect(direct).toBeDefined();
+      const withDebug = lock.replace(
+        '    send: "npm:0.18.0"\n  languageName: unknown',
+        '    debug: "npm:2.6.9"\n    send: "npm:0.18.0"\n  languageName: unknown',
+      );
+      const p2 = parseYarnBerryLockfile(withDebug, [], undefined, { 'app/debug': '4.3.4' });
+      expect(p2.nodes.get(p2.resolveDirect('', 'debug', 'npm:2.6.9') as string)?.version).toBe(
+        '4.3.4',
+      );
+    });
+
+    it('a range the importer does not declare is not rewritten by a scoped resolution', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'app/debug': '4.3.4' });
+      expect(
+        parsed.nodes.get(parsed.resolveDirect('', 'debug', 'npm:2.6.9') as string)?.version,
+      ).toBe('2.6.9');
+    });
+
+    it("a relative file: resolution value is the root workspace's own, not another workspace's same spec", () => {
+      const text = `__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    send: "npm:0.18.0"
+  languageName: unknown
+  linkType: soft
+
+"other@workspace:packages/other":
+  version: 0.0.0-use.local
+  resolution: "other@workspace:packages/other"
+  languageName: unknown
+  linkType: soft
+
+"send@npm:0.18.0":
+  version: 0.18.0
+  resolution: "send@npm:0.18.0"
+  dependencies:
+    debug: "npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"debug@npm:2.6.9":
+  version: 2.6.9
+  resolution: "debug@npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"debug@file:./vendor/debug::locator=app%40workspace%3A.":
+  version: 9.0.0
+  resolution: "debug@file:./vendor/debug::locator=app%40workspace%3A."
+  languageName: node
+  linkType: hard
+
+"debug@file:./vendor/debug::locator=other%40workspace%3Apackages%2Fother":
+  version: 9.0.1
+  resolution: "debug@file:./vendor/debug::locator=other%40workspace%3Apackages%2Fother"
+  languageName: node
+  linkType: hard
+`;
+      const parsed = parseYarnBerryLockfile(text, [], undefined, {
+        'send/debug': 'file:./vendor/debug',
+      });
+      expect(versionsOf(parsed, 'send', 'npm:0.18.0')).toEqual(['9.0.0']);
+    });
+
+    it('the FIRST matching entry in manifest order wins, bare-name rules included', () => {
+      const first = parseYarnBerryLockfile(lock, [], undefined, {
+        debug: '2.6.9',
+        'send/debug': '4.3.4',
+      });
+      expect(versionsOf(first, 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
+      const later = parseYarnBerryLockfile(lock, [], undefined, {
+        'send/debug': '4.3.4',
+        debug: '2.6.9',
+      });
+      expect(versionsOf(later, 'send', 'npm:0.18.0')).toEqual(['4.3.4']);
+      expect(versionsOf(later, 'express', 'npm:4.19.2')).toEqual(['2.6.9']);
+    });
+
+    it('without the resolution the same lockfile links send to what it recorded', () => {
+      expect(versionsOf(parseYarnBerryLockfile(lock), 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
+    });
+
+    it('`**/send/debug` is the same scope; an entry of another parent or a deeper chain is not matched', () => {
+      expect(
+        versionsOf(
+          parseYarnBerryLockfile(lock, [], undefined, { '**/send/debug': '4.3.4' }),
+          'send',
+          'npm:0.18.0',
+        ),
+      ).toEqual(['4.3.4']);
+      expect(
+        versionsOf(
+          parseYarnBerryLockfile(lock, [], undefined, { 'a/send/debug': '4.3.4' }),
+          'send',
+          'npm:0.18.0',
+        ),
+      ).toEqual(['2.6.9']);
+      expect(
+        versionsOf(
+          parseYarnBerryLockfile(lock, [], undefined, { 'other/debug': '4.3.4' }),
+          'send',
+          'npm:0.18.0',
+        ),
+      ).toEqual(['2.6.9']);
+    });
+
+    it('an alias target resolves by the descriptor name, not by the real package name', () => {
+      // Berry keys an alias by the descriptor (`debug@npm:humanize-ms@1.2.1`) and locates it by the real package
+      const aliased = lock.replace('"humanize-ms@npm:1.2.1":', '"debug@npm:humanize-ms@1.2.1":');
+      const parsed = parseYarnBerryLockfile(aliased, [], undefined, {
+        'send/debug': 'npm:humanize-ms@1.2.1',
+      });
+      const send = parsed.nodes.get(parsed.resolveDirect('', 'send', 'npm:0.18.0') as string);
+      expect(send?.edges.map((e) => parsed.nodes.get(e.target)?.name)).toEqual(['humanize-ms']);
+    });
+
+    it('a scope whose range is in no descriptor falls back to the ordinary lookup', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'send/debug': '9.9.9' });
+      expect(versionsOf(parsed, 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
+    });
+
+    it('a non-string resolution value is ignored', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'send/debug': 4 as never });
+      expect(versionsOf(parsed, 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
+    });
+  });
+
   it('a `resolutions` override still links the dependents that asked for another range', () => {
     const parsed = parseYarnBerryLockfile(`__metadata:
   version: 8

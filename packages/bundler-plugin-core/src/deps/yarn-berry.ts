@@ -137,6 +137,7 @@ export function parseYarnBerryLockfile(
   text: string,
   workspaces: readonly WorkspacePackage[] = [],
   catalogs: YarnCatalogs = { default: {}, named: {} },
+  resolutions: unknown = {},
 ): ParsedLockfile {
   let doc: unknown;
   try {
@@ -210,6 +211,35 @@ export function parseYarnBerryLockfile(
     overridable: boolean,
     declaredBy?: string, // the locator (a node key) of the package whose manifest declared it
   ): string | undefined => {
+    // A path-scoped `resolutions` entry (`send/debug`, `**/send/debug`) overrides what the dependent recorded
+    const table = isRec(resolutions) ? resolutions : {};
+    const parent = declaredBy === undefined ? undefined : nodes.get(declaredBy)?.name;
+    // Yarn applies the FIRST matching entry in manifest order, bare-name rules included
+    const applicable = new Set([
+      name,
+      `**/${name}`,
+      ...(parent === undefined ? [] : [`${parent}/${name}`, `**/${parent}/${name}`]),
+    ]);
+    const pathScoped = Object.keys(table)
+      .filter((pattern) => applicable.has(pattern))
+      .map((pattern) => table[pattern])[0];
+    if (overridable && typeof pathScoped === 'string') {
+      // `resolutions` live in the root manifest: a relative `file:` / `link:` value is qualified with the root
+      // workspace's locator, so another workspace declaring the same spec must not win
+      const root = workspaceDirs.get('');
+      const spellings = [`${name}@${pathScoped}`, `${name}@npm:${pathScoped}`];
+      const hit =
+        (root === undefined
+          ? undefined
+          : spellings
+              .map((d) => byScopedDescriptor.get(scoped(d, root)))
+              .find((key) => key !== undefined)) ??
+        byDescriptor.get(spellings[0] as string) ??
+        byDescriptor.get(spellings[1] as string);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
     // `catalog:` / `catalog:<name>` stands for the range the project's catalog gives the package
     let range = declared;
     if (declared.startsWith('catalog:')) {
