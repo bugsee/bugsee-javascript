@@ -505,8 +505,8 @@ importers:
   packages/bundler-plugin-core:
     dependencies:
       '@bugsee/cli':
-        specifier: ^0.9.0
-        version: 0.9.0
+        specifier: ^0.10.0
+        version: 0.10.0
       '@bugsee/core':
         specifier: workspace:*
         version: link:../core
@@ -2324,46 +2324,46 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@bugsee/cli-darwin-arm64@0.9.0':
-    resolution: {integrity: sha512-9vQKunidrJwKhc2vt3DQPP4I33CCwZz+CKv/HuVrnzpHC/7ya8zYMYqR8bBxBryWXehqPeiqqhmfxOnAk5L1OQ==}
+  '@bugsee/cli-darwin-arm64@0.10.0':
+    resolution: {integrity: sha512-Fvm+lOFvarvv7GD8eWkgHb1LSH2fxbNY2qMwFt//DeAd6jbwu+VNt0KYa/Oc+Hi0c3uYJDqibWpRIvmAoWweEA==}
     engines: {node: '>=14.18'}
     cpu: [arm64]
     os: [darwin]
 
-  '@bugsee/cli-darwin-x64@0.9.0':
-    resolution: {integrity: sha512-hEeDrDSBwcXG0pJ6PDfNFFhXVMlYpeLeaqVWJSFISxSkEW/i7n+eGXV4S6rgesbcR2LImq5IjfbK2aB95e0muA==}
+  '@bugsee/cli-darwin-x64@0.10.0':
+    resolution: {integrity: sha512-oubEagqbWHecqSj47QnzpSBb/iRe4VsQ+y2V2uUNImFZ1j3vkN600HdMzW/k2GkBNYQtHpJ1FyU6xzopH3ZVIw==}
     engines: {node: '>=14.18'}
     cpu: [x64]
     os: [darwin]
 
-  '@bugsee/cli-linux-arm64@0.9.0':
-    resolution: {integrity: sha512-ajdKJg8HwG20rh7jScVgw715xzDsEr0xCfL9kFTJhWfja/TTxHq4FzqHhnjkQ9ihGU7pcmra8VuY45tkYXM1Zg==}
+  '@bugsee/cli-linux-arm64@0.10.0':
+    resolution: {integrity: sha512-acKMF2eFqh0XRYTR5faYhdai0D+h4Z2HivKt87ffpcDxZr5vDeYenfwNUCaaOnfja7mHPPl0qp56JvwngIVH7Q==}
     engines: {node: '>=14.18'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@bugsee/cli-linux-x64@0.9.0':
-    resolution: {integrity: sha512-HgUbudf0WWRsXaTgjcvKO+A3RUZN9SmUfiYss9fEOSuAgQIbblKMSNsCv9dj2aKCDGu/iSB9qEdVzzW7wA1f0A==}
+  '@bugsee/cli-linux-x64@0.10.0':
+    resolution: {integrity: sha512-/zjLtURvI16Q6nFxlQmjDOHSnpUSRVS4Sk4ob8A+TgLbmLP/QhQXGIYnzstV6CbxcuUt9zAeLe3htajOrDBoQA==}
     engines: {node: '>=14.18'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@bugsee/cli-win32-arm64@0.9.0':
-    resolution: {integrity: sha512-16DKGkJqCpmBICXWmenLGRInCbAncSGvGZ5uVFipXTFhDLjaFdbxX+rOPs4Jzd+QBxttrIWJhtCpPOzIcAd9cg==}
+  '@bugsee/cli-win32-arm64@0.10.0':
+    resolution: {integrity: sha512-59+/lW/i6ty4L1gNxreB6ck1+GYOtbe4id4O1sE5sxP062h3RkvyvsNgZTUJlL2fScWwGyAvpXc9nbF38WWaww==}
     engines: {node: '>=14.18'}
     cpu: [arm64]
     os: [win32]
 
-  '@bugsee/cli-win32-x64@0.9.0':
-    resolution: {integrity: sha512-h2AcHeuQHHjBMcr8TqBdAexPKpCUjgmPtv/19xsO8LYj/MOq7JG9xzjnCiWWX9gQnY/fKxuufIl+W2142FILew==}
+  '@bugsee/cli-win32-x64@0.10.0':
+    resolution: {integrity: sha512-02GxDdaxFeVqAOFPFmYU6Jgk86hHkqeOmNb/fNcbkwarmksUF48UcD2vAhmTr/1fnSKx38+ybv1P8xlgb75XjA==}
     engines: {node: '>=14.18'}
     cpu: [x64]
     os: [win32]
 
-  '@bugsee/cli@0.9.0':
-    resolution: {integrity: sha512-nbBd7hHRYxmAVRMLhQBA9ZePPs4NbR+ItHzf2KW2y8OTo+NtCDdxxT4aEDSCN4CyT0F41hkFCzKsXz2SbEgSsw==}
+  '@bugsee/cli@0.10.0':
+    resolution: {integrity: sha512-rgj/K6n0TwClGjccNX3z5G8z7XyPdNVHe/dhKBSUi7a24wxfzRllOlFGNBUBDE1dkRR5A+VGThj9/EAZUD3MeA==}
     engines: {node: '>=14.18'}
     hasBin: true
 
@@ -10436,32 +10436,32 @@ snapshots:
   '@bruits/satteri-win32-x64-msvc@0.11.7':
     optional: true
 
-  '@bugsee/cli-darwin-arm64@0.9.0':
+  '@bugsee/cli-darwin-arm64@0.10.0':
     optional: true
 
-  '@bugsee/cli-darwin-x64@0.9.0':
+  '@bugsee/cli-darwin-x64@0.10.0':
     optional: true
 
-  '@bugsee/cli-linux-arm64@0.9.0':
+  '@bugsee/cli-linux-arm64@0.10.0':
     optional: true
 
-  '@bugsee/cli-linux-x64@0.9.0':
+  '@bugsee/cli-linux-x64@0.10.0':
     optional: true
 
-  '@bugsee/cli-win32-arm64@0.9.0':
+  '@bugsee/cli-win32-arm64@0.10.0':
     optional: true
 
-  '@bugsee/cli-win32-x64@0.9.0':
+  '@bugsee/cli-win32-x64@0.10.0':
     optional: true
 
-  '@bugsee/cli@0.9.0':
+  '@bugsee/cli@0.10.0':
     optionalDependencies:
-      '@bugsee/cli-darwin-arm64': 0.9.0
-      '@bugsee/cli-darwin-x64': 0.9.0
-      '@bugsee/cli-linux-arm64': 0.9.0
-      '@bugsee/cli-linux-x64': 0.9.0
-      '@bugsee/cli-win32-arm64': 0.9.0
-      '@bugsee/cli-win32-x64': 0.9.0
+      '@bugsee/cli-darwin-arm64': 0.10.0
+      '@bugsee/cli-darwin-x64': 0.10.0
+      '@bugsee/cli-linux-arm64': 0.10.0
+      '@bugsee/cli-linux-x64': 0.10.0
+      '@bugsee/cli-win32-arm64': 0.10.0
+      '@bugsee/cli-win32-x64': 0.10.0
 
   '@capsizecss/unpack@4.0.1':
     dependencies:
