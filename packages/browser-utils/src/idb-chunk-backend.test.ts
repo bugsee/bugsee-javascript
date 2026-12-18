@@ -848,6 +848,62 @@ describe('write-queue back-pressure', () => {
       expect(await landedKeys(s.inner, 32)).toEqual([]); // the put landed, then the delete retired it
     });
 
+    it('the protected base is itself bounded: displacing oversized writes cannot ratchet ordinary memory upward', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 33,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+        maxOversizedPendingBytes: 1_500, // each oversized write displaces the previous one
+      });
+      b.openPart(ref(33, 0), 1000); // in flight (stalled)
+      for (let i = 0; i < 30; i += 1) {
+        b.appendEntry(ref(33, 0), rec(big(`base-${i}`, 400)));
+        b.appendEntry(ref(33, 0), rec(big(`over-${i}`, 1_200)));
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 33,
+        cleanOtherGenerations: false,
+      });
+      const landed = await collect(reader.snapshot([{ ref: ref(33, 0), count: 60 }]));
+      const ordinaryBytes = landed
+        .filter((r) => r.startsWith('base-'))
+        .reduce((sum, r) => sum + r.length, 0);
+      expect(ordinaryBytes).toBeLessThanOrEqual(2_000); // 2 x maxPendingBytes, not 30 x 400
+      expect(landed.some((r) => r.startsWith('over-29:'))).toBe(true);
+      expect(landed.some((r) => r.startsWith('base-29:'))).toBe(true);
+    });
+
+    it('the depth cap drops the base ahead of an oversized write only after the newer ordinary data', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 34,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+        maxPendingWrites: 4,
+      });
+      b.openPart(ref(34, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(34, 0), rec(big('base', 100)));
+      b.appendEntry(ref(34, 0), rec(big('over', 1_500)));
+      for (let i = 0; i < 6; i += 1) {
+        b.appendEntry(ref(34, 0), rec(`n-${i}`)); // newer ordinary data goes first, then the cap is met
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 34,
+        cleanOtherGenerations: false,
+      });
+      const landed = (await collect(reader.snapshot([{ ref: ref(34, 0), count: 8 }]))).map((r) =>
+        r.slice(0, r.indexOf(':') < 0 ? undefined : r.indexOf(':')),
+      );
+      expect(landed.slice(0, 2)).toEqual(['base', 'over']);
+      expect(landed).toHaveLength(4);
+      expect(landed).toContain('n-5');
+    });
+
     it('bounds the oversized entries themselves: the oldest is given up, and that is reported', async () => {
       const s = stalledStore();
       const onError = vi.fn();
@@ -1069,7 +1125,7 @@ describe('write-queue back-pressure', () => {
       const keys = (await store.readPrefix('d/')).map(([k]) => k).sort();
       const [, framed] = (await store.readPrefix(dataPrefixFor(27, 0)))[1] as [string, Uint8Array];
       for (const cut of [1, 3, 6]) {
-        await store.put(keys[1] as string, framed.slice(0, cut)); // inside the header
+        await store.put(keys[1] as string, framed.slice(0, cut)); // cuts 1 and 3 fall inside the 5-byte prefix, 6 inside the JSON header
         const b2 = createIdbChunkBackend(store, { generation: 27, cleanOtherGenerations: false });
         expect(await collect(b2.snapshot([{ ref: ref(27, 0), count: 3 }]))).toEqual([
           'good-0',

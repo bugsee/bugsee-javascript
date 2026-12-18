@@ -411,8 +411,9 @@ export function createIdbChunkBackend(
 
   /**
    * Where ordinary shedding may start: AFTER the oldest queued oversized write. What was queued ahead of it (the
-   * full snapshot a mutation batch depends on) is kept with it; it was admitted under the ordinary bound, so the
-   * ordinary queue stays within about 2 x `maxPendingBytes`.
+   * full snapshot a mutation batch depends on) is kept with it, up to the hard bound of 2 x `maxPendingBytes`
+   * (see `enqueue`: past it the oldest ordinary data goes after all, so that protection cannot ratchet upward when
+   * a newer oversized write displaces the one the region was kept for).
    */
   // Byte pressure sheds DATA writes only: a 0-byte op (a chunk delete, a meta rewrite) frees nothing, and dropping a
   // delete while the put it retires stays queued would resurrect the retired part when the store resumes.
@@ -434,15 +435,20 @@ export function createIdbChunkBackend(
         // shed until it fits, or until nothing older of its own kind is left
       }
     } else {
-      // Ends: it stops when nothing sheddable is left (writes ahead of a queued oversized one are kept).
+      // Soft bound: shed the writes newer than the oldest queued oversized one (those ahead of it are its base).
       while (
         pendingBytes + bytes > maxPendingBytes &&
         shedOldest(isSheddableData, ordinaryShedFrom())
       ) {
         // shed until it fits
       }
+      // Hard bound: the kept base is itself bounded, whatever happened to the oversized write it was kept for.
+      while (pendingBytes + bytes > 2 * maxPendingBytes && shedOldest(isSheddableData)) {
+        // shed until it fits
+      }
     }
-    // The depth cap sheds ordinary writes first; an oversized one only when nothing else is left to shed.
+    // The depth cap sheds ordinary data newer than the oldest oversized write first (its base stays), then simply the
+    // oldest write of any kind: past the depth cap the count, not the content, is the problem.
     while (
       pending.length >= maxPending &&
       (shedOldest(isSheddableData, ordinaryShedFrom()) || shedOldest(() => true))
