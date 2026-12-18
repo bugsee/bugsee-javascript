@@ -18,6 +18,7 @@ import { type Browser, chromium } from 'playwright';
 import type { BenchMode, PhaseResult, RunResult } from './page';
 import { fmt, type Summary, summarize } from './stats';
 import { buildPage, DEFAULT_ROW_SHAPE } from './synthetic-dom';
+import { invalidReasons } from './validate';
 
 const ROWS = 500;
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -75,24 +76,12 @@ async function runMode(browser: Browser, script: string, mode: BenchMode, runs: 
       mode,
     )) as RunResult;
     await context.close();
-    validate(result, ROWS);
+    const bad = invalidReasons(result, ROWS);
+    if (bad.length > 0) throw new Error(`invalid benchmark run (${mode}): ${bad.join('; ')}`);
     results.push(result);
     process.stderr.write(`  ${mode} run ${i + 1}/${runs}\n`);
   }
   return results;
-}
-
-/** A run is only meaningful when the recorder saw the whole page and masking held. */
-function validate(result: RunResult, rows: number): void {
-  const bad: string[] = [];
-  if (result.leaked) bad.push('per-row user text reached the emitted events (masking failed)');
-  if (!result.controlSeen) bad.push('the unmasked control text was never recorded');
-  if (result.mutation.addedRows < rows) {
-    bad.push(
-      `the mutation batch reported ${result.mutation.addedRows} added rows, expected ${rows}`,
-    );
-  }
-  if (bad.length > 0) throw new Error(`invalid benchmark run (${result.mode}): ${bad.join('; ')}`);
 }
 
 const PHASES = [
@@ -107,7 +96,7 @@ function table(mode: BenchMode, results: RunResult[]): string {
   const lines = [
     `### ${mode} (${results.length} runs, ${results[0]?.elements} elements, ${results[0]?.nodes} DOM nodes)`,
     '',
-    '| phase | main-thread ms (median / p95) | long-task ms (median / p95) | long tasks (median) | emitted KB (median) | events |',
+    '| phase | main-thread ms (median / p95) | long-task ms (median / p95) | long tasks (median) | emitted KB, JSON chars (median) | events |',
     '|---|---|---|---|---|---|',
   ];
   for (const [name, phase] of PHASES) {

@@ -12,8 +12,8 @@ pnpm --filter @bugsee/instrumentation-tests bench:replay --runs 20 --mode raw --
 ```
 
 Opt-in: it is not part of `pnpm test` or `pnpm test:e2e`, and it never fails on a timing. It fails only when a run is
-invalid (a per-row text marker reached the emitted events, the unmasked control paragraph was not recorded, or the
-mutation event did not report all 500 rows). On GitHub it can be started by hand: Actions, "Replay capture benchmark
+invalid (a per-row text marker reached the emitted events, the unmasked control paragraph was not recorded, the
+mutation events did not add exactly 500 `tr.bs-table-data-row` nodes, or the provider reported an error; `validate.ts`). On GitHub it can be started by hand: Actions, "Replay capture benchmark
 (on demand)" (`.github/workflows/bench-replay.yml`); it posts the tables to the job summary and uploads the JSON.
 Headless Chromium only (Playwright), launched with `headless: true`.
 
@@ -31,10 +31,10 @@ The pure parts (`synthetic-dom.ts`, `stats.ts`) are unit tested (`test/replay-be
 ## What is measured
 
 Two modes, both with the SDK default masking (all text masked, all inputs masked, media blocked; canvas, cross-origin
-iframe and shadow DOM recording off):
+iframe recording off; the page has no shadow roots or canvas):
 
 - `raw`: rrweb `record()` called directly: engine plus masking selectors.
-- `provider`: the SDK's `createReplayCaptureProvider`: the same plus the blocked-iframe guard and entry plumbing.
+- `provider`: the SDK's `createReplayCaptureProvider`: the same plus the blocked-iframe guard, the URL-scrubbing walk over every event (`scrubEventUrls`) and the entry plumbing.
 
 Three phases per run, each on a fresh page in a fresh browser context (cold heap), runs executed sequentially:
 
@@ -46,9 +46,9 @@ Three phases per run, each on a fresh page in a fresh browser context (cold heap
    resulting mutation event (the MutationObserver callback: `processMutations`, serialization, emit).
 
 Metrics: main-thread ms (`performance.now()` around the synchronous work), the sum of the Long Tasks (PerformanceObserver
-`longtask`) that overlap the phase, and the JSON size of the emitted events. The long-task figure includes the harness's
-own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 3 ms), so it runs a
-little above the main-thread figure; compare like with like.
+`longtask`) that overlap the phase, and the JSON length of the emitted events (UTF-16 units, equal to bytes for the ASCII output here; the tables say KB). The long-task figure includes the harness's
+own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 4 to 7 ms), so it runs
+a little above the main-thread figure; compare like with like.
 
 Not measured: serialization to the bundle encoder, upload, GC pressure beyond what shows in the timing, and the
 `Element.prototype.matches` call counts (use a Chrome Performance profile for that; the page can be opened from
@@ -64,25 +64,25 @@ Times in ms, median / p95.
 
 | phase | main-thread | long task | long tasks | emitted KB | events |
 |---|---|---|---|---|---|
-| start (cold first snapshot) | 216.5 / 246.7 | 216.0 / 247.0 | 1 | 5,729 | 2 |
-| checkout (full snapshot) | 214.3 / 237.9 | 214.0 / 238.0 | 1 | 5,729 | 2 |
-| mutation batch (500 rows) | 313.8 / 349.3 | 336.0 / 373.0 | 1 | 8,542 | 1 |
+| start (cold first snapshot) | 210.3 / 232.0 | 210.5 / 232.0 | 1 | 5,729 | 2 |
+| checkout (full snapshot) | 211.8 / 224.5 | 211.5 / 224.0 | 1 | 5,729 | 2 |
+| mutation batch (500 rows) | 301.5 / 345.1 | 312.5 / 350.0 | 1 | 8,542 | 1 |
 
 `raw`:
 
 | phase | main-thread | long task | long tasks | emitted KB | events |
 |---|---|---|---|---|---|
-| start (cold first snapshot) | 210.1 / 227.7 | 210.0 / 227.0 | 1 | 5,729 | 2 |
-| checkout (full snapshot) | 191.8 / 210.5 | 191.5 / 210.0 | 1 | 5,729 | 2 |
-| mutation batch (500 rows) | 326.3 / 350.9 | 349.0 / 374.0 | 1 | 8,542 | 1 |
+| start (cold first snapshot) | 190.3 / 207.4 | 190.0 / 207.0 | 1 | 5,729 | 2 |
+| checkout (full snapshot) | 178.2 / 191.1 | 177.5 / 191.0 | 1 | 5,729 | 2 |
+| mutation batch (500 rows) | 294.1 / 318.0 | 301.0 / 322.0 | 1 | 8,542 | 1 |
 
 Reading it: each phase is one uninterrupted long task of 0.2 to 0.35 s on a fast machine, in line with the 0.5 s seen in
-the #467 profile on a dev build. The provider adds roughly 10 percent over raw on the snapshot phases (within run-to-run
-spread for the mutation batch). The mutation batch emits more bytes than the full snapshot (8.5 vs 5.7 MB) for the same
+the #467 profile on a dev build. The provider adds roughly 10 to 20 percent over raw on the snapshot phases (the extra URL-scrubbing walk
+and guard; about 2 percent, within noise, on the mutation batch). The mutation batch emits more bytes than the full snapshot (8.5 vs 5.7 MB) for the same
 500 rows (the snapshot's JSON is also the full page; the cause of the difference was not investigated here, it is worth a
 look on the fork side).
 
-Run-to-run noise on this machine is about 5 to 10 percent (p95 / median); do not read a smaller difference as a change.
+Run-to-run noise on this machine is about 5 to 15 percent (p95 / median); do not read a smaller difference as a change.
 Compare before/after on the same machine, same Chromium, quiet system, same `--runs`.
 
 ## Caveats

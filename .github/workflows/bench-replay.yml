@@ -38,6 +38,8 @@ jobs:
       - name: Run the benchmark
         env:
           RUNS: ${{ inputs.runs }}
+        # bash with -eo pipefail: an invalid run must fail the step, not be hidden by `tee`
+        shell: bash
         run: |
           pnpm --filter @bugsee/instrumentation-tests bench:replay --runs "$RUNS" --json "$RUNNER_TEMP/replay-bench.json" | tee "$RUNNER_TEMP/replay-bench.md"
           cat "$RUNNER_TEMP/replay-bench.md" >> "$GITHUB_STEP_SUMMARY"

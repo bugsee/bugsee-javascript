@@ -67,6 +67,7 @@ export default defineConfig({
         DIST_TAG_ALL,
         'bench/replay-capture/synthetic-dom.ts',
         'bench/replay-capture/stats.ts',
+        'bench/replay-capture/validate.ts',
       ],
       thresholds: { lines: 100, functions: 100, statements: 100, branches: 90 },
     },

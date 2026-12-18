@@ -3,11 +3,12 @@
 // bundle (`@bugsee/rrweb`) with the REAL masking options (`resolveReplayMaskingOptions`, the SDK defaults:
 // every text node masked, inputs masked, media blocked), in two modes:
 //   `raw`      `record()` called directly: the engine plus the masking selectors, nothing else.
-//   `provider` the SDK's replay capture provider: the same plus the blocked-iframe guard and entry plumbing.
+//   `provider` the SDK's replay capture provider: the same plus the blocked-iframe guard, the URL scrubbing walk
+//              over every event, and the entry plumbing.
 //
 // It measures MAIN-THREAD time, in the page: wall time around the synchronous call that does the work
 // (`performance.now()`), plus the sum of the Long Tasks the browser reports for the window. Emitted bytes are
-// the JSON size of the events produced. Nothing here gates on a number; `run.mts` reports them.
+// the JSON length (UTF-16 units, = bytes for the ASCII masked output) of the events produced. Nothing here gates on a number; `run.mts` reports them.
 import { createReplayCaptureProvider, resolveReplayMaskingOptions } from '@bugsee/replay';
 import { type eventWithTime, record } from '@bugsee/rrweb';
 import { buildRows, CONTROL_TEXT, SECRET_MARKER } from './synthetic-dom';
@@ -42,11 +43,15 @@ export interface RunResult {
   mutation: PhaseResult & {
     /** `tbody.appendChild(fragment)` itself, ms (the page's own cost, not the recorder's). */
     appendMs: number;
-    /** Rows the mutation event reports as added (a sanity check that the batch was seen whole). */
+    /** `tr.bs-table-data-row` nodes the mutation events report as added (a check that the batch was seen whole). */
     addedRows: number;
+    /** All nodes those events add (about 68k for the default page). */
+    addedNodes: number;
   };
   /** Per-row user text found anywhere in the emitted events (must be false: masking stayed on). */
   leaked: boolean;
+  /** What the provider reported through `onError` (it swallows its own handler's throws, so it is collected here). */
+  errors: string[];
   /** The unmasked control paragraph was recorded in the clear (so a recorder that saw nothing cannot pass). */
   controlSeen: boolean;
 }
@@ -86,13 +91,31 @@ async function longTasksIn(from: number, to: number): Promise<{ ms: number; coun
 const eventSource = (event: eventWithTime): number | undefined =>
   (event as { data?: { source?: number } }).data?.source;
 
+interface AddedNode {
+  node?: { tagName?: string; attributes?: { class?: unknown } };
+}
+
+const mutationData = (event: eventWithTime): { source?: number; adds?: AddedNode[] } | undefined =>
+  (event as { data?: { source?: number; adds?: AddedNode[] } }).data;
+
+/** Entries a mutation event adds (rrweb lists every added NODE, not every row). */
 function mutationAdds(event: eventWithTime): number {
-  const data = (event as { data?: { source?: number; adds?: unknown[] } }).data;
+  const data = mutationData(event);
   return data?.source === 0 ? (data.adds?.length ?? 0) : 0;
+}
+
+/** Added `tr.bs-table-data-row` nodes: the rows themselves (the nested layout table's plain `tr` is not one). */
+function addedRowCount(event: eventWithTime): number {
+  const data = mutationData(event);
+  if (data?.source !== 0) return 0;
+  return (data.adds ?? []).filter(
+    (a) => a.node?.tagName === 'tr' && a.node.attributes?.class === 'bs-table-data-row',
+  ).length;
 }
 
 async function runOnce(mode: BenchMode): Promise<RunResult> {
   const stamped: Stamped[] = [];
+  const errors: string[] = [];
   const sink = (event: eventWithTime): void => {
     stamped.push({ event, at: performance.now() });
   };
@@ -136,7 +159,7 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
         record: record as never,
         masking,
         onError: (error) => {
-          throw error;
+          errors.push(String(error));
         },
       });
       provider.init({
@@ -158,8 +181,9 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
   tbody.replaceChildren();
   await settle(300);
   const template = document.createElement('template');
-  template.innerHTML = buildRows(rowCount); // parsed outside the measured window: it is the page's own work
+  template.innerHTML = buildRows(rowCount); // the page's own work: parsed in its own task, before the window
   const fragment = template.content;
+  await settle(); // so the parse is not part of the task that holds the measured insert
 
   let appendEnd = 0;
   let appendMs = 0;
@@ -186,9 +210,9 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
   );
   // The phase window began just before the append; the recorder's work starts when the append returned.
   mutation.ms -= appendMs;
-  const addedRows = stamped
-    .filter((s) => s.at >= appendEnd)
-    .reduce((sum, s) => sum + mutationAdds(s.event), 0);
+  const after = stamped.filter((s) => s.at >= appendEnd);
+  const addedRows = after.reduce((sum, s) => sum + addedRowCount(s.event), 0);
+  const addedNodes = after.reduce((sum, s) => sum + mutationAdds(s.event), 0);
 
   if (mode === 'raw') stop?.();
   else provider?.stop();
@@ -200,7 +224,8 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
     elements,
     start,
     checkout,
-    mutation: { ...mutation, appendMs, addedRows },
+    mutation: { ...mutation, appendMs, addedRows, addedNodes },
+    errors,
     leaked: all.includes(SECRET_MARKER),
     controlSeen: all.includes(CONTROL_TEXT),
   };

@@ -2,6 +2,7 @@
 // The page script and the runner need a real Chromium and are exercised by running the benchmark itself.
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
+import type { RunResult } from '../bench/replay-capture/page';
 import { fmt, summarize } from '../bench/replay-capture/stats';
 import {
   buildPage,
@@ -11,6 +12,7 @@ import {
   DEFAULT_ROW_SHAPE,
   SECRET_MARKER,
 } from '../bench/replay-capture/synthetic-dom';
+import { invalidReasons } from '../bench/replay-capture/validate';
 
 const parse = (html: string) => new JSDOM(html).window.document;
 
@@ -102,5 +104,56 @@ describe('fmt', () => {
     expect(fmt(1.2345)).toBe('1.2');
     expect(fmt(1.2355, 2)).toBe('1.24');
     expect(fmt(7, 0)).toBe('7');
+  });
+});
+
+describe('invalidReasons', () => {
+  const phase = { ms: 1, longTaskMs: 0, longTasks: 0, bytes: 1, events: 1 };
+  const valid = (): RunResult => ({
+    mode: 'raw',
+    nodes: 10,
+    elements: 5,
+    start: phase,
+    checkout: phase,
+    mutation: { ...phase, appendMs: 1, addedRows: 500, addedNodes: 68_000 },
+    errors: [],
+    leaked: false,
+    controlSeen: true,
+  });
+
+  it('accepts a whole, masked run', () => {
+    expect(invalidReasons(valid(), 500)).toEqual([]);
+  });
+
+  it('rejects a masking leak', () => {
+    expect(invalidReasons({ ...valid(), leaked: true }, 500)).toEqual([
+      expect.stringContaining('masking failed'),
+    ]);
+  });
+
+  it('rejects an unrecorded control', () => {
+    expect(invalidReasons({ ...valid(), controlSeen: false }, 500)).toEqual([
+      expect.stringContaining('control'),
+    ]);
+  });
+
+  it('rejects a batch that is not exactly the expected rows, too few or too many', () => {
+    for (const addedRows of [0, 499, 501]) {
+      const run = valid();
+      run.mutation.addedRows = addedRows;
+      expect(invalidReasons(run, 500)).toEqual([
+        expect.stringContaining(`reported ${addedRows} added rows, expected 500`),
+      ]);
+    }
+  });
+
+  it('rejects recorder errors and lists them', () => {
+    expect(invalidReasons({ ...valid(), errors: ['a', 'b'] }, 500)).toEqual([
+      expect.stringContaining('a | b'),
+    ]);
+  });
+
+  it('reports every reason at once', () => {
+    expect(invalidReasons({ ...valid(), leaked: true, controlSeen: false }, 500)).toHaveLength(2);
   });
 });
