@@ -1235,6 +1235,22 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).toHaveBeenCalledTimes(1);
   });
 
+  it('only incremental events start a checkout, and not an iframe attach (as in rrweb)', () => {
+    const { f, take } = setup({ maxEveryNms: 60_000 });
+    f.emit(snapEvt(0));
+    f.emit({ type: 5, data: { tag: 'x', payload: {} }, timestamp: 40_000 } as never);
+    f.emit({ type: 6, data: { plugin: 'p', payload: {} }, timestamp: 40_000 } as never);
+    f.emit({ type: 0, data: {}, timestamp: 40_000 } as never);
+    f.emit({
+      type: 3,
+      data: { source: 0, isAttachIframe: true, adds: [], removes: [], texts: [], attributes: [] },
+      timestamp: 40_000,
+    } as never);
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(40_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
   it('a restarted session takes no snapshot before its own opening one (no stale base)', () => {
     const { f, take, snapshot, provider } = setup({ maxEveryNms: 60_000 });
     snapshot(0, 5);

@@ -1633,8 +1633,9 @@ async function buildLaunch(
         );
       }
       // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at least
-      // twice per window (adaptive stretching may relax this to once per window for a costly snapshot; the store keeps the
-      // newest base at or before the window start, so the replay still opens on a base) (a non-finite window falls back to the longest cadence).
+      // twice per window (a non-finite window falls back to the longest cadence). Adaptive stretching (below) may relax
+      // this to once per window for a costly snapshot; the store keeps the newest base at or before the window start,
+      // so the replay still opens on a base.
       const derivedCheckoutMs = NumberIsFinite(maxRecordingTime)
         ? MathMax(
             REPLAY_CHECKOUT_MIN_MS,

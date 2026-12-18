@@ -317,7 +317,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
             if (adaptive !== undefined) {
-              this.#adapt(adaptive, safe.type, safe.timestamp);
+              this.#adapt(adaptive, safe);
             }
           }
         }
@@ -348,7 +348,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   }
 
   /** After an event was captured: re-measure on a FullSnapshot, or start the next one once the interval has passed. */
-  #adapt(adaptive: AdaptiveCheckoutOptions, type: number, timestamp: number): void {
+  #adapt(adaptive: AdaptiveCheckoutOptions, event: eventWithTime): void {
+    const { type, timestamp } = event;
     if (type === 2) {
       if (this.#snapshotStart !== undefined) {
         const cost = this.#now() - this.#snapshotStart;
@@ -364,7 +365,14 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       this.#baseAt = timestamp;
       return;
     }
-    if (type === 4 || this.#baseAt === undefined || timestamp - this.#baseAt <= this.#interval) {
+    // Only incremental events can start one, as in rrweb's own check, and not an iframe attach (rrweb skips those too).
+    const data = (event as { data?: { source?: number; isAttachIframe?: boolean } }).data;
+    if (
+      type !== 3 ||
+      (data?.source === 0 && data.isAttachIframe === true) ||
+      this.#baseAt === undefined ||
+      timestamp - this.#baseAt <= this.#interval
+    ) {
       return;
     }
     // Moved first: the snapshot's own events (and a throw) must not re-request it.
