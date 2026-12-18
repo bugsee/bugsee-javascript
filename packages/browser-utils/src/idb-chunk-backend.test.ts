@@ -830,6 +830,24 @@ describe('write-queue back-pressure', () => {
       expect(landed).not.toContain('later-0'); // the newer ordinary writes stay bounded
     });
 
+    it('does not shed the chunk delete queued after an oversized write (the part must stay retired)', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 32,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+      });
+      b.openPart(ref(32, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(32, 0), rec(big('batch', 1_500))); // oversized put
+      b.removePart(ref(32, 0)); // 0-byte prefix deletes queued after it
+      for (let i = 0; i < 20; i += 1) {
+        b.appendEntry(ref(32, 1), rec(big(`later-${i}`, 300))); // trips the ordinary cap repeatedly
+      }
+      s.release();
+      await b.flush?.();
+      expect(await landedKeys(s.inner, 32)).toEqual([]); // the put landed, then the delete retired it
+    });
+
     it('bounds the oversized entries themselves: the oldest is given up, and that is reported', async () => {
       const s = stalledStore();
       const onError = vi.fn();

@@ -414,6 +414,9 @@ export function createIdbChunkBackend(
    * full snapshot a mutation batch depends on) is kept with it; it was admitted under the ordinary bound, so the
    * ordinary queue stays within about 2 x `maxPendingBytes`.
    */
+  // Byte pressure sheds DATA writes only: a 0-byte op (a chunk delete, a meta rewrite) frees nothing, and dropping a
+  // delete while the put it retires stays queued would resurrect the retired part when the store resumes.
+  const isSheddableData = (w: PendingWrite): boolean => !w.oversized && w.bytes > 0;
   const ordinaryShedFrom = (): number => pending.findIndex((w) => w.oversized) + 1;
 
   const enqueue = (
@@ -434,7 +437,7 @@ export function createIdbChunkBackend(
       // Ends: it stops when nothing sheddable is left (writes ahead of a queued oversized one are kept).
       while (
         pendingBytes + bytes > maxPendingBytes &&
-        shedOldest((w) => !w.oversized, ordinaryShedFrom())
+        shedOldest(isSheddableData, ordinaryShedFrom())
       ) {
         // shed until it fits
       }
@@ -442,7 +445,7 @@ export function createIdbChunkBackend(
     // The depth cap sheds ordinary writes first; an oversized one only when nothing else is left to shed.
     while (
       pending.length >= maxPending &&
-      (shedOldest((w) => !w.oversized, ordinaryShedFrom()) || shedOldest(() => true))
+      (shedOldest(isSheddableData, ordinaryShedFrom()) || shedOldest(() => true))
     ) {
       // shed until under the depth cap
     }
