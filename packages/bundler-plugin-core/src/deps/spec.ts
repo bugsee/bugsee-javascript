@@ -203,7 +203,7 @@ export function isGitSpec(spec: string): boolean {
     ) ||
     // GitLab nests repositories in subgroups (`gitlab.com/g/sub/r`): two or more segments, but never a `/-/` page
     // (archive, raw file) nor a tarball / zip download
-    /^https?:\/\/(?:www\.)?gitlab\.com\/(?!(?:[^/#?]+\/)*-(?:[/#?]|$))(?![^#?]*\.(?:tgz|tar|tar\.gz|zip)(?:[#?]|$))[^/#?]+(?:\/[^/#?]+)+\/?(?:[#?]|$)/i.test(
+    /^https?:\/\/(?:www\.)?gitlab\.com\/(?!api\/)(?!(?:[^/#?]+\/)*(?:-|repository\/archive[^/#?]*)(?:[/#?]|$))(?![^#?]*\.(?:tgz|tar|tar\.gz|zip)(?:[#?]|$))[^/#?]+(?:\/[^/#?]+)+\/?(?:[#?]|$)/i.test(
       spec,
     ) ||
     // a codeload tarball of ONE commit (`/tar.gz/<40 hex>`) is that commit of a GitHub repository

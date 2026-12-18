@@ -265,6 +265,20 @@ describe('parseYarnBerryLockfile', () => {
       expect(versionsOf(parsed, 'express', 'npm:4.19.2')).toEqual(['2.6.9']);
     });
 
+    it('a resolution scoped to the workspace applies to resolveDirect as it does to its edges', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'app/debug': '4.3.4' });
+      const direct = parsed.resolveDirect('', 'send', 'npm:0.18.0');
+      expect(direct).toBeDefined();
+      const withDebug = lock.replace(
+        '    send: "npm:0.18.0"\n  languageName: unknown',
+        '    debug: "npm:2.6.9"\n    send: "npm:0.18.0"\n  languageName: unknown',
+      );
+      const p2 = parseYarnBerryLockfile(withDebug, [], undefined, { 'app/debug': '4.3.4' });
+      expect(p2.nodes.get(p2.resolveDirect('', 'debug', 'npm:2.6.9') as string)?.version).toBe(
+        '4.3.4',
+      );
+    });
+
     it('without the resolution the same lockfile links send to what it recorded', () => {
       expect(versionsOf(parseYarnBerryLockfile(lock), 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
     });
