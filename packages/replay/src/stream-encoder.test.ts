@@ -1,8 +1,25 @@
-import { CaptureDataEntryBase } from '@bugsee/core';
-import { gunzipSync, strFromU8 } from 'fflate';
-import { describe, expect, it } from 'vitest';
+import { CompressionStream as NodeCompressionStream } from 'node:stream/web';
+import { CaptureDataEntryBase, type StreamEncoderSession } from '@bugsee/core';
+import { gunzipSync, gzipSync, strFromU8 } from 'fflate';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeReplay } from './encoder';
 import { createReplayStreamEncoder } from './stream-encoder';
+
+// The synchronous suite below pins the fflate FALLBACK (no CompressionStream: Safari < 16.4); the native codec has its own
+// suite at the end. The session of the fallback never returns a promise: `sync` narrows the type and proves it.
+const asArray = (value: Uint8Array[] | Promise<Uint8Array[]>): Uint8Array[] => {
+  if (!Array.isArray(value)) {
+    throw new Error('expected a synchronous result');
+  }
+  return value;
+};
+const beginSync = (plan: { start: number | undefined; end: number }) => {
+  const session = createReplayStreamEncoder().begin(plan);
+  return {
+    write: (entry: Parameters<StreamEncoderSession['write']>[0]) => asArray(session.write(entry)),
+    end: () => asArray(session.end()),
+  };
+};
 
 const META = 4;
 const FULL = 2;
@@ -17,7 +34,7 @@ function encode(
   events: unknown[],
   plan: { start: number | undefined; end: number } = { start: undefined, end: 10_000 },
 ) {
-  const session = createReplayStreamEncoder().begin(plan);
+  const session = beginSync(plan);
   const chunks: Uint8Array[] = [];
   for (const e of events) {
     chunks.push(
@@ -42,6 +59,13 @@ const shape = (events: Array<{ type: number; timestamp: number }>) =>
   events.map((e) => `${e.type}@${e.timestamp}`);
 
 describe('createReplayStreamEncoder', () => {
+  beforeEach(() => {
+    vi.stubGlobal('CompressionStream', undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('writes a gzip of the JSON event array that decodes to exactly what the one-shot encoder encodes for a clean stream', () => {
     const events = [ev(META, 100), ev(FULL, 100), ev(INC, 116), ev(INC, 132)];
     const { bytes } = encode(events);
@@ -114,7 +138,7 @@ describe('createReplayStreamEncoder', () => {
 
   it('clamping keeps the rest of the event untouched and does not mutate the captured entry', () => {
     const base = ev(FULL, 50, { deep: { a: [1, 2] } });
-    const session = createReplayStreamEncoder().begin({ start: 200, end: 1000 });
+    const session = beginSync({ start: 200, end: 1000 });
     session.write(new CaptureDataEntryBase('replay', 50, ev(META, 50)));
     const chunks = [
       ...session.write(new CaptureDataEntryBase('replay', 50, base)),
@@ -161,7 +185,7 @@ describe('createReplayStreamEncoder', () => {
       ev(FULL, 1),
       ...Array.from({ length: 3000 }, (_, i) => ev(INC, 2 + i, { pad: `${i}-${'x'.repeat(100)}` })),
     ];
-    const session = createReplayStreamEncoder().begin({ start: undefined, end: 10_000 });
+    const session = beginSync({ start: undefined, end: 10_000 });
     const chunks: Uint8Array[] = [];
     let beforeEnd = 0;
     for (const e of events) {
@@ -184,7 +208,7 @@ describe('createReplayStreamEncoder', () => {
   it('a base whose FullSnapshot cannot be serialized leaves no half base: later events stay orphans', () => {
     const cyclic: Record<string, unknown> = { type: 2, timestamp: 1 };
     cyclic.self = cyclic;
-    const session = createReplayStreamEncoder().begin({ start: undefined, end: 10_000 });
+    const session = beginSync({ start: undefined, end: 10_000 });
     session.write(new CaptureDataEntryBase('replay', 1, ev(META, 1)));
     expect(() => session.write(new CaptureDataEntryBase('replay', 1, cyclic))).toThrow();
     expect(session.write(new CaptureDataEntryBase('replay', 2, ev(INC, 2)))).toEqual([]);
@@ -204,7 +228,7 @@ describe('createReplayStreamEncoder', () => {
   });
 
   it('end() twice and write() after end() do not throw or duplicate output', () => {
-    const session = createReplayStreamEncoder().begin({ start: undefined, end: 10_000 });
+    const session = beginSync({ start: undefined, end: 10_000 });
     session.write(new CaptureDataEntryBase('replay', 1, ev(META, 1)));
     session.write(new CaptureDataEntryBase('replay', 1, ev(FULL, 1)));
     const first = session.end();
@@ -251,5 +275,192 @@ describe('createReplayStreamEncoder', () => {
       const { bytes } = encode([ev(META, 1), ev(FULL, 1), late], plan);
       expect(decode(bytes)[2]).toEqual({ ...late, timestamp: 4999 });
     });
+  });
+});
+
+describe('createReplayStreamEncoder with the native CompressionStream', () => {
+  const plan = { start: undefined, end: 10_000 };
+  const entryOf = (e: unknown) =>
+    new CaptureDataEntryBase('replay', (e as { timestamp?: number } | null)?.timestamp ?? 0, e);
+  const concat = (chunks: Uint8Array[]): Uint8Array => {
+    const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) {
+      bytes.set(c, at);
+      at += c.length;
+    }
+    return bytes;
+  };
+  async function encodeNative(events: unknown[]): Promise<Uint8Array[]> {
+    const session = createReplayStreamEncoder().begin(plan);
+    const chunks: Uint8Array[] = [];
+    for (const e of events) {
+      chunks.push(...(await session.write(entryOf(e))));
+    }
+    chunks.push(...(await session.end()));
+    return chunks;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('uses the platform CompressionStream (gzip) when it exists, never the fflate codec', async () => {
+    const formats: string[] = [];
+    class Spy extends NodeCompressionStream {
+      constructor(format: 'gzip') {
+        super(format);
+        formats.push(format);
+      }
+    }
+    vi.stubGlobal('CompressionStream', Spy);
+    const events = [ev(META, 1), ev(FULL, 1), ev(INC, 2)];
+    const out = concat(await encodeNative(events));
+    expect(formats).toEqual(['gzip']);
+    expect(out[0]).toBe(0x1f);
+    expect(out[1]).toBe(0x8b);
+    expect(decode(out)).toEqual(events);
+  });
+
+  it('produces a stream that decodes to exactly what the fflate fallback decodes to, big events included', async () => {
+    vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    const events = [
+      ev(META, 1),
+      ev(FULL, 1, { dom: 'x'.repeat(300_000) }),
+      ...Array.from({ length: 200 }, (_, i) => ev(INC, 2 + i, { pad: `${i}-${'y'.repeat(2000)}` })),
+    ];
+    const native = concat(await encodeNative(events));
+    vi.stubGlobal('CompressionStream', undefined);
+    const fallback = encode(events).bytes;
+    expect(decode(native)).toEqual(decode(fallback));
+    expect(decode(native)).toEqual(events);
+  });
+
+  it('is asynchronous: write() and end() return promises, and the base pair is one write', async () => {
+    vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    const session = createReplayStreamEncoder().begin(plan);
+    expect(session.write(entryOf(ev(INC, 1)))).toEqual([]); // an orphan: nothing to compress yet, no promise
+    expect(session.write(entryOf(ev(META, 2)))).toEqual([]);
+    const pending = session.write(entryOf(ev(FULL, 2)));
+    expect(pending).toBeInstanceOf(Promise);
+    const ending = session.end();
+    expect(ending).toBeInstanceOf(Promise);
+    expect(decode(concat([...(await pending), ...(await ending)]))).toEqual([
+      ev(META, 2),
+      ev(FULL, 2),
+    ]);
+  });
+
+  it('leaves no bytes behind when no base exists, and ends cleanly twice', async () => {
+    vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    expect(await encodeNative([ev(INC, 1)])).toEqual([]);
+    const session = createReplayStreamEncoder().begin(plan);
+    await session.write(entryOf(ev(META, 1)));
+    await session.write(entryOf(ev(FULL, 1)));
+    expect((await session.end()).length).toBeGreaterThan(0);
+    expect(await session.end()).toEqual([]);
+    expect(await session.write(entryOf(ev(INC, 2)))).toEqual([]);
+  });
+
+  it('falls back to fflate when the CompressionStream constructor cannot do gzip', async () => {
+    vi.stubGlobal(
+      'CompressionStream',
+      class {
+        constructor() {
+          throw new TypeError('unsupported format');
+        }
+      },
+    );
+    const events = [ev(META, 1), ev(FULL, 1), ev(INC, 2)];
+    const session = createReplayStreamEncoder().begin(plan);
+    const chunks: Uint8Array[] = [];
+    for (const e of events) {
+      const result = session.write(entryOf(e));
+      expect(Array.isArray(result)).toBe(true); // the synchronous codec
+      chunks.push(...asArray(result));
+    }
+    chunks.push(...asArray(session.end()));
+    expect(decode(concat(chunks))).toEqual(events);
+  });
+
+  it('rejects a write when the native stream has failed, leaving no unhandled rejection', async () => {
+    vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    const session = createReplayStreamEncoder().begin(plan);
+    await session.write(entryOf(ev(META, 1)));
+    await session.write(entryOf(ev(FULL, 1)));
+    // The codec dies under the encoder: the next write rejects (the assembler then skips that record).
+    const spy = vi
+      .spyOn(WritableStreamDefaultWriter.prototype, 'write')
+      .mockRejectedValueOnce(new Error('codec died'));
+    await expect(session.write(entryOf(ev(INC, 2)))).rejects.toThrow('codec died');
+    spy.mockRestore();
+  });
+
+  it('end() waits for the codec output that is still in flight after close()', async () => {
+    // A CompressionStream whose readable side delivers the compressed bytes a macrotask AFTER the writable side closed.
+    const compressed: number[][] = [];
+    class SlowOut {
+      private closed = false;
+      private input: Uint8Array[] = [];
+      private delivered = false;
+      readonly writable = {
+        getWriter: () => ({
+          write: async (data: Uint8Array) => {
+            this.input.push(data);
+          },
+          close: async () => {
+            this.closed = true;
+          },
+        }),
+      };
+      readonly readable = {
+        getReader: () => ({
+          read: async () => {
+            await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 20));
+            if (!this.closed || this.delivered) {
+              return { done: this.delivered };
+            }
+            this.delivered = true;
+            const all = new Uint8Array(this.input.reduce((n, c) => n + c.length, 0));
+            let at = 0;
+            for (const c of this.input) {
+              all.set(c, at);
+              at += c.length;
+            }
+            const gz = gzipSync(all);
+            compressed.push([...gz]);
+            return { done: false, value: gz };
+          },
+        }),
+      };
+    }
+    vi.stubGlobal('CompressionStream', SlowOut);
+    const events = [ev(META, 1), ev(FULL, 1)];
+    expect(decode(concat(await encodeNative(events)))).toEqual(events);
+    expect(compressed).toHaveLength(1);
+  });
+
+  it('fails end() (no truncated gzip) when the readable side fails, with no unhandled rejection', async () => {
+    class ReadFails {
+      readonly writable = {
+        getWriter: () => ({ write: async () => undefined, close: async () => undefined }),
+      };
+      readonly readable = {
+        getReader: () => ({
+          read: async () => {
+            throw new Error('read failed');
+          },
+        }),
+      };
+    }
+    vi.stubGlobal('CompressionStream', ReadFails);
+    const session = createReplayStreamEncoder().begin(plan);
+    await session.write(entryOf(ev(META, 1)));
+    await session.write(entryOf(ev(FULL, 1)));
+    await expect(session.end()).rejects.toThrow('read failed');
+  });
+
+  it('flags its output as already compressed so the zip stores it', () => {
+    expect(createReplayStreamEncoder().compressed).toBe(true);
   });
 });

@@ -28,6 +28,7 @@ export {
   unzipSync,
   Zip,
   ZipDeflate,
+  ZipPassThrough,
   zipSync,
 } from './fflate';
 export * from './intrinsics';

@@ -1,5 +1,5 @@
 import type { EnvironmentEnvelope, FileType } from '@bugsee/protocol';
-import { strFromU8, strToU8, unzipSync } from '@bugsee/util';
+import { gzipSync, strFromU8, strToU8, unzipSync } from '@bugsee/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assembleBundle, type BundleAssemblyContext } from './bundle-assembler';
 import { createMemoryBody } from './bundle-body';
@@ -828,6 +828,127 @@ describe('assembleBundleStream — time plan', () => {
       expect(log).toEqual(['w:a', 'w:b', 'end']);
       expect(plans).toEqual([{ start: NOW2 - 5000, end: NOW2 }]);
       expect(mf(files).files.map((f) => f.filename)).toContain('replay.bin');
+    });
+
+    // The zip method per member, read from the central directory (0 = stored, 8 = deflate).
+    const methodsOf = (zipBytes: Uint8Array): Record<string, number> => {
+      const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+      const out: Record<string, number> = {};
+      for (let i = zipBytes.length - 22; i >= 0; i--) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+          let p = view.getUint32(i + 16, true);
+          for (let n = view.getUint16(i + 10, true); n > 0; n--) {
+            const nameLen = view.getUint16(p + 28, true);
+            out[strFromU8(zipBytes.subarray(p + 46, p + 46 + nameLen))] = view.getUint16(
+              p + 10,
+              true,
+            );
+            p += 46 + nameLen + view.getUint16(p + 30, true) + view.getUint16(p + 32, true);
+          }
+          break;
+        }
+      }
+      return out;
+    };
+    const runBytes = async (encoder: unknown) => {
+      const bundle = await assembleBundleStream(
+        createReportingRequest({ source: { type: 'error' }, id: 'r1' }),
+        from([entry('replay', NOW2 - 100, 'a'), entry('replay', NOW2 - 50, 'b')]),
+        context({ streamEncoders: { replay: encoder as never } }),
+      );
+      return bundle.body.bytes();
+    };
+
+    it('deflates an encoder member by default and STORES it when the encoder says its output is already compressed', async () => {
+      const { encoder } = recorder();
+      const plain = methodsOf(await runBytes(encoder));
+      expect(plain['replay.bin']).toBe(8);
+      const gz = gzipSync(strToU8('payload'.repeat(500)));
+      const compressedEncoder = {
+        compressed: true,
+        begin: () => {
+          let first = true;
+          return {
+            write: () => {
+              const chunk = first ? [gz.subarray(0, 7)] : [];
+              first = false;
+              return chunk;
+            },
+            end: () => [gz.subarray(7)],
+          };
+        },
+      };
+      const bytes = await runBytes(compressedEncoder);
+      const methods = methodsOf(bytes);
+      expect(methods['replay.bin']).toBe(0);
+      expect(methods['manifest.json']).toBe(8); // everything else is still deflated
+      expect(members(bytes)['replay.bin']).toEqual(gz); // the bytes survive verbatim
+    });
+
+    it('awaits an encoder session whose write and end are asynchronous: one call at a time, in order, extras included', async () => {
+      const log: string[] = [];
+      let active = 0;
+      let overlapped = false;
+      const slow = async <T>(value: T): Promise<T> => {
+        active += 1;
+        overlapped ||= active > 1;
+        await Promise.resolve();
+        await Promise.resolve();
+        active -= 1;
+        return value;
+      };
+      const encoder = {
+        begin: () => ({
+          write: (e: CaptureDataEntry) => {
+            log.push(`w:${String(e.data)}`);
+            return slow([strToU8(`<${String(e.data)}>`)]);
+          },
+          end: () => slow([strToU8('|end')]),
+        }),
+      };
+      const bundle = await assembleBundleStream(
+        createReportingRequest({ source: { type: 'error' }, id: 'r1' }),
+        from([entry('replay', NOW2 - 100, 'a'), entry('replay', NOW2 - 50, 'b')]),
+        context({ streamEncoders: { replay: encoder as never } }),
+        new Map([['replay', [entry('replay', NOW2 - 10, 'c'), entry('replay', NOW2 - 5, 'd')]]]),
+      );
+      const files = members(await bundle.body.bytes());
+      expect(strFromU8(files['replay.bin'] as Uint8Array)).toBe('<a><b><c><d>|end');
+      expect(log).toEqual(['w:a', 'w:b', 'w:c', 'w:d']);
+      expect(overlapped).toBe(false);
+    });
+
+    it('skips a record whose ASYNC write rejects, reports it, and keeps the rest', async () => {
+      const errors: unknown[] = [];
+      const encoder = {
+        begin: () => ({
+          write: async (e: CaptureDataEntry) => {
+            if (e.data === 'a') throw new Error('bad async record');
+            return [strToU8(`<${String(e.data)}>`)];
+          },
+          end: () => [],
+        }),
+      };
+      const bundle = await assembleBundleStream(
+        createReportingRequest({ source: { type: 'error' }, id: 'r1' }),
+        from([entry('replay', NOW2 - 100, 'a'), entry('replay', NOW2 - 50, 'b')]),
+        context({ streamEncoders: { replay: encoder as never }, onError: (e) => errors.push(e) }),
+      );
+      expect(strFromU8(members(await bundle.body.bytes())['replay.bin'] as Uint8Array)).toBe('<b>');
+      expect(errors).toHaveLength(1);
+      expect((errors[0] as Error).message).toBe('bad async record');
+    });
+
+    it('fails the bundle when an ASYNC end() rejects', async () => {
+      const encoder = {
+        begin: () => ({
+          write: () => [strToU8('x')],
+          end: async () => {
+            throw new Error('end failed');
+          },
+        }),
+      };
+      await expect(runBytes(encoder)).rejects.toThrow('end failed');
     });
 
     it('begins the session at the snapshot range end (matching manifest.time.end), not the later assembly clock', async () => {
