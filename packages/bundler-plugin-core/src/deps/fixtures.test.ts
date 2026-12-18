@@ -133,6 +133,23 @@ describe('a workspace package builds with its own graph', () => {
     expect(sidecar.dependencies.find((e) => e.name === '@fixture/app')).toBeUndefined();
   });
 
+  it('yarn 4: the same relative file: spec in two workspaces is two packages, one per declaring workspace', async () => {
+    for (const [sub, version] of [
+      ['packages/app', '1.0.0'],
+      ['packages/lib', '2.0.0'],
+    ] as const) {
+      const { sidecar } = await collect('yarn4-same-spec', 'runtime', sub);
+      expect(
+        sidecar.dependencies.find((e) => e.name === 'shared-tgz'),
+        sub,
+      ).toMatchObject({
+        type: 'file',
+        version,
+        direct: true,
+      });
+    }
+  });
+
   it('does not leak the root or the sibling devDependencies into the app', async () => {
     const { sidecar } = await collect('npm11-mono', 'runtime', 'packages/app');
     expect(sidecar.dependencies.map((e) => e.name)).not.toContain('is-number');

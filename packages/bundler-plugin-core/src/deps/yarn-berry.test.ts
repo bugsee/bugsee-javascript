@@ -528,3 +528,114 @@ describe('parseYarnBerryLockfile missing edges: ambiguity and workspace records'
     expect(root?.missing).toEqual(['prod-ghost']);
   });
 });
+
+describe('parseYarnBerryLockfile keeps the declaring locator of a relative descriptor', () => {
+  const ws = (dir: string, extra = '') => `"${dir}@workspace:packages/${dir}":
+  version: 0.0.0-use.local
+  resolution: "${dir}@workspace:packages/${dir}"
+  dependencies:
+    shared: "file:./vendor/shared.tgz"${extra}
+  languageName: unknown
+  linkType: soft
+
+`;
+  const shared = (owner: string, version: string) =>
+    `"shared@file:./vendor/shared.tgz::locator=${owner}":
+  version: ${version}
+  resolution: "shared@file:./vendor/shared.tgz#./vendor/shared.tgz::hash=h${version}&locator=${owner}"
+  languageName: node
+  linkType: hard
+
+`;
+  const text = `${META}\n${ws('app')}${ws('lib')}${shared('app%40workspace%3Apackages%2Fapp', '1.0.0')}${shared('lib%40workspace%3Apackages%2Flib', '2.0.0')}`;
+
+  it('two workspaces declaring the same relative file: spec each get their own package', () => {
+    const parsed = parseYarnBerryLockfile(text);
+    const versionOf = (dir: string) =>
+      parsed.nodes.get(
+        parsed.resolveDirect(`packages/${dir}`, 'shared', 'file:./vendor/shared.tgz') as string,
+      )?.version;
+    expect(versionOf('app')).toBe('1.0.0');
+    expect(versionOf('lib')).toBe('2.0.0');
+    // the workspaces' own edges (workspace entries list their dependencies too) follow the same rule
+    const edge = (key: string) =>
+      parsed.nodes.get(key)?.edges.map((e) => parsed.nodes.get(e.target)?.version);
+    expect(edge('app@workspace:packages/app')).toEqual(['1.0.0']);
+    expect(edge('lib@workspace:packages/lib')).toEqual(['2.0.0']);
+  });
+
+  it('a relative descriptor declared by a package that is not a workspace follows that package', () => {
+    const owner = (v: string) =>
+      encodeURIComponent(
+        `holder@file:./h${v}.tgz#./h${v}.tgz::hash=a${v}&locator=app%40workspace%3A.`,
+      );
+    const holder = (v: string) => `"holder@file:./h${v}.tgz::locator=app%40workspace%3A.":
+  version: ${v}.0.0
+  resolution: "holder@file:./h${v}.tgz#./h${v}.tgz::hash=a${v}&locator=app%40workspace%3A."
+  dependencies:
+    shared: "file:./vendor/shared.tgz"
+  languageName: node
+  linkType: hard
+
+`;
+    const parsed = parseYarnBerryLockfile(`${META}
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    holder: "file:./h1.tgz"
+  languageName: unknown
+  linkType: soft
+
+${holder('1')}${holder('2')}${shared(owner('1'), '1.0.0')}${shared(owner('2'), '2.0.0')}`);
+    const target = (holderKey: string) => {
+      const [edge] = parsed.nodes.get(holderKey)?.edges ?? [];
+      return parsed.nodes.get(edge?.target as string)?.version;
+    };
+    const keys = [...parsed.nodes.keys()].filter((k) => k.startsWith('holder@'));
+    expect(keys.map(target).sort()).toEqual(['1.0.0', '2.0.0']);
+    // each holder's own tarball is the one that owns the shared package it resolved
+    expect(keys.map((k) => `${k.includes('h1.tgz')}:${target(k)}`).sort()).toEqual([
+      'false:2.0.0',
+      'true:1.0.0',
+    ]);
+  });
+
+  it('falls back to the unqualified descriptor when the declaring package is unknown or has no entry of its own', () => {
+    const parsed = parseYarnBerryLockfile(text);
+    // no importer: the last entry for the spec (the former behaviour), not nothing
+    expect(
+      parsed.nodes.get(
+        parsed.resolveDirect('packages/elsewhere', 'shared', 'file:./vendor/shared.tgz') as string,
+      )?.version,
+    ).toBe('2.0.0');
+  });
+
+  it('an undecodable locator qualifier is kept as written, so it still tells its declaring package apart', () => {
+    const w = (n: string) => `"${n}@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "${n}@workspace:."
+  dependencies:
+    shared: "file:./s.tgz"
+  languageName: unknown
+  linkType: soft
+
+`;
+    const s = (n: string, v: string) => `"shared@file:./s.tgz::locator=${n}@workspace:.":
+  version: ${v}
+  resolution: "shared@file:./s.tgz#./s.tgz::hash=${v}"
+  languageName: node
+  linkType: hard
+
+`;
+    // `%E0@` is not valid percent-encoding: decoding fails and the qualifier stays as written
+    const parsed = parseYarnBerryLockfile(
+      `${META}\n${w('a%E0')}${w('b%E0')}${s('a%E0', '1.0.0')}${s('b%E0', '2.0.0')}`,
+    );
+    const edge = (n: string) => {
+      const [e] = parsed.nodes.get(`${n}@workspace:.`)?.edges ?? [];
+      return parsed.nodes.get(e?.target as string)?.version;
+    };
+    expect([edge('a%E0'), edge('b%E0')]).toEqual(['1.0.0', '2.0.0']);
+  });
+});

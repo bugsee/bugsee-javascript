@@ -46,6 +46,26 @@ function stripQualifiers(descriptor: string): string {
   return at < 0 ? descriptor : descriptor.slice(0, at);
 }
 
+/** The `locator=` qualifier of a descriptor (`…::locator=%40a%2Fb%40workspace%3Ax`), decoded; none when absent. */
+function qualifierLocator(descriptor: string): string | undefined {
+  const at = descriptor.indexOf('::');
+  const found = (at < 0 ? [] : descriptor.slice(at + 2).split('&')).find((p) =>
+    p.startsWith('locator='),
+  );
+  if (found === undefined) {
+    return undefined;
+  }
+  const raw = found.slice('locator='.length);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** A descriptor as declared by one parent: the same relative `file:` spec in two workspaces is two entries. */
+const scoped = (descriptor: string, locator: string): string => `${descriptor}::${locator}`;
+
 function classify(reference: string): { kind: NodeKind; url?: string } {
   if (/^patch:/.test(reference)) {
     // A patch is what it wraps: `patch:ms@npm%3A2.1.2#…` a registry package, `patch:x@https%3A//…git#…` a git one.
@@ -130,7 +150,12 @@ export function parseYarnBerryLockfile(
   }
 
   const nodes = new Map<string, LockNode>();
+  // descriptor -> node, last one wins: the fallback when the declaring package is unknown or the lockfile
+  // does not qualify the descriptor
   const byDescriptor = new Map<string, string>();
+  // descriptor + the locator of the package that declared it (Berry qualifies a relative `file:` / `link:`
+  // descriptor with it, so two workspaces declaring the same spec each keep their own entry)
+  const byScopedDescriptor = new Map<string, string>();
   const records = new Map<string, Rec>();
   const workspaceDirs = new Map<string, string>(); // workspace dir -> node key
 
@@ -158,7 +183,13 @@ export function parseYarnBerryLockfile(
     nodes.set(node.key, node);
     records.set(node.key, value);
     for (const descriptor of rawKey.split(',')) {
-      byDescriptor.set(stripQualifiers(descriptor.trim()), node.key);
+      const trimmed = descriptor.trim();
+      const bare = stripQualifiers(trimmed);
+      byDescriptor.set(bare, node.key);
+      const owner = qualifierLocator(trimmed);
+      if (owner !== undefined) {
+        byScopedDescriptor.set(scoped(bare, owner), node.key);
+      }
     }
     if (kind === 'workspace') {
       const dir = reference.slice('workspace:'.length);
@@ -173,7 +204,12 @@ export function parseYarnBerryLockfile(
       byName.set(node.name, (byName.get(node.name) ?? new Set<string>()).add(node.key));
     }
   }
-  const lookup = (name: string, declared: string, overridable: boolean): string | undefined => {
+  const lookup = (
+    name: string,
+    declared: string,
+    overridable: boolean,
+    declaredBy?: string, // the locator (a node key) of the package whose manifest declared it
+  ): string | undefined => {
     // `catalog:` / `catalog:<name>` stands for the range the project's catalog gives the package
     let range = declared;
     if (declared.startsWith('catalog:')) {
@@ -182,7 +218,15 @@ export function parseYarnBerryLockfile(
       const pinned = table !== undefined && Object.hasOwn(table, name) ? table[name] : undefined;
       range = pinned ?? declared;
     }
-    const exact = byDescriptor.get(`${name}@${range}`) ?? byDescriptor.get(`${name}@npm:${range}`);
+    const spellings = [`${name}@${range}`, `${name}@npm:${range}`];
+    const exact =
+      (declaredBy === undefined
+        ? undefined
+        : spellings
+            .map((d) => byScopedDescriptor.get(scoped(d, declaredBy)))
+            .find((key) => key !== undefined)) ??
+      byDescriptor.get(spellings[0] as string) ??
+      byDescriptor.get(spellings[1] as string);
     if (exact !== undefined) {
       return exact;
     }
@@ -226,7 +270,7 @@ export function parseYarnBerryLockfile(
       return isRec(meta[name]) && meta[name].optional === true ? 'optional' : 'prod';
     };
     for (const [name, range] of Object.entries(deps)) {
-      const target = typeof range === 'string' ? lookup(name, range, true) : undefined;
+      const target = typeof range === 'string' ? lookup(name, range, true, key) : undefined;
       if (target !== undefined && target !== key) {
         node.edges.push({ kind: kindOf(name), target });
       } else if (target === undefined && !byName.has(name) && kindOf(name) === 'prod') {
@@ -244,7 +288,7 @@ export function parseYarnBerryLockfile(
       const record = importerKey === undefined ? undefined : records.get(importerKey);
       const declared = isRec(record?.dependencies) ? str(record.dependencies[name]) : undefined;
       // only what the importer itself declared can have been overridden; a range from nowhere is a stale lockfile
-      return lookup(name, declared ?? range, declared !== undefined);
+      return lookup(name, declared ?? range, declared !== undefined, importerKey);
     },
   };
 }
