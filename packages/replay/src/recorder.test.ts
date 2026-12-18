@@ -1235,6 +1235,24 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).toHaveBeenCalledTimes(1);
   });
 
+  it('a restarted session takes no snapshot before its own opening one (no stale base)', () => {
+    const { f, take, snapshot, provider } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 5);
+    provider.checkout();
+    f.emit({ type: 0, data: {}, timestamp: 500_000 } as never); // e.g. DomContentLoaded before the new snapshot
+    expect(take).not.toHaveBeenCalled();
+  });
+
+  it('a restarted session discards a Meta whose snapshot never came', () => {
+    const { f, take, tick, provider } = setup({ maxEveryNms: 60_000 });
+    f.emit(metaEvt(0)); // measured start, no snapshot
+    provider.checkout();
+    tick(1_000_000);
+    f.emit(snapEvt(0)); // bare: must keep the base interval, not 1e6 x 300
+    f.emit(evt(30_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
   it('does not snapshot for events a dropped session or a blackout would discard', () => {
     const { f, take, snapshot, provider } = setup({ maxEveryNms: 60_000 });
     snapshot(0, 5);
@@ -1293,6 +1311,7 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     ['costFactor NaN', { maxEveryNms: 60_000, costFactor: Number.NaN }, 30_000],
     ['base NaN', { maxEveryNms: 60_000 }, Number.NaN],
     ['base 0', { maxEveryNms: 60_000 }, 0],
+    ['base Infinity', { maxEveryNms: 60_000 }, Number.POSITIVE_INFINITY],
   ])('invalid cadence input (%s) never makes it snapshot per event: rrweb keeps its static option', (_n, adaptive, base) => {
     const { f, take } = setup(adaptive, base);
     expect(f.getOptions()?.checkoutEveryNms).toBe(base);
