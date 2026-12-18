@@ -209,6 +209,19 @@ describe('registerReplay', () => {
     expect(o?.checkoutEveryNms).toBe(15_000);
   });
 
+  it('forwards adaptiveCheckout: the recorder then drives the cadence itself (rrweb gets no static interval)', () => {
+    const rec = fakeRecord();
+    Object.assign(rec.record, { takeFullSnapshot: vi.fn() });
+    const recorder = mustRegister(
+      fakeClient(),
+      {},
+      { record: rec.record, checkoutEveryNms: 15_000, adaptiveCheckout: { maxEveryNms: 60_000 } },
+    );
+    recorder.init(fakeInit());
+    recorder.start({} as never);
+    expect(rec.getOptions()?.checkoutEveryNms).toBeUndefined();
+  });
+
   it('forwards masking option overrides (maskAllText:false → only Bugsee-marked text)', () => {
     const rec = fakeRecord();
     const recorder = mustRegister(fakeClient(), {}, { record: rec.record, maskAllText: false });

@@ -16,7 +16,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { type Browser, chromium } from 'playwright';
-import type { BenchMode, PhaseResult, RunResult } from './page';
+import type { BenchMode, CadenceResult, PhaseResult, RunResult } from './page';
 import { fmt, type Summary, summarize } from './stats';
 import { buildPage, DEFAULT_ROW_SHAPE } from './synthetic-dom';
 import { invalidReasons } from './validate';
@@ -24,13 +24,23 @@ import { invalidReasons } from './validate';
 const ROWS = 500;
 const here = fileURLToPath(new URL('.', import.meta.url));
 
-function parseArgs(argv: string[]): { runs: number; modes: BenchMode[]; json?: string } {
+function parseArgs(argv: string[]): {
+  runs: number;
+  modes: BenchMode[];
+  json?: string;
+  cadence: boolean;
+  cadenceSeconds: number;
+} {
+  let cadence = false;
+  let cadenceSeconds = 125;
   let runs = 10;
   let modes: BenchMode[] = ['provider', 'raw'];
   let json: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--runs') runs = Number(argv[++i]);
+    else if (arg === '--cadence') cadence = true;
+    else if (arg === '--cadence-seconds') cadenceSeconds = Number(argv[++i]);
     else if (arg === '--mode') {
       const value = argv[++i];
       if (value === 'both') modes = ['provider', 'raw'];
@@ -42,7 +52,10 @@ function parseArgs(argv: string[]): { runs: number; modes: BenchMode[]; json?: s
     } else throw new Error(`unknown argument ${arg}`);
   }
   if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
-  return { runs, modes, json };
+  if (!Number.isFinite(cadenceSeconds) || cadenceSeconds < 1) {
+    throw new Error('--cadence-seconds must be a positive number');
+  }
+  return { runs, modes, json, cadence, cadenceSeconds };
 }
 
 async function bundlePage(): Promise<string> {
@@ -127,10 +140,55 @@ function table(mode: BenchMode, results: RunResult[]): string {
   return lines.join('\n');
 }
 
+/** The periodic checkout (#485): real-time windows, static vs adaptive cadence, big vs small DOM. */
+async function runCadence(browser: Browser, script: string, seconds: number): Promise<string> {
+  const lines = [
+    `### checkout cadence over ${seconds} s (base 30 s, adaptive ceiling 60 s; a 1 Hz attribute change keeps the recorder live)`,
+    '',
+    '| page | cadence | snapshots | gaps s | snapshot ms each | total snapshot ms |',
+    '|---|---|---|---|---|---|',
+  ];
+  for (const [label, rows] of [
+    ['large (500 rows)', ROWS],
+    ['small (5 rows)', 5],
+  ] as const) {
+    for (const adaptive of [false, true]) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout((seconds + 120) * 1000);
+      await page.setContent(buildPage(rows), { waitUntil: 'load' });
+      await page.addScriptTag({ content: script });
+      const r = (await page.evaluate(
+        ([a, ms]) =>
+          (
+            window as unknown as {
+              __bench: { runCadence(a: boolean, ms: number): Promise<unknown> };
+            }
+          ).__bench.runCadence(a as boolean, ms as number),
+        [adaptive, seconds * 1000],
+      )) as CadenceResult;
+      await context.close();
+      process.stderr.write(`  cadence ${label} ${adaptive ? 'adaptive' : 'static'} done\n`);
+      lines.push(
+        `| ${label}, ${r.elements} elements | ${adaptive ? 'adaptive' : 'static'} | ${r.snapshots} | ${r.gapsS.map((g) => fmt(g, 1)).join(', ')} | ${r.snapshotMs.map((v) => fmt(v)).join(', ')} | ${fmt(r.totalSnapshotMs)} |`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
 async function main(): Promise<void> {
-  const { runs, modes, json } = parseArgs(process.argv.slice(2));
+  const { runs, modes, json, cadence, cadenceSeconds } = parseArgs(process.argv.slice(2));
   const script = await bundlePage();
   const browser = await chromium.launch({ headless: true });
+  if (cadence) {
+    try {
+      process.stdout.write(`${await runCadence(browser, script, cadenceSeconds)}\n`);
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
   const version = browser.version();
   const all: Record<string, RunResult[]> = {};
   try {

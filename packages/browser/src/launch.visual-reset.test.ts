@@ -135,6 +135,43 @@ describe('launch — replay checkout cadence follows the recording window', () =
   });
 });
 
+const adaptiveFor = async (over: Partial<BugseeLaunchOptions>): Promise<unknown> => {
+  registerReplay.mockReturnValue({ checkout: vi.fn() });
+  await launched(opts(over));
+  return (registerReplay.mock.calls[0]?.[2] as { adaptiveCheckout?: unknown }).adaptiveCheckout;
+};
+
+describe('launch — adaptive replay checkout cadence (#485)', () => {
+  it('lets the cadence stretch up to the window for the derived cadence (default 60 s window: 30 s -> 60 s)', async () => {
+    expect(await adaptiveFor({})).toEqual({ maxEveryNms: 60_000 });
+  });
+  it('caps the stretch at a short window', async () => {
+    expect(await adaptiveFor({ maxRecordingTime: 20 } as Partial<BugseeLaunchOptions>)).toEqual({
+      maxEveryNms: 20_000,
+    });
+  });
+  it('never stretches above the longest cadence', async () => {
+    expect(await adaptiveFor({ maxRecordingTime: 300 } as Partial<BugseeLaunchOptions>)).toEqual({
+      maxEveryNms: 60_000,
+    });
+  });
+  it('has no room to stretch for a window at or below the shortest cadence (the base is the ceiling)', async () => {
+    expect(await adaptiveFor({ maxRecordingTime: 4 } as Partial<BugseeLaunchOptions>)).toEqual({
+      maxEveryNms: 5000,
+    });
+  });
+  it('uses the longest cadence for a non-finite window', async () => {
+    expect(
+      await adaptiveFor({ maxRecordingTime: Number.NaN } as Partial<BugseeLaunchOptions>),
+    ).toEqual({ maxEveryNms: 60_000 });
+  });
+  it('is OFF when the application pinned replay.checkoutEveryNms', async () => {
+    expect(
+      await adaptiveFor({ replay: { checkoutEveryNms: 45_000 } } as Partial<BugseeLaunchOptions>),
+    ).toBeUndefined();
+  });
+});
+
 describe('launch — a dropped replay restarts the recorder', () => {
   // maxDataSize is in MB: an anchored 1.2 MB replay segment plus a log overflows a 1 MB cap with nothing else to shed.
   const overflow = (store: ReturnType<typeof createMemoryCaptureStore>): void => {

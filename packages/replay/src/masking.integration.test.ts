@@ -708,3 +708,30 @@ describe('URL attributes against REAL rrweb: key / code never reach the recordin
     expect(json).not.toMatch(/SECRETKEY|SECRETCODE/);
   });
 });
+
+describe('adaptive checkout against REAL rrweb (#485)', () => {
+  it('takes a nested checkout snapshot from the emit path, masked like the first one', async () => {
+    document.body.innerHTML = '<p id="t">SECRETTEXT</p>';
+    const { createReplayCaptureProvider } = await import('./recorder');
+    const added: Array<{ data: { type: number } }> = [];
+    const provider = createReplayCaptureProvider({
+      record: Object.assign((o: unknown) => record(o as never), {
+        takeFullSnapshot: (record as unknown as { takeFullSnapshot(c?: boolean): void })
+          .takeFullSnapshot,
+      }),
+      masking: resolveReplayMaskingOptions({}),
+      checkoutEveryNms: 5,
+      adaptiveCheckout: { maxEveryNms: 5, costFactor: 0 },
+    });
+    provider.init({
+      captureAggregator: { addEntry: (e: { data: { type: number } }) => added.push(e) },
+    } as never);
+    provider.start({} as never);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    document.body.setAttribute('data-x', '1'); // an event after the interval: the provider checks out
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    provider.stop();
+    expect(added.filter((e) => e.data.type === 2).length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(added)).not.toContain('SECRETTEXT');
+  });
+});
