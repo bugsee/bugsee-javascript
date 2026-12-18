@@ -833,12 +833,21 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // Vite: which outputs have source maps the PLUGIN turned on (the `config` hook below decides), by environment name.
   // `forcedRoot`: the root `build.sourcemap` was unset or false and became true; an environment that sets its own
   // (`ownMaps`, the user's choice) never inherits it. `pinned`: environments that said `false` and were overridden.
-  const viteForced = { root: false, pinned: new Set<string>(), ownMaps: new Set<string>() };
+  // `released`: `configResolved` re-checked the verdict against the final config and a later plugin had made the maps
+  // someone else's (`rootReleased` for a config with no environments), which beats every other rule.
+  const viteForced = {
+    root: false,
+    rootReleased: false,
+    pinned: new Set<string>(),
+    ownMaps: new Set<string>(),
+    released: new Set<string>(),
+  };
   const viteForcesMapsFor = (environmentName: string | undefined): boolean =>
     environmentName === undefined
-      ? viteForced.root
-      : viteForced.pinned.has(environmentName) ||
-        (viteForced.root && !viteForced.ownMaps.has(environmentName));
+      ? viteForced.root && !viteForced.rootReleased
+      : !viteForced.released.has(environmentName) &&
+        (viteForced.pinned.has(environmentName) ||
+          (viteForced.root && !viteForced.ownMaps.has(environmentName)));
 
   // esbuild: the plugin set `sourcemap: 'external'` itself (the user's options had none), so the maps are its own.
   let esbuildForcedMaps = false;
@@ -1007,6 +1016,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           : [];
         // Remembered for the end of the build: maps forced on here are the plugin's own (forced-maps.ts).
         viteForced.root = wantMaps && !outputOwnsMaps(config.build);
+        viteForced.rootReleased = false;
+        viteForced.released = new Set();
         viteForced.pinned = new Set(
           pinnedOff
             .filter(([, environment]) => !environmentOwnsMaps(environment?.build))
@@ -1069,14 +1080,19 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         viteWatch = config.build?.watch !== undefined && config.build.watch !== null;
         // Vite deep-merges every plugin's `config` result in sequence, so a plugin listed after this one can still
         // decide the maps (`build.sourcemap: 'hidden'`, `output.sourcemap`): the verdict taken in `config` is re-checked
-        // against the final config, and a map the user's stack chose is never the plugin's to remove. A config that
-        // states no `build` (an environment without one) leaves the verdict as it was.
-        const stillOurs = (build: ViteBuildLike | undefined): boolean =>
-          build === undefined || (build.sourcemap === true && !outputOwnsMaps(build));
-        viteForced.root = viteForced.root && stillOurs(config.build);
-        viteForced.pinned = new Set(
-          [...viteForced.pinned].filter((name) => stillOurs(config.environments?.[name]?.build)),
+        // against the final config, and a map the user's stack chose is never the plugin's to remove. Each environment
+        // is judged by its OWN resolved build (every environment's is on `config.environments`; `config.build` is only
+        // the one `createBuilder` resolved last, so it says nothing about a given output). A build that states no
+        // `sourcemap` (never so in a real resolved config, where it defaults to `false`; defensive) leaves the verdict as it was.
+        const released = (build: ViteBuildLike | undefined): boolean =>
+          build !== undefined &&
+          ((build.sourcemap !== undefined && build.sourcemap !== true) || outputOwnsMaps(build));
+        viteForced.released = new Set(
+          Object.entries(config.environments ?? {})
+            .filter(([, environment]) => released(environment?.build))
+            .map(([name]) => name),
         );
+        viteForced.rootReleased = config.environments === undefined && released(config.build);
       },
       /**
        * The deterministic end of a build for a framework that drives Vite's builder itself (SvelteKit, Astro,

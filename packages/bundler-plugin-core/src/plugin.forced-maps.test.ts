@@ -288,6 +288,107 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
       expect(forcedOf()).toBeUndefined();
     });
 
+    // The Astro shape: the root is forced on (unset), the client environment pinned to `false` and overridden.
+    const astro: ViteConfig = { environments: { client: { build: { sourcemap: false } } } };
+    const forcedFor = async (
+      config: ViteConfig,
+      resolvedConfigs: object[],
+      environment: string,
+    ): Promise<unknown> => {
+      uploadSpy.mockClear();
+      const plugin = make();
+      vite(plugin).config(config);
+      for (const resolved of resolvedConfigs) {
+        vite(plugin).configResolved({ isProduction: true, mode: 'production', ...resolved });
+      }
+      await vite(plugin).writeBundle.call({ environment: { name: environment } }, { dir: '/out' });
+      return forcedOf();
+    };
+
+    it('a pinned environment a later plugin made hidden is NOT forced, and does not fall back to the forced root', async () => {
+      const resolved = {
+        build: { sourcemap: true },
+        environments: {
+          client: { build: { sourcemap: 'hidden' } },
+          ssr: { build: { sourcemap: true } },
+        },
+      };
+      expect(await forcedFor(astro, [resolved], 'client')).toBeUndefined();
+      expect(await forcedFor(astro, [resolved], 'ssr')).toBe(true);
+    });
+
+    it('judges each environment by its own resolved build, whichever one createBuilder resolved last', async () => {
+      const environments = {
+        client: { build: { sourcemap: true } },
+        ssr: { build: { sourcemap: 'hidden' } },
+      };
+      const perEnvironment = [
+        { build: { sourcemap: true }, environments },
+        { build: { sourcemap: 'hidden' }, environments },
+      ];
+      expect(await forcedFor({}, perEnvironment, 'client')).toBe(true);
+      expect(await forcedFor({}, perEnvironment, 'ssr')).toBeUndefined();
+    });
+
+    it('an environment whose resolved build states no sourcemap (only an outDir) keeps the verdict', async () => {
+      const resolved = {
+        build: { sourcemap: true },
+        environments: { client: { build: { outDir: 'dist/client' } } },
+      };
+      expect(await forcedFor({}, [resolved], 'client')).toBe(true);
+    });
+
+    it('a resolved environment that sets output.sourcemap is NOT forced, the others are', async () => {
+      const resolved = {
+        build: { sourcemap: true },
+        environments: {
+          client: {
+            build: { sourcemap: true, rollupOptions: { output: { sourcemap: 'hidden' } } },
+          },
+          ssr: { build: { sourcemap: true } },
+        },
+      };
+      expect(await forcedFor({}, [resolved], 'client')).toBeUndefined();
+      expect(await forcedFor({}, [resolved], 'ssr')).toBe(true);
+    });
+
+    it('an output with no environment name is not released by the build createBuilder patched in for another one', async () => {
+      const resolved = {
+        build: { sourcemap: 'hidden' },
+        environments: { client: { build: { sourcemap: true } } },
+      };
+      const plugin = make();
+      vite(plugin).config({});
+      vite(plugin).configResolved({ isProduction: true, mode: 'production', ...resolved });
+      await vite(plugin).writeBundle.call(undefined, { dir: '/out' });
+      expect(forcedOf()).toBe(true);
+    });
+
+    it('a new config pass starts from a clean verdict (a release never outlives its config)', async () => {
+      const plugin = make();
+      vite(plugin).config({});
+      vite(plugin).configResolved({
+        isProduction: true,
+        mode: 'production',
+        build: { sourcemap: 'hidden' },
+        environments: { client: { build: { sourcemap: 'hidden' } } },
+      });
+      vite(plugin).config({});
+      await vite(plugin).writeBundle.call({ environment: { name: 'client' } }, { dir: '/out' });
+      expect(forcedOf()).toBe(true);
+      uploadSpy.mockClear();
+      const classic = make();
+      vite(classic).config({});
+      vite(classic).configResolved({
+        isProduction: true,
+        mode: 'production',
+        build: { sourcemap: 'hidden' },
+      });
+      vite(classic).config({});
+      await vite(classic).writeBundle.call(undefined, { dir: '/out' });
+      expect(forcedOf()).toBe(true);
+    });
+
     it('a resolved config that states no build leaves the verdict alone', async () => {
       await resolvedAs({}, {});
       expect(forcedOf()).toBe(true);
