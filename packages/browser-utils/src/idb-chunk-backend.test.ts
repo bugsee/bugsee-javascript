@@ -963,6 +963,40 @@ describe('write-queue back-pressure', () => {
       expect(out.map((r) => r.timestamp)).toEqual([500, 501, 502, 503, 504]);
     });
 
+    it.each([
+      ['native isWellFormed', true],
+      ['regex fallback', false],
+    ])('keeps a lone surrogate from a custom serializer lossless (%s)', async (_name, native) => {
+      const proto = String.prototype as unknown as { isWellFormed?: () => boolean };
+      const original = proto.isWellFormed;
+      if (!native) {
+        proto.isWellFormed = undefined;
+      }
+      try {
+        const store = keyed();
+        const b = createIdbChunkBackend(store, { generation: 31, cleanOtherGenerations: false });
+        b.openPart(ref(31, 0), 1000);
+        const lone = [
+          'a\ud800b',
+          '\udc00',
+          'tail\ud83d',
+          'pair \u{1F600} ok',
+          '\ud83d\ud83d\ude00',
+        ];
+        const sizes = lone.map((value) => b.appendEntry(ref(31, 0), rec(value)));
+        await b.flush?.();
+        const reader = createIdbChunkBackend(store, {
+          generation: 31,
+          cleanOtherGenerations: false,
+        });
+        expect(await collect(reader.snapshot([{ ref: ref(31, 0), count: 5 }]))).toEqual(lone);
+        // the byte count still follows the 3-byte replacement rule for a lone surrogate
+        expect(sizes).toEqual([5, 3, 7, 4 + 1 + 4 + 3, 3 + 4]);
+      } finally {
+        proto.isWellFormed = original;
+      }
+    });
+
     it('still reads a record written by the previous JSON envelope (data already on disk)', async () => {
       const store = keyed();
       const b = createIdbChunkBackend(store, { generation: 26, cleanOtherGenerations: false });

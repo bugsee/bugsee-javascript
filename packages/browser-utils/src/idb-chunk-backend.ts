@@ -12,7 +12,7 @@ import {
   type StoredEntry,
 } from '@bugsee/core';
 import type { FileType } from '@bugsee/protocol';
-import { JSONParse, JSONStringify, NumberIsInteger } from '@bugsee/util';
+import { JSONParse, JSONStringify, NumberIsInteger, utf8ByteLength } from '@bugsee/util';
 import type { AsyncKeyedStore } from './idb';
 
 // The durable IndexedDB ChunkBackend — the browser's persistent capture store, done durable-as-captured
@@ -104,7 +104,22 @@ interface Framed {
   /** UTF-8 length of the payload alone (what the capture store's byte cap counts). */
   readonly payloadBytes: number;
 }
+// A lone surrogate cannot survive UTF-8 (the encoder writes U+FFFD). Default JSON serialization never produces one
+// (`JSON.stringify` escapes it), but a custom serializer may; such a record takes the lossless legacy JSON envelope.
+// `isWellFormed` is native and fast (Node 20+, 2023 browsers); the regex is the older-engine fallback.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const isWellFormed = (value: string): boolean => {
+  const native = (value as unknown as { isWellFormed?: () => boolean }).isWellFormed;
+  return typeof native === 'function' ? native.call(value) : !LONE_SURROGATE.test(value);
+};
+
 const frameData = (data: StoredData): Framed => {
+  if (!isWellFormed(data.s)) {
+    return {
+      bytes: new TextEncoder().encode(JSONStringify(data)),
+      payloadBytes: utf8ByteLength(data.s),
+    };
+  }
   const encoder = new TextEncoder();
   const header = encoder.encode(JSONStringify({ t: data.t, ty: data.ty }));
   const payload = encoder.encode(data.s);
