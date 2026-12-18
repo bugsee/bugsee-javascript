@@ -63,6 +63,10 @@ function parseArgs(argv: string[]): Args {
     } else if (arg === '--no-record') a.options = { ...a.options, __noRecord: true };
     else throw new Error(`unknown argument ${arg}`);
   }
+  if (a.options.__noRecord === true && a.churn === undefined)
+    throw new Error(
+      '--no-record is only meaningful with --churn (the snapshot phases need a recorder)',
+    );
   return a;
 }
 
@@ -223,8 +227,17 @@ async function main(): Promise<void> {
             (
               window as unknown as { __probe: { churn(o: unknown): Promise<unknown> } }
             ).__probe.churn(o),
-          args.churn,
+          { ...args.churn, drainMs: Number(args.flags?.v6 ?? 0) },
         )) as ProbeResult;
+        // the same validity gate as the three-phase path (a baseline without a recorder can only be checked for leaks)
+        const churnCheck = (await page.evaluate(() =>
+          (window as unknown as { __probe: { check(): unknown } }).__probe.check(),
+        )) as { leaked: boolean; controlSeen: boolean };
+        const noRecord = args.options.__noRecord === true;
+        if (churnCheck.leaked || (!noRecord && !churnCheck.controlSeen))
+          throw new Error(`invalid churn run: ${JSON.stringify(churnCheck)}`);
+        if (!noRecord && r.events === 0)
+          throw new Error('invalid churn run: the recorder emitted nothing');
         const after = await metric();
         churnRows.push({
           script: after.script - before.script,

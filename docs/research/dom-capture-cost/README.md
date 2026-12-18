@@ -4,14 +4,18 @@ Research for issue #477 (follow-up to #467; baseline from #472; implementation h
 Question: how to make sure that capturing a massive DOM change never causes visible jank, wherever the fix belongs
 (SDK, the `bugsee/rrweb` fork, or both), without weakening the privacy guarantees.
 
-**Short answer.** Today one snapshot of the 50k-element page is one ~180 ms task and one 500-row mutation batch is one
-~290 ms task (about 90 ms of that is a forced layout), then the SDK adds 60-80 ms more per big event behind `addEntry` (unmeasured until now),
-plus 55-100 ms per big event at report time. Three output-identical serializer changes cut the snapshot by 32 % and the
-batch by 22 %, and drop `matches()` calls by 80 %. A storm switch (a too-large batch becomes one fresh snapshot) cuts
-the batch's bytes by a third and, with the serializer changes, its recorder time by 41 %. Coalescing mutation
-callbacks cuts a re-render storm's cost by 80 % and its bytes by 92 %. Everything after the first `JSON.stringify` can
-leave the main thread. Getting every single task under ~50 ms needs a time-sliced snapshot, which is feasible but is the
-riskiest item (the consistency protocol is described below); it is ranked last.
+**Short answer.** Today one snapshot of the 50k-element page is one ~175 ms task and one 500-row mutation batch is one
+~290 ms task (about 90 ms of that is a forced layout). Then the SDK adds 55-75 ms more per big event behind
+`addEntry` (unmeasured until now), plus 55-100 ms per big event at report time.
+- **Serializer:** three output-identical changes cut the snapshot by 27 %, the batch by 22 % and `matches()` calls by
+  80 %.
+- **Storm switch:** a too-large batch becomes one fresh snapshot. That cuts the batch's bytes by a third and, with the
+  serializer changes, its recorder time by 35 %.
+- **Coalescing:** emitting mutation callbacks once per window cuts a re-render storm's cost by 72 % and its bytes by 92 %.
+- **Off the main thread:** everything after the first `JSON.stringify` can move.
+
+Getting every single task under ~50 ms needs a time-sliced snapshot. That is feasible but is the riskiest item (the
+consistency protocol is described below), so it is ranked last.
 
 ## How it was measured
 
@@ -24,7 +28,8 @@ riskiest item (the consistency protocol is described below); it is ranked last.
     CDP CPU profile (`--profile`), have its `matches`/`closest`/`getBoundingClientRect` calls counted (`--count`), have
     its events dumped (`--dump`), run against another fork build (`--record <esm>`), with research flags (`--flags`),
     with the page's own layout read before the recorder runs (`--layout-first`), or a churn scenario instead
-    (`--churn 60x20[:tail]`). Every run still fails on a masking leak or a missing control text.
+    (`--churn 60x20[:tail]`). Every run fails on a masking leak or a missing control text, churn runs included. A
+    `--no-record` baseline (allowed only with `--churn`) is checked for leaks only.
   - `downstream.mts` / `downstream-page.ts`: times the SDK's per-event steps behind `addEntry` and the off-main-thread
     options on a dumped event.
 - Fork variants: `rrweb-fork-variants.patch` in this folder, against `bugsee/rrweb` `bugsee-port-2.4.0` at `306ae824`
@@ -35,12 +40,12 @@ riskiest item (the consistency protocol is described below); it is ranked last.
 Reproduce, from `packages/instrumentation-tests`:
 
 ```
-tsx bench/replay-capture/research/probe.mts --runs 9 --layout-first                          # vendored bundle
-tsx bench/replay-capture/research/probe.mts --runs 9 --layout-first --record <fork>/record.min.js \
+pnpm exec tsx bench/replay-capture/research/probe.mts --runs 9 --layout-first                          # vendored bundle
+pnpm exec tsx bench/replay-capture/research/probe.mts --runs 9 --layout-first --record <fork>/record.min.js \
     --flags '{"v2":true,"v3":true,"v4":true}'
-tsx bench/replay-capture/research/probe.mts --runs 1 --record <fork>/record.js --profile out/ --count
-tsx bench/replay-capture/research/probe.mts --runs 5 --churn 60x20:tail --flags '{"v6":200}' --record …
-tsx bench/replay-capture/research/downstream.mts <dir from --dump>
+pnpm exec tsx bench/replay-capture/research/probe.mts --runs 1 --record <fork>/record.js --profile out/ --count
+pnpm exec tsx bench/replay-capture/research/probe.mts --runs 5 --churn 60x20:tail --flags '{"v6":200}' --record …
+pnpm exec tsx bench/replay-capture/research/downstream.mts <dir from --dump>
 ```
 
 ## 1. Why the batch is 8.5 MB when a snapshot of the same rows is 5.7 MB
@@ -109,19 +114,27 @@ Per big event, synchronous on the main thread (largest event of each phase, `dow
 |---|---|---|
 | iframe guard + URL scrub walks (`recorder.ts`, provider − raw in #472) | +20-34 ms | +7 ms |
 | `JSON.stringify` of the event (`capture-data-entry.ts`), first time on fresh objects | 15-22 ms | 21-30 ms |
-| `utf8ByteLength` ×2 (memory store + IDB backend) | 7.4 ms | 14.4 ms |
+| `utf8ByteLength` of the serialized record (IDB backend, for the byte cap) | 3.7 ms | 7.2 ms |
 | `JSON.stringify` of the envelope that holds the already-serialized string (`idb-chunk-backend.ts` `enc`; grows it 16-18 %) | 9.9 ms | 15.1 ms |
 | `TextEncoder.encode` | 6.0 ms | 8.9 ms |
 | `objectStore.put` (sync clone part) | 1.0 ms | 1.6 ms |
-| **total behind `addEntry`** | **~60-80 ms** | **~70-80 ms** |
+| **total behind `addEntry`** | **~55-75 ms** | **~60-70 ms** |
 
 At report time (`stream-encoder.ts`, still main thread): `JSON.parse` of the stored record 10-14 ms, `JSON.stringify`
 again, then fflate gzip **55 ms / 101 ms** per big event, then the gzip output is deflated a second time by the zip
 (`bundle-stream-assembler.ts`), which buys nothing.
 
-Side finding (durability, not jank): `idb-chunk-backend.ts:313-321` evicts the oldest pending writes until the new one
-fits in `maxPendingBytes` (8 MiB). The encoded batch event is ~10 MB, so **one such event evicts every IndexedDB write
-still queued ahead of it**, possibly the full snapshot it depends on.
+Side finding (durability, not jank), `idb-chunk-backend.ts` `enqueue` (313-324). The loop evicts the OLDEST pending
+writes while `pendingBytes + bytes > maxPendingBytes` (8 MiB) and any are left. It never drops the incoming write, so an
+oversized entry is still queued (a test pins that). The encoded batch event is ~10 MB. While IndexedDB is slow or
+stalled (the case the cap exists for):
+1. The batch event evicts every write queued ahead of it, possibly the full snapshot it depends on.
+2. Once queued, it keeps `pendingBytes` over the cap, so the NEXT append of any size (a mousemove) evicts the batch
+   itself.
+
+Crash recovery can then have neither the snapshot nor the batch. Live reports still have them (they serve unlanded
+records), so this is crash durability only. Not evicting on the way in is not enough. A fix has to treat an
+oversized record as unsheddable until it lands, or split it, or bound it before it is queued.
 
 Cadence: browser launch sets `checkoutEveryNms` to 30 s for the default 60 s window. On this page that is a
 ~180 ms + ~70 ms main-thread hit every 30 s even when nothing changes.
@@ -160,9 +173,18 @@ serializing the clone asynchronously, is **rejected**: the clone loses scroll po
 live nodes for the mirror is another full walk.
 
 Privacy under slicing: masking runs inside `serializeNode` at the moment a node is serialized, against the live DOM.
-Slicing does not change that, so "mask before serialize" holds by construction. The guard tests must cover a mask
-mark ADDED between slices (it must apply to everything serialized after it, and the mutation that added the mark
-re-masks the already-serialized part, which the fork already does for attribute changes).
+So a node serialized after a mask mark appears is masked, and "mask before serialize" holds for every node. But the fork
+does NOT re-mask text it has already serialized when a mark is added later. Its attribute handler records the
+attribute change; text is only re-masked by the character-data handler. A sliced snapshot therefore stretches "capture
+time" over several tasks. Text serialized in slice 1 stays as it was if a mask mark lands before slice 2. That is the
+same thing that happens today when a mark is added after a snapshot, but the window is now inside one snapshot.
+Implementation (#484) must pick one of these and test it:
+- (a) Accept capture-time semantics and document them.
+- (b) On a `class`/attribute mutation during an unfinished snapshot, re-run the mask decision for the affected subtree
+  and rewrite its already-serialized text nodes before the snapshot is emitted.
+- (c) Abandon and restart the snapshot when a mutation could change a mask or block decision.
+
+(b) is the fail-closed choice.
 
 Primitive: `scheduler.yield()` where available (Chromium 129+), else `MessageChannel`. Not `requestIdleCallback`, which
 can starve a busy page for seconds, and not `setTimeout(0)`, which is clamped to 4 ms after nesting. A snapshot must
@@ -177,9 +199,9 @@ The replay is exact by construction (a full snapshot of the current state), and 
 
 | 500-row batch (layout charged to the page) | recorder ms | KB |
 |---|---|---|
-| mutation batch, today | 199.6 | 8,542 |
-| storm switch | 173.2 | 5,775 |
-| storm switch + serializer changes V2-V4 | **117.3** | **5,775** |
+| mutation batch, today | 193.6 | 8,542 |
+| storm switch alone (earlier run: 199.6 → 173.2) | −13 % | 5,775 |
+| storm switch + serializer changes V2-V4 | **125.6 (−35 %)** | **5,775** |
 
 The page here is nothing but the table, so a snapshot costs about what the batch does. On a real page the snapshot
 also pays for everything else, so **the threshold must be relative to the page**: switch when the batch adds more than
@@ -194,11 +216,14 @@ without a recorder), 60 frames:
 
 | scenario | today | window 50 ms | window 200 ms | V2-V4 | V2-V4 + 200 ms |
 |---|---|---|---|---|---|
-| scroll: 20 rows leave the top, 20 new rows join the bottom, per frame | 779 ms, 20.7 MB | 761 ms | 739 ms | 582 ms | 587 ms |
-| re-render: the same 20-row block is replaced every frame | 648 ms, 20.7 MB | 235 ms, 5.5 MB | **128 ms, 1.7 MB** | 497 ms | **107 ms, 1.7 MB** |
+| scroll: 20 rows leave the top, 20 new rows join the bottom, per frame | 823 ms, 20.7 MB | 809 ms | 761 ms | 613 ms | 638 ms |
+| re-render: the same 20-row block is replaced every frame | 813 ms, 20.7 MB | 299 ms, 5.5 MB | **227 ms, 1.7 MB** | 628 ms | **267 ms, 1.7 MB** |
+
+(Medians of 5. The CDP task-time delta is noisy, ±15 % between batches of runs, so compare within a row. Every run
+passed the leak and control check.)
 
 Coalescing only helps when nodes die inside the window (animations, live-updating blocks, flickering tooltips). There a
-200 ms window removes 80 % of the cost and 92 % of the bytes. It does nothing for a list that keeps its new rows (every
+200 ms window removes ~72 % of the cost and 92 % of the bytes. It does nothing for a list that keeps its new rows (every
 row has to be serialized once anyway). The cost to fidelity is that the replay shows that region at window granularity
 (5 fps at 200 ms) and up to one window late. A good policy is to coalesce only while the page is in a storm (for
 example, more than N adds per second), so ordinary interactions keep exact timing. `takeFullSnapshot` already flushes
@@ -224,13 +249,15 @@ Set A, 7 runs, layout NOT moved (the batch includes ~90 ms of forced layout), me
 | V3 alone: block check before unblock | 178.9 | 177.1 | 295.3 |
 | V2 + V3 | 142.8 | 132.4 | 258.1 |
 
-Set B, 9 runs, `--layout-first` (the page pays its own layout, so the batch is the recorder's work only):
+Set B, 9 runs, `--layout-first` (the page pays its own layout, so the batch is the recorder's work only), re-run after
+the review fixes:
 
 | variant | start | checkout | batch | first `JSON.stringify` (checkout / batch) | `matches()` per snapshot |
 |---|---|---|---|---|---|
-| today | 180.9 | 167.7 | 197.5 | 22 / 27 ms | 801,046 |
-| V2 + V3 | 140.7 | 134.8 | 161.0 | 21-31 / 33 ms | 164,033 |
-| V2 + V3 + V4 (no `delete`, hyphen guard on `customElements.get`, no `Array.from`) | **120.8** | **116.4 (−31 %)** | **153.5 (−22 %)** | **16 / 22 ms** | 164,033 |
+| today | 173.6 | 173.7 | 193.6 | 21.6 / 30.6 ms | 801,046 |
+| V2 + V3 + V4 (no `delete`, hyphen guard on `customElements.get`, a stable child copy without `Array.from`) | **129.4** | **126.2 (−27 %)** | **151.0 (−22 %)** | **18.0 / 22.2 ms** | 164,033 |
+
+(V2 + V3 alone measured 134.8 / 161.0 for checkout / batch in an earlier run of this set.)
 
 - **V1** is trivially exact: `needsMask` is consumed only by `serializeTextNode`.
 - **V2** (`needMaskingTextCached`): an element's state is its own mark (mask beats unmask at equal distance, as
@@ -245,7 +272,7 @@ Set B, 9 runs, `--layout-first` (the page pays its own layout, so the batch is t
   original fails closed when the unblock selector throws (every element blocked); kept by validating the selector once
   per selector string. Small gain alone (within noise), worth it with V2.
 - **V4**: `delete serializedNode.needBlock` turns 53k objects into slow dictionaries. That costs ~8 ms in the serializer
-  and makes **every later `JSON.stringify` of the event 30 % slower** (22 → 15 ms). Assigning `undefined` gives
+  and makes **every later `JSON.stringify` of the event 17-27 % slower** (21.6 → 18.0 ms for the snapshot, 30.6 → 22.2 ms for the batch). Assigning `undefined` gives
   identical JSON. `customElements.get` only for names containing `-` (a valid custom element name always has one).
 - Not done, noted: `scrollLeft`/`scrollTop` reads on every element in a full snapshot (~16 ms, and they force layout
   when it is dirty). Restricting them to elements that can scroll needs a computed-style read, which costs more.
@@ -265,13 +292,13 @@ before anything leaves the page. What can move is everything after the event exi
 
 | hand-off (per big event) | main-thread cost |
 |---|---|
-| `postMessage(eventObject)` (structured clone of the tree) | 14-19 ms sync, 30-41 ms round trip |
-| `postMessage(jsonString)` | **0.5 ms** |
+| `postMessage(eventObject)` (structured clone of the tree) | 14-18.5 ms sync, 29-38 ms round trip |
+| `postMessage(jsonString)` | **0.4-0.6 ms** |
 | `TextEncoder` + transfer of the `ArrayBuffer` | 6-7 ms |
 
 So: stringify once on the main thread (unavoidable for the byte accounting, and 30 % cheaper with V4), post the
 string, and do everything else in the worker: UTF-8 length, the IndexedDB envelope, `TextEncoder`, the IndexedDB put
-(IndexedDB works in workers), and compression. That moves **~30-50 ms per big event** off the capture path and the
+(IndexedDB works in workers), and compression. That moves **~20-35 ms per big event** off the capture path (more once compression moves too) and the
 **55-100 ms gzip per big event** off the report path. Posting objects and stringifying in the worker (as Highlight
 and OpenReplay do) is slower on the main thread than stringifying here: the clone costs about as much as the stringify.
 
@@ -286,7 +313,6 @@ Two constraints:
 Also, independent of workers:
 - The envelope's second `JSON.stringify` of an already-serialized string (escaping every quote, +16-18 % size) can go:
   store `serialized` as is and frame it.
-- The second `utf8ByteLength` can reuse the first.
 - The zip's second deflate of an already-gzipped `replay.bin` can be `store`.
 
 ## 7. Prior art (public source, pinned commits)
@@ -314,19 +340,19 @@ Impact is measured on this page unless marked estimated. Privacy column: whether
 
 | # | change | where | impact | risk | privacy |
 |---|---|---|---|---|---|
-| 1 | V1 + V2 + V3 + V4 serializer changes | fork (#473) | snapshot −32 %, batch −22 %, `matches` −80 %, later stringify −30 % | low: output byte-identical; needs the cached-vs-uncached property test | touches the mask decision; proof = equivalence test incl. shadow roots (P5c) |
+| 1 | V1 + V2 + V3 + V4 serializer changes | fork (#473) | snapshot −27 %, batch −22 %, `matches` −80 %, later stringify −17-27 % | low: output byte-identical; needs the cached-vs-uncached property test | touches the mask decision; proof = equivalence test incl. shadow roots (P5c) |
 | 2 | `CompressionStream` for `replay.bin`, fflate fallback; zip `store` for the already-gzipped entry | SDK | report path −55-100 ms per big event (async instead) | low | none |
-| 3 | drop the envelope's second stringify and the second UTF-8 scan | SDK | −17-30 ms per big event on the capture path | low (storage format: keep a reader for old records) | none |
-| 4 | storm switch: batch > ~50 % of mirror → one fresh checkout, rate-limited | fork + SDK option | batch −41 % time with #1, −32 % bytes; bounds the worst case to one snapshot | medium: threshold tuning, interaction with the byte-cap reset | none (same serializer); add a leak test for the storm path |
-| 5 | coalesce mutation emits while in a storm (window ~100-200 ms) | fork | re-render storms −80 % time, −92 % bytes; nothing for scroll | medium: replay timing granularity during storms only | none (masking at emit time, as today) |
-| 6 | encode/store/compress in a worker (post the string) | SDK | ~30-50 ms per big event off the capture path | medium: CSP fallback, worker lifecycle, crash persistence ordering | none (data already masked) |
-| 7 | IDB pending-bytes cap: never evict for one oversized entry (or raise/split) | SDK | durability, not jank | low | none |
+| 3 | drop the envelope's second stringify (and encode the record once) | SDK | ~10-20 ms per big event on the capture path | low (storage format: keep a reader for old records) | none |
+| 4 | storm switch: batch > ~50 % of mirror → one fresh checkout, rate-limited | fork + SDK option | batch −35 % time with #1, −32 % bytes; bounds the worst case to one snapshot | medium: threshold tuning, interaction with the byte-cap reset | none (same serializer); add a leak test for the storm path |
+| 5 | coalesce mutation emits while in a storm (window ~100-200 ms) | fork | re-render storms −72 % time, −92 % bytes; nothing for scroll | medium: replay timing granularity during storms only | none (masking at emit time, as today) |
+| 6 | encode/store/compress in a worker (post the string) | SDK | ~20-35 ms per big event off the capture path, plus compression | medium: CSP fallback, worker lifecycle, crash persistence ordering | none (data already masked) |
+| 7 | IDB pending-bytes cap: an oversized record is unsheddable until it lands, or split, or bounded before it is queued | SDK | durability, not jank | low | none |
 | 8 | defer blocked-placeholder sizes to an attribute mutation after the next frame | fork | moves ~90 ms of forced layout out of the recorder's task on a fresh batch (estimated from the layout-first runs) | medium: placeholder unsized for one frame | none |
-| 9 | time-sliced `emit` for big batches | fork | caps a batch's task at ~50 ms (estimated) | medium-high | mask-before-serialize holds by construction; needs mid-pass mask-mark tests |
+| 9 | time-sliced `emit` for big batches | fork | caps a batch's task at ~50 ms (estimated) | medium-high | marks added mid-pass are not applied to text already serialized: needs a re-mask or restart rule (section 3) and tests |
 | 10 | time-sliced full snapshot (Clarity-style) with the moved-node rule | fork | caps a snapshot's task at ~50 ms (estimated) | **high**: consistency protocol, deadline fallback | as #9 |
 | 11 | longer default `checkoutEveryNms` on large pages (or adaptive to snapshot cost) | SDK | removes a ~250 ms hit every 30 s on this page | low-medium: longer replay prefix after eviction | none |
 
-With 1-4 the 500-row batch goes from one ~300 ms task (+ ~75 ms SDK) to ~120 ms of recorder work (+ ~30 ms SDK) plus
+With 1-4 the 500-row batch goes from one ~300 ms task (+ ~75 ms SDK) to ~125 ms of recorder work (+ ~30 ms SDK) plus
 the page's own layout. Getting every task under 50 ms needs #9/#10.
 
 ## Follow-up issues
@@ -334,7 +360,7 @@ the page's own layout. Getting every task under 50 ms needs #9/#10.
 1. #473 (exists): implement #1 (V1-V4) in the fork with the cached-vs-uncached equivalence property test, then
    rebuild `vendor/rrweb-record` and re-pin. The prototype is `rrweb-fork-variants.patch`.
 2. #479: `CompressionStream` for the replay encoder, `store` for already-compressed zip entries (#2).
-3. #480: single-stringify storage envelope, one UTF-8 scan, and the IndexedDB pending-cap eviction fix (#3, #7).
+3. #480: single-stringify storage envelope, and the IndexedDB pending-cap fix for oversized records (#3, #7).
 4. #481: storm switch with relative threshold and rate limit, plus storm-time coalescing, with benchmark scenarios
    (#4, #5).
 5. #482: optional encode/store worker that is posted the serialized string, CSP fallback, self-hostable URL (#6).

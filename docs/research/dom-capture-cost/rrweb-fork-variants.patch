@@ -21,7 +21,7 @@ index 08971344..31987664 100644
    IGNORED_NODE,
    genId,
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index fd1420b1..3106aeb6 100644
+index fd1420b1..e1f56286 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -224,12 +224,52 @@ export function ignoreAttribute(
@@ -248,7 +248,7 @@ index fd1420b1..3106aeb6 100644
      const shadowRootEl = dom.shadowRoot(n);
      if (shadowRootEl && isNativeShadowDom(shadowRootEl))
        serializedNode.isShadowHost = true;
-@@ -1310,10 +1473,23 @@ export function serializeNodeWithId(
+@@ -1310,10 +1473,26 @@ export function serializeNodeWithId(
        ) {
          bypassOptions.cssCaptured = true;
        }
@@ -257,7 +257,10 @@ index fd1420b1..3106aeb6 100644
 -        if (serializedChildNode) {
 -          serializedNode.childNodes.push(serializedChildNode);
 +      if (flags.v4) {
-+        const children = dom.childNodes(n);
++        // a STABLE copy: the live NodeList could shrink under an onSerialize callback that edits the DOM
++        const children = Array.prototype.slice.call(
++          dom.childNodes(n),
++        ) as Node[];
 +        for (let ci = 0, cl = children.length; ci < cl; ci++) {
 +          const serializedChildNode = serializeNodeWithId(
 +            children[ci],
@@ -276,7 +279,7 @@ index fd1420b1..3106aeb6 100644
          }
        }
      }
-@@ -1498,6 +1674,7 @@ function snapshot(
+@@ -1498,6 +1677,7 @@ function snapshot(
      keepIframeSrcFn?: KeepIframeSrcFn;
    },
  ): serializedNodeWithId | null {
@@ -299,7 +302,7 @@ index 35ec5a6a..a65ee79c 100644
      if (!recordDOM) {
        return;
 diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
-index deaf5cb2..6cc2129a 100644
+index deaf5cb2..9c1cedbb 100644
 --- a/packages/rrweb/src/record/mutation.ts
 +++ b/packages/rrweb/src/record/mutation.ts
 @@ -9,6 +9,8 @@ import {
@@ -311,7 +314,7 @@ index deaf5cb2..6cc2129a 100644
  } from 'rrweb-snapshot';
  import type { observerParam, MutationBufferParam } from '../types';
  import type {
-@@ -158,15 +160,52 @@ export default class MutationBuffer {
+@@ -158,15 +160,63 @@ export default class MutationBuffer {
      this.emit();
    }
  
@@ -333,6 +336,14 @@ index deaf5cb2..6cc2129a 100644
      this.emit(); // clears buffer if not locked/frozen
    };
  
++  /** #477 research: drop a pending coalescing timer (recording stopped); the buffered batch is discarded. */
++  public cancelDeferred() {
++    if (this.coalesceTimer !== null) {
++      clearTimeout(this.coalesceTimer);
++      this.coalesceTimer = null;
++    }
++  }
++
 +  private resetBuffer() {
 +    this.texts = [];
 +    this.attributes = [];
@@ -354,7 +365,10 @@ index deaf5cb2..6cc2129a 100644
 +      // #477 research: storm mode. Drop the buffered batch, take one fresh full snapshot instead. The snapshot
 +      // is the current state of the page, so every change in the dropped batch is in it.
 +      this.stormed = false;
-+      this.mapRemoves = [];
++      // release the removed nodes from the mirror first, as a normal emit does
++      while (this.mapRemoves.length) {
++        this.mirror.removeNodeFromMap(this.mapRemoves.shift()!);
++      }
 +      this.resetBuffer();
 +      const storm = (globalThis as unknown as { __rr477storm?: () => void })
 +        .__rr477storm;
@@ -364,7 +378,7 @@ index deaf5cb2..6cc2129a 100644
  
      // delay any modification of the mirror until this function
      // so that the mirror for takeFullSnapshot doesn't get mutated while it's event is being processed
-@@ -692,6 +731,12 @@ export default class MutationBuffer {
+@@ -692,6 +742,12 @@ export default class MutationBuffer {
     * Make sure you check if `n`'s parent is blocked before calling this function
     * */
    private genAdds = (n: Node, target?: Node) => {
@@ -377,3 +391,15 @@ index deaf5cb2..6cc2129a 100644
      // this node was already recorded in other buffer, ignore it
      if (this.processedNodeManager.inOtherBuffer(n, this)) return;
  
+diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
+index 46ed276a..3af46076 100644
+--- a/packages/rrweb/src/record/observer.ts
++++ b/packages/rrweb/src/record/observer.ts
+@@ -102,6 +102,7 @@ export function initMutationObserver(
+   });
+   const stop = () => {
+     observer.disconnect();
++    mutationBuffer.cancelDeferred(); // #477 research: a pending coalescing window emits nothing after stop
+     mutationBuffers.delete(mutationBuffer);
+     releaseObserverConstructor();
+   };

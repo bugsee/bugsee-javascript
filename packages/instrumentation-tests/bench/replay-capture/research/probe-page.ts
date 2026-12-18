@@ -174,7 +174,13 @@ const probe = {
    * new ones (a list scrolled by k rows per frame). Returns the bytes the recorder emitted for it, after letting any
    * deferred work finish. The CPU cost is read from outside (CDP Performance metrics).
    */
-  async churn(options: { frames: number; k: number; tail?: boolean }): Promise<ProbeResult> {
+  async churn(options: {
+    frames: number;
+    k: number;
+    tail?: boolean;
+    /** the recorder's coalescing window, ms (0 if none): the drain wait must outlast it */
+    drainMs?: number;
+  }): Promise<ProbeResult> {
     const tbody = document.getElementById('rows') as HTMLElement;
     let next = 100_000;
     const first = stamped.length;
@@ -189,7 +195,8 @@ const probe = {
       next += options.k;
       tbody.appendChild(template.content);
     }
-    await settle(500); // a coalescing window flushes
+    // let deferred recorder work finish: at least two coalescing windows, then a quiet period
+    await settle(Math.max(500, 2 * (options.drainMs ?? 0) + 200));
     const events = stamped.slice(first).map((s) => s.event);
     return {
       ms: performance.now() - t0,

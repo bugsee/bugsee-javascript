@@ -90,32 +90,32 @@ async function run(eventJson: string, reps: number): Promise<Record<string, numb
       worker.postMessage(msg, transfer);
     });
   await roundTrip('warm');
-  let postString = 0;
+  const postString: number[] = [];
   r.workerPostStringWall = await time(reps, async () => {
     const t0 = performance.now();
     const p = roundTrip(serialized);
-    postString = performance.now() - t0;
+    postString.push(performance.now() - t0);
     await p;
   });
-  r.workerPostStringSync = postString;
-  let encodeAndTransfer = 0;
+  r.workerPostStringSync = median(postString); // the synchronous part, median of the same reps
+  const encodeAndTransfer: number[] = [];
   r.workerTransferBytesWall = await time(reps, async () => {
     const t0 = performance.now();
     const b = new TextEncoder().encode(serialized);
     const p = roundTrip(b.buffer, [b.buffer]);
-    encodeAndTransfer = performance.now() - t0;
+    encodeAndTransfer.push(performance.now() - t0);
     await p;
   });
-  r.workerEncodeAndTransferSync = encodeAndTransfer;
+  r.workerEncodeAndTransferSync = median(encodeAndTransfer); // the synchronous part, median of the same reps
   // posting the OBJECT (structured clone of the event tree)
-  let postObject = 0;
+  const postObject: number[] = [];
   r.workerPostObjectWall = await time(reps, async () => {
     const t0 = performance.now();
     const p = roundTrip(event);
-    postObject = performance.now() - t0;
+    postObject.push(performance.now() - t0);
     await p;
   });
-  r.workerPostObjectSync = postObject;
+  r.workerPostObjectSync = median(postObject); // the synchronous part, median of the same reps
   worker.terminate();
   r.serializedChars = serialized.length;
   return r;
