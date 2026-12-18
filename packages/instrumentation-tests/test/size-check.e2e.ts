@@ -58,7 +58,7 @@ if (argv[0] === 'sourcemaps' && argv[1] === 'inject') {
 if (argv[0] === 'build' && argv[1] === 'size-check') {
   // bugsee-cli 0.10.0 \`build size-check\`, reduced to what these tests pin: GET the baseline from BUGSEE_ENDPOINT with
   // the flags it was given, print the --json verdict, exit 0 / 40 (fail) / 30 (outage, only with --fail-on-error).
-  const flag = (name) => { const at = argv.indexOf(name); return at === -1 ? undefined : argv[at + 1]; };
+  const flag = (name) => { const eq = argv.find((a) => a.startsWith(name + '=')); if (eq) return eq.slice(name.length + 1); const at = argv.indexOf(name); return at === -1 ? undefined : argv[at + 1]; };
   const url = new URL('/v2/apps/' + process.env.BUGSEE_APP_TOKEN + '/builds/baseline', process.env.BUGSEE_ENDPOINT);
   url.searchParams.set('package_id', flag('--package-id'));
   url.searchParams.set('format', flag('--format'));
@@ -68,7 +68,7 @@ if (argv[0] === 'build' && argv[1] === 'size-check') {
   let build;
   try {
     const response = await fetch(url);
-    if (!response.ok) throw new Error('baseline lookup failed (non-2xx or error response) HTTP ' + response.status);
+    if (!response.ok) throw new Error('upload failed: server responded with status ' + response.status + ' — baseline lookup failed (non-2xx or error response)');
     build = (await response.json()).result.build;
   } catch (error) {
     if (argv.includes('--fail-on-error')) { console.error('error: ' + error.message); process.exit(30); }
@@ -322,7 +322,7 @@ describe('size check — real Vite build, mock collector (#405)', () => {
       const result = await build(gate);
       expect(result.error).toBeUndefined();
       expect(result.notices).toEqual([
-        '[bugsee] size check skipped: the baseline lookup failed (baseline lookup failed (non-2xx or error response) HTTP 503)',
+        '[bugsee] size check skipped: the baseline lookup failed (server responded with status 503)',
       ]);
     } finally {
       respond = 'ok';
@@ -350,7 +350,7 @@ describe('size check — real Vite build, mock collector (#405)', () => {
     try {
       const registeredBefore = (await build({ registerBuild: false })).registered.length;
       const result = await build({ ...gate, failOnError: true });
-      expect(result.error?.message).toMatch(/size check baseline lookup failed \(.*503\)/);
+      expect(result.error?.message).toMatch(/size check baseline lookup failed \(.*503/);
       expect(result.registered.length).toBe(registeredBefore + 1); // registered first, then stopped
     } finally {
       respond = 'ok';

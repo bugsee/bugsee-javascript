@@ -419,7 +419,7 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
     const args = (sizeLines[0] as (typeof lines)[number]).argv;
     const at = (flag: string) => args[args.indexOf(flag) + 1];
     expect(args.slice(0, 2)).toEqual(['build', 'size-check']);
-    expect(at('--package-id')).toBe('@acme/e2e-web');
+    expect(args).toContain('--package-id=@acme/e2e-web');
     expect(at('--format')).toBe('js');
     expect(at('--artifact-size')).toBe(String(Buffer.byteLength(bundle)));
     expect(at('--warning-pct')).toBe('10');

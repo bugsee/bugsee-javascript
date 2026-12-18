@@ -72,7 +72,9 @@ describe('size check through bugsee-cli (#438)', () => {
     const [call] = sizeCalls(calls);
     expect(sizeCalls(calls)).toHaveLength(1);
     const args = call?.args as string[];
-    const at = (flag: string) => args[args.indexOf(flag) + 1];
+    const at = (flag: string) =>
+      args.find((a) => a.startsWith(`${flag}=`))?.slice(flag.length + 1) ??
+      args[args.indexOf(flag) + 1];
     expect(args.slice(0, 2)).toEqual(['build', 'size-check']);
     expect(at('--package-id')).toBe('@acme/web-app');
     expect(at('--format')).toBe('js');

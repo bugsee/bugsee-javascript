@@ -71,10 +71,11 @@ export function sanitizeCliText(text: string, appToken: string): string {
     .slice(0, 300);
 }
 
-/** The last stderr line that says something, for an error message. */
+/** The stderr line that says what went wrong: the CLI's own `error:` line (clap adds usage/help lines after it). */
 function lastLine(stderr: string, appToken: string): string {
   const lines = stderr.split('\n').filter((line) => line.trim() !== '');
-  return sanitizeCliText(lines[lines.length - 1] ?? '', appToken);
+  const line = lines.find((l) => l.startsWith('error:')) ?? lines[lines.length - 1] ?? '';
+  return sanitizeCliText(line, appToken);
 }
 
 /** A gate that is off is sent as `0`, which the CLI reads as disabled: it must not fall back to its own env var. */
@@ -104,6 +105,14 @@ const REASONS: Record<string, 'no-baseline' | 'no-threshold' | 'lookup-failed'> 
   baseline_unavailable: 'lookup-failed',
 };
 
+/** `Bugsee size check skipped — baseline unavailable: upload failed: <why> — baseline lookup failed (...)` -> `<why>`. */
+function unavailableDetail(message: string): string {
+  return message
+    .replace(/^.*baseline unavailable: /, '')
+    .replace(/^upload failed: /, '')
+    .replace(/ — baseline lookup failed \(non-2xx or error response\)$/, '');
+}
+
 /** Read the verdict document. `undefined` when it is not the object this module understands. */
 function readVerdict(stdout: string, appToken: string): CliSizeCheck | undefined {
   const doc = parseJsonObject(stdout);
@@ -125,7 +134,7 @@ function readVerdict(stdout: string, appToken: string): CliSizeCheck | undefined
       ...(reason === 'lookup-failed'
         ? {
             // "Bugsee size check skipped — baseline unavailable: <why>" -> the plugin's own wording.
-            notice: `size check skipped: the baseline lookup failed (${(message ?? String(doc.reason)).replace(/^.*baseline unavailable: /, '')})`,
+            notice: `size check skipped: the baseline lookup failed (${unavailableDetail(message ?? String(doc.reason))})`,
           }
         : reason === 'no-threshold'
           ? { notice: `size check skipped: ${message ?? doc.reason}` }
@@ -200,12 +209,12 @@ export async function runCliSizeCheck(run: RunFn, input: CliSizeCheckInput): Pro
   const args = [
     'build',
     'size-check',
-    '--package-id',
-    input.packageId,
+    // `--flag=value`: a value that starts with `-` would otherwise be read by clap as another flag.
+    `--package-id=${input.packageId}`,
     '--format',
     'js',
     ...(input.buildConfiguration !== undefined && input.buildConfiguration !== ''
-      ? ['--build-configuration', input.buildConfiguration]
+      ? [`--build-configuration=${input.buildConfiguration}`]
       : []),
     '--artifact-size',
     String(Math.trunc(input.artifactSize)),

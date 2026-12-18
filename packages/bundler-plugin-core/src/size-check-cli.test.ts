@@ -51,12 +51,10 @@ describe('runCliSizeCheck', () => {
     expect(args).toEqual([
       'build',
       'size-check',
-      '--package-id',
-      '@acme/web',
+      '--package-id=@acme/web',
       '--format',
       'js',
-      '--build-configuration',
-      'production',
+      '--build-configuration=production',
       '--artifact-size',
       '1100',
       '--exclude-uuid',
@@ -257,6 +255,45 @@ describe('runCliSizeCheck', () => {
         input(),
       ),
     ).toEqual({ kind: 'unsupported' });
+  });
+
+  it('exit 2 names the CLI error line, not the clap help tail', async () => {
+    const got = await runCliSizeCheck(
+      failing(
+        2,
+        "error: unexpected argument '-p' found\n\nUsage: bugsee-cli build size-check\n\nFor more information, try '--help'.\n",
+      ),
+      input(),
+    );
+    expect(got).toMatchObject({
+      error: expect.stringContaining("error: unexpected argument '-p' found"),
+    });
+    expect(JSON.stringify(got)).not.toContain('For more information');
+  });
+
+  it('passes a value that starts with a dash as part of its flag', async () => {
+    const run = ok(verdictDoc());
+    await runCliSizeCheck(run, input({ packageId: '-odd', buildConfiguration: '-cfg' }));
+    const args = (run as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string[];
+    expect(args).toContain('--package-id=-odd');
+    expect(args).toContain('--build-configuration=-cfg');
+  });
+
+  it('words an outage notice without the CLI wrapper text', async () => {
+    const got = await runCliSizeCheck(
+      ok(
+        JSON.stringify({
+          verdict: 'skipped',
+          reason: 'baseline_unavailable',
+          message:
+            'Bugsee size check skipped — baseline unavailable: upload failed: server responded with status 503 — baseline lookup failed (non-2xx or error response)',
+        }),
+      ),
+      input(),
+    );
+    expect(got).toMatchObject({
+      notice: 'size check skipped: the baseline lookup failed (server responded with status 503)',
+    });
   });
 
   it('exit 2 for anything else is a malformed (version mismatch) error', async () => {
