@@ -363,6 +363,20 @@ interface ViteOutputOptionsLike {
   output?: { sourcemap?: unknown } | Array<{ sourcemap?: unknown }>;
 }
 
+// `build.rollupOptions.output.sourcemap` (`rolldownOptions` in Vite 8) beats `build.sourcemap`: a user who set
+// it enabled their own maps, whatever `build.sourcemap` says, and they are never the plugin's to remove.
+// (an array of outputs counts as the user's if ANY entry sets it: the entries cannot be told apart at the end
+// of the build, and never deleting a map the user enabled outranks cleaning up after the plugin there)
+const outputSourcemapSettings = (build: ViteBuildLike | undefined): boolean[] =>
+  [build?.rollupOptions, build?.rolldownOptions].flatMap((options) =>
+    [options?.output ?? []]
+      .flat()
+      .filter((o) => o.sourcemap !== undefined)
+      .map((o) => o.sourcemap !== false),
+  );
+const outputOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
+  outputSourcemapSettings(build).some(Boolean);
+
 /**
  * The names of a Rollup/Vite bundle, minus application assets that merely end in `.map` (an import of `vendor.map?url`
  * is emitted as an asset that records the file it was copied from): those are the application's, never generated maps.
@@ -966,19 +980,6 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         );
         const current = config.build?.sourcemap;
         const wantMaps = resolved.enabled && (current === undefined || current === false);
-        // `build.rollupOptions.output.sourcemap` (`rolldownOptions` in Vite 8) beats `build.sourcemap`: a user who set
-        // it enabled their own maps, whatever `build.sourcemap` says, and they are never the plugin's to remove.
-        // (an array of outputs counts as the user's if ANY entry sets it: the entries cannot be told apart at the end
-        // of the build, and never deleting a map the user enabled outranks cleaning up after the plugin there)
-        const outputSourcemapSettings = (build: ViteBuildLike | undefined): boolean[] =>
-          [build?.rollupOptions, build?.rolldownOptions].flatMap((options) =>
-            [options?.output ?? []]
-              .flat()
-              .filter((o) => o.sourcemap !== undefined)
-              .map((o) => o.sourcemap !== false),
-          );
-        const outputOwnsMaps = (build: ViteBuildLike | undefined): boolean =>
-          outputSourcemapSettings(build).some(Boolean);
         // An environment's own `build.sourcemap` beats the root one. Astro pins its client environment to
         // `false` from the user's config, so the root default never reached the client output and nothing
         // was uploaded for it (#423). Only an explicit `false` is overridden, like the root rule; an
@@ -1048,7 +1049,8 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         mode: string;
         root?: string;
         plugins?: ReadonlyArray<{ name?: unknown }>;
-        build?: { ssr?: unknown; watch?: unknown };
+        build?: ViteBuildLike & { ssr?: unknown; watch?: unknown };
+        environments?: Record<string, { build?: ViteBuildLike } | undefined>;
       }) {
         const framework = detectViteFramework(config.plugins, config.root);
         viteBuild = {
@@ -1065,6 +1067,16 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         // A watch build never ends, so a held server registration would never be made (and every rebuild would
         // be dropped): it registers every build as before.
         viteWatch = config.build?.watch !== undefined && config.build.watch !== null;
+        // Vite deep-merges every plugin's `config` result in sequence, so a plugin listed after this one can still
+        // decide the maps (`build.sourcemap: 'hidden'`, `output.sourcemap`): the verdict taken in `config` is re-checked
+        // against the final config, and a map the user's stack chose is never the plugin's to remove. A config that
+        // states no `build` (an environment without one) leaves the verdict as it was.
+        const stillOurs = (build: ViteBuildLike | undefined): boolean =>
+          build === undefined || (build.sourcemap === true && !outputOwnsMaps(build));
+        viteForced.root = viteForced.root && stillOurs(config.build);
+        viteForced.pinned = new Set(
+          [...viteForced.pinned].filter((name) => stillOurs(config.environments?.[name]?.build)),
+        );
       },
       /**
        * The deterministic end of a build for a framework that drives Vite's builder itself (SvelteKit, Astro,

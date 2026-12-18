@@ -37,6 +37,7 @@ type WriteCtx = { environment?: { name?: string; config?: { consumer?: string } 
 const vite = (plugin: UnpluginOptions) =>
   plugin.vite as unknown as {
     config: (c: ViteConfig) => unknown;
+    configResolved: (c: object) => void;
     writeBundle: (this: WriteCtx | undefined, o: object, b?: object) => Promise<void>;
     generateBundle: {
       handler: (o: object, b: object, w?: boolean) => Promise<void>;
@@ -201,6 +202,96 @@ describe('Vite: the upload is told whether the plugin turned the maps on', () =>
       'ssr',
     );
     expect(forcedOf()).toBeUndefined();
+  });
+
+  // Vite runs every plugin's `config` hook in sequence and deep-merges the results, so a plugin listed after this one
+  // can still decide the maps; `configResolved` states the final config, and the verdict is re-checked against it.
+  describe('a later plugin changes the maps after this one forced them on', () => {
+    const resolvedAs = async (
+      config: ViteConfig,
+      resolved: object,
+      environment?: string,
+    ): Promise<void> => {
+      const plugin = make();
+      vite(plugin).config(config);
+      vite(plugin).configResolved({ isProduction: true, mode: 'production', ...resolved });
+      await vite(plugin).writeBundle.call(
+        environment === undefined ? undefined : { environment: { name: environment } },
+        { dir: '/out' },
+      );
+    };
+
+    it('stays forced when the resolved config still has the plugin value', async () => {
+      await resolvedAs({}, { build: { sourcemap: true } });
+      expect(forcedOf()).toBe(true);
+    });
+
+    it.each([
+      ['hidden', 'hidden'],
+      ['inline', 'inline'],
+      ['false', false],
+    ])('NOT forced when a later plugin resolved build.sourcemap to %s', async (_n, value) => {
+      await resolvedAs({}, { build: { sourcemap: value } });
+      expect(forcedOf()).toBeUndefined();
+    });
+
+    it('NOT forced when a later plugin set rollupOptions.output.sourcemap', async () => {
+      await resolvedAs(
+        {},
+        { build: { sourcemap: true, rollupOptions: { output: { sourcemap: 'hidden' } } } },
+      );
+      expect(forcedOf()).toBeUndefined();
+    });
+
+    it('NOT forced when a later plugin set rolldownOptions.output.sourcemap', async () => {
+      await resolvedAs(
+        {},
+        { build: { sourcemap: true, rolldownOptions: { output: { sourcemap: true } } } },
+      );
+      expect(forcedOf()).toBeUndefined();
+    });
+
+    it('a pinned environment stays forced while its resolved map is the plugin value', async () => {
+      await resolvedAs(
+        { environments: { client: { build: { sourcemap: false } } }, build: { sourcemap: true } },
+        { build: { sourcemap: true }, environments: { client: { build: { sourcemap: true } } } },
+        'client',
+      );
+      expect(forcedOf()).toBe(true);
+    });
+
+    it('a pinned environment is NOT forced when a later plugin resolved its map to something else', async () => {
+      await resolvedAs(
+        { environments: { client: { build: { sourcemap: false } } }, build: { sourcemap: true } },
+        {
+          build: { sourcemap: true },
+          environments: { client: { build: { sourcemap: 'hidden' } } },
+        },
+        'client',
+      );
+      expect(forcedOf()).toBeUndefined();
+    });
+
+    it('a pinned environment is NOT forced when a later plugin set its output.sourcemap', async () => {
+      await resolvedAs(
+        { environments: { client: { build: { sourcemap: false } } }, build: { sourcemap: true } },
+        {
+          build: { sourcemap: true },
+          environments: {
+            client: {
+              build: { sourcemap: true, rollupOptions: { output: { sourcemap: 'hidden' } } },
+            },
+          },
+        },
+        'client',
+      );
+      expect(forcedOf()).toBeUndefined();
+    });
+
+    it('a resolved config that states no build leaves the verdict alone', async () => {
+      await resolvedAs({}, {});
+      expect(forcedOf()).toBe(true);
+    });
   });
 
   it('a disabled plugin forces nothing', async () => {
