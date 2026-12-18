@@ -89,6 +89,9 @@ look on the fork side).
 Run-to-run noise on this machine is about 5 to 15 percent (p95 / median); do not read a smaller difference as a change.
 Compare before/after on the same machine, same Chromium, quiet system, same `--runs`.
 
+Follow-up: the research for #477 (per-phase CPU profiles, selector call counts, byte breakdown, SDK downstream costs,
+fork variants) is in `docs/research/dom-capture-cost/README.md`. Its probes are in `bench/replay-capture/research/`.
+
 ## Caveats
 
 - Absolute numbers are machine dependent; the workflow's hosted runners are slower and noisier. There is deliberately no
