@@ -108,14 +108,14 @@ describe('fmt', () => {
 });
 
 describe('invalidReasons', () => {
-  const phase = { ms: 1, longTaskMs: 0, longTasks: 0, bytes: 1, events: 1 };
+  const phase = { ms: 1, longTaskMs: 0, longTasks: 0, bytes: 1, events: 2 };
   const valid = (): RunResult => ({
     mode: 'raw',
     nodes: 10,
     elements: 5,
     start: phase,
     checkout: phase,
-    mutation: { ...phase, appendMs: 1, addedRows: 500, addedNodes: 68_000 },
+    mutation: { ...phase, events: 1, appendMs: 1, addedRows: 500, addedNodes: 68_000 },
     errors: [],
     leaked: false,
     controlSeen: true,
@@ -145,6 +145,19 @@ describe('invalidReasons', () => {
         expect.stringContaining(`reported ${addedRows} added rows, expected 500`),
       ]);
     }
+  });
+
+  it('rejects a snapshot phase that emitted no Meta + FullSnapshot, each phase separately', () => {
+    for (const name of ['start', 'checkout'] as const) {
+      const run = valid();
+      run[name] = { ...phase, events: 0 };
+      expect(invalidReasons(run, 500)).toEqual([
+        expect.stringContaining(`the ${name} phase emitted 0`),
+      ]);
+    }
+    const one = valid();
+    one.checkout = { ...phase, events: 1 };
+    expect(invalidReasons(one, 500)).toHaveLength(1);
   });
 
   it('rejects recorder errors and lists them', () => {
