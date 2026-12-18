@@ -262,6 +262,40 @@ describe('Vite: an output nothing will upload loses the maps the plugin turned o
     expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(false);
   });
 
+  it('tells the upload run only the generated maps as its own files, never an application *.map asset', async () => {
+    const plugin = make({ onNotice: () => undefined, onError: () => undefined });
+    vite(plugin).config({});
+    const bundle = {
+      'assets/a.js': { type: 'chunk' },
+      'assets/a.js.map': { type: 'asset' },
+      'assets/vendor-1.map': { type: 'asset', originalFileNames: ['vendor.map'] },
+    };
+    const output = { dir };
+    await vite(plugin).generateBundle.handler(output, bundle, true);
+    await vite(plugin).writeBundle.call(undefined, output, bundle);
+    const own = (uploadSpy.mock.calls[0]?.[2] as { ownFiles?: string[] }).ownFiles;
+    expect(own).toEqual(['assets/a.js', 'assets/a.js.map']);
+  });
+
+  it('announces only generated maps to the sibling outputs', async () => {
+    const plugin = make({ onNotice: () => undefined, onError: () => undefined });
+    vite(plugin).config({});
+    const a = { dir };
+    const b = { dir };
+    const bundleA = {
+      'assets/a.js': { type: 'chunk' },
+      'assets/a.js.map': { type: 'asset' },
+      'assets/vendor-1.map': { type: 'asset', originalFileNames: ['vendor.map'] },
+    };
+    const bundleB = { 'assets/b.js': { type: 'chunk' }, 'assets/b.js.map': { type: 'asset' } };
+    await vite(plugin).generateBundle.handler(a, bundleA, true);
+    await vite(plugin).generateBundle.handler(b, bundleB, true);
+    await vite(plugin).writeBundle.call(undefined, b, bundleB);
+    const siblings = (uploadSpy.mock.calls[0]?.[2] as { siblingOwnFiles?: string[] })
+      .siblingOwnFiles;
+    expect(siblings).toEqual(['assets/a.js', 'assets/a.js.map']);
+  });
+
   it('keeps a map the user enabled', async () => {
     await abandon({ build: { sourcemap: true } });
     expect(existsSync(join(dir, 'assets/a.js.map'))).toBe(true);

@@ -366,6 +366,8 @@ interface ViteOutputOptionsLike {
 /**
  * The names of a Rollup/Vite bundle, minus application assets that merely end in `.map` (an import of `vendor.map?url`
  * is emitted as an asset that records the file it was copied from): those are the application's, never generated maps.
+ * Known limit: a worker sub-build re-emits its assets into the parent bundle without `originalFileNames`, so such an
+ * import made from inside a Web Worker cannot be told from a generated map.
  */
 function generatedNames(bundle: object): string[] {
   const entries = bundle as Record<string, { originalFileNames?: readonly string[] } | undefined>;
