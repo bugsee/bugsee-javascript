@@ -153,6 +153,18 @@ describe('monorepo: workspace root 0.0.0, apps/web 2.4.1, VCS projectRoot = the 
     expect(uploaded().bundlerRoot).toBeUndefined();
   });
 
+  it('vite with no root of its own: the resolved root from configResolved', async () => {
+    const plugin = make({ appToken: 't', projectRoot: repo });
+    viteConfig(plugin)({});
+    (plugin.vite as unknown as { configResolved: (c: unknown) => void }).configResolved({
+      isProduction: true,
+      mode: 'production',
+      root: web,
+    });
+    await viteWriteBundle(plugin)({ dir: join(web, 'dist') });
+    expect(uploaded().bundlerRoot).toBe(web);
+  });
+
   it('esbuild: absWorkingDir, else the working directory, else nothing when the cwd is gone', async () => {
     const run = async (options: { absWorkingDir?: string }) => {
       uploadSpy.mockClear();

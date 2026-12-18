@@ -473,7 +473,7 @@ describe('registerJsBuild', () => {
     const findPackageName = vi.fn(async () => '@acme/web-app');
     await registerJsBuild(base({ packageId: 'com.acme.web', findPackageName }));
     expect((calls[0]?.payload as { package_id: string }).package_id).toBe('com.acme.web');
-    expect(findPackageName).not.toHaveBeenCalledWith('/proj/apps/web');
+    expect(findPackageName).not.toHaveBeenCalled();
   });
 
   it('looks for package.json from the project root', async () => {
@@ -823,9 +823,7 @@ describe('registerJsBuild', () => {
           dependenciesRoot: '/proj/apps/web',
           findPackageName: async (from) => (from === '/proj' ? undefined : 'web-app'),
         });
-        expect(onNotice).toHaveBeenCalledWith(
-          expect.stringContaining('as package no named package'),
-        );
+        expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('as no named package'));
       });
 
       it('is silent when both start points resolve to the same package', async () => {
@@ -839,17 +837,34 @@ describe('registerJsBuild', () => {
         expect(onNotice).not.toHaveBeenCalled();
       });
 
-      it('is silent, and does no lookup, when the roots are the same or an explicit packageId names the build', async () => {
+      it('is silent, and does no lookup, when the roots are the same or a user-set packageId names the build', async () => {
         const findPackageName = vi.fn(lookup);
         const same = await run({ dependenciesRoot: '/proj', findPackageName });
+        expect(findPackageName.mock.calls).toEqual([['/proj']]); // the id lookup only
+        findPackageName.mockClear();
         const explicit = await run({
           dependenciesRoot: '/proj/apps/web',
-          packageId: 'chosen',
+          packageId: 'root-pkg',
+          packageIdFixed: true,
           findPackageName,
         });
         expect(same.onNotice).not.toHaveBeenCalled();
         expect(explicit.onNotice).not.toHaveBeenCalled();
-        expect(findPackageName).not.toHaveBeenCalledWith('/proj/apps/web');
+        expect(findPackageName).not.toHaveBeenCalled(); // not even the id lookup: it is fixed
+      });
+
+      it('a projectRoot lookup that fails in the notice check never costs the list', async () => {
+        let calls = 0;
+        const { onNotice, collectDependencies } = await run({
+          dependenciesRoot: '/proj/apps/web',
+          findPackageName: async () => {
+            calls += 1;
+            if (calls === 1) return 'root-pkg'; // the id lookup
+            throw new Error('gone');
+          },
+        });
+        expect(collectDependencies).toHaveBeenCalled();
+        expect(onNotice).not.toHaveBeenCalled();
       });
 
       it('falls back to projectRoot when the bundler reported no root', async () => {
@@ -859,7 +874,7 @@ describe('registerJsBuild', () => {
         );
       });
 
-      it('a lookup that throws is no mismatch notice', async () => {
+      it('a lookup that throws counts as no package', async () => {
         const { onNotice } = await run({
           dependenciesRoot: '/proj/apps/web',
           findPackageName: async (from) => {

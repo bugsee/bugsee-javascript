@@ -1075,6 +1075,11 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
         build?: ViteBuildLike & { ssr?: unknown; watch?: unknown };
         environments?: Record<string, { build?: ViteBuildLike } | undefined>;
       }) {
+        // Vite's resolved root (absolute; the working directory when the user set none, as `vite build` run
+        // from `apps/web` does). The `config` hook only saw a root the user wrote.
+        if (config.root !== undefined && config.root !== '') {
+          bundlerRoot = config.root;
+        }
         const framework = detectViteFramework(config.plugins, config.root);
         viteBuild = {
           isProduction: config.isProduction,

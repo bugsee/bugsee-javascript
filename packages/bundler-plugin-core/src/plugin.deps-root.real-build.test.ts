@@ -144,7 +144,9 @@ describeReal(
       expect(notices.filter((n) => n.includes('dependency list is read from'))).toEqual([
         expect.stringContaining('registered as package "ws-root"'),
       ]);
-      expect(notices[0]).toContain('read from package "web"');
+      expect(notices.find((n) => n.includes('dependency list is read from'))).toContain(
+        'read from package "web"',
+      );
     });
 
     it('Vite: an explicit packageId names the build and raises no notice', async () => {
@@ -165,6 +167,30 @@ describeReal(
       expect(notices.filter((n) => n.includes('dependency list is read from'))).toEqual([]);
     });
 
+    it('Vite: no `root` option, built from apps/web as `cd apps/web && vite build` does', async () => {
+      // The same release of the same package registers once per process (the lineup); this build is another one.
+      writeFileSync(join(web, 'index-cwd.js'), "console.log('from the working directory');\n");
+      const cwd = process.cwd();
+      process.chdir(web);
+      try {
+        await viteBuild({
+          logLevel: 'silent',
+          configFile: false,
+          plugins: [bugseeUnplugin.vite(options({ appVersion: '9.9.9' }))],
+          build: {
+            outDir: join(web, 'dist-cwd'),
+            sourcemap: true,
+            minify: false,
+            lib: { entry: join(web, 'index-cwd.js'), formats: ['es'], fileName: 'app' },
+          },
+        });
+      } finally {
+        process.chdir(cwd);
+      }
+      expect(registrations[0]?.package_id).toBe('ws-root');
+      expect(registrations[0]?.dependencies_summary).toMatchObject({ direct: 2 });
+    });
+
     it('Rspack: context = apps/web', async () => {
       await new Promise<void>((resolveRun, reject) => {
         rspack(
@@ -183,6 +209,7 @@ describeReal(
       expect(registrations).toHaveLength(1);
       expect(registrations[0]?.package_id).toBe('ws-root');
       expect(registrations[0]?.dependencies_summary).toMatchObject({ direct: 2 });
+      expect(notices.some((n) => n.includes('read from package "web"'))).toBe(true);
     });
   },
 );

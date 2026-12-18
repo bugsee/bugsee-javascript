@@ -1303,6 +1303,7 @@ describe('runPluginUpload — build registration', () => {
       bundler: { isProduction: true, configuration: 'production' },
       env: { NODE_ENV: 'production' },
       packageId: 'com.acme.web',
+      packageIdFixed: true,
       // The package that BUILT this output is the nearest one above it, not the process's cwd — in
       // a monorepo those differ.
       projectRoot: '/out/dist',

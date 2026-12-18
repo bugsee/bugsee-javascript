@@ -415,13 +415,13 @@ members resolve against the root lockfile, and the sidecar covers the built pack
 Two start points exist and they may name different packages in a monorepo (`projectRoot` set to the repository root, the
 app built in `apps/web`):
 
-- **Dependency list: the bundler's own project directory first.** Vite `root`, webpack/Rspack `context`, esbuild
+- **Dependency list: the bundler's own project directory first.** Vite's resolved `root` (the working directory when none is set), webpack/Rspack `context`, esbuild
   `absWorkingDir` (else the working directory, which esbuild itself builds from), then `projectRoot`, then the output
   directory. Rollup reports no directory (the working directory is not a project the bundler states), so it keeps the old
   start. The list is the one of the app the bundler actually built, which is what the vulnerability scan must see.
 - **Registration `package_id`: unchanged** (nearest named package.json from `projectRoot`, else the output directory), so no
   existing build identity or history moves. When the two starts resolve to different packages ONE notice says which package
-  the id and the list were taken from (names only, no paths); it is silent when they agree, or when `packageId` fixes the id.
+  the id and the list were taken from (names only, no paths); it is silent when they agree, or when the user set `packageId`. The root is one value per plugin instance, so one instance shared by builds with different roots uses the last.
 - **Moving the id too is not implemented** (documented follow-up). It would touch the lineup key, `@bugsee/nextjs`'s own
   start and the size-check baseline scope (all keyed by `package_id`), so it is not cheap, and `packageId` already is the
   explicit override. Add an opt-in only if a user needs the id to follow the bundler root.

@@ -163,6 +163,8 @@ export interface RegisterJsBuildOptions {
   env: EnvRecord;
   /** Explicit `package_id`; overrides the package.json lookup. */
   packageId?: string;
+  /** The `packageId` was set by the user, not found by lookup (the lineup's looked-up id is passed as `packageId` too). */
+  packageIdFixed?: boolean;
   /** Where the package.json lookup for the `package_id` starts. */
   projectRoot: string;
   /**
@@ -656,9 +658,13 @@ async function noticeOwnerMismatch(
   packageId: string | undefined,
   notice: (message: string) => void,
 ): Promise<void> {
+  // An id the user fixed was not "taken from" projectRoot. (The lineup passes its looked-up id as `packageId`
+  // too, which is why the value is compared as well.)
+  if (options.packageIdFixed === true) {
+    return;
+  }
   const find = options.findPackageName ?? findPackageName;
-  // An id the user (or the lineup) fixed did not come from the lookup, so nothing was "taken from" projectRoot.
-  const fromProjectRoot = await find(options.projectRoot);
+  const fromProjectRoot = await find(options.projectRoot).catch(() => undefined);
   if (packageId !== fromProjectRoot) {
     return;
   }
@@ -667,9 +673,9 @@ async function noticeOwnerMismatch(
     return;
   }
   const label = (name: string | undefined): string =>
-    name === undefined ? 'no named package' : `"${name}"`;
+    name === undefined ? 'no named package' : `package "${name}"`;
   notice(
-    `the build is registered as package ${label(packageId)} (found from \`projectRoot\`), but its dependency list is read from package ${label(owner)} (the bundler's project directory). Set \`packageId\` to register it under another name.`,
+    `the build is registered as ${label(packageId)} (found from \`projectRoot\`), but its dependency list is read from ${label(owner)} (the bundler's project directory). Set \`packageId\` to register it under another name.`,
   );
 }
 
