@@ -1750,9 +1750,35 @@ describe('runPluginUpload: one build record per lineup (#412)', () => {
       rmSync(join(root, 'package.json'));
       await flushPendingRegistrations();
       expect(register.mock.calls[0]?.[0]).toMatchObject({ packageId: 'server-app' });
+      // Found by lookup, not set by the user: the notice check may compare it.
+      expect(register.mock.calls[0]?.[0]).not.toHaveProperty('packageIdFixed');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('passes the bundler root on as the dependency list start, and nothing when none was reported (#420)', async () => {
+    const register = vi.fn(async (_options: unknown) => ({
+      registered: false as const,
+      reason: 'not-release' as const,
+    }));
+    const run = (extra: Record<string, unknown>) =>
+      runPluginUpload(
+        { ...resolvePluginOptions({ appToken: 't', registerBuild: 'always' }, {}), ...extra },
+        '/out/deps-root',
+        {
+          uploadSourcemaps: vi.fn(async () => ({ uploaded: 0 }) as never) as never,
+          registerJsBuild: register as never,
+          ...noVcs,
+        },
+      );
+    await run({ bundlerRoot: '/repo/apps/web', projectRoot: '/repo' });
+    await run({ projectRoot: '/repo' });
+    expect(register.mock.calls[0]?.[0]).toMatchObject({
+      dependenciesRoot: '/repo/apps/web',
+      projectRoot: '/repo',
+    });
+    expect(register.mock.calls[1]?.[0]).not.toHaveProperty('dependenciesRoot');
   });
 
   const runOwn = (outDir: string, register: unknown) =>

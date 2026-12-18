@@ -420,8 +420,13 @@ app built in `apps/web`):
   directory. Rollup reports no directory (the working directory is not a project the bundler states), so it keeps the old
   start. The list is the one of the app the bundler actually built, which is what the vulnerability scan must see.
 - **Registration `package_id`: unchanged** (nearest named package.json from `projectRoot`, else the output directory), so no
-  existing build identity or history moves. When the two starts resolve to different packages ONE notice says which package
+  existing build identity or history moves. When the two starts resolve to different packages one notice per registration says which package
   the id and the list were taken from (names only, no paths); it is silent when they agree, or when the user set `packageId`. The root is one value per plugin instance, so one instance shared by builds with different roots uses the last.
+- **Framework integrations keep their own start.** `@bugsee/nextjs`, `nuxt` and `angular` call the shared upload with
+  `projectRoot` already set to the framework's project directory and report no `bundlerRoot`, so their list starts at
+  that directory, as before; a user who overrides `projectRoot` with the repository root there still gets the root package.
+  The notice compares against a fresh `projectRoot` lookup, so a lineup-deferred registration whose manifest was removed
+  meanwhile may skip it (never a wrong id or list).
 - **Moving the id too is not implemented** (documented follow-up). It would touch the lineup key, `@bugsee/nextjs`'s own
   start and the size-check baseline scope (all keyed by `package_id`), so it is not cheap, and `packageId` already is the
   explicit override. Add an opt-in only if a user needs the id to follow the bundler root.
