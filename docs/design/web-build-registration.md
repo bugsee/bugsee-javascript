@@ -419,6 +419,10 @@ app built in `apps/web`):
   `absWorkingDir` (else the working directory, which esbuild itself builds from), then `projectRoot`, then the output
   directory. Rollup reports no directory (the working directory is not a project the bundler states), so it keeps the old
   start. The list is the one of the app the bundler actually built, which is what the vulnerability scan must see.
+- **A cwd-default is not a project.** webpack's `context` and esbuild's working directory default to the process cwd,
+  which in a monorepo is usually the workspace root (an ancestor of the app). The bundler directory therefore only wins when
+  its package is the one found from the old start (`projectRoot`, else the output) or lies inside it; otherwise the old
+  start is kept, as before this change (`fallbackFrom` in `deps/index.ts`).
 - **Registration `package_id`: unchanged** (nearest named package.json from `projectRoot`, else the output directory), so no
   existing build identity or history moves. When the two starts resolve to different packages one notice per registration says which package
   the id and the list were taken from (names only, no paths); it is silent when they agree, or when the user set `packageId`. The root is one value per plugin instance, so one instance shared by builds with different roots uses the last.

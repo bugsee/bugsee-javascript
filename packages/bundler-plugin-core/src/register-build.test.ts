@@ -867,6 +867,24 @@ describe('registerJsBuild', () => {
         expect(onNotice).not.toHaveBeenCalled();
       });
 
+      it('hands the collector the old start as the fallback, and names the package it actually used', async () => {
+        const inner = await collected()();
+        // The collector kept the old start (the bundler only reported the cwd): that is the id's package.
+        const collectDependencies = vi.fn(async (_input: unknown) => ({
+          ...inner,
+          packageDir: '/proj',
+        }));
+        const { onNotice } = await run({
+          dependenciesRoot: '/proj/apps/web',
+          findPackageName: lookup,
+          collectDependencies,
+        });
+        expect(collectDependencies).toHaveBeenCalledWith(
+          expect.objectContaining({ from: '/proj/apps/web', fallbackFrom: '/proj' }),
+        );
+        expect(onNotice).not.toHaveBeenCalled();
+      });
+
       it('falls back to projectRoot when the bundler reported no root', async () => {
         const { collectDependencies } = await run({});
         expect(collectDependencies).toHaveBeenCalledWith(

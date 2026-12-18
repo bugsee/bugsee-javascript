@@ -211,5 +211,33 @@ describeReal(
       expect(registrations[0]?.dependencies_summary).toMatchObject({ direct: 2 });
       expect(notices.some((n) => n.includes('read from package "web"'))).toBe(true);
     });
+
+    it('Rspack with the DEFAULT context (the cwd = the workspace root), output under apps/web, projectRoot unset: the app keeps its own list', async () => {
+      const cwd = process.cwd();
+      process.chdir(repo);
+      try {
+        await new Promise<void>((resolveRun, reject) => {
+          rspack(
+            {
+              mode: 'production',
+              entry: join(web, 'index.js'),
+              devtool: 'source-map',
+              output: { path: join(web, 'dist-default-context') },
+              plugins: [
+                bugseeRspackPlugin(options({ projectRoot: undefined, appVersion: '8.8.8' })),
+              ],
+            },
+            (err, stats) =>
+              (err ?? stats?.hasErrors()) ? reject(err ?? stats?.toString()) : resolveRun(),
+          );
+        });
+      } finally {
+        process.chdir(cwd);
+      }
+      expect(registrations).toHaveLength(1);
+      expect(registrations[0]?.package_id).toBe('web');
+      expect(registrations[0]?.dependencies_summary).toMatchObject({ direct: 2 });
+      expect(notices.filter((n) => n.includes('dependency list is read from'))).toEqual([]);
+    });
   },
 );

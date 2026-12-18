@@ -695,11 +695,9 @@ async function collectDeps(
   }
   try {
     const from = options.dependenciesRoot ?? options.projectRoot;
-    if (from !== options.projectRoot) {
-      await noticeOwnerMismatch(options, from, packageId, notice);
-    }
     const result = await (options.collectDependencies ?? defaultCollectBuildDependencies)({
       from,
+      ...(from !== options.projectRoot ? { fallbackFrom: options.projectRoot } : {}),
       scope: settings.scope,
       maxCount: settings.maxCount,
       env: { npm_config_user_agent: options.packageManagerAgent },
@@ -707,6 +705,9 @@ async function collectDeps(
     if (!result.collected) {
       notice(`dependency list skipped: ${result.reason}`);
       return undefined;
+    }
+    if (from !== options.projectRoot) {
+      await noticeOwnerMismatch(options, result.packageDir ?? from, packageId, notice);
     }
     for (const warning of result.warnings ?? []) {
       notice(`dependency list: ${warning}`);
