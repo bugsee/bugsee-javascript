@@ -345,14 +345,6 @@ interface EsbuildEndResult {
   metafile?: { outputs: Record<string, unknown> };
 }
 
-/**
- * The files THIS build wrote, from its metafile (paths are relative to `absWorkingDir`), split into the bundles
- * `sourcemaps inject` stamps and the maps it uploads. The whole esbuild upload runs on these lists and nothing
- * else, which is what keeps it correct with no coordination at all: a build only touches files it wrote, so
- * nothing is deleted without having been uploaded, nothing is uploaded under another build's options (or
- * another plugin instance's), a nested or concurrent build never waits for anything, and watch mode needs no
- * state between rebuilds.
- */
 /** The slice of a Vite `build` section the forced-maps verdict reads. */
 interface ViteBuildLike {
   sourcemap?: boolean | string;
@@ -390,6 +382,14 @@ function generatedNames(bundle: object): string[] {
   );
 }
 
+/**
+ * The files THIS build wrote, from its metafile (paths are relative to `absWorkingDir`), split into the bundles
+ * `sourcemaps inject` stamps and the maps it uploads. The whole esbuild upload runs on these lists and nothing
+ * else, which is what keeps it correct with no coordination at all: a build only touches files it wrote, so
+ * nothing is deleted without having been uploaded, nothing is uploaded under another build's options (or
+ * another plugin instance's), a nested or concurrent build never waits for anything, and watch mode needs no
+ * state between rebuilds.
+ */
 function esbuildOwnFiles(
   result: EsbuildEndResult,
   base: string,
