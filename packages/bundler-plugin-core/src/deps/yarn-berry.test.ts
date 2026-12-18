@@ -601,7 +601,7 @@ ${holder('1')}${holder('2')}${shared(owner('1'), '1.0.0')}${shared(owner('2'), '
     ]);
   });
 
-  it('falls back to the unqualified descriptor when the declaring package is unknown or has no entry of its own', () => {
+  it('falls back to the unqualified descriptor when the declaring package is unknown', () => {
     const parsed = parseYarnBerryLockfile(text);
     // no importer: the last entry for the spec (the former behaviour), not nothing
     expect(
