@@ -46,16 +46,20 @@ describe('registerReplay', () => {
     vi.unstubAllGlobals();
   });
 
-  it('registers the streaming replay encoder into the stream map when one is given, and not otherwise', () => {
+  it('registers the streaming replay encoder into the stream map when one is given, and not otherwise', async () => {
     const streamEncoders: ReplayStreamEncoders = {};
     mustRegister(fakeClient(), {}, { record: fakeRecord().record, streamEncoders });
     expect(typeof streamEncoders.replay?.begin).toBe('function');
     // It is the real encoder: a base in, a gzip out; and nothing is written when the map is not given.
     const session = streamEncoders.replay?.begin({ start: undefined, end: 1 });
     const chunks = [
-      ...(session?.write(new CaptureDataEntryBase('replay', 1, { type: 4, timestamp: 1 })) ?? []),
-      ...(session?.write(new CaptureDataEntryBase('replay', 1, { type: 2, timestamp: 1 })) ?? []),
-      ...(session?.end() ?? []),
+      ...((await session?.write(
+        new CaptureDataEntryBase('replay', 1, { type: 4, timestamp: 1 }),
+      )) ?? []),
+      ...((await session?.write(
+        new CaptureDataEntryBase('replay', 1, { type: 2, timestamp: 1 }),
+      )) ?? []),
+      ...((await session?.end()) ?? []),
     ];
     expect(chunks[0]?.[0]).toBe(0x1f);
     const fileEncoders: ReplayFileEncoders = {};

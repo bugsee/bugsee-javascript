@@ -12,5 +12,6 @@ export {
   unzipSync,
   Zip,
   ZipDeflate,
+  ZipPassThrough,
   zipSync,
 } from 'fflate';

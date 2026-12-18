@@ -19,6 +19,112 @@
 import type { ExportPlan, FileStreamEncoder, StreamEncoderSession } from '@bugsee/core';
 import { Gzip, strToU8 } from 'fflate';
 
+// The gzip codec. The PLATFORM's `CompressionStream` is preferred: it is native zlib, 2-3x faster than fflate (measured on an
+// M4 Pro, per big rrweb event: 55-101 ms of fflate vs 22-37 ms). It is NOT off-thread everywhere: Node runs it on the libuv
+// pool, but Chromium compresses inside the stream's transform on the calling thread (probed headless: an 8 MB write starved
+// a 2 ms timer for its whole 88 ms), so there the win is speed, not freedom. Where it is missing (Safari < 16.4, old
+// WebViews) fflate's streaming `Gzip` takes over, synchronously. Both write the same container (gzip, DEFLATE), so the
+// dashboard's player reads either. `push` / `finish` return a promise only for the native codec.
+/** A settled-nothing callback: an abort's own failure is of no interest. */
+const ignore = (): undefined => undefined;
+
+interface Codec {
+  push(data: Uint8Array): Promise<void> | undefined;
+  finish(): Promise<void> | undefined;
+  /** Drop the stream without finishing it: release the native streams / the compressor. Never throws. */
+  abort(): void;
+}
+
+interface NativeCompressionStream {
+  readonly writable: {
+    getWriter(): {
+      write(data: Uint8Array): Promise<void>;
+      close(): Promise<void>;
+      abort(): Promise<void>;
+    };
+  };
+  readonly readable: {
+    getReader(): {
+      read(): Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel(): Promise<void>;
+    };
+  };
+}
+type NativeCompressionStreamCtor = new (format: 'gzip') => NativeCompressionStream;
+
+function createNativeCodec(
+  Ctor: NativeCompressionStreamCtor,
+  out: Uint8Array[],
+): Codec | undefined {
+  let stream: NativeCompressionStream;
+  try {
+    stream = new Ctor('gzip');
+  } catch {
+    return undefined; // a CompressionStream without gzip: the fallback takes over
+  }
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  // The pump drains the readable side as the codec produces, so the writable side never stalls on backpressure. A read failure
+  // is kept and rethrown by `finish`, so that nothing is left as an unhandled rejection and no truncated gzip is shipped.
+  let failure: { error: unknown } | undefined;
+  const pump = (async (): Promise<void> => {
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) {
+        return;
+      }
+      out.push(result.value as Uint8Array);
+    }
+  })().catch((error: unknown) => {
+    failure = { error };
+  });
+  return {
+    push: (data) => writer.write(data),
+    abort: () => {
+      // A locked, idle native stream is rooted by the browser until it is cancelled: release both sides. The pump's pending
+      // read settles (done) and nothing is left parked.
+      writer.abort().catch(ignore);
+      reader.cancel().catch(ignore);
+    },
+    finish: async () => {
+      await writer.close();
+      await pump;
+      if (failure !== undefined) {
+        throw failure.error; // the output is incomplete: the bundle must not carry a truncated gzip
+      }
+    },
+  };
+}
+
+function createCodec(out: Uint8Array[]): Codec {
+  const Native = (globalThis as unknown as { CompressionStream?: NativeCompressionStreamCtor })
+    .CompressionStream;
+  const native = typeof Native === 'function' ? createNativeCodec(Native, out) : undefined;
+  if (native !== undefined) {
+    return native;
+  }
+  const gzip = new Gzip();
+  gzip.ondata = (chunk) => {
+    out.push(chunk);
+  };
+  return {
+    push: (data) => {
+      gzip.push(data);
+      return undefined;
+    },
+    finish: () => {
+      gzip.push(new Uint8Array(0), true);
+      return undefined;
+    },
+    abort: ignore, // the synchronous compressor holds nothing outside the session
+  };
+}
+
+// Serialized text is handed to the codec in batches of about this many characters. A native write is a promise round trip
+// (web streams, and a thread-pool hop in Node), so a session of tens of thousands of tiny mouse events would pay it per
+// record: measured 337 ms native vs 93 ms fflate for 50,000 small events, per-record. Batched, the codec sees few large writes.
+const BATCH_CHARS = 64 * 1024;
+
 const META = 4;
 const FULL_SNAPSHOT = 2;
 
@@ -35,8 +141,9 @@ function clamp(event: unknown, start: number | undefined): unknown {
 }
 
 function beginSession(plan: ExportPlan): StreamEncoderSession {
-  let out: Uint8Array[] = [];
-  let gzip: Gzip | undefined;
+  const out: Uint8Array[] = []; // shared with the codec: drained in place, never reassigned
+  let codec: Codec | undefined;
+  let buffered = ''; // serialized text not yet handed to the codec
   let count = 0;
   let pendingMeta: unknown;
   let hasPendingMeta = false;
@@ -61,31 +168,36 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
     return out;
   };
   // Writes already-serialized events: serializing happens BEFORE anything is written, so a record that cannot be
-  // serialized (a cycle, a BigInt) leaves the stream untouched instead of half of a base pair behind.
-  const emit = (...texts: string[]): void => {
-    if (gzip === undefined) {
-      gzip = new Gzip();
-      gzip.ondata = (chunk) => {
-        out.push(chunk);
-      };
-    }
+  // serialized (a cycle, a BigInt) leaves the stream untouched instead of half of a base pair behind. The state (`count`)
+  // is updated synchronously, before the codec is awaited: the assembler never overlaps two calls. Returns a promise only
+  // for the native codec.
+  const emit = (...texts: string[]): Promise<void> | undefined => {
+    codec ??= createCodec(out);
+    let joined = '';
     for (const item of texts) {
-      gzip.push(strToU8((count === 0 ? '[' : ',') + item));
+      joined += (count === 0 ? '[' : ',') + item;
       count += 1;
     }
+    buffered += joined;
+    if (buffered.length < BATCH_CHARS) {
+      return undefined; // small records ride along with the next ones: one codec round trip per batch, not per record
+    }
+    const data = strToU8(buffered);
+    buffered = '';
+    return codec.push(data);
   };
-  const drain = (): Uint8Array[] => {
-    const chunks = out;
-    out = [];
-    return chunks;
-  };
+  const drain = (): Uint8Array[] => out.splice(0);
+
+  const settled = (pending: Promise<void> | undefined): Uint8Array[] | Promise<Uint8Array[]> =>
+    pending === undefined ? drain() : pending.then(drain);
 
   return {
-    write(entry): Uint8Array[] {
+    write(entry): Uint8Array[] | Promise<Uint8Array[]> {
       if (ended) {
         return []; // a finished gzip stream takes no more input
       }
       const event = entry.data;
+      let pending: Promise<void> | undefined;
       if (count === 0) {
         // Still looking for the base: only a Meta directly followed by a FullSnapshot opens it.
         const type = typeOf(event);
@@ -93,7 +205,8 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
           pendingMeta = event;
           hasPendingMeta = true;
         } else if (type === FULL_SNAPSHOT && hasPendingMeta) {
-          emit(text(pendingMeta), text(event));
+          const meta = text(pendingMeta);
+          pending = emit(meta, text(event));
           hasPendingMeta = false;
           pendingMeta = undefined;
         } else {
@@ -101,24 +214,38 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
           pendingMeta = undefined;
         }
       } else {
-        emit(text(event));
+        pending = emit(text(event));
       }
-      return drain();
+      return settled(pending);
     },
-    end(): Uint8Array[] {
+    abort(): void {
+      ended = true;
+      buffered = '';
+      codec?.abort();
+      codec = undefined;
+    },
+    end(): Uint8Array[] | Promise<Uint8Array[]> {
       if (ended) {
         return [];
       }
       ended = true;
-      if (gzip !== undefined) {
-        gzip.push(strToU8(']'), true);
+      let pending: Promise<void> | undefined;
+      const open = codec;
+      if (open !== undefined) {
+        const tail = strToU8(`${buffered}]`);
+        buffered = '';
+        const last = open.push(tail);
+        pending = last === undefined ? open.finish() : last.then(() => open.finish());
       }
-      return drain();
+      return settled(pending);
     },
   };
 }
 
-/** The streaming replay encoder to register as the assembler's `streamEncoders.replay`. */
+/**
+ * The streaming replay encoder to register as the assembler's `streamEncoders.replay`. Its output is a gzip, so the zip
+ * stores the member instead of deflating it again (`compressed`).
+ */
 export function createReplayStreamEncoder(): FileStreamEncoder {
-  return { begin: beginSession };
+  return { compressed: true, begin: beginSession };
 }
