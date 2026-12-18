@@ -201,9 +201,9 @@ export function isGitSpec(spec: string): boolean {
     /^https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/#?]+\/[^/#?]+\/?(?:[#?]|$)/i.test(
       spec,
     ) ||
-    // GitLab nests repositories in subgroups (`gitlab.com/g/sub/r`): two or more segments, but never a `/-/` page
-    // (archive, raw file) nor a tarball / zip download
-    /^https?:\/\/(?:www\.)?gitlab\.com\/(?!api\/)(?!(?:[^/#?]+\/)*(?:-|repository\/archive[^/#?]*)(?:[/#?]|$))(?![^#?]*\.(?:tgz|tar|tar\.gz|zip)(?:[#?]|$))[^/#?]+(?:\/[^/#?]+)+\/?(?:[#?]|$)/i.test(
+    // GitLab nests repositories in subgroups (`gitlab.com/g/sub/r`): two or more segments, but never a `/-/` page or a legacy
+    // sub-route (blob, raw, tree, repository, builds, uploads, archive) nor a tarball / zip download
+    /^https?:\/\/(?:www\.)?gitlab\.com\/(?!api\/)(?![^/#?]+\/[^/#?]+\/(?:[^/#?]+\/)*(?:-|blob|raw|tree|repository|builds|uploads|archive|commit|commits)(?:[/#?]|$))(?![^#?]*\.(?:tgz|tar|tar\.gz|zip)(?:[#?]|$))[^/#?]+(?:\/[^/#?]+)+\/?(?:[#?]|$)/i.test(
       spec,
     ) ||
     // a codeload tarball of ONE commit (`/tar.gz/<40 hex>`) is that commit of a GitHub repository
