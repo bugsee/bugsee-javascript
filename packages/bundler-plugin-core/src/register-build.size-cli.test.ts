@@ -203,7 +203,9 @@ describe('size check through bugsee-cli (#438)', () => {
     });
     const result = await registerJsBuild(options);
     expect(result).toMatchObject({ registered: true, sizeCheck: { reason: 'lookup-failed' } });
-    expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('invalid input (exit 20)'));
+    expect(onNotice).toHaveBeenCalledWith(
+      expect.stringMatching(/^size check skipped: bugsee-cli build size-check invalid input \(exit 20\)/),
+    );
   });
 
   it('an unusable answer (exit 0, no JSON) is a contained skip', async () => {

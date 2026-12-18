@@ -167,7 +167,9 @@ describe('runCliSizeCheck', () => {
     if (hasNotice) {
       expect(got).toMatchObject({
         notice:
-          'size check skipped: Bugsee size check skipped — baseline unavailable: network down',
+          reason === 'lookup-failed'
+            ? 'size check skipped: the baseline lookup failed (network down)'
+            : 'size check skipped: Bugsee size check skipped — baseline unavailable: network down',
       });
     }
   });
@@ -177,7 +179,9 @@ describe('runCliSizeCheck', () => {
       ok(JSON.stringify({ verdict: 'skipped', reason: 'baseline_unavailable' })),
       input(),
     );
-    expect(got).toMatchObject({ notice: 'size check skipped: baseline_unavailable' });
+    expect(got).toMatchObject({
+      notice: 'size check skipped: the baseline lookup failed (baseline_unavailable)',
+    });
   });
 
   it.each([
@@ -307,6 +311,55 @@ describe('runCliSizeCheck', () => {
   it('masks the token in a verdict message too', async () => {
     const got = await runCliSizeCheck(ok(verdictDoc({ message: 'x SECRET-TOKEN y' })), input());
     expect(got).toMatchObject({ message: 'x *** y' });
+  });
+});
+
+describe('message precision (the CLI rounds a percent to one decimal)', () => {
+  const thresholds = { failPercent: 0.27 };
+  const doc = (over: Record<string, unknown>): string =>
+    JSON.stringify({
+      verdict: 'fail',
+      message:
+        'Bugsee size check: 1.0 KB → 1.0 KB (+0.3%, +3 B) vs version 1.3.0 (41) — exceeds fail threshold 0.3%',
+      delta_bytes: 3,
+      delta_pct: 0.2999,
+      triggered_by: 'fail threshold 0.3%',
+      baseline: { artifact_size: 1000, version: '1.3.0', build: '41' },
+      ...over,
+    });
+
+  it('words the verdict with the plugin formatter when it agrees with the CLI', async () => {
+    const got = await runCliSizeCheck(ok(doc({})), input({ artifactSize: 1003, thresholds }));
+    expect(got).toMatchObject({
+      kind: 'verdict',
+      message: expect.stringContaining('exceeds fail threshold 0.27%'),
+      result: { outcome: 'fail', triggeredBy: 'fail threshold 0.27%', deltaBytes: 3 },
+    });
+    expect(JSON.stringify(got)).not.toContain('"baseline"');
+  });
+
+  it('keeps the CLI message when the two evaluators disagree, or there is no usable baseline', async () => {
+    // Local: 1001 vs 1000 at 0.27% does not fail; the CLI said it did, so its words stand.
+    const disagree = await runCliSizeCheck(ok(doc({})), input({ artifactSize: 1001, thresholds }));
+    expect(disagree).toMatchObject({ message: expect.stringContaining('fail threshold 0.3%') });
+    for (const baseline of [undefined, null, { artifact_size: 0 }, { artifact_size: 1.5 }, 'x']) {
+      const got = await runCliSizeCheck(
+        ok(doc({ baseline })),
+        input({ artifactSize: 1003, thresholds }),
+      );
+      expect(got).toMatchObject({ message: expect.stringContaining('fail threshold 0.3%') });
+    }
+  });
+
+  it('a baseline without version/build is labelled as a previous build; exit 40 is worded the same way', async () => {
+    const stdout = doc({ baseline: { artifact_size: 1000, version: '', build: 7 } });
+    const got = await runCliSizeCheck(
+      failing(40, '', stdout),
+      input({ artifactSize: 1003, thresholds }),
+    );
+    expect(got).toMatchObject({
+      message: expect.stringContaining('vs previous build — exceeds fail threshold 0.27%'),
+    });
   });
 });
 

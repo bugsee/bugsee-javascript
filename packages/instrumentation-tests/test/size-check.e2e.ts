@@ -37,7 +37,8 @@ beforeAll(async () => {
     join(dir, 'entry.ts'),
     `export const filler = ${JSON.stringify('x'.repeat(4000))};\nconsole.log(filler.length);\n`,
   );
-  // The fake CLI: records every `upload build` payload and exits 0.
+  // The fake CLI: records every `upload build` payload, and answers `build size-check` like bugsee-cli 0.10.0 does
+  // (the lookup itself still goes to the mock collector below).
   const cli = join(dir, 'fake-bugsee-cli.mjs');
   writeFileSync(
     cli,
@@ -53,6 +54,48 @@ if (argv[0] === 'sourcemaps' && argv[1] === 'inject') {
     if (name.endsWith('.mjs')) appendFileSync(file, '\\n//# debugId=' + id + '\\n');
     if (name.endsWith('.map')) writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), debugId: id }));
   }
+}
+if (argv[0] === 'build' && argv[1] === 'size-check') {
+  // bugsee-cli 0.10.0 \`build size-check\`, reduced to what these tests pin: GET the baseline from BUGSEE_ENDPOINT with
+  // the flags it was given, print the --json verdict, exit 0 / 40 (fail) / 30 (outage, only with --fail-on-error).
+  const flag = (name) => { const at = argv.indexOf(name); return at === -1 ? undefined : argv[at + 1]; };
+  const url = new URL('/v2/apps/' + process.env.BUGSEE_APP_TOKEN + '/builds/baseline', process.env.BUGSEE_ENDPOINT);
+  url.searchParams.set('package_id', flag('--package-id'));
+  url.searchParams.set('format', flag('--format'));
+  if (flag('--build-configuration')) url.searchParams.set('build_configuration', flag('--build-configuration'));
+  if (flag('--exclude-uuid')) url.searchParams.set('exclude_uuid', flag('--exclude-uuid'));
+  const say = (doc, code) => { console.log(JSON.stringify(doc)); process.exit(code); };
+  let build;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('baseline lookup failed (non-2xx or error response) HTTP ' + response.status);
+    build = (await response.json()).result.build;
+  } catch (error) {
+    if (argv.includes('--fail-on-error')) { console.error('error: ' + error.message); process.exit(30); }
+    say({ verdict: 'skipped', reason: 'baseline_unavailable', message: 'Bugsee size check skipped — baseline unavailable: ' + error.message }, 0);
+  }
+  if (build === null) say({ verdict: 'skipped', reason: 'no_baseline' }, 0);
+  const size = Number(flag('--artifact-size'));
+  const base = build.artifact_size;
+  const delta = size - base;
+  const pct = (delta / base) * 100;
+  const bytes = (n) => (Math.abs(n) < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB');
+  const gates = [
+    ['fail', 'pct', Number(flag('--fail-pct'))], ['fail', 'bytes', Number(flag('--fail-bytes'))],
+    ['warn', 'pct', Number(flag('--warning-pct'))], ['warn', 'bytes', Number(flag('--warning-bytes'))],
+  ];
+  let verdict = 'pass', trigger = null;
+  if (delta > 0) {
+    for (const [kind, unit, value] of gates) {
+      if (value > 0 && (unit === 'pct' ? delta * 100 >= value * base : delta >= value)) {
+        verdict = kind; trigger = (kind === 'fail' ? 'fail' : 'warning') + ' threshold ' + (unit === 'pct' ? value + '%' : bytes(value)); break;
+      }
+    }
+  }
+  const label = build.version ? 'version ' + build.version + (build.build ? ' (' + build.build + ')' : '') : 'previous build';
+  const sign = delta >= 0 ? '+' : '';
+  const message = 'Bugsee size check: ' + bytes(base) + ' → ' + bytes(size) + ' (' + sign + (Number.isInteger(pct) ? pct : pct.toFixed(1)) + '%, ' + sign + bytes(delta) + ') vs ' + label + (trigger ? ' — exceeds ' + trigger : '');
+  say({ verdict, reason: null, message: verdict === 'warn' ? 'warning: ' + message : message, artifact_size: size, baseline: build, delta_bytes: delta, delta_pct: pct, triggered_by: trigger }, verdict === 'fail' ? 40 : 0);
 }
 if (argv[0] === 'upload' && argv[1] === 'build') {
   appendFileSync(${JSON.stringify(join(dir, 'registered.log'))}, readFileSync(argv[3], 'utf8') + '\\n');
@@ -279,7 +322,7 @@ describe('size check — real Vite build, mock collector (#405)', () => {
       const result = await build(gate);
       expect(result.error).toBeUndefined();
       expect(result.notices).toEqual([
-        '[bugsee] size check skipped: the baseline lookup failed (baseline lookup returned HTTP 503)',
+        '[bugsee] size check skipped: the baseline lookup failed (baseline lookup failed (non-2xx or error response) HTTP 503)',
       ]);
     } finally {
       respond = 'ok';

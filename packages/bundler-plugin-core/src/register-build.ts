@@ -354,7 +354,10 @@ async function prepareSizeCheck(
           },
         };
       case 'error':
-        return failedLookup(options, cli.error, cli.malformed === true);
+        // Our own input or a CLI we cannot read is not "the baseline lookup failed", and never stops a build.
+        return cli.malformed === true
+          ? { skipped: { reason: 'lookup-failed', notice: `size check skipped: ${cli.error}` } }
+          : failedLookup(options, cli.error, false);
       case 'unsupported':
         say(
           "the installed bugsee-cli has no `build size-check` (it needs 0.10.0); asking the server for the baseline directly, without the CLI's proxy support and retries. Update @bugsee/cli.",
@@ -380,7 +383,9 @@ async function prepareSizeCheck(
 
 /**
  * The server could not be asked. Contained like every other infrastructure failure, unless the user opted into
- * stopping on those (a malformed answer is not "unreachable" and never stops a build).
+ * stopping on those (a malformed answer is not "unreachable" and never stops a build). Through the CLI, an answer
+ * the server gave but the CLI could not use is exit 30 ("server error"), which it reports like any other
+ * failure, so under `failOnError` it does stop the build.
  */
 function failedLookup(
   options: RegisterJsBuildOptions,

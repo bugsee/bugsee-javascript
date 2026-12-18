@@ -9,7 +9,14 @@
 
 import type { RunFn } from './orchestrate';
 import { BugseeCliError, parseJsonObject } from './run-cli';
-import { describeValue, type SizeCheckResult, type SizeCheckThresholds } from './size-check';
+import {
+  type Baseline,
+  describeValue,
+  evaluateSizeCheck,
+  formatSizeCheckMessage,
+  type SizeCheckResult,
+  type SizeCheckThresholds,
+} from './size-check';
 
 /** Upper bound for one CLI size check: the CLI documents ~4 minutes for a hung host (2 attempts, 120 s each). */
 const TIMEOUT_MS = 300_000;
@@ -30,8 +37,16 @@ export interface CliSizeCheckInput {
   failOnError: boolean;
 }
 
+interface CliVerdict {
+  kind: 'verdict';
+  result: SizeCheckResult;
+  message: string;
+  /** What the CLI compared with (internal: used to word the message; dropped by `refined`). */
+  baseline?: Baseline;
+}
+
 export type CliSizeCheck =
-  | { kind: 'verdict'; result: SizeCheckResult; message: string }
+  | CliVerdict
   /** Nothing was compared. `notice` is what to tell the user (absent for a first build). */
   | {
       kind: 'skipped';
@@ -107,9 +122,14 @@ function readVerdict(stdout: string, appToken: string): CliSizeCheck | undefined
     return {
       kind: 'skipped',
       reason,
-      ...(reason === 'lookup-failed' || reason === 'no-threshold'
-        ? { notice: `size check skipped: ${message ?? doc.reason}` }
-        : {}),
+      ...(reason === 'lookup-failed'
+        ? {
+            // "Bugsee size check skipped — baseline unavailable: <why>" -> the plugin's own wording.
+            notice: `size check skipped: the baseline lookup failed (${(message ?? String(doc.reason)).replace(/^.*baseline unavailable: /, '')})`,
+          }
+        : reason === 'no-threshold'
+          ? { notice: `size check skipped: ${message ?? doc.reason}` }
+          : {}),
     };
   }
   const outcome = doc.verdict;
@@ -134,6 +154,43 @@ function readVerdict(stdout: string, appToken: string): CliSizeCheck | undefined
       deltaPercent,
       ...(typeof triggeredBy === 'string' ? { triggeredBy } : {}),
     },
+    baseline: readBaseline(doc.baseline),
+  };
+}
+
+function readBaseline(value: unknown): Baseline | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const { artifact_size: size, version, build } = value as Record<string, unknown>;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1) {
+    return undefined;
+  }
+  return {
+    artifactSize: size,
+    ...(typeof version === 'string' && version !== '' ? { version } : {}),
+    ...(typeof build === 'string' && build !== '' ? { build } : {}),
+  };
+}
+
+/**
+ * The CLI's verdict is the authority, but its text rounds a percent to one decimal (a 0.27% gate reads 0.3%, a
+ * 0.04% growth reads +0.0%). When the plugin's own evaluator, given the same numbers, reaches the SAME verdict, its
+ * message (full threshold precision, same wording) is used; when it does not, the CLI's own message stands.
+ */
+function refined(read: CliVerdict, input: CliSizeCheckInput): CliVerdict {
+  const { baseline, ...rest } = read;
+  if (baseline === undefined) {
+    return rest;
+  }
+  const local = evaluateSizeCheck(input.artifactSize, baseline.artifactSize, input.thresholds);
+  if (local.outcome !== read.result.outcome) {
+    return rest;
+  }
+  return {
+    ...rest,
+    result: local,
+    message: formatSizeCheckMessage(Math.trunc(input.artifactSize), baseline, local),
   };
 }
 
@@ -165,8 +222,12 @@ export async function runCliSizeCheck(run: RunFn, input: CliSizeCheckInput): Pro
       endpoint: input.endpoint,
       timeoutMs: TIMEOUT_MS,
     });
+    const read = readVerdict(done.stdout, appToken);
+    if (read?.kind === 'verdict') {
+      return refined(read, input);
+    }
     return (
-      readVerdict(done.stdout, appToken) ?? {
+      read ?? {
         kind: 'error',
         error: 'bugsee-cli build size-check printed no usable verdict',
         malformed: true,
@@ -186,7 +247,7 @@ export async function runCliSizeCheck(run: RunFn, input: CliSizeCheckInput): Pro
       // The verdict is the exit code; the JSON only adds the numbers, so a missing document still fails the build.
       const read = readVerdict(error.stdout, appToken);
       if (read?.kind === 'verdict' && read.result.outcome === 'fail') {
-        return read;
+        return refined(read, input);
       }
       return {
         kind: 'verdict',
