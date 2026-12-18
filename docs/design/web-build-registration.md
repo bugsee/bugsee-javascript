@@ -249,7 +249,7 @@ comparison is the one `xcode post-action` uses. Exit codes: `0` pass/warn/skippe
 (contained as a skip even under `failOnError`: it is about our input, not about Bugsee being unreachable), `21/30/31` only
 with `--fail-on-error` (the plugin's `failOnError`; fails the build after it registered), `2` + "unrecognized subcommand" = a
 CLI older than 0.10.0. Every gate is always sent (an inactive one as `0`) so the CLI never falls back to its own
-`BUGSEE_SIZE_CHECK_*` variables behind an option the user turned off. The token travels in the environment only and every
+`BUGSEE_SIZE_CHECK_*` variables behind an option the user turned off. The CLI is killed after 60 s (it alone allows ~4 minutes on a black-holed host); that is a skip, or a failure under `failOnError`. The token travels in the environment only and every
 CLI-derived text is masked before it is logged. `@bugsee/cli` is raised to `^0.10.0` (a `^0.9` range never matched 0.10). The
 direct `fetch` is kept ONLY as the fallback for a `BUGSEE_CLI_PATH` that points at an older CLI (one notice, then the D8
 behaviour above); it is also the injectable `fetchBaseline` seam tests use. Differences of the CLI path, all deliberate:

@@ -71,7 +71,7 @@ describe('runCliSizeCheck', () => {
     ]);
     expect(args.join(' ')).not.toContain('SECRET-TOKEN');
     expect(options).toMatchObject({ token: 'SECRET-TOKEN', endpoint: 'https://api.x.test' });
-    expect(options.timeoutMs).toBe(300_000);
+    expect(options.timeoutMs).toBe(60_000);
   });
 
   it('sends an inactive gate as 0 so the CLI never falls back to its own environment variable', async () => {

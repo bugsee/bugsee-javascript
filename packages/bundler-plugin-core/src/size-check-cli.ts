@@ -18,8 +18,12 @@ import {
   type SizeCheckThresholds,
 } from './size-check';
 
-/** Upper bound for one CLI size check: the CLI documents ~4 minutes for a hung host (2 attempts, 120 s each). */
-const TIMEOUT_MS = 300_000;
+/**
+ * Upper bound for one CLI size check. The check is advisory and runs before the registration, so a black-holed host
+ * (the CLI alone allows ~4 minutes: 2 attempts of 120 s) must not stall the build for that long; the old direct
+ * lookup gave up after 15 s. Past this the CLI is killed and the check is skipped like any outage.
+ */
+const TIMEOUT_MS = 60_000;
 
 /** The smallest percent gate bugsee-cli can represent (`MIN_PCT`). */
 const MIN_PERCENT = 1e-12;
