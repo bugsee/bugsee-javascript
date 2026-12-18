@@ -1251,11 +1251,22 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).toHaveBeenCalledTimes(1);
   });
 
+  it('still checks out when the opening FullSnapshot was dropped (counted from the first incremental event)', () => {
+    const { f, take } = setup({ maxEveryNms: 60_000 });
+    f.emit(metaEvt(0)); // the opening snapshot never arrives
+    f.emit(evt(1_000));
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(31_000));
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(31_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
   it('a restarted session takes no snapshot before its own opening one (no stale base)', () => {
     const { f, take, snapshot, provider } = setup({ maxEveryNms: 60_000 });
     snapshot(0, 5);
     provider.checkout();
-    f.emit({ type: 0, data: {}, timestamp: 500_000 } as never); // e.g. DomContentLoaded before the new snapshot
+    f.emit(evt(500_000)); // an incremental event before the new session's snapshot
     expect(take).not.toHaveBeenCalled();
   });
 

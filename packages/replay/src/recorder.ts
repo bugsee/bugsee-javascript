@@ -370,9 +370,14 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     if (
       type !== 3 ||
       (data?.source === 0 && data.isAttachIframe === true) ||
-      this.#baseAt === undefined ||
-      timestamp - this.#baseAt <= this.#interval
+      (this.#baseAt !== undefined && timestamp - this.#baseAt <= this.#interval)
     ) {
+      return;
+    }
+    if (this.#baseAt === undefined) {
+      // The opening FullSnapshot never reached us (dropped fail-closed by the guard or the URL scrub): count the interval
+      // from the first incremental event instead, so the session still gets its periodic checkouts (rrweb's own would).
+      this.#baseAt = timestamp;
       return;
     }
     // Moved first: the snapshot's own events (and a throw) must not re-request it.
