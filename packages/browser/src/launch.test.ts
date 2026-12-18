@@ -4917,6 +4917,7 @@ describe('launch — session replay (lazy)', () => {
     );
     expect(call[1]).toEqual({}); // the shared fileEncoders map (replay writes its encoder into it)
     expect(call[2]).toEqual({
+      adaptiveCheckout: { maxEveryNms: 60_000 },
       blackout: expect.any(Object),
       checkoutEveryNms: 30_000,
       streamEncoders: {},
@@ -5032,6 +5033,7 @@ describe('launch — session replay (lazy)', () => {
     await launchTracked('tok', domReplayOptions({ replay: true }));
     await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
     expect(registerReplay.mock.calls[0]?.[2]).toEqual({
+      adaptiveCheckout: { maxEveryNms: 60_000 },
       blackout: expect.any(Object),
       checkoutEveryNms: 30_000,
       streamEncoders: {},

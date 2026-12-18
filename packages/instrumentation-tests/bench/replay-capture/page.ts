@@ -231,4 +231,70 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
   };
 }
 
-(window as unknown as { __bench: { runOnce: typeof runOnce } }).__bench = { runOnce };
+/** Result of one checkout-cadence run (#485). */
+export interface CadenceResult {
+  adaptive: boolean;
+  elements: number;
+  windowMs: number;
+  /** FullSnapshots emitted, the opening one included. */
+  snapshots: number;
+  /** Seconds between consecutive FullSnapshots (event timestamps). */
+  gapsS: number[];
+  /** Meta to FullSnapshot arrival at the sink, per snapshot, ms (serialization + SDK work). */
+  snapshotMs: number[];
+  /** Sum of snapshotMs: main-thread time spent on snapshots over the window. */
+  totalSnapshotMs: number;
+  /** Events the page's own 1 Hz attribute change produced (the recorder stayed live). */
+  mutations: number;
+}
+
+/**
+ * The periodic checkout over a real-time window, with the provider's defaults as launch derives them for a 60 s
+ * recording window (base 30 s; adaptive ceiling 60 s). A tiny attribute change once a second keeps the recorder
+ * receiving events (rrweb checks the interval on an event, as the provider does).
+ */
+async function runCadence(adaptive: boolean, windowMs: number): Promise<CadenceResult> {
+  const stamped: { event: eventWithTime; at: number }[] = [];
+  const provider = createReplayCaptureProvider({
+    record: record as never,
+    masking: resolveReplayMaskingOptions({}),
+    checkoutEveryNms: 30_000,
+    ...(adaptive ? { adaptiveCheckout: { maxEveryNms: 60_000 } } : {}),
+  });
+  provider.init({
+    captureAggregator: {
+      addEntry: (entry: { data: unknown }) =>
+        stamped.push({ event: entry.data as eventWithTime, at: performance.now() }),
+    },
+  } as never);
+  provider.start({} as never);
+  const t0 = performance.now();
+  let n = 0;
+  while (performance.now() - t0 < windowMs) {
+    document.body.setAttribute('data-bench-tick', String(n++));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  provider.stop();
+  const snaps = stamped.filter((s) => s.event.type === 2);
+  const snapshotMs: number[] = [];
+  for (const snap of snaps) {
+    const meta = [...stamped].reverse().find((s) => s.event.type === 4 && s.at <= snap.at);
+    snapshotMs.push(meta ? snap.at - meta.at : 0);
+  }
+  return {
+    adaptive,
+    elements: document.getElementsByTagName('*').length,
+    windowMs,
+    snapshots: snaps.length,
+    gapsS: snaps
+      .slice(1)
+      .map((s, i) => (s.event.timestamp - (snaps[i]?.event.timestamp ?? 0)) / 1000),
+    snapshotMs,
+    totalSnapshotMs: snapshotMs.reduce((a, b) => a + b, 0),
+    mutations: stamped.filter((s) => eventSource(s.event) === 0).length,
+  };
+}
+
+(
+  window as unknown as { __bench: { runOnce: typeof runOnce; runCadence: typeof runCadence } }
+).__bench = { runOnce, runCadence };

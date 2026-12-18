@@ -1063,3 +1063,223 @@ describe('createReplayCaptureProvider: URL attributes (key / code) in the record
     expect(real(added)).toEqual([]);
   });
 });
+
+describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () => {
+  const metaEvt = (timestamp: number): eventWithTime =>
+    ({ type: 4, data: { href: 'https://a.test/', width: 1, height: 2 }, timestamp }) as never;
+  const snapEvt = (timestamp: number): eventWithTime =>
+    ({ type: 2, data: { node: {}, initialOffset: { top: 0, left: 0 } }, timestamp }) as never;
+
+  /** A record fn that also has rrweb's static `takeFullSnapshot`. */
+  const withSnapshot = (f: ReturnType<typeof fakeRecord>) => {
+    const takeFullSnapshot = vi.fn();
+    Object.assign(f.record, { takeFullSnapshot });
+    return takeFullSnapshot;
+  };
+
+  /** A provider with a manual clock; `snapshot(cost)` plays one Meta + FullSnapshot that took `cost` ms. */
+  const setup = (
+    adaptive: { maxEveryNms: number; costFactor?: number } | undefined,
+    base = 30_000,
+    snapshotFn = true,
+  ) => {
+    const f = fakeRecord();
+    const take = snapshotFn ? withSnapshot(f) : undefined;
+    const { init, added } = fakeInit();
+    let clock = 0;
+    const onError = vi.fn();
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+      checkoutEveryNms: base,
+      ...(adaptive !== undefined ? { adaptiveCheckout: adaptive } : {}),
+      now: () => clock,
+      onError,
+    });
+    provider.init(init);
+    provider.start(options());
+    const snapshot = (at: number, cost: number) => {
+      f.emit(metaEvt(at));
+      clock += cost;
+      f.emit(snapEvt(at));
+    };
+    return { f, take, added, provider, snapshot, onError, tick: (ms: number) => (clock += ms) };
+  };
+
+  it('hands the cadence to the recorder (no rrweb checkout) and snapshots itself once the interval passed', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 60_000 });
+    expect(f.getOptions()?.checkoutEveryNms).toBeUndefined();
+    snapshot(0, 5); // cheap: the interval stays the base
+    f.emit(evt(30_000)); // not past it yet (strictly greater)
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(30_001));
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(take).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps the base cadence for a cheap snapshot (small DOMs behave as before)', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 89); // 89 * 300 = 26.7 s < base
+    f.emit(evt(30_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('stretches the interval to cost x factor for an expensive snapshot, up to the ceiling', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 150); // 45 s
+    f.emit(evt(44_999));
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(45_001));
+    expect(take).toHaveBeenCalledTimes(1);
+
+    const capped = setup({ maxEveryNms: 60_000 });
+    capped.snapshot(0, 5_000); // 1500 s -> ceiling
+    capped.f.emit(evt(59_999));
+    expect(capped.take).not.toHaveBeenCalled();
+    capped.f.emit(evt(60_001));
+    expect(capped.take).toHaveBeenCalledTimes(1);
+  });
+
+  it('honours a custom cost factor', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 600_000, costFactor: 1000 });
+    snapshot(0, 50); // 50 s
+    f.emit(evt(49_999));
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(50_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('never goes below the base even when the ceiling is below it', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 10_000 }, 30_000);
+    snapshot(0, 5_000);
+    f.emit(evt(29_999));
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(30_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-measures on every snapshot (a DOM that shrank gets the short cadence back)', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 200); // 60 s
+    snapshot(60_001, 2); // the checkout is cheap now
+    f.emit(evt(90_001));
+    expect(take).not.toHaveBeenCalled(); // 30_000 after 60_001 is 90_001, strictly greater needed
+    f.emit(evt(90_002));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-request while its own snapshot is being taken, and ignores Meta/FullSnapshot as triggers', () => {
+    const { f, take, snapshot } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 5);
+    f.emit(evt(31_000));
+    f.emit(evt(31_001)); // the snapshot has not landed yet (a fake): no second request
+    expect(take).toHaveBeenCalledTimes(1);
+    f.emit(metaEvt(99_000));
+    f.emit(snapEvt(99_000));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('a FullSnapshot without a preceding Meta keeps the current interval', () => {
+    const { f, take } = setup({ maxEveryNms: 60_000 });
+    f.emit(snapEvt(0));
+    f.emit(evt(30_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('a measurement is used once: a later bare FullSnapshot does not re-use a stale start', () => {
+    const { f, take, snapshot, tick } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 5);
+    tick(1_000_000);
+    f.emit(snapEvt(1_000));
+    f.emit(evt(31_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a throwing takeFullSnapshot once per interval and keeps recording', () => {
+    const { f, take, onError, added } = setup({ maxEveryNms: 60_000 });
+    take?.mockImplementation(() => {
+      throw new Error('not recording');
+    });
+    f.emit(snapEvt(0));
+    f.emit(evt(30_001));
+    f.emit(evt(30_002));
+    expect(take).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(real(added)).toHaveLength(3);
+    // a throwing sink never reaches the recorder
+    onError.mockImplementation(() => {
+      throw new Error('sink');
+    });
+    expect(() => f.emit(evt(60_003))).not.toThrow();
+  });
+
+  it('is off without adaptiveCheckout: rrweb gets the static interval and the provider never snapshots', () => {
+    const { f, take } = setup(undefined, 15_000);
+    expect(f.getOptions()?.checkoutEveryNms).toBe(15_000);
+    f.emit(snapEvt(0));
+    f.emit(evt(999_999));
+    expect(take).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the static interval when the record fn cannot take a snapshot', () => {
+    const { f } = setup({ maxEveryNms: 60_000 }, 15_000, false);
+    expect(f.getOptions()?.checkoutEveryNms).toBe(15_000);
+  });
+
+  it('starts every recording session at the base interval (a restart forgets the measured cost)', () => {
+    const { f, take, snapshot, provider } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 200);
+    provider.checkout();
+    f.emit(snapEvt(100_000));
+    f.emit(evt(130_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not snapshot for events a dropped session or a blackout would discard', () => {
+    const { f, take, snapshot, provider } = setup({ maxEveryNms: 60_000 });
+    snapshot(0, 5);
+    const dead = f.latestEmit();
+    provider.startBlackout();
+    dead(evt(99_999));
+    expect(take).not.toHaveBeenCalled();
+  });
+
+  it('measures with Date.now when the host has no performance clock', () => {
+    vi.stubGlobal('performance', undefined);
+    try {
+      const f = fakeRecord();
+      const take = withSnapshot(f);
+      const provider = createReplayCaptureProvider({
+        record: f.record,
+        masking: resolveReplayMaskingOptions(),
+        checkoutEveryNms: 30_000,
+        adaptiveCheckout: { maxEveryNms: 60_000 },
+      });
+      provider.init(fakeInit().init);
+      provider.start(options());
+      f.emit(metaEvt(0));
+      f.emit(snapEvt(0));
+      f.emit(evt(30_001));
+      expect(take).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back to the wall clock when no clock is injected', () => {
+    const f = fakeRecord();
+    const take = withSnapshot(f);
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+      checkoutEveryNms: 30_000,
+      adaptiveCheckout: { maxEveryNms: 60_000 },
+    });
+    provider.init(fakeInit().init);
+    provider.start(options());
+    f.emit(metaEvt(0));
+    f.emit(snapEvt(0));
+    f.emit(evt(30_001));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+});

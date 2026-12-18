@@ -1640,6 +1640,8 @@ async function buildLaunch(
             MathMin(REPLAY_CHECKOUT_MAX_MS, (maxRecordingTime * 1000) / 2),
           )
         : REPLAY_CHECKOUT_MAX_MS;
+      const pinnedCheckout =
+        typeof replayMasking.checkoutEveryNms === 'number' && replayMasking.checkoutEveryNms > 0;
       void import('@bugsee/replay')
         .then(async (m) => {
           // Canvas is an opt-in add-on: lazy-`import()` @bugsee/replay-canvas ONLY when replay.canvas is set,
@@ -1658,11 +1660,21 @@ async function buildLaunch(
             // least twice per window. An explicit positive replay.checkoutEveryNms wins; undefined / 0 / NaN do not
             // (they would silently restore the 60 s default, or disable periodic snapshots).
             ...replayMasking,
-            checkoutEveryNms:
-              typeof replayMasking.checkoutEveryNms === 'number' &&
-              replayMasking.checkoutEveryNms > 0
-                ? replayMasking.checkoutEveryNms
-                : derivedCheckoutMs,
+            checkoutEveryNms: pinnedCheckout ? replayMasking.checkoutEveryNms : derivedCheckoutMs,
+            // A cadence the application did not pin follows the measured snapshot cost: a big page's checkout is
+            // stretched (never past the window, the longest cadence, or below the derived one), a small page keeps it.
+            ...(pinnedCheckout
+              ? {}
+              : {
+                  adaptiveCheckout: {
+                    maxEveryNms: NumberIsFinite(maxRecordingTime)
+                      ? MathMax(
+                          derivedCheckoutMs,
+                          MathMin(REPLAY_CHECKOUT_MAX_MS, maxRecordingTime * 1000),
+                        )
+                      : REPLAY_CHECKOUT_MAX_MS,
+                  },
+                }),
             // The recorder follows the client's blackout: stopped for its whole span, restarted (a fresh full
             // snapshot) at the end — and never started at all if a blackout began before this chunk loaded.
             blackout: client.getService(BlackoutToken),
