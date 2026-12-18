@@ -352,6 +352,9 @@ describe('gitCommit', () => {
     expect(gitCommit(`https://h/x.tar.gz?sha=${sha}x`)).toBeUndefined();
     // a branch name or a short hash in these positions is not a pinned commit
     expect(gitCommit('https://gitlab.com/x/archive.tar.gz?sha=main')).toBeUndefined();
+    // Yarn 1 appends a `#<sha1>` checksum to the resolved URL: the commit is the PATH pin, not the checksum
+    const checksum = 'b'.repeat(40);
+    expect(gitCommit(`https://codeload.github.com/o/r/tar.gz/${sha}#${checksum}`)).toBe(sha);
     expect(gitCommit('https://codeload.github.com/o/r/tar.gz/main')).toBeUndefined();
   });
 });
@@ -379,6 +382,10 @@ describe('isGitSpec', () => {
     // GitLab nests repositories in subgroups: any number of path segments
     'https://gitlab.com/g/sub/r#v1',
     'https://gitlab.com/g/sub/deeper/r/',
+    // a project may be named like a legacy route
+    'https://gitlab.com/g/sub/archive#v1',
+    'https://gitlab.com/g/sub/repository#v1',
+    'https://gitlab.com/g/sub/raw/',
     'https://www.gitlab.com/g/sub/r?x=1',
     // a codeload tarball of one commit is that commit of a git repository
     'https://codeload.github.com/o/r/tar.gz/4dcfff4ed9e36ad761a1a24d3899c832382d7254',

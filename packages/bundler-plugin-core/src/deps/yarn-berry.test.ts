@@ -336,11 +336,25 @@ describe('parseYarnBerryLockfile', () => {
       expect(versionsOf(parsed, 'send', 'npm:0.18.0')).toEqual(['9.0.0']);
     });
 
+    it('the FIRST matching entry in manifest order wins, bare-name rules included', () => {
+      const first = parseYarnBerryLockfile(lock, [], undefined, {
+        debug: '2.6.9',
+        'send/debug': '4.3.4',
+      });
+      expect(versionsOf(first, 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
+      const later = parseYarnBerryLockfile(lock, [], undefined, {
+        'send/debug': '4.3.4',
+        debug: '2.6.9',
+      });
+      expect(versionsOf(later, 'send', 'npm:0.18.0')).toEqual(['4.3.4']);
+      expect(versionsOf(later, 'express', 'npm:4.19.2')).toEqual(['2.6.9']);
+    });
+
     it('without the resolution the same lockfile links send to what it recorded', () => {
       expect(versionsOf(parseYarnBerryLockfile(lock), 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
     });
 
-    it('`**/send/debug` is the same scope; a bare `debug` or a deeper chain is not matched', () => {
+    it('`**/send/debug` is the same scope; an entry of another parent or a deeper chain is not matched', () => {
       expect(
         versionsOf(
           parseYarnBerryLockfile(lock, [], undefined, { '**/send/debug': '4.3.4' }),
@@ -357,7 +371,7 @@ describe('parseYarnBerryLockfile', () => {
       ).toEqual(['2.6.9']);
       expect(
         versionsOf(
-          parseYarnBerryLockfile(lock, [], undefined, { 'other/debug': '4.3.4', debug: '4.3.4' }),
+          parseYarnBerryLockfile(lock, [], undefined, { 'other/debug': '4.3.4' }),
           'send',
           'npm:0.18.0',
         ),
