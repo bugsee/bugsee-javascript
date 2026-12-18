@@ -19,10 +19,12 @@
 import type { ExportPlan, FileStreamEncoder, StreamEncoderSession } from '@bugsee/core';
 import { Gzip, strToU8 } from 'fflate';
 
-// The gzip codec. The PLATFORM's `CompressionStream` is preferred: it compresses off the JS thread (measured on an M4 Pro,
-// per big rrweb event: 55-101 ms of main-thread fflate vs 22-37 ms wall, async, with the thread free in between). Where it is
-// missing (Safari < 16.4, old WebViews) fflate's streaming `Gzip` takes over, synchronously. Both write the same container
-// (gzip, DEFLATE), so the dashboard's player reads either. `push` / `finish` return a promise only for the native codec.
+// The gzip codec. The PLATFORM's `CompressionStream` is preferred: it is native zlib, 2-3x faster than fflate (measured on an
+// M4 Pro, per big rrweb event: 55-101 ms of fflate vs 22-37 ms). It is NOT off-thread everywhere: Node runs it on the libuv
+// pool, but Chromium compresses inside the stream's transform on the calling thread (probed headless: an 8 MB write starved
+// a 2 ms timer for its whole 88 ms), so there the win is speed, not freedom. Where it is missing (Safari < 16.4, old
+// WebViews) fflate's streaming `Gzip` takes over, synchronously. Both write the same container (gzip, DEFLATE), so the
+// dashboard's player reads either. `push` / `finish` return a promise only for the native codec.
 interface Codec {
   push(data: Uint8Array): Promise<void> | undefined;
   finish(): Promise<void> | undefined;

@@ -4,7 +4,9 @@
 //
 //   pnpm --filter @bugsee/instrumentation-tests bench:compress [--runs 7]
 //
-// OPT-IN, never fails on a timing. Node (V8 + zlib native streams) stands in for Chromium here; the ratio is what transfers.
+// OPT-IN, never fails on a timing. CAVEAT: Node runs CompressionStream on the libuv pool, so "blocked" below is far smaller
+// than in a browser; headless Chromium compresses on the calling thread (an 8 MB write starved a 2 ms timer for its whole
+// 88 ms wall), so for a browser read "wall" as the main-thread cost. Either way native is faster than fflate.
 // "blocked" is the time `write()`/`end()` keep the thread before returning a promise (the thread is free after that), "wall"
 // is until the promise settles.
 import { performance } from 'node:perf_hooks';

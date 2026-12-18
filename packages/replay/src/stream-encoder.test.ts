@@ -336,6 +336,28 @@ describe('createReplayStreamEncoder with the native CompressionStream', () => {
     expect(decode(native)).toEqual(events);
   });
 
+  it('streams: compressed bytes leave write() before end() is called (the whole gzip is not held to the end)', async () => {
+    vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    const session = createReplayStreamEncoder().begin(plan);
+    const events = [
+      ev(META, 1),
+      ev(FULL, 1),
+      ...Array.from({ length: 2000 }, (_, i) =>
+        ev(INC, 2 + i, { pad: `${i}-${Math.random().toString(36).repeat(20)}` }),
+      ),
+    ];
+    const chunks: Uint8Array[] = [];
+    let beforeEnd = 0;
+    for (const e of events) {
+      const out = await session.write(entryOf(e));
+      beforeEnd += out.length;
+      chunks.push(...out);
+    }
+    expect(beforeEnd).toBeGreaterThan(0);
+    chunks.push(...(await session.end()));
+    expect(decode(concat(chunks))).toEqual(events);
+  });
+
   it('is asynchronous: write() and end() return promises, and the base pair is one write', async () => {
     vi.stubGlobal('CompressionStream', NodeCompressionStream);
     const session = createReplayStreamEncoder().begin(plan);
