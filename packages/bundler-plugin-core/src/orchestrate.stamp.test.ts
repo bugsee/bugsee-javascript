@@ -628,6 +628,54 @@ describe('a pre-stamped directory upload names its files (never the directory)',
     expect(notices[0]).not.toContain('not part of this build');
   });
 
+  it('says an unkeyed map is REMOVED, not left on disk, when the plugin turned the maps on', async () => {
+    await writeFile(join(dir, 'a.js.map'), keyed);
+    await writeFile(join(dir, 'vendor.js.map'), '{"version":3}');
+    const { run } = record();
+    const notices: string[] = [];
+    await uploadSourcemaps(
+      opts({ run, forcedMaps: true, onNotice: (m: string) => notices.push(m) }),
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('vendor.js.map');
+    expect(notices[0]).toContain('removed from the output');
+    expect(notices[0]).not.toContain('left on disk');
+  });
+
+  it("says REMOVED only for this build's own unkeyed maps: a foreign one beside them is left on disk", async () => {
+    await writeFile(join(dir, 'a.js.map'), keyed);
+    await writeFile(join(dir, 'own.js.map'), '{"version":3}');
+    await writeFile(join(dir, 'foreign.js.map'), '{"version":3}');
+    const { run } = record();
+    const notices: string[] = [];
+    await uploadSourcemaps(
+      opts({
+        run,
+        forcedMaps: true,
+        ownFiles: ['a.js', 'a.js.map', 'own.js.map'],
+        onNotice: (m: string) => notices.push(m),
+      }),
+    );
+    expect(notices).toHaveLength(2);
+    const removed = notices.find((n) => n.includes('removed from the output')) as string;
+    const left = notices.find((n) => n.includes('left on disk untouched')) as string;
+    expect(removed).toContain('own.js.map');
+    expect(removed).not.toContain('foreign.js.map');
+    expect(left).toContain('foreign.js.map');
+    expect(left).not.toContain('own.js.map');
+  });
+
+  it('keeps saying left on disk for forced maps with deleteMaps: false (nothing removes them)', async () => {
+    await writeFile(join(dir, 'a.js.map'), keyed);
+    await writeFile(join(dir, 'vendor.js.map'), '{"version":3}');
+    const { run } = record();
+    const notices: string[] = [];
+    await uploadSourcemaps(
+      opts({ run, forcedMaps: true, deleteMaps: false, onNotice: (m: string) => notices.push(m) }),
+    );
+    expect(notices.join('\n')).toContain('left on disk');
+  });
+
   it('uploads and deletes a keyed map of ANY name (index.map), and deletes nothing that was not uploaded', async () => {
     await writeFile(join(dir, 'index.map'), keyed);
     await mkdir(join(dir, 'test'));

@@ -437,7 +437,58 @@ itself (Rspack shares its SourceMapDevToolPlugin filename path).
 and only the maps that carry a debugId (`partitionByKeyed`, `stamp-files.ts`) — a script map without one was not
 keyed for upload (bugsee-cli 0.9.0 exits 11 on one in a directory run; a CLI that skipped it with exit 0 would
 otherwise lose the only copy). Such maps are kept and reported (thrown under `failOnError`); stylesheet maps are
-never uploaded and are still deleted (they embed the source). A failed upload deletes nothing.
+never uploaded and are still deleted (they embed the source). A failed upload deletes nothing, with ONE exception: the maps the plugin turned on itself (below).
+
+### Maps the plugin forced on (#449)
+
+The plugin turns maps on only when the user's config says nothing or `false`: Vite `build.sourcemap` unset/`false` (root, or an
+`environments.<name>` pinned to `false`, as Astro's client is), esbuild `sourcemap` unset, and Next's `productionBrowserSourceMaps`.
+Those maps are the plugin's own temporary files. Keeping them after a failed upload (`failOnError: false`) would ship them in the
+build output, where a static host serves them and publishes the original source. So the rule is: **a map the plugin forced on does not
+survive the run, whatever the outcome.** Maps the user enabled (`true`, `'hidden'`, `'inline'`, `'external'`, an environment's own value)
+are never touched.
+
+- Core (`forced-maps.ts`, called from `runPluginUpload` in a `finally`-shaped wrapper, `forcedMaps: true` in the deps): after the upload
+  attempt (return, contained failure, or a throw under `failOnError`, which is rethrown unchanged) the output's own maps still on disk are
+  removed (`ownFiles` when the bundler names them, else the walk of the output with the usual fence; esbuild: exactly its metafile's maps).
+  If something was removed that did not reach Bugsee (the whole upload failed, or a confirmed one left a map with no debug-ID), a notice says: "source maps were not uploaded and have been removed ...; stack traces
+  for this build won't be symbolicated". A removal that fails goes through `onError` (thrown under `failOnError`), and never replaces the
+  upload failure being reported.
+- Which outputs are "forced" is decided where the config is touched: Vite's `config` hook records the root verdict, the environments
+  pinned to `false`, and the environments that set their own value (those never inherit the forced root); `writeBundle` asks per
+  environment. esbuild's `config` hook records that it set `sourcemap: 'external'`. An output whose stamp was abandoned (nothing will
+  upload it) and esbuild maps of a build with no uploadable script (stylesheet-only, or only `outExtension` bundles the CLI cannot stamp) are swept the same way. A map the user set through `build.rollupOptions.output.sourcemap` (`rolldownOptions` in Vite 8) is the user's, never forced. A failed removal that cannot be thrown (a contained path) is reported through `onError` / a console warning. The "won't be symbolicated" warning is not printed when only stylesheet maps were removed.
+- Not on a dry run and not with `deleteMaps: false` (both explicit "leave things alone"); a notice says the maps stay.
+- Nuxt, Astro and SvelteKit have no maps path of their own: they use the Vite plugin above (Nuxt's browser build through
+  `bugseeVitePlugin`; its Nitro server step only uploads maps the user already enabled via `sourcemap.server`). webpack and Rspack never turn
+  maps on (Rspack only warns when `devtool` is off). Next.js keeps its own sweep (`withBugsee`, §7.3) and says the same warning when an upload was attempted and failed (the abandoned-stamp path says it too; the SRI path keeps its own "were removed" notice).
+- A `rollupOptions.output` ARRAY where only some entries set `sourcemap` counts as the user's: the entries cannot be told apart when the output is written, and never deleting a map the user enabled outranks the cleanup (the other entries' maps stay if the upload fails).
+- Next says nothing about maps swept after a CONFIRMED upload: those are mostly maps nothing could carry (Turbopack's shared runtime map), and a keyed-less map is already reported by the core as left on disk.
+- The upload step is told the maps are forced (`forcedMaps`), so what it says about a script map with no debug-ID agrees with what the run then does: "removed from the output" (also in the error thrown under `failOnError`), not "left on disk". With `deleteMaps: false` or on a dry run nothing is removed and the old wording stands.
+- The upload outcome is recorded the moment the upload is confirmed, BEFORE any map is deleted (`outcome` handed to `uploadSourcemaps`):
+  a failing deletion after a confirmed upload neither makes the result `uploaded: false` nor triggers the "not uploaded" warning. Core sets
+  `uploaded` on any error that escapes `runPluginUpload` (size-check verdict, registration error), which the Next sweeps read; a call that
+  joined another run's in-flight upload claims no outcome of its own.
+- The "no debug-ID: removed from the output" notice names only this build's own maps; a foreign unkeyed map beside them is reported as left on disk.
+- An environment's `rollupOptions.output` ARRAY is concatenated with the root's output by Vite (objects are merged key by key), so the root's
+  `sourcemap` still applies to it. esbuild maps nothing can upload (`outExtension` bundles) are handed to the run as maps to remove on any outcome
+  when the plugin forced them, also in a build that has script maps. Only script maps count for the "won't be symbolicated" warning in the Next sweeps.
+- A size-check FAIL is reached whether or not the maps made it, so `runPluginUpload` records the upload outcome and sets it on the
+  `SizeCheckError` (`uploaded`); the "not uploaded" warning follows that, in core and in both Next paths.
+- esbuild: forcing is skipped with `write: false` (the caller writes later; nothing here could sweep). Forced stylesheet maps of a
+  build with no uploadable script are removed too. With no metafile (another plugin turned it off) the build's own files are unknown, so
+  nothing is swept and the existing notice stands.
+- esbuild: a metafile output named `*.map` that has `inputs` is an application asset copied by `loader: { '.map': 'file' }`, not a generated
+  map, so it is never swept.
+- Vite/Rollup: a bundle asset named `*.map` that records `originalFileNames` (an import such as `vendor.map?url`) is the application's own, never swept. Known limit: a worker sub-build re-emits its assets into the parent bundle without `originalFileNames`, so such an import made from inside a Web Worker is not recognised.
+- Vite: the forced verdict is taken in `config` and re-checked in `configResolved` against the final config: a plugin listed later that sets `build.sourcemap` (e.g. `'hidden'`) or `output.sourcemap` makes the maps the user's stack's, and they are never removed.
+- Known limit: uploads go in batches of 200 maps; if a later batch fails after an earlier one succeeded, the upload is recorded as not
+  confirmed, so the warning says the whole build is unsymbolicated although the first batches reached Bugsee. Wording only: the maps are
+  removed either way.
+- Known limit: "forced" is judged from the config as merged when the plugin's `config` hook runs; a plugin ordered after it that sets `build.sourcemap` later wins in Vite but is still treated as forced.
+- `keepMapsOnUploadFailure` (retry the upload by hand) was considered and NOT added: it would have to be honoured by four independent
+  sweeps (core, webpack, Turbopack, the abandoned paths), each needing the upload verdict, and the safe default is the point. A team that
+  wants the maps for a manual retry sets `deleteMaps: false` (maps stay, said) or enables the maps itself.
 
 ### Post-emit path and the guard (esbuild, the standalone CLI, and any in-build failure)
 

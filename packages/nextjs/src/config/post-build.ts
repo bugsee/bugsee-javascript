@@ -19,7 +19,7 @@ import {
 import { type BuildFiles, collectBuildFiles } from './build-files';
 import type { BugseeNextContext } from './context';
 import { isFile, SRI_MANIFEST, TURBOPACK_SRI_NOTICE } from './sri';
-import { removeFile } from './webpack-plugin';
+import { removeFile, UNSYMBOLICATED_NOTICE } from './webpack-plugin';
 
 /** What Next hands `compiler.runAfterProductionCompile`. */
 export interface PostBuildMetadata {
@@ -43,7 +43,7 @@ export interface PostBuildDeps {
   upload?: typeof runPluginUpload;
   collect?: (dir: string) => Promise<BuildFiles>;
   exists?: (path: string) => Promise<boolean>;
-  remove?: (path: string) => Promise<void>;
+  remove?: (path: string) => Promise<boolean | undefined>;
 }
 
 /** Stamp, upload and delete for a finished Turbopack build. Skips (and says why) when it cannot be done safely. */
@@ -93,14 +93,19 @@ async function postBuild(
   // over (an upload that failed or threw, a map that was never keyed so was kept) must not stay. Maps a confirmed
   // upload already deleted are simply gone. Not on a dry run, and not with `deleteMaps: false` (an explicit "keep").
   const sweeps = context.forcedMaps === true && !resolved.dryRun && resolved.deleteMaps !== false;
-  const discardForced = async (): Promise<void> => {
+  const discardForced = async (): Promise<number> => {
     if (!sweeps) {
-      return;
+      return 0;
     }
     const remove = deps.remove ?? removeFile;
+    let present = 0;
     for (const map of [...client.maps, ...client.stylesheetMaps, ...(client.strayMaps ?? [])]) {
       try {
-        await remove(map);
+        // (a remover that does not say counts as having removed it; only `false` is "already gone")
+        // Only script maps count: a stylesheet map carries no stack traces, so removing one is no reason to warn.
+        if ((await remove(map)) !== false && !map.endsWith('.css.map')) {
+          present += 1;
+        }
       } catch (error) {
         (
           resolved.onError ??
@@ -111,7 +116,11 @@ async function postBuild(
         )(error);
       }
     }
+    return present;
   };
+  // Whether the browser maps reached Bugsee (or the run got as far as judging the build, a size-check verdict): the
+  // maps removed in the cleanup below are then no loss. Otherwise the build ships unsymbolicated, and it is said.
+  let browserUploaded = false;
   // The same cleanup covers a failing server collect, the client upload and the server run.
   try {
     const server = context.serverSourceMaps ? await collect(join(distDir, 'server')) : undefined;
@@ -179,7 +188,10 @@ async function postBuild(
     let browser: PluginRunResult | undefined;
     try {
       browser = await runFor(join(distDir, 'static'), client, {});
+      browserUploaded = browser?.uploaded === true;
     } catch (error) {
+      // core says on the error whether the maps made it before it failed (a size-check verdict, a registration error)
+      browserUploaded = (error as { uploaded?: boolean } | null)?.uploaded === true;
       if (!(error instanceof SizeCheckError)) {
         throw error;
       }
@@ -224,6 +236,10 @@ async function postBuild(
       throw sizeFailure;
     }
   } finally {
-    await discardForced();
+    const removed = await discardForced();
+    // (a build with no browser scripts has said so already: no "not uploaded" warning on top)
+    if (removed > 0 && !browserUploaded && client.scripts.length > 0) {
+      context.say(UNSYMBOLICATED_NOTICE('browser'));
+    }
   }
 }

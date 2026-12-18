@@ -140,6 +140,80 @@ describeReal('real esbuild build', () => {
   });
 });
 
+describeReal('real esbuild build: a failed upload and the maps', () => {
+  // Nothing listens on port 1: the real CLI's upload fails, and `failOnError: false` contains it.
+  const dead = 'http://127.0.0.1:1';
+  const failingOptions = { ...pluginOptions, endpoint: dead, failOnError: false };
+
+  it('removes the maps the plugin turned on, and says the build is not symbolicated', async () => {
+    const app = makeApp('esbuild-failed-forced');
+    const notices: string[] = [];
+    await esbuild({
+      entryPoints: [app.entry],
+      bundle: true,
+      outdir: app.out,
+      absWorkingDir: app.dir,
+      logLevel: 'silent',
+      plugins: [
+        bugseeEsbuildPlugin({
+          ...failingOptions,
+          onNotice: (m) => notices.push(m),
+          onError: () => undefined,
+        }),
+      ],
+    });
+    expect(readdirSync(app.out).filter((f) => f.endsWith('.map'))).toEqual([]);
+    expect(notices.join('\n')).toContain("won't be symbolicated");
+  }, 60_000);
+
+  it('leaves the maps the user enabled', async () => {
+    const app = makeApp('esbuild-failed-user-maps');
+    await esbuild({
+      entryPoints: [app.entry],
+      bundle: true,
+      outdir: app.out,
+      absWorkingDir: app.dir,
+      sourcemap: 'external',
+      logLevel: 'silent',
+      plugins: [bugseeEsbuildPlugin({ ...failingOptions, onError: () => undefined })],
+    });
+    expect(existsSync(join(app.out, 'index.js.map'))).toBe(true);
+  }, 60_000);
+
+  it.each([
+    ['a failed upload', 'http://127.0.0.1:1'],
+    ['a successful upload', ''],
+  ])(
+    'keeps an application asset named *.map (file loader) after %s',
+    async (label, dead) => {
+      const app = makeApp(`esbuild-asset-map-${dead === '' ? 'ok' : 'failed'}`);
+      writeFileSync(join(app.dir, 'vendor.map'), '{"not":"a source map"}');
+      writeFileSync(app.entry, "import asset from './vendor.map';\nconsole.log(asset);\n");
+      await esbuild({
+        entryPoints: [app.entry],
+        bundle: true,
+        outdir: app.out,
+        absWorkingDir: app.dir,
+        loader: { '.map': 'file' },
+        logLevel: 'silent',
+        plugins: [
+          bugseeEsbuildPlugin({
+            ...failingOptions,
+            ...(dead === '' ? { endpoint } : {}),
+            onNotice: () => undefined,
+            onError: () => undefined,
+          }),
+        ],
+      });
+      const files = readdirSync(app.out);
+      expect(label).toBeTruthy();
+      expect(files.some((f) => /^vendor-.*\.map$/.test(f))).toBe(true);
+      expect(files.includes('index.js.map')).toBe(false);
+    },
+    60_000,
+  );
+});
+
 function runRspack(config: Parameters<typeof rspack>[0]): Promise<{ errors: number }> {
   return new Promise((resolve, reject) => {
     const compiler = rspack(config);

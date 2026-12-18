@@ -69,6 +69,8 @@ export default defineNuxtConfig({
 });
 ```
 
+The browser build goes through `bugseeVitePlugin`: when your Nuxt config leaves its source maps off, the plugin turns them on only to upload them, and removes them from the output after the upload attempt even if it fails (`failOnError: false`); maps you enabled via `sourcemap.client` are never touched. The server step above only uploads and deletes maps you enabled yourself (`sourcemap.server`).
+
 Presets that package the output in their own `compiled` hook (for example `azure-functions` zips it) run before this step, so their archive holds the unstamped bundles and the maps. A failed upload is reported and does not fail the build unless `failOnError: true`; the one exception is a size-check FAIL (`sizeCheck` / `BUGSEE_SIZE_CHECK_*`), which always does.
 
 ## Links

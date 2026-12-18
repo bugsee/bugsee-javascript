@@ -401,6 +401,24 @@ describe('runPostBuild: containment', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('a size-check FAIL after the upload is no "not uploaded" warning, even when forced maps are swept', async () => {
+    const fail = new SizeCheckError('Bugsee size check: grew', {
+      outcome: 'fail',
+      deltaBytes: 1,
+      deltaPercent: 1,
+    });
+    fail.uploaded = true;
+    const ctx = context({}, { forcedMaps: true });
+    const d = {
+      ...deps({ [p('/app/.next/static')]: files('client') }),
+      upload: vi.fn(async () => Promise.reject(fail)),
+      remove: vi.fn(async () => true),
+    };
+    await expect(runPostBuild(ctx, metadata, d)).rejects.toBe(fail);
+    expect(d.remove).toHaveBeenCalled();
+    expect(ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+  });
+
   it('a size-check FAIL from the browser run still lets the server run finish, then rethrows it', async () => {
     const fail = new SizeCheckError('Bugsee size check: grew', {
       outcome: 'fail',
@@ -548,7 +566,7 @@ describe('runPostBuild: containment', () => {
       overrides = {},
       extra: Partial<BugseeNextContext> = {},
     ) => {
-      const remove = vi.fn(async (_path: string): Promise<void> => undefined);
+      const remove = vi.fn(async (_path: string): Promise<boolean | undefined> => undefined);
       const d = {
         upload: vi.fn(upload) as never,
         collect: vi.fn(async (dir: string) => (dir === p('/app/.next/static') ? client : none)),
@@ -563,6 +581,50 @@ describe('runPostBuild: containment', () => {
       await runPostBuild(ctx, metadata, d);
       expect(remove).toHaveBeenCalledWith('/d/c.js.map');
       expect(remove).toHaveBeenCalledWith('/d/c.css.map');
+      expect(ctx.say).toHaveBeenCalledWith(expect.stringContaining("won't be symbolicated"));
+    });
+
+    it('no symbolication warning after a confirmed upload, or when the maps were already gone', async () => {
+      const confirmed = setup(async () => ({ uploaded: true }));
+      await runPostBuild(confirmed.ctx, metadata, confirmed.d);
+      expect(confirmed.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+      const gone = setup(async () => ({ uploaded: false }));
+      gone.remove.mockImplementation(async () => false);
+      await runPostBuild(gone.ctx, metadata, gone.d);
+      expect(gone.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+    });
+
+    it('no warning when a registration error follows the confirmed upload (core marks it on the error)', async () => {
+      const boom = setup(
+        async () => {
+          throw Object.assign(new Error('registration broke'), { uploaded: true });
+        },
+        { onError: vi.fn() },
+      );
+      await runPostBuild(boom.ctx, metadata, boom.d); // contained: reported through onError
+      expect(boom.remove).toHaveBeenCalled();
+      expect(boom.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+    });
+
+    it('removing only a stylesheet map is no reason to warn about symbolication', async () => {
+      const failing = setup(async () => ({ uploaded: false }));
+      failing.remove.mockImplementation(async (path: string) => {
+        if (path.endsWith('c.js.map')) throw new Error('EACCES');
+        return undefined;
+      });
+      await runPostBuild(failing.ctx, metadata, failing.d);
+      expect(failing.ctx.say).not.toHaveBeenCalledWith(expect.stringContaining('symbolicated'));
+    });
+
+    it('warns when the upload throws (the maps are removed, nothing reached Bugsee)', async () => {
+      const boom = setup(
+        async () => {
+          throw new Error('upload broke');
+        },
+        { onError: vi.fn() },
+      );
+      await runPostBuild(boom.ctx, metadata, boom.d);
+      expect(boom.ctx.say).toHaveBeenCalledWith(expect.stringContaining("won't be symbolicated"));
     });
 
     it('are removed when the upload throws (reported, or rethrown under failOnError)', async () => {

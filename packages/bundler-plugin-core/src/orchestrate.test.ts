@@ -35,6 +35,126 @@ const base = {
   listMapFiles: async () => [] as string[],
 };
 
+describe('uploadSourcemaps: a map with no debug-ID after a confirmed upload', () => {
+  const unkeyed = async (maps: readonly string[]) => ({
+    deletable: [] as string[],
+    kept: [...maps],
+  });
+  const go = async (extra: object) => {
+    const { run } = fakeRun();
+    const onError = vi.fn();
+    await uploadSourcemaps({
+      ...base,
+      listMapFiles: async () => ['/build/dist/a.js.map'],
+      partitionMaps: unkeyed,
+      deleteMapFiles: async () => [],
+      run,
+      onError,
+      ...extra,
+    });
+    return String((onError.mock.calls[0]?.[0] as Error | undefined)?.message);
+  };
+
+  it('a failed deletion AFTER the confirmed upload does not make the upload look failed (result, outcome, failOnError)', async () => {
+    const throwing = async () => {
+      throw new Error('EPERM');
+    };
+    const keyed = async (maps: readonly string[]) => ({
+      deletable: [...maps],
+      kept: [] as string[],
+    });
+    const common = {
+      ...base,
+      listMapFiles: async () => ['/build/dist/a.js.map'],
+      partitionMaps: keyed,
+      deleteMapFiles: throwing,
+    };
+    const outcome: { uploaded?: boolean } = {};
+    const result = await uploadSourcemaps({
+      ...common,
+      run: fakeRun().run,
+      onError: vi.fn(),
+      outcome,
+    });
+    expect(result.uploaded).toBe(true);
+    expect(outcome.uploaded).toBe(true);
+    const strict: { uploaded?: boolean } = {};
+    await expect(
+      uploadSourcemaps({ ...common, run: fakeRun().run, failOnError: true, outcome: strict }),
+    ).rejects.toThrow('EPERM');
+    expect(strict.uploaded).toBe(true);
+  });
+
+  it('a failed UPLOAD leaves the outcome unconfirmed', async () => {
+    const outcome: { uploaded?: boolean } = {};
+    const run = vi.fn(async (args: string[]): Promise<SpawnResult> => {
+      if (args[0] === 'debug-files') {
+        throw new Error('network');
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const result = await uploadSourcemaps({ ...base, run, onError: vi.fn(), outcome });
+    expect(result.uploaded).toBe(false);
+    expect(outcome.uploaded).toBeUndefined();
+  });
+
+  it("forced maps: the failure names this build's own unkeyed maps as removed, a map it did not emit as left on disk", async () => {
+    const { run } = fakeRun();
+    const onError = vi.fn();
+    await uploadSourcemaps({
+      ...base,
+      listMapFiles: async () => ['/build/dist/own.js.map', '/build/dist/old.js.map'],
+      partitionMaps: unkeyed,
+      deleteMapFiles: async () => [],
+      ownFiles: ['own.js.map'],
+      forcedMaps: true,
+      run,
+      onError,
+    });
+    const message = String((onError.mock.calls[0]?.[0] as Error).message);
+    expect(message).toMatch(/own\.js\.map/);
+    const [removed, left] = message.split('; ');
+    expect(removed).toContain('removed from the output');
+    expect(removed).toContain('own.js.map');
+    expect(removed).not.toContain('old.js.map');
+    expect(left).toContain('left on disk');
+    expect(left).toContain('old.js.map');
+  });
+
+  it('is said to be left on disk when it is', async () => {
+    const message = await go({});
+    expect(message).toContain('were not uploaded and were left on disk');
+  });
+
+  it('is said to be REMOVED when the plugin turned the maps on (the run removes them next)', async () => {
+    const message = await go({ forcedMaps: true });
+    expect(message).toContain('were not uploaded and are removed from the output');
+    expect(message).not.toContain('left on disk');
+  });
+
+  it('reports nothing about unuploaded maps with deleteMaps: false (nothing is removed or kept by this step)', async () => {
+    const { run } = fakeRun();
+    const onError = vi.fn();
+    await uploadSourcemaps({ ...base, forcedMaps: true, deleteMaps: false, run, onError });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('under failOnError the thrown message agrees with what the run does', async () => {
+    const { run } = fakeRun();
+    await expect(
+      uploadSourcemaps({
+        ...base,
+        listMapFiles: async () => ['/build/dist/a.js.map'],
+        partitionMaps: unkeyed,
+        deleteMapFiles: async () => [],
+        run,
+        failOnError: true,
+        forcedMaps: true,
+      }),
+    ).rejects.toThrow('are removed from the output');
+  });
+});
+
 describe('uploadSourcemaps', () => {
   it('runs `sourcemaps inject` then `debug-files upload` (in that order) with the right argv', async () => {
     const { run, calls } = fakeRun();

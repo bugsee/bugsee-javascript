@@ -186,6 +186,7 @@ describe('runPluginUpload', () => {
       stripSourcesContent: false,
       failOnError: false,
       onNotice: expect.any(Function), // the plugin's notice sink (resolved.onNotice, else console.warn)
+      outcome: expect.any(Object), // where the run learns the upload was confirmed, before any map is deleted
     });
   });
 
@@ -637,6 +638,7 @@ describe('runPluginUpload — VCS metadata collection', () => {
       stripSourcesContent: false,
       failOnError: false,
       onNotice: expect.any(Function),
+      outcome: expect.any(Object),
       vcs: { commit_sha: sha, branch: 'main' },
     });
   });
