@@ -204,7 +204,9 @@ describe('size check through bugsee-cli (#438)', () => {
     const result = await registerJsBuild(options);
     expect(result).toMatchObject({ registered: true, sizeCheck: { reason: 'lookup-failed' } });
     expect(onNotice).toHaveBeenCalledWith(
-      expect.stringMatching(/^size check skipped: bugsee-cli build size-check invalid input \(exit 20\)/),
+      expect.stringMatching(
+        /^size check skipped: bugsee-cli build size-check invalid input \(exit 20\)/,
+      ),
     );
   });
 
