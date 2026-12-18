@@ -25,8 +25,9 @@ Files, all under `packages/instrumentation-tests/bench/replay-capture/`:
 | `page.ts` | In-page script: real rrweb record bundle + real `resolveReplayMaskingOptions({})` (SDK defaults), measures the phases. |
 | `run.mts` | Runner: bundles the page script, runs N fresh pages per mode, validates, prints median / p95. |
 | `stats.ts` | min / median / nearest-rank p95 / max. |
+| `validate.ts` | Run validity gate (masking leak, control, exact row count, recorder errors). |
 
-The pure parts (`synthetic-dom.ts`, `stats.ts`) are unit tested (`test/replay-bench.test.ts`, in the coverage gate).
+The pure parts (`synthetic-dom.ts`, `stats.ts`, `validate.ts`) are unit tested (`test/replay-bench.test.ts`, in the coverage gate).
 
 ## What is measured
 
@@ -47,7 +48,7 @@ Three phases per run, each on a fresh page in a fresh browser context (cold heap
 
 Metrics: main-thread ms (`performance.now()` around the synchronous work), the sum of the Long Tasks (PerformanceObserver
 `longtask`) that overlap the phase, and the JSON length of the emitted events (UTF-16 units, equal to bytes for the ASCII output here; the tables say KB). The long-task figure includes the harness's
-own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 4 to 7 ms), so it runs
+own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 4 to 15 ms, it varies), so it runs
 a little above the main-thread figure; compare like with like.
 
 Not measured: serialization to the bundle encoder, upload, GC pressure beyond what shows in the timing, and the
