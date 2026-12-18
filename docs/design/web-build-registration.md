@@ -410,6 +410,39 @@ walked upward from the built package to the first lockfile (stopping after a `.g
 `packageManager` field wins, then the running manager's `npm_config_user_agent`, then pnpm > yarn > bun > npm. Monorepo
 members resolve against the root lockfile, and the sidecar covers the built package's own graph only.
 
+### 7.2.1 Which package owns the build (#420)
+
+Two start points exist and they may name different packages in a monorepo (`projectRoot` set to the repository root, the
+app built in `apps/web`):
+
+- **Dependency list: the bundler's own project directory first.** Vite `root`, webpack/Rspack `context`, esbuild
+  `absWorkingDir` (else the working directory, which esbuild itself builds from), then `projectRoot`, then the output
+  directory. Rollup reports no directory (the working directory is not a project the bundler states), so it keeps the old
+  start. The list is the one of the app the bundler actually built, which is what the vulnerability scan must see.
+- **Registration `package_id`: unchanged** (nearest named package.json from `projectRoot`, else the output directory), so no
+  existing build identity or history moves. When the two starts resolve to different packages ONE notice says which package
+  the id and the list were taken from (names only, no paths); it is silent when they agree, or when `packageId` fixes the id.
+- **Moving the id too is not implemented** (documented follow-up). It would touch the lineup key, `@bugsee/nextjs`'s own
+  start and the size-check baseline scope (all keyed by `package_id`), so it is not cheap, and `packageId` already is the
+  explicit override. Add an opt-in only if a user needs the id to follow the bundler root.
+
+How comparable tools decide the owner (public docs only; design references, not migration sources):
+
+| Tool | Project / owner | Monorepo handling | Dependencies |
+|---|---|---|---|
+| Sentry bundler plugins / sentry-cli | explicit `org`/`project` (options or `SENTRY_ORG`/`SENTRY_PROJECT`), never derived from the tree | none documented; release name from env/CI detection, else git HEAD of the cwd; `.env.sentry-build-plugin` read from the cwd | not read from lockfiles |
+| Datadog build plugins / datadog-ci | explicit `service` + `version`; `--project-path` fixes the repo-relative source prefix | one upload per service, you run it per package | not read |
+| Bugsnag webpack/vite plugins | API key; `appVersion` defaults to the project's package.json; `path` (cwd default) locates VCS info | none documented, set `appVersion`/`path` | not read |
+| Rollbar | project access token plus `code_version` | none documented | not read |
+
+Findings. Nobody derives the owner from directory layout: identity is an explicit token/slug, and the working directory is
+only a default for version and VCS lookups. Bugsee already matches that (the app token binds the application; `package_id`
+is a scoping key with an explicit `packageId` override). The competitors read no dependency graph, so there is no prior art
+to copy for the list; the bundler-root rule above follows what the bundlers themselves treat as the project (Vite `root`,
+webpack `context`), and what the app identity (`appVersion`) already does here. Adopted: the explicit-override stance (kept
+`packageId`) and "the cwd is only a default" (the working directory is used only for esbuild, whose own base it is). Not
+adopted: deriving anything from the tree beyond the existing nearest-package.json rule. The accepted direction holds.
+
 ### 7.3 Options, failure, limits
 
 `dependencies: boolean | { enabled, scope, maxCount }`, or `BUGSEE_DEPENDENCIES_ENABLED` / `_SCOPE` / `_MAX_COUNT`

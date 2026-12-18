@@ -473,7 +473,7 @@ describe('registerJsBuild', () => {
     const findPackageName = vi.fn(async () => '@acme/web-app');
     await registerJsBuild(base({ packageId: 'com.acme.web', findPackageName }));
     expect((calls[0]?.payload as { package_id: string }).package_id).toBe('com.acme.web');
-    expect(findPackageName).not.toHaveBeenCalled();
+    expect(findPackageName).not.toHaveBeenCalledWith('/proj/apps/web');
   });
 
   it('looks for package.json from the project root', async () => {
@@ -781,6 +781,94 @@ describe('registerJsBuild', () => {
       expect(args).toContain('--dry-run');
       expect(args).toContain('--deps');
       await expect(readFile(payload.depsPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    describe('which directory owns the dependency list (#420)', () => {
+      const run = async (over: Partial<RegisterJsBuildOptions>) => {
+        const onNotice = vi.fn();
+        const collectDependencies = vi.fn(collected());
+        await registerJsBuild(
+          base({ run: depsRun(), dependencies: settings, onNotice, collectDependencies, ...over }),
+        );
+        return { onNotice, collectDependencies };
+      };
+      const names: Record<string, string | undefined> = {
+        '/proj': 'root-pkg',
+        '/proj/apps/web': 'web-app',
+        '/proj/apps/other': 'root-pkg',
+      };
+      const lookup = async (from: string) => names[from];
+
+      it('starts the list at the bundler root, the package id stays on projectRoot, and one notice says so', async () => {
+        const { onNotice, collectDependencies } = await run({
+          dependenciesRoot: '/proj/apps/web',
+          findPackageName: lookup,
+        });
+        expect(collectDependencies).toHaveBeenCalledWith(
+          expect.objectContaining({ from: '/proj/apps/web' }),
+        );
+        expect((calls[0]?.payload as { payload: { package_id: string } }).payload.package_id).toBe(
+          'root-pkg',
+        );
+        expect(onNotice).toHaveBeenCalledTimes(1);
+        expect(onNotice).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'registered as package "root-pkg" (found from `projectRoot`), but its dependency list is read from package "web-app"',
+          ),
+        );
+      });
+
+      it('names a missing package as such', async () => {
+        const { onNotice } = await run({
+          dependenciesRoot: '/proj/apps/web',
+          findPackageName: async (from) => (from === '/proj' ? undefined : 'web-app'),
+        });
+        expect(onNotice).toHaveBeenCalledWith(
+          expect.stringContaining('as package no named package'),
+        );
+      });
+
+      it('is silent when both start points resolve to the same package', async () => {
+        const { onNotice, collectDependencies } = await run({
+          dependenciesRoot: '/proj/apps/other',
+          findPackageName: lookup,
+        });
+        expect(collectDependencies).toHaveBeenCalledWith(
+          expect.objectContaining({ from: '/proj/apps/other' }),
+        );
+        expect(onNotice).not.toHaveBeenCalled();
+      });
+
+      it('is silent, and does no lookup, when the roots are the same or an explicit packageId names the build', async () => {
+        const findPackageName = vi.fn(lookup);
+        const same = await run({ dependenciesRoot: '/proj', findPackageName });
+        const explicit = await run({
+          dependenciesRoot: '/proj/apps/web',
+          packageId: 'chosen',
+          findPackageName,
+        });
+        expect(same.onNotice).not.toHaveBeenCalled();
+        expect(explicit.onNotice).not.toHaveBeenCalled();
+        expect(findPackageName).not.toHaveBeenCalledWith('/proj/apps/web');
+      });
+
+      it('falls back to projectRoot when the bundler reported no root', async () => {
+        const { collectDependencies } = await run({});
+        expect(collectDependencies).toHaveBeenCalledWith(
+          expect.objectContaining({ from: '/proj' }),
+        );
+      });
+
+      it('a lookup that throws is no mismatch notice', async () => {
+        const { onNotice } = await run({
+          dependenciesRoot: '/proj/apps/web',
+          findPackageName: async (from) => {
+            if (from === '/proj') return 'root-pkg';
+            throw new Error('gone');
+          },
+        });
+        expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('no named package'));
+      });
     });
 
     it('does not collect at all when disabled, or when no settings are given', async () => {

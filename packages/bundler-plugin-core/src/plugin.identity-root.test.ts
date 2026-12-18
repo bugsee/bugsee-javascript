@@ -133,6 +133,63 @@ describe('monorepo: workspace root 0.0.0, apps/web 2.4.1, VCS projectRoot = the 
     expect(uploaded().appVersion).toBe('2.4.1');
   });
 
+  it('reports the bundler root for the dependency list: vite root, webpack context, esbuild dir; none for rollup', async () => {
+    const vite = make({ appToken: 't', projectRoot: repo });
+    viteConfig(vite)({ root: web });
+    await viteWriteBundle(vite)({ dir: join(web, 'dist') });
+    expect(uploaded().bundlerRoot).toBe(web);
+
+    uploadSpy.mockClear();
+    const { compiler, taps } = webpackCompiler(web, join(web, 'dist'));
+    (make({ appToken: 't', projectRoot: repo }).webpack as (c: unknown) => void)(compiler);
+    await taps[0]?.();
+    expect(uploaded().bundlerRoot).toBe(web);
+
+    uploadSpy.mockClear();
+    const rollup = make({ appToken: 't', projectRoot: repo }).rollup as unknown as {
+      writeBundle: WriteBundle;
+    };
+    await rollup.writeBundle({ dir: join(web, 'dist') });
+    expect(uploaded().bundlerRoot).toBeUndefined();
+  });
+
+  it('esbuild: absWorkingDir, else the working directory, else nothing when the cwd is gone', async () => {
+    const run = async (options: { absWorkingDir?: string }) => {
+      uploadSpy.mockClear();
+      const plugin = make({ appToken: 't', projectRoot: repo });
+      const esbuild = plugin.esbuild as unknown as {
+        config: (o: unknown) => void;
+        setup: (b: unknown) => void;
+      };
+      esbuild.config(options);
+      const ends: Array<() => Promise<void>> = [];
+      esbuild.setup({
+        initialOptions: { ...options, outdir: join(web, 'dist') },
+        onEnd: (fn: (r: unknown) => Promise<void>) =>
+          ends.push(() =>
+            fn({ errors: [], metafile: { outputs: { 'dist/a.js': {}, 'dist/a.js.map': {} } } }),
+          ),
+        onStart: () => undefined,
+        onResolve: () => undefined,
+        onLoad: () => undefined,
+      });
+      await Promise.all(ends.map((fn) => fn()));
+    };
+    await run({ absWorkingDir: web });
+    expect(uploaded()?.bundlerRoot).toBe(web);
+    await run({});
+    expect(uploaded()?.bundlerRoot).toBe(process.cwd());
+    const spy = vi.spyOn(process, 'cwd').mockImplementation(() => {
+      throw new Error('uncwd');
+    });
+    try {
+      await run({});
+    } finally {
+      spy.mockRestore();
+    }
+    expect(uploaded()?.bundlerRoot).toBeUndefined();
+  });
+
   it('a nearest package.json without a version means no version, not the workspace one', async () => {
     const plugin = make({ appToken: 't', projectRoot: repo });
     expect(viteConfig(plugin)({ root: bare })?.define).toBeUndefined();

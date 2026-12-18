@@ -425,6 +425,14 @@ function esbuildBase(options: EsbuildBuildLike['initialOptions']): string {
   return resolve(options.absWorkingDir ?? process.cwd());
 }
 
+function safeCwd(): string | undefined {
+  try {
+    return process.cwd();
+  } catch {
+    return undefined;
+  }
+}
+
 /** esbuild's output directory: `outdir`, else the directory of `outfile`, resolved against `absWorkingDir`. */
 function esbuildOutputDir(options: EsbuildBuildLike['initialOptions']): string | undefined {
   const out = resolveOutputDir({ dir: options.outdir, file: options.outfile });
@@ -564,11 +572,14 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   // user's own config already defines is `fixed` (see FixedIdentity), so the upload matches what the app reads.
   // A constant it cannot read is reported (once per build configuration) when there is an upload to label.
   let bundlerIdentity: ResolvedIdentity | undefined;
+  // The bundler's own project directory, for the dependency list (see `ResolvedPluginOptions.bundlerRoot`).
+  let bundlerRoot: string | undefined;
   const identityFromRoot = (
     root: string | undefined,
     fixed: FixedIdentity,
     userDefines: Record<string, unknown>,
   ): ResolvedIdentity => {
+    bundlerRoot = root;
     if (root !== undefined) {
       env = mergeBuildPluginEnv(process.env, loadFile(root));
       resolved = resolvePluginOptions(options, env);
@@ -598,6 +609,7 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
   const forOutput = (outDir: string): typeof resolved => ({
     ...resolved,
     ...identityForOutput(outDir),
+    ...(bundlerRoot !== undefined ? { bundlerRoot } : {}),
   });
 
   // What the bundler says about THIS build — whether it is production, and the configuration's name.
@@ -1220,6 +1232,9 @@ export const bugseeUnpluginFactory: UnpluginFactory<BugseePluginOptions | undefi
           fixedIdentityFromDefines(initialOptions.define),
           initialOptions.define ?? {},
         );
+        // esbuild builds from `absWorkingDir`, which is the cwd when unset. `process.cwd()` throws when the
+        // directory is gone: then there is no root to report.
+        bundlerRoot = initialOptions.absWorkingDir ?? safeCwd();
         const define = { ...identityDefines, ...initialOptions.define };
         if (Object.keys(define).length > 0) {
           initialOptions.define = define;

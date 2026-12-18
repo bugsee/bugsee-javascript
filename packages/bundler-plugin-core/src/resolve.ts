@@ -395,6 +395,11 @@ export interface ResolvedPluginOptions {
   sizeCheck: ResolvedSizeCheck;
   /** Explicit `package_id`; `undefined` means "the nearest package.json". */
   packageId: string | undefined;
+  /**
+   * The bundler's own project directory (Vite `root`, webpack `context`, esbuild `absWorkingDir`/cwd), set by
+   * its hook per build; `undefined` for a bundler that reports none (Rollup). The dependency list starts here.
+   */
+  bundlerRoot?: string;
   /** The dependency list sent with the registration. */
   dependencies: ResolvedDependenciesOptions;
   /** The user agent of the package manager running the build, a tie-breaker between lockfiles. */
@@ -878,6 +883,8 @@ async function runPluginUploadInner(
           // does not: in a monorepo it is usually the workspace root. It is also the one input here that
           // cannot throw, where `process.cwd()` can (see `projectRoot` on ResolvedPluginOptions).
           projectRoot: resolved.projectRoot ?? outDir,
+          // The dependency list belongs to the app the BUNDLER built; the package id stays on `projectRoot`.
+          ...(resolved.bundlerRoot !== undefined ? { dependenciesRoot: resolved.bundlerRoot } : {}),
           dependencies: resolved.dependencies,
           ...(resolved.packageManagerAgent !== undefined
             ? { packageManagerAgent: resolved.packageManagerAgent }

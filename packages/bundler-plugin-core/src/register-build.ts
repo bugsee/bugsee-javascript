@@ -163,8 +163,15 @@ export interface RegisterJsBuildOptions {
   env: EnvRecord;
   /** Explicit `package_id`; overrides the package.json lookup. */
   packageId?: string;
-  /** Where the package.json lookup starts. */
+  /** Where the package.json lookup for the `package_id` starts. */
   projectRoot: string;
+  /**
+   * The bundler's own project directory (Vite `root`, webpack `context`, esbuild `absWorkingDir`), when it
+   * reported one. The dependency list is read from the package owning it, before `projectRoot`. The
+   * `package_id` stays on `projectRoot`, so a build's identity does not move; when the two resolve to
+   * different packages a notice says which was used for what.
+   */
+  dependenciesRoot?: string;
   /** VCS metadata the plugin already collected for the source-map upload. */
   vcs?: VcsMetadata;
   /**
@@ -491,7 +498,7 @@ export async function registerJsBuild(
     }
     // The dependency list is a side feature too: whatever goes wrong collecting or preparing it, the build is
     // still registered, without it.
-    const deps = await collectDeps(options, notice, scratch);
+    const deps = await collectDeps(options, notice, scratch, packageId);
     let sent: JsBuildPayload = payload;
     const depsArgs: string[] = [];
     if (deps !== undefined) {
@@ -640,6 +647,33 @@ export async function registerJsBuild(
 }
 
 /**
+ * The registration is named after the package found from `projectRoot`, the dependency list is read from the
+ * bundler's own directory. Say so once when those are different packages (never names a path or a secret).
+ */
+async function noticeOwnerMismatch(
+  options: RegisterJsBuildOptions,
+  from: string,
+  packageId: string | undefined,
+  notice: (message: string) => void,
+): Promise<void> {
+  const find = options.findPackageName ?? findPackageName;
+  // An id the user (or the lineup) fixed did not come from the lookup, so nothing was "taken from" projectRoot.
+  const fromProjectRoot = await find(options.projectRoot);
+  if (packageId !== fromProjectRoot) {
+    return;
+  }
+  const owner = await find(from).catch(() => undefined);
+  if (owner === packageId) {
+    return;
+  }
+  const label = (name: string | undefined): string =>
+    name === undefined ? 'no named package' : `"${name}"`;
+  notice(
+    `the build is registered as package ${label(packageId)} (found from \`projectRoot\`), but its dependency list is read from package ${label(owner)} (the bundler's project directory). Set \`packageId\` to register it under another name.`,
+  );
+}
+
+/**
  * Collect the dependency list and write its sidecar next to the payload. Never throws: a list that cannot be
  * produced is a notice and `undefined`, so the registration goes ahead without it.
  */
@@ -647,14 +681,19 @@ async function collectDeps(
   options: RegisterJsBuildOptions,
   notice: (message: string) => void,
   scratch: string,
+  packageId: string | undefined,
 ): Promise<{ summary: DependenciesSummary; path: string } | undefined> {
   const settings = options.dependencies;
   if (settings === undefined || !settings.enabled) {
     return undefined;
   }
   try {
+    const from = options.dependenciesRoot ?? options.projectRoot;
+    if (from !== options.projectRoot) {
+      await noticeOwnerMismatch(options, from, packageId, notice);
+    }
     const result = await (options.collectDependencies ?? defaultCollectBuildDependencies)({
-      from: options.projectRoot,
+      from,
       scope: settings.scope,
       maxCount: settings.maxCount,
       env: { npm_config_user_agent: options.packageManagerAgent },
