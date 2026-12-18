@@ -11,6 +11,8 @@ pnpm --filter @bugsee/instrumentation-tests bench:replay                 # 10 ru
 pnpm --filter @bugsee/instrumentation-tests bench:replay --runs 20 --mode raw --json out.json
 ```
 
+Prerequisite: Playwright's Chromium (`pnpm --filter @bugsee/instrumentation-tests exec playwright install chromium`).
+
 Opt-in: it is not part of `pnpm test` or `pnpm test:e2e`, and it never fails on a timing. It fails only when a run is
 invalid (a per-row text marker reached the emitted events, the unmasked control paragraph was not recorded, the
 mutation events did not add exactly 500 `tr.bs-table-data-row` nodes, or the provider reported an error; `validate.ts`). On GitHub it can be started by hand: Actions, "Replay capture benchmark
@@ -37,18 +39,19 @@ iframe recording off; the page has no shadow roots or canvas):
 - `raw`: rrweb `record()` called directly: engine plus masking selectors.
 - `provider`: the SDK's `createReplayCaptureProvider`: the same plus the blocked-iframe guard, the URL-scrubbing walk over every event (`scrubEventUrls`) and the entry plumbing.
 
-Three phases per run, each on a fresh page in a fresh browser context (cold heap), runs executed sequentially:
+Each run uses a fresh page in a fresh browser context (cold heap); runs are executed sequentially. The three phases run
+in order on that one page with the one live recorder, so only `start` begins cold:
 
 1. `start`: the opening full snapshot taken when the recorder starts.
-2. `checkout`: an explicit `record.takeFullSnapshot(true)` of the same DOM (what `restartReplay` / the periodic
-   checkout does).
+2. `checkout`: an explicit `record.takeFullSnapshot(true)` of the same DOM (what the periodic `checkoutEveryNms` checkout does;
+   `restartReplay` is `recorder.checkout()`, a halt plus a new `record()`, which the `start` phase measures instead).
 3. `mutation batch`: the table is emptied (not measured), then all 500 rows are inserted with a single
    `appendChild(fragment)`; the metric is the time from the end of the insert to the moment the recorder emitted the
    resulting mutation event (the MutationObserver callback: `processMutations`, serialization, emit).
 
 Metrics: main-thread ms (`performance.now()` around the synchronous work), the sum of the Long Tasks (PerformanceObserver
 `longtask`) that overlap the phase, and the JSON length of the emitted events (UTF-16 units, equal to bytes for the ASCII output here; the tables say KB). The long-task figure includes the harness's
-own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 4 to 15 ms, it varies), so it runs
+own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 4 to 15 ms, it varies; that is excluded from the main-thread figure), so it runs
 a little above the main-thread figure; compare like with like.
 
 Not measured: serialization to the bundle encoder, upload, GC pressure beyond what shows in the timing, and the

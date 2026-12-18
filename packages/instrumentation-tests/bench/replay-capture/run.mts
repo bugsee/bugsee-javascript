@@ -7,8 +7,9 @@
 // the run itself is invalid: a masking leak, a control that was not recorded, a batch that was not seen whole.
 // HEADLESS ONLY: do not change `headless: true`; a visible browser steals the user's focus.
 //
-// Each run is a FRESH page (cold JS heap, nothing cached) in a fresh browser context of ONE shared headless
-// Chromium; all runs of a mode execute one after another, never in parallel.
+// Each RUN is a FRESH page (cold JS heap, nothing cached) in a fresh browser context of ONE shared headless
+// Chromium; its three phases (start, checkout, mutation batch) run in sequence on that page, with the one live recorder.
+// All runs of a mode execute one after another, never in parallel.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { arch, cpus, platform, release, totalmem } from 'node:os';
 import { dirname } from 'node:path';
@@ -35,8 +36,10 @@ function parseArgs(argv: string[]): { runs: number; modes: BenchMode[]; json?: s
       if (value === 'both') modes = ['provider', 'raw'];
       else if (value === 'raw' || value === 'provider') modes = [value];
       else throw new Error(`--mode must be provider, raw or both (got ${value})`);
-    } else if (arg === '--json') json = argv[++i];
-    else throw new Error(`unknown argument ${arg}`);
+    } else if (arg === '--json') {
+      json = argv[++i];
+      if (json === undefined || json.startsWith('--')) throw new Error('--json needs a file path');
+    } else throw new Error(`unknown argument ${arg}`);
   }
   if (!Number.isInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
   return { runs, modes, json };
@@ -63,9 +66,15 @@ async function runMode(browser: Browser, script: string, mode: BenchMode, runs: 
   for (let i = 0; i < runs; i++) {
     const context = await browser.newContext();
     const page = await context.newPage();
+    // A throw inside an event listener would be an uncaught exception that skips the browser cleanup, so the
+    // error is collected and rethrown from here, where `main()`'s `finally` closes the browser.
+    const pageErrors: Error[] = [];
     page.on('pageerror', (error) => {
-      throw error;
+      pageErrors.push(error);
     });
+    // The in-page work (two big snapshots, a 50k-node removal, a bounded wait for the batch) must hit ITS deadline
+    // and its own error before Playwright's default timeout does.
+    page.setDefaultTimeout(180_000);
     await page.setContent(html, { waitUntil: 'load' });
     await page.addScriptTag({ content: script });
     const result = (await page.evaluate(
@@ -76,6 +85,7 @@ async function runMode(browser: Browser, script: string, mode: BenchMode, runs: 
       mode,
     )) as RunResult;
     await context.close();
+    if (pageErrors[0] !== undefined) throw pageErrors[0];
     const bad = invalidReasons(result, ROWS);
     if (bad.length > 0) throw new Error(`invalid benchmark run (${mode}): ${bad.join('; ')}`);
     results.push(result);
@@ -112,7 +122,7 @@ function table(mode: BenchMode, results: RunResult[]): string {
   const append = summarize(results.map((r) => r.mutation.appendMs));
   lines.push(
     '',
-    `(the page's own \`appendChild\` of the batch, not counted above: median ${fmt(append.median)} ms)`,
+    `(the page's own \`appendChild\` of the batch, excluded from main-thread ms, included in long-task ms: median ${fmt(append.median)} ms)`,
   );
   return lines.join('\n');
 }
