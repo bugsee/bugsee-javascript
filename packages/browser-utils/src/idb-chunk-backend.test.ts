@@ -922,7 +922,9 @@ describe('write-queue back-pressure', () => {
         '',
         '\u0000nul',
       ];
-      payloads.forEach((p, i) => b.appendEntry(ref(25, 0), rec(p, 'network', 500 + i)));
+      for (const [i, p] of payloads.entries()) {
+        b.appendEntry(ref(25, 0), rec(p, 'network', 500 + i));
+      }
       await b.flush?.();
       const b2 = createIdbChunkBackend(store, { generation: 25, cleanOtherGenerations: false });
       const out: StoredEntry[] = [];
