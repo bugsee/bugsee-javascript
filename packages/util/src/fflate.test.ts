@@ -26,11 +26,23 @@ describe('fflate re-export', () => {
 });
 
 describe('streaming zip (the export path depends on this fflate behaviour)', () => {
-  it('accepts pushes to several members in INTERLEAVED order and still writes a valid archive', () => {
+  it('accepts pushes to several members in INTERLEAVED order and still writes a valid archive', async () => {
     const chunks: Uint8Array[] = [];
-    const zip = new Zip((error, data) => {
-      if (error) throw error;
+    // fflate >= 0.8.4 hands a finished member's successor over on a microtask, so the archive is complete only when the
+    // `final` chunk arrives (not when `end()` returns). The export path awaits exactly that signal.
+    let finish!: () => void;
+    let fail!: (error: Error) => void;
+    const done = new Promise<void>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    const zip = new Zip((error, data, final) => {
+      if (error) {
+        fail(error);
+        return;
+      }
       chunks.push(data);
+      if (final) finish();
     });
     const a = new ZipDeflate('a.json');
     const b = new ZipDeflate('b.json');
@@ -41,6 +53,7 @@ describe('streaming zip (the export path depends on this fflate behaviour)', () 
     b.push(strToU8('B2'), true);
     a.push(strToU8('A2'), true);
     zip.end();
+    await done;
     const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
     let at = 0;
     for (const c of chunks) {
