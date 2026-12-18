@@ -286,6 +286,56 @@ describe('parseYarnBerryLockfile', () => {
       ).toBe('2.6.9');
     });
 
+    it("a relative file: resolution value is the root workspace's own, not another workspace's same spec", () => {
+      const text = `__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    send: "npm:0.18.0"
+  languageName: unknown
+  linkType: soft
+
+"other@workspace:packages/other":
+  version: 0.0.0-use.local
+  resolution: "other@workspace:packages/other"
+  languageName: unknown
+  linkType: soft
+
+"send@npm:0.18.0":
+  version: 0.18.0
+  resolution: "send@npm:0.18.0"
+  dependencies:
+    debug: "npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"debug@npm:2.6.9":
+  version: 2.6.9
+  resolution: "debug@npm:2.6.9"
+  languageName: node
+  linkType: hard
+
+"debug@file:./vendor/debug::locator=app%40workspace%3A.":
+  version: 9.0.0
+  resolution: "debug@file:./vendor/debug::locator=app%40workspace%3A."
+  languageName: node
+  linkType: hard
+
+"debug@file:./vendor/debug::locator=other%40workspace%3Apackages%2Fother":
+  version: 9.0.1
+  resolution: "debug@file:./vendor/debug::locator=other%40workspace%3Apackages%2Fother"
+  languageName: node
+  linkType: hard
+`;
+      const parsed = parseYarnBerryLockfile(text, [], undefined, {
+        'send/debug': 'file:./vendor/debug',
+      });
+      expect(versionsOf(parsed, 'send', 'npm:0.18.0')).toEqual(['9.0.0']);
+    });
+
     it('without the resolution the same lockfile links send to what it recorded', () => {
       expect(versionsOf(parseYarnBerryLockfile(lock), 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
     });

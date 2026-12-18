@@ -219,8 +219,18 @@ export function parseYarnBerryLockfile(
         ? undefined
         : (table[`${parent}/${name}`] ?? table[`**/${parent}/${name}`]);
     if (overridable && typeof pathScoped === 'string') {
+      // `resolutions` live in the root manifest: a relative `file:` / `link:` value is qualified with the root
+      // workspace's locator, so another workspace declaring the same spec must not win
+      const root = workspaceDirs.get('');
+      const spellings = [`${name}@${pathScoped}`, `${name}@npm:${pathScoped}`];
       const hit =
-        byDescriptor.get(`${name}@${pathScoped}`) ?? byDescriptor.get(`${name}@npm:${pathScoped}`);
+        (root === undefined
+          ? undefined
+          : spellings
+              .map((d) => byScopedDescriptor.get(scoped(d, root)))
+              .find((key) => key !== undefined)) ??
+        byDescriptor.get(spellings[0] as string) ??
+        byDescriptor.get(spellings[1] as string);
       if (hit !== undefined) {
         return hit;
       }
