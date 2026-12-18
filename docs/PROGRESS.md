@@ -6,6 +6,21 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-18 — Cheaper DOM capture: text-mask decisions cached per pass (#473, fork P8)
+
+Research #477 (`docs/research/dom-capture-cost/README.md`) found the fork's text-mask decision was the largest single
+cost on a 50k-element page. `needMaskingText` ran for every node, although only text nodes use it, and under
+`maskAllText` it walked every ancestor with a `matches()` per ancestor: 801k calls per snapshot. Fork P8
+(bugsee/rrweb#8, `47df407b`) decides only for text nodes, from a cache per serialization pass. Nearest-ancestor-wins and
+the P5c shadow-boundary rule are unchanged. It also tests the unblock selector only for blocked elements, assigns
+`needBlock` instead of deleting it, and calls `customElements.get` only for hyphenated names.
+- Output is byte-identical on the #472 benchmark page: snapshot −31 %, mutation batch −21 %, `matches()` −80 %.
+- The fork's `main` now carries the Bugsee line: `bugsee-port-2.4.0` was merged into it (`80407292`), and P8 landed on
+  `main` (merge commit `652d78287`).
+- The vendored `record.js` is rebuilt from `652d78287`: 140965 B, sha256 `eb22147e...58bf`, reproduced by two clean
+  builds. Besides P8 it picks up one upstream record-path change, `ec5822da` (`pointercancel` recorded as TouchCancel).
+- `.patch` regenerated over the same 15 files.
+
 ## 2026-12-18 — bundler plugins: the size check runs through `bugsee-cli build size-check` (#438)
 
 `@bugsee/bundler-plugin-core` (`size-check-cli.ts`, `register-build.ts`) now delegates the baseline lookup + verdict to `bugsee-cli build size-check ... --json` (CLI 0.10.0): proxy/trust-store/retry for free, `--exclude-uuid` = the uuid about to be registered (#436), every gate sent explicitly (inactive = `0`, so the CLI's own env vars never leak in), `failOnError` -> `--fail-on-error` (exit 21/30/31), exit 40 -> `SizeCheckError` (stdout JSON gives the numbers), exit 20 -> contained skip. `@bugsee/cli` `^0.9.0` -> `^0.10.0` (+ `minimumReleaseAgeExclude` for the day-old release). The plugin's own `fetch` stays only as the fallback for an older CLI via `BUGSEE_CLI_PATH` ("unrecognized subcommand", one notice). `BugseeCliError` now carries `stdout`. Design: `web-build-registration.md` D8a. Fake-CLI e2e in `instrumentation-tests/test/sourcemaps.e2e.ts`.
