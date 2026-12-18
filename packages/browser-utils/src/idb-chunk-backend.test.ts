@@ -876,7 +876,7 @@ describe('write-queue back-pressure', () => {
       expect(landed.some((r) => r.startsWith('base-29:'))).toBe(true);
     });
 
-    it('the depth cap drops the base ahead of an oversized write only after the newer ordinary data', async () => {
+    it('the depth cap sheds the oldest ordinary data queued after an oversized write, keeping its base', async () => {
       const s = stalledStore();
       const b = createIdbChunkBackend(s.store, {
         generation: 34,
@@ -901,7 +901,7 @@ describe('write-queue back-pressure', () => {
       );
       expect(landed.slice(0, 2)).toEqual(['base', 'over']);
       expect(landed).toHaveLength(4);
-      expect(landed).toContain('n-5');
+      expect(landed.slice(2)).toEqual(['n-4', 'n-5']); // the OLDEST newer writes went, not the newest
     });
 
     it('bounds the oversized entries themselves: the oldest is given up, and that is reported', async () => {

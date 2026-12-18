@@ -269,8 +269,9 @@ export function createIdbChunkBackend(
   // chain can only be APPENDED to: with `queue = queue.then(op)` there is no way to count what is waiting,
   // and no way to give up the oldest work when the store stops draining. Both are required here.
   //
-  // Behaviour under stall: bounded at `maxPendingWrites`, dropping the OLDEST — the same direction the
-  // capture ring evicts, because the moments before a crash are the ones worth keeping.
+  // Behaviour under stall: bounded at `maxPendingWrites` and `maxPendingBytes`, dropping the OLDEST — the same
+  // direction the capture ring evicts, because the moments before a crash are the ones worth keeping. The one
+  // exception is the base queued ahead of an oversized write, kept (up to 2 x `maxPendingBytes`) while it waits.
   // Behaviour under failure: after `failureThreshold` consecutive rejections the circuit opens and writes
   // stop being attempted, with one report rather than one per entry; every PROBE_INTERVAL-th write is let
   // through so a recovered store closes it again.
@@ -281,7 +282,7 @@ export function createIdbChunkBackend(
   interface PendingWrite {
     run: () => Promise<unknown>;
     bytes: number;
-    /** Larger than `maxPendingBytes` on its own: counted in `oversizedBytes`, shed only by a newer oversized write. */
+    /** Larger than `maxPendingBytes` alone: counted in `oversizedBytes`; shed by a newer oversized write or, last, the depth cap. */
     oversized: boolean;
     write: boolean;
     /** Called when this write LANDED (it is then no longer an in-memory-only record). */
@@ -409,15 +410,15 @@ export function createIdbChunkBackend(
     return false;
   };
 
+  // Byte pressure sheds DATA writes only: a 0-byte op (a chunk delete, a meta rewrite) frees nothing, and dropping a
+  // delete while the put it retires stays queued would resurrect the retired part when the store resumes.
+  const isSheddableData = (w: PendingWrite): boolean => !w.oversized && w.bytes > 0;
   /**
    * Where ordinary shedding may start: AFTER the oldest queued oversized write. What was queued ahead of it (the
    * full snapshot a mutation batch depends on) is kept with it, up to the hard bound of 2 x `maxPendingBytes`
    * (see `enqueue`: past it the oldest ordinary data goes after all, so that protection cannot ratchet upward when
    * a newer oversized write displaces the one the region was kept for).
    */
-  // Byte pressure sheds DATA writes only: a 0-byte op (a chunk delete, a meta rewrite) frees nothing, and dropping a
-  // delete while the put it retires stays queued would resurrect the retired part when the store resumes.
-  const isSheddableData = (w: PendingWrite): boolean => !w.oversized && w.bytes > 0;
   const ordinaryShedFrom = (): number => pending.findIndex((w) => w.oversized) + 1;
 
   const enqueue = (
