@@ -11,7 +11,8 @@
     "test:dist": "vitest run --config vitest.dist.config.ts",
     "typecheck": "tsc --noEmit",
     "test:electron-smoke": "tsx harness/electron-smoke.mts",
-    "test:invariants": "tsx harness/invariants.mts"
+    "test:invariants": "tsx harness/invariants.mts",
+    "bench:replay": "tsx bench/replay-capture/run.mts"
   },
   "dependencies": {
     "@bugsee/angular": "workspace:*",

@@ -1,0 +1,52 @@
+name: Replay capture benchmark (on demand)
+
+# Baseline benchmark of rrweb capture cost on a ~50k-element DOM (issue #472): full-snapshot checkout and one
+# 500-row mutation batch, with the SDK's real masking options. Documentation: docs/testing/replay-capture-benchmark.md.
+#
+# ON DEMAND ONLY (never push / pull_request), so it can never be a required check. It reports numbers and does
+# NOT gate on a timing: hosted runners differ and are noisy. It fails only when the run is invalid (a masking leak,
+# an unrecorded control, a batch not seen whole). Compare two runs of the SAME runner class, not across machines.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Number of runs per mode (each is a fresh page)'
+        default: '20'
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: Replay capture benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+
+      - name: Install Playwright's Chromium
+        run: pnpm --filter @bugsee/instrumentation-tests exec playwright install --with-deps chromium
+
+      - name: Run the benchmark
+        env:
+          RUNS: ${{ inputs.runs }}
+        # bash with -eo pipefail: an invalid run must fail the step, not be hidden by `tee`
+        shell: bash
+        run: |
+          pnpm --filter @bugsee/instrumentation-tests bench:replay --runs "$RUNS" --json "$RUNNER_TEMP/replay-bench.json" | tee "$RUNNER_TEMP/replay-bench.md"
+          cat "$RUNNER_TEMP/replay-bench.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: replay-bench
+          path: |
+            ${{ runner.temp }}/replay-bench.json
+            ${{ runner.temp }}/replay-bench.md
