@@ -358,19 +358,37 @@ describe('createReplayStreamEncoder with the native CompressionStream', () => {
     expect(decode(concat(chunks))).toEqual(events);
   });
 
-  it('is asynchronous: write() and end() return promises, and the base pair is one write', async () => {
+  it('batches small records: they reach the codec in few large writes, a write only returns a promise when it flushes', async () => {
     vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    const writes: number[] = [];
+    const real = WritableStreamDefaultWriter.prototype.write;
+    const spy = vi
+      .spyOn(WritableStreamDefaultWriter.prototype, 'write')
+      .mockImplementation(function (this: WritableStreamDefaultWriter, chunk?: unknown) {
+        writes.push((chunk as Uint8Array).length);
+        return real.call(this, chunk);
+      });
     const session = createReplayStreamEncoder().begin(plan);
-    expect(session.write(entryOf(ev(INC, 1)))).toEqual([]); // an orphan: nothing to compress yet, no promise
+    expect(session.write(entryOf(ev(INC, 1)))).toEqual([]); // an orphan: nothing to compress yet
     expect(session.write(entryOf(ev(META, 2)))).toEqual([]);
-    const pending = session.write(entryOf(ev(FULL, 2)));
-    expect(pending).toBeInstanceOf(Promise);
+    expect(session.write(entryOf(ev(FULL, 2)))).toEqual([]); // buffered: no codec round trip
+    const small = Array.from({ length: 100 }, (_, i) => ev(INC, 3 + i));
+    for (const e of small) {
+      expect(session.write(entryOf(e))).toEqual([]);
+    }
+    expect(writes).toEqual([]);
+    const big = ev(INC, 200, { pad: 'p'.repeat(70_000) });
+    const flushed = session.write(entryOf(big));
+    expect(flushed).toBeInstanceOf(Promise);
+    const first = await flushed;
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toBeGreaterThan(70_000);
     const ending = session.end();
     expect(ending).toBeInstanceOf(Promise);
-    expect(decode(concat([...(await pending), ...(await ending)]))).toEqual([
-      ev(META, 2),
-      ev(FULL, 2),
-    ]);
+    const rest = await ending;
+    spy.mockRestore();
+    expect(writes).toHaveLength(2); // the tail (and the closing bracket) is one more write
+    expect(decode(concat([...first, ...rest]))).toEqual([ev(META, 2), ev(FULL, 2), ...small, big]);
   });
 
   it('leaves no bytes behind when no base exists, and ends cleanly twice', async () => {
@@ -414,7 +432,9 @@ describe('createReplayStreamEncoder with the native CompressionStream', () => {
     const spy = vi
       .spyOn(WritableStreamDefaultWriter.prototype, 'write')
       .mockRejectedValueOnce(new Error('codec died'));
-    await expect(session.write(entryOf(ev(INC, 2)))).rejects.toThrow('codec died');
+    await expect(session.write(entryOf(ev(INC, 2, { pad: 'p'.repeat(70_000) })))).rejects.toThrow(
+      'codec died',
+    );
     spy.mockRestore();
   });
 

@@ -122,6 +122,18 @@ const events = [
     data: { source: 1, positions: [{ x: i, y: i }] },
   })),
 ];
+const small = [
+  { type: 4, timestamp: 1, data: { href: 'x' } },
+  { type: 2, timestamp: 1, data: { x: 'y'.repeat(20_000) } },
+  ...Array.from({ length: 50_000 }, (_, i) => ({
+    type: 3,
+    timestamp: 2 + i,
+    data: {
+      source: 1,
+      positions: [{ x: i % 900, y: i % 700, id: i % 300, timeOffset: -(i % 50) }],
+    },
+  })),
+];
 console.log(`events: 5.7 MB snapshot + 8.5 MB batch + 50 small; runs: ${RUNS} (median)`);
 await encodeAll(events, true); // warm up both codecs
 await encodeAll(events, false);
@@ -152,4 +164,16 @@ for (const native of [false, true]) {
       );
     }
   }
+}
+
+// Many small records: the per-record cost of an awaited native write against a synchronous fflate push.
+console.log('--- 50,000 small mouse events (one long session)');
+for (const native of [false, true]) {
+  const wall: number[] = [];
+  for (let i = 0; i < Math.max(3, RUNS >> 1); i++) {
+    wall.push((await encodeAll(small, native)).wall);
+  }
+  console.log(
+    `${native ? 'native CompressionStream' : 'fflate Gzip          '}  wall ${median(wall).toFixed(0)} ms`,
+  );
 }

@@ -99,6 +99,11 @@ function createCodec(out: Uint8Array[]): Codec {
   };
 }
 
+// Serialized text is handed to the codec in batches of about this many characters. A native write is a promise round trip
+// (web streams, and a thread-pool hop in Node), so a session of tens of thousands of tiny mouse events would pay it per
+// record: measured 337 ms native vs 93 ms fflate for 50,000 small events, per-record. Batched, the codec sees few large writes.
+const BATCH_CHARS = 64 * 1024;
+
 const META = 4;
 const FULL_SNAPSHOT = 2;
 
@@ -117,6 +122,7 @@ function clamp(event: unknown, start: number | undefined): unknown {
 function beginSession(plan: ExportPlan): StreamEncoderSession {
   const out: Uint8Array[] = []; // shared with the codec: drained in place, never reassigned
   let codec: Codec | undefined;
+  let buffered = ''; // serialized text not yet handed to the codec
   let count = 0;
   let pendingMeta: unknown;
   let hasPendingMeta = false;
@@ -151,7 +157,13 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
       joined += (count === 0 ? '[' : ',') + item;
       count += 1;
     }
-    return codec.push(strToU8(joined));
+    buffered += joined;
+    if (buffered.length < BATCH_CHARS) {
+      return undefined; // small records ride along with the next ones: one codec round trip per batch, not per record
+    }
+    const data = strToU8(buffered);
+    buffered = '';
+    return codec.push(data);
   };
   const drain = (): Uint8Array[] => out.splice(0);
 
@@ -193,7 +205,9 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
       let pending: Promise<void> | undefined;
       const open = codec;
       if (open !== undefined) {
-        const last = open.push(strToU8(']'));
+        const tail = strToU8(`${buffered}]`);
+        buffered = '';
+        const last = open.push(tail);
         pending = last === undefined ? open.finish() : last.then(() => open.finish());
       }
       return settled(pending);
