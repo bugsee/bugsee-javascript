@@ -124,9 +124,17 @@ async function build(
 ): Promise<Bundle & { body: BundleBody }> {
   const writer = await (context.sink ?? defaultSink).open();
   const queue = createWriteQueue(writer);
+  const sessions: StreamEncoderSession[] = [];
   try {
-    return await buildInto(writer, queue, request, iterator, context, extra, plan);
+    return await buildInto(writer, queue, request, iterator, context, extra, plan, sessions);
   } catch (error) {
+    for (const session of sessions) {
+      try {
+        session.abort?.(); // a session that never ended must not keep its codec (a native stream) alive
+      } catch {
+        // The ORIGINAL failure is what the caller needs.
+      }
+    }
     try {
       await queue.idle(); // a write still in flight must land (or fail) before the artifact is deleted under it
       await writer.abort(); // drop the partial artifact; the ORIGINAL failure is what the caller needs
@@ -199,6 +207,7 @@ async function buildInto(
   context: BundleAssemblyContext,
   extra: ReadonlyMap<FileType, readonly CaptureDataEntry[]> | undefined,
   plan: TimeRange | undefined,
+  sessions: StreamEncoderSession[],
 ): Promise<Bundle & { body: BundleBody }> {
   request = readableRequest(request); // read once, guarded (round 18)
   const now = context.clock.wallNow();
@@ -337,10 +346,12 @@ async function buildInto(
     if (!streamed.has(key) && !collected.has(key) && !encoded.has(key)) {
       order.push(key);
       if (streamEncoder !== undefined) {
+        const session = streamEncoder.begin({ start: plan?.start, end: planEnd });
+        sessions.push(session);
         encoded.set(key, {
           type,
           lane: entry.lane,
-          session: streamEncoder.begin({ start: plan?.start, end: planEnd }),
+          session,
           stored: streamEncoder.compressed === true,
           file: undefined,
           name: undefined,

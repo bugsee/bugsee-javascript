@@ -25,16 +25,30 @@ import { Gzip, strToU8 } from 'fflate';
 // a 2 ms timer for its whole 88 ms), so there the win is speed, not freedom. Where it is missing (Safari < 16.4, old
 // WebViews) fflate's streaming `Gzip` takes over, synchronously. Both write the same container (gzip, DEFLATE), so the
 // dashboard's player reads either. `push` / `finish` return a promise only for the native codec.
+/** A settled-nothing callback: an abort's own failure is of no interest. */
+const ignore = (): undefined => undefined;
+
 interface Codec {
   push(data: Uint8Array): Promise<void> | undefined;
   finish(): Promise<void> | undefined;
+  /** Drop the stream without finishing it: release the native streams / the compressor. Never throws. */
+  abort(): void;
 }
 
 interface NativeCompressionStream {
   readonly writable: {
-    getWriter(): { write(data: Uint8Array): Promise<void>; close(): Promise<void> };
+    getWriter(): {
+      write(data: Uint8Array): Promise<void>;
+      close(): Promise<void>;
+      abort(): Promise<void>;
+    };
   };
-  readonly readable: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }> } };
+  readonly readable: {
+    getReader(): {
+      read(): Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel(): Promise<void>;
+    };
+  };
 }
 type NativeCompressionStreamCtor = new (format: 'gzip') => NativeCompressionStream;
 
@@ -66,6 +80,12 @@ function createNativeCodec(
   });
   return {
     push: (data) => writer.write(data),
+    abort: () => {
+      // A locked, idle native stream is rooted by the browser until it is cancelled: release both sides. The pump's pending
+      // read settles (done) and nothing is left parked.
+      writer.abort().catch(ignore);
+      reader.cancel().catch(ignore);
+    },
     finish: async () => {
       await writer.close();
       await pump;
@@ -96,6 +116,7 @@ function createCodec(out: Uint8Array[]): Codec {
       gzip.push(new Uint8Array(0), true);
       return undefined;
     },
+    abort: ignore, // the synchronous compressor holds nothing outside the session
   };
 }
 
@@ -196,6 +217,12 @@ function beginSession(plan: ExportPlan): StreamEncoderSession {
         pending = emit(text(event));
       }
       return settled(pending);
+    },
+    abort(): void {
+      ended = true;
+      buffered = '';
+      codec?.abort();
+      codec = undefined;
     },
     end(): Uint8Array[] | Promise<Uint8Array[]> {
       if (ended) {

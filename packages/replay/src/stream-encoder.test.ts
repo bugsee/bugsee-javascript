@@ -502,6 +502,36 @@ describe('createReplayStreamEncoder with the native CompressionStream', () => {
     await expect(session.end()).rejects.toThrow('read failed');
   });
 
+  it('abort() cancels both sides of the native stream (nothing stays locked), drops buffered text, and silences the session', async () => {
+    vi.stubGlobal('CompressionStream', NodeCompressionStream);
+    const aborts = vi.spyOn(WritableStreamDefaultWriter.prototype, 'abort');
+    const cancels = vi.spyOn(ReadableStreamDefaultReader.prototype, 'cancel');
+    const session = createReplayStreamEncoder().begin(plan);
+    await session.write(entryOf(ev(META, 1)));
+    await session.write(entryOf(ev(FULL, 1)));
+    session.abort?.();
+    expect(aborts).toHaveBeenCalledTimes(1);
+    expect(cancels).toHaveBeenCalledTimes(1);
+    expect(session.write(entryOf(ev(INC, 2)))).toEqual([]);
+    expect(await session.end()).toEqual([]);
+    aborts.mockRestore();
+    cancels.mockRestore();
+  });
+
+  it('abort() before any record, and on the fflate fallback, is a harmless no-op', () => {
+    const fresh = createReplayStreamEncoder().begin(plan);
+    expect(() => fresh.abort?.()).not.toThrow();
+    vi.stubGlobal('CompressionStream', undefined);
+    const session = beginSync(plan);
+    session.write(entryOf(ev(META, 1)));
+    session.write(entryOf(ev(FULL, 1)));
+    const raw = createReplayStreamEncoder().begin(plan);
+    raw.write(entryOf(ev(META, 1)));
+    raw.write(entryOf(ev(FULL, 1)));
+    expect(() => raw.abort?.()).not.toThrow();
+    expect(raw.write(entryOf(ev(INC, 2)))).toEqual([]);
+  });
+
   it('flags its output as already compressed so the zip stores it', () => {
     expect(createReplayStreamEncoder().compressed).toBe(true);
   });

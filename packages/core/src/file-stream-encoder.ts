@@ -25,6 +25,12 @@ export interface StreamEncoderSession {
    * A throwing (or rejecting) `end()` fails the whole bundle (a half-written member cannot be taken back).
    */
   end(): Uint8Array[] | Promise<Uint8Array[]>;
+  /**
+   * The bundle build failed before (or while) this session finished: release whatever it holds (a native compression
+   * stream, say). Called at most once, never after a successful `end()`, and its own failure is ignored. Optional: an
+   * encoder that holds nothing needs none.
+   */
+  abort?(): void;
 }
 
 export interface FileStreamEncoder {

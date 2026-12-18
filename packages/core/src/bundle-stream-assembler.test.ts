@@ -939,6 +939,45 @@ describe('assembleBundleStream — time plan', () => {
       expect((errors[0] as Error).message).toBe('bad async record');
     });
 
+    it('aborts every encoder session (siblings included) when the build fails, and none when it succeeds', async () => {
+      const aborted: string[] = [];
+      const mk = (name: string, failEnd: boolean) => ({
+        begin: () => ({
+          write: () => [strToU8(name)],
+          end: () => {
+            if (failEnd) throw new Error(`end ${name}`);
+            return [];
+          },
+          abort: () => {
+            aborted.push(name);
+            if (name === 'bad-abort') throw new Error('abort failed too');
+          },
+        }),
+      });
+      const entries = () => [
+        entry('replay', NOW2 - 100, 'a'),
+        entry('viewtree', NOW2 - 90, 'b'),
+        entry('crash', NOW2 - 80, 'c'),
+      ];
+      const run = (enc: Record<string, unknown>) =>
+        assembleBundleStream(
+          createReportingRequest({ source: { type: 'error' }, id: 'r1' }),
+          from(entries()),
+          context({ streamEncoders: enc as never }),
+        );
+      await expect(
+        run({
+          replay: mk('bad-abort', true),
+          viewtree: mk('sibling', false),
+          crash: mk('third', false),
+        }),
+      ).rejects.toThrow('end bad-abort');
+      expect(aborted.sort()).toEqual(['bad-abort', 'sibling', 'third']);
+      aborted.length = 0;
+      await run({ replay: mk('ok1', false), viewtree: mk('ok2', false) });
+      expect(aborted).toEqual([]);
+    });
+
     it('fails the bundle when an ASYNC end() rejects', async () => {
       const encoder = {
         begin: () => ({
