@@ -382,16 +382,24 @@ export function createIdbChunkBackend(
     }
   };
 
-  /** Give up the OLDEST waiting write that `eligible` accepts; false when there is none. */
-  const shedOldest = (eligible: (item: PendingWrite) => boolean): boolean => {
-    const index = pending.findIndex(eligible);
-    if (index < 0) {
-      return false;
+  /** Give up the OLDEST waiting write at or after `from` that `eligible` accepts; false when there is none. */
+  const shedOldest = (eligible: (item: PendingWrite) => boolean, from = 0): boolean => {
+    for (let index = from; index < pending.length; index += 1) {
+      if (eligible(pending[index] as PendingWrite)) {
+        uncount(pending.splice(index, 1)[0] as PendingWrite);
+        dropped += 1;
+        return true;
+      }
     }
-    uncount(pending.splice(index, 1)[0] as PendingWrite);
-    dropped += 1;
-    return true;
+    return false;
   };
+
+  /**
+   * Where ordinary shedding may start: AFTER the oldest queued oversized write. What was queued ahead of it (the
+   * full snapshot a mutation batch depends on) is kept with it; it was admitted under the ordinary bound, so the
+   * ordinary queue stays within about 2 x `maxPendingBytes`.
+   */
+  const ordinaryShedFrom = (): number => pending.findIndex((w) => w.oversized) + 1;
 
   const enqueue = (
     run: () => Promise<unknown>,
@@ -408,15 +416,18 @@ export function createIdbChunkBackend(
         // shed until it fits, or until nothing older of its own kind is left
       }
     } else {
-      // Ends: `bytes <= maxPendingBytes`, so once every ordinary write is shed `pendingBytes` is 0 and it fits.
-      while (pendingBytes + bytes > maxPendingBytes && shedOldest((w) => !w.oversized)) {
+      // Ends: it stops when nothing sheddable is left (writes ahead of a queued oversized one are kept).
+      while (
+        pendingBytes + bytes > maxPendingBytes &&
+        shedOldest((w) => !w.oversized, ordinaryShedFrom())
+      ) {
         // shed until it fits
       }
     }
     // The depth cap sheds ordinary writes first; an oversized one only when nothing else is left to shed.
     while (
       pending.length >= maxPending &&
-      (shedOldest((w) => !w.oversized) || shedOldest(() => true))
+      (shedOldest((w) => !w.oversized, ordinaryShedFrom()) || shedOldest(() => true))
     ) {
       // shed until under the depth cap
     }

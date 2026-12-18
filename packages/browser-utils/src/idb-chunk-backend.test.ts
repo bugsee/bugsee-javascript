@@ -803,6 +803,33 @@ describe('write-queue back-pressure', () => {
       expect(snap.some((r) => r.startsWith('mousemove-0:'))).toBe(false);
     });
 
+    it('keeps the ordinary writes queued AHEAD of it (the snapshot) while newer ordinary writes are shed', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 30,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+      });
+      b.openPart(ref(30, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(30, 0), rec(big('snapshot', 600))); // ordinary, 0.6 KB: the batch's base
+      b.appendEntry(ref(30, 0), rec(big('batch', 1_500))); // oversized
+      for (let i = 0; i < 20; i += 1) {
+        b.appendEntry(ref(30, 0), rec(big(`later-${i}`, 300))); // far over the remaining headroom
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 30,
+        cleanOtherGenerations: false,
+      });
+      const landed = (await collect(reader.snapshot([{ ref: ref(30, 0), count: 22 }]))).map((r) =>
+        r.slice(0, r.indexOf(':')),
+      );
+      expect(landed.slice(0, 2)).toEqual(['snapshot', 'batch']);
+      expect(landed).toContain('later-19');
+      expect(landed).not.toContain('later-0'); // the newer ordinary writes stay bounded
+    });
+
     it('bounds the oversized entries themselves: the oldest is given up, and that is reported', async () => {
       const s = stalledStore();
       const onError = vi.fn();
