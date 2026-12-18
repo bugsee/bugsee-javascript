@@ -356,6 +356,90 @@ describe('@bugsee source-maps — plugin drives bugsee-cli (e2e, fake binary)', 
     expect(summary?.total_ms).toBe(transform?.end_ms);
   });
 
+  it.each([
+    ['fail', 40, true],
+    ['warn', 0, false],
+  ] as const)('the size check runs through `bugsee-cli build size-check` and a %s verdict maps to its exit code (#438)', async (verdict, exitCode, buildFails) => {
+    dir = mkdtempSync(join(tmpdir(), 'bugsee-size-e2e-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@acme/e2e-web' }));
+    const outDir = join(dir, 'dist');
+    mkdirSync(outDir);
+    const debugId = '3f1d2c4b-8a7e-5d6c-9b0a-1e2f3a4b5c6d';
+    const bundle = `console.log(1)\n//# debugId=${debugId}\n`;
+    writeFileSync(join(outDir, 'app.js'), bundle);
+
+    // The fake answers `build size-check` as bugsee-cli 0.10.0 does: JSON verdict on stdout, the human line
+    // on stderr, exit 40 for a fail. Every other call just succeeds.
+    const logPath = join(dir, 'cli.log');
+    const cliPath = join(dir, 'fake-bugsee-cli.mjs');
+    const doc = {
+      verdict,
+      reason: null,
+      message: `Bugsee size check: 1.0 KB → 2.0 KB (+100%, +1.0 KB) vs version 1 (1) — exceeds ${verdict} threshold 10%`,
+      delta_bytes: 1024,
+      delta_pct: 100,
+      triggered_by: `${verdict} threshold 10%`,
+    };
+    writeFileSync(
+      cliPath,
+      `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs';\n` +
+        `const argv = process.argv.slice(2);\n` +
+        `appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv, token: process.env.BUGSEE_APP_TOKEN }) + '\\n');\n` +
+        `if (argv[0] === 'build') { console.log(${JSON.stringify(JSON.stringify(doc))}); console.error('size line'); process.exit(${exitCode}); }\n`,
+    );
+    chmodSync(cliPath, 0o755);
+    process.env.BUGSEE_CLI_PATH = cliPath;
+
+    const plugin = bugseeVitePlugin({
+      appToken: 'e2e-tok',
+      appVersion: '3.0.0',
+      // One registration per lineup per process: each case needs its own.
+      appBuild: `size-${verdict}`,
+      endpoint: 'https://api.e2e.test',
+      vcs: false,
+      sizeCheck: { enabled: true, warningPercent: 10, failPercent: 10 },
+    });
+    const one = (Array.isArray(plugin) ? plugin[0] : plugin) as unknown as {
+      configResolved: (c: { isProduction: boolean; mode: string }) => void;
+    };
+    one.configResolved({ isProduction: true, mode: 'production' });
+    const run = writeBundleHook(plugin)({ dir: outDir });
+    if (buildFails) {
+      await expect(run).rejects.toThrow(/exceeds fail threshold 10%/);
+    } else {
+      await run;
+    }
+
+    const lines = readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { argv: string[]; token?: string });
+    const sizeLines = lines.filter((l) => l.argv[0] === 'build');
+    expect(sizeLines).toHaveLength(1);
+    const args = (sizeLines[0] as (typeof lines)[number]).argv;
+    const at = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(args.slice(0, 2)).toEqual(['build', 'size-check']);
+    expect(at('--package-id')).toBe('@acme/e2e-web');
+    expect(at('--format')).toBe('js');
+    expect(at('--artifact-size')).toBe(String(Buffer.byteLength(bundle)));
+    expect(at('--warning-pct')).toBe('10');
+    expect(at('--fail-pct')).toBe('10');
+    expect(at('--exclude-uuid')).toBe(
+      deriveBuildUuid([debugId], {
+        packageId: '@acme/e2e-web',
+        version: '3.0.0',
+        build: `size-${verdict}`,
+        configuration: 'production',
+      }),
+    );
+    expect(args).toContain('--json');
+    // The token reaches the CLI by environment only.
+    expect(sizeLines[0]?.token).toBe('e2e-tok');
+    expect(args.join(' ')).not.toContain('e2e-tok');
+    // The build is registered whatever the verdict was.
+    expect(lines.some((l) => l.argv[0] === 'upload' && l.argv[1] === 'build')).toBe(true);
+  });
+
   it('runtime: a report stack carries the debugId a bundle registered via _bugseeDebugIds', () => {
     const g = globalThis as { _bugseeDebugIds?: Record<string, string> };
     const prev = g._bugseeDebugIds;

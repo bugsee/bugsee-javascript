@@ -1774,7 +1774,7 @@ describe('registerJsBuild', () => {
       }
     });
 
-    it('looks up over the real fetch when none is injected', async () => {
+    it('falls back to the real fetch for a CLI without `build size-check`, and says so', async () => {
       const real = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
         new Response(
           JSON.stringify({
@@ -1782,12 +1782,30 @@ describe('registerJsBuild', () => {
           }),
         ),
       );
+      const onNotice = vi.fn();
+      const inner = recordingRun() as NonNullable<RegisterJsBuildOptions['run']>;
+      const run: RegisterJsBuildOptions['run'] = async (args, options) => {
+        if (args[0] === 'build') {
+          throw new BugseeCliError(
+            'bugsee-cli build failed (exit 2)',
+            2,
+            "error: unrecognized subcommand 'build'",
+          );
+        }
+        return inner(args, options);
+      };
       try {
         const result = await registerJsBuild(
-          sizeBase({ fetchBaseline: undefined, measureArtifactSize: async () => 1010 }),
+          sizeBase({
+            fetchBaseline: undefined,
+            run,
+            onNotice,
+            measureArtifactSize: async () => 1010,
+          }),
         );
         expect(result).toMatchObject({ sizeCheck: { status: 'pass' } });
         expect(String(real.mock.calls[0]?.[0])).toContain('/v2/apps/tok/builds/baseline?');
+        expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('needs 0.10.0'));
       } finally {
         real.mockRestore();
       }

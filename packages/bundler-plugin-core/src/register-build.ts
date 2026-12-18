@@ -53,6 +53,7 @@ import {
   type ResolvedSizeCheck,
   type SizeCheckResult,
 } from './size-check';
+import { runCliSizeCheck } from './size-check-cli';
 import { buildTimingsPayload, type TimedTask } from './timings';
 import type { VcsMetadata } from './vcs';
 
@@ -259,6 +260,8 @@ type PreparedSizeCheck =
   | { skipped: { reason: SizeCheckSkipReason; notice?: string } }
   /** The check will compare after registering. */
   | { compare: { localSize: number; baseline: Baseline } }
+  /** `bugsee-cli build size-check` already compared (#438); only the registration is left before it is concluded. */
+  | { concluded: { result: SizeCheckResult; message: string } }
   /** The lookup failed and `failOnError` asks for that to stop the build (after it is registered). */
   | { fail: string };
 
@@ -268,6 +271,7 @@ async function prepareSizeCheck(
   configuration: string | undefined,
   artifactSize: number | undefined,
   buildUuid: string,
+  say: (message: string) => void,
 ): Promise<PreparedSizeCheck | undefined> {
   const gate = options.sizeCheck;
   if (gate === undefined || !gate.enabled) {
@@ -307,32 +311,88 @@ async function prepareSizeCheck(
       },
     };
   }
+  const lineup: Lineup = {
+    packageId,
+    ...(configuration !== undefined && configuration !== ''
+      ? { buildConfiguration: configuration }
+      : {}),
+    // The build about to be registered, so a re-run of it never finds its own first attempt as the baseline.
+    excludeUuid: buildUuid,
+  };
+  // The same collector the CLI registers with: it inherits `process.env`, so its variable when no endpoint was given.
+  const endpoint = options.endpoint ?? process.env.BUGSEE_ENDPOINT;
+  // The CLI does the lookup AND the comparison through its own HTTP stack (proxy variables, retries); an injected
+  // lookup replaces that whole step. A CLI without the subcommand (an explicit BUGSEE_CLI_PATH can point at a
+  // bugsee-cli older than 0.10.0) is the only reason the plugin still queries the endpoint itself.
+  if (options.fetchBaseline === undefined) {
+    if (artifactSize < 1) {
+      // The CLI rejects a zero size (exit 20), and an empty output has nothing to compare.
+      return {
+        skipped: {
+          reason: 'no-artifact-size',
+          notice: 'size check skipped: no output was measured',
+        },
+      };
+    }
+    const cli = await runCliSizeCheck(options.run ?? runBugseeCli, {
+      appToken: options.appToken,
+      endpoint,
+      ...lineup,
+      excludeUuid: buildUuid,
+      artifactSize,
+      thresholds: gate,
+      failOnError: options.failOnError === true,
+    });
+    switch (cli.kind) {
+      case 'verdict':
+        return { concluded: { result: cli.result, message: cli.message } };
+      case 'skipped':
+        return {
+          skipped: {
+            reason: cli.reason,
+            ...(cli.notice !== undefined ? { notice: cli.notice } : {}),
+          },
+        };
+      case 'error':
+        return failedLookup(options, cli.error, cli.malformed === true);
+      case 'unsupported':
+        say(
+          "the installed bugsee-cli has no `build size-check` (it needs 0.10.0); asking the server for the baseline directly, without the CLI's proxy support and retries. Update @bugsee/cli.",
+        );
+        break;
+    }
+  }
   // An injected lookup may throw; the default never does. Either way it must not cost the build its registration.
   const find = options.fetchBaseline ?? defaultFetchBaseline;
   const lookup: BaselineLookup = await (async () =>
-    // The same collector the CLI registers with: it inherits `process.env`, so its variable when no endpoint was given.
-    find(options.endpoint ?? process.env.BUGSEE_ENDPOINT, options.appToken, {
-      packageId,
-      ...(configuration !== undefined && configuration !== ''
-        ? { buildConfiguration: configuration }
-        : {}),
-      // The build about to be registered, so a re-run of it never finds its own first attempt as the baseline.
-      excludeUuid: buildUuid,
-    }))().catch((error: unknown) => ({ kind: 'error' as const, error: describeValue(error) }));
+    find(endpoint, options.appToken, lineup))().catch((error: unknown) => ({
+    kind: 'error' as const,
+    error: describeValue(error),
+  }));
   if (lookup.kind === 'baseline') {
     return { compare: { localSize: artifactSize, baseline: lookup.baseline } };
   }
   if (lookup.kind === 'none') {
     return { skipped: { reason: 'no-baseline' } }; // a first build: nothing to compare, nothing to say
   }
-  // The server could not be asked. Contained like every other infrastructure failure, unless the user opted
-  // into stopping on those.
-  return options.failOnError === true && lookup.malformed !== true
-    ? { fail: `size check baseline lookup failed (${lookup.error})` }
+  return failedLookup(options, lookup.error, lookup.malformed === true);
+}
+
+/**
+ * The server could not be asked. Contained like every other infrastructure failure, unless the user opted into
+ * stopping on those (a malformed answer is not "unreachable" and never stops a build).
+ */
+function failedLookup(
+  options: RegisterJsBuildOptions,
+  error: string,
+  malformed: boolean,
+): PreparedSizeCheck {
+  return options.failOnError === true && !malformed
+    ? { fail: `size check baseline lookup failed (${error})` }
     : {
         skipped: {
           reason: 'lookup-failed',
-          notice: `size check skipped: the baseline lookup failed (${lookup.error})`,
+          notice: `size check skipped: the baseline lookup failed (${error})`,
         },
       };
 }
@@ -350,16 +410,21 @@ function conclude(
   if ('fail' in prepared) {
     throw new Error(prepared.fail);
   }
-  if (!('compare' in prepared)) {
+  let verdict: SizeCheckResult;
+  let message: string;
+  if ('concluded' in prepared) {
+    ({ result: verdict, message } = prepared.concluded);
+  } else if ('compare' in prepared) {
+    const { localSize, baseline } = prepared.compare;
+    verdict = evaluateSizeCheck(
+      localSize,
+      baseline.artifactSize,
+      options.sizeCheck ?? { enabled: false },
+    );
+    message = formatSizeCheckMessage(localSize, baseline, verdict);
+  } else {
     return { ...result, sizeCheck: { status: 'skipped', reason: prepared.skipped.reason } };
   }
-  const { localSize, baseline } = prepared.compare;
-  const verdict = evaluateSizeCheck(
-    localSize,
-    baseline.artifactSize,
-    options.sizeCheck ?? { enabled: false },
-  );
-  const message = formatSizeCheckMessage(localSize, baseline, verdict);
   if (verdict.outcome === 'fail') {
     throw new SizeCheckError(message, verdict, result.registered);
   }
@@ -443,7 +508,7 @@ export async function registerJsBuild(
       configuration: configuration ?? '',
     });
     // BEFORE the registration, so the lookup can never find this very build as its own baseline.
-    prepared = await prepareSizeCheck(options, packageId, configuration, artifactSize, uuid);
+    prepared = await prepareSizeCheck(options, packageId, configuration, artifactSize, uuid, say);
     if (prepared !== undefined && 'skipped' in prepared && prepared.skipped.notice !== undefined) {
       say(prepared.skipped.notice);
     }
@@ -613,7 +678,7 @@ export async function registerJsBuild(
     if (options.failOnError === true) {
       // A FAIL verdict is what the user most needs to read, and the one thing meant to fail the build; it outranks
       // the registration error, which is thrown otherwise.
-      if (prepared !== undefined && 'compare' in prepared) {
+      if (prepared !== undefined && ('compare' in prepared || 'concluded' in prepared)) {
         try {
           conclude({ registered: false, reason: 'failed' }, options, prepared, say);
         } catch (verdict) {

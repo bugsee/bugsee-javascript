@@ -239,6 +239,22 @@ build). Everything infrastructural is contained, as on mobile: no baseline yet (
 single deliberate difference from mobile: `failOnError: true` turns an unreachable baseline server into a failure (after the build is registered), because that
 option already means "stop me when Bugsee cannot be reached". `@bugsee/nextjs` and `@bugsee/nuxt` rethrow a FAIL even though they otherwise contain upload errors. *Known limitations:* a re-run of a build that FAILED does not find its first attempt as its own baseline, because `exclude_uuid` names it (the uuid is derived from the debug ids, or from package/version/build/configuration when there are none, so with debug ids it matches only while the output is unchanged), and — inherited from D5 — a build that registers several outputs of one package in one lineup compares later outputs against the earlier one's size; set `registerBuild: false` on all but one output. `@bugsee/nextjs` `silent: true` also hides WARN lines. On Next **webpack with `productionBrowserSourceMaps: false`** the registration is deferred from the server compilation to Next's post-build hook (`ensureWebpackBuildRegistered`), which measures the finished `.next/static` like Turbopack, so the gate runs there too; that hook registration carries no build timings, names webpack by the Next version, and measures the whole of `.next/static` (so with `cleanDistDir: false` files left by earlier builds are counted, as on Turbopack); only a Next without that hook (< 15.4) still registers from the server compilation and skips the gate (`size check skipped: no output was measured`). *Known limitation:* the lookup is a direct `fetch`, so unlike every `bugsee-cli` call it does not follow `HTTP_PROXY`/`HTTPS_PROXY` (unless `NODE_USE_ENV_PROXY` is set), has no custom-CA handling and makes one attempt of 15 s (no retry of 5xx); behind such a proxy the gate skips with a notice (or, with `failOnError`, fails). The CLI has no format-agnostic baseline subcommand (its size check is `xcode`/`ipa`-only); tracked in bugsee/bugsee-cli#121, after which the lookup moves to the CLI.
 
+**D8a — the check runs through the CLI (#438, bugsee-cli >= 0.10.0).** The plugin no longer queries the baseline itself:
+before registering it runs `bugsee-cli build size-check --package-id <id> --format js [--build-configuration <cfg>]
+--artifact-size <bytes> --exclude-uuid <the uuid about to be registered> --warning-pct/--fail-pct/--warning-bytes/--fail-bytes
+[--fail-on-error] --json` and reads the verdict from stdout (`pass|warn|fail|skipped`, `reason`, `message`, `delta_bytes`,
+`delta_pct`, `triggered_by`), so the lookup rides the CLI's HTTP stack (proxy variables, OS trust store, retries) and the
+comparison is the one `xcode post-action` uses. Exit codes: `0` pass/warn/skipped (an outage is `skipped` /
+`baseline_unavailable`), `40` fail (the JSON is still on stdout; the exit code is the authority), `20` invalid input
+(contained as a skip even under `failOnError`: it is about our input, not about Bugsee being unreachable), `21/30/31` only
+with `--fail-on-error` (the plugin's `failOnError`; fails the build after it registered), `2` + "unrecognized subcommand" = a
+CLI older than 0.10.0. Every gate is always sent (an inactive one as `0`) so the CLI never falls back to its own
+`BUGSEE_SIZE_CHECK_*` variables behind an option the user turned off. The token travels in the environment only and every
+CLI-derived text is masked before it is logged. `@bugsee/cli` is raised to `^0.10.0` (a `^0.9` range never matched 0.10). The
+direct `fetch` is kept ONLY as the fallback for a `BUGSEE_CLI_PATH` that points at an older CLI (one notice, then the D8
+behaviour above); it is also the injectable `fetchBaseline` seam tests use. Evaluating locally stays in `size-check.ts` for that
+fallback, so the two paths can differ only where the CLI is stricter (a threshold below 1e-12 percent is exit 20 -> skip).
+
 **D6 — the sidecars come later** (`timings.json`: built, §7). `dependencies.json` from a lockfile and `timings.json` from bundler
 phases are additive (the CLI's `--deps` / `--timings` flags on `upload build`; `--sidecar NAME=PATH` exists only on `upload build-info`, which makes its own registration), and neither is needed for a build to exist.
 
