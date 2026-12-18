@@ -56,13 +56,27 @@ const app = {
   devDependencies: { 'is-number': '7.0.0' },
   optionalDependencies: { 'ansi-regex': '5.0.1' },
 };
+// --same-spec (mono): each workspace declares the SAME relative spec `file:./vendor/shared-1.0.0.tgz`, which names a
+// different tarball (and version) next to each package.json: what a Berry lockfile tells apart only by `::locator=`
+const sameSpec = flags.includes('--same-spec');
+const shared = (dir, version) => {
+  w(join(dir, 'tgz-src/package/package.json'), { name: 'shared-tgz', version });
+  mkdirSync(join(out, dir, 'vendor'), { recursive: true });
+  execFileSync('tar', ['--format', 'ustar', '-czf', join(out, dir, 'vendor/shared-1.0.0.tgz'), '-C', join(out, dir, 'tgz-src'), 'package']);
+  execFileSync('rm', ['-rf', join(out, dir, 'tgz-src')]);
+};
+if (sameSpec) {
+  shared(appDir, '1.0.0');
+  app.dependencies['shared-tgz'] = 'file:./vendor/shared-1.0.0.tgz';
+}
 if (catalog) app.dependencies['@sindresorhus/is'] = 'catalog:';
 w(join(appDir, 'package.json'), app);
 if (shape === 'mono') {
   w('package.json', { name: 'fixture-root', version: '1.0.0', private: true, ...(pm ? { packageManager: pm } : {}), ...(flags.includes('--no-workspaces') ? {} : { workspaces: ['packages/*'] }) });
+  if (sameSpec) shared('packages/lib', '2.0.0');
   w('packages/lib/package.json', {
     name: '@fixture/lib', version: '2.0.0',
-    dependencies: { 'p-limit': '3.1.0' },
+    dependencies: { 'p-limit': '3.1.0', ...(sameSpec ? { 'shared-tgz': 'file:./vendor/shared-1.0.0.tgz' } : {}) },
     peerDependencies: { 'is-plain-obj': '^3.0.0' },
     devDependencies: { 'is-plain-obj': '3.0.0' },
   });

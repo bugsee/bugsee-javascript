@@ -9,7 +9,8 @@
 # is simply not regenerated (the committed file stays valid).
 #
 # What each directory is: <manager><major>-single is one package; -mono is a workspace of @fixture/app and
-# @fixture/lib (read from packages/app); -shrinkwrap is `npm shrinkwrap`; yarn4-protocols adds Berry's portal:, exec:
+# @fixture/lib (read from packages/app); -shrinkwrap is `npm shrinkwrap`; yarn4-same-spec is -mono with the same relative file: spec in both
+# packages; yarn4-protocols adds Berry's portal:, exec:
 # and patch: under Plug'n'Play; bun-lockb is Bun's binary lockfile (bunfig saveTextLockfile=false) with the Yarn v1
 # text `bun bun.lockb` prints for it.
 set -u
@@ -58,6 +59,11 @@ run yarn4-protocols corepack yarn install --mode=skip-build
 patchdir=$(cd "$OUT/yarn4-protocols" && corepack yarn patch ms@npm:2.1.2 2>&1 | sed -n 's/.*edit the following folder: //p')
 echo '// patched' >>"$patchdir/index.js"
 (cd "$OUT/yarn4-protocols" && corepack yarn patch-commit -s "$patchdir" >/dev/null 2>&1 && corepack yarn install --mode=skip-build >/dev/null 2>&1)
+
+# Two workspaces that declare the same relative `file:` spec (different tarballs next to each package.json)
+mk yarn4-same-spec mono workspace --link --pm=yarn@4.9.2 --same-spec
+touch "$OUT/yarn4-same-spec/yarn.lock"
+run yarn4-same-spec corepack yarn install --mode=skip-build
 
 # pnpm 7 (lockfile 5.4), 8 (6.0), 9 and 10 (9.0). The workspace cases patch ms@2.1.2; 9 and 10 use a catalog.
 for v in 7 8 9 10; do
