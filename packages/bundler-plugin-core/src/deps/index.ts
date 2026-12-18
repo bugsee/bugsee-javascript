@@ -6,7 +6,7 @@
 // throws. A missing, stale or unreadable lockfile is a skipped sidecar with a reason, not a failed build.
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { parseBunLockfile } from './bun-lock';
 import { collectDependencies, type DependencyScope } from './collect';
@@ -35,6 +35,13 @@ function bunLockbWithoutBun(file: string): string {
 export interface CollectDependenciesInput {
   /** Where the walk up to the package's package.json starts: the project root, else the build output. */
   from: string;
+  /**
+   * The start the build had before the bundler's own directory was known (`projectRoot`, else the output). `from`
+   * only wins when its package is that package or lies inside it: a bundler that merely reports the process
+   * working directory (webpack's default `context`, esbuild's default) says nothing about the app, and in a
+   * monorepo that is the workspace root, an ANCESTOR of the app the output belongs to.
+   */
+  fallbackFrom?: string;
   scope: DependencyScope;
   maxCount: number;
   env: { npm_config_user_agent?: string };
@@ -44,7 +51,14 @@ export interface CollectDependenciesInput {
 }
 
 export type CollectDependenciesResult =
-  | { collected: true; payload: DependenciesPayload; lockfile: string; warnings?: string[] }
+  | {
+      collected: true;
+      payload: DependenciesPayload;
+      lockfile: string;
+      /** The package directory the list was read for. */
+      packageDir?: string;
+      warnings?: string[];
+    }
   | { collected: false; reason: string };
 
 async function defaultRunBun(cwd: string): Promise<string> {
@@ -68,7 +82,18 @@ export async function collectBuildDependencies(
 }
 
 async function collect(input: CollectDependenciesInput): Promise<CollectDependenciesResult> {
-  const packageDir = await findPackageDir(input.from);
+  let packageDir = await findPackageDir(input.from);
+  if (input.fallbackFrom !== undefined) {
+    const fallbackDir = await findPackageDir(input.fallbackFrom);
+    const inside =
+      packageDir !== undefined &&
+      fallbackDir !== undefined &&
+      !relative(fallbackDir, packageDir).startsWith('..') &&
+      !isAbsolute(relative(fallbackDir, packageDir));
+    if (fallbackDir !== undefined && !inside) {
+      packageDir = fallbackDir;
+    }
+  }
   if (packageDir === undefined) {
     return { collected: false, reason: 'no package.json found above the project root' };
   }
@@ -184,6 +209,7 @@ async function collect(input: CollectDependenciesInput): Promise<CollectDependen
   return {
     collected: true,
     lockfile: lock.file,
+    packageDir,
     ...(warnings.length > 0 ? { warnings } : {}),
     payload: buildDependenciesPayload(
       { entries, truncated },
