@@ -279,6 +279,13 @@ describe('parseYarnBerryLockfile', () => {
       );
     });
 
+    it('a range the importer does not declare is not rewritten by a scoped resolution', () => {
+      const parsed = parseYarnBerryLockfile(lock, [], undefined, { 'app/debug': '4.3.4' });
+      expect(
+        parsed.nodes.get(parsed.resolveDirect('', 'debug', 'npm:2.6.9') as string)?.version,
+      ).toBe('2.6.9');
+    });
+
     it('without the resolution the same lockfile links send to what it recorded', () => {
       expect(versionsOf(parseYarnBerryLockfile(lock), 'send', 'npm:0.18.0')).toEqual(['2.6.9']);
     });

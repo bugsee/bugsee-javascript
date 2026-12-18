@@ -218,7 +218,7 @@ export function parseYarnBerryLockfile(
       parent === undefined
         ? undefined
         : (table[`${parent}/${name}`] ?? table[`**/${parent}/${name}`]);
-    if (typeof pathScoped === 'string') {
+    if (overridable && typeof pathScoped === 'string') {
       const hit =
         byDescriptor.get(`${name}@${pathScoped}`) ?? byDescriptor.get(`${name}@npm:${pathScoped}`);
       if (hit !== undefined) {
