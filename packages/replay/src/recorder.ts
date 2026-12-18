@@ -9,7 +9,7 @@
 import { type BlackoutGate, type CaptureProvider, CaptureProviderBase } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import type { eventWithTime, listenerHandler, recordOptions } from '@bugsee/rrweb';
-import { MathMax, MathMin } from '@bugsee/util';
+import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import { createIframeGuard } from './iframe-guard';
 import type { ResolvedReplayMasking } from './masking';
 import { scrubEventUrls } from './url-attributes';
@@ -250,8 +250,14 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   #begin(): void {
     const session = this.#session;
     // Adaptive only when the record fn can snapshot on request; rrweb's own (static) checkout is then not armed.
+    // Invalid numbers (NaN would make every event take a snapshot) fall back to rrweb's own static interval.
     const adaptive =
-      this.#adaptive !== undefined && typeof this.#record.takeFullSnapshot === 'function'
+      this.#adaptive !== undefined &&
+      typeof this.#record.takeFullSnapshot === 'function' &&
+      NumberIsFinite(this.#adaptive.maxEveryNms) &&
+      NumberIsFinite(this.#adaptive.costFactor ?? DEFAULT_CHECKOUT_COST_FACTOR) &&
+      NumberIsFinite(this.#checkoutEveryNms) &&
+      this.#checkoutEveryNms > 0
         ? this.#adaptive
         : undefined;
     this.#interval = this.#checkoutEveryNms;

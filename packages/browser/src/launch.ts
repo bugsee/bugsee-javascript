@@ -1633,7 +1633,8 @@ async function buildLaunch(
         );
       }
       // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at least
-      // twice per window (a non-finite window falls back to the longest cadence).
+      // twice per window (adaptive stretching may relax this to once per window for a costly snapshot; the store keeps the
+      // newest base at or before the window start, so the replay still opens on a base) (a non-finite window falls back to the longest cadence).
       const derivedCheckoutMs = NumberIsFinite(maxRecordingTime)
         ? MathMax(
             REPLAY_CHECKOUT_MIN_MS,
@@ -1657,24 +1658,23 @@ async function buildLaunch(
           const recorder = m.registerReplay(client, fileEncoders, {
             ...(streamEncoders !== undefined ? { streamEncoders } : {}),
             // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at
-            // least twice per window. An explicit positive replay.checkoutEveryNms wins; undefined / 0 / NaN do not
+            // least twice per window (once per window at most, when adaptively stretched). An explicit positive replay.checkoutEveryNms wins; undefined / 0 / NaN do not
             // (they would silently restore the 60 s default, or disable periodic snapshots).
             ...replayMasking,
             checkoutEveryNms: pinnedCheckout ? replayMasking.checkoutEveryNms : derivedCheckoutMs,
             // A cadence the application did not pin follows the measured snapshot cost: a big page's checkout is
             // stretched (never past the window, the longest cadence, or below the derived one), a small page keeps it.
-            ...(pinnedCheckout
-              ? {}
+            // (Always set here, after the spread: an untyped caller's own `replay.adaptiveCheckout` never overrides a pin.)
+            adaptiveCheckout: pinnedCheckout
+              ? undefined
               : {
-                  adaptiveCheckout: {
-                    maxEveryNms: NumberIsFinite(maxRecordingTime)
-                      ? MathMax(
-                          derivedCheckoutMs,
-                          MathMin(REPLAY_CHECKOUT_MAX_MS, maxRecordingTime * 1000),
-                        )
-                      : REPLAY_CHECKOUT_MAX_MS,
-                  },
-                }),
+                  maxEveryNms: NumberIsFinite(maxRecordingTime)
+                    ? MathMax(
+                        derivedCheckoutMs,
+                        MathMin(REPLAY_CHECKOUT_MAX_MS, maxRecordingTime * 1000),
+                      )
+                    : REPLAY_CHECKOUT_MAX_MS,
+                },
             // The recorder follows the client's blackout: stopped for its whole span, restarted (a fresh full
             // snapshot) at the end — and never started at all if a blackout began before this chunk loaded.
             blackout: client.getService(BlackoutToken),

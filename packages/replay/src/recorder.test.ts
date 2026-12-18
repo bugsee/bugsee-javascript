@@ -1244,29 +1244,8 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).not.toHaveBeenCalled();
   });
 
-  it('measures with Date.now when the host has no performance clock', () => {
-    vi.stubGlobal('performance', undefined);
-    try {
-      const f = fakeRecord();
-      const take = withSnapshot(f);
-      const provider = createReplayCaptureProvider({
-        record: f.record,
-        masking: resolveReplayMaskingOptions(),
-        checkoutEveryNms: 30_000,
-        adaptiveCheckout: { maxEveryNms: 60_000 },
-      });
-      provider.init(fakeInit().init);
-      provider.start(options());
-      f.emit(metaEvt(0));
-      f.emit(snapEvt(0));
-      f.emit(evt(30_001));
-      expect(take).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('falls back to the wall clock when no clock is injected', () => {
+  /** Real default clock: a snapshot costing `cost` ms must stretch the interval (cost 150 x 300 = 45 s). */
+  const defaultClockStretches = (advance: (ms: number) => void) => {
     const f = fakeRecord();
     const take = withSnapshot(f);
     const provider = createReplayCaptureProvider({
@@ -1278,8 +1257,47 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     provider.init(fakeInit().init);
     provider.start(options());
     f.emit(metaEvt(0));
+    advance(150);
     f.emit(snapEvt(0));
-    f.emit(evt(30_001));
+    f.emit(evt(40_000));
+    expect(take).not.toHaveBeenCalled();
+    f.emit(evt(45_001));
     expect(take).toHaveBeenCalledTimes(1);
+  };
+
+  it('measures with performance.now by default', () => {
+    let t = 1000;
+    vi.stubGlobal('performance', { now: () => t });
+    try {
+      defaultClockStretches((ms) => {
+        t += ms;
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('measures with Date.now when the host has no performance clock', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('performance', undefined);
+    try {
+      defaultClockStretches((ms) => vi.advanceTimersByTime(ms));
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['maxEveryNms NaN', { maxEveryNms: Number.NaN }, 30_000],
+    ['costFactor NaN', { maxEveryNms: 60_000, costFactor: Number.NaN }, 30_000],
+    ['base NaN', { maxEveryNms: 60_000 }, Number.NaN],
+    ['base 0', { maxEveryNms: 60_000 }, 0],
+  ])('invalid cadence input (%s) never makes it snapshot per event: rrweb keeps its static option', (_n, adaptive, base) => {
+    const { f, take } = setup(adaptive, base);
+    expect(f.getOptions()?.checkoutEveryNms).toBe(base);
+    f.emit(snapEvt(0));
+    f.emit(evt(999_999));
+    expect(take).not.toHaveBeenCalled();
   });
 });
