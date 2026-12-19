@@ -99,6 +99,13 @@ export interface ReplayCaptureProviderOptions {
    * it ran, or if it throws, it is never started again. Never stops the recording.
    */
   probePatches?: (done: () => void) => () => void;
+  /**
+   * Called ONCE: when the first recording's opening FullSnapshot has been captured (it is in the store when this runs), or when
+   * none will be: the recorder never started (a blackout already in force, `record()` gave no handle) or its first recording ended
+   * before its snapshot was captured (a blackout, stop). With `sliceSnapshot` the snapshot comes in a later task than `record()`
+   * (up to `maxDurationMs`, 2 s), so "the recorder exists" no longer means "its base is in the store". A throw is swallowed.
+   */
+  onOpening?: () => void;
 }
 
 /** A capture provider that also exposes blackout controls (wired to the client `startBlackout`). */
@@ -182,6 +189,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   #probePatches: ((done: () => void) => () => void) | undefined;
   /** The cancel of a probe waiting for its recording's `load`. */
   #cancelProbe: (() => void) | undefined;
+  #onOpening: (() => void) | undefined;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -194,6 +202,18 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#blackout = options.blackout;
     this.#onError = options.onError;
     this.#probePatches = options.probePatches;
+    this.#onOpening = options.onOpening;
+  }
+
+  /** The opening is settled (captured, or never coming): tell the caller once. */
+  #opened(): void {
+    const cb = this.#onOpening;
+    this.#onOpening = undefined;
+    try {
+      cb?.();
+    } catch {
+      /* the caller's business, never the recording's */
+    }
   }
 
   protected onStart(): void {
@@ -212,6 +232,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     }
     if (!this.#blackedOut) {
       this.#begin();
+    } else {
+      this.#opened(); // nothing is recorded until the blackout ends
     }
   }
 
@@ -291,6 +313,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
               return;
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
+            if (safe.type === 2) this.#opened();
           }
         }
       },
@@ -302,6 +325,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       stop?.();
       return;
     }
+    if (stop === undefined) this.#opened(); // no recording: no snapshot will come
     this.#stop = stop;
     // A live recording: probe its patches (at once, or once rrweb installed them at `load`).
     if (stop !== undefined && this.#probePatches !== undefined && this.#cancelProbe === undefined) {
@@ -334,11 +358,17 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#stop = undefined;
   }
 
+  /** A recording ends for good or for a blackout: an opening still pending will not be captured by it. */
+  #end(): void {
+    this.#halt();
+    this.#opened();
+  }
+
   protected override onStop(): void {
     this.#started = false;
     this.#offBlackout?.();
     this.#offBlackout = undefined;
-    this.#halt();
+    this.#end();
   }
 
   startBlackout(): void {
@@ -350,7 +380,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       this.#markedStart = true;
     }
     this.#blackedOut = true;
-    this.#halt();
+    this.#end();
   }
 
   #mark(active: boolean): void {

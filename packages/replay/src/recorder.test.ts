@@ -1063,3 +1063,97 @@ describe('createReplayCaptureProvider: URL attributes (key / code) in the record
     expect(real(added)).toEqual([]);
   });
 });
+
+describe('createReplayCaptureProvider — onOpening (the held cold-start report waits for the base)', () => {
+  const snap = (timestamp: number): eventWithTime =>
+    ({
+      type: 2,
+      data: { node: { type: 0, childNodes: [], id: 1 } },
+      timestamp,
+    }) as unknown as eventWithTime;
+  const setup = (extra: { blackout?: BlackoutGate; record?: ReplayRecordFn } = {}) => {
+    const rec = fakeRecord();
+    const { init, added } = fakeInit();
+    // Whether the base was already in the store at each call (asserted by the tests: a throw here would be swallowed).
+    const baseAtCall: boolean[] = [];
+    const onOpening = vi.fn(() => {
+      baseAtCall.push(real(added).some((e) => (e.data as { type: number }).type === 2));
+    });
+    const provider = createReplayCaptureProvider({
+      record: extra.record ?? rec.record,
+      masking: resolveReplayMaskingOptions(),
+      onOpening,
+      ...(extra.blackout !== undefined ? { blackout: extra.blackout } : {}),
+    });
+    provider.init(init);
+    return { rec, provider, onOpening, baseAtCall };
+  };
+
+  it('fires once, when the first FullSnapshot was captured (a sliced one comes after record() returned)', () => {
+    const { rec, provider, onOpening, baseAtCall } = setup();
+    provider.start(options());
+    expect(onOpening).not.toHaveBeenCalled();
+    rec.emit(meta('https://x.test/'));
+    expect(onOpening).not.toHaveBeenCalled();
+    rec.emit(snap(6));
+    expect(onOpening).toHaveBeenCalledTimes(1);
+    rec.emit(snap(7)); // a checkout
+    provider.checkout();
+    rec.emit(snap(8));
+    provider.stop();
+    expect(onOpening).toHaveBeenCalledTimes(1);
+    expect(baseAtCall).toEqual([true]); // the snapshot was captured before the caller was told
+  });
+
+  it('a checkout before the opening snapshot does not settle it: the restarted recorder brings one', () => {
+    const { rec, provider, onOpening } = setup();
+    provider.start(options());
+    provider.checkout();
+    expect(onOpening).not.toHaveBeenCalled();
+    rec.emit(snap(6));
+    expect(onOpening).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires when none will come: stop or blackout before the snapshot, a blackout at start, no handle', () => {
+    const a = setup();
+    a.provider.start(options());
+    a.provider.stop();
+    expect(a.onOpening).toHaveBeenCalledTimes(1);
+
+    const b = setup();
+    b.provider.start(options());
+    b.provider.startBlackout();
+    expect(b.onOpening).toHaveBeenCalledTimes(1);
+    b.provider.stopBlackout();
+    b.rec.emit(snap(9));
+    expect(b.onOpening).toHaveBeenCalledTimes(1);
+
+    const gate = createBlackoutState();
+    gate.start();
+    const c = setup({ blackout: gate });
+    c.provider.start(options());
+    expect(c.onOpening).toHaveBeenCalledTimes(1);
+
+    const d = setup({ record: vi.fn(() => undefined) });
+    d.provider.start(options());
+    expect(d.onOpening).toHaveBeenCalledTimes(1);
+    for (const x of [a, b, c, d]) expect(x.baseAtCall).toEqual([false]);
+  });
+
+  it('a throwing onOpening never reaches the recording', () => {
+    const rec = fakeRecord();
+    const { init, added } = fakeInit();
+    const provider = createReplayCaptureProvider({
+      record: rec.record,
+      masking: resolveReplayMaskingOptions(),
+      onOpening: () => {
+        throw new Error('host');
+      },
+    });
+    provider.init(init);
+    provider.start(options());
+    expect(() => rec.emit(snap(6))).not.toThrow();
+    rec.emit(evt(7));
+    expect(real(added).map((e) => e.timestamp)).toEqual([6, 7]);
+  });
+});

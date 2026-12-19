@@ -1670,10 +1670,15 @@ async function buildLaunch(
             // Give replay's masking resolver a sink: it drops an invalid caller selector rather than letting
             // it disable privacy page-wide, and that downgrade must not be silent.
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
+            // The recorder's opening Meta + FullSnapshot are in the store when this runs (synchronously from the capture that
+            // stored them): a window frozen from then on holds them, so a held report must stop reading them back this very
+            // tick. The snapshot is sliced (`sliceSnapshot`), so it may come tasks after registerReplay returns; it also
+            // runs when no snapshot will come (a blackout, stop). The wait's own bound still caps a held report.
+            onOpening: settleReplay,
           });
-          // The recorder's opening Meta + FullSnapshot are in the store NOW (rrweb emits them before record() returns): a window
-          // frozen from here on holds them, so a held report must stop reading them back this very tick, not a few jobs later.
-          settleReplay();
+          if (recorder === undefined) {
+            settleReplay(); // a DOM-less host: nothing will record
+          }
           // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
           if (recorder !== undefined) {
             restartReplay = (): void => recorder.checkout();
@@ -1716,14 +1721,14 @@ async function buildLaunch(
           }
         })
         .catch((error) => {
+          // A failed chunk (or wiring) has no replay to wait for: a held report stops waiting.
+          settleReplay();
           try {
             options.onError?.(error);
           } catch {
             // A throwing host sink must never become an unhandled rejection.
           }
-        })
-        // Wired or failed, a held report stops waiting (a failed chunk has no replay to wait for).
-        .finally(settleReplay);
+        });
     }
 
     // Detection providers: window error → crash, unhandledrejection → error.
