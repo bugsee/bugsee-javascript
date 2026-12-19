@@ -43,6 +43,36 @@ function withSafeHref(event: eventWithTime): eventWithTime {
   return { ...event, data: { ...data, href: sanitizeLocationUrl(data.href) } } as eventWithTime;
 }
 
+/**
+ * The recorder's performance options (the Bugsee rrweb fork, BUGSEE_PORT.md P9-P12; bugsee-javascript#481, #484). Each
+ * bounds how long the recorder holds the main thread when the page is large or changes a lot; none changes what a
+ * replay shows:
+ *   - `mutationStorm`: a batch that adds most of the page (at least 5,000 nodes and 75 % of the page) is recorded as a
+ *     checkout (a fresh Meta + FullSnapshot) instead of one add per node; while the page adds more than 10,000 nodes a
+ *     second, mutations are emitted once per 150 ms instead of once per observer callback;
+ *   - `sliceSnapshot`: a full snapshot is serialized in slices of 30 ms (at most 2 s in all), and its Meta +
+ *     FullSnapshot are emitted together when it is done, masked as of then. Other events wait for it, so the stream
+ *     keeps its shape: a FullSnapshot still follows its Meta and precedes the events that depend on it;
+ *   - `sliceMutations`: a large mutation batch is walked and emitted in parts of 30 ms; each part applies on its own
+ *     (its nodes' parents were sent before it), and values held across tasks are re-masked before they go out.
+ * A recording that stops (blackout, checkout, stop) emits what is pending at once; this provider's session check then
+ * drops it, as it drops every late event of a stopped session.
+ */
+export const RECORDER_PERFORMANCE = {
+  mutationStorm: {},
+  sliceSnapshot: {},
+  sliceMutations: {},
+} as const satisfies Pick<
+  recordOptions<eventWithTime>,
+  'mutationStorm' | 'sliceSnapshot' | 'sliceMutations'
+>;
+
+/** The recorder's performance options, or `false` for none (rrweb's own synchronous behavior). */
+export type RecorderPerformance = Pick<
+  recordOptions<eventWithTime>,
+  'mutationStorm' | 'sliceSnapshot' | 'sliceMutations'
+>;
+
 export interface ReplayCaptureProviderOptions {
   /** The rrweb record function (`@bugsee/rrweb` `record`). */
   record: ReplayRecordFn;
@@ -52,6 +82,8 @@ export interface ReplayCaptureProviderOptions {
   checkoutEveryNms?: number;
   /** Opt-in canvas recording (from `@bugsee/replay-canvas`); `undefined` ⇒ DOM-only (unchanged). */
   canvas?: CanvasRecordConfig;
+  /** The recorder's performance options. Default `RECORDER_PERFORMANCE`; `false` turns them all off (benchmark baseline). */
+  performance?: RecorderPerformance | false;
   /**
    * The client's blackout gate. The recorder follows it (pause on start, FRESH-SNAPSHOT resume on end),
    * and a blackout already in force when the recorder starts means it never records at all — which matters
@@ -128,6 +160,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   readonly #masking: ResolvedReplayMasking;
   readonly #checkoutEveryNms: number;
   readonly #canvas: CanvasRecordConfig | undefined;
+  readonly #performance: RecorderPerformance | undefined;
   readonly #blackout: BlackoutGate | undefined;
   #stop: listenerHandler | undefined;
   readonly #onError: ((error: unknown) => void) | undefined;
@@ -156,6 +189,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#masking = options.masking;
     this.#checkoutEveryNms = options.checkoutEveryNms ?? 60_000;
     this.#canvas = options.canvas;
+    this.#performance =
+      options.performance === false ? undefined : (options.performance ?? RECORDER_PERFORMANCE);
     this.#blackout = options.blackout;
     this.#onError = options.onError;
     this.#probePatches = options.probePatches;
@@ -223,6 +258,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       ...this.#masking,
       // Opt-in canvas options (recordCanvas / sampling.canvas / dataURLOptions); nothing when DOM-only.
       ...this.#canvasForThisStart(),
+      ...this.#performance,
       checkoutEveryNms: this.#checkoutEveryNms,
       // Cross-origin iframes are never recorded (privacy). Same-origin iframes are blocked via the masking
       // blockSelector: the recorder serializes a blocked iframe as a placeholder and never enters its document
@@ -237,7 +273,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
           // in the meantime: whatever the guard let through is dropped then too.
           if (safe !== undefined && session === this.#session && !this.#blackedOut) {
             // rrweb's FullSnapshot (type 2) completes every self-contained base (Meta + FullSnapshot, emitted
-            // synchronously together at the start and at each checkout): flag it so the store keeps the newest base at
+            // together at the start, at each checkout and for a mutation storm; with `sliceSnapshot` in a later task
+            // than the one that asked, and nothing else in between): flag it so the store keeps the newest base at
             // the window start (StoredEntry.anchor). Flagging the FullSnapshot, not the Meta, means a snapshot the
             // guard dropped never leaves a base that has no snapshot.
             let clean: eventWithTime;
@@ -258,8 +295,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
         }
       },
     });
-    // rrweb emits its opening Meta + FullSnapshot before `record()` returns: if a report made by the guard on
-    // them ended this session (a blackout, stop()), nothing was holding the handle yet, so stop it here.
+    // rrweb emits its opening Meta + FullSnapshot before `record()` returns when the snapshot fits in one slice (always,
+    // without `sliceSnapshot`): if a report made by the guard on them ended this session (a blackout, stop()), nothing
+    // was holding the handle yet, so stop it here. A snapshot finished in a later task finds the handle held.
     if (session !== this.#session) {
       stop?.();
       return;

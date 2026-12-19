@@ -29,7 +29,15 @@ export type MaskAttributeFn = (key: string, value: string, element: HTMLElement)
 // augmented with the Bugsee fork's privacy options:
 //   • `maskAttributeFn` — redact attribute values;
 //   • `maskAllText` + `unmaskTextClass`/`unmaskTextSelector` — mask-everything with per-element opt-out;
-//   • `unblockSelector` — un-block specific media; `unmaskInputSelector` — un-mask specific inputs.
+//   • `unblockSelector` — un-block specific media; `unmaskInputSelector` — un-mask specific inputs;
+// and with its opt-in performance options (BUGSEE_PORT.md in the fork, P9-P12):
+//   • `mutationStorm` — a page-sized batch becomes a checkout; a sustained burst is emitted once per window;
+//   • `sliceSnapshot` — a full snapshot is serialized in slices of `budgetMs`, emitted whole when done;
+//   • `sliceMutations` — a large mutation batch is walked and emitted in parts of `budgetMs`, each applying on its own.
+export type MutationStormOptions = {
+  snapshot?: false | { ratio?: number; minNodes?: number; minIntervalMs?: number };
+  coalesce?: false | { nodesPerSecond?: number; windowMs?: number };
+};
 export type recordOptions<T = unknown> = BaseRecordOptions<T> & {
   maskAttributeFn?: MaskAttributeFn;
   maskAllText?: boolean;
@@ -37,4 +45,7 @@ export type recordOptions<T = unknown> = BaseRecordOptions<T> & {
   unmaskTextSelector?: string | null;
   unblockSelector?: string | null;
   unmaskInputSelector?: string | null;
+  mutationStorm?: MutationStormOptions;
+  sliceSnapshot?: { budgetMs?: number; maxDurationMs?: number };
+  sliceMutations?: { budgetMs?: number };
 };

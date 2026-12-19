@@ -3,7 +3,8 @@ import type { eventWithTime, listenerHandler } from '@rrweb/types';
 
 /**
  * Bugsee-hardened rrweb record function (record path only; the replay player is tree-shaken out).
- * Adds `maskAttributeFn` to the standard record options for fail-closed attribute-value masking.
+ * Adds `maskAttributeFn` to the standard record options for fail-closed attribute-value masking, and the fork's
+ * opt-in performance options (`mutationStorm`, `sliceSnapshot`, `sliceMutations`; see the fork's BUGSEE_PORT.md, P9-P12).
  */
 export declare function record<T = eventWithTime>(
   options?: recordOptions<T> & {
@@ -13,5 +14,11 @@ export declare function record<T = eventWithTime>(
     unmaskTextSelector?: string | null;
     unblockSelector?: string | null;
     unmaskInputSelector?: string | null;
+    mutationStorm?: {
+      snapshot?: false | { ratio?: number; minNodes?: number; minIntervalMs?: number };
+      coalesce?: false | { nodesPerSecond?: number; windowMs?: number };
+    };
+    sliceSnapshot?: { budgetMs?: number; maxDurationMs?: number };
+    sliceMutations?: { budgetMs?: number };
   },
 ): listenerHandler | undefined;

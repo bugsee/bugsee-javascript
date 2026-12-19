@@ -1,8 +1,43 @@
+diff --git a/packages/rrweb-snapshot/src/css.ts b/packages/rrweb-snapshot/src/css.ts
+index 11d10d5e..609ddca5 100644
+--- a/packages/rrweb-snapshot/src/css.ts
++++ b/packages/rrweb-snapshot/src/css.ts
+@@ -21,13 +21,13 @@ const mediaSelectorPlugin: AcceptedPlugin = {
+ const pseudoClassPlugin: AcceptedPlugin = {
+   postcssPlugin: 'postcss-hover-classes',
+   prepare: function () {
+-    const fixed: Rule[] = [];
++    const fixed = new WeakSet<Rule>();
+     return {
+       Rule: function (rule) {
+-        if (fixed.indexOf(rule) !== -1) {
++        if (fixed.has(rule)) {
+           return;
+         }
+-        fixed.push(rule);
++        fixed.add(rule);
+         rule.selectors.forEach(function (selector) {
+           if (selector.includes(':hover')) {
+             rule.selector += ',\n' + selector.replace(/:hover/g, '.\\:hover');
 diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
-index 0218c36b..08971344 100644
+index 0218c36b..3477156f 100644
 --- a/packages/rrweb-snapshot/src/index.ts
 +++ b/packages/rrweb-snapshot/src/index.ts
-@@ -9,6 +9,8 @@ import snapshot, {
+@@ -6,9 +6,22 @@ import snapshot, {
+   visitSnapshot,
+   cleanupSnapshot,
+   needMaskingText,
++  needMaskingTextCached,
++  createMaskCache,
++  type MaskCache,
++  createSerializeSlice,
++  resumeSerializeSlice,
++  revalidateSerialized,
++  currentRuleRoots,
++  hasNonLocalSelectors,
++  hasStateSelectors,
++  type SerializeSlice,
++  type RevalidateScope,
    classMatchesRegex,
    IGNORED_NODE,
    genId,
@@ -11,7 +46,21 @@ index 0218c36b..08971344 100644
  } from './snapshot';
  import rebuild, {
    buildNodeWithSN,
-@@ -40,4 +42,6 @@ export {
+@@ -37,7 +50,20 @@ export {
+   visitSnapshot,
+   cleanupSnapshot,
+   needMaskingText,
++  needMaskingTextCached,
++  createMaskCache,
++  type MaskCache,
++  createSerializeSlice,
++  resumeSerializeSlice,
++  revalidateSerialized,
++  currentRuleRoots,
++  hasNonLocalSelectors,
++  hasStateSelectors,
++  type SerializeSlice,
++  type RevalidateScope,
    classMatchesRegex,
    IGNORED_NODE,
    genId,
@@ -31,7 +80,7 @@ index 33455e21..a4e15cba 100644
    stringifyStylesheet,
    getInputType,
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index 26c35212..fd1420b1 100644
+index 26c35212..c247bbaa 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -3,6 +3,7 @@ import type {
@@ -74,32 +123,87 @@ index 26c35212..fd1420b1 100644
    return value;
  }
  
-@@ -218,8 +228,13 @@ export function _isBlockedElement(
+@@ -218,28 +228,102 @@ export function _isBlockedElement(
    element: HTMLElement,
    blockClass: string | RegExp,
    blockSelector: string | null,
 +  unblockSelector: string | null = null,
  ): boolean {
-   try {
-+    // Unblock wins: an element explicitly opted back in is never blocked.
-+    if (unblockSelector && element.matches(unblockSelector)) {
-+      return false;
++  // Unblock wins: an element explicitly opted back in is never blocked. It is tested only for an element that IS
++  // blocked (one selector check per element instead of two); every answer, the exceptional ones included, is the
++  // same as testing unblock first:
++  //  - a block check that throws (invalid block selector): not blocked if unblock matches, blocked otherwise;
++  //  - an unblock selector that throws: blocked (fail closed), for every element, blocked or not.
++  let blocked: boolean;
++  try {
++    blocked = elementMatchesBlock(element, blockClass, blockSelector);
++  } catch (e) {
++    try {
++      return !(unblockSelector && element.matches(unblockSelector));
++    } catch (e2) {
++      return true;
 +    }
-     if (typeof blockClass === 'string') {
-       if (element.classList.contains(blockClass)) {
-         return true;
-@@ -236,12 +251,48 @@ export function _isBlockedElement(
-       return element.matches(blockSelector);
-     }
-   } catch (e) {
--    //
-+    // Fail closed: a selector that throws (invalid syntax) must never turn into "not blocked".
++  }
++  if (!unblockSelector) return blocked;
++  if (!blocked) return !unblockSelectorIsValid(element, unblockSelector);
+   try {
+-    if (typeof blockClass === 'string') {
+-      if (element.classList.contains(blockClass)) {
++    return !element.matches(unblockSelector);
++  } catch (e) {
 +    return true;
++  }
++}
++
++function elementMatchesBlock(
++  element: HTMLElement,
++  blockClass: string | RegExp,
++  blockSelector: string | null,
++): boolean {
++  if (typeof blockClass === 'string') {
++    if (element.classList.contains(blockClass)) {
++      return true;
++    }
++  } else {
++    for (let eIndex = element.classList.length; eIndex--; ) {
++      const className = element.classList[eIndex];
++      if (blockClass.test(className)) {
+         return true;
+       }
+-    } else {
+-      for (let eIndex = element.classList.length; eIndex--; ) {
+-        const className = element.classList[eIndex];
+-        if (blockClass.test(className)) {
+-          return true;
+-        }
+-      }
+     }
+-    if (blockSelector) {
+-      return element.matches(blockSelector);
++  }
++  return blockSelector ? element.matches(blockSelector) : false;
++}
++
++/** Whether `matches(selector)` throws is a property of the selector string alone, so it is checked once. */
++const unblockSelectorValidity = new Map<string, boolean>();
++function unblockSelectorIsValid(element: Element, selector: string): boolean {
++  let valid = unblockSelectorValidity.get(selector);
++  if (valid === undefined) {
++    try {
++      element.matches(selector);
++      valid = true;
++    } catch (e) {
++      valid = false;
+     }
+-  } catch (e) {
+-    //
++    if (unblockSelectorValidity.size > 64) unblockSelectorValidity.clear();
++    unblockSelectorValidity.set(selector, valid);
    }
++  return valid;
++}
  
-   return false;
- }
- 
+-  return false;
 +/**
 + * Whether an element is blocked, or sits inside a blocked ancestor (a block class/selector match on an ancestor,
 + * the shadow-root hosts on the way up included). `unblockSelector` opts the ELEMENT ITSELF back in (as for
@@ -133,15 +237,14 @@ index 26c35212..fd1420b1 100644
 +  } catch (e) {
 +    return true;
 +  }
-+}
-+
+ }
+ 
  export function classMatchesRegex(
-   node: Node | null,
-   regex: RegExp,
-@@ -263,47 +314,148 @@ export function classMatchesRegex(
+@@ -263,47 +347,258 @@ export function classMatchesRegex(
    return classMatchesRegex(dom.parentNode(node), regex, checkAncestors);
  }
  
+-export function needMaskingText(
 +/** Does an element's own class list match a regex? (leaf check, no ancestor walk) */
 +export function elementClassMatchesRegex(
 +  el: HTMLElement,
@@ -212,11 +315,74 @@ index 26c35212..fd1420b1 100644
 +}
 +
 +/**
-+ * Decide whether a node's text must be masked, resolving mask vs unmask by NEAREST ancestor (so a closer
-+ * `unmask` ancestor overrides a farther `mask`, and vice-versa). With `maskAllText`, text is masked by
-+ * default unless a nearer-or-equal unmask ancestor is found.
++ * Mask decisions of ONE serialization pass (one full snapshot, or one mutation emit). Within a pass the DOM cannot
++ * change (it is synchronous), so an element's mask state is computed once and reused by every text node under it.
++ * A cache must never outlive its pass: create a new one per pass with {@link createMaskCache}.
 + */
- export function needMaskingText(
++export type MaskCache = {
++  /** per element: whether text directly inside it is masked */
++  states: WeakMap<Node, boolean>;
++  isMask?: (node: Node) => boolean;
++  isUnmask?: (node: Node) => boolean;
++};
++
++export function createMaskCache(): MaskCache {
++  return { states: new WeakMap() };
++}
++
++/** A shadow root on the way up: the mask and unmask walks treat the boundary differently, so the full walk decides. */
++const MASK_STATE_FALLBACK = 2;
++
++/**
++ * The mask state of an ELEMENT by inheritance, equal to {@link needMaskingText}'s nearest-ancestor-wins answer for a
++ * text node directly inside it: the element's own mark wins (a mask mark beats an unmask mark at the same element,
++ * as `maskDistance <= unmaskDistance` does at distance 0), otherwise its parent element's state, and at the top of
++ * the tree `maskAllText`. Iterative (no recursion depth limit on deep DOMs); every element on the walked path is
++ * cached.
++ */
++function elementMaskState(
++  start: Node,
++  isMask: (node: Node) => boolean,
++  isUnmask: (node: Node) => boolean,
++  maskAllText: boolean,
++  states: WeakMap<Node, boolean>,
++): boolean | typeof MASK_STATE_FALLBACK {
++  const path: Node[] = [];
++  let state: boolean | undefined;
++  let el: Node | null = start;
++  while (el) {
++    const hit = states.get(el);
++    if (hit !== undefined) {
++      state = hit;
++      break;
++    }
++    if (isMask(el)) {
++      state = true;
++    } else if (isUnmask(el)) {
++      state = false;
++    }
++    path.push(el);
++    if (state !== undefined) break;
++    const parent: Node | null = dom.parentNode(el);
++    if (parent && isShadowRoot(parent)) return MASK_STATE_FALLBACK;
++    if (!parent || parent.nodeType !== parent.ELEMENT_NODE) {
++      state = maskAllText;
++      break;
++    }
++    el = parent;
++  }
++  const result = state === undefined ? maskAllText : state;
++  for (const node of path) states.set(node, result);
++  return result;
++}
++
++/**
++ * {@link needMaskingText} for a TEXT node, answered from the pass cache: O(1) amortized instead of one ancestor walk
++ * (with a selector check per ancestor) per node. Anything the cache cannot answer exactly (a node that is not a text
++ * node with an element parent, or a shadow root on the way up) goes to the full walk. Fails like the full walk: a
++ * throw answers `maskAllText`.
++ */
++export function needMaskingTextCached(
    node: Node,
    maskTextClass: string | RegExp,
    maskTextSelector: string | null,
@@ -224,6 +390,7 @@ index 26c35212..fd1420b1 100644
 +  unmaskTextClass: string | RegExp | null,
 +  unmaskTextSelector: string | null,
 +  maskAllText: boolean,
++  cache: MaskCache | undefined,
  ): boolean {
 -  let el: Element;
 -  if (isElement(node)) {
@@ -232,13 +399,59 @@ index 26c35212..fd1420b1 100644
 -      // optimisation: we can avoid any of the below checks on leaf elements
 -      // as masking is applied to child text nodes only
 -      return false;
--    }
++  if (cache && node.nodeType === node.TEXT_NODE) {
++    const parent = dom.parentNode(node);
++    if (parent && parent.nodeType === parent.ELEMENT_NODE) {
++      try {
++        const isMask = (cache.isMask ||= createMatchPredicate(
++          maskTextClass,
++          maskTextSelector,
++        ));
++        const isUnmask = (cache.isUnmask ||= createMatchPredicate(
++          unmaskTextClass,
++          unmaskTextSelector,
++        ));
++        const state = elementMaskState(
++          parent,
++          isMask,
++          isUnmask,
++          maskAllText,
++          cache.states,
++        );
++        if (state !== MASK_STATE_FALLBACK) return state;
++      } catch (e) {
++        return !!maskAllText;
++      }
+     }
 -  } else if (dom.parentElement(node) === null) {
 -    // should warn? maybe a text node isn't attached to a parent node yet?
 -    return false;
 -  } else {
 -    el = dom.parentElement(node)!;
--  }
+   }
++  return needMaskingText(
++    node,
++    maskTextClass,
++    maskTextSelector,
++    unmaskTextClass,
++    unmaskTextSelector,
++    maskAllText,
++  );
++}
++
++/**
++ * Decide whether a node's text must be masked, resolving mask vs unmask by NEAREST ancestor (so a closer
++ * `unmask` ancestor overrides a farther `mask`, and vice-versa). With `maskAllText`, text is masked by
++ * default unless a nearer-or-equal unmask ancestor is found.
++ */
++export function needMaskingText(
++  node: Node,
++  maskTextClass: string | RegExp,
++  maskTextSelector: string | null,
++  unmaskTextClass: string | RegExp | null,
++  unmaskTextSelector: string | null,
++  maskAllText: boolean,
++): boolean {
    try {
 -    if (typeof maskTextClass === 'string') {
 -      if (checkAncestors) {
@@ -246,9 +459,7 @@ index 26c35212..fd1420b1 100644
 -      } else {
 -        if (el.classList.contains(maskTextClass)) return true;
 +    let el: Node | null =
-+      node.nodeType === node.ELEMENT_NODE
-+        ? node
-+        : dom.parentElement(node);
++      node.nodeType === node.ELEMENT_NODE ? node : dom.parentElement(node);
 +    if (el === null) {
 +      // A text node placed directly in a shadow root has no parent ELEMENT: walk from the ShadowRoot
 +      // itself, which the mask walk steps through to the host and the unmask walk stops at.
@@ -315,7 +526,7 @@ index 26c35212..fd1420b1 100644
  }
  
  // https://stackoverflow.com/a/36155560
-@@ -392,11 +544,14 @@ function serializeNode(
+@@ -392,11 +687,14 @@ function serializeNode(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -330,7 +541,7 @@ index 26c35212..fd1420b1 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -413,11 +568,14 @@ function serializeNode(
+@@ -413,11 +711,14 @@ function serializeNode(
      mirror,
      blockClass,
      blockSelector,
@@ -345,7 +556,7 @@ index 26c35212..fd1420b1 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -454,9 +612,12 @@ function serializeNode(
+@@ -454,9 +755,12 @@ function serializeNode(
          doc,
          blockClass,
          blockSelector,
@@ -358,7 +569,7 @@ index 26c35212..fd1420b1 100644
          dataURLOptions,
          inlineImages,
          recordCanvas,
-@@ -544,9 +705,12 @@ function serializeElementNode(
+@@ -544,9 +848,12 @@ function serializeElementNode(
      doc: Document;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -371,7 +582,7 @@ index 26c35212..fd1420b1 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -562,9 +726,12 @@ function serializeElementNode(
+@@ -562,9 +869,12 @@ function serializeElementNode(
      doc,
      blockClass,
      blockSelector,
@@ -384,7 +595,7 @@ index 26c35212..fd1420b1 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -572,7 +739,12 @@ function serializeElementNode(
+@@ -572,7 +882,12 @@ function serializeElementNode(
      newlyAddedElement = false,
      rootId,
    } = options;
@@ -398,7 +609,7 @@ index 26c35212..fd1420b1 100644
    const tagName = getValidTagName(n);
    let attributes: attributes = {};
    const len = n.attributes.length;
-@@ -584,6 +756,8 @@ function serializeElementNode(
+@@ -584,6 +899,8 @@ function serializeElementNode(
          tagName,
          toLowerCase(attr.name),
          attr.value,
@@ -407,7 +618,7 @@ index 26c35212..fd1420b1 100644
        );
      }
    }
-@@ -618,21 +792,27 @@ function serializeElementNode(
+@@ -618,21 +935,27 @@ function serializeElementNode(
    if (['input', 'textarea', 'select'].includes(tagName)) {
      const value = (n as HTMLInputElement | HTMLTextAreaElement).value;
      const checked = (n as HTMLInputElement).checked;
@@ -440,7 +651,527 @@ index 26c35212..fd1420b1 100644
      } else if (checked) {
        attributes.checked = checked;
      }
-@@ -928,15 +1108,20 @@ export function serializeNodeWithId(
+@@ -777,7 +1100,9 @@ function serializeElementNode(
+ 
+   let isCustomElement: true | undefined;
+   try {
+-    if (customElements.get(tagName)) isCustomElement = true;
++    // a valid custom element name always contains a hyphen; the registry lookup is skipped for the rest
++    if (tagName.indexOf('-') !== -1 && customElements.get(tagName))
++      isCustomElement = true;
+   } catch (e) {
+     // In case old browsers don't support customElements
+   }
+@@ -921,6 +1246,508 @@ function slimDOMExcluded(
+   return false;
+ }
+ 
++/**
++ * Bugsee (P11, bugsee-javascript#484): a time-sliced serialization pass. The recursion stops when `expired()` says the
++ * slice's budget is spent, and the children of each element it did not reach become a continuation, resumed in a later
++ * task by {@link resumeSerializeSlice}. The DOM can change between slices; the rules that keep the snapshot exact:
++ * - a continuation re-reads its parent's children from the live DOM, so a child removed meanwhile is not serialized
++ *   (and a continuation of a detached parent is dropped: its removal is a mutation the replay applies);
++ * - a child the recorder holds as added or moved since the pass began (`skip`) is not serialized: the mutation emitted
++ *   after the snapshot places it. Without this a node moved from a serialized region into an unserialized one would be
++ *   serialized twice with one id;
++ * - a node is serialized at most once per pass (`seen`).
++ * Masking and blocking are decided when each node is serialized; {@link revalidateSerialized} re-applies them to what
++ * was serialized before a change, so the emitted snapshot is masked as of its emission.
++ */
++export type SerializeSlice = {
++  expired: () => boolean;
++  skip: (n: Node) => boolean;
++  /**
++   * Nodes serialized in this pass, each with the object the snapshot holds for it: the mirror's entry can be replaced
++   * later (a stylesheet load serializes its link again), and a re-check must rewrite what is in the snapshot.
++   */
++  seen: Map<Node, serializedNodeWithId>;
++  /** Elements serialized as blocked placeholders in this pass. */
++  blocked: Set<Node>;
++  /** Text nodes serialized masked in this pass: a re-check keeps their redaction (it only tightens). */
++  maskedText: Set<Node>;
++  /** Shadow roots whose content this pass serialized: a rule is queried in each (see {@link currentRuleRoots}). */
++  shadowRoots: Set<ShadowRoot>;
++  pending: SliceContinuation[];
++};
++
++type SerializeOptions = Parameters<typeof serializeNodeWithId>[1];
++
++type SliceContinuation = {
++  node: Node;
++  serialized: serializedNodeWithId & { childNodes: serializedNodeWithId[] };
++  shadow: boolean;
++  options: SerializeOptions;
++  /** The first child not processed yet: where the walk resumes, while it is still a child that is not left to a mutation. */
++  next: Node;
++};
++
++export function createSerializeSlice(
++  expired: () => boolean,
++  skip: (n: Node) => boolean,
++): SerializeSlice {
++  return {
++    expired,
++    skip,
++    seen: new Map(),
++    blocked: new Set(),
++    maskedText: new Set(),
++    shadowRoots: new Set(),
++    pending: [],
++  };
++}
++
++function serializeChildList(
++  n: Node,
++  serializedNode: serializedNodeWithId,
++  shadow: boolean,
++  options: SerializeOptions,
++  from?: Node,
++) {
++  const parent = shadow ? dom.shadowRoot(n as Element) : n;
++  if (!parent) return;
++  const { slice } = options;
++  const out = (serializedNode as { childNodes: serializedNodeWithId[] })
++    .childNodes;
++  // Walk the live siblings (nothing changes them while this call runs), from the cursor when it is still a child of
++  // this parent that is not left to a mutation: everything before it was processed, or arrived since and is left to a
++  // mutation (`skip`). Otherwise from the first child: the `seen` check makes that cheap, and it comes before the
++  // budget check, so every walk progresses. Nothing copies or searches the child list.
++  if (!slice) {
++    // Not sliced: the child list as it is now, as before slicing existed (a callback that removes a sibling while
++    // the walk runs must not end it early)
++    for (const childN of Array.from(dom.childNodes(parent))) {
++      const serializedChildNode = serializeNodeWithId(childN, options);
++      if (serializedChildNode) {
++        if (shadow && isNativeShadowDom(parent as ShadowRoot))
++          serializedChildNode.isShadow = true;
++        out.push(serializedChildNode);
++      }
++    }
++    return;
++  }
++  let childN: Node | null =
++    from && dom.parentNode(from) === parent && !slice.skip(from)
++      ? from
++      : dom.firstChild(parent);
++  for (; childN; childN = dom.nextSibling(childN)) {
++    {
++      if (slice.seen.has(childN) || slice.skip(childN)) continue;
++      if (slice.expired()) {
++        slice.pending.push({
++          node: n,
++          serialized: serializedNode as SliceContinuation['serialized'],
++          shadow,
++          options,
++          next: childN,
++        });
++        return;
++      }
++    }
++    const serializedChildNode = serializeNodeWithId(childN, options);
++    if (serializedChildNode) {
++      if (shadow && isNativeShadowDom(parent as ShadowRoot))
++        serializedChildNode.isShadow = true;
++      out.push(serializedChildNode);
++    }
++  }
++}
++
++/**
++ * Continue a sliced pass until its budget is spent again. Returns true when nothing is left. Continuations run in the
++ * order they were left, so each parent's children are appended in document order.
++ */
++export function resumeSerializeSlice(slice: SerializeSlice): boolean {
++  let c: SliceContinuation | undefined;
++  while ((c = slice.pending[0])) {
++    if (slice.expired()) return false;
++    slice.pending.shift();
++    if (!c.node.isConnected) continue; // removed meanwhile: the replay removes it
++    serializeChildList(c.node, c.serialized, c.shadow, c.options, c.next);
++  }
++  return true;
++}
++
++// Pseudo-classes whose match follows the DOM alone (attributes, tree), each change of which is a mutation record on the
++// element or an ancestor. Any other one (`:hover`, `:focus-within`, `:checked`, `:target`, ...) follows browser state,
++// which changes without one; so does `:dir()`, which `dir="auto"` decides from text that may be anywhere below.
++const DOM_PSEUDO =
++  /^:(?:not|is|where|has|nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|empty|root|scope|lang)\b/i;
++
++/**
++ * A selector without the contents of its quoted strings and attribute selectors, which are not pseudo-classes
++ * (`[data-k="a:b"]`). One pass: a string or `[...]` left open runs to the end.
++ */
++function selectorSyntax(s: string): string {
++  let out = '';
++  let quote = '';
++  let bracket = false;
++  for (let i = 0; i < s.length; i++) {
++    const c = s[i];
++    if (quote) {
++      if (c === '\\') i++;
++      else if (c === quote) quote = '';
++    } else if (c === '"' || c === "'") quote = c;
++    else if (bracket) {
++      if (c === ']') {
++        bracket = false;
++        out += ']';
++      }
++    } else if (c === '[') {
++      bracket = true;
++      out += '[';
++    } else out += c;
++  }
++  return out;
++}
++
++/**
++ * Whether a selector may start or stop matching without any DOM mutation, so that what a sliced pass serialized can
++ * be stale with nothing to say so. Fails closed: any pseudo-class not known to follow the DOM alone counts.
++ */
++export function hasStateSelectors(
++  selectors: Array<string | null | undefined>,
++): boolean {
++  return selectors.some(
++    (s) =>
++      !!s &&
++      // a CSS escape can spell any pseudo-class (`:\68 over` is `:hover`): fail closed
++      (s.includes('\\') ||
++        (selectorSyntax(s).match(/::?[a-z-]+/gi) ?? []).some(
++          (p) => !p.startsWith('::') && !DOM_PSEUDO.test(p),
++        )),
++  );
++}
++
++const NON_LOCAL_SELECTOR =
++  /[+~]|:has\(|:(?:nth|first|last|only)-|:empty|:root|:scope/i;
++
++/** Whether a change anywhere may change a mask or block decision outside the changed element's own subtree. */
++export function hasNonLocalSelectors(
++  selectors: Array<string | null | undefined>,
++): boolean {
++  return selectors.some(
++    (s) => !!s && NON_LOCAL_SELECTOR.test(selectorSyntax(s)),
++  );
++}
++
++/**
++ * What a re-check may rewrite: the nodes serialized by the pass in question, with the object the snapshot holds for
++ * each (`seen`); the elements already serialized as blocked placeholders (added to as it goes); and, if known, the
++ * text nodes serialized masked (their redaction is kept; without it, a text whose serialized form differs from the
++ * live text is taken as masked).
++ */
++/**
++ * Bugsee (P11): the elements a block or mask rule matches now, in `doc` and in `scopes` (shadow roots): re-checking
++ * their subtrees applies every rule as of now, whatever changed it (a selector following browser state, or one that
++ * depends on DOM elsewhere), without walking the rest of the page. The native queries are cheap; the walk is
++ * proportional to what the rules cover. The document itself when a rule cannot be queried (a RegExp class, an
++ * invalid selector, `maskAllText`).
++ */
++export function currentRuleRoots(
++  doc: Document,
++  scopes: Iterable<ParentNode>,
++  rules: {
++    blockClass: string | RegExp;
++    blockSelector: string | null;
++    maskTextClass: string | RegExp;
++    maskTextSelector: string | null;
++    maskAllText?: boolean;
++    unmaskInputSelector?: string | null;
++  },
++): Node[] {
++  const {
++    blockClass,
++    blockSelector,
++    maskTextClass,
++    maskTextSelector,
++    maskAllText,
++    unmaskInputSelector,
++  } = rules;
++  if (
++    maskAllText ||
++    typeof blockClass !== 'string' ||
++    typeof maskTextClass !== 'string'
++  )
++    return [doc];
++  const selectors = [blockSelector, maskTextSelector];
++  // an opt-out that stops matching masks an input value again: any field may be affected
++  if (unmaskInputSelector) selectors.push('input, textarea, select');
++  const classes = [blockClass, maskTextClass].filter((c) => c);
++  const out: Node[] = [];
++  try {
++    for (const scope of [doc, ...scopes]) {
++      for (const sel of selectors)
++        if (sel) out.push(...Array.from(scope.querySelectorAll(sel)));
++      for (const c of classes)
++        out.push(
++          // `[class~=...]` is `.class` without needing `CSS.escape`
++          ...Array.from(
++            scope.querySelectorAll(`[class~="${c.replace(/["\\]/g, '\\$&')}"]`),
++          ),
++        );
++    }
++  } catch {
++    return [doc]; // a rule that cannot be queried: all of it
++  }
++  return out;
++}
++
++export type RevalidateScope = {
++  seen: {
++    has(n: Node): boolean;
++    get(n: Node): serializedNodeWithId | null | undefined;
++  };
++  blocked: Set<Node>;
++  maskedText?: Set<Node>;
++};
++
++/**
++ * Bugsee (P11): re-apply masking and blocking, as the live DOM says now, to what a sliced pass serialized under each of
++ * `roots` (what changed during the pass, and the elements a block or mask rule matches now: see
++ * {@link currentRuleRoots}), and to the attributes alone of each of `attributeRoots` (the ancestors of what changed,
++ * for a `maskAttributeFn` that reads below its element). Only tightens what decides privacy:
++ * - an element blocked now becomes the serializer's placeholder; one hidden now by a blocked ancestor (serialized or
++ *   not, e.g. inserted during the pass) keeps no attributes; either way its serialized descendants leave the tree and
++ *   the mirror;
++ * - text that needs masking now (or is under a blocked element) is masked, unless it was serialized masked;
++ * - an attribute or input value is replaced only when its masking rule redacts it now; a value redacted earlier stays
++ *   redacted if a rule now allows more. With a `maskAttributeFn`, an attribute removed since it was serialized is
++ *   dropped (its value was never checked as of now; the removal is replayed after the snapshot anyway).
++ * Nothing is unmasked or unblocked.
++ */
++export function revalidateSerialized(
++  roots: Iterable<Node>,
++  slice: RevalidateScope,
++  options: Omit<SerializeOptions, 'slice' | 'maskCache' | 'skipChild'>,
++  attributeRoots: Iterable<Node> = [],
++) {
++  const {
++    doc,
++    mirror,
++    blockClass,
++    blockSelector,
++    unblockSelector = null,
++    unmaskInputSelector = null,
++    maskTextClass,
++    maskTextSelector,
++    unmaskTextClass = null,
++    unmaskTextSelector = null,
++    maskAllText = false,
++    maskInputOptions = {},
++    maskTextFn,
++    maskInputFn,
++    maskAttributeFn,
++  } = options;
++  const maskCache = createMaskCache(); // the decisions of the pass are stale: that is the point
++  const maskText = (n: Node, serialized: serializedNodeWithId) => {
++    const text = dom.textContent(n) || '';
++    (serialized as { textContent: string }).textContent = maskTextFn
++      ? maskTextFn(text, dom.parentElement(n))
++      : text.replace(/[\S]/g, '*');
++  };
++  const toPlaceholder = (
++    el: HTMLElement,
++    meta: serializedElementNodeWithId,
++  ) => {
++    const placeholder = serializeElementNode(el, {
++      doc,
++      blockClass,
++      blockSelector,
++      unblockSelector,
++      inlineStylesheet: false,
++      maskInputOptions,
++      maskInputFn,
++      maskAttributeFn,
++      unmaskInputSelector,
++      inlineImages: false,
++      recordCanvas: false,
++      keepIframeSrcFn: () => false,
++      rootId: meta.rootId,
++    }) as (serializedElementNodeWithId & { needBlock?: boolean }) | false;
++    // Blocked itself: the serializer's placeholder (class and size only). Hidden only by a blocked ancestor: the
++    // serializer would return its ordinary attributes, so it keeps none (fail closed).
++    meta.attributes =
++      placeholder && placeholder.needBlock ? placeholder.attributes : {};
++    for (const child of meta.childNodes) {
++      const node = mirror.getNode(child.id);
++      if (node) mirror.removeNodeFromMap(node);
++    }
++    meta.childNodes = [];
++    slice.blocked.add(el);
++  };
++  // A root may have MOVED under a blocked ancestor: what was serialized of it goes, as its new place hides it.
++  const underBlockedAncestor = (n: Node): boolean => {
++    for (
++      let p: Node | null =
++        dom.parentNode(n) ?? (isShadowRoot(n) ? dom.host(n) : null);
++      p;
++      p = dom.parentNode(p) ?? (isShadowRoot(p) ? dom.host(p) : null)
++    ) {
++      if (
++        p.nodeType === p.ELEMENT_NODE &&
++        _isBlockedElement(
++          p as HTMLElement,
++          blockClass,
++          blockSelector,
++          unblockSelector,
++        )
++      )
++        return true;
++    }
++    return false;
++  };
++  const isBlockedEl = (n: Node) =>
++    n.nodeType === n.ELEMENT_NODE &&
++    _isBlockedElement(
++      n as HTMLElement,
++      blockClass,
++      blockSelector,
++      unblockSelector,
++    );
++  const recheckAttributes = (
++    el: HTMLElement,
++    meta: serializedElementNodeWithId,
++  ) => {
++    const tagName = getValidTagName(el);
++    const isField = ['input', 'textarea', 'select'].includes(tagName);
++    if (maskAttributeFn) {
++      for (const key of Object.keys(meta.attributes)) {
++        // DOM-backed attributes only: not the serializer's own (`_cssText`, `rr_*`) nor those read from properties
++        if (
++          key[0] === '_' ||
++          key.startsWith('rr_') ||
++          key === 'value' ||
++          key === 'checked' ||
++          key === 'selected' ||
++          typeof meta.attributes[key] !== 'string'
++        )
++          continue;
++        if (!el.hasAttribute(key)) delete meta.attributes[key];
++      }
++    }
++    for (let i = 0; i < el.attributes.length; i++) {
++      const attr = el.attributes[i];
++      const name = toLowerCase(attr.name);
++      if (typeof meta.attributes[attr.name] !== 'string') continue;
++      if (name === 'value' && isField) continue; // the live value, below
++      // Only tightens: the live value replaces the serialized one only when redaction is required now (the
++      // masking function changes it). Otherwise the serialized value stays, even if a policy now allows more.
++      if (!maskAttributeFn) continue;
++      const masked = transformAttribute(
++        doc,
++        tagName,
++        name,
++        attr.value,
++        el,
++        maskAttributeFn,
++      );
++      if (
++        masked !==
++        transformAttribute(doc, tagName, name, attr.value, el, undefined)
++      )
++        meta.attributes[attr.name] = masked;
++    }
++    if (isField && typeof meta.attributes.value === 'string') {
++      // Only tightens, as above: a value masked when serialized stays masked if an opt-out matches now.
++      const live = (el as HTMLInputElement).value;
++      const masked = resolveInputValue({
++        element: el,
++        type: getInputType(el),
++        tagName,
++        value: live,
++        maskInputOptions,
++        maskInputFn,
++        unmaskInputSelector,
++      });
++      // An emptied field has no value, as the serializer gives it; a value is otherwise replaced only to redact.
++      if (!live) delete meta.attributes.value;
++      else if (masked !== live) meta.attributes.value = masked;
++    }
++  };
++  const serializedOf = (n: Node) =>
++    slice.seen.has(n) ? slice.seen.get(n) ?? null : null;
++  // the attributes of these elements alone (their subtrees are not walked for them)
++  for (const n of attributeRoots) {
++    if (!n.isConnected || n.nodeType !== n.ELEMENT_NODE) continue;
++    const meta = serializedOf(n) as serializedElementNodeWithId | null;
++    if (!meta || slice.blocked.has(n)) continue;
++    if (isBlockedEl(n) || underBlockedAncestor(n)) continue; // the walk below makes it a placeholder if it is a root
++    recheckAttributes(n as HTMLElement, meta);
++  }
++  const done = new Set<Node>();
++  // [node, whether it is inside a blocked element]. Under one, whatever was serialized is stripped (elements) or masked
++  // (text), whether or not the blocked element was serialized itself: it may have been inserted, or a serialized node
++  // moved into it, during the pass.
++  const stack: Array<[Node, boolean]> = [];
++  for (const root of roots)
++    if (root.isConnected) stack.push([root, underBlockedAncestor(root)]);
++  let item: [Node, boolean] | undefined;
++  while ((item = stack.pop())) {
++    const [n, underBlock] = item;
++    if (done.has(n)) continue;
++    done.add(n);
++    const serialized = serializedOf(n);
++    let blocksBelow = underBlock;
++    if (serialized && n.nodeType === n.TEXT_NODE) {
++      const parentTag = (dom.parentNode(n) as Element | null)?.tagName;
++      // its redaction stays: a mask function asked again could reveal more
++      if (slice.maskedText?.has(n)) continue;
++      if (
++        underBlock ||
++        (parentTag !== 'STYLE' &&
++          parentTag !== 'SCRIPT' &&
++          needMaskingTextCached(
++            n,
++            maskTextClass,
++            maskTextSelector,
++            unmaskTextClass,
++            unmaskTextSelector,
++            maskAllText,
++            maskCache,
++          ))
++      ) {
++        const text = (serialized as { textContent: string }).textContent;
++        if (!slice.maskedText && text !== (dom.textContent(n) || ''))
++          // Not known how it was serialized, and it is not the live text (masked then, or changed since): every
++          // character of it is masked, which reveals nothing whichever it was
++          (serialized as { textContent: string }).textContent = text.replace(
++            /[\S]/g,
++            '*',
++          );
++        else maskText(n, serialized);
++      }
++      continue;
++    }
++    if (n.nodeType !== n.ELEMENT_NODE && n.nodeType !== n.DOCUMENT_NODE) {
++      continue;
++    }
++    if (serialized && n.nodeType === n.ELEMENT_NODE) {
++      const el = n as HTMLElement;
++      const meta = serialized as serializedElementNodeWithId;
++      if (underBlock || isBlockedEl(el)) {
++        if (!slice.blocked.has(el)) toPlaceholder(el, meta);
++        blocksBelow = true;
++      } else {
++        recheckAttributes(el, meta);
++      }
++    } else if (!serialized && isBlockedEl(n)) {
++      blocksBelow = true;
++    }
++    for (const child of Array.from(dom.childNodes(n)))
++      stack.push([child, blocksBelow]);
++    const shadowRootEl = isElement(n) ? dom.shadowRoot(n) : null;
++    if (shadowRootEl)
++      for (const child of Array.from(dom.childNodes(shadowRootEl)))
++        stack.push([child, blocksBelow]);
++  }
++}
++
+ export function serializeNodeWithId(
+   n: Node,
+   options: {
+@@ -928,15 +1755,20 @@ export function serializeNodeWithId(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -462,7 +1193,18 @@ index 26c35212..fd1420b1 100644
      slimDOMOptions: SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      keepIframeSrcFn?: KeepIframeSrcFn;
-@@ -962,13 +1147,19 @@ export function serializeNodeWithId(
+@@ -955,6 +1787,10 @@ export function serializeNodeWithId(
+     ) => unknown;
+     stylesheetLoadTimeout?: number;
+     cssCaptured?: boolean;
++    /** The mask decisions of the current pass (see {@link MaskCache}); without one every text node walks its ancestors. */
++    maskCache?: MaskCache;
++    /** A time-sliced pass (see {@link SerializeSlice}): children left when its budget runs out become continuations. */
++    slice?: SerializeSlice;
+   },
+ ): serializedNodeWithId | null {
+   const {
+@@ -962,13 +1798,19 @@ export function serializeNodeWithId(
      mirror,
      blockClass,
      blockSelector,
@@ -482,9 +1224,12 @@ index 26c35212..fd1420b1 100644
      slimDOMOptions,
      dataURLOptions = {},
      inlineImages = false,
-@@ -982,30 +1173,32 @@ export function serializeNodeWithId(
+@@ -981,31 +1823,39 @@ export function serializeNodeWithId(
+     keepIframeSrcFn = () => false,
      newlyAddedElement = false,
      cssCaptured = false,
++    maskCache,
++    slice,
    } = options;
 -  let { needsMask } = options;
    let { preserveWhiteSpace = true } = options;
@@ -494,21 +1239,22 @@ index 26c35212..fd1420b1 100644
 -    const checkAncestors = needsMask === undefined; // if false, we've already checked ancestors
 -    needsMask = needMaskingText(
 -      n as Element,
--      maskTextClass,
--      maskTextSelector,
++  // Mask decision (nearest mask-vs-unmask ancestor wins), so a `.unmask` subtree can opt out even under
++  // `maskAllText`. Only a TEXT node consumes it (serializeTextNode); for anything else it is not computed. Answered
++  // from the pass cache when there is one.
++  const needsMask =
++    n.nodeType === n.TEXT_NODE &&
++    needMaskingTextCached(
++      n,
+       maskTextClass,
+       maskTextSelector,
 -      checkAncestors,
--    );
++      unmaskTextClass,
++      unmaskTextSelector,
++      maskAllText,
++      maskCache,
+     );
 -  }
-+  // Per-node mask decision (nearest mask-vs-unmask ancestor wins), so a `.unmask` subtree can opt out even
-+  // under `maskAllText`. Evaluated per node rather than inherited so unmask overrides are honoured.
-+  const needsMask = needMaskingText(
-+    n,
-+    maskTextClass,
-+    maskTextSelector,
-+    unmaskTextClass,
-+    unmaskTextSelector,
-+    maskAllText,
-+  );
  
    const _serializedNode = serializeNode(n, {
      doc,
@@ -526,7 +1272,31 @@ index 26c35212..fd1420b1 100644
      dataURLOptions,
      inlineImages,
      recordCanvas,
-@@ -1046,8 +1239,12 @@ export function serializeNodeWithId(
+@@ -1027,7 +1877,8 @@ export function serializeNodeWithId(
+     slimDOMExcluded(_serializedNode, slimDOMOptions) ||
+     (!preserveWhiteSpace &&
+       _serializedNode.type === NodeType.Text &&
+-      !_serializedNode.textContent.replace(/^\s+|\s+$/gm, '').length)
++      // whitespace only (was `.replace(/^\s+|\s+$/gm, '')` then empty: quadratic on long whitespace runs)
++      !/\S/.test(_serializedNode.textContent))
+   ) {
+     id = IGNORED_NODE;
+   } else {
+@@ -1041,15 +1892,31 @@ export function serializeNodeWithId(
+   if (id === IGNORED_NODE) {
+     return null; // slimDOM
+   }
++  if (slice) {
++    slice.seen.set(n, serializedNode);
++    if (
++      serializedNode.type === NodeType.Text &&
++      serializedNode.textContent !== (dom.textContent(n) || '') &&
++      !serializedNode.isStyle
++    )
++      slice.maskedText.add(n); // masked (style text is rewritten, not masked)
++  }
+ 
+   if (onSerialize) {
      onSerialize(n);
    }
    let recordChild = !skipChild;
@@ -535,12 +1305,19 @@ index 26c35212..fd1420b1 100644
 +  let isBlockedNode = false;
    if (serializedNode.type === NodeType.Element) {
 -    recordChild = recordChild && !serializedNode.needBlock;
+-    // this property was not needed in replay side
+-    delete serializedNode.needBlock;
 +    isBlockedNode = Boolean(serializedNode.needBlock);
 +    recordChild = recordChild && !isBlockedNode;
-     // this property was not needed in replay side
-     delete serializedNode.needBlock;
++    if (isBlockedNode && slice) slice.blocked.add(n);
++    // this property was not needed in replay side. Set to undefined, not deleted: JSON drops an undefined value
++    // (same output), while `delete` turned every element object into a slow dictionary, which also made every later
++    // JSON.stringify of the event ~30 % slower.
++    serializedNode.needBlock = undefined;
      const shadowRootEl = dom.shadowRoot(n);
-@@ -1072,14 +1269,19 @@ export function serializeNodeWithId(
+     if (shadowRootEl && isNativeShadowDom(shadowRootEl))
+       serializedNode.isShadowHost = true;
+@@ -1072,14 +1939,19 @@ export function serializeNodeWithId(
        mirror,
        blockClass,
        blockSelector,
@@ -561,7 +1338,45 @@ index 26c35212..fd1420b1 100644
        slimDOMOptions,
        dataURLOptions,
        inlineImages,
-@@ -1137,11 +1339,23 @@ export function serializeNodeWithId(
+@@ -1092,6 +1964,8 @@ export function serializeNodeWithId(
+       stylesheetLoadTimeout,
+       keepIframeSrcFn,
+       cssCaptured: false,
++      maskCache,
++      slice,
+     };
+ 
+     if (
+@@ -1108,24 +1982,12 @@ export function serializeNodeWithId(
+       ) {
+         bypassOptions.cssCaptured = true;
+       }
+-      for (const childN of Array.from(dom.childNodes(n))) {
+-        const serializedChildNode = serializeNodeWithId(childN, bypassOptions);
+-        if (serializedChildNode) {
+-          serializedNode.childNodes.push(serializedChildNode);
+-        }
+-      }
++      serializeChildList(n, serializedNode, false, bypassOptions);
+     }
+ 
+-    let shadowRootEl: ShadowRoot | null = null;
+-    if (isElement(n) && (shadowRootEl = dom.shadowRoot(n))) {
+-      for (const childN of Array.from(dom.childNodes(shadowRootEl))) {
+-        const serializedChildNode = serializeNodeWithId(childN, bypassOptions);
+-        if (serializedChildNode) {
+-          isNativeShadowDom(shadowRootEl) &&
+-            (serializedChildNode.isShadow = true);
+-          serializedNode.childNodes.push(serializedChildNode);
+-        }
+-      }
++    if (isElement(n) && dom.shadowRoot(n)) {
++      if (slice) slice.shadowRoots.add(dom.shadowRoot(n) as ShadowRoot);
++      serializeChildList(n, serializedNode, true, bypassOptions);
+     }
+   }
+ 
+@@ -1137,11 +1999,23 @@ export function serializeNodeWithId(
    if (
      serializedNode.type === NodeType.Element &&
      serializedNode.tagName === 'iframe' &&
@@ -586,7 +1401,7 @@ index 26c35212..fd1420b1 100644
          const iframeDoc = (n as HTMLIFrameElement).contentDocument;
          if (iframeDoc && onIframeLoad) {
            const serializedIframeNode = serializeNodeWithId(iframeDoc, {
-@@ -1149,14 +1363,19 @@ export function serializeNodeWithId(
+@@ -1149,14 +2023,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -607,7 +1422,16 @@ index 26c35212..fd1420b1 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1201,14 +1420,19 @@ export function serializeNodeWithId(
+@@ -1168,6 +2047,8 @@ export function serializeNodeWithId(
+             onStylesheetLoad,
+             stylesheetLoadTimeout,
+             keepIframeSrcFn,
++            // a later task than the pass that scheduled it: its own cache
++            maskCache: createMaskCache(),
+           });
+ 
+           if (serializedIframeNode) {
+@@ -1201,14 +2082,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -628,7 +1452,16 @@ index 26c35212..fd1420b1 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1243,12 +1467,18 @@ function snapshot(
+@@ -1220,6 +2106,8 @@ export function serializeNodeWithId(
+             onStylesheetLoad,
+             stylesheetLoadTimeout,
+             keepIframeSrcFn,
++            // a later task than the pass that scheduled it: its own cache
++            maskCache: createMaskCache(),
+           });
+ 
+           if (serializedLinkNode) {
+@@ -1243,12 +2131,18 @@ function snapshot(
      mirror?: Mirror;
      blockClass?: string | RegExp;
      blockSelector?: string | null;
@@ -647,7 +1480,15 @@ index 26c35212..fd1420b1 100644
      slimDOM?: 'all' | boolean | SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      inlineImages?: boolean;
-@@ -1272,14 +1502,20 @@ function snapshot(
+@@ -1266,20 +2160,28 @@ function snapshot(
+     ) => unknown;
+     stylesheetLoadTimeout?: number;
+     keepIframeSrcFn?: KeepIframeSrcFn;
++    /** Time-slice the pass (see {@link SerializeSlice}): the result is complete once `resumeSerializeSlice` says so. */
++    slice?: SerializeSlice;
+   },
+ ): serializedNodeWithId | null {
+   const {
      mirror = new Mirror(),
      blockClass = 'rr-block',
      blockSelector = null,
@@ -668,7 +1509,15 @@ index 26c35212..fd1420b1 100644
      slimDOM = false,
      dataURLOptions,
      preserveWhiteSpace,
-@@ -1309,6 +1545,7 @@ function snapshot(
+@@ -1289,6 +2191,7 @@ function snapshot(
+     onStylesheetLoad,
+     stylesheetLoadTimeout,
+     keepIframeSrcFn = () => false,
++    slice,
+   } = options || {};
+   const maskInputOptions: MaskInputOptions =
+     maskAllInputs === true
+@@ -1309,6 +2212,7 @@ function snapshot(
            textarea: true,
            select: true,
            password: true,
@@ -676,7 +1525,7 @@ index 26c35212..fd1420b1 100644
          }
        : maskAllInputs === false
        ? {
-@@ -1322,13 +1559,19 @@ function snapshot(
+@@ -1322,13 +2226,19 @@ function snapshot(
      mirror,
      blockClass,
      blockSelector,
@@ -696,6 +1545,15 @@ index 26c35212..fd1420b1 100644
      slimDOMOptions,
      dataURLOptions,
      inlineImages,
+@@ -1341,6 +2251,8 @@ function snapshot(
+     stylesheetLoadTimeout,
+     keepIframeSrcFn,
+     newlyAddedElement: false,
++    maskCache: createMaskCache(),
++    slice,
+   });
+ }
+ 
 diff --git a/packages/rrweb-snapshot/src/types.ts b/packages/rrweb-snapshot/src/types.ts
 index 83b50e26..e93e1332 100644
 --- a/packages/rrweb-snapshot/src/types.ts
@@ -722,7 +1580,7 @@ index 83b50e26..e93e1332 100644
  export type KeepIframeSrcFn = (src: string) => boolean;
  
 diff --git a/packages/rrweb-snapshot/src/utils.ts b/packages/rrweb-snapshot/src/utils.ts
-index 2f19e952..557f8687 100644
+index 2f19e952..b5401591 100644
 --- a/packages/rrweb-snapshot/src/utils.ts
 +++ b/packages/rrweb-snapshot/src/utils.ts
 @@ -264,6 +264,57 @@ export function createMirror(): Mirror {
@@ -864,8 +1722,111 @@ index 2f19e952..557f8687 100644
  export function toLowerCase<T extends string>(str: T): Lowercase<T> {
    return str.toLowerCase() as unknown as Lowercase<T>;
  }
+@@ -415,14 +522,99 @@ function extractOrigin(url: string): string {
+   return origin;
+ }
+ 
+-const URL_IN_CSS_REF = /url\((?:(')([^']*)'|(")(.*?)"|([^)]*))\)/gm;
+ const URL_PROTOCOL_MATCH = /^(?:[a-z+]+:)?\/\//i;
+ const URL_WWW_MATCH = /^www\..*/i;
+ const DATA_URI = /^(data:)([^,]*),(.*)/i;
+ const BLOB_URI = /^blob:/i;
++/**
++ * The first index at or after `from` where `test` holds, or -1. It remembers its last answer, so a scan
++ * whose `from` only grows reads each character once.
++ */
++function forwardFinder(s: string, test: (code: number) => boolean) {
++  let found = -2; // not searched yet
++  return (from: number): number => {
++    if (found === -1 || (found >= from && found !== -2)) return found;
++    for (let k = from; k < s.length; k++)
++      if (test(s.charCodeAt(k))) return (found = k);
++    return (found = -1);
++  };
++}
++
++const SINGLE_QUOTE = 39;
++const DOUBLE_QUOTE = 34;
++const CLOSE_PAREN = 41;
++const isLineTerminator = (c: number) =>
++  c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
++
++/**
++ * Calls `replace` for each `url(...)` in `cssText`, as `cssText.replace(/url\((?:(')([^']*)'|(")(.*?)"|([^)]*))\)/gm,
++ * replace)` would, with the same matches and groups, in linear time: that regular expression is quadratic on CSS
++ * with many unclosed `url(` (each one re-scans to the end).
++ */
++function replaceCssUrls(
++  cssText: string,
++  replace: (
++    origin: string,
++    quote1: string,
++    path1: string,
++    quote2: string,
++    path2: string,
++    path3: string,
++  ) => string,
++): string {
++  const nextSingleQuote = forwardFinder(cssText, (c) => c === SINGLE_QUOTE);
++  const nextCloseParen = forwardFinder(cssText, (c) => c === CLOSE_PAREN);
++  const nextLineTerminator = forwardFinder(cssText, isLineTerminator);
++  // `"` then `)`: the end of a double-quoted url (`.*?"` then `\)`)
++  let quoteParen = -2;
++  const nextQuoteParen = (from: number) => {
++    if (quoteParen === -1 || (quoteParen !== -2 && quoteParen >= from))
++      return quoteParen;
++    return (quoteParen = cssText.indexOf('")', from));
++  };
++  let out = '';
++  let last = 0;
++  let pos = 0;
++  for (;;) {
++    const i = cssText.indexOf('url(', pos);
++    if (i === -1) break;
++    const p = i + 4; // after `url(`
++    const c = cssText.charCodeAt(p);
++    let end = -1;
++    let groups: [string, string, string, string, string] = ['', '', '', '', ''];
++    if (c === SINGLE_QUOTE) {
++      // '([^']*)' then `)`
++      const q = nextSingleQuote(p + 1);
++      if (q !== -1 && cssText.charCodeAt(q + 1) === CLOSE_PAREN) {
++        end = q + 2;
++        groups = ["'", cssText.slice(p + 1, q), '', '', ''];
++      }
++    }
++    if (end === -1 && c === DOUBLE_QUOTE) {
++      // "(.*?)" then `)`: the first `")`, with no line terminator before it (`.` matches none)
++      const q = nextQuoteParen(p + 1);
++      const lt = nextLineTerminator(p + 1);
++      if (q !== -1 && (lt === -1 || lt > q)) {
++        end = q + 2;
++        groups = ['', '', '"', cssText.slice(p + 1, q), ''];
++      }
++    }
++    if (end === -1) {
++      // ([^)]*) then `)`; with no `)` left, no later `url(` can match either
++      const q = nextCloseParen(p);
++      if (q === -1) break;
++      end = q + 1;
++      groups = ['', '', '', '', cssText.slice(p, q)];
++    }
++    out += cssText.slice(last, i) + replace(cssText.slice(i, end), ...groups);
++    last = pos = end;
++  }
++  return out + cssText.slice(last);
++}
++
+ export function absolutifyURLs(cssText: string | null, href: string): string {
+-  return (cssText || '').replace(
+-    URL_IN_CSS_REF,
++  return replaceCssUrls(
++    cssText || '',
+     (
+       origin: string,
+       quote1: string,
 diff --git a/packages/rrweb/src/record/iframe-manager.ts b/packages/rrweb/src/record/iframe-manager.ts
-index edff63d7..361cd996 100644
+index edff63d7..ce2bcf4e 100644
 --- a/packages/rrweb/src/record/iframe-manager.ts
 +++ b/packages/rrweb/src/record/iframe-manager.ts
 @@ -34,6 +34,21 @@ export class IframeManager {
@@ -904,7 +1865,7 @@ index edff63d7..361cd996 100644
      this.mutationCb = options.mutationCb;
      this.wrappedEmit = options.wrappedEmit;
      this.stylesheetManager = options.stylesheetManager;
-@@ -57,7 +78,129 @@ export class IframeManager {
+@@ -57,7 +78,135 @@ export class IframeManager {
      }
    }
  
@@ -935,6 +1896,12 @@ index edff63d7..361cd996 100644
 +    }
 +    return false;
 +  }
++
++  /**
++   * P11: the cross-origin iframe whose forwarded event is being emitted right now. Its ids are in this recorder's
++   * id space for that iframe, not in the local mirror, so a recorder holding the event re-checks this iframe instead.
++   */
++  public emittingFrom: HTMLIFrameElement | null = null;
 +
 +  /**
 +   * Whether `doc` is the document of an iframe that is (now) blocked, attached to the recording or not. If so
@@ -1034,7 +2001,7 @@ index edff63d7..361cd996 100644
      this.iframes.set(iframeEl, true);
      if (iframeEl.contentWindow)
        this.crossOriginIframeMap.set(iframeEl.contentWindow, iframeEl);
-@@ -71,10 +214,27 @@ export class IframeManager {
+@@ -71,10 +220,27 @@ export class IframeManager {
      this.unloadListener = cb;
    }
  
@@ -1063,7 +2030,7 @@ index edff63d7..361cd996 100644
      this.mutationCb({
        adds: [
          {
-@@ -85,7 +245,14 @@ export class IframeManager {
+@@ -85,7 +251,14 @@ export class IframeManager {
        ],
        removes: [],
        texts: [],
@@ -1079,7 +2046,7 @@ index edff63d7..361cd996 100644
        isAttachIframe: true,
      });
  
-@@ -102,6 +269,7 @@ export class IframeManager {
+@@ -102,6 +275,7 @@ export class IframeManager {
          iframeEl.contentDocument.adoptedStyleSheets,
          this.mirror.getId(iframeEl.contentDocument),
        );
@@ -1087,7 +2054,7 @@ index edff63d7..361cd996 100644
    }
  
    public destroy() {
-@@ -158,6 +326,8 @@ export class IframeManager {
+@@ -158,17 +332,26 @@ export class IframeManager {
  
      const iframeEl = this.crossOriginIframeMap.get(message.source);
      if (!iframeEl) return;
@@ -1096,19 +2063,120 @@ index edff63d7..361cd996 100644
  
      const transformedEvent = this.transformCrossOriginEvent(
        iframeEl,
+       crossOriginMessageEvent.data.event,
+     );
+ 
+-    if (transformedEvent)
+-      this.wrappedEmit(
+-        transformedEvent,
+-        crossOriginMessageEvent.data.isCheckout,
+-      );
++    if (transformedEvent) {
++      const outer = this.emittingFrom;
++      this.emittingFrom = iframeEl;
++      try {
++        this.wrappedEmit(
++          transformedEvent,
++          crossOriginMessageEvent.data.isCheckout,
++        );
++      } finally {
++        this.emittingFrom = outer;
++      }
++    }
+   }
+ 
+   private transformCrossOriginEvent(
 diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
-index 2caa88aa..35ec5a6a 100644
+index 2caa88aa..04e42e39 100644
 --- a/packages/rrweb/src/record/index.ts
 +++ b/packages/rrweb/src/record/index.ts
-@@ -14,6 +14,7 @@ import {
+@@ -3,8 +3,23 @@ import {
+   slimDOMDefaults,
+   type MaskInputOptions,
+   createMirror,
++  createSerializeSlice,
++  resumeSerializeSlice,
++  revalidateSerialized,
++  currentRuleRoots,
++  isShadowRoot,
++  hasNonLocalSelectors,
++  hasStateSelectors,
++  resolveInputValue,
++  getInputType,
++  toLowerCase,
++  type SerializeSlice,
+ } from 'rrweb-snapshot';
+-import { initObservers, mutationBuffers } from './observer';
++import {
++  initObservers,
++  mutationBuffers,
++  setNewBuffersLocked,
++} from './observer';
+ import {
+   on,
+   getWindowWidth,
+@@ -14,7 +29,9 @@ import {
    hasShadowRoot,
    isSerializedIframe,
    isSerializedStylesheet,
 +  isIframeBlocked,
    nowTimestamp,
++  isBlockedForRecord,
  } from '../utils';
  import type { recordOptions } from '../types';
-@@ -72,15 +73,21 @@ function record<T = eventWithTime>(
+ import {
+@@ -25,16 +42,19 @@ import {
+   IncrementalSource,
+   type listenerHandler,
+   type mutationCallbackParam,
++  type mutationData,
+   type scrollCallback,
+   type canvasMutationParam,
+   type adoptedStyleSheetParam,
+ } from '@rrweb/types';
+ import type { CrossOriginIframeMessageEventContent } from '../types';
+ import { IframeManager } from './iframe-manager';
++import { yieldToPage } from './yield';
+ import { ShadowDomManager } from './shadow-dom-manager';
+ import { CanvasManager } from './observers/canvas/canvas-manager';
+ import { StylesheetManager } from './stylesheet-manager';
+ import ProcessedNodeManager from './processed-node-manager';
++import { MutationStormManager } from './mutation-storm';
+ import {
+   callbackWrapper,
+   registerErrorHandler,
+@@ -45,6 +65,30 @@ import dom from '@rrweb/utils';
+ let wrappedEmit!: (e: eventWithoutTime, isCheckout?: boolean) => void;
+ 
+ let takeFullSnapshot!: (isCheckout?: boolean) => void;
++// P11: an event held while a sliced snapshot is in progress, with the iframe document whose observers emitted it
++type HeldEvent = {
++  r: eventWithoutTime;
++  isCheckout?: boolean;
++  /** The iframe document whose observers emitted it (re-gated at release). */
++  doc: Document | null;
++  /** The cross-origin iframe that forwarded it (re-checked at release; its ids are not local). */
++  frame: HTMLIFrameElement | null;
++  /** For a stylesheet edit: the sheet's owner, if the pass had not reached it yet. */
++  owner: Node | null;
++  /** For an iframe attach: the document it serialized (a navigation since makes it stale). */
++  attachDoc: Document | null;
++};
++type SlicedPass = {
++  slice: SerializeSlice;
++  /** Events are held from the pass's Meta until its FullSnapshot is emitted. */
++  holding: boolean;
++  held: HeldEvent[];
++  complete: () => void;
++};
++
++// P11: completes a time-sliced snapshot in progress at once (recording stops)
++let completeSlicedSnapshot: () => void = () => undefined;
++
+ let canvasManager!: CanvasManager;
+ let recording = false;
+ 
+@@ -72,15 +116,21 @@ function record<T = eventWithTime>(
      checkoutEveryNth,
      blockClass = 'rr-block',
      blockSelector = null,
@@ -1130,7 +2198,17 @@ index 2caa88aa..35ec5a6a 100644
      maskTextFn,
      hooks,
      packFn,
-@@ -156,6 +163,7 @@ function record<T = eventWithTime>(
+@@ -100,6 +150,9 @@ function record<T = eventWithTime>(
+     keepIframeSrcFn = () => false,
+     ignoreCSSAttributes = new Set([]),
+     errorHandler,
++    mutationStorm,
++    sliceSnapshot,
++    sliceMutations,
+   } = options;
+ 
+   registerErrorHandler(errorHandler);
+@@ -156,6 +209,7 @@ function record<T = eventWithTime>(
            textarea: true,
            select: true,
            password: true,
@@ -1138,7 +2216,42 @@ index 2caa88aa..35ec5a6a 100644
          }
        : _maskInputOptions !== undefined
        ? _maskInputOptions
-@@ -276,17 +284,26 @@ function record<T = eventWithTime>(
+@@ -183,7 +237,34 @@ function record<T = eventWithTime>(
+     }
+     return e as unknown as T;
+   };
++  // P11: the time-sliced snapshot in progress. It refuses checkouts from its start until it has fully settled
++  // (FullSnapshot emitted, buffers unlocked, held events delivered), so no other pass ever owns the buffers meanwhile.
++  let pass: SlicedPass | null = null;
++  let stopping = false;
++  let stopped = false;
++  // A pass failed before its FullSnapshot was emitted: the mirror holds ids the replay never got, so incrementals are
++  // dropped until a FullSnapshot is emitted again. One checkout is retried at once; after that, the next one asked for.
++  let awaitingBaseline = false;
++  let failedPasses = 0;
++  // the iframe document whose observers are emitting right now (see `gate`), so a held event can be re-gated
++  let emittingDoc: Document | null = null;
++
+   wrappedEmit = (r: eventWithoutTime, isCheckout?: boolean) => {
++    if (pass && pass.holding) {
++      // nothing may come between the snapshot's Meta and its FullSnapshot; re-checked and re-stamped when released
++      pass.held.push({
++        r,
++        isCheckout,
++        doc: emittingDoc,
++        frame: iframeManager.emittingFrom,
++        owner: unreachedStylesheetOwner(r, pass.slice),
++        attachDoc: attachedDocument(r),
++      });
++      return;
++    }
++    if (r.type === EventType.FullSnapshot) awaitingBaseline = false;
++    else if (awaitingBaseline && r.type === EventType.IncrementalSnapshot)
++      return; // it would name nodes of a baseline the replay never got
+     const e = r as eventWithTime;
+     e.timestamp = nowTimestamp();
+     if (
+@@ -276,17 +357,26 @@ function record<T = eventWithTime>(
        },
      });
  
@@ -1168,7 +2281,25 @@ index 2caa88aa..35ec5a6a 100644
    });
  
    /**
-@@ -316,18 +333,25 @@ function record<T = eventWithTime>(
+@@ -303,6 +393,10 @@ function record<T = eventWithTime>(
+   }
+ 
+   const processedNodeManager = new ProcessedNodeManager();
++  const mutationStormManager = new MutationStormManager(
++    mutationStorm,
++    sliceMutations ? sliceMutations.budgetMs ?? 30 : null,
++  );
+ 
+   canvasManager = new CanvasManager({
+     recordCanvas,
+@@ -310,24 +404,32 @@ function record<T = eventWithTime>(
+     win: window,
+     blockClass,
+     blockSelector,
++    unblockSelector,
+     mirror,
+     sampling: sampling.canvas,
+     dataURLOptions,
    });
  
    const shadowDomManager = new ShadowDomManager({
@@ -1194,7 +2325,88 @@ index 2caa88aa..35ec5a6a 100644
        recordCanvas,
        inlineImages,
        sampling,
-@@ -368,12 +392,18 @@ function record<T = eventWithTime>(
+@@ -337,25 +439,60 @@ function record<T = eventWithTime>(
+       canvasManager,
+       keepIframeSrcFn,
+       processedNodeManager,
++      mutationStormManager,
+     },
+     mirror,
+   });
+ 
++  const nonLocalSelectors = hasNonLocalSelectors([
++    maskTextSelector,
++    unmaskTextSelector,
++    blockSelector,
++    unblockSelector,
++    unmaskInputSelector,
++  ]);
++  const stateSelectors = hasStateSelectors([
++    maskTextSelector,
++    unmaskTextSelector,
++    blockSelector,
++    unblockSelector,
++    unmaskInputSelector,
++  ]);
++  const sliceBudgetMs = sliceSnapshot ? sliceSnapshot.budgetMs ?? 30 : 0;
++  const sliceMaxMs = sliceSnapshot ? sliceSnapshot.maxDurationMs ?? 2000 : 0;
++  const clock = () =>
++    typeof performance !== 'undefined' ? performance.now() : Date.now();
++
+   takeFullSnapshot = (isCheckout = false) => {
+     if (!recordDOM) {
+       return;
+     }
+-    wrappedEmit(
+-      {
+-        type: EventType.Meta,
+-        data: {
+-          href: window.location.href,
+-          width: getWindowWidth(),
+-          height: getWindowHeight(),
++    // one at a time: the snapshot in progress is at least as recent as what asked for another; none while stopping
++    if (pass || stopping) return;
++    const emitMeta = () =>
++      wrappedEmit(
++        {
++          type: EventType.Meta,
++          data: {
++            href: window.location.href,
++            width: getWindowWidth(),
++            height: getWindowHeight(),
++          },
+         },
+-      },
+-      isCheckout,
+-    );
++        isCheckout,
++      );
++    // P11: a sliced pass emits its Meta when it ends, right before its FullSnapshot, so the two are never apart: a
++    // consumer that starts a segment on a checkout's Meta never holds a Meta without its FullSnapshot
++    if (!sliceSnapshot) emitMeta();
++
++    // P12: a synchronous checkout covers everything pending, so the buffers are locked and their sliced work dropped
++    // before the shadow observers are reset: stopping one flushes its buffer, which must not emit (an emit could
++    // even start a nested checkout, with `checkoutEveryNth`).
++    if (!sliceSnapshot)
++      mutationBuffers.forEach((buf) => {
++        buf.lock();
++        buf.discardSlicedWork();
++      });
+ 
+     // When we take a full snapshot, old tracked StyleSheets need to be removed.
+     stylesheetManager.reset();
+@@ -364,16 +501,27 @@ function record<T = eventWithTime>(
+ 
+     canvasManager.lock();
+     mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
+-    const node = snapshot(document, {
++    // a batch dropped for a storm (P9) is superseded by this snapshot of the live DOM, whichever checkout it is
++    mutationBuffers.forEach((buf) => buf.dropStorm());
++
++    const snapshotOptions = (
++      slice?: SerializeSlice,
++    ): NonNullable<Parameters<typeof snapshot>[1]> => ({
        mirror,
        blockClass,
        blockSelector,
@@ -1213,7 +2425,7 @@ index 2caa88aa..35ec5a6a 100644
        slimDOM: slimDOMOptions,
        dataURLOptions,
        recordCanvas,
-@@ -391,8 +421,9 @@ function record<T = eventWithTime>(
+@@ -391,49 +539,479 @@ function record<T = eventWithTime>(
          }
        },
        onIframeLoad: (iframe, childSn) => {
@@ -1225,7 +2437,467 @@ index 2caa88aa..35ec5a6a 100644
        },
        onStylesheetLoad: (linkEl, childSn) => {
          stylesheetManager.attachLinkElement(linkEl, childSn);
-@@ -429,11 +460,21 @@ function record<T = eventWithTime>(
+       },
+       keepIframeSrcFn,
++      slice,
+     });
+ 
+-    if (!node) {
+-      return console.warn('Failed to snapshot the document');
++    if (!sliceSnapshot) {
++      const node = snapshot(document, snapshotOptions());
++      if (!node) {
++        return console.warn('Failed to snapshot the document');
++      }
++      wrappedEmit(
++        {
++          type: EventType.FullSnapshot,
++          data: {
++            node,
++            initialOffset: getWindowScroll(window),
++          },
++        },
++        isCheckout,
++      );
++      canvasManager.unlock();
++      mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
++
++      // Some old browsers don't support adoptedStyleSheets.
++      if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
++        stylesheetManager.adoptStyleSheets(
++          document.adoptedStyleSheets,
++          mirror.getId(document),
++        );
++      return;
+     }
+ 
+-    wrappedEmit(
+-      {
+-        type: EventType.FullSnapshot,
+-        data: {
+-          node,
+-          initialOffset: getWindowScroll(window),
+-        },
++    // P11: the pass stops when the slice's budget is spent (checked every 64 nodes; sticky, so every level of the
++    // recursion stops), unless it must complete now
++    let completeNow = false;
++    let over = false;
++    let calls = 0;
++    let deadline = clock() + sliceBudgetMs;
++    const slice = createSerializeSlice(
++      () => {
++        if (completeNow) return false;
++        if (over) return true;
++        if ((++calls & 63) === 0 && clock() >= deadline) over = true;
++        return over;
++      },
++      (n) => {
++        for (const buf of mutationBuffers) if (buf.holdsAdded(n)) return true;
++        return false;
+       },
+-      isCheckout,
+     );
+-    canvasManager.unlock();
+-    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
+-
+-    // Some old browsers don't support adoptedStyleSheets.
+-    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
+-      stylesheetManager.adoptStyleSheets(
+-        document.adoptedStyleSheets,
+-        mirror.getId(document),
++    let published = false;
++    let finishing = false;
++    let node: ReturnType<typeof snapshot> = null;
++    const state: SlicedPass = {
++      slice,
++      holding: true,
++      held: [],
++      complete: () => {
++        // single entry: a stop called from the sink while the pass delivers does not deliver again
++        if (pass !== state || finishing) return;
++        completeNow = true;
++        run(() => {
++          // records not delivered yet first: a node added meanwhile is then left to its mutation (`holdsAdded`),
++          // as when its record is delivered before a normal slice, instead of being serialized and added again
++          mutationBuffers.forEach((buf) => buf.drainRecords());
++          resumeSerializeSlice(slice);
++          finish();
++        });
++      },
++    };
++
++    // Releases everything the pass holds, whatever happened. Each step on its own, so one failure stops no other.
++    // (Ownership is kept until `settle`: checkouts stay refused while what was held is delivered.)
++    let released = false;
++    const cleanup = () => {
++      if (released) return;
++      released = true;
++      state.holding = false;
++      state.held = [];
++      setNewBuffersLocked(false);
++      const attempt = (fn: () => void) => {
++        try {
++          fn();
++        } catch (e) {
++          console.warn(e);
++        }
++      };
++      attempt(() => canvasManager.unlock());
++      // a storm (P9) in what the pass held is not emitted: a checkout replaces it once the pass has settled
++      mutationBuffers.forEach((buf) => attempt(() => buf.unlock(true)));
++    };
++    const settle = () => {
++      cleanup();
++      if (pass === state) pass = null;
++      // the first stormed buffer takes the checkout (P9), which drops every stormed batch
++      if (!stopping)
++        for (const buf of mutationBuffers)
++          if (buf.isStormed()) {
++            buf.emit();
++            break;
++          }
++    };
++    // A failure before the FullSnapshot is emitted leaves no baseline: whatever is held names nodes the replay never
++    // got, so it goes. The next checkout makes a baseline again.
++    // Returns whether a retry was scheduled.
++    const run = (fn: () => void): boolean => {
++      try {
++        fn();
++        return false;
++      } catch (e) {
++        let retrying = false;
++        if (!published) {
++          state.held = [];
++          mutationBuffers.forEach((buf) => buf.discardPending());
++          awaitingBaseline = true;
++          if (++failedPasses === 1 && !stopping) {
++            retrying = true;
++            setTimeout(
++              callbackWrapper(() => takeFullSnapshot(true)),
++              0,
++            );
++          }
++        }
++        settle();
++        // In the first slice, synchronous with whoever asked: when a retry is scheduled, the failure is reported
++        // without being thrown, so recording starts (observers, stop handler) and the retry makes its baseline
++        if (retrying && firstSlice) {
++          console.warn(e);
++          return true;
++        }
++        throw e;
++      }
++    };
++    let firstSlice = true;
++
++    const finish = () => {
++      finishing = true;
++      // changes made in the task that completes the pass (e.g. right before stop) are not delivered yet
++      mutationBuffers.forEach((buf) => buf.drainRecords());
++      if (node) {
++        // Option (b) of #484: mask and block, as of emission, whatever may have changed while the pass ran
++        const targets = new Set<Node>();
++        const parents = new Set<Node>();
++        let changed = false;
++        for (const buf of mutationBuffers) {
++          for (const t of buf.changedTargets()) targets.add(t);
++          for (const t of buf.changedParents()) parents.add(t);
++          changed = changed || buf.changedWhileLocked();
++        }
++        const roots: Node[] = Array.from(targets);
++        // A rule that follows browser state, or DOM elsewhere than the changed nodes, is applied where it matches now
++        // (not the whole page: see `currentRuleRoots`)
++        if (stateSelectors || (nonLocalSelectors && changed))
++          roots.push(
++            ...currentRuleRoots(document, slice.shadowRoots, {
++              blockClass,
++              blockSelector,
++              maskTextClass,
++              maskTextSelector,
++              maskAllText,
++              unmaskInputSelector,
++            }),
++          );
++        // A `maskAttributeFn` may read below its element (its children, its text): the ancestors of each change have
++        // their attributes re-checked
++        const attributeRoots = new Set<Node>();
++        if (maskAttributeFn)
++          for (const t of [...targets, ...parents])
++            for (
++              let a: Node | null = t;
++              a && !attributeRoots.has(a);
++              a = dom.parentNode(a) ?? (isShadowRoot(a) ? dom.host(a) : null)
++            )
++              attributeRoots.add(a);
++        revalidateSerialized(
++          roots,
++          slice,
++          revalidateOptions(document),
++          attributeRoots,
++        );
++        mutationBuffers.forEach((buf) => buf.remaskHeld());
++      }
++      state.holding = false;
++      const held = state.held;
++      state.held = [];
++      if (!node) {
++        published = true; // nothing to wait for: deliver what was held, as a synchronous failure would
++        cleanup();
++        releaseHeld(held, false, slice);
++        settle();
++        return console.warn('Failed to snapshot the document');
++      }
++      emitMeta(); // as of now, as the snapshot is
++      wrappedEmit(
++        {
++          type: EventType.FullSnapshot,
++          data: {
++            node,
++            initialOffset: getWindowScroll(window),
++          },
++        },
++        isCheckout,
+       );
++      published = true; // only once the sink took it: until then, a failure discards what depends on it
++      failedPasses = 0;
++      if (stopped) return settle(); // the sink stopped the recording: nothing more goes out
++      // an iframe attached during the pass is attached before its own buffer emits what changed in it since
++      releaseHeld(held, true, slice);
++      cleanup(); // unlocks: the mutations held while the pass ran are emitted now
++      releaseHeld(held, false, slice);
++
++      // Some old browsers don't support adoptedStyleSheets.
++      if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
++        stylesheetManager.adoptStyleSheets(
++          document.adoptedStyleSheets,
++          mirror.getId(document),
++        );
++      settle();
++    };
++
++    pass = state;
++    setNewBuffersLocked(true);
++    const started = clock();
++    run(() => {
++      node = snapshot(document, snapshotOptions(slice));
++      if (!node || slice.pending.length === 0) finish();
++    });
++    firstSlice = false;
++    if (pass !== state) return;
++
++    const step = callbackWrapper(() => {
++      if (pass !== state) return; // completed meanwhile (recording stopped)
++      if (clock() - started >= sliceMaxMs) return state.complete();
++      over = false;
++      deadline = clock() + sliceBudgetMs;
++      run(() => {
++        if (resumeSerializeSlice(slice)) finish();
++        else yieldToPage(step);
++      });
++    });
++    yieldToPage(step);
++  };
++  completeSlicedSnapshot = () => pass?.complete();
++
++  /**
++   * P11: the owner node of the stylesheet a held edit is about, if the pass had not reached it when the edit was made.
++   * When the pass then serializes it with its rules (`_cssText`), the edit is in the snapshot, and replaying it too
++   * would apply it twice (and shift the indexes of later edits). Whether it was is known only at release: a sheet that
++   * is not inlined (`inlineStylesheet: false`, a cross-origin sheet) keeps its edits.
++   */
++  const unreachedStylesheetOwner = (
++    r: eventWithoutTime,
++    slice: SerializeSlice,
++  ): Node | null => {
++    if (r.type !== EventType.IncrementalSnapshot) return null;
++    const d = r.data as { source: IncrementalSource; id?: number };
++    if (
++      d.source !== IncrementalSource.StyleSheetRule &&
++      d.source !== IncrementalSource.StyleDeclaration
++    )
++      return null;
++    if (d.id === undefined || d.id === -1) return null;
++    const owner = mirror.getNode(d.id);
++    return owner && !slice.seen.has(owner) ? owner : null;
++  };
++  /** P11: the document an iframe attach serialized: its iframe's document at the moment the attach is emitted. */
++  const attachedDocument = (r: eventWithoutTime): Document | null => {
++    if (r.type !== EventType.IncrementalSnapshot) return null;
++    const d = r.data as {
++      source: IncrementalSource;
++      isAttachIframe?: boolean;
++      adds?: Array<{ parentId: number }>;
++    };
++    if (d.source !== IncrementalSource.Mutation || !d.isAttachIframe)
++      return null;
++    const iframeEl = mirror.getNode(
++      d.adds?.[0]?.parentId ?? -1,
++    ) as HTMLIFrameElement | null;
++    try {
++      return iframeEl?.contentDocument ?? null;
++    } catch {
++      return null; // navigated cross-origin
++    }
+   };
+ 
++  const capturedBySnapshot = (owner: Node | null, slice: SerializeSlice) => {
++    if (!owner || !slice.seen.has(owner)) return false;
++    // the object in the snapshot (a stylesheet load replaces the mirror's entry, not what was emitted)
++    const meta = slice.seen.get(owner) as {
++      attributes?: Record<string, unknown>;
++    } | null;
++    return typeof meta?.attributes?._cssText === 'string';
++  };
++
++  const revalidateOptions = (doc: Document) => ({
++    doc,
++    mirror,
++    blockClass,
++    blockSelector,
++    unblockSelector,
++    unmaskInputSelector,
++    maskTextClass,
++    maskTextSelector,
++    unmaskTextClass,
++    unmaskTextSelector,
++    maskAllText,
++    inlineStylesheet,
++    maskInputOptions,
++    maskTextFn,
++    maskInputFn,
++    maskAttributeFn,
++    slimDOMOptions,
++  });
++
++  const blockedNow = (id: number | undefined) => {
++    if (id === undefined) return false;
++    const n = mirror.getNode(id);
++    return (
++      !n ||
++      isBlockedForRecord(n, blockClass, blockSelector, unblockSelector, true)
++    );
++  };
++
++  /**
++   * P11: deliver the events held during a pass (`attaches`: only the iframe attaches; else all the others), each
++   * checked against the page as it is now, as it would have been had it been emitted now: an event of an iframe
++   * document blocked since is dropped (the gate), an iframe attach whose iframe is blocked or gone is dropped and the
++   * iframe released, an event about a node now blocked is dropped, and an input value is masked if its rule says so
++   * now (only tightens).
++   */
++  const releaseHeld = (
++    held: HeldEvent[],
++    attaches: boolean,
++    slice: SerializeSlice,
++  ) => {
++    for (const { r, isCheckout, doc, frame, owner, attachDoc } of held) {
++      if (stopped) return;
++      const d =
++        r.type === EventType.IncrementalSnapshot
++          ? (r.data as Record<string, unknown> & { source: IncrementalSource })
++          : null;
++      // An attach of a local iframe goes before the changes its buffer held. A cross-origin iframe's events (`frame`)
++      // all go in arrival order: its attach is its FullSnapshot, and an event held before it belongs to the one before.
++      const attach =
++        !!d &&
++        d.source === IncrementalSource.Mutation &&
++        !!d.isAttachIframe &&
++        !frame;
++      if (attach !== attaches) continue;
++      if (doc && iframeManager.isDocBlocked(doc)) continue;
++      if (capturedBySnapshot(owner, slice)) continue;
++      if (frame) {
++        // forwarded from a cross-origin iframe: its ids are not local; the iframe is what is re-checked
++        if (!frame.isConnected || iframeManager.isBlocked(frame)) continue;
++        wrappedEmit(r, isCheckout);
++        continue;
++      }
++      if (attach) {
++        const adds = d.adds as Array<{ parentId: number }>;
++        const iframeEl = mirror.getNode(
++          adds[0]?.parentId ?? -1,
++        ) as HTMLIFrameElement | null;
++        if (!iframeEl) continue;
++        // The iframe navigated since: the attach serialized a document that is gone. It is dropped, and nothing is
++        // detached: the iframe's new document attaches (and is observed) on its own load.
++        if (!attachDoc || iframeEl.contentDocument !== attachDoc) continue;
++        if (
++          !iframeEl.isConnected ||
++          iframeManager.isBlocked(iframeEl) ||
++          blockedNow(adds[0].parentId)
++        ) {
++          iframeManager.detachIframe(iframeEl);
++          continue;
++        }
++        // its document was serialized at attach, before what changed in it since: re-check all of it as it is now
++        revalidateSerialized(
++          [attachDoc],
++          {
++            seen: {
++              has: (n: Node) => mirror.hasNode(n),
++              get: (n: Node) => mirror.getMeta(n),
++            },
++            blocked: new Set(),
++          },
++          revalidateOptions(attachDoc),
++        );
++      } else if (d) {
++        if (d.source === IncrementalSource.Mutation) {
++          // made by a manager while the pass held events (e.g. a stylesheet load: its link's attributes): each part
++          // is about its own node, re-checked as for any other event
++          const m = d as unknown as mutationData;
++          m.attributes = m.attributes.filter((a) => !blockedNow(a.id));
++          m.texts = m.texts.filter((t) => !blockedNow(t.id));
++          m.adds = m.adds.filter((a) => !blockedNow(a.parentId));
++          if (
++            !m.attributes.length &&
++            !m.texts.length &&
++            !m.adds.length &&
++            !m.removes.length
++          )
++            continue;
++        }
++        if (blockedNow(d.id as number | undefined)) continue;
++        if (Array.isArray(d.positions)) {
++          d.positions = (d.positions as Array<{ id: number }>).filter(
++            (p) => !blockedNow(p.id),
++          );
++          if ((d.positions as unknown[]).length === 0) continue;
++        }
++        if (
++          Array.isArray(d.ranges) &&
++          (d.ranges as Array<{ start: number; end: number }>).some(
++            (x) => blockedNow(x.start) || blockedNow(x.end),
++          )
++        )
++          continue;
++        if (
++          d.source === IncrementalSource.Input &&
++          typeof d.text === 'string'
++        ) {
++          const el = mirror.getNode(d.id as number) as HTMLElement | null;
++          if (el) {
++            const masked = resolveInputValue({
++              element: el,
++              type: getInputType(el),
++              tagName: toLowerCase(el.tagName),
++              value: d.text,
++              maskInputOptions,
++              maskInputFn,
++              unmaskInputSelector,
++            });
++            if (masked !== d.text) d.text = masked;
++          }
++        }
++      }
++      wrappedEmit(r, isCheckout);
++    }
++  };
++  mutationStormManager.bind(takeFullSnapshot, (doc) =>
++    iframeManager.isDocBlocked(doc),
++  );
++
+   try {
      const handlers: listenerHandler[] = [];
  
      const observe = (doc: Document) => {
@@ -1236,7 +2908,13 @@ index 2caa88aa..35ec5a6a 100644
 +        <A extends unknown[]>(fn: (...args: A) => void) =>
 +        (...args: A) => {
 +          if (iframeManager.isDocBlocked(doc)) return;
-+          fn(...args);
++          const outer = emittingDoc;
++          emittingDoc = doc; // P11: an event held during a pass passes this gate again when it is released
++          try {
++            fn(...args);
++          } finally {
++            emittingDoc = outer;
++          }
 +        };
 +      const emit = gate(wrappedEmit);
        return callbackWrapper(initObservers)(
@@ -1249,7 +2927,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source,
-@@ -441,16 +482,16 @@ function record<T = eventWithTime>(
+@@ -441,16 +1019,16 @@ function record<T = eventWithTime>(
                },
              }),
            mouseInteractionCb: (d) =>
@@ -1269,7 +2947,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.ViewportResize,
-@@ -458,7 +499,7 @@ function record<T = eventWithTime>(
+@@ -458,7 +1036,7 @@ function record<T = eventWithTime>(
                },
              }),
            inputCb: (v) =>
@@ -1278,7 +2956,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Input,
-@@ -466,7 +507,7 @@ function record<T = eventWithTime>(
+@@ -466,7 +1044,7 @@ function record<T = eventWithTime>(
                },
              }),
            mediaInteractionCb: (p) =>
@@ -1287,7 +2965,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.MediaInteraction,
-@@ -474,7 +515,7 @@ function record<T = eventWithTime>(
+@@ -474,7 +1052,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleSheetRuleCb: (r) =>
@@ -1296,7 +2974,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleSheetRule,
-@@ -482,7 +523,7 @@ function record<T = eventWithTime>(
+@@ -482,7 +1060,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleDeclarationCb: (r) =>
@@ -1305,7 +2983,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleDeclaration,
-@@ -491,7 +532,7 @@ function record<T = eventWithTime>(
+@@ -491,7 +1069,7 @@ function record<T = eventWithTime>(
              }),
            canvasMutationCb: wrappedCanvasMutationEmit,
            fontCb: (p) =>
@@ -1314,7 +2992,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Font,
-@@ -499,7 +540,7 @@ function record<T = eventWithTime>(
+@@ -499,7 +1077,7 @@ function record<T = eventWithTime>(
                },
              }),
            selectionCb: (p) => {
@@ -1323,7 +3001,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Selection,
-@@ -508,7 +549,7 @@ function record<T = eventWithTime>(
+@@ -508,7 +1086,7 @@ function record<T = eventWithTime>(
              });
            },
            customElementCb: (c) => {
@@ -1332,7 +3010,7 @@ index 2caa88aa..35ec5a6a 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.CustomElement,
-@@ -521,6 +562,9 @@ function record<T = eventWithTime>(
+@@ -521,6 +1099,9 @@ function record<T = eventWithTime>(
            ignoreSelector,
            maskTextClass,
            maskTextSelector,
@@ -1342,7 +3020,7 @@ index 2caa88aa..35ec5a6a 100644
            maskInputOptions,
            inlineStylesheet,
            sampling,
-@@ -531,9 +575,12 @@ function record<T = eventWithTime>(
+@@ -531,9 +1112,12 @@ function record<T = eventWithTime>(
            collectFonts,
            doc,
            maskInputFn,
@@ -1355,7 +3033,15 @@ index 2caa88aa..35ec5a6a 100644
            slimDOMOptions,
            dataURLOptions,
            mirror,
-@@ -550,7 +597,7 @@ function record<T = eventWithTime>(
+@@ -541,6 +1125,7 @@ function record<T = eventWithTime>(
+           stylesheetManager,
+           shadowDomManager,
+           processedNodeManager,
++          mutationStormManager,
+           canvasManager,
+           ignoreCSSAttributes,
+           plugins:
+@@ -550,7 +1135,7 @@ function record<T = eventWithTime>(
                  observer: p.observer!,
                  options: p.options,
                  callback: (payload: object) =>
@@ -1364,11 +3050,181 @@ index 2caa88aa..35ec5a6a 100644
                      type: EventType.Plugin,
                      data: {
                        plugin: p.name,
+@@ -566,6 +1151,8 @@ function record<T = eventWithTime>(
+     // Observers of same-origin iframe documents, stopped when the document unloads.
+     const iframeObservers = new Map<Document, listenerHandler>();
+     iframeManager.addLoadListener((iframeEl) => {
++      // an iframe serialized by the last emit at stop can load after it: nothing would stop that observer
++      if (stopping) return;
+       try {
+         const doc = iframeEl.contentDocument!;
+         // Iframes are attached again on every full snapshot, but each document needs to be observed only once.
+@@ -617,6 +1204,12 @@ function record<T = eventWithTime>(
+       );
+     }
+     return () => {
++      stopping = true; // no checkout from here on, not even one asked for while the pass below is delivered
++      try {
++        completeSlicedSnapshot(); // a snapshot in progress is emitted whole before the observers go
++      } catch (e) {
++        console.warn(e); // the observers go all the same
++      }
+       [...handlers, ...iframeObservers.values()].forEach((handler) => {
+         try {
+           handler();
+@@ -637,6 +1230,7 @@ function record<T = eventWithTime>(
+         }
+       });
+       iframeObservers.clear();
++      stopped = true;
+       iframeManager.destroy();
+       processedNodeManager.destroy();
+       shadowDomManager.reset();
+@@ -672,7 +1266,16 @@ record.addAnnotation = (annotation: annotationData) => {
+ 
+ record.freezePage = () => {
+   canvasManager.freeze();
+-  mutationBuffers.forEach((buf) => buf.freeze());
++  // every buffer is frozen even if one fails (P12: a buffer emits a batch in progress first); the first error after
++  const failures: unknown[] = [];
++  mutationBuffers.forEach((buf) => {
++    try {
++      buf.freeze();
++    } catch (error: unknown) {
++      failures.push(error);
++    }
++  });
++  if (failures.length) throw failures[0];
+ };
+ 
+ record.takeFullSnapshot = (isCheckout?: boolean) => {
+diff --git a/packages/rrweb/src/record/mutation-storm.ts b/packages/rrweb/src/record/mutation-storm.ts
+new file mode 100644
+index 00000000..2d6e16bd
+--- /dev/null
++++ b/packages/rrweb/src/record/mutation-storm.ts
+@@ -0,0 +1,116 @@
++import type { MutationStormOptions } from '../types';
++
++/**
++ * Bugsee (P9): bounds what a mutation storm costs the page. One per recording, shared by every mutation buffer
++ * (document, shadow roots, same-origin iframes). Off unless `record({ mutationStorm })` is given.
++ *
++ * Storm snapshot: a batch that adds about as many nodes as the page will hold afterwards is cheaper to record as a fresh
++ * full snapshot (a checkout) than as a mutation: a snapshot node costs ~0.73x the time and ~0.67x the bytes of an added
++ * node (#477, #481). The buffer drops the batch before serializing anything and asks for one checkout, which reads the
++ * live DOM through the same serializer and masking as every snapshot, so the replay is exact by construction.
++ *
++ * Coalescing: while nodes are being added faster than `nodesPerSecond`, a buffer emits once per `windowMs` instead of
++ * once per observer callback. Nodes added and removed within one window are never serialized. The first callback of a
++ * burst is emitted at once (the rate is measured BEFORE it), so a single large change keeps its exact timing.
++ */
++export class MutationStormManager {
++  public readonly snapshotRatio: number;
++  public readonly snapshotMinNodes: number;
++  public readonly coalesceNodesPerSecond: number;
++  public readonly coalesceWindowMs: number;
++  private readonly snapshotMinIntervalMs: number;
++  private readonly snapshotEnabled: boolean;
++  private readonly coalesceEnabled: boolean;
++  private lastStormSnapshotAt = -Infinity;
++  private takeFullSnapshot: ((isCheckout?: boolean) => void) | null = null;
++  private isDocBlocked: (doc: Document) => boolean = () => false;
++  /** P12: the main-thread time one mutation emit may take before it emits what it has and yields (null: no limit). */
++  public readonly emitBudgetMs: number | null;
++
++  constructor(
++    options: MutationStormOptions | undefined,
++    emitBudgetMs: number | null = null,
++  ) {
++    this.emitBudgetMs = emitBudgetMs;
++    const snapshot = options ? options.snapshot ?? {} : false;
++    const coalesce = options ? options.coalesce ?? {} : false;
++    this.snapshotEnabled = snapshot !== false;
++    this.coalesceEnabled = coalesce !== false;
++    const s = snapshot || {};
++    const c = coalesce || {};
++    this.snapshotRatio = s.ratio ?? 0.75;
++    // Infinity when off: a buffer then never even reads the mirror size
++    this.snapshotMinNodes = this.snapshotEnabled
++      ? s.minNodes ?? 5000
++      : Infinity;
++    this.snapshotMinIntervalMs = s.minIntervalMs ?? 5000;
++    this.coalesceNodesPerSecond = c.nodesPerSecond ?? 10000;
++    this.coalesceWindowMs = c.windowMs ?? 150;
++  }
++
++  /** Wired by `record()` once its `takeFullSnapshot` and iframe manager exist. */
++  public bind(
++    takeFullSnapshot: (isCheckout?: boolean) => void,
++    isDocBlocked: (doc: Document) => boolean,
++  ) {
++    this.takeFullSnapshot = takeFullSnapshot;
++    this.isDocBlocked = isDocBlocked;
++  }
++
++  public get coalesces(): boolean {
++    return this.coalesceEnabled;
++  }
++
++  /**
++   * Whether a batch of `added` nodes (added or moved), on a page estimated to hold `pageAfter` nodes once it is applied,
++   * is replaced by a checkout. Rate-limited: within `minIntervalMs` of the last storm snapshot the batch is emitted.
++   */
++  public shouldSnapshot(added: number, pageAfter: number): boolean {
++    return (
++      this.snapshotEnabled &&
++      this.takeFullSnapshot !== null &&
++      added >= this.snapshotMinNodes &&
++      added >= this.snapshotRatio * pageAfter &&
++      Date.now() - this.lastStormSnapshotAt >= this.snapshotMinIntervalMs
++    );
++  }
++
++  /**
++   * Take the checkout that replaces a dropped batch of `doc`. A blocked iframe document records nothing, so its storm
++   * does not cost the page a snapshot either.
++   */
++  public snapshot(doc: Document) {
++    if (!this.takeFullSnapshot || this.isDocBlocked(doc)) return;
++    this.lastStormSnapshotAt = Date.now();
++    this.takeFullSnapshot(true);
++  }
++}
++
++/**
++ * Nodes added per second, estimated over a sliding second (two fixed one-second buckets, the previous one weighted by
++ * how much of it is still inside the window).
++ */
++export class AddRate {
++  private bucketStart = 0;
++  private current = 0;
++  private previous = 0;
++
++  public rate(now: number): number {
++    this.roll(now);
++    const elapsed = (now - this.bucketStart) / 1000;
++    return this.current + this.previous * (1 - elapsed);
++  }
++
++  public add(now: number, count: number) {
++    this.roll(now);
++    this.current += count;
++  }
++
++  private roll(now: number) {
++    const elapsed = now - this.bucketStart;
++    if (elapsed < 1000) return;
++    this.previous = elapsed < 2000 ? this.current : 0;
++    this.current = 0;
++    this.bucketStart = elapsed < 2000 ? this.bucketStart + 1000 : now;
++  }
++}
 diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
-index 4c76dfb4..deaf5cb2 100644
+index 4c76dfb4..ca717f74 100644
 --- a/packages/rrweb/src/record/mutation.ts
 +++ b/packages/rrweb/src/record/mutation.ts
-@@ -5,7 +5,7 @@ import {
+@@ -5,10 +5,11 @@ import {
    ignoreAttribute,
    isShadowRoot,
    needMaskingText,
@@ -1377,7 +3233,75 @@ index 4c76dfb4..deaf5cb2 100644
    isNativeShadowDom,
    getInputType,
    toLowerCase,
-@@ -74,12 +74,18 @@ export default class MutationBuffer {
++  createMaskCache,
+ } from 'rrweb-snapshot';
+ import type { observerParam, MutationBufferParam } from '../types';
+ import type {
+@@ -19,7 +20,7 @@ import type {
+   addedNodeMutation,
+ } from '@rrweb/types';
+ import {
+-  isBlocked,
++  isBlockedForRecord,
+   isAncestorRemoved,
+   isIgnored,
+   isSerialized,
+@@ -31,9 +32,38 @@ import {
+   closestElementOfNode,
+ } from '../utils';
+ import dom from '@rrweb/utils';
++import { AddRate, MutationStormManager } from './mutation-storm';
++import { callbackWrapper } from './error-handler';
++import { yieldToPage } from './yield';
++
++// a buffer built without one (direct construction, as in tests) has the storm handling off
++const NO_STORM = new MutationStormManager(undefined);
++const clock = () =>
++  typeof performance !== 'undefined' ? performance.now() : Date.now();
+ 
+ const moveKey = (id: number, parentId: number) => `${id}@${parentId}`;
+ 
++/**
++ * P11/P12: a held value under the masking rules as they are now. Only tightens, and never masks a masked value twice
++ * when the raw value is known (`raw`; `plain` is what capture makes of it with no masking rule): a value no rule
++ * redacts now keeps what was captured (a redaction made at capture stays); one not redacted at capture gets the
++ * redaction of now, from the raw value; one redacted the same way both times stays. Redacted at capture and now
++ * differently, or with no raw value kept, the rules of now apply to the captured value (both redactions hold).
++ */
++function tighten(
++  captured: string,
++  raw: string | null,
++  plain: string | null,
++  mask: (v: string) => string,
++): string {
++  if (raw === null || plain === null) return mask(captured);
++  const now = mask(raw);
++  if (now === raw) return captured;
++  if (captured === plain) return now;
++  if (now === captured) return captured;
++  return mask(captured);
++}
++
+ /**
+  * controls behaviour of a MutationObserver
+  */
+@@ -42,6 +72,15 @@ export default class MutationBuffer {
+   private locked = false;
+ 
+   private texts: textCursor[] = [];
++  /**
++   * The raw values of the texts and attributes captured while they may be held (locked: P11; sliced: P12), so that
++   * `remaskHeld` masks the raw value, never a masked one again (a custom mask function need not be idempotent).
++   */
++  private rawTexts = new WeakMap<textCursor, string | null>();
++  private rawAttributes = new WeakMap<
++    attributeCursor,
++    Record<string, string | null>
++  >();
+   private attributes: attributeCursor[] = [];
+   private attributeMap = new WeakMap<Node, attributeCursor>();
+   private removes: removedNodeMutation[] = [];
+@@ -74,12 +113,18 @@ export default class MutationBuffer {
    private mutationCb: observerParam['mutationCb'];
    private blockClass: observerParam['blockClass'];
    private blockSelector: observerParam['blockSelector'];
@@ -1396,7 +3320,56 @@ index 4c76dfb4..deaf5cb2 100644
    private keepIframeSrcFn: observerParam['keepIframeSrcFn'];
    private recordCanvas: observerParam['recordCanvas'];
    private inlineImages: observerParam['inlineImages'];
-@@ -100,12 +106,18 @@ export default class MutationBuffer {
+@@ -93,6 +138,48 @@ export default class MutationBuffer {
+   private stylesheetManager: observerParam['stylesheetManager'];
+   private shadowDomManager: observerParam['shadowDomManager'];
+   private processedNodeManager: observerParam['processedNodeManager'];
++  private mutationStormManager: observerParam['mutationStormManager'];
++
++  // Bugsee P9 (mutation storms, see mutation-storm.ts)
++  /** This batch is replaced by a checkout: nothing more is collected and `emit` serializes nothing. */
++  private stormed = false;
++  /** Nodes recorded in the mirror when this batch was first checked (-1: not read yet; the mirror changes only on emit). */
++  private stormRecorded = -1;
++  /** Added + moved count at which `genAdds` next checks for a storm. */
++  private nextStormCheck = 0;
++  /** Nodes `genAdds` took in during the current observer callback. */
++  private callbackAdds = 0;
++  private addRate = new AddRate();
++  private coalesceTimer: ReturnType<typeof setTimeout> | null = null;
++
++  // Bugsee P12 (sliced emit, see `emit`)
++  /** A later task continues this batch's emit. */
++  private continuationScheduled = false;
++  /** Texts and attributes captured in an earlier task wait in the buffer: re-masked before they are emitted. */
++  private heldAcrossTasks = false;
++  /** The emit runs to completion whatever its budget (recording stops). */
++  private unbudgeted = false;
++  /** The observer is disconnected: nothing more is emitted. */
++  private detached = false;
++  /**
++   * Moved nodes of this batch that an earlier part serialized already: not added again. They stay in `movedSet`, which
++   * also says that what is below them is moved, not removed (their pending descendants are under a removed subtree).
++   */
++  private movedEmitted = new Set<Node>();
++  /** The moves of `movedSet` not in `movedEmitted`: what `emit` adds (each part goes over these only). */
++  private movesPending = new Set<Node>();
++  /**
++   * Subtrees of added or moved nodes not walked yet (`genAdds`, sliced): [node, target]. They are walked against the live
++   * DOM, under the same budget, before anything is serialized, so `addedSet` is complete whenever `emit` serializes.
++   */
++  private walkStack: Array<[Node, Node | undefined, boolean?]> = [];
++  /**
++   * A removal took pending nodes out of `addedSet` below a node sent already (only after a partial emit): a sent node
++   * moved again then has its unserialized descendants added again (`readdUnserialized`).
++   */
++  private pendingTakenByRemoval = false;
++  /** The deadline of the observer callback in progress, which its `emit` shares (it walked first). */
++  private callbackDeadline: number | null = null;
+ 
+   public init(options: MutationBufferParam) {
+     (
+@@ -100,12 +187,18 @@ export default class MutationBuffer {
          'mutationCb',
          'blockClass',
          'blockSelector',
@@ -1415,7 +3388,472 @@ index 4c76dfb4..deaf5cb2 100644
          'keepIframeSrcFn',
          'recordCanvas',
          'inlineImages',
-@@ -306,14 +318,20 @@ export default class MutationBuffer {
+@@ -117,15 +210,23 @@ export default class MutationBuffer {
+         'stylesheetManager',
+         'shadowDomManager',
+         'processedNodeManager',
++        'mutationStormManager',
+       ] as const
+     ).forEach((key) => {
+       // just a type trick, the runtime result is correct
+       this[key] = options[key] as never;
+     });
++    this.mutationStormManager ??= NO_STORM;
++    this.nextStormCheck = this.mutationStormManager.snapshotMinNodes;
+   }
+ 
+   public freeze() {
+-    this.frozen = true;
++    try {
++      // P12: work accepted before the freeze (a sliced batch in progress) is emitted now, not held with what follows
++      if (this.hasSlicedWork()) this.emitUnbudgeted();
++    } finally {
++      this.frozen = true; // frozen even if that emit failed
++    }
+   }
+ 
+   public unfreeze() {
+@@ -141,18 +242,369 @@ export default class MutationBuffer {
+     this.locked = true;
+   }
+ 
+-  public unlock() {
++  /**
++   * `stormCheck` (P11, the end of a sliced pass): the batch held while locked is checked for a storm (P9) first, as it
++   * would have been as it came in, and a stormed one is left for the checkout that replaces it (`isStormed`).
++   */
++  public unlock(stormCheck = false) {
+     this.locked = false;
++    this.lockedTargets.clear();
++    this.lockedParents.clear();
++    this.lockedChanged = false;
++    if (stormCheck) {
++      if (!this.stormed) this.checkStorm();
++      if (this.stormed) return;
++    }
+     this.emit();
+   }
+ 
++  /** P11: a stormed batch waits for its checkout (see `unlock`). */
++  public isStormed(): boolean {
++    return this.stormed;
++  }
++
+   public processMutations = (mutations: mutationRecord[]) => {
++    this.callbackAdds = 0;
++    const budgetMs = this.mutationStormManager.emitBudgetMs;
++    if (budgetMs !== null && !this.unbudgeted)
++      this.callbackDeadline = clock() + budgetMs;
++    try {
++      this.processMutationsWithin(mutations);
++    } finally {
++      this.callbackDeadline = null;
++    }
++  };
++
++  private processMutationsWithin(mutations: mutationRecord[]) {
+     mutations.forEach(this.processMutation); // adds mutations to the buffer
++    // P12: the subtrees of what was added, as far as the budget goes (the rest is walked before anything is emitted)
++    if (
++      this.callbackDeadline !== null &&
++      !this.walkPending(this.callbackDeadline)
++    ) {
++      // what this callback walked counts toward the coalescing rate (P9) now; the rest as it is walked (`walkPending`)
++      if (this.mutationStormManager.coalesces)
++        this.addRate.add(Date.now(), this.callbackAdds);
++      return this.scheduleContinuation();
++    }
++    if (!this.stormed) this.checkStorm();
++    const storm = this.mutationStormManager;
++    if (storm.coalesces && !this.stormed) {
++      // the rate BEFORE this callback decides, so the first callback of a burst is emitted with its exact timing
++      const now = Date.now();
++      const storming = this.addRate.rate(now) > storm.coalesceNodesPerSecond;
++      this.addRate.add(now, this.callbackAdds);
++      if (storming) {
++        if (this.coalesceTimer === null) {
++          this.coalesceTimer = setTimeout(
++            this.flushDeferred,
++            storm.coalesceWindowMs,
++          );
++        }
++        return;
++      }
++    }
+     this.emit(); // clears buffer if not locked/frozen
++  }
++
++  /**
++   * The observer stops: whatever is pending (records not delivered yet, a batch held back by coalescing, the rest of a
++   * sliced emit) is emitted now, in full, and nothing after.
++   */
++  public flushAll() {
++    if (this.coalesceTimer !== null) {
++      clearTimeout(this.coalesceTimer);
++      this.coalesceTimer = null;
++    }
++    this.unbudgeted = true;
++    try {
++      // records the observer has not delivered yet (a change in the same task as the stop) first
++      this.drainRecords();
++      this.emit();
++    } finally {
++      this.unbudgeted = false;
++      this.detached = true;
++    }
++  }
++
++  /** P12: a sliced batch is in progress (its walk or its emit continues in a later task). */
++  public hasSlicedWork(): boolean {
++    return this.walkStack.length > 0 || this.continuationScheduled;
++  }
++
++  /**
++   * P12, at a synchronous checkout: it serializes the live DOM, so the rest of a sliced batch is covered by it and
++   * dropped (sent after it, its adds would repeat nodes the snapshot has). A sliced checkout (P11) needs nothing: it
++   * leaves to the mutation every node a buffer holds as added or moved (`holdsAdded`) with its subtree, and a node
++   * still to be walked is always in the subtree of one.
++   */
++  public discardSlicedWork() {
++    if (this.hasSlicedWork()) this.discardPending();
++  }
++
++  /** P12: emit whatever is pending in full, whatever the budget; no storm is declared (no checkout may follow). */
++  private emitUnbudgeted() {
++    this.unbudgeted = true;
++    try {
++      this.emit();
++    } finally {
++      this.unbudgeted = false;
++    }
++  }
++
++  /** Emit a batch held back by coalescing now (its window ended, or recording stops). */
++  public flushDeferred = () => {
++    if (this.coalesceTimer === null) return;
++    clearTimeout(this.coalesceTimer);
++    this.coalesceTimer = null;
++    this.emit();
+   };
+ 
++  /**
++   * The final storm decision for the batch, once a whole callback is in: removals are known now (a `replaceChildren`
++   * record lists its additions before its removals). The page after the batch is estimated as the recorded nodes, less
++   * the removed subtrees, plus the new nodes.
++   */
++  private checkStorm() {
++    // P11: not while a sliced snapshot holds this buffer: the pass in progress reads the live DOM, and its own
++    // checkout could not be replaced by another one (the batch is emitted after it instead). P12: nor in a final
++    // emit (stop, freeze), where no checkout could replace the batch.
++    if (this.locked || this.unbudgeted) return;
++    const added = this.addedSet.size + this.movedSet.size;
++    if (added < this.mutationStormManager.snapshotMinNodes) return;
++    const pageAfter = Math.max(
++      added,
++      this.recordedNodes() - this.removesSubTreeCache.size + this.addedSet.size,
++    );
++    if (this.mutationStormManager.shouldSnapshot(added, pageAfter))
++      this.stormed = true;
++  }
++
++  private recordedNodes(): number {
++    if (this.stormRecorded < 0)
++      this.stormRecorded = this.mirror.getIds().length;
++    return this.stormRecorded;
++  }
++
++  /**
++   * Drop a batch that a checkout replaces. Called by `takeFullSnapshot` (any checkout supersedes it, the storm one or
++   * not) and by `emit` when no checkout could be taken. The removed nodes leave the mirror as in a normal emit.
++   */
++  public dropStorm() {
++    if (!this.stormed) return;
++    this.stormed = false;
++    for (const n of this.mapRemoves) this.mirror.removeNodeFromMap(n);
++    this.mapRemoves = [];
++    this.resetBuffer();
++  }
++
++  /** P11: whether this buffer holds `n` as added or moved (a sliced snapshot leaves it to the mutation). */
++  public holdsAdded(n: Node): boolean {
++    // P12: not a move an earlier part of a sliced batch sent: the mutation will not send it again
++    return (
++      this.addedSet.has(n) ||
++      (this.movedSet.has(n) && !this.movedEmitted.has(n))
++    );
++  }
++
++  /**
++   * P11: the elements whose attributes changed, and the nodes inserted anywhere, while this buffer was locked, whether
++   * or not the change is recorded. A change that blocks its own element is not recorded, nor is a move into a blocked
++   * element, and those are exactly the ones a sliced snapshot must re-apply to what it serialized before.
++   */
++  public changedTargets(): Node[] {
++    return Array.from(this.lockedTargets);
++  }
++  private lockedTargets = new Set<Node>();
++
++  /** P11: the nodes whose child list changed while this buffer was locked (for a re-check of their attributes alone). */
++  public changedParents(): Node[] {
++    return Array.from(this.lockedParents);
++  }
++  private lockedParents = new Set<Node>();
++
++  /** P11: the records its observer has not delivered yet (set by `initMutationObserver`). */
++  public takeRecords: () => mutationRecord[] = () => [];
++
++  /**
++   * P11: process now the records the observer has not delivered yet (a change made in the same task as a forced
++   * completion, e.g. right before stop), so the snapshot's final re-check sees them.
++   */
++  public drainRecords() {
++    const records = this.takeRecords();
++    if (records.length) this.processMutations(records);
++  }
++
++  /**
++   * P11: drop everything held: a sliced snapshot failed before it was emitted, so held changes would name nodes the
++   * replay never got. The removed nodes leave the mirror as in a normal emit.
++   */
++  public discardPending() {
++    if (this.coalesceTimer !== null) {
++      clearTimeout(this.coalesceTimer);
++      this.coalesceTimer = null;
++    }
++    this.stormed = false;
++    for (const n of this.mapRemoves) this.mirror.removeNodeFromMap(n);
++    this.mapRemoves = [];
++    this.resetBuffer();
++  }
++
++  /**
++   * P11: the text and attribute values this buffer captured while a sliced snapshot held it were masked as the page
++   * was then. Before they are emitted, apply the page as it is now: drop those of a node now blocked (itself or by an
++   * ancestor), mask text that needs masking now, and re-apply the attribute and input value rules. Only tightens.
++   */
++  public remaskHeld() {
++    const blocked = (n: Node | null) =>
++      !!n &&
++      isBlockedForRecord(
++        n,
++        this.blockClass,
++        this.blockSelector,
++        this.unblockSelector,
++        true,
++      );
++    this.texts = this.texts.filter((t) => {
++      if (blocked(dom.parentNode(t.node))) return false;
++      if (
++        t.value &&
++        needMaskingText(
++          t.node,
++          this.maskTextClass,
++          this.maskTextSelector,
++          this.unmaskTextClass,
++          this.unmaskTextSelector,
++          this.maskAllText,
++        )
++      ) {
++        const el = closestElementOfNode(t.node);
++        const mask = (v: string) =>
++          this.maskTextFn ? this.maskTextFn(v, el) : v.replace(/[\S]/g, '*');
++        const raw = this.rawTexts.get(t);
++        t.value = tighten(t.value, raw ?? null, raw ?? null, mask);
++      }
++      return true;
++    });
++    this.attributes = this.attributes.filter((a) => !blocked(a.node));
++    // Attribute and input values under the rules as they are now (see `tighten`). An emptied field stays empty.
++    for (const a of this.attributes) {
++      const el = a.node as HTMLElement;
++      const tagName = toLowerCase(el.tagName);
++      const rawOf = this.rawAttributes.get(a);
++      for (const [name, captured] of Object.entries(a.attributes)) {
++        if (typeof captured !== 'string' || !captured || name === 'style')
++          continue;
++        const attr = toLowerCase(name);
++        const raw = rawOf && name in rawOf ? rawOf[name] : null;
++        // the value as captured with no masking rule at all
++        const plain =
++          raw === null
++            ? null
++            : transformAttribute(this.doc, tagName, attr, raw, el, undefined);
++        if (
++          name === 'value' &&
++          ['input', 'textarea', 'select'].includes(tagName)
++        ) {
++          // as when captured: the input rules, then the attribute rule (`maskAttributeFn` sees the value too)
++          const mask = (v: string) => {
++            const resolved = resolveInputValue({
++              element: el,
++              type: getInputType(el),
++              tagName,
++              value: v,
++              maskInputOptions: this.maskInputOptions,
++              maskInputFn: this.maskInputFn,
++              unmaskInputSelector: this.unmaskInputSelector,
++            });
++            if (!this.maskAttributeFn) return resolved;
++            const viaFn = transformAttribute(
++              this.doc,
++              tagName,
++              'value',
++              resolved,
++              el,
++              this.maskAttributeFn,
++            );
++            return viaFn !==
++              transformAttribute(
++                this.doc,
++                tagName,
++                'value',
++                resolved,
++                el,
++                undefined,
++              )
++              ? viaFn ?? '' // redacted: an absent value is an empty one
++              : resolved;
++          };
++          a.attributes[name] = tighten(captured, raw, plain, mask);
++          continue;
++        }
++        if (!this.maskAttributeFn) continue;
++        const fn = this.maskAttributeFn;
++        const mask = (v: string) => {
++          const masked = transformAttribute(this.doc, tagName, attr, v, el, fn);
++          return masked !==
++            transformAttribute(this.doc, tagName, attr, v, el, undefined)
++            ? masked ?? ''
++            : v;
++        };
++        a.attributes[name] = tighten(captured, raw, plain, mask);
++      }
++    }
++  }
++
++  /** P11: whether any mutation was observed while this buffer was locked, recorded or not. */
++  public changedWhileLocked(): boolean {
++    return this.lockedChanged;
++  }
++  private lockedChanged = false;
++
++  private resetBuffer() {
++    this.texts = [];
++    this.attributes = [];
++    this.attributeMap = new WeakMap<Node, attributeCursor>();
++    this.removes = [];
++    this.addedSet = new Set<Node>();
++    this.movedSet = new Set<Node>();
++    this.movedEmitted = new Set<Node>();
++    this.movesPending = new Set<Node>();
++    this.walkStack = [];
++    this.pendingTakenByRemoval = false;
++    this.heldAcrossTasks = false;
++    this.droppedSet = new Set<Node>();
++    this.removesSubTreeCache = new Set<Node>();
++    this.movedMap = {};
++  }
++
+   public emit = () => {
+-    if (this.frozen || this.locked) {
++    if (this.frozen || this.locked || this.detached) {
++      return;
++    }
++    if (this.coalesceTimer !== null) {
++      clearTimeout(this.coalesceTimer); // emitted now: nothing is left for the window
++      this.coalesceTimer = null;
++    }
++    // P12: the budget of this emit (shared with the observer callback that calls it, which walked first)
++    const budgetMs = this.unbudgeted
++      ? null
++      : this.mutationStormManager.emitBudgetMs;
++    const deadline =
++      budgetMs === null
++        ? Infinity
++        : this.callbackDeadline ?? clock() + budgetMs;
++    // subtrees not walked yet first: nothing is serialized until `addedSet` is complete
++    const walkedLate = this.walkStack.length > 0;
++    if (!this.walkPending(deadline)) return this.scheduleContinuation();
++    // the callback that left them skipped its storm check: the batch is known only now
++    if (walkedLate && !this.stormed) this.checkStorm();
++    this.stormRecorded = -1;
++    this.nextStormCheck = this.mutationStormManager.snapshotMinNodes;
++    if (this.stormed) {
++      // the checkout reads the live DOM, so every change of the dropped batch is in it; it drops this batch itself
++      this.mutationStormManager.snapshot(this.doc);
++      this.dropStorm(); // no checkout was taken (a blocked iframe document): the batch is dropped all the same
+       return;
+     }
+ 
+@@ -161,12 +613,14 @@ export default class MutationBuffer {
+ 
+     const adds: addedNodeMutation[] = [];
+     const addedIds = new Set<number>();
++    // mask decisions of THIS emit only: the DOM cannot change while it runs, but it can before the next one
++    const maskCache = createMaskCache();
+ 
+     while (this.mapRemoves.length) {
+       this.mirror.removeNodeFromMap(this.mapRemoves.shift()!);
+     }
+ 
+-    for (const n of this.movedSet) {
++    for (const n of this.movesPending) {
+       const parentNode = dom.parentNode(n);
+       if (
+         this.removesSubTreeCache.has(parentNode as Node) &&
+@@ -177,6 +631,13 @@ export default class MutationBuffer {
+       this.addedSet.add(n);
+     }
+ 
++    // P12: a budget for this emit. When it runs out, what was serialized so far is emitted and the rest of `addedSet`
++    // stays in the buffer for a later task. That rest is a valid batch of its own: the walk below serializes a node
++    // only after its parent and its next sibling (`parentId`, `nextId`), so whatever is left depends only on nodes
++    // emitted already or still left; and changes made meanwhile simply join it, as in any batch.
++    let walked = 0;
++    let partial = false;
++
+     let n: Node | null = null;
+     let parentNode: Node | null = null;
+     let parentId = -1;
+@@ -186,6 +647,14 @@ export default class MutationBuffer {
+     const iter = this.addedSet.values();
+     let curr = iter.next();
+     while (this.addedSet.size) {
++      if (
++        deadline !== Infinity &&
++        (++walked & 63) === 0 &&
++        clock() >= deadline
++      ) {
++        partial = true;
++        break;
++      }
+       if (n !== null && this.addedSet.has(dom.previousSibling(n) as Node)) {
+         // reuse parentNode, parentId, ancestorBad
+         nextSibling = n; // n is a good next sibling
+@@ -227,6 +696,22 @@ export default class MutationBuffer {
+               // not bad, just moved
+               ancestorBad = false;
+             }
++            // P10: nothing is added under a blocked element, decided against the live DOM here. The check when the
++            // record was processed is not enough: its target may have been detached by then (content built in a
++            // container that was moved out and removed), where `closest()` no longer sees the blocked ancestor, and a
++            // blocked placeholder has a valid id. A move does not lift it. Once per parent, reused by its siblings.
++            if (
++              !ancestorBad &&
++              isBlockedForRecord(
++                isShadowRoot(parentNode) ? getShadowHost(n) : parentNode,
++                this.blockClass,
++                this.blockSelector,
++                this.unblockSelector,
++                true,
++              )
++            ) {
++              ancestorBad = true;
++            }
+           }
+ 
+           if (this.addedSet.has(dom.lastChild(parentNode) as Node)) {
+@@ -306,14 +791,20 @@ export default class MutationBuffer {
          mirror: this.mirror,
          blockClass: this.blockClass,
          blockSelector: this.blockSelector,
@@ -1436,19 +3874,208 @@ index 4c76dfb4..deaf5cb2 100644
          slimDOMOptions: this.slimDOMOptions,
          dataURLOptions: this.dataURLOptions,
          recordCanvas: this.recordCanvas,
-@@ -336,8 +354,9 @@ export default class MutationBuffer {
+@@ -336,13 +827,18 @@ export default class MutationBuffer {
            }
          },
          onIframeLoad: (iframe, childSn) => {
 -          this.iframeManager.attachIframe(iframe, childSn);
 -          this.shadowDomManager.observeAttachShadow(iframe);
++          // loaded after recording stopped (an iframe serialized by the last emit, at stop): nothing goes out
++          if (this.detached) return;
 +          // a refused (blocked) iframe is not observed in any way
 +          if (this.iframeManager.attachIframe(iframe, childSn))
 +            this.shadowDomManager.observeAttachShadow(iframe);
          },
          onStylesheetLoad: (link, childSn) => {
++          if (this.detached) return;
            this.stylesheetManager.attachLinkElement(link, childSn);
-@@ -443,13 +462,14 @@ export default class MutationBuffer {
+         },
+         cssCaptured,
++        maskCache,
+       });
+       if (sn) {
+         adds.push({
+@@ -354,6 +850,11 @@ export default class MutationBuffer {
+       }
+     }
+ 
++    // P12: values captured in an earlier task, under the rules as the page is now (only tightens)
++    if (this.heldAcrossTasks) {
++      this.heldAcrossTasks = false;
++      this.remaskHeld();
++    }
+     const payload = {
+       texts: this.texts
+         .map((text) => {
+@@ -404,29 +905,154 @@ export default class MutationBuffer {
+       adds,
+     };
+     // payload may be empty if the mutations happened in some blocked elements
+-    if (
++    const empty =
+       !payload.texts.length &&
+       !payload.attributes.length &&
+       !payload.removes.length &&
+-      !payload.adds.length
+-    ) {
++      !payload.adds.length;
++
++    if (partial) {
++      // P12: what is emitted now leaves the buffer; the nodes not serialized yet stay, with what decides about them
++      // (`droppedSet`, `removesSubTreeCache`, moves not done yet). A text or attribute change of a node not serialized
++      // yet is not needed: the node is serialized as it is then.
++      this.texts = [];
++      this.attributes = [];
++      this.attributeMap = new WeakMap<Node, attributeCursor>();
++      this.removes = [];
++      // the moves this part took (serialized or dropped) are done; it goes over the pending ones only
++      for (const m of this.movesPending)
++        if (!this.addedSet.has(m)) {
++          this.movesPending.delete(m);
++          this.movedEmitted.add(m);
++        }
++      this.scheduleContinuation();
++      if (!empty) this.mutationCb(payload);
+       return;
+     }
+ 
+-    // reset
+-    this.texts = [];
+-    this.attributes = [];
+-    this.attributeMap = new WeakMap<Node, attributeCursor>();
+-    this.removes = [];
+-    this.addedSet = new Set<Node>();
+-    this.movedSet = new Set<Node>();
+-    this.droppedSet = new Set<Node>();
+-    this.removesSubTreeCache = new Set<Node>();
+-    this.movedMap = {};
++    if (empty) {
++      return;
++    }
++
++    this.resetBuffer();
+ 
+     this.mutationCb(payload);
+   };
+ 
++  /**
++   * P12, one step of the walk (`walkPending`, budgeted): below a node sent already (in the mirror), each node not
++   * serialized yet is added again (`genAdds`, which walks its subtree); nodes in the mirror are passed through, not
++   * added (the replay has them). Not below a blocked element.
++   */
++  private readdUnserialized(n: Node) {
++    if (
++      isBlockedForRecord(
++        n,
++        this.blockClass,
++        this.blockSelector,
++        this.unblockSelector,
++        false,
++      )
++    )
++      return;
++    const visit = (c: Node, target?: Node) => {
++      if (this.mirror.hasNode(c)) this.walkStack.push([c, undefined, true]);
++      else this.genAdds(c, target);
++    };
++    dom.childNodes(n).forEach((c) => visit(c));
++    if (hasShadowRoot(n))
++      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
++      dom.childNodes(dom.shadowRoot(n)!).forEach((c) => visit(c, n));
++  }
++
++  /** The children (and shadow children) of a node `genAdds` took, unless it is blocked. */
++  private walkChildren(n: Node) {
++    // if this node is blocked `serializeNode` will turn it into a placeholder element
++    // but we have to remove it's children otherwise they will be added as placeholders too
++    if (
++      !isBlockedForRecord(
++        n,
++        this.blockClass,
++        this.blockSelector,
++        this.unblockSelector,
++        false,
++      )
++    ) {
++      if (this.mutationStormManager.emitBudgetMs !== null) {
++        // P12: walked later, under the budget (`walkPending`); pushed so they come off in document order
++        if (hasShadowRoot(n)) {
++          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
++          const shadow = Array.from(dom.childNodes(dom.shadowRoot(n)!));
++          for (let i = shadow.length - 1; i >= 0; i--) {
++            this.processedNodeManager.add(shadow[i], this);
++            this.walkStack.push([shadow[i], n]);
++          }
++        }
++        const children = dom.childNodes(n);
++        for (let i = children.length - 1; i >= 0; i--)
++          this.walkStack.push([children[i], undefined]);
++        return;
++      }
++      dom.childNodes(n).forEach((childN) => this.genAdds(childN));
++      if (hasShadowRoot(n)) {
++        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
++        dom.childNodes(dom.shadowRoot(n)!).forEach((childN) => {
++          this.processedNodeManager.add(childN, this);
++          this.genAdds(childN, n);
++        });
++      }
++    }
++  }
++
++  /**
++   * P12: walk the subtrees `genAdds` left, until `deadline`. Returns whether none is left. A node that left its subtree
++   * meanwhile is walked where it is now: the walk reads the live DOM, as `emit` does.
++   */
++  private walkPending(deadline: number): boolean {
++    // P9: the nodes a walk outside an observer callback adds count toward the coalescing rate too
++    const before = this.callbackAdds;
++    try {
++      return this.walkPendingUntil(deadline);
++    } finally {
++      if (
++        this.callbackDeadline === null &&
++        this.mutationStormManager.coalesces &&
++        this.callbackAdds > before
++      )
++        this.addRate.add(Date.now(), this.callbackAdds - before);
++    }
++  }
++
++  private walkPendingUntil(deadline: number): boolean {
++    let walked = 0;
++    while (this.walkStack.length) {
++      // a checkout replaces this batch: it is handled in the emit that follows, in this task
++      if (this.stormed) {
++        this.walkStack = [];
++        return true;
++      }
++      if (deadline !== Infinity && (++walked & 63) === 0 && clock() >= deadline)
++        return false;
++      const [n, target, readd] = this.walkStack.pop()!;
++      if (readd) this.readdUnserialized(n);
++      else this.genAdds(n, target);
++    }
++    return true;
++  }
++
++  /** P12: continue a sliced emit in a later task, once the page had its turn. */
++  private scheduleContinuation() {
++    this.heldAcrossTasks = true;
++    if (this.continuationScheduled) return;
++    this.continuationScheduled = true;
++    yieldToPage(
++      callbackWrapper(() => {
++        this.continuationScheduled = false;
++        this.emit(); // nothing if a change in between already emitted the rest, or the buffer is locked or frozen
++      }),
++    );
++  }
++
+   private genTextAreaValueMutation = (textarea: HTMLTextAreaElement) => {
+     let item = this.attributeMap.get(textarea);
+     if (!item) {
+@@ -443,67 +1069,107 @@ export default class MutationBuffer {
        dom.childNodes(textarea),
        (cn) => dom.textContent(cn) || '',
      ).join('');
@@ -1462,9 +4089,49 @@ index 4c76dfb4..deaf5cb2 100644
        maskInputFn: this.maskInputFn,
 +      unmaskInputSelector: this.unmaskInputSelector,
      });
++    if (this.mayHold()) this.setRawAttribute(item, 'value', value);
    };
  
-@@ -471,7 +491,9 @@ export default class MutationBuffer {
++  /** Whether what is captured now may be emitted in a later task (and re-masked then: `remaskHeld`). */
++  private mayHold(): boolean {
++    return this.locked || this.mutationStormManager.emitBudgetMs !== null;
++  }
++
++  private setRawAttribute(
++    item: attributeCursor,
++    name: string,
++    value: string | null,
++  ) {
++    let raw = this.rawAttributes.get(item);
++    if (!raw) this.rawAttributes.set(item, (raw = {}));
++    raw[name] = value;
++  }
++
+   private processMutation = (m: mutationRecord) => {
++    if (this.locked) this.lockedChanged = true;
+     if (isIgnored(m.target, this.mirror, this.slimDOMOptions)) {
+       return;
+     }
+     switch (m.type) {
+       case 'characterData': {
++        if (this.locked) this.lockedTargets.add(m.target);
+         const value = dom.textContent(m.target);
+ 
+         if (
+-          !isBlocked(m.target, this.blockClass, this.blockSelector, false) &&
++          !isBlockedForRecord(
++            m.target,
++            this.blockClass,
++            this.blockSelector,
++            this.unblockSelector,
++            false,
++          ) &&
+           value !== m.oldValue
+         ) {
+-          this.texts.push({
++          const item: textCursor = {
+             value:
+               needMaskingText(
                  m.target,
                  this.maskTextClass,
                  this.maskTextSelector,
@@ -1475,7 +4142,24 @@ index 4c76dfb4..deaf5cb2 100644
                ) && value
                  ? this.maskTextFn
                    ? this.maskTextFn(value, closestElementOfNode(m.target))
-@@ -491,19 +513,22 @@ export default class MutationBuffer {
+                   : value.replace(/[\S]/g, '*')
+                 : value,
+             node: m.target,
+-          });
++          };
++          this.texts.push(item);
++          if (this.mayHold()) this.rawTexts.set(item, value);
+         }
+         break;
+       }
+       case 'attributes': {
++        if (this.locked) this.lockedTargets.add(m.target);
+         const target = m.target as HTMLElement;
+         const tagNameLower = toLowerCase(target.tagName);
+         let attributeName = m.attributeName as string;
+         let value = (m.target as HTMLElement).getAttribute(attributeName);
++        const rawValue = value;
+ 
          if (attributeName === 'value') {
            const type = getInputType(target);
  
@@ -1491,7 +4175,14 @@ index 4c76dfb4..deaf5cb2 100644
            });
          }
          if (
-           isBlocked(m.target, this.blockClass, this.blockSelector, false) ||
+-          isBlocked(m.target, this.blockClass, this.blockSelector, false) ||
++          isBlockedForRecord(
++            m.target,
++            this.blockClass,
++            this.blockSelector,
++            this.unblockSelector,
++            false,
++          ) ||
            value === m.oldValue
          ) {
 +          // The change itself is not recorded, but it may be the one that blocks an iframe (or its container).
@@ -1499,17 +4190,158 @@ index 4c76dfb4..deaf5cb2 100644
            return;
          }
  
-@@ -549,6 +574,8 @@ export default class MutationBuffer {
+@@ -549,7 +1215,11 @@ export default class MutationBuffer {
              tagNameLower,
              toLowerCase(attributeName),
              value,
 +            target,
 +            this.maskAttributeFn,
            );
++          if (this.mayHold())
++            this.setRawAttribute(item, attributeName, rawValue);
            if (attributeName === 'style') {
              const old = this.doc.createElement('span');
+             if (m.oldValue) {
+@@ -589,10 +1259,22 @@ export default class MutationBuffer {
+         break;
+       }
+       case 'childList': {
++        if (this.locked) {
++          m.addedNodes.forEach((n) => this.lockedTargets.add(n));
++          this.lockedParents.add(m.target);
++        }
+         /**
+          * Parent is blocked, ignore all child mutations
+          */
+-        if (isBlocked(m.target, this.blockClass, this.blockSelector, true))
++        if (
++          isBlockedForRecord(
++            m.target,
++            this.blockClass,
++            this.blockSelector,
++            this.unblockSelector,
++            true,
++          )
++        )
+           return;
+ 
+         if ((m.target as Element).tagName === 'TEXTAREA') {
+@@ -611,7 +1293,13 @@ export default class MutationBuffer {
+             ? this.mirror.getId(dom.host(m.target))
+             : this.mirror.getId(m.target);
+           if (
+-            isBlocked(m.target, this.blockClass, this.blockSelector, false) ||
++            isBlockedForRecord(
++              m.target,
++              this.blockClass,
++              this.blockSelector,
++              this.unblockSelector,
++              false,
++            ) ||
+             isIgnored(n, this.mirror, this.slimDOMOptions) ||
+             !isSerialized(n, this.mirror)
+           ) {
+@@ -619,6 +1307,9 @@ export default class MutationBuffer {
+           }
+           // removed node has not been serialized yet, just remove it from the Set
+           if (this.addedSet.has(n)) {
++            // P12: serialized and pending (a move left by a partial emit): its pending descendants go with it
++            if (this.mutationStormManager.emitBudgetMs !== null)
++              this.pendingTakenByRemoval = true;
+             deepDelete(this.addedSet, n);
+             this.droppedSet.add(n);
+           } else if (this.addedSet.has(m.target) && nodeId === -1) {
+@@ -638,9 +1329,12 @@ export default class MutationBuffer {
+              */
+           } else if (
+             this.movedSet.has(n) &&
+-            this.movedMap[moveKey(nodeId, parentId)]
++            this.movedMap[moveKey(nodeId, parentId)] &&
++            // P12: not when an earlier part emitted that move: the replay has it there, so it must be removed
++            !this.movedEmitted.has(n)
+           ) {
+             deepDelete(this.movedSet, n);
++            deepDelete(this.movesPending, n);
+           } else {
+             this.removes.push({
+               parentId,
+@@ -665,17 +1359,37 @@ export default class MutationBuffer {
+    * Make sure you check if `n`'s parent is blocked before calling this function
+    * */
+   private genAdds = (n: Node, target?: Node) => {
++    // a checkout replaces this batch: walking further is wasted work
++    if (this.stormed) return;
+     // this node was already recorded in other buffer, ignore it
+     if (this.processedNodeManager.inOtherBuffer(n, this)) return;
+ 
++    // P12: moved again after an earlier part emitted its move: a new move, added again in its new place
++    if (this.movedEmitted.delete(n)) this.movedSet.delete(n); // (not pending)
++    // P12: a pending node (not serialized yet) added again, live, out of a subtree whose removal cached it (an earlier
++    // part sent that subtree's root, then the page moved it): what is under it is not removed. Unsliced, a removed
++    // subtree is either all serialized or dropped whole, so this never happens.
++    if (
++      this.mutationStormManager.emitBudgetMs !== null &&
++      this.removesSubTreeCache.has(n) &&
++      !this.mirror.hasNode(n)
++    )
++      deepDelete(this.removesSubTreeCache, n);
+     // if n is added to set, there is no need to travel it and its' children again
+-    if (this.addedSet.has(n) || this.movedSet.has(n)) return;
++    if (this.addedSet.has(n)) return;
++    if (this.movedSet.has(n)) {
++      // P12: a node sent by an earlier part can have descendants not serialized yet, which a removal meanwhile took
++      // out of `addedSet` (moved under a pending node that was then removed): walked again, they are added again
++      if (this.pendingTakenByRemoval) this.walkStack.push([n, undefined, true]);
++      return;
++    }
+ 
+     if (this.mirror.hasNode(n)) {
+       if (isIgnored(n, this.mirror, this.slimDOMOptions)) {
+         return;
+       }
+       this.movedSet.add(n);
++      this.movesPending.add(n);
+       let targetId: number | null = null;
+       if (target && this.mirror.hasNode(target)) {
+         targetId = this.mirror.getId(target);
+@@ -687,19 +1401,24 @@ export default class MutationBuffer {
+       this.addedSet.add(n);
+       this.droppedSet.delete(n);
+     }
+-
+-    // if this node is blocked `serializeNode` will turn it into a placeholder element
+-    // but we have to remove it's children otherwise they will be added as placeholders too
+-    if (!isBlocked(n, this.blockClass, this.blockSelector, false)) {
+-      dom.childNodes(n).forEach((childN) => this.genAdds(childN));
+-      if (hasShadowRoot(n)) {
+-        // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+-        dom.childNodes(dom.shadowRoot(n)!).forEach((childN) => {
+-          this.processedNodeManager.add(childN, this);
+-          this.genAdds(childN, n);
+-        });
++    this.callbackAdds++;
++    const added = this.addedSet.size + this.movedSet.size;
++    if (!this.locked && !this.unbudgeted && added >= this.nextStormCheck) {
++      // Early storm check, before the removals of this callback are known: the page estimate ignores them, so it is
++      // larger than the final one and this never fires where `checkStorm` would not. Re-checked every 1000 nodes.
++      this.nextStormCheck = added + 1000;
++      if (
++        this.mutationStormManager.shouldSnapshot(
++          added,
++          this.recordedNodes() + this.addedSet.size,
++        )
++      ) {
++        this.stormed = true;
++        return;
+       }
+     }
++
++    this.walkChildren(n);
+   };
+ }
+ 
 diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
-index 755cef93..46ed276a 100644
+index 755cef93..23030118 100644
 --- a/packages/rrweb/src/record/observer.ts
 +++ b/packages/rrweb/src/record/observer.ts
 @@ -1,6 +1,5 @@
@@ -1520,7 +4352,150 @@ index 755cef93..46ed276a 100644
    Mirror,
    getInputType,
    toLowerCase,
-@@ -395,6 +394,7 @@ function initInputObserver({
+@@ -13,7 +12,7 @@ import {
+   getWindowScroll,
+   getWindowHeight,
+   getWindowWidth,
+-  isBlocked,
++  isBlockedForRecord,
+   legacy_isTouchEvent,
+   StyleSheetMirror,
+   nowTimestamp,
+@@ -28,6 +27,7 @@ import {
+ } from '@rrweb/types';
+ import type {
+   mutationCallBack,
++  mutationRecord,
+   mousemoveCallBack,
+   mousePosition,
+   mouseInteractionCallBack,
+@@ -79,6 +79,13 @@ function getEventTarget(event: Event | NonStandardEvent): EventTarget | null {
+   return event && event.target;
+ }
+ 
++// P11: while a time-sliced snapshot is in progress, a buffer created for a newly found shadow root or iframe document
++// starts locked like the others, so nothing it sees is emitted before the snapshot is.
++let lockNewBuffers = false;
++export function setNewBuffersLocked(locked: boolean) {
++  lockNewBuffers = locked;
++}
++
+ export function initMutationObserver(
+   options: MutationBufferParam,
+   rootEl: Node,
+@@ -87,6 +94,7 @@ export function initMutationObserver(
+   mutationBuffers.add(mutationBuffer);
+   // see mutation.ts for details
+   mutationBuffer.init(options);
++  if (lockNewBuffers) mutationBuffer.lock();
+   const [ObserverCtor, releaseObserverConstructor] = mutationObserverCtor();
+   const observer = new (ObserverCtor as new (
+     callback: MutationCallback,
+@@ -101,7 +109,18 @@ export function initMutationObserver(
+     childList: true,
+     subtree: true,
+   });
++  mutationBuffer.takeRecords = () => observer.takeRecords() as mutationRecord[];
+   const stop = () => {
++    try {
++      // a batch held back (coalescing, a sliced emit) is emitted, not lost
++      callbackWrapper(() => mutationBuffer.flushAll())();
++    } catch (error) {
++      // the teardown below and the other observers' must still run
++      console.warn(
++        'rrweb: pending mutations could not be emitted on stop',
++        error,
++      );
++    }
+     observer.disconnect();
+     mutationBuffers.delete(mutationBuffer);
+     releaseObserverConstructor();
+@@ -201,6 +220,7 @@ function initMouseInteractionObserver({
+   mirror,
+   blockClass,
+   blockSelector,
++  unblockSelector,
+   sampling,
+ }: observerParam): listenerHandler {
+   if (sampling.mouseInteraction === false) {
+@@ -219,7 +239,15 @@ function initMouseInteractionObserver({
+   const getHandler = (eventKey: keyof typeof MouseInteractions) => {
+     return (event: MouseEvent | TouchEvent | PointerEvent) => {
+       const target = getEventTarget(event) as Node;
+-      if (isBlocked(target, blockClass, blockSelector, true)) {
++      if (
++        isBlockedForRecord(
++          target,
++          blockClass,
++          blockSelector,
++          unblockSelector,
++          true,
++        )
++      ) {
+         return;
+       }
+       let pointerType: PointerTypes | null = null;
+@@ -246,6 +274,9 @@ function initMouseInteractionObserver({
+             // we are actually listening on 'pointerup'
+             thisEventKey = 'TouchEnd';
+           }
++        } else if (eventKey === 'TouchCancel') {
++          // we are listening on 'pointercancel'
++          return;
+         } else if (pointerType === PointerTypes.Pen) {
+           // TODO: these will get incorrectly emitted as MouseDown/MouseUp
+         }
+@@ -301,6 +332,10 @@ function initMouseInteractionObserver({
+               'pointer',
+             ) as unknown as typeof eventName;
+             break;
++          case MouseInteractions.TouchCancel:
++            // e.g. when the touch scrolls the page, instead of pointerup
++            eventName = 'pointercancel' as unknown as typeof eventName;
++            break;
+           case MouseInteractions.TouchStart:
+           case MouseInteractions.TouchEnd:
+             // these are handled by pointerdown/pointerup
+@@ -320,10 +355,17 @@ export function initScrollObserver({
+   mirror,
+   blockClass,
+   blockSelector,
++  unblockSelector,
+   sampling,
+ }: Pick<
+   observerParam,
+-  'scrollCb' | 'doc' | 'mirror' | 'blockClass' | 'blockSelector' | 'sampling'
++  | 'scrollCb'
++  | 'doc'
++  | 'mirror'
++  | 'blockClass'
++  | 'blockSelector'
++  | 'unblockSelector'
++  | 'sampling'
+ >): listenerHandler {
+   const updatePosition = callbackWrapper(
+     throttle<UIEvent>(
+@@ -331,7 +373,13 @@ export function initScrollObserver({
+         const target = getEventTarget(evt);
+         if (
+           !target ||
+-          isBlocked(target as Node, blockClass, blockSelector, true)
++          isBlockedForRecord(
++            target as Node,
++            blockClass,
++            blockSelector,
++            unblockSelector,
++            true,
++          )
+         ) {
+           return;
+         }
+@@ -391,10 +439,12 @@ function initInputObserver({
+   mirror,
+   blockClass,
+   blockSelector,
++  unblockSelector,
+   ignoreClass,
    ignoreSelector,
    maskInputOptions,
    maskInputFn,
@@ -1528,7 +4503,22 @@ index 755cef93..46ed276a 100644
    sampling,
    userTriggeredOnInput,
  }: observerParam): listenerHandler {
-@@ -431,17 +431,18 @@ function initInputObserver({
+@@ -414,7 +464,13 @@ function initInputObserver({
+       !target ||
+       !tagName ||
+       INPUT_TAGS.indexOf(tagName) < 0 ||
+-      isBlocked(target as Node, blockClass, blockSelector, true)
++      isBlockedForRecord(
++        target as Node,
++        blockClass,
++        blockSelector,
++        unblockSelector,
++        true,
++      )
+     ) {
+       return;
+     }
+@@ -431,17 +487,18 @@ function initInputObserver({
  
      if (type === 'radio' || type === 'checkbox') {
        isChecked = (target as HTMLInputElement).checked;
@@ -1552,14 +4542,29 @@ index 755cef93..46ed276a 100644
        });
      }
      cbWithDedup(
-@@ -1035,12 +1036,14 @@ function initMediaInteractionObserver({
+@@ -1025,6 +1082,7 @@ function initMediaInteractionObserver({
+   mediaInteractionCb,
+   blockClass,
+   blockSelector,
++  unblockSelector,
+   mirror,
+   sampling,
+   doc,
+@@ -1035,12 +1093,20 @@ function initMediaInteractionObserver({
          const target = getEventTarget(event);
          if (
            !target ||
 -          !(target instanceof HTMLMediaElement) ||
+-          isBlocked(target as Node, blockClass, blockSelector, true)
 +          // nodeName, not instanceof: a media element inside an iframe belongs to another realm
 +          !['AUDIO', 'VIDEO'].includes((target as Node).nodeName) ||
-           isBlocked(target as Node, blockClass, blockSelector, true)
++          isBlockedForRecord(
++            target as Node,
++            blockClass,
++            blockSelector,
++            unblockSelector,
++            true,
++          )
          ) {
            return;
          }
@@ -1569,37 +4574,343 @@ index 755cef93..46ed276a 100644
          mediaInteractionCb({
            type,
            id: mirror.getId(target as Node),
+@@ -1128,7 +1194,14 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+ }
+ 
+ function initSelectionObserver(param: observerParam): listenerHandler {
+-  const { doc, mirror, blockClass, blockSelector, selectionCb } = param;
++  const {
++    doc,
++    mirror,
++    blockClass,
++    blockSelector,
++    unblockSelector,
++    selectionCb,
++  } = param;
+   let collapsed = true;
+ 
+   const updateSelection = callbackWrapper(() => {
+@@ -1147,8 +1220,20 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+       const { startContainer, startOffset, endContainer, endOffset } = range;
+ 
+       const blocked =
+-        isBlocked(startContainer, blockClass, blockSelector, true) ||
+-        isBlocked(endContainer, blockClass, blockSelector, true);
++        isBlockedForRecord(
++          startContainer,
++          blockClass,
++          blockSelector,
++          unblockSelector,
++          true,
++        ) ||
++        isBlockedForRecord(
++          endContainer,
++          blockClass,
++          blockSelector,
++          unblockSelector,
++          true,
++        );
+ 
+       if (blocked) continue;
+ 
 diff --git a/packages/rrweb/src/record/observers/canvas/2d.ts b/packages/rrweb/src/record/observers/canvas/2d.ts
-index ce1332a8..f1d7ebda 100644
+index ce1332a8..2223d0dc 100644
 --- a/packages/rrweb/src/record/observers/canvas/2d.ts
 +++ b/packages/rrweb/src/record/observers/canvas/2d.ts
-@@ -64,6 +64,8 @@ export default function initCanvas2DMutationObserver(
+@@ -5,7 +5,7 @@ import {
+   type IWindow,
+   type listenerHandler,
+ } from '@rrweb/types';
+-import { hookSetter, isBlocked } from '../../../utils';
++import { hookSetter, isBlockedForRecord } from '../../../utils';
+ import { patch } from '@rrweb/utils';
+ import { serializeArgs } from './serialize-args';
+ 
+@@ -14,6 +14,7 @@ export default function initCanvas2DMutationObserver(
+   win: IWindow,
+   blockClass: blockClass,
+   blockSelector: string | null,
++  unblockSelector: string | null = null,
+ ): listenerHandler {
+   const handlers: listenerHandler[] = [];
+   const props2D = Object.getOwnPropertyNames(
+@@ -41,7 +42,15 @@ export default function initCanvas2DMutationObserver(
+             this: CanvasRenderingContext2D,
+             ...args: Array<unknown>
+           ) {
+-            if (!isBlocked(this.canvas, blockClass, blockSelector, true)) {
++            if (
++              !isBlockedForRecord(
++                this.canvas,
++                blockClass,
++                blockSelector,
++                unblockSelector,
++                true,
++              )
++            ) {
+               // Using setTimeout as toDataURL can be heavy
+               // and we'd rather not block the main thread
+               setTimeout(() => {
+@@ -63,7 +72,18 @@ export default function initCanvas2DMutationObserver(
+         win.CanvasRenderingContext2D.prototype,
          prop,
          {
-           set(v) {
+-          set(v) {
++          set(this: CanvasRenderingContext2D, v) {
 +            // A blocked canvas records nothing, property setters included (same check as the method wrapper).
-+            if (isBlocked(this.canvas, blockClass, blockSelector, true)) return;
++            if (
++              isBlockedForRecord(
++                this.canvas,
++                blockClass,
++                blockSelector,
++                unblockSelector,
++                true,
++              )
++            )
++              return;
              // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
              cb(this.canvas, {
                type: CanvasContext['2D'],
+diff --git a/packages/rrweb/src/record/observers/canvas/canvas-manager.ts b/packages/rrweb/src/record/observers/canvas/canvas-manager.ts
+index 82c756ba..f8e20efa 100644
+--- a/packages/rrweb/src/record/observers/canvas/canvas-manager.ts
++++ b/packages/rrweb/src/record/observers/canvas/canvas-manager.ts
+@@ -10,7 +10,7 @@ import type {
+   CanvasArg,
+   DataURLOptions,
+ } from '@rrweb/types';
+-import { isBlocked } from '../../../utils';
++import { isBlockedForRecord } from '../../../utils';
+ import { CanvasContext } from '@rrweb/types';
+ import initCanvas2DMutationObserver from './2d';
+ import initCanvasContextObserver from './canvas';
+@@ -62,6 +62,7 @@ export class CanvasManager {
+     win: IWindow;
+     blockClass: blockClass;
+     blockSelector: string | null;
++    unblockSelector?: string | null;
+     mirror: Mirror;
+     sampling?: 'all' | number;
+     dataURLOptions: DataURLOptions;
+@@ -71,6 +72,7 @@ export class CanvasManager {
+       win,
+       blockClass,
+       blockSelector,
++      unblockSelector = null,
+       recordCanvas,
+       dataURLOptions,
+     } = options;
+@@ -78,11 +80,23 @@ export class CanvasManager {
+     this.mirror = options.mirror;
+ 
+     if (recordCanvas && sampling === 'all')
+-      this.initCanvasMutationObserver(win, blockClass, blockSelector);
++      this.initCanvasMutationObserver(
++        win,
++        blockClass,
++        blockSelector,
++        unblockSelector,
++      );
+     if (recordCanvas && typeof sampling === 'number')
+-      this.initCanvasFPSObserver(sampling, win, blockClass, blockSelector, {
+-        dataURLOptions,
+-      });
++      this.initCanvasFPSObserver(
++        sampling,
++        win,
++        blockClass,
++        blockSelector,
++        unblockSelector,
++        {
++          dataURLOptions,
++        },
++      );
+   }
+ 
+   private processMutation: canvasManagerMutationCallback = (
+@@ -107,6 +121,7 @@ export class CanvasManager {
+     win: IWindow,
+     blockClass: blockClass,
+     blockSelector: string | null,
++    unblockSelector: string | null,
+     options: {
+       dataURLOptions: DataURLOptions;
+     },
+@@ -116,6 +131,7 @@ export class CanvasManager {
+       blockClass,
+       blockSelector,
+       true,
++      unblockSelector,
+     );
+     const snapshotInProgressMap: Map<number, boolean> = new Map();
+     const worker =
+@@ -163,7 +179,15 @@ export class CanvasManager {
+     const getCanvas = (): HTMLCanvasElement[] => {
+       const matchedCanvas: HTMLCanvasElement[] = [];
+       win.document.querySelectorAll('canvas').forEach((canvas) => {
+-        if (!isBlocked(canvas, blockClass, blockSelector, true)) {
++        if (
++          !isBlockedForRecord(
++            canvas,
++            blockClass,
++            blockSelector,
++            unblockSelector,
++            true,
++          )
++        ) {
+           matchedCanvas.push(canvas);
+         }
+       });
+@@ -241,6 +265,7 @@ export class CanvasManager {
+     win: IWindow,
+     blockClass: blockClass,
+     blockSelector: string | null,
++    unblockSelector: string | null,
+   ): void {
+     this.startRAFTimestamping();
+     this.startPendingCanvasMutationFlusher();
+@@ -250,12 +275,14 @@ export class CanvasManager {
+       blockClass,
+       blockSelector,
+       false,
++      unblockSelector,
+     );
+     const canvas2DReset = initCanvas2DMutationObserver(
+       this.processMutation.bind(this),
+       win,
+       blockClass,
+       blockSelector,
++      unblockSelector,
+     );
+ 
+     const canvasWebGL1and2Reset = initCanvasWebGLMutationObserver(
+@@ -263,6 +290,7 @@ export class CanvasManager {
+       win,
+       blockClass,
+       blockSelector,
++      unblockSelector,
+     );
+ 
+     this.resetObservers = () => {
+diff --git a/packages/rrweb/src/record/observers/canvas/canvas.ts b/packages/rrweb/src/record/observers/canvas/canvas.ts
+index aa9be94d..89280680 100644
+--- a/packages/rrweb/src/record/observers/canvas/canvas.ts
++++ b/packages/rrweb/src/record/observers/canvas/canvas.ts
+@@ -1,6 +1,6 @@
+ import type { ICanvas } from 'rrweb-snapshot';
+ import type { blockClass, IWindow, listenerHandler } from '@rrweb/types';
+-import { isBlocked } from '../../../utils';
++import { isBlockedForRecord } from '../../../utils';
+ import { patch } from '@rrweb/utils';
+ 
+ function getNormalizedContextName(contextType: string) {
+@@ -12,6 +12,7 @@ export default function initCanvasContextObserver(
+   blockClass: blockClass,
+   blockSelector: string | null,
+   setPreserveDrawingBufferToTrue: boolean,
++  unblockSelector: string | null = null,
+ ): listenerHandler {
+   const handlers: listenerHandler[] = [];
+   try {
+@@ -30,7 +31,15 @@ export default function initCanvasContextObserver(
+           contextType: string,
+           ...args: Array<unknown>
+         ) {
+-          if (!isBlocked(this, blockClass, blockSelector, true)) {
++          if (
++            !isBlockedForRecord(
++              this,
++              blockClass,
++              blockSelector,
++              unblockSelector,
++              true,
++            )
++          ) {
+             const ctxName = getNormalizedContextName(contextType);
+             if (!('__context' in this)) (this as ICanvas).__context = ctxName;
+ 
 diff --git a/packages/rrweb/src/record/observers/canvas/webgl.ts b/packages/rrweb/src/record/observers/canvas/webgl.ts
-index 3a2bb362..fa3f117f 100644
+index 3a2bb362..1139ec42 100644
 --- a/packages/rrweb/src/record/observers/canvas/webgl.ts
 +++ b/packages/rrweb/src/record/observers/canvas/webgl.ts
-@@ -70,6 +70,13 @@ function patchGLPrototype(
+@@ -6,7 +6,7 @@ import {
+   type IWindow,
+   type listenerHandler,
+ } from '@rrweb/types';
+-import { hookSetter, isBlocked } from '../../../utils';
++import { hookSetter, isBlockedForRecord } from '../../../utils';
+ import { patch } from '@rrweb/utils';
+ import { saveWebGLVar, serializeArgs } from './serialize-args';
+ 
+@@ -17,6 +17,7 @@ function patchGLPrototype(
+   blockClass: blockClass,
+   blockSelector: string | null,
+   win: IWindow,
++  unblockSelector: string | null = null,
+ ): listenerHandler[] {
+   const handlers: listenerHandler[] = [];
+ 
+@@ -50,7 +51,13 @@ function patchGLPrototype(
+             saveWebGLVar(result, win, this);
+             if (
+               'tagName' in this.canvas &&
+-              !isBlocked(this.canvas, blockClass, blockSelector, true)
++              !isBlockedForRecord(
++                this.canvas,
++                blockClass,
++                blockSelector,
++                unblockSelector,
++                true,
++              )
+             ) {
+               const recordArgs = serializeArgs(args, win, this);
+               const mutation: canvasMutationWithType = {
+@@ -69,7 +76,20 @@ function patchGLPrototype(
+       handlers.push(restoreHandler);
      } catch {
        const hookHandler = hookSetter<typeof prototype>(prototype, prop, {
-         set(v) {
+-        set(v) {
++        set(this: WebGLRenderingContext | WebGL2RenderingContext, v) {
 +          // A blocked canvas records nothing, property setters included (same check as the method wrapper).
 +          // An OffscreenCanvas (no `tagName`) is not in the DOM, so it cannot be blocked.
 +          if (
 +            'tagName' in this.canvas &&
-+            isBlocked(this.canvas, blockClass, blockSelector, true)
++            isBlockedForRecord(
++              this.canvas,
++              blockClass,
++              blockSelector,
++              unblockSelector,
++              true,
++            )
 +          )
 +            return;
            // TODO: this could potentially also be an OffscreenCanvas as well as HTMLCanvasElement
            // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
            cb(this.canvas as HTMLCanvasElement, {
+@@ -92,6 +112,7 @@ export default function initCanvasWebGLMutationObserver(
+   win: IWindow,
+   blockClass: blockClass,
+   blockSelector: string | null,
++  unblockSelector: string | null = null,
+ ): listenerHandler {
+   const handlers: listenerHandler[] = [];
+ 
+@@ -104,6 +125,7 @@ export default function initCanvasWebGLMutationObserver(
+         blockClass,
+         blockSelector,
+         win,
++        unblockSelector,
+       ),
+     );
+   }
+@@ -117,6 +139,7 @@ export default function initCanvasWebGLMutationObserver(
+         blockClass,
+         blockSelector,
+         win,
++        unblockSelector,
+       ),
+     );
+   }
 diff --git a/packages/rrweb/src/record/shadow-dom-manager.ts b/packages/rrweb/src/record/shadow-dom-manager.ts
 index 94dd5084..187f0479 100644
 --- a/packages/rrweb/src/record/shadow-dom-manager.ts
@@ -1690,8 +5001,44 @@ index 8656c09c..34db59d1 100644
      if ('_cssText' in (childSn as elementNode).attributes)
        this.mutationCb({
          adds: [],
+diff --git a/packages/rrweb/src/record/yield.ts b/packages/rrweb/src/record/yield.ts
+new file mode 100644
+index 00000000..fc2ba63a
+--- /dev/null
++++ b/packages/rrweb/src/record/yield.ts
+@@ -0,0 +1,30 @@
++/**
++ * P11, P12: run `fn` in a new task, after the page had its turn: `scheduler.yield()` where available (it lets input in
++ * first), else a MessageChannel message (not `setTimeout(0)`, which is clamped, nor `requestIdleCallback`, which may not
++ * run for long on a busy page).
++ */
++export function yieldToPage(fn: () => void) {
++  const scheduler = (
++    globalThis as unknown as { scheduler?: { yield?: () => Promise<void> } }
++  ).scheduler;
++  if (scheduler && typeof scheduler.yield === 'function') {
++    // `scheduler.yield()` inherits the abort signal of a `postTask` callback the pass started in: if it rejects,
++    // continue by the next means (a failure of `fn` itself is not a rejection of the yield, and is not retried)
++    scheduler.yield().then(fn, () => yieldByMessage(fn));
++    return;
++  }
++  yieldByMessage(fn);
++}
++
++function yieldByMessage(fn: () => void) {
++  if (typeof MessageChannel !== 'undefined') {
++    const channel = new MessageChannel();
++    channel.port1.onmessage = () => {
++      channel.port1.close();
++      fn();
++    };
++    channel.port2.postMessage(null);
++    return;
++  }
++  setTimeout(fn, 0);
++}
 diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
-index 0bd68c06..6f174c75 100644
+index 0bd68c06..afab3114 100644
 --- a/packages/rrweb/src/types.ts
 +++ b/packages/rrweb/src/types.ts
 @@ -4,6 +4,7 @@ import type {
@@ -1702,8 +5049,60 @@ index 0bd68c06..6f174c75 100644
  } from 'rrweb-snapshot';
  import type { IframeManager } from './record/iframe-manager';
  import type { ShadowDomManager } from './record/shadow-dom-manager';
-@@ -47,14 +48,20 @@ export type recordOptions<T> = {
+@@ -40,21 +41,72 @@ import type {
+   UnpackFn,
+ } from '@rrweb/types';
+ import type ProcessedNodeManager from './record/processed-node-manager';
++import type { MutationStormManager } from './record/mutation-storm';
++
++/**
++ * Bugsee (P9). `false` turns a part off; an object (possibly empty) turns it on, unset fields taking the defaults.
++ */
++export type MutationStormOptions = {
++  /**
++   * Replace a mutation batch by a fresh checkout (`takeFullSnapshot(true)`) when it adds or moves at least `minNodes`
++   * nodes (default 5000) and at least `ratio` (default 0.75) of the nodes the page holds once it is applied: the
++   * snapshot is then cheaper in time and bytes. At most one per `minIntervalMs` (default 5000); in between, the batch
++   * is emitted as usual.
++   */
++  snapshot?:
++    | false
++    | { ratio?: number; minNodes?: number; minIntervalMs?: number };
++  /**
++   * While more than `nodesPerSecond` nodes (default 10000) are being added, emit mutations once per `windowMs`
++   * (default 150) instead of once per observer callback.
++   */
++  coalesce?: false | { nodesPerSecond?: number; windowMs?: number };
++};
+ 
+ export type recordOptions<T> = {
+   emit?: (e: T, isCheckout?: boolean) => void;
+   checkoutEveryNth?: number;
    checkoutEveryNms?: number;
++  /**
++   * Bugsee (P9): bound what a mutation storm costs the page. Off when absent; `{}` turns both parts on with defaults.
++   * See `MutationStormOptions`.
++   */
++  mutationStorm?: MutationStormOptions;
++  /**
++   * Bugsee (P11): serialize full snapshots in slices of about `budgetMs` (default 30) of main-thread time, yielding to
++   * the page in between, so no snapshot is one long task. Events of other kinds are held back until the snapshot is
++   * emitted. A snapshot still running after `maxDurationMs` (default 2000), or when recording stops, completes at once.
++   * Masking and blocking are re-applied before emission to whatever changed during it, and, with a selector that
++   * follows browser state or other elements, under every element a block or mask rule matches then; that last step
++   * is one task, sized by what the rules cover. With `maskAllText`, a RegExp `blockClass`/`maskTextClass` or a selector
++   * that cannot be queried, it covers the whole page (one long task again on a large page). Off when absent.
++   */
++  sliceSnapshot?: { budgetMs?: number; maxDurationMs?: number };
++  /**
++   * Bugsee (P12): process large mutation batches in slices of about `budgetMs` (default 30) of main-thread time,
++   * yielding to the page in between. Walking the subtrees of added nodes is sliced first; a batch whose serialization
++   * then runs past the budget is emitted as the nodes serialized so far, and the rest follows in later tasks as further
++   * mutation events, each complete (a node's parent and next sibling always come in the same or an earlier event) and
++   * masked and blocked as the page is at its own emission. Changes made in between join the pending part. When
++   * recording stops, what is pending is emitted at once. `budgetMs: 0` yields every 64 nodes. Off when absent.
++   */
++  sliceMutations?: { budgetMs?: number };
    blockClass?: blockClass;
    blockSelector?: string;
 +  unblockSelector?: string | null;
@@ -1723,7 +5122,7 @@ index 0bd68c06..6f174c75 100644
    slimDOMOptions?: SlimDOMOptions | 'all' | true;
    ignoreCSSAttributes?: Set<string>;
    /**
-@@ -95,13 +102,19 @@ export type observerParam = {
+@@ -95,13 +147,19 @@ export type observerParam = {
    selectionCb: selectionCallback;
    blockClass: blockClass;
    blockSelector: string | null;
@@ -1743,7 +5142,15 @@ index 0bd68c06..6f174c75 100644
    keepIframeSrcFn: KeepIframeSrcFn;
    inlineStylesheet: boolean;
    styleSheetRuleCb: styleSheetRuleCallback;
-@@ -141,12 +154,18 @@ export type MutationBufferParam = Pick<
+@@ -124,6 +182,7 @@ export type observerParam = {
+   shadowDomManager: ShadowDomManager;
+   canvasManager: CanvasManager;
+   processedNodeManager: ProcessedNodeManager;
++  mutationStormManager: MutationStormManager;
+   ignoreCSSAttributes: Set<string>;
+   plugins: Array<{
+     observer: (
+@@ -141,12 +200,18 @@ export type MutationBufferParam = Pick<
    | 'mutationCb'
    | 'blockClass'
    | 'blockSelector'
@@ -1762,11 +5169,19 @@ index 0bd68c06..6f174c75 100644
    | 'keepIframeSrcFn'
    | 'recordCanvas'
    | 'inlineImages'
+@@ -159,6 +224,7 @@ export type MutationBufferParam = Pick<
+   | 'shadowDomManager'
+   | 'canvasManager'
+   | 'processedNodeManager'
++  | 'mutationStormManager'
+ >;
+ 
+ export type ReplayPlugin = {
 diff --git a/packages/rrweb/src/utils.ts b/packages/rrweb/src/utils.ts
-index bd1f7e02..59a49d1c 100644
+index bd1f7e02..151f3aa8 100644
 --- a/packages/rrweb/src/utils.ts
 +++ b/packages/rrweb/src/utils.ts
-@@ -11,7 +11,12 @@ import type {
+@@ -11,7 +11,13 @@ import type {
    IMirror,
  } from '@rrweb/types';
  import type { Mirror, SlimDOMOptions } from 'rrweb-snapshot';
@@ -1776,14 +5191,68 @@ index bd1f7e02..59a49d1c 100644
 +  IGNORED_NODE,
 +  classMatchesRegex,
 +  _isBlockedInContext,
++  _isBlockedElement,
 +} from 'rrweb-snapshot';
  import type { RRNode, RRIFrameElement } from 'rrdom';
  import dom from '@rrweb/utils';
  export { nowTimestamp } from '@rrweb/utils';
-@@ -223,6 +228,26 @@ export function isBlocked(
+@@ -223,6 +229,79 @@ export function isBlocked(
    return false;
  }
  
++/**
++ * Bugsee (P10): the block decision the recorder applies to what it observes (added subtrees, child-list, text and
++ * attribute changes, input, scroll, media, mouse and selection events), matching the serializer's: an element that
++ * matches `unblockSelector` is recorded with its content even if it also matches the block class/selector, an
++ * ancestor's block is never lifted, and an invalid `unblockSelector` blocks everything (fail closed, as the snapshot
++ * does). `isBlocked` alone ignored `unblockSelector`, so an unblocked element was snapshotted with its children but
++ * added by a mutation without them, and nothing inside it was observed after the snapshot.
++ *
++ * Without `unblockSelector` this is exactly `isBlocked`. With it, the common case (nothing blocked) costs one cached
++ * selector-validity check more; only a node that `isBlocked` reports is re-checked with the unblock rule.
++ */
++export function isBlockedForRecord(
++  node: Node | null,
++  blockClass: blockClass,
++  blockSelector: string | null,
++  unblockSelector: string | null | undefined,
++  checkAncestors: boolean,
++): boolean {
++  const blocked = isBlocked(node, blockClass, blockSelector, checkAncestors);
++  if (!unblockSelector) return blocked;
++  const el = node && closestElementOfNode(node);
++  if (!el) return blocked;
++  if (!blocked) {
++    // not blocked: still blocked if the unblock selector is invalid (fail closed); the validity is cached
++    return _isBlockedElement(el, blockClass, blockSelector, unblockSelector);
++  }
++  if (!checkAncestors)
++    return _isBlockedElement(el, blockClass, blockSelector, unblockSelector);
++  // The snapshot's rule, not `_isBlockedInContext`'s (which, for iframes, also treats an unblocked ancestor as blocked):
++  // the snapshot serializes an unblocked element WITH its children, so only an ancestor (shadow hosts included) that is
++  // blocked under the unblock rule hides what is inside it.
++  try {
++    let node: Node | null = el;
++    while (node) {
++      if (
++        node.nodeType === node.ELEMENT_NODE &&
++        _isBlockedElement(
++          node as HTMLElement,
++          blockClass,
++          blockSelector,
++          unblockSelector,
++        )
++      )
++        return true;
++      const parent: Node | null = dom.parentNode(node);
++      node = parent ?? (isShadowRoot(node) ? dom.host(node) : null);
++    }
++    return false;
++  } catch {
++    return true; // fail closed
++  }
++}
++
 +/**
 + * Whether an iframe element is blocked: matched by `blockClass` / `blockSelector` (unless `unblockSelector`
 + * opts it back in), or nested in a blocked ancestor. This is the same predicate the snapshot applies when it
@@ -1807,3 +5276,24 @@ index bd1f7e02..59a49d1c 100644
  export function isSerialized(n: Node, mirror: Mirror): boolean {
    return mirror.getId(n) !== -1;
  }
+@@ -414,6 +493,20 @@ export function hasShadowRoot<T extends Node | RRNode>(
+   return Boolean(dom.shadowRoot(n as unknown as Element));
+ }
+ 
++/**
++ * Whether a node can contain children, i.e. is an Element, Document or
++ * DocumentFragment which properly support appendChild or removeChild.
++ * Duck typing against those methods won't work as they are in fact present
++ * on leaf nodes, but throw a HierarchyRequestError/DOMException when used
++ */
++export function canContainChildren(node: Node | RRNode): boolean {
++  return (
++    node.nodeType === Node.ELEMENT_NODE ||
++    node.nodeType === Node.DOCUMENT_NODE ||
++    node.nodeType === Node.DOCUMENT_FRAGMENT_NODE
++  );
++}
++
+ /**
+  * Traverses a CSSRuleList to find a nested rule at the given position.
+  *

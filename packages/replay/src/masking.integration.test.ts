@@ -4,6 +4,7 @@ import type { CaptureProvider } from '@bugsee/core';
 import { record } from '@bugsee/rrweb';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
+import { RECORDER_PERFORMANCE } from './recorder';
 import { type ReplayClientLike, type ReplayFileEncoders, registerReplay } from './register';
 
 // The masking guarantees asserted against REAL rrweb over a REAL DOM.
@@ -36,6 +37,7 @@ async function drive(
   const events: Array<{ type: number }> = [];
   const stop = record({
     ...resolveReplayMaskingOptions(options),
+    ...RECORDER_PERFORMANCE, // as the SDK records (sliced-recording.integration.test.ts drives the slicing itself)
     emit: (event: unknown) => events.push(event as { type: number }),
   } as never);
   act?.();

@@ -6,6 +6,28 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-19 — Replay recorder: fork P8 to P12, large pages no longer block on a snapshot or a big batch (#473, #481, #483, #484)
+
+One update of the vendored recorder (`vendor/rrweb-record/record.js`) from fork `bugsee/rrweb` `main` at `7a3eae44`,
+which brings P8 to P12 (the P8-only update was folded into this one). 162048 B raw / ~51 KB gzip (was 139909 B / ~44 KB),
+sha256 `42de66ee...5c57`, reproduced by two clean builds; record-path `.patch` regenerated (20 files).
+- P8 (#473): text-mask decisions cached per serialization pass; output unchanged.
+- P10 (#483, privacy): nothing added under a blocked element (a detached-container move into one was recorded), and
+  `unblockSelector` honoured by every recorder decision.
+- P9 (#481), P11 and P12 (#484) are opt-ins, all turned on by `@bugsee/replay` (`RECORDER_PERFORMANCE`; a
+  `performance: false` provider option turns them off, for the benchmark). Mutation storms: a batch that makes most of
+  the page new is a checkout, and a sustained burst is emitted once per 150 ms. Sliced snapshot: serialized in 30 ms
+  slices, the Meta + FullSnapshot emitted together at the end (masked as of then). Sliced mutation emit: a large batch
+  goes out in parts, each applying on its own, held values re-masked first. The stream keeps the shape the ring and the
+  iframe guard rely on (Meta then FullSnapshot, nothing before them; every part a complete mutation over nodes sent
+  before); a stopped or blacked-out session drops what the recorder emits at stop, as before.
+- #472 benchmark (`docs/testing/replay-capture-benchmark.md`, new `baseline` mode and longest-task column): start and
+  checkout have no long task (were one of 149 / 135 ms); the 500-row batch is a storm checkout, one 105 ms task (mostly
+  the layout the browser owes for the new rows) instead of 314 ms plus that layout, and 5.8 instead of 8.5 MB.
+- Tests: `sliced-recording.integration.test.ts` (real provider + real rrweb in jsdom, budget 0 so every pass and batch
+  is sliced: masking and the guard across parts, stream shape, stop and blackout mid-pass); the masking integration
+  harness records with `RECORDER_PERFORMANCE`; the replay e2e suites (80 tests, real Chromium) pass.
+
 ## 2026-12-18 — bundler plugins: the size check runs through `bugsee-cli build size-check` (#438)
 
 `@bugsee/bundler-plugin-core` (`size-check-cli.ts`, `register-build.ts`) now delegates the baseline lookup + verdict to `bugsee-cli build size-check ... --json` (CLI 0.10.0): proxy/trust-store/retry for free, `--exclude-uuid` = the uuid about to be registered (#436), every gate sent explicitly (inactive = `0`, so the CLI's own env vars never leak in), `failOnError` -> `--fail-on-error` (exit 21/30/31), exit 40 -> `SizeCheckError` (stdout JSON gives the numbers), exit 20 -> contained skip. `@bugsee/cli` `^0.9.0` -> `^0.10.0` (+ `minimumReleaseAgeExclude` for the day-old release). The plugin's own `fetch` stays only as the fallback for an older CLI via `BUGSEE_CLI_PATH` ("unrecognized subcommand", one notice). `BugseeCliError` now carries `stdout`. Design: `web-build-registration.md` D8a. Fake-CLI e2e in `instrumentation-tests/test/sourcemaps.e2e.ts`.

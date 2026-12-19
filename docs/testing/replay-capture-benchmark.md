@@ -7,7 +7,7 @@ to be measured against.
 ## Run it
 
 ```
-pnpm --filter @bugsee/instrumentation-tests bench:replay                 # 10 runs, both modes
+pnpm --filter @bugsee/instrumentation-tests bench:replay                 # 10 runs, all three modes
 pnpm --filter @bugsee/instrumentation-tests bench:replay --runs 20 --mode raw --json out.json
 ```
 
@@ -33,11 +33,12 @@ The pure parts (`synthetic-dom.ts`, `stats.ts`, `validate.ts`) are unit tested (
 
 ## What is measured
 
-Two modes, both with the SDK default masking (all text masked, all inputs masked, media blocked; canvas, cross-origin
+Three modes, all with the SDK default masking (all text masked, all inputs masked, media blocked; canvas, cross-origin
 iframe recording off; the page has no shadow roots or canvas):
 
-- `raw`: rrweb `record()` called directly: engine plus masking selectors.
-- `provider`: the SDK's `createReplayCaptureProvider`: the same plus the blocked-iframe guard, the URL-scrubbing walk over every event (`scrubEventUrls`) and the entry plumbing.
+- `provider`: the SDK's `createReplayCaptureProvider` as it ships: the blocked-iframe guard, the URL-scrubbing walk over every event (`scrubEventUrls`), the entry plumbing, and the recorder's performance options (`RECORDER_PERFORMANCE`: mutation storms, sliced snapshot, sliced mutation emit; fork P9, P11, P12), so a phase's work can span several tasks.
+- `baseline`: the same provider with `performance: false`: rrweb's synchronous behavior, every phase one piece of work.
+- `raw`: rrweb `record()` called directly: engine plus masking selectors, no performance options.
 
 Each run uses a fresh page in a fresh browser context (cold heap); runs are executed sequentially. The three phases run
 in order on that one page with the one live recorder, so only `start` begins cold:
@@ -47,10 +48,12 @@ in order on that one page with the one live recorder, so only `start` begins col
    `restartReplay` is `recorder.checkout()`, a halt plus a new `record()`, which the `start` phase measures instead).
 3. `mutation batch`: the table is emptied (not measured), then all 500 rows are inserted with a single
    `appendChild(fragment)`; the metric is the time from the end of the insert to the moment the recorder emitted the
-   resulting mutation event (the MutationObserver callback: `processMutations`, serialization, emit).
+   last event carrying it (the MutationObserver callback: `processMutations`, serialization, emit; sliced, the last
+   part; for a mutation storm, the checkout that replaced the batch, whose rows the validity check counts instead).
 
-Metrics: main-thread ms (`performance.now()` around the synchronous work), the sum of the Long Tasks (PerformanceObserver
-`longtask`) that overlap the phase, and the JSON length of the emitted events (UTF-16 units, equal to bytes for the ASCII output here; the tables say KB). The long-task figure includes the harness's
+Metrics: "done after" ms (`performance.now()` from the start of the work to its last event: the main-thread time when
+the work is one task, the latency when it is sliced), the sum and the longest of the Long Tasks (PerformanceObserver
+`longtask`, 50 ms or more) that overlap the phase, and the JSON length of the emitted events (UTF-16 units, equal to bytes for the ASCII output here; the tables say KB). The long-task figure includes the harness's
 own few milliseconds around the work (for the mutation batch, also the page's `appendChild`, about 4 to 15 ms, it varies; that is excluded from the main-thread figure), so it runs
 a little above the main-thread figure; compare like with like.
 
@@ -58,7 +61,7 @@ Not measured: serialization to the bundle encoder, upload, GC pressure beyond wh
 `Element.prototype.matches` call counts (use a Chrome Performance profile for that; the page can be opened from
 `buildPage(500)`).
 
-## Baseline (2026-12-18)
+## Baseline (2026-12-18, before P8; `provider` here is today's `baseline` mode)
 
 Machine: Apple M4 Pro, 14 cores, 64 GB, macOS (darwin 27.3.0 arm64), Node 26.13.0, Chromium 159.0.8154.6 headless
 (Playwright 1.65). 20 runs per mode. Page: 500 rows, 53,508 elements, 68,012 DOM nodes (elements plus text).
@@ -88,6 +91,32 @@ look on the fork side).
 
 Run-to-run noise on this machine is about 5 to 15 percent (p95 / median); do not read a smaller difference as a change.
 Compare before/after on the same machine, same Chromium, quiet system, same `--runs`.
+
+## With the recorder performance options (2026-12-19)
+
+Same machine and Chromium as the baseline below, 20 runs per mode, fork `main` `7a3eae44` (P8 to P12). The `baseline`
+and `raw` modes already include P8 (cheaper text-mask decisions), hence faster than the 2026-12-18 numbers.
+
+| phase | `provider` longest task | `provider` done after | `baseline` longest task (= done after, about) | `raw` longest task |
+|---|---|---|---|---|
+| start (cold first snapshot) | none of 50 ms or more | 146.8 | 149.0 | 133.0 |
+| checkout (full snapshot) | none of 50 ms or more | 133.3 | 134.5 | 127.0 |
+| mutation batch (500 rows) | 105.0 (one) | 230.7 | 314.0 | 305.5 |
+
+Medians, ms; p95s within 5 % of them. Emitted: 5,729 KB per snapshot in every mode; the batch 5,775 KB as a storm
+checkout (`provider`, 20 of 20 runs) against 8,542 KB as mutations.
+
+Reading it:
+- The snapshots no longer block: the same work (about the same time to done) in slices of 30 ms.
+- The 500-row batch makes 68k of the page's 68k nodes new, so with `mutationStorm` it is recorded as a checkout (sliced
+  too). Its one long task is the insert's own task: the page's `appendChild` (13 ms), the callback's walk, and the
+  checkout's first slice, which reads `scrollLeft`/`scrollTop` and so forces the browser to lay the 500 new rows out
+  there (about 70 ms, measured by forcing layout in the insert instead: the recorder's part then drops to about 35 ms).
+  In `baseline` that layout is not in the long task: the browser does it in the frame after, where the Long Tasks API
+  does not report it. So the page is blocked about 105 ms instead of about 380 ms (314 plus the layout).
+- This page does not show the sliced mutation emit (P12), because its batch is a storm. The fork measured it on a
+  table page with 5,000 rows kept: inserting 3,000 rows, one 93 ms task becomes none of 50 ms or more; inserting
+  10,000, one 253 ms task becomes a longest of 55 ms (bugsee/rrweb `BUGSEE_PORT.md`, P12).
 
 ## Caveats
 
