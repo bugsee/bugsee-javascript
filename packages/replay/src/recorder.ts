@@ -44,7 +44,7 @@ function withSafeHref(event: eventWithTime): eventWithTime {
 }
 
 /**
- * The recorder's performance options (the Bugsee rrweb fork, BUGSEE_PORT.md P9-P12; bugsee-javascript#481, #484). Each
+ * The recorder's performance options (the Bugsee rrweb fork, BUGSEE_PORT.md P9-P16; bugsee-javascript#481, #484). Each
  * bounds how long the recorder holds the main thread when the page is large or changes a lot; none changes what a
  * replay shows:
  *   - `mutationStorm`: a batch that adds most of the page (at least 5,000 nodes and 75 % of the page) is recorded as a
@@ -54,23 +54,33 @@ function withSafeHref(event: eventWithTime): eventWithTime {
  *     FullSnapshot are emitted together when it is done, masked as of then. Other events wait for it, so the stream
  *     keeps its shape: a FullSnapshot still follows its Meta and precedes the events that depend on it;
  *   - `sliceMutations`: a large mutation batch is walked and emitted in parts of 30 ms; each part applies on its own
- *     (its nodes' parents were sent before it), and values held across tasks are re-masked before they go out.
+ *     (its nodes' parents were sent before it), and values held across tasks are re-masked before they go out. A
+ *     batch that adds or moves at least 50 nodes (`afterFrameMinNodes`) is serialized after the next frame, not in the
+ *     task that wrote the DOM (whose layout the serializer would force); a click or selection on its nodes waits for it;
+ *   - `moveInPlace`: an element moved (a sort, a reorder, a drag between lists) is recorded as one add of itself, with
+ *     its id; the replayer keeps its subtree. Anything a mask or block rule reads that changed, a frame or media inside,
+ *     or a different masking context makes it an ordinary move (its subtree serialized again). Sorting 500 rows on the
+ *     #472 page: 75 KB instead of a 5.9 MB checkout. Needs a replayer that reuses a node for an add of a known id whose
+ *     serialized form is unchanged (rrweb 2.x; checked against 2.2.2) and event transformations that are a function of
+ *     the node (this provider's URL scrubbing). The iframe guard needs nothing either: a frame is never moved in place,
+ *     nor is anything moved across documents (each document's recorder sees only its own half of such a move).
  * A recording that stops (blackout, checkout, stop) emits what is pending at once; this provider's session check then
  * drops it, as it drops every late event of a stopped session.
  */
 export const RECORDER_PERFORMANCE = {
   mutationStorm: {},
   sliceSnapshot: {},
-  sliceMutations: {},
+  sliceMutations: { afterFrameMinNodes: 50 },
+  moveInPlace: true,
 } as const satisfies Pick<
   recordOptions<eventWithTime>,
-  'mutationStorm' | 'sliceSnapshot' | 'sliceMutations'
+  'mutationStorm' | 'sliceSnapshot' | 'sliceMutations' | 'moveInPlace'
 >;
 
 /** The recorder's performance options, or `false` for none (rrweb's own synchronous behavior). */
 export type RecorderPerformance = Pick<
   recordOptions<eventWithTime>,
-  'mutationStorm' | 'sliceSnapshot' | 'sliceMutations'
+  'mutationStorm' | 'sliceSnapshot' | 'sliceMutations' | 'moveInPlace'
 >;
 
 export interface ReplayCaptureProviderOptions {

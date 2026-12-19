@@ -79,7 +79,8 @@ describe('sliced recording through the replay provider (RECORDER_PERFORMANCE, bu
     expect(RECORDER_PERFORMANCE).toEqual({
       mutationStorm: {},
       sliceSnapshot: {},
-      sliceMutations: {},
+      sliceMutations: { afterFrameMinNodes: 50 },
+      moveInPlace: true,
     });
     let options: Record<string, unknown> | undefined;
     const provider = createReplayCaptureProvider({
@@ -93,6 +94,47 @@ describe('sliced recording through the replay provider (RECORDER_PERFORMANCE, bu
     provider.start({} as never);
     provider.stop();
     expect(options).toMatchObject(RECORDER_PERFORMANCE);
+  });
+
+  it('a reorder is one add per moved row, each exactly as the snapshot sent it (masked, URLs scrubbed): the replayer reuses it', async () => {
+    document.body.innerHTML =
+      '<ul id="list">' +
+      Array.from(
+        { length: 20 },
+        (_, i) =>
+          `<li title="TITLE_SECRET_${i}"><a href="https://user:PASS_SECRET@example.com/r/${i}?token=TOKEN_SECRET_${i}">ROW_SECRET_${i}</a></li>`,
+      ).join('') +
+      '</ul>';
+    const { provider, events, errors } = harness(RECORDER_PERFORMANCE);
+    provider.start({} as never);
+    await until('the opening snapshot', () => events.some((e) => e.type === 2));
+    type SN = { id: number; attributes?: Record<string, unknown>; childNodes?: SN[] };
+    const sent = new Map<number, SN>();
+    const walk = (n: SN) => {
+      sent.set(n.id, n);
+      for (const c of n.childNodes ?? []) walk(c);
+    };
+    walk((events.find((e) => e.type === 2) as unknown as { data: { node: SN } }).data.node);
+    const before = events.length;
+    const list = document.getElementById('list') as HTMLElement;
+    for (const li of Array.from(list.children).reverse()) list.appendChild(li);
+    await until('the reorder', () => events.slice(before).some(isMutation));
+    for (let i = 0; i < 5; i++) await tick();
+    const muts = events.slice(before).filter(isMutation) as unknown as Array<{
+      data: { adds: Array<{ node: SN }>; removes: unknown[] };
+    }>;
+    const adds = muts.flatMap((m) => m.data.adds);
+    expect(muts.flatMap((m) => m.data.removes)).toEqual([]);
+    expect(adds).toHaveLength(20); // every row was appended again, the last one too
+    for (const add of adds) {
+      const snap = sent.get(add.node.id);
+      expect(snap).toBeDefined();
+      expect(add.node).toEqual({ ...snap, childNodes: [] });
+    }
+    const out = JSON.stringify(muts);
+    expect(out).not.toMatch(/SECRET/);
+    expect(errors).toEqual([]);
+    provider.stop();
   });
 
   it('`performance: false` records as rrweb does: the snapshot before record() returns', () => {

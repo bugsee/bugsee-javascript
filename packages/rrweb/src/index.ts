@@ -30,10 +30,12 @@ export type MaskAttributeFn = (key: string, value: string, element: HTMLElement)
 //   • `maskAttributeFn` — redact attribute values;
 //   • `maskAllText` + `unmaskTextClass`/`unmaskTextSelector` — mask-everything with per-element opt-out;
 //   • `unblockSelector` — un-block specific media; `unmaskInputSelector` — un-mask specific inputs;
-// and with its opt-in performance options (BUGSEE_PORT.md in the fork, P9-P12):
+// and with its opt-in performance options (BUGSEE_PORT.md in the fork, P9-P16):
 //   • `mutationStorm` — a page-sized batch becomes a checkout; a sustained burst is emitted once per window;
 //   • `sliceSnapshot` — a full snapshot is serialized in slices of `budgetMs`, emitted whole when done;
-//   • `sliceMutations` — a large mutation batch is walked and emitted in parts of `budgetMs`, each applying on its own.
+//   • `sliceMutations` — a large mutation batch is walked and emitted in parts of `budgetMs`, each applying on its own;
+//     with `afterFrameMinNodes`, a batch adding or moving at least that many nodes is serialized after the next frame;
+//   • `moveInPlace` — a moved element is recorded as one add of itself, its subtree kept by the replay.
 export type MutationStormOptions = {
   snapshot?: false | { ratio?: number; minNodes?: number; minIntervalMs?: number };
   coalesce?: false | { nodesPerSecond?: number; windowMs?: number };
@@ -47,5 +49,6 @@ export type recordOptions<T = unknown> = BaseRecordOptions<T> & {
   unmaskInputSelector?: string | null;
   mutationStorm?: MutationStormOptions;
   sliceSnapshot?: { budgetMs?: number; maxDurationMs?: number };
-  sliceMutations?: { budgetMs?: number };
+  sliceMutations?: { budgetMs?: number; afterFrameMinNodes?: number };
+  moveInPlace?: boolean;
 };

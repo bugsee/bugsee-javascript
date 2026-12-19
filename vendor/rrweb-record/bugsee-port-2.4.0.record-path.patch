@@ -20,10 +20,10 @@ index 11d10d5e..609ddca5 100644
            if (selector.includes(':hover')) {
              rule.selector += ',\n' + selector.replace(/:hover/g, '.\\:hover');
 diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
-index 0218c36b..3477156f 100644
+index 0218c36b..eae94931 100644
 --- a/packages/rrweb-snapshot/src/index.ts
 +++ b/packages/rrweb-snapshot/src/index.ts
-@@ -6,9 +6,22 @@ import snapshot, {
+@@ -6,9 +6,25 @@ import snapshot, {
    visitSnapshot,
    cleanupSnapshot,
    needMaskingText,
@@ -36,6 +36,9 @@ index 0218c36b..3477156f 100644
 +  currentRuleRoots,
 +  hasNonLocalSelectors,
 +  hasStateSelectors,
++  ruleReferences,
++  ruleReadsChange,
++  type RuleReferences,
 +  type SerializeSlice,
 +  type RevalidateScope,
    classMatchesRegex,
@@ -46,7 +49,15 @@ index 0218c36b..3477156f 100644
  } from './snapshot';
  import rebuild, {
    buildNodeWithSN,
-@@ -37,7 +50,20 @@ export {
+@@ -18,6 +34,7 @@ import rebuild, {
+   rebuildIntoSandboxedIframe,
+ } from './rebuild';
+ export * from './types';
++export { ScrollTracker, type ScrollPass } from './scroll-tracker';
+ // Legacy broad export kept for compatibility. New internal imports should
+ // prefer snapshot-utils.ts / rebuild-utils.ts domain entrypoints.
+ export * from './utils';
+@@ -37,7 +54,23 @@ export {
    visitSnapshot,
    cleanupSnapshot,
    needMaskingText,
@@ -59,6 +70,9 @@ index 0218c36b..3477156f 100644
 +  currentRuleRoots,
 +  hasNonLocalSelectors,
 +  hasStateSelectors,
++  ruleReferences,
++  ruleReadsChange,
++  type RuleReferences,
 +  type SerializeSlice,
 +  type RevalidateScope,
    classMatchesRegex,
@@ -67,6 +81,99 @@ index 0218c36b..3477156f 100644
 +  _isBlockedElement,
 +  _isBlockedInContext,
  };
+diff --git a/packages/rrweb-snapshot/src/scroll-tracker.ts b/packages/rrweb-snapshot/src/scroll-tracker.ts
+new file mode 100644
+index 00000000..f120b6fe
+--- /dev/null
++++ b/packages/rrweb-snapshot/src/scroll-tracker.ts
+@@ -0,0 +1,87 @@
++/**
++ * What a recorder knows about the scroll offsets of elements, so that a snapshot reads `scrollLeft` / `scrollTop`
++ * (a read forces layout when the DOM was just written) only where an offset can be non-zero.
++ *
++ * An element leaves offset 0 only by scrolling, and a scroll fires a `scroll` event at it. While a document's scroll
++ * events are watched ({@link ScrollTracker.watch}), every element of it that scrolls is remembered
++ * ({@link ScrollTracker.saw}), and so is every element a read found at a non-zero offset. A serialization pass that
++ * started after the watch began ({@link ScrollTracker.pass}) reads only the remembered elements of that document: the
++ * pass before it read every element, after the watch had begun or within the same task, so nothing scrolled before
++ * the watch is missed. A pass that started earlier reads every element, as one without a tracker does.
++ *
++ * Remembered elements are read live: an offset that went back to 0 (a scroll back, a removal) is seen.
++ *
++ * Scroll events are dispatched with the next rendering of the page, not when the offset changes, and a hidden page
++ * does not render. So while a document is hidden a pass reads all of its elements; and an element scrolled by script
++ * in the frame a pass runs in is missed by that pass and corrected by its Scroll event right after it (a player that
++ * starts at that snapshot shows it unscrolled until then).
++ *
++ * Not covered: elements inside a shadow root (their scroll events reach only that root's listener, which may start
++ * after they scrolled); a pass reads them as one without a tracker does.
++ */
++export class ScrollTracker {
++  private readonly scrolled = new WeakSet<Element>();
++  /** per watched document (or shadow root): the tick its watch began */
++  private readonly watched = new WeakMap<Node, number>();
++  /** roots whose watch ended: their events have a gap, so no pass relies on them again */
++  private readonly ended = new WeakSet<Node>();
++  private ticks = 0;
++
++  /** Remember the target of a `scroll` event. A document's own scroll is its scrolling element's. */
++  public saw(target: EventTarget | null) {
++    if (!target) return;
++    const node = target as Node;
++    const el =
++      node.nodeType === 9 // DOCUMENT_NODE
++        ? (node as Document).scrollingElement ||
++          (node as Document).documentElement
++        : node;
++    if (el && el.nodeType === 1) this.scrolled.add(el as Element);
++  }
++
++  /** Begin watching the scroll events of `root`; the returned function ends it. */
++  public watch(root: Node): () => void {
++    if (!this.ended.has(root)) this.watched.set(root, ++this.ticks);
++    return () => {
++      this.watched.delete(root);
++      this.ended.add(root);
++    };
++  }
++
++  /** Begin a serialization pass. */
++  public pass(): ScrollPass {
++    return { tracker: this, tick: ++this.ticks };
++  }
++
++  /**
++   * Whether `pass` must read the offset of `el`. `newlyAdded` elements are not read unless they scrolled (their offset
++   * is 0 when they are added, and a later scroll fires an event).
++   */
++  public mustRead(el: Element, pass: ScrollPass, newlyAdded: boolean) {
++    if (this.scrolled.has(el)) return true;
++    if (newlyAdded) return false;
++    const doc = el.ownerDocument;
++    const since = this.watched.get(doc);
++    if (since === undefined || since >= pass.tick) return true;
++    // a hidden page dispatches no scroll events (they wait for its rendering): an offset may have changed unseen
++    if (pass.doc !== doc) {
++      pass.doc = doc;
++      pass.hidden = !!doc.hidden;
++    }
++    return pass.hidden === true;
++  }
++
++  /** Remember an element a read found at a non-zero offset. */
++  public found(el: Element) {
++    this.scrolled.add(el);
++  }
++}
++
++/** One serialization pass's view of a {@link ScrollTracker} (see {@link ScrollTracker.pass}). */
++export type ScrollPass = {
++  tracker: ScrollTracker;
++  tick: number;
++  /** the document last asked about, and whether it is hidden (read once per document and pass) */
++  doc?: Document;
++  hidden?: boolean;
++};
 diff --git a/packages/rrweb-snapshot/src/snapshot-utils.ts b/packages/rrweb-snapshot/src/snapshot-utils.ts
 index 33455e21..a4e15cba 100644
 --- a/packages/rrweb-snapshot/src/snapshot-utils.ts
@@ -80,7 +187,7 @@ index 33455e21..a4e15cba 100644
    stringifyStylesheet,
    getInputType,
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index 26c35212..c247bbaa 100644
+index 26c35212..497200a2 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -3,6 +3,7 @@ import type {
@@ -100,7 +207,15 @@ index 26c35212..c247bbaa 100644
    isNativeShadowDom,
    stringifyStylesheet,
    getInputType,
-@@ -175,6 +176,8 @@ export function transformAttribute(
+@@ -32,6 +33,7 @@ import {
+   markCssSplits,
+ } from './snapshot-utils';
+ import dom from '@rrweb/utils';
++import type { ScrollPass } from './scroll-tracker';
+ 
+ let _id = 1;
+ const tagNameRegex = new RegExp('[^a-z0-9-_:]');
+@@ -175,6 +177,8 @@ export function transformAttribute(
    tagName: Lowercase<string>,
    name: Lowercase<string>,
    value: string | null,
@@ -109,7 +224,7 @@ index 26c35212..c247bbaa 100644
  ): string | null {
    if (!value) {
      return value;
-@@ -200,6 +203,13 @@ export function transformAttribute(
+@@ -200,6 +204,13 @@ export function transformAttribute(
      return absoluteToDoc(doc, value);
    }
  
@@ -123,7 +238,7 @@ index 26c35212..c247bbaa 100644
    return value;
  }
  
-@@ -218,28 +228,102 @@ export function _isBlockedElement(
+@@ -218,28 +229,102 @@ export function _isBlockedElement(
    element: HTMLElement,
    blockClass: string | RegExp,
    blockSelector: string | null,
@@ -135,7 +250,9 @@ index 26c35212..c247bbaa 100644
 +  //  - a block check that throws (invalid block selector): not blocked if unblock matches, blocked otherwise;
 +  //  - an unblock selector that throws: blocked (fail closed), for every element, blocked or not.
 +  let blocked: boolean;
-+  try {
+   try {
+-    if (typeof blockClass === 'string') {
+-      if (element.classList.contains(blockClass)) {
 +    blocked = elementMatchesBlock(element, blockClass, blockSelector);
 +  } catch (e) {
 +    try {
@@ -146,9 +263,7 @@ index 26c35212..c247bbaa 100644
 +  }
 +  if (!unblockSelector) return blocked;
 +  if (!blocked) return !unblockSelectorIsValid(element, unblockSelector);
-   try {
--    if (typeof blockClass === 'string') {
--      if (element.classList.contains(blockClass)) {
++  try {
 +    return !element.matches(unblockSelector);
 +  } catch (e) {
 +    return true;
@@ -240,7 +355,7 @@ index 26c35212..c247bbaa 100644
  }
  
  export function classMatchesRegex(
-@@ -263,47 +347,258 @@ export function classMatchesRegex(
+@@ -263,47 +348,258 @@ export function classMatchesRegex(
    return classMatchesRegex(dom.parentNode(node), regex, checkAncestors);
  }
  
@@ -526,7 +641,7 @@ index 26c35212..c247bbaa 100644
  }
  
  // https://stackoverflow.com/a/36155560
-@@ -392,11 +687,14 @@ function serializeNode(
+@@ -392,11 +688,14 @@ function serializeNode(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -541,7 +656,16 @@ index 26c35212..c247bbaa 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -413,11 +711,14 @@ function serializeNode(
+@@ -405,6 +704,8 @@ function serializeNode(
+      * `newlyAddedElement: true` skips scrollTop and scrollLeft check
+      */
+     newlyAddedElement?: boolean;
++    /** Read scroll offsets only where they can be non-zero (see {@link ScrollTracker}). */
++    scrollPass?: ScrollPass;
+     cssCaptured?: boolean;
+   },
+ ): serializedNode | false {
+@@ -413,17 +714,21 @@ function serializeNode(
      mirror,
      blockClass,
      blockSelector,
@@ -556,7 +680,14 @@ index 26c35212..c247bbaa 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -454,9 +755,12 @@ function serializeNode(
+     keepIframeSrcFn,
+     newlyAddedElement = false,
+     cssCaptured = false,
++    scrollPass,
+   } = options;
+   // Only record root id when document object is not the base document
+   const rootId = getRootId(doc, mirror);
+@@ -454,14 +759,18 @@ function serializeNode(
          doc,
          blockClass,
          blockSelector,
@@ -569,7 +700,13 @@ index 26c35212..c247bbaa 100644
          dataURLOptions,
          inlineImages,
          recordCanvas,
-@@ -544,9 +848,12 @@ function serializeElementNode(
+         keepIframeSrcFn,
+         newlyAddedElement,
++        scrollPass,
+         rootId,
+       });
+     case n.TEXT_NODE:
+@@ -544,9 +853,12 @@ function serializeElementNode(
      doc: Document;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -582,7 +719,16 @@ index 26c35212..c247bbaa 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -562,9 +869,12 @@ function serializeElementNode(
+@@ -555,6 +867,8 @@ function serializeElementNode(
+      * `newlyAddedElement: true` skips scrollTop and scrollLeft check
+      */
+     newlyAddedElement?: boolean;
++    /** Read scroll offsets only where they can be non-zero (see {@link ScrollTracker}). */
++    scrollPass?: ScrollPass;
+     rootId: number | undefined;
+   },
+ ): serializedNode | false {
+@@ -562,17 +876,26 @@ function serializeElementNode(
      doc,
      blockClass,
      blockSelector,
@@ -595,8 +741,9 @@ index 26c35212..c247bbaa 100644
      dataURLOptions = {},
      inlineImages,
      recordCanvas,
-@@ -572,7 +882,12 @@ function serializeElementNode(
+     keepIframeSrcFn,
      newlyAddedElement = false,
++    scrollPass,
      rootId,
    } = options;
 -  const needBlock = _isBlockedElement(n, blockClass, blockSelector);
@@ -609,7 +756,7 @@ index 26c35212..c247bbaa 100644
    const tagName = getValidTagName(n);
    let attributes: attributes = {};
    const len = n.attributes.length;
-@@ -584,6 +899,8 @@ function serializeElementNode(
+@@ -584,6 +907,8 @@ function serializeElementNode(
          tagName,
          toLowerCase(attr.name),
          attr.value,
@@ -618,7 +765,7 @@ index 26c35212..c247bbaa 100644
        );
      }
    }
-@@ -618,21 +935,27 @@ function serializeElementNode(
+@@ -618,21 +943,27 @@ function serializeElementNode(
    if (['input', 'textarea', 'select'].includes(tagName)) {
      const value = (n as HTMLInputElement | HTMLTextAreaElement).value;
      const checked = (n as HTMLInputElement).checked;
@@ -651,7 +798,42 @@ index 26c35212..c247bbaa 100644
      } else if (checked) {
        attributes.checked = checked;
      }
-@@ -777,7 +1100,9 @@ function serializeElementNode(
+@@ -744,17 +1075,25 @@ function serializeElementNode(
+     mediaAttributes.rr_mediaVolume = (n as HTMLMediaElement).volume;
+   }
+   // Scroll
+-  if (!newlyAddedElement) {
+-    // `scrollTop` and `scrollLeft` are expensive calls because they trigger reflow.
+-    // Since `scrollTop` & `scrollLeft` are always 0 when an element is added to the DOM.
+-    // And scrolls also get picked up by rrweb's ScrollObserver
+-    // So we can safely skip the `scrollTop/Left` calls for newly added elements
+-    if (n.scrollLeft) {
+-      attributes.rr_scrollLeft = n.scrollLeft;
++  // `scrollTop` and `scrollLeft` are expensive calls because they trigger reflow.
++  // Since `scrollTop` & `scrollLeft` are always 0 when an element is added to the DOM.
++  // And scrolls also get picked up by rrweb's ScrollObserver
++  // So we can safely skip the `scrollTop/Left` calls for newly added elements.
++  // With a tracker, only elements that can be scrolled are read, newly added ones included: one that scrolled
++  // before it was serialized (a sliced emit) has no id for its scroll event, so its offset is read here.
++  if (
++    scrollPass
++      ? scrollPass.tracker.mustRead(n, scrollPass, newlyAddedElement)
++      : !newlyAddedElement
++  ) {
++    const { scrollLeft, scrollTop } = n;
++    if (scrollLeft) {
++      attributes.rr_scrollLeft = scrollLeft;
+     }
+-    if (n.scrollTop) {
+-      attributes.rr_scrollTop = n.scrollTop;
++    if (scrollTop) {
++      attributes.rr_scrollTop = scrollTop;
+     }
++    if (scrollPass && (scrollLeft || scrollTop)) scrollPass.tracker.found(n);
+   }
+   // block element
+   if (needBlock) {
+@@ -777,7 +1116,9 @@ function serializeElementNode(
  
    let isCustomElement: true | undefined;
    try {
@@ -662,7 +844,7 @@ index 26c35212..c247bbaa 100644
    } catch (e) {
      // In case old browsers don't support customElements
    }
-@@ -921,6 +1246,508 @@ function slimDOMExcluded(
+@@ -921,6 +1262,650 @@ function slimDOMExcluded(
    return false;
  }
  
@@ -691,6 +873,11 @@ index 26c35212..c247bbaa 100644
 +  blocked: Set<Node>;
 +  /** Text nodes serialized masked in this pass: a re-check keeps their redaction (it only tightens). */
 +  maskedText: Set<Node>;
++  /**
++   * With a `maskAttributeFn`: per element, the attributes serialized with a value other than the raw one (redacted, or
++   * rewritten by the serializer). A re-check never replaces those with what the rule says now (it only tightens).
++   */
++  maskedAttributes: Map<Node, Set<string>>;
 +  /** Shadow roots whose content this pass serialized: a rule is queried in each (see {@link currentRuleRoots}). */
 +  shadowRoots: Set<ShadowRoot>;
 +  pending: SliceContinuation[];
@@ -717,6 +904,7 @@ index 26c35212..c247bbaa 100644
 +    seen: new Map(),
 +    blocked: new Set(),
 +    maskedText: new Set(),
++    maskedAttributes: new Map(),
 +    shadowRoots: new Set(),
 +    pending: [],
 +  };
@@ -857,6 +1045,110 @@ index 26c35212..c247bbaa 100644
 +}
 +
 +/**
++ * Bugsee (P16): what the block and mask rules can read of an element. A change to anything else of it (an attribute
++ * no rule names, a class token no rule names) cannot change any block or mask decision, for it or for anything below
++ * it, whatever the combinators. `all` when that cannot be told: a CSS escape, an attribute with a namespace, or a
++ * pseudo-class other than `:not`, `:is` and `:where`. `combinators`: a selector relates an element to its ancestors.
++ */
++export type RuleReferences = {
++  all: boolean;
++  combinators: boolean;
++  attributes: Set<string>;
++  classes: Set<string>;
++  classPatterns: RegExp[];
++  ids: boolean;
++};
++
++const IDENT = /^[-\w\u00a0-\uffff]+/;
++
++export function ruleReferences(
++  selectors: Array<string | null | undefined>,
++  classRules: Array<string | RegExp | null | undefined>,
++): RuleReferences {
++  const refs: RuleReferences = {
++    all: false,
++    combinators: false,
++    attributes: new Set(),
++    classes: new Set(),
++    classPatterns: [],
++    ids: false,
++  };
++  for (const rule of classRules) {
++    if (typeof rule === 'string') {
++      if (rule) refs.classes.add(rule);
++    } else if (rule) refs.classPatterns.push(rule);
++  }
++  for (const s of selectors) {
++    if (!s) continue;
++    if (s.includes('\\')) {
++      refs.all = true;
++      continue;
++    }
++    // attribute names, read from the raw selector (outside quotes)
++    let quote = '';
++    for (let i = 0; i < s.length; i++) {
++      const c = s[i];
++      if (quote) {
++        if (c === quote) quote = '';
++      } else if (c === '"' || c === "'") quote = c;
++      else if (c === '[') {
++        const rest = s.slice(i + 1).replace(/^\s+/, '');
++        const name = IDENT.exec(rest)?.[0];
++        if (!name || /^\s*\|(?!=)/.test(rest.slice(name.length)))
++          refs.all = true; // `[*|a]`, `[ns|a]`, or unreadable
++        else refs.attributes.add(name.toLowerCase());
++      }
++    }
++    const syntax = selectorSyntax(s);
++    for (const m of syntax.matchAll(/\.([-\w\u00a0-\uffff]+)/g))
++      refs.classes.add(m[1]);
++    if (syntax.includes('#')) refs.ids = true;
++    for (const p of syntax.match(/::?[-a-z]+/gi) ?? [])
++      if (!p.startsWith('::') && !/^:(?:not|is|where)$/i.test(p))
++        refs.all = true;
++    const compact = syntax
++      .replace(/\s*([(),])\s*/g, '$1')
++      .trim()
++      .replace(/\s*,\s*/g, ',');
++    if (/[\s>+~]/.test(compact)) refs.combinators = true;
++  }
++  return refs;
++}
++
++/** Bugsee (P16): whether the rules `refs` describes can read a change of attribute `name` from `from` to `to`. */
++export function ruleReadsChange(
++  refs: RuleReferences,
++  name: string,
++  from: unknown,
++  to: unknown,
++): boolean {
++  if (from === to) return false;
++  if (refs.all) return true;
++  const n = name.toLowerCase();
++  if (refs.attributes.has(n)) return true;
++  if (n === 'id') return refs.ids;
++  // the input masking rules read the type
++  if (n === 'type') return true;
++  if (n !== 'class') return false;
++  const tokens = (v: unknown) =>
++    // class tokens split at ASCII whitespace only (U+00A0 is part of a token)
++    new Set(
++      typeof v === 'string' ? v.split(/[\t\n\f\r ]+/).filter(Boolean) : [],
++    );
++  const a = tokens(from);
++  const b = tokens(to);
++  for (const t of Array.from(a).concat(Array.from(b))) {
++    if (a.has(t) && b.has(t)) continue;
++    if (refs.classes.has(t)) return true;
++    for (const re of refs.classPatterns) {
++      re.lastIndex = 0;
++      if (re.test(t)) return true;
++    }
++  }
++  return false;
++}
++
++/**
 + * What a re-check may rewrite: the nodes serialized by the pass in question, with the object the snapshot holds for
 + * each (`seen`); the elements already serialized as blocked placeholders (added to as it goes); and, if known, the
 + * text nodes serialized masked (their redaction is kept; without it, a text whose serialized form differs from the
@@ -925,6 +1217,7 @@ index 26c35212..c247bbaa 100644
 +  };
 +  blocked: Set<Node>;
 +  maskedText?: Set<Node>;
++  maskedAttributes?: Map<Node, Set<string>>;
 +};
 +
 +/**
@@ -1067,11 +1360,42 @@ index 26c35212..c247bbaa 100644
 +        el,
 +        maskAttributeFn,
 +      );
-+      if (
-+        masked !==
-+        transformAttribute(doc, tagName, name, attr.value, el, undefined)
-+      )
-+        meta.attributes[attr.name] = masked;
++      const plain = transformAttribute(
++        doc,
++        tagName,
++        name,
++        attr.value,
++        el,
++        undefined,
++      );
++      if (masked !== plain) meta.attributes[attr.name] = masked;
++      else {
++        // The value changed since it was serialized: that the live value needs no redaction says nothing about the
++        // serialized one (an emptied attribute masks to itself). The rule of now is applied to what will be emitted, fail
++        // closed: a value already redacted when serialized may be redacted again (only tightens; a mask function that
++        // is not idempotent then changes a redaction, never reveals).
++        // Only for a value serialized in the clear: one redacted (or rewritten) then keeps its redaction, whatever an
++        // element-aware rule (which may read the live attribute, not its argument) says now.
++        const stored = meta.attributes[attr.name] as string;
++        if (
++          stored !== plain &&
++          !slice.maskedAttributes?.get(el)?.has(attr.name)
++        ) {
++          const restricted = transformAttribute(
++            doc,
++            tagName,
++            name,
++            stored,
++            el,
++            maskAttributeFn,
++          );
++          if (
++            restricted !==
++            transformAttribute(doc, tagName, name, stored, el, undefined)
++          )
++            meta.attributes[attr.name] = restricted;
++        }
++      }
 +    }
 +    if (isField && typeof meta.attributes.value === 'string') {
 +      // Only tightens, as above: a value masked when serialized stays masked if an opt-out matches now.
@@ -1171,7 +1495,7 @@ index 26c35212..c247bbaa 100644
  export function serializeNodeWithId(
    n: Node,
    options: {
-@@ -928,15 +1755,20 @@ export function serializeNodeWithId(
+@@ -928,15 +1913,20 @@ export function serializeNodeWithId(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -1193,7 +1517,7 @@ index 26c35212..c247bbaa 100644
      slimDOMOptions: SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      keepIframeSrcFn?: KeepIframeSrcFn;
-@@ -955,6 +1787,10 @@ export function serializeNodeWithId(
+@@ -955,6 +1945,12 @@ export function serializeNodeWithId(
      ) => unknown;
      stylesheetLoadTimeout?: number;
      cssCaptured?: boolean;
@@ -1201,10 +1525,12 @@ index 26c35212..c247bbaa 100644
 +    maskCache?: MaskCache;
 +    /** A time-sliced pass (see {@link SerializeSlice}): children left when its budget runs out become continuations. */
 +    slice?: SerializeSlice;
++    /** Read scroll offsets only where they can be non-zero (see {@link ScrollTracker}). */
++    scrollPass?: ScrollPass;
    },
  ): serializedNodeWithId | null {
    const {
-@@ -962,13 +1798,19 @@ export function serializeNodeWithId(
+@@ -962,13 +1958,19 @@ export function serializeNodeWithId(
      mirror,
      blockClass,
      blockSelector,
@@ -1224,12 +1550,13 @@ index 26c35212..c247bbaa 100644
      slimDOMOptions,
      dataURLOptions = {},
      inlineImages = false,
-@@ -981,31 +1823,39 @@ export function serializeNodeWithId(
+@@ -981,37 +1983,47 @@ export function serializeNodeWithId(
      keepIframeSrcFn = () => false,
      newlyAddedElement = false,
      cssCaptured = false,
 +    maskCache,
 +    slice,
++    scrollPass,
    } = options;
 -  let { needsMask } = options;
    let { preserveWhiteSpace = true } = options;
@@ -1272,7 +1599,14 @@ index 26c35212..c247bbaa 100644
      dataURLOptions,
      inlineImages,
      recordCanvas,
-@@ -1027,7 +1877,8 @@ export function serializeNodeWithId(
+     keepIframeSrcFn,
+     newlyAddedElement,
+     cssCaptured,
++    scrollPass,
+   });
+   if (!_serializedNode) {
+     // TODO: dev only
+@@ -1027,7 +2039,8 @@ export function serializeNodeWithId(
      slimDOMExcluded(_serializedNode, slimDOMOptions) ||
      (!preserveWhiteSpace &&
        _serializedNode.type === NodeType.Text &&
@@ -1282,7 +1616,7 @@ index 26c35212..c247bbaa 100644
    ) {
      id = IGNORED_NODE;
    } else {
-@@ -1041,15 +1892,31 @@ export function serializeNodeWithId(
+@@ -1041,15 +2054,43 @@ export function serializeNodeWithId(
    if (id === IGNORED_NODE) {
      return null; // slimDOM
    }
@@ -1294,6 +1628,18 @@ index 26c35212..c247bbaa 100644
 +      !serializedNode.isStyle
 +    )
 +      slice.maskedText.add(n); // masked (style text is rewritten, not masked)
++    else if (serializedNode.type === NodeType.Element && maskAttributeFn) {
++      let changed: Set<string> | undefined;
++      for (const name of Object.keys(serializedNode.attributes)) {
++        const value = serializedNode.attributes[name];
++        if (
++          typeof value === 'string' &&
++          (n as Element).getAttribute(name) !== value
++        )
++          (changed ??= new Set()).add(name);
++      }
++      if (changed) slice.maskedAttributes.set(n, changed);
++    }
 +  }
  
    if (onSerialize) {
@@ -1317,7 +1663,7 @@ index 26c35212..c247bbaa 100644
      const shadowRootEl = dom.shadowRoot(n);
      if (shadowRootEl && isNativeShadowDom(shadowRootEl))
        serializedNode.isShadowHost = true;
-@@ -1072,14 +1939,19 @@ export function serializeNodeWithId(
+@@ -1072,14 +2113,19 @@ export function serializeNodeWithId(
        mirror,
        blockClass,
        blockSelector,
@@ -1338,16 +1684,17 @@ index 26c35212..c247bbaa 100644
        slimDOMOptions,
        dataURLOptions,
        inlineImages,
-@@ -1092,6 +1964,8 @@ export function serializeNodeWithId(
+@@ -1092,6 +2138,9 @@ export function serializeNodeWithId(
        stylesheetLoadTimeout,
        keepIframeSrcFn,
        cssCaptured: false,
 +      maskCache,
 +      slice,
++      scrollPass,
      };
  
      if (
-@@ -1108,24 +1982,12 @@ export function serializeNodeWithId(
+@@ -1108,24 +2157,16 @@ export function serializeNodeWithId(
        ) {
          bypassOptions.cssCaptured = true;
        }
@@ -1372,11 +1719,15 @@ index 26c35212..c247bbaa 100644
 -      }
 +    if (isElement(n) && dom.shadowRoot(n)) {
 +      if (slice) slice.shadowRoots.add(dom.shadowRoot(n) as ShadowRoot);
-+      serializeChildList(n, serializedNode, true, bypassOptions);
++      // the tracker does not cover shadow roots (see ScrollTracker): read their elements as without one
++      serializeChildList(n, serializedNode, true, {
++        ...bypassOptions,
++        scrollPass: undefined,
++      });
      }
    }
  
-@@ -1137,11 +1999,23 @@ export function serializeNodeWithId(
+@@ -1137,11 +2178,23 @@ export function serializeNodeWithId(
    if (
      serializedNode.type === NodeType.Element &&
      serializedNode.tagName === 'iframe' &&
@@ -1401,7 +1752,7 @@ index 26c35212..c247bbaa 100644
          const iframeDoc = (n as HTMLIFrameElement).contentDocument;
          if (iframeDoc && onIframeLoad) {
            const serializedIframeNode = serializeNodeWithId(iframeDoc, {
-@@ -1149,14 +2023,19 @@ export function serializeNodeWithId(
+@@ -1149,14 +2202,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -1422,16 +1773,17 @@ index 26c35212..c247bbaa 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1168,6 +2047,8 @@ export function serializeNodeWithId(
+@@ -1168,6 +2226,9 @@ export function serializeNodeWithId(
              onStylesheetLoad,
              stylesheetLoadTimeout,
              keepIframeSrcFn,
-+            // a later task than the pass that scheduled it: its own cache
++            // a later task than the pass that scheduled it: its own cache and scroll pass
 +            maskCache: createMaskCache(),
++            scrollPass: scrollPass?.tracker.pass(),
            });
  
            if (serializedIframeNode) {
-@@ -1201,14 +2082,19 @@ export function serializeNodeWithId(
+@@ -1201,14 +2262,19 @@ export function serializeNodeWithId(
              mirror,
              blockClass,
              blockSelector,
@@ -1452,16 +1804,17 @@ index 26c35212..c247bbaa 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1220,6 +2106,8 @@ export function serializeNodeWithId(
+@@ -1220,6 +2286,9 @@ export function serializeNodeWithId(
              onStylesheetLoad,
              stylesheetLoadTimeout,
              keepIframeSrcFn,
-+            // a later task than the pass that scheduled it: its own cache
++            // a later task than the pass that scheduled it: its own cache and scroll pass
 +            maskCache: createMaskCache(),
++            scrollPass: scrollPass?.tracker.pass(),
            });
  
            if (serializedLinkNode) {
-@@ -1243,12 +2131,18 @@ function snapshot(
+@@ -1243,12 +2312,18 @@ function snapshot(
      mirror?: Mirror;
      blockClass?: string | RegExp;
      blockSelector?: string | null;
@@ -1480,12 +1833,14 @@ index 26c35212..c247bbaa 100644
      slimDOM?: 'all' | boolean | SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      inlineImages?: boolean;
-@@ -1266,20 +2160,28 @@ function snapshot(
+@@ -1266,20 +2341,30 @@ function snapshot(
      ) => unknown;
      stylesheetLoadTimeout?: number;
      keepIframeSrcFn?: KeepIframeSrcFn;
 +    /** Time-slice the pass (see {@link SerializeSlice}): the result is complete once `resumeSerializeSlice` says so. */
 +    slice?: SerializeSlice;
++    /** Read scroll offsets only where they can be non-zero (see {@link ScrollTracker}). */
++    scrollPass?: ScrollPass;
    },
  ): serializedNodeWithId | null {
    const {
@@ -1509,15 +1864,16 @@ index 26c35212..c247bbaa 100644
      slimDOM = false,
      dataURLOptions,
      preserveWhiteSpace,
-@@ -1289,6 +2191,7 @@ function snapshot(
+@@ -1289,6 +2374,8 @@ function snapshot(
      onStylesheetLoad,
      stylesheetLoadTimeout,
      keepIframeSrcFn = () => false,
 +    slice,
++    scrollPass,
    } = options || {};
    const maskInputOptions: MaskInputOptions =
      maskAllInputs === true
-@@ -1309,6 +2212,7 @@ function snapshot(
+@@ -1309,6 +2396,7 @@ function snapshot(
            textarea: true,
            select: true,
            password: true,
@@ -1525,7 +1881,7 @@ index 26c35212..c247bbaa 100644
          }
        : maskAllInputs === false
        ? {
-@@ -1322,13 +2226,19 @@ function snapshot(
+@@ -1322,13 +2410,19 @@ function snapshot(
      mirror,
      blockClass,
      blockSelector,
@@ -1545,12 +1901,13 @@ index 26c35212..c247bbaa 100644
      slimDOMOptions,
      dataURLOptions,
      inlineImages,
-@@ -1341,6 +2251,8 @@ function snapshot(
+@@ -1341,6 +2435,9 @@ function snapshot(
      stylesheetLoadTimeout,
      keepIframeSrcFn,
      newlyAddedElement: false,
 +    maskCache: createMaskCache(),
 +    slice,
++    scrollPass,
    });
  }
  
@@ -2087,10 +2444,10 @@ index edff63d7..ce2bcf4e 100644
  
    private transformCrossOriginEvent(
 diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
-index 2caa88aa..04e42e39 100644
+index 2caa88aa..3e680f74 100644
 --- a/packages/rrweb/src/record/index.ts
 +++ b/packages/rrweb/src/record/index.ts
-@@ -3,8 +3,23 @@ import {
+@@ -3,8 +3,24 @@ import {
    slimDOMDefaults,
    type MaskInputOptions,
    createMirror,
@@ -2105,6 +2462,7 @@ index 2caa88aa..04e42e39 100644
 +  getInputType,
 +  toLowerCase,
 +  type SerializeSlice,
++  ScrollTracker,
  } from 'rrweb-snapshot';
 -import { initObservers, mutationBuffers } from './observer';
 +import {
@@ -2115,7 +2473,7 @@ index 2caa88aa..04e42e39 100644
  import {
    on,
    getWindowWidth,
-@@ -14,7 +29,9 @@ import {
+@@ -14,7 +30,9 @@ import {
    hasShadowRoot,
    isSerializedIframe,
    isSerializedStylesheet,
@@ -2125,7 +2483,7 @@ index 2caa88aa..04e42e39 100644
  } from '../utils';
  import type { recordOptions } from '../types';
  import {
-@@ -25,16 +42,19 @@ import {
+@@ -25,16 +43,19 @@ import {
    IncrementalSource,
    type listenerHandler,
    type mutationCallbackParam,
@@ -2145,7 +2503,7 @@ index 2caa88aa..04e42e39 100644
  import {
    callbackWrapper,
    registerErrorHandler,
-@@ -45,6 +65,30 @@ import dom from '@rrweb/utils';
+@@ -45,6 +66,32 @@ import dom from '@rrweb/utils';
  let wrappedEmit!: (e: eventWithoutTime, isCheckout?: boolean) => void;
  
  let takeFullSnapshot!: (isCheckout?: boolean) => void;
@@ -2167,6 +2525,8 @@ index 2caa88aa..04e42e39 100644
 +  /** Events are held from the pass's Meta until its FullSnapshot is emitted. */
 +  holding: boolean;
 +  held: HeldEvent[];
++  /** The pass's own Meta or FullSnapshot, being emitted: the one event that is not held (a sink's reentrant one is). */
++  own: eventWithoutTime | null;
 +  complete: () => void;
 +};
 +
@@ -2176,7 +2536,7 @@ index 2caa88aa..04e42e39 100644
  let canvasManager!: CanvasManager;
  let recording = false;
  
-@@ -72,15 +116,21 @@ function record<T = eventWithTime>(
+@@ -72,15 +119,21 @@ function record<T = eventWithTime>(
      checkoutEveryNth,
      blockClass = 'rr-block',
      blockSelector = null,
@@ -2198,17 +2558,18 @@ index 2caa88aa..04e42e39 100644
      maskTextFn,
      hooks,
      packFn,
-@@ -100,6 +150,9 @@ function record<T = eventWithTime>(
+@@ -100,6 +153,10 @@ function record<T = eventWithTime>(
      keepIframeSrcFn = () => false,
      ignoreCSSAttributes = new Set([]),
      errorHandler,
 +    mutationStorm,
 +    sliceSnapshot,
 +    sliceMutations,
++    moveInPlace = false,
    } = options;
  
    registerErrorHandler(errorHandler);
-@@ -156,6 +209,7 @@ function record<T = eventWithTime>(
+@@ -156,6 +213,7 @@ function record<T = eventWithTime>(
            textarea: true,
            select: true,
            password: true,
@@ -2216,13 +2577,14 @@ index 2caa88aa..04e42e39 100644
          }
        : _maskInputOptions !== undefined
        ? _maskInputOptions
-@@ -183,7 +237,34 @@ function record<T = eventWithTime>(
+@@ -183,7 +241,35 @@ function record<T = eventWithTime>(
      }
      return e as unknown as T;
    };
 +  // P11: the time-sliced snapshot in progress. It refuses checkouts from its start until it has fully settled
 +  // (FullSnapshot emitted, buffers unlocked, held events delivered), so no other pass ever owns the buffers meanwhile.
 +  let pass: SlicedPass | null = null;
++  let settingUp = false;
 +  let stopping = false;
 +  let stopped = false;
 +  // A pass failed before its FullSnapshot was emitted: the mirror holds ids the replay never got, so incrementals are
@@ -2233,7 +2595,7 @@ index 2caa88aa..04e42e39 100644
 +  let emittingDoc: Document | null = null;
 +
    wrappedEmit = (r: eventWithoutTime, isCheckout?: boolean) => {
-+    if (pass && pass.holding) {
++    if (pass && pass.holding && r !== pass.own) {
 +      // nothing may come between the snapshot's Meta and its FullSnapshot; re-checked and re-stamped when released
 +      pass.held.push({
 +        r,
@@ -2251,7 +2613,58 @@ index 2caa88aa..04e42e39 100644
      const e = r as eventWithTime;
      e.timestamp = nowTimestamp();
      if (
-@@ -276,17 +357,26 @@ function record<T = eventWithTime>(
+@@ -241,6 +327,42 @@ function record<T = eventWithTime>(
+     }
+   };
+ 
++  // Interactions on nodes a held mutation batch has not sent yet (`awaitIds`): emitted after the batch, with their
++  // ids then, in their order. A held batch is emitted within about a frame (P15), a coalescing window (P9) or the
++  // slices of a sliced emit (P12); after a second, what still waits is emitted as it is.
++  const awaiting: Array<{ nodes: Node[]; emit: () => void }> = [];
++  let awaitTimer: ReturnType<typeof setTimeout> | null = null;
++  const batchHeld = () => {
++    for (const buf of mutationBuffers) if (buf.holdsBatch()) return true;
++    return false;
++  };
++  const flushAwaiting = (force: boolean) => {
++    if (awaitTimer !== null) {
++      clearTimeout(awaitTimer);
++      awaitTimer = null;
++    }
++    const held = !force && batchHeld();
++    while (awaiting.length) {
++      const next = awaiting[0];
++      if (held && next.nodes.some((n) => mirror.getId(n) === -1)) break;
++      awaiting.shift();
++      next.emit();
++    }
++    if (awaiting.length)
++      awaitTimer = setTimeout(() => flushAwaiting(true), 1000);
++  };
++  const awaitIds = (nodes: Node[], emit: () => void): boolean => {
++    if (
++      !awaiting.length &&
++      (!nodes.some((n) => mirror.getId(n) === -1) || !batchHeld())
++    )
++      return false;
++    awaiting.push({ nodes, emit });
++    if (awaitTimer === null)
++      awaitTimer = setTimeout(() => flushAwaiting(true), 1000);
++    return true;
++  };
++
+   const wrappedMutationEmit = (m: mutationCallbackParam) => {
+     wrappedEmit({
+       type: EventType.IncrementalSnapshot,
+@@ -249,6 +371,7 @@ function record<T = eventWithTime>(
+         ...m,
+       },
+     });
++    if (awaiting.length) flushAwaiting(false);
+   };
+   const wrappedScrollEmit: scrollCallback = (p) =>
+     wrappedEmit({
+@@ -276,17 +399,26 @@ function record<T = eventWithTime>(
        },
      });
  
@@ -2281,18 +2694,21 @@ index 2caa88aa..04e42e39 100644
    });
  
    /**
-@@ -303,6 +393,10 @@ function record<T = eventWithTime>(
+@@ -303,6 +435,13 @@ function record<T = eventWithTime>(
    }
  
    const processedNodeManager = new ProcessedNodeManager();
++  const scrollTracker = new ScrollTracker();
 +  const mutationStormManager = new MutationStormManager(
 +    mutationStorm,
 +    sliceMutations ? sliceMutations.budgetMs ?? 30 : null,
++    sliceMutations ? sliceMutations.afterFrameMinNodes ?? null : null,
++    moveInPlace,
 +  );
  
    canvasManager = new CanvasManager({
      recordCanvas,
-@@ -310,24 +404,32 @@ function record<T = eventWithTime>(
+@@ -310,24 +449,32 @@ function record<T = eventWithTime>(
      win: window,
      blockClass,
      blockSelector,
@@ -2325,11 +2741,12 @@ index 2caa88aa..04e42e39 100644
        recordCanvas,
        inlineImages,
        sampling,
-@@ -337,25 +439,60 @@ function record<T = eventWithTime>(
+@@ -337,43 +484,95 @@ function record<T = eventWithTime>(
        canvasManager,
        keepIframeSrcFn,
        processedNodeManager,
 +      mutationStormManager,
++      scrollTracker,
      },
      mirror,
    });
@@ -2364,23 +2781,21 @@ index 2caa88aa..04e42e39 100644
 -          href: window.location.href,
 -          width: getWindowWidth(),
 -          height: getWindowHeight(),
-+    // one at a time: the snapshot in progress is at least as recent as what asked for another; none while stopping
-+    if (pass || stopping) return;
-+    const emitMeta = () =>
-+      wrappedEmit(
-+        {
-+          type: EventType.Meta,
-+          data: {
-+            href: window.location.href,
-+            width: getWindowWidth(),
-+            height: getWindowHeight(),
-+          },
-         },
--      },
+-        },
++    // one at a time: the snapshot in progress is at least as recent as what asked for another; none while stopping, nor
++    // while one sets up (resetting the shadow observers flushes their buffers, whose emit can ask for a checkout)
++    if (pass || stopping || settingUp) return;
++    const metaEvent = (): eventWithoutTime => ({
++      type: EventType.Meta,
++      data: {
++        href: window.location.href,
++        width: getWindowWidth(),
++        height: getWindowHeight(),
+       },
 -      isCheckout,
 -    );
-+        isCheckout,
-+      );
++    });
++    const emitMeta = () => wrappedEmit(metaEvent(), isCheckout);
 +    // P11: a sliced pass emits its Meta when it ends, right before its FullSnapshot, so the two are never apart: a
 +    // consumer that starts a segment on a checkout's Meta never holds a Meta without its FullSnapshot
 +    if (!sliceSnapshot) emitMeta();
@@ -2388,21 +2803,34 @@ index 2caa88aa..04e42e39 100644
 +    // P12: a synchronous checkout covers everything pending, so the buffers are locked and their sliced work dropped
 +    // before the shadow observers are reset: stopping one flushes its buffer, which must not emit (an emit could
 +    // even start a nested checkout, with `checkoutEveryNth`).
-+    if (!sliceSnapshot)
-+      mutationBuffers.forEach((buf) => {
-+        buf.lock();
-+        buf.discardSlicedWork();
-+      });
++    settingUp = true;
++    try {
++      if (!sliceSnapshot)
++        mutationBuffers.forEach((buf) => {
++          buf.lock();
++          buf.discardSlicedWork();
++        });
  
-     // When we take a full snapshot, old tracked StyleSheets need to be removed.
-     stylesheetManager.reset();
-@@ -364,16 +501,27 @@ function record<T = eventWithTime>(
+-    // When we take a full snapshot, old tracked StyleSheets need to be removed.
+-    stylesheetManager.reset();
++      // When we take a full snapshot, old tracked StyleSheets need to be removed.
++      stylesheetManager.reset();
  
-     canvasManager.lock();
-     mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
+-    shadowDomManager.init();
++      shadowDomManager.init();
+ 
+-    canvasManager.lock();
+-    mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
 -    const node = snapshot(document, {
-+    // a batch dropped for a storm (P9) is superseded by this snapshot of the live DOM, whichever checkout it is
-+    mutationBuffers.forEach((buf) => buf.dropStorm());
++      canvasManager.lock();
++      mutationBuffers.forEach((buf) => buf.lock()); // don't allow any mirror modifications during snapshotting
++      // a batch dropped for a storm (P9) is superseded by this snapshot of the live DOM, whichever checkout it is
++      mutationBuffers.forEach((buf) => buf.dropStorm());
++    } finally {
++      // from here the buffers are locked (nothing they hold is emitted), until the pass owns them (`pass`) or the
++      // synchronous snapshot is done
++      settingUp = false;
++    }
 +
 +    const snapshotOptions = (
 +      slice?: SerializeSlice,
@@ -2425,7 +2853,7 @@ index 2caa88aa..04e42e39 100644
        slimDOM: slimDOMOptions,
        dataURLOptions,
        recordCanvas,
-@@ -391,49 +539,479 @@ function record<T = eventWithTime>(
+@@ -391,66 +590,508 @@ function record<T = eventWithTime>(
          }
        },
        onIframeLoad: (iframe, childSn) => {
@@ -2440,6 +2868,8 @@ index 2caa88aa..04e42e39 100644
        },
        keepIframeSrcFn,
 +      slice,
++      // one per pass: a pass that began after a document's scroll events were watched reads only what scrolled
++      scrollPass: scrollTracker.pass(),
      });
  
 -    if (!node) {
@@ -2473,11 +2903,6 @@ index 2caa88aa..04e42e39 100644
  
 -    wrappedEmit(
 -      {
--        type: EventType.FullSnapshot,
--        data: {
--          node,
--          initialOffset: getWindowScroll(window),
--        },
 +    // P11: the pass stops when the slice's budget is spent (checked every 64 nodes; sticky, so every level of the
 +    // recursion stops), unless it must complete now
 +    let completeNow = false;
@@ -2494,17 +2919,8 @@ index 2caa88aa..04e42e39 100644
 +      (n) => {
 +        for (const buf of mutationBuffers) if (buf.holdsAdded(n)) return true;
 +        return false;
-       },
--      isCheckout,
-     );
--    canvasManager.unlock();
--    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
--
--    // Some old browsers don't support adoptedStyleSheets.
--    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
--      stylesheetManager.adoptStyleSheets(
--        document.adoptedStyleSheets,
--        mirror.getId(document),
++      },
++    );
 +    let published = false;
 +    let finishing = false;
 +    let node: ReturnType<typeof snapshot> = null;
@@ -2512,6 +2928,7 @@ index 2caa88aa..04e42e39 100644
 +      slice,
 +      holding: true,
 +      held: [],
++      own: null,
 +      complete: () => {
 +        // single entry: a stop called from the sink while the pass delivers does not deliver again
 +        if (pass !== state || finishing) return;
@@ -2637,27 +3054,33 @@ index 2caa88aa..04e42e39 100644
 +        );
 +        mutationBuffers.forEach((buf) => buf.remaskHeld());
 +      }
-+      state.holding = false;
-+      const held = state.held;
-+      state.held = [];
 +      if (!node) {
++        state.holding = false;
++        const held = state.held;
++        state.held = [];
 +        published = true; // nothing to wait for: deliver what was held, as a synchronous failure would
 +        cleanup();
 +        releaseHeld(held, false, slice);
 +        settle();
 +        return console.warn('Failed to snapshot the document');
 +      }
-+      emitMeta(); // as of now, as the snapshot is
-+      wrappedEmit(
-+        {
-+          type: EventType.FullSnapshot,
-+          data: {
-+            node,
-+            initialOffset: getWindowScroll(window),
-+          },
-+        },
-+        isCheckout,
-       );
++      // Still holding: an event the sink causes while it takes the Meta (e.g. `addCustomEvent`) waits for the FullSnapshot
++      state.own = metaEvent(); // as of now, as the snapshot is
++      wrappedEmit(state.own, isCheckout);
++      state.own = {
+         type: EventType.FullSnapshot,
+         data: {
+           node,
+           initialOffset: getWindowScroll(window),
+         },
+-      },
+-      isCheckout,
++      };
++      wrappedEmit(state.own, isCheckout);
++      state.own = null;
++      state.holding = false;
++      const held = state.held;
++      state.held = [];
 +      published = true; // only once the sink took it: until then, a failure discards what depends on it
 +      failedPasses = 0;
 +      if (stopped) return settle(); // the sink stopped the recording: nothing more goes out
@@ -2738,8 +3161,8 @@ index 2caa88aa..04e42e39 100644
 +    } catch {
 +      return null; // navigated cross-origin
 +    }
-   };
- 
++  };
++
 +  const capturedBySnapshot = (owner: Node | null, slice: SerializeSlice) => {
 +    if (!owner || !slice.seen.has(owner)) return false;
 +    // the object in the snapshot (a stylesheet load replaces the mirror's entry, not what was emitted)
@@ -2775,9 +3198,18 @@ index 2caa88aa..04e42e39 100644
 +    return (
 +      !n ||
 +      isBlockedForRecord(n, blockClass, blockSelector, unblockSelector, true)
-+    );
-+  };
-+
+     );
+-    canvasManager.unlock();
+-    mutationBuffers.forEach((buf) => buf.unlock()); // generate & emit any mutations that happened during snapshotting, as can now apply against the newly built mirror
+-
+-    // Some old browsers don't support adoptedStyleSheets.
+-    if (document.adoptedStyleSheets && document.adoptedStyleSheets.length > 0)
+-      stylesheetManager.adoptStyleSheets(
+-        document.adoptedStyleSheets,
+-        mirror.getId(document),
+-      );
+   };
+ 
 +  /**
 +   * P11: deliver the events held during a pass (`attaches`: only the iframe attaches; else all the others), each
 +   * checked against the page as it is now, as it would have been had it been emitted now: an event of an iframe
@@ -2893,8 +3325,12 @@ index 2caa88aa..04e42e39 100644
 +      wrappedEmit(r, isCheckout);
 +    }
 +  };
-+  mutationStormManager.bind(takeFullSnapshot, (doc) =>
-+    iframeManager.isDocBlocked(doc),
++  mutationStormManager.bind(
++    takeFullSnapshot,
++    (doc) => iframeManager.isDocBlocked(doc),
++    (n) => {
++      for (const buf of mutationBuffers) if (buf.holdsAdded(n)) return buf;
++    },
 +  );
 +
    try {
@@ -2927,9 +3363,10 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source,
-@@ -441,16 +1019,16 @@ function record<T = eventWithTime>(
+                 positions,
                },
              }),
++          awaitIds,
            mouseInteractionCb: (d) =>
 -            wrappedEmit({
 +            emit({
@@ -2947,7 +3384,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.ViewportResize,
-@@ -458,7 +1036,7 @@ function record<T = eventWithTime>(
+@@ -458,7 +1099,7 @@ function record<T = eventWithTime>(
                },
              }),
            inputCb: (v) =>
@@ -2956,7 +3393,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Input,
-@@ -466,7 +1044,7 @@ function record<T = eventWithTime>(
+@@ -466,7 +1107,7 @@ function record<T = eventWithTime>(
                },
              }),
            mediaInteractionCb: (p) =>
@@ -2965,7 +3402,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.MediaInteraction,
-@@ -474,7 +1052,7 @@ function record<T = eventWithTime>(
+@@ -474,7 +1115,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleSheetRuleCb: (r) =>
@@ -2974,7 +3411,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleSheetRule,
-@@ -482,7 +1060,7 @@ function record<T = eventWithTime>(
+@@ -482,7 +1123,7 @@ function record<T = eventWithTime>(
                },
              }),
            styleDeclarationCb: (r) =>
@@ -2983,7 +3420,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.StyleDeclaration,
-@@ -491,7 +1069,7 @@ function record<T = eventWithTime>(
+@@ -491,7 +1132,7 @@ function record<T = eventWithTime>(
              }),
            canvasMutationCb: wrappedCanvasMutationEmit,
            fontCb: (p) =>
@@ -2992,7 +3429,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Font,
-@@ -499,7 +1077,7 @@ function record<T = eventWithTime>(
+@@ -499,7 +1140,7 @@ function record<T = eventWithTime>(
                },
              }),
            selectionCb: (p) => {
@@ -3001,7 +3438,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.Selection,
-@@ -508,7 +1086,7 @@ function record<T = eventWithTime>(
+@@ -508,7 +1149,7 @@ function record<T = eventWithTime>(
              });
            },
            customElementCb: (c) => {
@@ -3010,7 +3447,7 @@ index 2caa88aa..04e42e39 100644
                type: EventType.IncrementalSnapshot,
                data: {
                  source: IncrementalSource.CustomElement,
-@@ -521,6 +1099,9 @@ function record<T = eventWithTime>(
+@@ -521,6 +1162,9 @@ function record<T = eventWithTime>(
            ignoreSelector,
            maskTextClass,
            maskTextSelector,
@@ -3020,7 +3457,7 @@ index 2caa88aa..04e42e39 100644
            maskInputOptions,
            inlineStylesheet,
            sampling,
-@@ -531,9 +1112,12 @@ function record<T = eventWithTime>(
+@@ -531,9 +1175,12 @@ function record<T = eventWithTime>(
            collectFonts,
            doc,
            maskInputFn,
@@ -3033,15 +3470,16 @@ index 2caa88aa..04e42e39 100644
            slimDOMOptions,
            dataURLOptions,
            mirror,
-@@ -541,6 +1125,7 @@ function record<T = eventWithTime>(
+@@ -541,6 +1188,8 @@ function record<T = eventWithTime>(
            stylesheetManager,
            shadowDomManager,
            processedNodeManager,
 +          mutationStormManager,
++          scrollTracker,
            canvasManager,
            ignoreCSSAttributes,
            plugins:
-@@ -550,7 +1135,7 @@ function record<T = eventWithTime>(
+@@ -550,7 +1199,7 @@ function record<T = eventWithTime>(
                  observer: p.observer!,
                  options: p.options,
                  callback: (payload: object) =>
@@ -3050,7 +3488,7 @@ index 2caa88aa..04e42e39 100644
                      type: EventType.Plugin,
                      data: {
                        plugin: p.name,
-@@ -566,6 +1151,8 @@ function record<T = eventWithTime>(
+@@ -566,6 +1215,8 @@ function record<T = eventWithTime>(
      // Observers of same-origin iframe documents, stopped when the document unloads.
      const iframeObservers = new Map<Document, listenerHandler>();
      iframeManager.addLoadListener((iframeEl) => {
@@ -3059,7 +3497,7 @@ index 2caa88aa..04e42e39 100644
        try {
          const doc = iframeEl.contentDocument!;
          // Iframes are attached again on every full snapshot, but each document needs to be observed only once.
-@@ -617,6 +1204,12 @@ function record<T = eventWithTime>(
+@@ -617,6 +1268,12 @@ function record<T = eventWithTime>(
        );
      }
      return () => {
@@ -3072,15 +3510,17 @@ index 2caa88aa..04e42e39 100644
        [...handlers, ...iframeObservers.values()].forEach((handler) => {
          try {
            handler();
-@@ -637,6 +1230,7 @@ function record<T = eventWithTime>(
+@@ -637,6 +1294,9 @@ function record<T = eventWithTime>(
          }
        });
        iframeObservers.clear();
++      // the observers emitted what they held: interactions still waiting go now
++      if (awaiting.length) flushAwaiting(true);
 +      stopped = true;
        iframeManager.destroy();
        processedNodeManager.destroy();
        shadowDomManager.reset();
-@@ -672,7 +1266,16 @@ record.addAnnotation = (annotation: annotationData) => {
+@@ -672,7 +1332,16 @@ record.addAnnotation = (annotation: annotationData) => {
  
  record.freezePage = () => {
    canvasManager.freeze();
@@ -3100,11 +3540,12 @@ index 2caa88aa..04e42e39 100644
  record.takeFullSnapshot = (isCheckout?: boolean) => {
 diff --git a/packages/rrweb/src/record/mutation-storm.ts b/packages/rrweb/src/record/mutation-storm.ts
 new file mode 100644
-index 00000000..2d6e16bd
+index 00000000..0e50a57d
 --- /dev/null
 +++ b/packages/rrweb/src/record/mutation-storm.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,138 @@
 +import type { MutationStormOptions } from '../types';
++import type MutationBuffer from './mutation';
 +
 +/**
 + * Bugsee (P9): bounds what a mutation storm costs the page. One per recording, shared by every mutation buffer
@@ -3130,14 +3571,33 @@ index 00000000..2d6e16bd
 +  private lastStormSnapshotAt = -Infinity;
 +  private takeFullSnapshot: ((isCheckout?: boolean) => void) | null = null;
 +  private isDocBlocked: (doc: Document) => boolean = () => false;
++  /** The buffer that holds `n` as added or moved and has not sent it yet, if any (wired by `bind`). */
++  public holderOf: (n: Node) => MutationBuffer | undefined = () => undefined;
 +  /** P12: the main-thread time one mutation emit may take before it emits what it has and yields (null: no limit). */
 +  public readonly emitBudgetMs: number | null;
++  /** P15: a sliced batch adding or moving at least this many nodes is serialized after the next frame (Infinity: off). */
++  public readonly afterFrameMinNodes: number;
++  /** P16: moves within one parent are recorded as one add of the moved element (`record({ moveInPlace })`). */
++  public readonly movesInPlace: boolean;
++  /**
++   * P16: elements with a change to an attribute a block or mask rule reads since the last full snapshot: what was sent
++   * for them and their subtrees may differ from what they serialize to now, so none of them is kept in place. Shared by
++   * every buffer; a full snapshot serializes everything again (`lock` clears it).
++   */
++  public ruleTouched = new WeakSet<Node>();
 +
 +  constructor(
 +    options: MutationStormOptions | undefined,
 +    emitBudgetMs: number | null = null,
++    afterFrameMinNodes: number | null = null,
++    movesInPlace = false,
 +  ) {
 +    this.emitBudgetMs = emitBudgetMs;
++    this.movesInPlace = movesInPlace;
++    this.afterFrameMinNodes =
++      emitBudgetMs !== null && afterFrameMinNodes !== null
++        ? Math.max(1, afterFrameMinNodes)
++        : Infinity;
 +    const snapshot = options ? options.snapshot ?? {} : false;
 +    const coalesce = options ? options.coalesce ?? {} : false;
 +    this.snapshotEnabled = snapshot !== false;
@@ -3158,9 +3618,11 @@ index 00000000..2d6e16bd
 +  public bind(
 +    takeFullSnapshot: (isCheckout?: boolean) => void,
 +    isDocBlocked: (doc: Document) => boolean,
++    holderOf?: (n: Node) => MutationBuffer | undefined,
 +  ) {
 +    this.takeFullSnapshot = takeFullSnapshot;
 +    this.isDocBlocked = isDocBlocked;
++    if (holderOf) this.holderOf = holderOf;
 +  }
 +
 +  public get coalesces(): boolean {
@@ -3221,10 +3683,10 @@ index 00000000..2d6e16bd
 +  }
 +}
 diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
-index 4c76dfb4..ca717f74 100644
+index 4c76dfb4..b9eca1af 100644
 --- a/packages/rrweb/src/record/mutation.ts
 +++ b/packages/rrweb/src/record/mutation.ts
-@@ -5,10 +5,11 @@ import {
+@@ -5,21 +5,29 @@ import {
    ignoreAttribute,
    isShadowRoot,
    needMaskingText,
@@ -3234,11 +3696,21 @@ index 4c76dfb4..ca717f74 100644
    getInputType,
    toLowerCase,
 +  createMaskCache,
++  type ScrollPass,
++  hasNonLocalSelectors,
++  ruleReferences,
++  ruleReadsChange,
++  type RuleReferences,
  } from 'rrweb-snapshot';
  import type { observerParam, MutationBufferParam } from '../types';
++import { NodeType } from '@rrweb/types';
  import type {
-@@ -19,7 +20,7 @@ import type {
+   mutationRecord,
+   textCursor,
+   attributeCursor,
+   removedNodeMutation,
    addedNodeMutation,
++  serializedNodeWithId,
  } from '@rrweb/types';
  import {
 -  isBlocked,
@@ -3246,13 +3718,27 @@ index 4c76dfb4..ca717f74 100644
    isAncestorRemoved,
    isIgnored,
    isSerialized,
-@@ -31,9 +32,38 @@ import {
+@@ -31,9 +39,52 @@ import {
    closestElementOfNode,
  } from '../utils';
  import dom from '@rrweb/utils';
 +import { AddRate, MutationStormManager } from './mutation-storm';
 +import { callbackWrapper } from './error-handler';
-+import { yieldToPage } from './yield';
++import { yieldToPage, afterFrame } from './yield';
++
++/** P16: a removal that may be half of a move within the parent, and whether `removes` still holds its entry. */
++/** P16: elements whose browser state a detach resets: a frame reloads its document, media pauses. */
++const DETACH_RESETS = 'iframe,frame,object,embed,video,audio';
++
++type InPlaceMove = {
++  /** where it is added: the parent it left, or another one (no rule then relates an element to its ancestors) */
++  parent: Node;
++  /** the parent it left */
++  from: Node;
++  entry: removedNodeMutation;
++  /** its removal was taken out of `removes` (a part decided to keep it) */
++  dropped?: boolean;
++};
 +
 +// a buffer built without one (direct construction, as in tests) has the storm handling off
 +const NO_STORM = new MutationStormManager(undefined);
@@ -3285,7 +3771,7 @@ index 4c76dfb4..ca717f74 100644
  /**
   * controls behaviour of a MutationObserver
   */
-@@ -42,6 +72,15 @@ export default class MutationBuffer {
+@@ -42,6 +93,15 @@ export default class MutationBuffer {
    private locked = false;
  
    private texts: textCursor[] = [];
@@ -3301,8 +3787,11 @@ index 4c76dfb4..ca717f74 100644
    private attributes: attributeCursor[] = [];
    private attributeMap = new WeakMap<Node, attributeCursor>();
    private removes: removedNodeMutation[] = [];
-@@ -74,12 +113,18 @@ export default class MutationBuffer {
+@@ -72,14 +132,21 @@ export default class MutationBuffer {
+   private removesSubTreeCache = new Set<Node>();
+ 
    private mutationCb: observerParam['mutationCb'];
++  private scrollCb: observerParam['scrollCb'] | undefined;
    private blockClass: observerParam['blockClass'];
    private blockSelector: observerParam['blockSelector'];
 +  private unblockSelector: observerParam['unblockSelector'];
@@ -3320,11 +3809,23 @@ index 4c76dfb4..ca717f74 100644
    private keepIframeSrcFn: observerParam['keepIframeSrcFn'];
    private recordCanvas: observerParam['recordCanvas'];
    private inlineImages: observerParam['inlineImages'];
-@@ -93,6 +138,48 @@ export default class MutationBuffer {
+@@ -93,19 +160,99 @@ export default class MutationBuffer {
    private stylesheetManager: observerParam['stylesheetManager'];
    private shadowDomManager: observerParam['shadowDomManager'];
    private processedNodeManager: observerParam['processedNodeManager'];
 +  private mutationStormManager: observerParam['mutationStormManager'];
++  private scrollTracker: observerParam['scrollTracker'];
++  /**
++   * Every add is a newly added element, read only if it scrolled, whatever the pass: one pass serves them all. An
++   * element that scrolled before a sliced emit reached it has no id for its scroll event, so the add carries it.
++   */
++  private scrollPass: ScrollPass | undefined;
++  /**
++   * P14: added elements this batch serialized with a scroll offset. The replayer does not apply `rr_scrollLeft/Top` to
++   * an added node (only a full snapshot's rebuild does), so each gets a Scroll event once the batch is complete (its
++   * content too: a part may send the element before its children).
++   */
++  private addedScrolled: Node[] = [];
 +
 +  // Bugsee P9 (mutation storms, see mutation-storm.ts)
 +  /** This batch is replaced by a checkout: nothing more is collected and `emit` serializes nothing. */
@@ -3354,6 +3855,8 @@ index 4c76dfb4..ca717f74 100644
 +  private movedEmitted = new Set<Node>();
 +  /** The moves of `movedSet` not in `movedEmitted`: what `emit` adds (each part goes over these only). */
 +  private movesPending = new Set<Node>();
++  // the pending moves recorded since the last part seeded `addedSet` (each is seeded once, not rescanned every part)
++  private movesUnseeded = new Set<Node>();
 +  /**
 +   * Subtrees of added or moved nodes not walked yet (`genAdds`, sliced): [node, target]. They are walked against the live
 +   * DOM, under the same budget, before anything is serialized, so `addedSet` is complete whenever `emit` serializes.
@@ -3366,11 +3869,29 @@ index 4c76dfb4..ca717f74 100644
 +  private pendingTakenByRemoval = false;
 +  /** The deadline of the observer callback in progress, which its `emit` shares (it walked first). */
 +  private callbackDeadline: number | null = null;
++  /** P15: this batch is emitted after the next frame; the batches of the callbacks before then join it. */
++  private frameDeferred = false;
++
++  // Bugsee P16 (moves within one parent, `record({ moveInPlace })`)
++  /**
++   * Removals of this callback that may be half of a move within the parent: their subtrees join `removesSubTreeCache`
++   * at the end of the callback, unless they were added back under the same parent (then they are in `inPlaceMoves`).
++   */
++  private inPlaceRemoved = new Map<Node, InPlaceMove>();
++  /** Moved within their parent: one add for the node, its subtree kept (decided when the batch is emitted). */
++  private inPlaceMoves = new Map<Node, InPlaceMove>();
++  /** A part of this batch was emitted (P12): no new move in place is taken. */
++  private partEmitted = false;
++  /** The block and mask selectors depend on position or on other elements (null: not computed yet). */
++  private positionalSelectors: boolean | null = null;
++  /** P16: what the block and mask rules read of an element (`ruleReferences`), once known */
++  private ruleRefs: RuleReferences | null = null;
  
    public init(options: MutationBufferParam) {
      (
-@@ -100,12 +187,18 @@ export default class MutationBuffer {
+       [
          'mutationCb',
++        'scrollCb',
          'blockClass',
          'blockSelector',
 +        'unblockSelector',
@@ -3388,17 +3909,19 @@ index 4c76dfb4..ca717f74 100644
          'keepIframeSrcFn',
          'recordCanvas',
          'inlineImages',
-@@ -117,15 +210,23 @@ export default class MutationBuffer {
+@@ -117,15 +264,25 @@ export default class MutationBuffer {
          'stylesheetManager',
          'shadowDomManager',
          'processedNodeManager',
 +        'mutationStormManager',
++        'scrollTracker',
        ] as const
      ).forEach((key) => {
        // just a type trick, the runtime result is correct
        this[key] = options[key] as never;
      });
 +    this.mutationStormManager ??= NO_STORM;
++    this.scrollPass = this.scrollTracker?.pass();
 +    this.nextStormCheck = this.mutationStormManager.snapshotMinNodes;
    }
  
@@ -3413,8 +3936,14 @@ index 4c76dfb4..ca717f74 100644
    }
  
    public unfreeze() {
-@@ -141,18 +242,369 @@ export default class MutationBuffer {
+@@ -139,20 +296,445 @@ export default class MutationBuffer {
+ 
+   public lock() {
      this.locked = true;
++    // P16: a snapshot pass serializes everything under the rules of now (changes during it are recorded after this)
++    this.mutationStormManager.ruleTouched = new WeakSet();
++    // P16: a snapshot pass (P11) leaves each held move with its subtree to this batch: it must carry the subtree
++    for (const n of Array.from(this.inPlaceMoves.keys())) this.demoteInPlace(n);
    }
  
 -  public unlock() {
@@ -3453,6 +3982,12 @@ index 4c76dfb4..ca717f74 100644
 +
 +  private processMutationsWithin(mutations: mutationRecord[]) {
      mutations.forEach(this.processMutation); // adds mutations to the buffer
++    // P16: removals not added back under their parent in this callback are removals after all
++    if (this.inPlaceRemoved.size) {
++      for (const n of this.inPlaceRemoved.keys())
++        processRemoves(n, this.removesSubTreeCache);
++      this.inPlaceRemoved.clear();
++    }
 +    // P12: the subtrees of what was added, as far as the budget goes (the rest is walked before anything is emitted)
 +    if (
 +      this.callbackDeadline !== null &&
@@ -3461,7 +3996,8 @@ index 4c76dfb4..ca717f74 100644
 +      // what this callback walked counts toward the coalescing rate (P9) now; the rest as it is walked (`walkPending`)
 +      if (this.mutationStormManager.coalesces)
 +        this.addRate.add(Date.now(), this.callbackAdds);
-+      return this.scheduleContinuation();
++      // P15: a batch already large enough waits for the next frame before the rest of its walk and its serialization
++      return this.scheduleContinuation(this.defersToFrame());
 +    }
 +    if (!this.stormed) this.checkStorm();
 +    const storm = this.mutationStormManager;
@@ -3477,9 +4013,18 @@ index 4c76dfb4..ca717f74 100644
 +            storm.coalesceWindowMs,
 +          );
 +        }
++        // emitted in a later task: what was captured is re-masked under the rules of then (`remaskHeld`)
++        this.heldAcrossTasks = true;
 +        return;
 +      }
 +    }
++    // P15: a large batch waits for the next frame (`defersToFrame`), and what later callbacks add before then joins it
++    if (this.frameDeferred && !this.stormed && !this.locked && !this.frozen) {
++      // emitted after the frame: what was captured is re-masked under the rules of then (`remaskHeld`)
++      this.heldAcrossTasks = true;
++      return;
++    }
++    if (this.defersToFrame()) return this.scheduleContinuation(true);
      this.emit(); // clears buffer if not locked/frozen
 +  }
 +
@@ -3504,6 +4049,15 @@ index 4c76dfb4..ca717f74 100644
 +  }
 +
 +  /** P12: a sliced batch is in progress (its walk or its emit continues in a later task). */
++  /** Whether a batch is held for a later task (sliced, waiting for the frame, coalesced): its nodes have no ids yet. */
++  public holdsBatch(): boolean {
++    return (
++      this.walkStack.length > 0 ||
++      this.continuationScheduled ||
++      this.coalesceTimer !== null
++    );
++  }
++
 +  public hasSlicedWork(): boolean {
 +    return this.walkStack.length > 0 || this.continuationScheduled;
 +  }
@@ -3572,6 +4126,23 @@ index 4c76dfb4..ca717f74 100644
 +    for (const n of this.mapRemoves) this.mirror.removeNodeFromMap(n);
 +    this.mapRemoves = [];
 +    this.resetBuffer();
++  }
++
++  /**
++   * A node added to a shadow root whose host another buffer holds and has not sent yet: that buffer's batch waits (P9
++   * coalescing, P12 slicing, P15 the next frame) while this one's is emitted. Dropped here it would be lost, as the
++   * host's add does not carry its children: it is handed to that buffer, which adds it after the host.
++   */
++  private handOver(n: Node, root: ShadowRoot) {
++    const host = dom.host(root);
++    if (!host) return;
++    const holder = this.mutationStormManager.holderOf(host);
++    if (holder && holder !== this) holder.adoptAdded(n, host);
++  }
++
++  /** See `handOver`: `n`, under the shadow root of `host`, is added by this buffer with its subtree. */
++  public adoptAdded(n: Node, host: Node) {
++    this.genAdds(n, host);
 +  }
 +
 +  /** P11: whether this buffer holds `n` as added or moved (a sliced snapshot leaves it to the mutation). */
@@ -3737,6 +4308,25 @@ index 4c76dfb4..ca717f74 100644
 +  }
 +  private lockedChanged = false;
 +
++  /**
++   * P15: whether this callback's batch waits for the next frame (see `sliceMutations.afterFrameMinNodes`); marks it.
++   * Not a storm (its checkout is taken now, as before), nor while a snapshot pass holds the buffer or the page is
++   * frozen (nothing is emitted then anyway).
++   */
++  private defersToFrame(): boolean {
++    if (
++      this.stormed ||
++      this.locked ||
++      this.frozen ||
++      this.callbackDeadline === null ||
++      this.addedSet.size + this.movedSet.size <
++        this.mutationStormManager.afterFrameMinNodes
++    )
++      return false;
++    this.frameDeferred = true;
++    return true;
++  }
++
 +  private resetBuffer() {
 +    this.texts = [];
 +    this.attributes = [];
@@ -3746,12 +4336,19 @@ index 4c76dfb4..ca717f74 100644
 +    this.movedSet = new Set<Node>();
 +    this.movedEmitted = new Set<Node>();
 +    this.movesPending = new Set<Node>();
++    this.movesUnseeded = new Set<Node>();
 +    this.walkStack = [];
 +    this.pendingTakenByRemoval = false;
 +    this.heldAcrossTasks = false;
++    // P15: the batch it was set for is gone (emitted, or dropped for a checkout): a later small one is not held
++    this.frameDeferred = false;
 +    this.droppedSet = new Set<Node>();
 +    this.removesSubTreeCache = new Set<Node>();
 +    this.movedMap = {};
++    this.addedScrolled = [];
++    this.inPlaceRemoved = new Map();
++    this.inPlaceMoves = new Map();
++    this.partEmitted = false;
 +  }
 +
    public emit = () => {
@@ -3771,6 +4368,8 @@ index 4c76dfb4..ca717f74 100644
 +      budgetMs === null
 +        ? Infinity
 +        : this.callbackDeadline ?? clock() + budgetMs;
++    // P16: the moves in place, decided against the live DOM now (a demoted one is walked below, as any move)
++    const inPlace = this.inPlaceMoves.size ? this.decideInPlace() : null;
 +    // subtrees not walked yet first: nothing is serialized until `addedSet` is complete
 +    const walkedLate = this.walkStack.length > 0;
 +    if (!this.walkPending(deadline)) return this.scheduleContinuation();
@@ -3785,7 +4384,7 @@ index 4c76dfb4..ca717f74 100644
        return;
      }
  
-@@ -161,12 +613,14 @@ export default class MutationBuffer {
+@@ -161,21 +743,37 @@ export default class MutationBuffer {
  
      const adds: addedNodeMutation[] = [];
      const addedIds = new Set<number>();
@@ -3797,25 +4396,34 @@ index 4c76dfb4..ca717f74 100644
      }
  
 -    for (const n of this.movedSet) {
-+    for (const n of this.movesPending) {
++    // The pending moves this part takes out of `addedSet` (serialized, dropped, or not seeded): done when it ends. Seeded
++    // are the moves recorded since the last part; the others are still in `addedSet`, unless a removal took pending nodes
++    // out of it (`pendingTakenByRemoval`), in which case every pending move is seeded again, and checked at the end.
++    const movesTaken: Node[] = [];
++    const rescan = this.pendingTakenByRemoval;
++    for (const n of rescan ? this.movesPending : this.movesUnseeded) {
        const parentNode = dom.parentNode(n);
        if (
          this.removesSubTreeCache.has(parentNode as Node) &&
-@@ -177,6 +631,13 @@ export default class MutationBuffer {
+         !this.movedSet.has(parentNode as Node)
+       ) {
++        movesTaken.push(n);
+         continue;
+       }
        this.addedSet.add(n);
      }
- 
++    this.movesUnseeded.clear();
++
 +    // P12: a budget for this emit. When it runs out, what was serialized so far is emitted and the rest of `addedSet`
 +    // stays in the buffer for a later task. That rest is a valid batch of its own: the walk below serializes a node
 +    // only after its parent and its next sibling (`parentId`, `nextId`), so whatever is left depends only on nodes
 +    // emitted already or still left; and changes made meanwhile simply join it, as in any batch.
 +    let walked = 0;
 +    let partial = false;
-+
+ 
      let n: Node | null = null;
      let parentNode: Node | null = null;
-     let parentId = -1;
-@@ -186,6 +647,14 @@ export default class MutationBuffer {
+@@ -186,6 +784,14 @@ export default class MutationBuffer {
      const iter = this.addedSet.values();
      let curr = iter.next();
      while (this.addedSet.size) {
@@ -3830,7 +4438,7 @@ index 4c76dfb4..ca717f74 100644
        if (n !== null && this.addedSet.has(dom.previousSibling(n) as Node)) {
          // reuse parentNode, parentId, ancestorBad
          nextSibling = n; // n is a good next sibling
-@@ -227,6 +696,22 @@ export default class MutationBuffer {
+@@ -227,6 +833,22 @@ export default class MutationBuffer {
                // not bad, just moved
                ancestorBad = false;
              }
@@ -3853,49 +4461,86 @@ index 4c76dfb4..ca717f74 100644
            }
  
            if (this.addedSet.has(dom.lastChild(parentNode) as Node)) {
-@@ -306,14 +791,20 @@ export default class MutationBuffer {
-         mirror: this.mirror,
-         blockClass: this.blockClass,
-         blockSelector: this.blockSelector,
-+        unblockSelector: this.unblockSelector,
-         maskTextClass: this.maskTextClass,
-         maskTextSelector: this.maskTextSelector,
-+        unmaskTextClass: this.unmaskTextClass,
-+        unmaskTextSelector: this.unmaskTextSelector,
-+        maskAllText: this.maskAllText,
-+        unmaskInputSelector: this.unmaskInputSelector,
-         skipChild: true,
-         newlyAddedElement: true,
-         inlineStylesheet: this.inlineStylesheet,
-         maskInputOptions: this.maskInputOptions,
-         maskTextFn: this.maskTextFn,
-         maskInputFn: this.maskInputFn,
-+        maskAttributeFn: this.maskAttributeFn,
-         slimDOMOptions: this.slimDOMOptions,
-         dataURLOptions: this.dataURLOptions,
-         recordCanvas: this.recordCanvas,
-@@ -336,13 +827,18 @@ export default class MutationBuffer {
-           }
-         },
-         onIframeLoad: (iframe, childSn) => {
+@@ -262,8 +884,11 @@ export default class MutationBuffer {
+       }
+ 
+       this.addedSet.delete(n); // don't re-iterate
++      if (this.movesPending.has(n)) movesTaken.push(n);
+ 
+       if (!parentNode || parentId === -1) {
++        if (parentNode && isShadowRoot(parentNode))
++          this.handOver(n, parentNode);
+         missingParents.add(n); // ensure any added child nodes can also early-out
+         continue;
+       } else if (ancestorBad) {
+@@ -301,49 +926,15 @@ export default class MutationBuffer {
+         n = null; // don't iterate to previousSibling as we haven't successful serialized this node
+         continue;
+       }
+-      const sn = serializeNodeWithId(n, {
+-        doc: this.doc,
+-        mirror: this.mirror,
+-        blockClass: this.blockClass,
+-        blockSelector: this.blockSelector,
+-        maskTextClass: this.maskTextClass,
+-        maskTextSelector: this.maskTextSelector,
+-        skipChild: true,
+-        newlyAddedElement: true,
+-        inlineStylesheet: this.inlineStylesheet,
+-        maskInputOptions: this.maskInputOptions,
+-        maskTextFn: this.maskTextFn,
+-        maskInputFn: this.maskInputFn,
+-        slimDOMOptions: this.slimDOMOptions,
+-        dataURLOptions: this.dataURLOptions,
+-        recordCanvas: this.recordCanvas,
+-        inlineImages: this.inlineImages,
+-        onSerialize: (currentN) => {
+-          if (isSerializedIframe(currentN, this.mirror)) {
+-            this.iframeManager.addIframe(currentN as HTMLIFrameElement);
+-          }
+-          if (isSerializedStylesheet(currentN, this.mirror)) {
+-            this.stylesheetManager.trackLinkElement(
+-              currentN as HTMLLinkElement,
+-            );
+-          }
+-          if (hasShadowRoot(n as Node)) {
+-            // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+-            this.shadowDomManager.addShadowRoot(
+-              dom.shadowRoot(n as Node)!,
+-              this.doc,
+-            );
+-          }
+-        },
+-        onIframeLoad: (iframe, childSn) => {
 -          this.iframeManager.attachIframe(iframe, childSn);
 -          this.shadowDomManager.observeAttachShadow(iframe);
-+          // loaded after recording stopped (an iframe serialized by the last emit, at stop): nothing goes out
-+          if (this.detached) return;
-+          // a refused (blocked) iframe is not observed in any way
-+          if (this.iframeManager.attachIframe(iframe, childSn))
-+            this.shadowDomManager.observeAttachShadow(iframe);
-         },
-         onStylesheetLoad: (link, childSn) => {
-+          if (this.detached) return;
-           this.stylesheetManager.attachLinkElement(link, childSn);
-         },
-         cssCaptured,
-+        maskCache,
-       });
+-        },
+-        onStylesheetLoad: (link, childSn) => {
+-          this.stylesheetManager.attachLinkElement(link, childSn);
+-        },
+-        cssCaptured,
+-      });
++      // P16: a move in place was serialized when it was decided (this emit): its subtree stays in the replay
++      const inPlaceSn = inPlace?.get(n);
++      if (inPlaceSn) {
++        this.inPlaceMoves.delete(n);
++        // not in `addedIds`: a text or attribute change of the node itself still applies
++        adds.push({ parentId, nextId, node: inPlaceSn });
++        continue;
++      }
++      const sn = this.serializeAdded(n, cssCaptured, maskCache);
        if (sn) {
          adds.push({
-@@ -354,6 +850,11 @@ export default class MutationBuffer {
+           parentId,
+@@ -351,9 +942,19 @@ export default class MutationBuffer {
+           node: sn,
+         });
+         addedIds.add(sn.id);
++        if (
++          sn.type === NodeType.Element &&
++          (sn.attributes.rr_scrollLeft || sn.attributes.rr_scrollTop)
++        )
++          this.addedScrolled.push(n);
        }
      }
  
@@ -3907,7 +4552,7 @@ index 4c76dfb4..ca717f74 100644
      const payload = {
        texts: this.texts
          .map((text) => {
-@@ -404,29 +905,154 @@ export default class MutationBuffer {
+@@ -404,29 +1005,526 @@ export default class MutationBuffer {
        adds,
      };
      // payload may be empty if the mutations happened in some blocked elements
@@ -3921,6 +4566,7 @@ index 4c76dfb4..ca717f74 100644
 +      !payload.adds.length;
 +
 +    if (partial) {
++      this.partEmitted = true; // P16: no new move in place in this batch
 +      // P12: what is emitted now leaves the buffer; the nodes not serialized yet stay, with what decides about them
 +      // (`droppedSet`, `removesSubTreeCache`, moves not done yet). A text or attribute change of a node not serialized
 +      // yet is not needed: the node is serialized as it is then.
@@ -3929,8 +4575,8 @@ index 4c76dfb4..ca717f74 100644
 +      this.attributeMap = new WeakMap<Node, attributeCursor>();
 +      this.removes = [];
 +      // the moves this part took (serialized or dropped) are done; it goes over the pending ones only
-+      for (const m of this.movesPending)
-+        if (!this.addedSet.has(m)) {
++      for (const m of rescan ? Array.from(this.movesPending) : movesTaken)
++        if (this.movesPending.has(m) && !this.addedSet.has(m)) {
 +          this.movesPending.delete(m);
 +          this.movedEmitted.add(m);
 +        }
@@ -3949,15 +4595,27 @@ index 4c76dfb4..ca717f74 100644
 -    this.droppedSet = new Set<Node>();
 -    this.removesSubTreeCache = new Set<Node>();
 -    this.movedMap = {};
-+    if (empty) {
-+      return;
-+    }
-+
++    // the batch is complete: its state goes, even when nothing in it is emitted (a move left in `movedSet` would hide a
++    // later move of the same node from `genAdds`)
++    const scrolled = this.addedScrolled;
 +    this.resetBuffer();
  
-     this.mutationCb(payload);
+-    this.mutationCb(payload);
++    if (!empty) this.mutationCb(payload);
++    if (scrolled.length) this.emitAddedScrolls(scrolled);
    };
  
++  /** P14: the offsets of scrolled elements this batch added, as Scroll events after the batch (see `addedScrolled`). */
++  private emitAddedScrolls(scrolled: Node[]) {
++    if (!this.scrollCb) return;
++    for (const n of scrolled) {
++      const id = this.mirror.getId(n);
++      if (id === -1 || !inDom(n)) continue; // removed meanwhile
++      const el = n as Element;
++      this.scrollCb({ id, x: el.scrollLeft, y: el.scrollTop });
++    }
++  }
++
 +  /**
 +   * P12, one step of the walk (`walkPending`, budgeted): below a node sent already (in the mirror), each node not
 +   * serialized yet is added again (`genAdds`, which walks its subtree); nodes in the mirror are passed through, not
@@ -4059,23 +4717,383 @@ index 4c76dfb4..ca717f74 100644
 +    return true;
 +  }
 +
-+  /** P12: continue a sliced emit in a later task, once the page had its turn. */
-+  private scheduleContinuation() {
++  /**
++   * P12: continue a sliced emit in a later task, once the page had its turn. P15: or after the next frame, for a batch
++   * deferred to it (a continuation already scheduled is sooner, and it emits the batch).
++   */
++  private scheduleContinuation(nextFrame = false) {
 +    this.heldAcrossTasks = true;
 +    if (this.continuationScheduled) return;
 +    this.continuationScheduled = true;
-+    yieldToPage(
++    (nextFrame ? afterFrame : yieldToPage)(
 +      callbackWrapper(() => {
 +        this.continuationScheduled = false;
++        this.frameDeferred = false;
 +        this.emit(); // nothing if a change in between already emitted the rest, or the buffer is locked or frozen
 +      }),
 +    );
 +  }
 +
++  /** Serialize an added node (not its children: each is an add of its own). */
++  private serializeAdded(
++    n: Node,
++    cssCaptured: boolean,
++    maskCache: ReturnType<typeof createMaskCache>,
++    probe = false,
++  ) {
++    return serializeNodeWithId(n, {
++      doc: this.doc,
++      mirror: this.mirror,
++      blockClass: this.blockClass,
++      blockSelector: this.blockSelector,
++      unblockSelector: this.unblockSelector,
++      maskTextClass: this.maskTextClass,
++      maskTextSelector: this.maskTextSelector,
++      unmaskTextClass: this.unmaskTextClass,
++      unmaskTextSelector: this.unmaskTextSelector,
++      maskAllText: this.maskAllText,
++      unmaskInputSelector: this.unmaskInputSelector,
++      skipChild: true,
++      newlyAddedElement: true,
++      scrollPass: this.scrollPass,
++      inlineStylesheet: this.inlineStylesheet,
++      maskInputOptions: this.maskInputOptions,
++      maskTextFn: this.maskTextFn,
++      maskInputFn: this.maskInputFn,
++      maskAttributeFn: this.maskAttributeFn,
++      slimDOMOptions: this.slimDOMOptions,
++      dataURLOptions: this.dataURLOptions,
++      recordCanvas: probe ? false : this.recordCanvas,
++      inlineImages: probe ? false : this.inlineImages,
++      onSerialize: (currentN) => {
++        if (isSerializedIframe(currentN, this.mirror)) {
++          this.iframeManager.addIframe(currentN as HTMLIFrameElement);
++        }
++        if (isSerializedStylesheet(currentN, this.mirror)) {
++          this.stylesheetManager.trackLinkElement(currentN as HTMLLinkElement);
++        }
++        if (hasShadowRoot(n)) {
++          // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
++          this.shadowDomManager.addShadowRoot(dom.shadowRoot(n)!, this.doc);
++        }
++      },
++      onIframeLoad: (iframe, childSn) => {
++        // loaded after recording stopped (an iframe serialized by the last emit, at stop): nothing goes out
++        if (this.detached) return;
++        // a refused (blocked) iframe is not observed in any way
++        if (this.iframeManager.attachIframe(iframe, childSn))
++          this.shadowDomManager.observeAttachShadow(iframe);
++      },
++      onStylesheetLoad: (link, childSn) => {
++        if (this.detached) return;
++        this.stylesheetManager.attachLinkElement(link, childSn);
++      },
++      cssCaptured,
++      maskCache,
++    });
++  }
++
++  /**
++   * P16: whether the removal of `n` from `parent` may be half of a move within the parent (decided when the batch is
++   * emitted, `decideInPlace`). Not in a batch a snapshot pass holds or one emitted in parts, nor where the replay of a
++   * kept subtree could differ from a new one: shadow roots, `<style>` and `<link>` (the replay rewrites their
++   * serialized form), `<iframe>` (its document is attached separately), positional or relational selectors.
++   */
++  private inPlaceEligible(n: Node, parent: Node): boolean {
++    if (
++      !this.mutationStormManager.movesInPlace ||
++      this.locked ||
++      this.partEmitted ||
++      this.movedEmitted.size > 0 ||
++      n.nodeType !== Node.ELEMENT_NODE ||
++      isShadowRoot(parent) ||
++      hasShadowRoot(n)
++    )
++      return false;
++    const tag = (n as Element).tagName;
++    if (tag === 'STYLE' || tag === 'LINK' || tag === 'IFRAME') return false;
++    // a rule whose match depends on state (`:focus-within`, `:hover`, ...) or cannot be read changes what is masked
++    // below an element without any attribute change
++    if (this.rules().all) return false;
++    if (this.positionalSelectors === null)
++      this.positionalSelectors = hasNonLocalSelectors([
++        this.blockSelector,
++        this.unblockSelector,
++        this.maskTextSelector,
++        this.unmaskTextSelector,
++        this.unmaskInputSelector,
++      ]);
++    if (this.positionalSelectors) return false;
++    return this.inPlaceParent(parent);
++  }
++
++  /** P16: a parent a move in place may be under: in this document, not in a shadow tree or a detached one. */
++  private inPlaceParent(parent: Node): boolean {
++    return !isShadowRoot(parent) && parent.getRootNode() === this.doc;
++  }
++
++  private rules(): RuleReferences {
++    return (this.ruleRefs ||= ruleReferences(
++      [
++        this.blockSelector,
++        this.unblockSelector,
++        this.maskTextSelector,
++        this.unmaskTextSelector,
++        this.unmaskInputSelector,
++      ],
++      [this.blockClass, this.maskTextClass, this.unmaskTextClass],
++    ));
++  }
++
++  /**
++   * P16: the attributes of `n` whose serialized value now differs from what was sent (not the `rr_` ones, taken at
++   * serialization: scroll offsets, sizes, media state).
++   */
++  private attributesChanged(
++    sent: serializedNodeWithId,
++    now: serializedNodeWithId,
++  ): string[] {
++    if (sent.type !== NodeType.Element || now.type !== NodeType.Element)
++      return [];
++    const a = sent.attributes;
++    const b = now.attributes;
++    const out: string[] = [];
++    for (const name of new Set(Object.keys(a).concat(Object.keys(b))))
++      if (!name.startsWith('rr_') && a[name] !== b[name]) out.push(name);
++    return out;
++  }
++
++  /**
++   * P16: whether the replay can keep `n` and its subtree as it has them: the same kind of node, blocked or not as it
++   * was, and no change since the last full snapshot to an attribute a block or mask rule reads, on `n` or on any
++   * element of its parent chains (`ruleTouched`, raw values: a masked value can hide a change). With a text or input
++   * masking function, which may read anything, `n` must serialize exactly as it was sent.
++   */
++  private keepsAsSent(
++    n: Node,
++    sent: serializedNodeWithId,
++    now: serializedNodeWithId,
++    chains: Node[],
++  ) {
++    if (sent.type !== NodeType.Element || now.type !== NodeType.Element)
++      return false;
++    if (
++      sent.tagName !== now.tagName ||
++      !!sent.isSVG !== !!now.isSVG ||
++      !!sent.needBlock !== !!now.needBlock
++    )
++      return false;
++    const touched = this.mutationStormManager.ruleTouched;
++    if (touched.has(n)) return false;
++    for (const start of chains)
++      for (let a: Node | null = start; a; a = dom.parentNode(a))
++        if (touched.has(a)) return false;
++    if (
++      (this.maskTextFn || this.maskInputFn) &&
++      this.attributesChanged(sent, now).length
++    )
++      return false;
++    return true;
++  }
++
++  /**
++   * P16: a kept element's attributes as an ordinary move would send them: those whose serialized value differs from
++   * what was sent, set again (a masking function may redact a value now, or an attribute changed since).
++   */
++  private syncAttributes(
++    n: Node,
++    sent: serializedNodeWithId,
++    now: serializedNodeWithId,
++  ) {
++    if (now.type !== NodeType.Element) return;
++    const names = this.attributesChanged(sent, now);
++    if (!names.length) return;
++    let item = this.attributeMap.get(n);
++    if (!item) {
++      item = {
++        node: n,
++        attributes: {},
++        styleDiff: {},
++        _unchangedStyles: {},
++      };
++      this.attributes.push(item);
++      this.attributeMap.set(n, item);
++    }
++    for (const name of names) {
++      const v = now.attributes[name];
++      item.attributes[name] = v === undefined || v === null ? null : String(v);
++    }
++  }
++
++  /**
++   * P16, a move to another parent: whether everything under `n` is masked and blocked the same under both parents. With
++   * no selector relating an element to its ancestors, an element's state is its own rules' or, without one, its
++   * parent chain's: the same for both chains when each parent is neither blocked nor under a blocked element, masks text
++   * alike, and is alike under the input unmask rule.
++   */
++  private sameContext(from: Node, to: Node): boolean {
++    // (never asked with a combinator or an unreadable rule: `genAdds` keeps such a move ordinary)
++    for (const p of [from, to])
++      if (
++        isBlockedForRecord(
++          p,
++          this.blockClass,
++          this.blockSelector,
++          this.unblockSelector,
++          true,
++        )
++      )
++        return false;
++    const masks = (p: Node) =>
++      needMaskingText(
++        p,
++        this.maskTextClass,
++        this.maskTextSelector,
++        this.unmaskTextClass,
++        this.unmaskTextSelector,
++        this.maskAllText,
++      );
++    if (masks(from) !== masks(to)) return false;
++    const unmaskInput = this.unmaskInputSelector;
++    if (unmaskInput) {
++      const under = (p: Node) =>
++        p.nodeType === Node.ELEMENT_NODE &&
++        !!(p as Element).closest(unmaskInput);
++      if (under(from) !== under(to)) return false;
++    }
++    return (from as Element).namespaceURI === (to as Element).namespaceURI;
++  }
++
++  /**
++   * P16: decide the moves in place of this batch against the live DOM, before the mirror forgets the removed subtrees.
++   * A move stays one only if the node is still under the parent it was added to, that parent and its ancestors are
++   * neither added, moved nor removed in the batch (a move in place of an ancestor is fine: its subtree is kept as well)
++   * and the parent is not blocked; a move to another parent also needs the parent it left in the page and alike
++   * (`sameContext`); and the replay can keep the node as it has it (`keepsAsSent`). The others are demoted to an
++   * ordinary move. Returns, for each move kept, what was sent for it (the add then makes the replayer reuse the node),
++   * for this emit only (a part emitted later decides again).
++   */
++  private decideInPlace(): Map<Node, serializedNodeWithId> {
++    const kept = new Map<Node, serializedNodeWithId>();
++    const maskCache = createMaskCache();
++    const dropped = new Set<removedNodeMutation>();
++    const syncs: Array<[Node, serializedNodeWithId, serializedNodeWithId]> = [];
++    for (const [n, move] of Array.from(this.inPlaceMoves)) {
++      let ok =
++        this.movedSet.has(n) &&
++        dom.parentNode(n) === move.parent &&
++        inDom(move.parent) &&
++        this.mirror.hasNode(n) &&
++        this.mirror.hasNode(move.parent);
++      // another parent: the one it left still in the page (its context is read live), and alike
++      if (ok && move.from !== move.parent)
++        ok =
++          inDom(move.from) &&
++          !this.removesSubTreeCache.has(move.from) &&
++          this.sameContext(move.from, move.parent);
++      for (let a: Node | null = move.parent; ok && a; a = dom.parentNode(a))
++        if (
++          ((this.addedSet.has(a) || this.movedSet.has(a)) &&
++            !this.inPlaceMoves.has(a)) ||
++          this.droppedSet.has(a) ||
++          this.removesSubTreeCache.has(a)
++        )
++          ok = false;
++      if (
++        ok &&
++        isBlockedForRecord(
++          move.parent,
++          this.blockClass,
++          this.blockSelector,
++          this.unblockSelector,
++          true,
++        )
++      )
++        ok = false;
++      // what a detach resets in the browser (a frame reloads, media pauses) is re-sent only by an ordinary move
++      if (
++        ok &&
++        ((n as Element).matches(DETACH_RESETS) ||
++          (n as Element).querySelector(DETACH_RESETS) !== null)
++      )
++        ok = false;
++      if (ok) {
++        const sent = this.mirror.getMeta(n);
++        // a probe: no canvas or image encoding (`rr_` values are neither compared nor sent)
++        const sn = this.serializeAdded(n, false, maskCache, true);
++        if (
++          sent &&
++          sn &&
++          !this.keepsAsSent(n, sent, sn, [move.parent, move.from])
++        )
++          ok = false;
++        // the probe replaced what the mirror holds for it: what was sent stays (the replay has it), demoted or not
++        if (sent) this.mirror.add(n, sent);
++        ok = ok && !!sn && !!sent;
++        if (ok && sent && sn) {
++          syncs.push([n, sent, sn]);
++          // the add carries what the replay has, so that it reuses the node (`isNodeMetaEqual` on what it stored);
++          // its attributes are then set as they serialize now (`syncAttributes`)
++          // the element alone: what a snapshot stored for it holds its serialized subtree (not compared, not sent)
++          kept.set(
++            n,
++            sent.type === NodeType.Element && sent.childNodes.length
++              ? { ...sent, childNodes: [] }
++              : sent,
++          );
++        }
++      }
++      if (!ok) this.demoteInPlace(n);
++    }
++    // a move kept under an ancestor whose own move was demoted after it was decided: the replay removes that ancestor
++    // with its subtree, so this one is an ordinary move too
++    for (let changed = true; changed; ) {
++      changed = false;
++      for (const n of Array.from(kept.keys()))
++        for (let a = dom.parentNode(n); a; a = dom.parentNode(a))
++          if ((this.movedSet.has(a) || this.addedSet.has(a)) && !kept.has(a)) {
++            kept.delete(n);
++            this.demoteInPlace(n);
++            changed = true;
++            break;
++          }
++    }
++    for (const [n, sent, sn] of syncs)
++      if (kept.has(n)) this.syncAttributes(n, sent, sn);
++    for (const n of Array.from(kept.keys())) {
++      const move = this.inPlaceMoves.get(n);
++      if (move && !move.dropped) {
++        move.dropped = true;
++        dropped.add(move.entry);
++      }
++    }
++    if (dropped.size) {
++      // the replay keeps the node where it is until its add moves it
++      this.removes = this.removes.filter((r) => !dropped.has(r));
++      this.mapRemoves = this.mapRemoves.filter(
++        (m) => !this.inPlaceMoves.get(m)?.dropped,
++      );
++    }
++    return kept;
++  }
++
++  /** P16: make a move in place an ordinary move again: its removal, and its subtree added again with new ids. */
++  private demoteInPlace(n: Node) {
++    const move = this.inPlaceMoves.get(n);
++    if (!move) return;
++    this.inPlaceMoves.delete(n);
++    if (move.dropped) {
++      this.removes.push(move.entry);
++      this.mapRemoves.push(n);
++    }
++    processRemoves(n, this.removesSubTreeCache);
++    this.walkChildren(n);
++  }
++
    private genTextAreaValueMutation = (textarea: HTMLTextAreaElement) => {
      let item = this.attributeMap.get(textarea);
      if (!item) {
-@@ -443,67 +1069,107 @@ export default class MutationBuffer {
+@@ -443,67 +1541,123 @@ export default class MutationBuffer {
        dom.childNodes(textarea),
        (cn) => dom.textContent(cn) || '',
      ).join('');
@@ -4094,7 +5112,11 @@ index 4c76dfb4..ca717f74 100644
  
 +  /** Whether what is captured now may be emitted in a later task (and re-masked then: `remaskHeld`). */
 +  private mayHold(): boolean {
-+    return this.locked || this.mutationStormManager.emitBudgetMs !== null;
++    return (
++      this.locked ||
++      this.mutationStormManager.emitBudgetMs !== null ||
++      this.mutationStormManager.coalesces
++    );
 +  }
 +
 +  private setRawAttribute(
@@ -4154,6 +5176,18 @@ index 4c76dfb4..ca717f74 100644
        }
        case 'attributes': {
 +        if (this.locked) this.lockedTargets.add(m.target);
++        // P16: a change a block or mask rule reads (raw values; the first record of an attribute has its old value)
++        if (
++          this.mutationStormManager.movesInPlace &&
++          m.attributeName &&
++          ruleReadsChange(
++            this.rules(),
++            m.attributeName,
++            m.oldValue,
++            (m.target as Element).getAttribute(m.attributeName),
++          )
++        )
++          this.mutationStormManager.ruleTouched.add(m.target);
          const target = m.target as HTMLElement;
          const tagNameLower = toLowerCase(target.tagName);
          let attributeName = m.attributeName as string;
@@ -4190,7 +5224,7 @@ index 4c76dfb4..ca717f74 100644
            return;
          }
  
-@@ -549,7 +1215,11 @@ export default class MutationBuffer {
+@@ -549,7 +1703,11 @@ export default class MutationBuffer {
              tagNameLower,
              toLowerCase(attributeName),
              value,
@@ -4202,7 +5236,7 @@ index 4c76dfb4..ca717f74 100644
            if (attributeName === 'style') {
              const old = this.doc.createElement('span');
              if (m.oldValue) {
-@@ -589,10 +1259,22 @@ export default class MutationBuffer {
+@@ -589,10 +1747,22 @@ export default class MutationBuffer {
          break;
        }
        case 'childList': {
@@ -4226,7 +5260,7 @@ index 4c76dfb4..ca717f74 100644
            return;
  
          if ((m.target as Element).tagName === 'TEXTAREA') {
-@@ -611,7 +1293,13 @@ export default class MutationBuffer {
+@@ -611,7 +1781,13 @@ export default class MutationBuffer {
              ? this.mirror.getId(dom.host(m.target))
              : this.mirror.getId(m.target);
            if (
@@ -4241,7 +5275,7 @@ index 4c76dfb4..ca717f74 100644
              isIgnored(n, this.mirror, this.slimDOMOptions) ||
              !isSerialized(n, this.mirror)
            ) {
-@@ -619,6 +1307,9 @@ export default class MutationBuffer {
+@@ -619,6 +1795,9 @@ export default class MutationBuffer {
            }
            // removed node has not been serialized yet, just remove it from the Set
            if (this.addedSet.has(n)) {
@@ -4251,7 +5285,7 @@ index 4c76dfb4..ca717f74 100644
              deepDelete(this.addedSet, n);
              this.droppedSet.add(n);
            } else if (this.addedSet.has(m.target) && nodeId === -1) {
-@@ -638,9 +1329,12 @@ export default class MutationBuffer {
+@@ -638,19 +1817,39 @@ export default class MutationBuffer {
               */
            } else if (
              this.movedSet.has(n) &&
@@ -4262,10 +5296,40 @@ index 4c76dfb4..ca717f74 100644
            ) {
              deepDelete(this.movedSet, n);
 +            deepDelete(this.movesPending, n);
++            deepDelete(this.movesUnseeded, n);
++            // P16: a move in place removed again: its first removal stands (it is still in `removes`)
++            const move = this.inPlaceMoves.get(n);
++            if (move) {
++              this.inPlaceMoves.delete(n);
++              if (move.dropped) this.removes.push(move.entry);
++              processRemoves(n, this.removesSubTreeCache);
++            }
            } else {
-             this.removes.push({
+-            this.removes.push({
++            const entry: removedNodeMutation = {
                parentId,
-@@ -665,17 +1359,37 @@ export default class MutationBuffer {
+               id: nodeId,
+               isShadow:
+                 isShadowRoot(m.target) && isNativeShadowDom(m.target)
+                   ? true
+                   : undefined,
+-            });
+-            processRemoves(n, this.removesSubTreeCache);
++            };
++            this.removes.push(entry);
++            // P16: maybe half of a move within the parent: its subtree is cached at the end of the callback, unless
++            // it is added back under the same parent before then
++            if (this.inPlaceEligible(n, m.target))
++              this.inPlaceRemoved.set(n, {
++                parent: m.target,
++                from: m.target,
++                entry,
++              });
++            else processRemoves(n, this.removesSubTreeCache);
+           }
+           this.mapRemoves.push(n);
+         });
+@@ -665,17 +1864,38 @@ export default class MutationBuffer {
     * Make sure you check if `n`'s parent is blocked before calling this function
     * */
    private genAdds = (n: Node, target?: Node) => {
@@ -4301,10 +5365,34 @@ index 4c76dfb4..ca717f74 100644
        }
        this.movedSet.add(n);
 +      this.movesPending.add(n);
++      this.movesUnseeded.add(n);
        let targetId: number | null = null;
        if (target && this.mirror.hasNode(target)) {
          targetId = this.mirror.getId(target);
-@@ -687,19 +1401,24 @@ export default class MutationBuffer {
+@@ -683,23 +1903,47 @@ export default class MutationBuffer {
+       if (targetId && targetId !== -1) {
+         this.movedMap[moveKey(this.mirror.getId(n), targetId)] = true;
+       }
++      // P16: back under the parent it left in this callback: one add for it, its subtree is not walked
++      const removed = this.inPlaceRemoved.get(n);
++      if (
++        removed &&
++        target &&
++        (removed.from === target ||
++          (this.inPlaceParent(target) &&
++            !this.rules().combinators &&
++            !this.rules().all &&
++            // a text or input masking function may read the ancestors
++            !this.maskTextFn &&
++            !this.maskInputFn))
++      ) {
++        this.inPlaceRemoved.delete(n);
++        removed.parent = target;
++        this.inPlaceMoves.set(n, removed);
++        this.callbackAdds++;
++        return;
++      }
+     } else {
        this.addedSet.add(n);
        this.droppedSet.delete(n);
      }
@@ -4341,7 +5429,7 @@ index 4c76dfb4..ca717f74 100644
  }
  
 diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
-index 755cef93..23030118 100644
+index 755cef93..3d8c0b4c 100644
 --- a/packages/rrweb/src/record/observer.ts
 +++ b/packages/rrweb/src/record/observer.ts
 @@ -1,6 +1,5 @@
@@ -4410,7 +5498,12 @@ index 755cef93..23030118 100644
      observer.disconnect();
      mutationBuffers.delete(mutationBuffer);
      releaseObserverConstructor();
-@@ -201,6 +220,7 @@ function initMouseInteractionObserver({
+@@ -197,10 +216,12 @@ function initMoveObserver({
+ 
+ function initMouseInteractionObserver({
+   mouseInteractionCb,
++  awaitIds,
+   doc,
    mirror,
    blockClass,
    blockSelector,
@@ -4418,7 +5511,7 @@ index 755cef93..23030118 100644
    sampling,
  }: observerParam): listenerHandler {
    if (sampling.mouseInteraction === false) {
-@@ -219,7 +239,15 @@ function initMouseInteractionObserver({
+@@ -219,7 +240,15 @@ function initMouseInteractionObserver({
    const getHandler = (eventKey: keyof typeof MouseInteractions) => {
      return (event: MouseEvent | TouchEvent | PointerEvent) => {
        const target = getEventTarget(event) as Node;
@@ -4435,7 +5528,7 @@ index 755cef93..23030118 100644
          return;
        }
        let pointerType: PointerTypes | null = null;
-@@ -246,6 +274,9 @@ function initMouseInteractionObserver({
+@@ -246,6 +275,9 @@ function initMouseInteractionObserver({
              // we are actually listening on 'pointerup'
              thisEventKey = 'TouchEnd';
            }
@@ -4445,7 +5538,35 @@ index 755cef93..23030118 100644
          } else if (pointerType === PointerTypes.Pen) {
            // TODO: these will get incorrectly emitted as MouseDown/MouseUp
          }
-@@ -301,6 +332,10 @@ function initMouseInteractionObserver({
+@@ -271,15 +303,19 @@ function initMouseInteractionObserver({
+       if (!e) {
+         return;
+       }
+-      const id = mirror.getId(target);
+       const { clientX, clientY } = e;
+-      callbackWrapper(mouseInteractionCb)({
+-        type: MouseInteractions[thisEventKey],
+-        id,
+-        x: clientX,
+-        y: clientY,
+-        ...(pointerType !== null && { pointerType }),
+-      });
++      const type = MouseInteractions[thisEventKey];
++      const pointer = pointerType;
++      // the id when emitted: a target a held mutation batch adds has one once the batch is sent (`awaitIds`)
++      const send = () =>
++        callbackWrapper(mouseInteractionCb)({
++          type,
++          id: mirror.getId(target),
++          x: clientX,
++          y: clientY,
++          ...(pointer !== null && { pointerType: pointer }),
++        });
++      if (!awaitIds?.([target], send)) send();
+     };
+   };
+   Object.keys(MouseInteractions)
+@@ -301,6 +337,10 @@ function initMouseInteractionObserver({
                'pointer',
              ) as unknown as typeof eventName;
              break;
@@ -4456,12 +5577,13 @@ index 755cef93..23030118 100644
            case MouseInteractions.TouchStart:
            case MouseInteractions.TouchEnd:
              // these are handled by pointerdown/pointerup
-@@ -320,10 +355,17 @@ export function initScrollObserver({
+@@ -320,10 +360,19 @@ export function initScrollObserver({
    mirror,
    blockClass,
    blockSelector,
 +  unblockSelector,
    sampling,
++  scrollTracker,
  }: Pick<
    observerParam,
 -  'scrollCb' | 'doc' | 'mirror' | 'blockClass' | 'blockSelector' | 'sampling'
@@ -4472,10 +5594,11 @@ index 755cef93..23030118 100644
 +  | 'blockSelector'
 +  | 'unblockSelector'
 +  | 'sampling'
++  | 'scrollTracker'
  >): listenerHandler {
    const updatePosition = callbackWrapper(
      throttle<UIEvent>(
-@@ -331,7 +373,13 @@ export function initScrollObserver({
+@@ -331,11 +380,20 @@ export function initScrollObserver({
          const target = getEventTarget(evt);
          if (
            !target ||
@@ -4490,7 +5613,37 @@ index 755cef93..23030118 100644
          ) {
            return;
          }
-@@ -391,10 +439,12 @@ function initInputObserver({
+         const id = mirror.getId(target as Node);
++        // Not serialized yet (a sliced or held emit): its add reads the offset (the tracker remembers it scrolled).
++        // Without a tracker the add does not, and the event goes out as before.
++        if (id === -1 && scrollTracker) return;
+         if (target === doc && doc.defaultView) {
+           const scrollLeftTop = getWindowScroll(doc.defaultView);
+           scrollCb({
+@@ -354,7 +412,21 @@ export function initScrollObserver({
+       sampling.scroll || 100,
+     ),
+   );
+-  return on('scroll', updatePosition, doc);
++  if (!scrollTracker) return on('scroll', updatePosition, doc);
++  // every scroll is remembered (not throttled: the throttle drops the targets of all but the last event)
++  const off = on(
++    'scroll',
++    (evt) => {
++      scrollTracker.saw(getEventTarget(evt));
++      updatePosition(evt as UIEvent);
++    },
++    doc,
++  );
++  const unwatch = scrollTracker.watch(doc);
++  return () => {
++    off();
++    unwatch();
++  };
+ }
+ 
+ function initViewportResizeObserver(
+@@ -391,10 +463,12 @@ function initInputObserver({
    mirror,
    blockClass,
    blockSelector,
@@ -4503,7 +5656,7 @@ index 755cef93..23030118 100644
    sampling,
    userTriggeredOnInput,
  }: observerParam): listenerHandler {
-@@ -414,7 +464,13 @@ function initInputObserver({
+@@ -414,7 +488,13 @@ function initInputObserver({
        !target ||
        !tagName ||
        INPUT_TAGS.indexOf(tagName) < 0 ||
@@ -4518,7 +5671,7 @@ index 755cef93..23030118 100644
      ) {
        return;
      }
-@@ -431,17 +487,18 @@ function initInputObserver({
+@@ -431,17 +511,18 @@ function initInputObserver({
  
      if (type === 'radio' || type === 'checkbox') {
        isChecked = (target as HTMLInputElement).checked;
@@ -4542,7 +5695,20 @@ index 755cef93..23030118 100644
        });
      }
      cbWithDedup(
-@@ -1025,6 +1082,7 @@ function initMediaInteractionObserver({
+@@ -476,8 +557,11 @@ function initInputObserver({
+       lastInputValue.text !== v.text ||
+       lastInputValue.isChecked !== v.isChecked
+     ) {
+-      lastInputValueMap.set(target, v);
+       const id = mirror.getId(target as Node);
++      // Not serialized yet (a sliced or held emit): its add reads the value as it is then, so this event has nothing
++      // to say, and an event without an id applies to nothing in replay.
++      if (id === -1) return;
++      lastInputValueMap.set(target, v);
+       callbackWrapper(inputCb)({
+         ...v,
+         id,
+@@ -1025,6 +1109,7 @@ function initMediaInteractionObserver({
    mediaInteractionCb,
    blockClass,
    blockSelector,
@@ -4550,7 +5716,7 @@ index 755cef93..23030118 100644
    mirror,
    sampling,
    doc,
-@@ -1035,12 +1093,20 @@ function initMediaInteractionObserver({
+@@ -1035,15 +1120,26 @@ function initMediaInteractionObserver({
          const target = getEventTarget(event);
          if (
            !target ||
@@ -4569,12 +5735,28 @@ index 755cef93..23030118 100644
            return;
          }
 -        const { currentTime, volume, muted, playbackRate, loop } = target;
++        const id = mirror.getId(target as Node);
++        // Not serialized yet: its add reads the media state as it is then (see the input observer).
++        if (id === -1) return;
 +        const { currentTime, volume, muted, playbackRate, loop } =
 +          target as HTMLMediaElement;
          mediaInteractionCb({
            type,
-           id: mirror.getId(target as Node),
-@@ -1128,7 +1194,14 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+-          id: mirror.getId(target as Node),
++          id,
+           currentTime,
+           volume,
+           muted,
+@@ -1081,7 +1177,7 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
+   const originalFontFace = win.FontFace;
+   win.FontFace = function FontFace(
+     family: string,
+-    source: string | ArrayBufferLike,
++    source: string | ArrayBuffer,
+     descriptors?: FontFaceDescriptors,
+   ) {
+     const fontFace = new originalFontFace(family, source, descriptors);
+@@ -1128,7 +1224,15 @@ function initFontObserver({ fontCb, doc }: observerParam): listenerHandler {
  }
  
  function initSelectionObserver(param: observerParam): listenerHandler {
@@ -4586,11 +5768,21 @@ index 755cef93..23030118 100644
 +    blockSelector,
 +    unblockSelector,
 +    selectionCb,
++    awaitIds,
 +  } = param;
    let collapsed = true;
  
    const updateSelection = callbackWrapper(() => {
-@@ -1147,8 +1220,20 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+@@ -1138,7 +1242,7 @@ function initSelectionObserver(param: observerParam): listenerHandler {
+ 
+     collapsed = selection.isCollapsed || false;
+ 
+-    const ranges: SelectionRange[] = [];
++    const ends: Array<[Node, number, Node, number]> = [];
+     const count = selection.rangeCount || 0;
+ 
+     for (let i = 0; i < count; i++) {
+@@ -1147,20 +1251,45 @@ function initSelectionObserver(param: observerParam): listenerHandler {
        const { startContainer, startOffset, endContainer, endOffset } = range;
  
        const blocked =
@@ -4613,6 +5805,38 @@ index 755cef93..23030118 100644
  
        if (blocked) continue;
  
+-      ranges.push({
+-        start: mirror.getId(startContainer),
+-        startOffset,
+-        end: mirror.getId(endContainer),
+-        endOffset,
+-      });
++      ends.push([startContainer, startOffset, endContainer, endOffset]);
+     }
+ 
+-    selectionCb({ ranges });
++    // the ids when emitted (`awaitIds`)
++    const send = () => {
++      const ranges: SelectionRange[] = ends.map(
++        ([start, startOffset, end, endOffset]) => ({
++          start: mirror.getId(start),
++          startOffset,
++          end: mirror.getId(end),
++          endOffset,
++        }),
++      );
++      selectionCb({ ranges });
++    };
++    if (
++      !awaitIds?.(
++        ends.flatMap(([s, , e]) => [s, e]),
++        send,
++      )
++    )
++      send();
+   });
+ 
+   updateSelection();
 diff --git a/packages/rrweb/src/record/observers/canvas/2d.ts b/packages/rrweb/src/record/observers/canvas/2d.ts
 index ce1332a8..2223d0dc 100644
 --- a/packages/rrweb/src/record/observers/canvas/2d.ts
@@ -4912,9 +6136,18 @@ index 3a2bb362..1139ec42 100644
      );
    }
 diff --git a/packages/rrweb/src/record/shadow-dom-manager.ts b/packages/rrweb/src/record/shadow-dom-manager.ts
-index 94dd5084..187f0479 100644
+index 94dd5084..3c702bca 100644
 --- a/packages/rrweb/src/record/shadow-dom-manager.ts
 +++ b/packages/rrweb/src/record/shadow-dom-manager.ts
+@@ -17,7 +17,7 @@ import dom, { patch } from '@rrweb/utils';
+ 
+ type BypassOptions = Omit<
+   MutationBufferParam,
+-  'doc' | 'mutationCb' | 'mirror' | 'shadowDomManager'
++  'doc' | 'mutationCb' | 'scrollCb' | 'mirror' | 'shadowDomManager'
+ > & {
+   sampling: SamplingStrategy;
+ };
 @@ -30,13 +30,17 @@ export class ShadowDomManager {
    private bypassOptions: BypassOptions;
    private mirror: Mirror;
@@ -4933,7 +6166,7 @@ index 94dd5084..187f0479 100644
      this.mutationCb = options.mutationCb;
      this.scrollCb = options.scrollCb;
      this.bypassOptions = options.bypassOptions;
-@@ -54,13 +58,19 @@ export class ShadowDomManager {
+@@ -54,13 +58,22 @@ export class ShadowDomManager {
    public addShadowRoot(shadowRoot: ShadowRoot, doc: Document) {
      if (!isNativeShadowDom(shadowRoot)) return;
      if (this.shadowDoms.has(shadowRoot)) return;
@@ -4951,10 +6184,13 @@ index 94dd5084..187f0479 100644
 +        mutationCb: (m) => {
 +          if (!this.isDocBlocked(ownerDoc)) this.mutationCb(m);
 +        },
++        scrollCb: (p) => {
++          if (!this.isDocBlocked(ownerDoc)) this.scrollCb(p);
++        },
          mirror: this.mirror,
          shadowDomManager: this,
        },
-@@ -70,7 +80,9 @@ export class ShadowDomManager {
+@@ -70,7 +83,9 @@ export class ShadowDomManager {
      handlers.push(
        initScrollObserver({
          ...this.bypassOptions,
@@ -4965,7 +6201,7 @@ index 94dd5084..187f0479 100644
          // https://gist.github.com/praveenpuglia/0832da687ed5a5d7a0907046c9ef1813
          // scroll is not allowed to pass the boundary, so we need to listen the shadow document
          doc: shadowRoot as unknown as Document,
-@@ -81,6 +93,7 @@ export class ShadowDomManager {
+@@ -81,6 +96,7 @@ export class ShadowDomManager {
      setTimeout(() => {
        // The shadow root was released, or the manager reset, in the meantime.
        if (this.shadowDoms.get(shadowRoot) !== handlers) return;
@@ -5003,10 +6239,10 @@ index 8656c09c..34db59d1 100644
          adds: [],
 diff --git a/packages/rrweb/src/record/yield.ts b/packages/rrweb/src/record/yield.ts
 new file mode 100644
-index 00000000..fc2ba63a
+index 00000000..a846d874
 --- /dev/null
 +++ b/packages/rrweb/src/record/yield.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,51 @@
 +/**
 + * P11, P12: run `fn` in a new task, after the page had its turn: `scheduler.yield()` where available (it lets input in
 + * first), else a MessageChannel message (not `setTimeout(0)`, which is clamped, nor `requestIdleCallback`, which may not
@@ -5025,6 +6261,27 @@ index 00000000..fc2ba63a
 +  yieldByMessage(fn);
 +}
 +
++/**
++ * P15: run `fn` in a task after the next frame was rendered (the browser did the layout the page owed it), or after
++ * 100 ms when no frame comes; a hidden page renders no frames, so it only yields.
++ */
++export function afterFrame(fn: () => void) {
++  if (
++    typeof requestAnimationFrame !== 'function' ||
++    (typeof document !== 'undefined' && document.hidden)
++  )
++    return yieldToPage(fn);
++  let done = false;
++  const go = () => {
++    if (done) return;
++    done = true;
++    clearTimeout(timer);
++    yieldToPage(fn);
++  };
++  const timer = setTimeout(go, 100);
++  requestAnimationFrame(go);
++}
++
 +function yieldByMessage(fn: () => void) {
 +  if (typeof MessageChannel !== 'undefined') {
 +    const channel = new MessageChannel();
@@ -5038,18 +6295,19 @@ index 00000000..fc2ba63a
 +  setTimeout(fn, 0);
 +}
 diff --git a/packages/rrweb/src/types.ts b/packages/rrweb/src/types.ts
-index 0bd68c06..afab3114 100644
+index 0bd68c06..b0fe0024 100644
 --- a/packages/rrweb/src/types.ts
 +++ b/packages/rrweb/src/types.ts
-@@ -4,6 +4,7 @@ import type {
+@@ -4,6 +4,8 @@ import type {
    SlimDOMOptions,
    MaskInputFn,
    MaskTextFn,
 +  MaskAttributeFn,
++  ScrollTracker,
  } from 'rrweb-snapshot';
  import type { IframeManager } from './record/iframe-manager';
  import type { ShadowDomManager } from './record/shadow-dom-manager';
-@@ -40,21 +41,72 @@ import type {
+@@ -40,21 +42,97 @@ import type {
    UnpackFn,
  } from '@rrweb/types';
  import type ProcessedNodeManager from './record/processed-node-manager';
@@ -5101,8 +6359,33 @@ index 0bd68c06..afab3114 100644
 +   * mutation events, each complete (a node's parent and next sibling always come in the same or an earlier event) and
 +   * masked and blocked as the page is at its own emission. Changes made in between join the pending part. When
 +   * recording stops, what is pending is emitted at once. `budgetMs: 0` yields every 64 nodes. Off when absent.
++   *
++   * Bugsee (P15) `afterFrameMinNodes`: a batch that adds or moves at least this many nodes is serialized after the
++   * next frame (or 100 ms, when no frame comes), not in the task that made it: the page wrote the DOM there, so the
++   * first layout read of the serializer (a blocked element's size) forces the layout the browser would do anyway in
++   * its next frame. Batches of later observer callbacks before then join it, so several batches in one frame cost one
++   * layout instead of one each. Events are emitted up to a frame later, re-masked like any batch held across tasks.
++   * Off when absent.
 +   */
-+  sliceMutations?: { budgetMs?: number };
++  sliceMutations?: { budgetMs?: number; afterFrameMinNodes?: number };
++  /**
++   * Bugsee (P16): an element moved (removed and added back in one batch, as a sort, a reorder or a drag does) is
++   * recorded as one add of the element itself, with the id it has: its subtree is not serialized again, the replay
++   * keeps it. The add carries the element as it was sent, which makes the replayer reuse the node it has
++   * (`buildNodeWithSN` with `isNodeMetaEqual`, in rrweb since 2.0; checked against 2.2.2), and attribute mutations then
++   * set the attributes whose serialized value differs now. Every transformation of events between recorder and
++   * replayer must be a function of the node alone, and a `maskAttributeFn` must decide an element's attributes from
++   * them and from the block and mask rules (as Bugsee's does). Recorded as before (a removal and an add of the whole
++   * subtree with new ids): an element whose block state changed, or which, or any of whose ancestors under either
++   * parent, had an attribute or class a block or mask rule reads changed since the last full snapshot; with a
++   * `maskTextFn` or `maskInputFn`, an element whose attributes changed at all or that moved to another parent; a move
++   * to another parent when a selector relates elements to their ancestors (a combinator), or the two parents differ in
++   * what they mask, block or unmask; a move whose parent moved, was added or is blocked; inside a shadow root;
++   * `<style>`, `<link>`; an element that is or holds a frame, `<object>`, `<embed>` or media (a detach reloads or
++   * pauses them); under selectors that depend on position, on other elements or on state; while a
++   * snapshot pass holds the buffer or a batch is emitted in parts. Off when absent.
++   */
++  moveInPlace?: boolean;
    blockClass?: blockClass;
    blockSelector?: string;
 +  unblockSelector?: string | null;
@@ -5122,7 +6405,7 @@ index 0bd68c06..afab3114 100644
    slimDOMOptions?: SlimDOMOptions | 'all' | true;
    ignoreCSSAttributes?: Set<string>;
    /**
-@@ -95,13 +147,19 @@ export type observerParam = {
+@@ -95,13 +173,19 @@ export type observerParam = {
    selectionCb: selectionCallback;
    blockClass: blockClass;
    blockSelector: string | null;
@@ -5142,16 +6425,26 @@ index 0bd68c06..afab3114 100644
    keepIframeSrcFn: KeepIframeSrcFn;
    inlineStylesheet: boolean;
    styleSheetRuleCb: styleSheetRuleCallback;
-@@ -124,6 +182,7 @@ export type observerParam = {
+@@ -124,6 +208,14 @@ export type observerParam = {
    shadowDomManager: ShadowDomManager;
    canvasManager: CanvasManager;
    processedNodeManager: ProcessedNodeManager;
 +  mutationStormManager: MutationStormManager;
++  /** Scroll targets of this recording, so snapshots read offsets only where they can be non-zero (see ScrollTracker). */
++  scrollTracker?: ScrollTracker;
++  /**
++   * Bugsee: an interaction on nodes a pending mutation batch has not sent yet (no id) is held until it is, and every
++   * interaction after it too, in order. Returns false when `emit` is not held (call it now).
++   */
++  awaitIds?: (nodes: Node[], emit: () => void) => boolean;
    ignoreCSSAttributes: Set<string>;
    plugins: Array<{
      observer: (
-@@ -141,12 +200,18 @@ export type MutationBufferParam = Pick<
+@@ -139,14 +231,21 @@ export type observerParam = {
+ export type MutationBufferParam = Pick<
+   observerParam,
    | 'mutationCb'
++  | 'scrollCb'
    | 'blockClass'
    | 'blockSelector'
 +  | 'unblockSelector'
@@ -5169,11 +6462,12 @@ index 0bd68c06..afab3114 100644
    | 'keepIframeSrcFn'
    | 'recordCanvas'
    | 'inlineImages'
-@@ -159,6 +224,7 @@ export type MutationBufferParam = Pick<
+@@ -159,6 +258,8 @@ export type MutationBufferParam = Pick<
    | 'shadowDomManager'
    | 'canvasManager'
    | 'processedNodeManager'
 +  | 'mutationStormManager'
++  | 'scrollTracker'
  >;
  
  export type ReplayPlugin = {

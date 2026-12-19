@@ -6,6 +6,27 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-20 — Replay recorder: fork P13 to P16, sorts and reorders recorded as moves (#473)
+
+The vendored recorder rebuilt from fork `bugsee/rrweb` `main` at `77d2d53a` (P13 to P16, fork PRs #22, #31, #32, #33).
+173341 B raw / ~54.6 KB gzip (was 162048 B / ~51.1 KB), sha256 `70544e67...a302`, reproduced by two clean builds (the
+fork's esbuild is 0.28.2 now); record-path `.patch` regenerated (21 files, + `scroll-tracker.ts`).
+- P13: the fixes from the review of the P8-P12 vendoring (this PR): coalesced batches re-masked at emission, an
+  attribute serialized in the clear and no longer shown by the live value re-redacted, no nested checkout, nothing
+  between a pass's Meta and FullSnapshot, no rescan of pending moves per part. P14: a checkout reads scroll offsets only
+  for elements that scrolled (the first snapshot and a hidden page still read all), so it no longer forces layout for
+  the whole page; an element added already scrolled gets its Scroll event after the add. Both always on.
+- `RECORDER_PERFORMANCE` turns on the two new opt-ins. `sliceMutations.afterFrameMinNodes: 50` (P15): a batch of 50 or
+  more added or moved nodes is serialized after the next frame, and a click or selection on its nodes waits for it.
+  `moveInPlace` (P16): a moved element is one add of itself as it was sent (no children), and the replayer keeps its
+  subtree; sorting 500 rows on the #472 page is 75 KB instead of a 5.9 MB checkout. It needs a replayer that reuses a
+  node for an add of a known, unchanged id: rrweb 2.x does (the fork checked 2.2.2, the viewer's, on 40 scripted
+  sessions, played through and seeked: identical to the same sessions recorded without it).
+- Tests: the default-options test, and a provider-level reorder test (`sliced-recording.integration.test.ts`): each
+  moved row is one add equal to its snapshot entry without children, masked and URL-scrubbed, no removes, no errors.
+  The replay e2e suites (78 tests, real Chromium) pass. #472 benchmark: checkouts about 10 % shorter without the
+  opt-ins (P14), no other change on that page (its batch is a storm); see `docs/testing/replay-capture-benchmark.md`.
+
 ## 2026-12-19 — Replay recorder: fork P8 to P12, large pages no longer block on a snapshot or a big batch (#473, #481, #483, #484)
 
 One update of the vendored recorder (`vendor/rrweb-record/record.js`) from fork `bugsee/rrweb` `main` at `7a3eae44`,

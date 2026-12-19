@@ -36,7 +36,7 @@ The pure parts (`synthetic-dom.ts`, `stats.ts`, `validate.ts`) are unit tested (
 Three modes, all with the SDK default masking (all text masked, all inputs masked, media blocked; canvas, cross-origin
 iframe recording off; the page has no shadow roots or canvas):
 
-- `provider`: the SDK's `createReplayCaptureProvider` as it ships: the blocked-iframe guard, the URL-scrubbing walk over every event (`scrubEventUrls`), the entry plumbing, and the recorder's performance options (`RECORDER_PERFORMANCE`: mutation storms, sliced snapshot, sliced mutation emit; fork P9, P11, P12), so a phase's work can span several tasks.
+- `provider`: the SDK's `createReplayCaptureProvider` as it ships: the blocked-iframe guard, the URL-scrubbing walk over every event (`scrubEventUrls`), the entry plumbing, and the recorder's performance options (`RECORDER_PERFORMANCE`: mutation storms, sliced snapshot, sliced mutation emit with large batches after the frame, moves in place; fork P9, P11, P12, P15, P16), so a phase's work can span several tasks.
 - `baseline`: the same provider with `performance: false`: rrweb's synchronous behavior, every phase one piece of work.
 - `raw`: rrweb `record()` called directly: engine plus masking selectors, no performance options.
 
@@ -91,6 +91,28 @@ look on the fork side).
 
 Run-to-run noise on this machine is about 5 to 15 percent (p95 / median); do not read a smaller difference as a change.
 Compare before/after on the same machine, same Chromium, quiet system, same `--runs`.
+
+## With P13 to P16 (2026-12-20)
+
+Same machine and Chromium, 20 runs per mode, fork `main` `77d2d53a` (P13 to P16; `RECORDER_PERFORMANCE` adds
+`sliceMutations.afterFrameMinNodes: 50` and `moveInPlace`).
+
+| phase | `provider` longest task | `provider` done after | `baseline` longest task (= done after, about) | `raw` longest task |
+|---|---|---|---|---|
+| start (cold first snapshot) | none of 50 ms or more | 155.1 | 150.0 (was 149.0) | 135.5 (was 133.0) |
+| checkout (full snapshot) | none of 50 ms or more | 130.7 | 123.5 (was 134.5) | 115.0 (was 127.0) |
+| mutation batch (500 rows) | 99.5 (one; was 105.0) | 221.2 | 321.5 (was 314.0) | 311.5 (was 305.5) |
+
+Medians, ms; p95s within 5 % of them. Emitted bytes unchanged (5,729 KB per snapshot; the batch 5,775 KB as a storm
+checkout in 20 of 20 runs, 8,542 KB as mutations).
+
+Reading it:
+- P14: a checkout reads scroll offsets only of elements that scrolled, so where it is one task (`baseline`, `raw`) it
+  is about 10 % shorter; the first snapshot reads every element, as before.
+- The 500-row batch is still a storm (a checkout, taken at once), so neither P15 (a large batch serialized after the
+  frame) nor P16 (moves) shows here: this page has no phase that moves rows. The fork measured both on this page with
+  its audit harness: sorting 500 rows is 75 KB of mutations instead of a 5.9 MB checkout (P16), and one 50-row batch
+  takes 9 ms instead of 59 ms of the task that made it (P15; the layout it forced moves to the frame, so the total is unchanged) (bugsee/rrweb `BUGSEE_PORT.md`).
 
 ## With the recorder performance options (2026-12-19)
 
