@@ -115,11 +115,17 @@ async function boot(extra: Partial<BugseeLaunchOptions> = {}): Promise<Harness> 
   const core = await import('@bugsee/core');
   const { CaptureDataEntryBase } = core;
   let launched: Bugsee | undefined;
-  // The recorder opens with a snapshot the moment the chunk is wired in (rrweb emits it before record() returns).
+  // The recorder opens with a snapshot the moment the chunk is wired in (an unsliced snapshot: before record() returns), and
+  // says so through `onOpening`.
   registerReplay.mockImplementation(
-    (_c: unknown, files: { replay?: (p: unknown[]) => Uint8Array }) => {
+    (
+      _c: unknown,
+      files: { replay?: (p: unknown[]) => Uint8Array },
+      opts?: { onOpening?: () => void },
+    ) => {
       files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
       launched?.captureAggregator.addEntry(new CaptureDataEntryBase('replay', NOW, { type: 2 }));
+      opts?.onOpening?.();
       return { checkout: vi.fn() };
     },
   );
@@ -486,11 +492,16 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     const sources = created.at(-1)?.reportSnapshots ?? [];
     let probe: unknown;
     registerReplay.mockImplementation(
-      (_c: unknown, files: { replay?: (p: unknown[]) => Uint8Array }) => {
+      (
+        _c: unknown,
+        files: { replay?: (p: unknown[]) => Uint8Array },
+        opts?: { onOpening?: () => void },
+      ) => {
         files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
         client.captureAggregator.addEntry(
           new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
         );
+        opts?.onOpening?.();
         // The first job after this handler's synchronous part: a freeze here already holds the snapshot.
         queueMicrotask(() => {
           probe = sources[0]?.(NOW);
@@ -501,6 +512,52 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     gate.release();
     await vi.waitFor(() => expect(probe).toBeDefined());
     expect(await probe).toEqual([]);
+  });
+
+  it('a sliced opening snapshot: a held report waits for it, past registration, and carries it', async () => {
+    pendingGate();
+    const { client, puts, core } = await boot();
+    let open: (() => void) | undefined;
+    registerReplay.mockImplementation(
+      (
+        _c: unknown,
+        files: { replay?: (p: unknown[]) => Uint8Array },
+        opts?: { onOpening?: () => void },
+      ) => {
+        files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
+        // The snapshot is still being serialized in slices when registerReplay returns.
+        open = () => {
+          client.captureAggregator.addEntry(
+            new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
+          );
+          opts?.onOpening?.();
+        };
+        return { checkout: vi.fn() };
+      },
+    );
+    let done = false;
+    const reported = client.logException(new Error('early')).then(() => {
+      done = true;
+    });
+    gate.release();
+    await vi.waitFor(() => expect(open).toBeDefined());
+    for (let i = 0; i < 5; i++) await flush();
+    expect(done, 'released before the opening snapshot was stored').toBe(false);
+    open?.();
+    await reported;
+    expect(puts).toHaveLength(1);
+    expect(replayOf(puts[0])).toBe('R:1');
+  });
+
+  it('a recorder that will record nothing (no handle) does not hold a report', async () => {
+    pendingGate();
+    const { client, puts } = await boot();
+    registerReplay.mockImplementation(() => undefined);
+    const reported = client.logException(new Error('early'));
+    gate.release();
+    await reported;
+    expect(puts).toHaveLength(1);
+    expect(replayOf(puts[0])).toBeUndefined();
   });
 
   it('adds no source and no wait when replay is off', async () => {
@@ -629,7 +686,11 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     });
     const real = await vi.importActual<typeof import('@bugsee/replay')>('@bugsee/replay');
     registerReplay.mockImplementation(
-      (_c: unknown, _files: unknown, o: { streamEncoders?: { replay?: unknown } }) => {
+      (
+        _c: unknown,
+        _files: unknown,
+        o: { streamEncoders?: { replay?: unknown }; onOpening?: () => void },
+      ) => {
         (o.streamEncoders as { replay: unknown }).replay = real.createReplayStreamEncoder();
         now = NOW + 500; // the chunk arrives half a second after the report froze its window
         const emit = (type: number, at: number) =>
@@ -643,6 +704,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
           );
         emit(4, NOW + 500);
         emit(2, NOW + 501);
+        o.onOpening?.();
         return { checkout: vi.fn() };
       },
     );

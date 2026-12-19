@@ -11,6 +11,8 @@ export {
 export {
   type CanvasRecordConfig,
   createReplayCaptureProvider,
+  RECORDER_PERFORMANCE,
+  type RecorderPerformance,
   type ReplayCaptureProviderOptions,
   type ReplayRecorder,
   type ReplayRecordFn,

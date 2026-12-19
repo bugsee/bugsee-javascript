@@ -1,7 +1,7 @@
 // Replay-capture benchmark (#472): how much main-thread time and how many bytes does rrweb spend on a very large
 // DOM (500 rows, ~50k nodes, the table of #467), with the SDK's real masking options?
 //
-//   pnpm --filter @bugsee/instrumentation-tests bench:replay [--runs 10] [--mode provider|raw|both] [--json out.json]
+//   pnpm --filter @bugsee/instrumentation-tests bench:replay [--runs 10] [--mode provider|baseline|raw|all] [--json out.json]
 //
 // OPT-IN: not part of `pnpm test`/`test:e2e`, and it never fails on a timing (machines differ). It fails only when
 // the run itself is invalid: a masking leak, a control that was not recorded, a batch that was not seen whole.
@@ -26,16 +26,17 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 
 function parseArgs(argv: string[]): { runs: number; modes: BenchMode[]; json?: string } {
   let runs = 10;
-  let modes: BenchMode[] = ['provider', 'raw'];
+  const ALL: BenchMode[] = ['provider', 'baseline', 'raw'];
+  let modes: BenchMode[] = ALL;
   let json: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--runs') runs = Number(argv[++i]);
     else if (arg === '--mode') {
       const value = argv[++i];
-      if (value === 'both') modes = ['provider', 'raw'];
-      else if (value === 'raw' || value === 'provider') modes = [value];
-      else throw new Error(`--mode must be provider, raw or both (got ${value})`);
+      if (value === 'all') modes = ALL;
+      else if (ALL.includes(value as BenchMode)) modes = [value as BenchMode];
+      else throw new Error(`--mode must be provider, baseline, raw or all (got ${value})`);
     } else if (arg === '--json') {
       json = argv[++i];
       if (json === undefined || json.startsWith('--')) throw new Error('--json needs a file path');
@@ -106,23 +107,26 @@ function table(mode: BenchMode, results: RunResult[]): string {
   const lines = [
     `### ${mode} (${results.length} runs, ${results[0]?.elements} elements, ${results[0]?.nodes} DOM nodes)`,
     '',
-    '| phase | main-thread ms (median / p95) | long-task ms (median / p95) | long tasks (median) | emitted KB, JSON chars (median) | events |',
-    '|---|---|---|---|---|---|',
+    '| phase | done after ms (median / p95) | long-task ms (median / p95) | longest task ms (median / p95) | long tasks (median) | emitted KB, JSON chars (median) | events |',
+    '|---|---|---|---|---|---|---|',
   ];
   for (const [name, phase] of PHASES) {
     const ms = col((p) => p.ms, phase);
     const lt = col((p) => p.longTaskMs, phase);
+    const longest = col((p) => p.maxTaskMs, phase);
     const count = col((p) => p.longTasks, phase);
     const bytes = col((p) => p.bytes, phase);
     const events = col((p) => p.events, phase);
     lines.push(
-      `| ${name} | ${fmt(ms.median)} / ${fmt(ms.p95)} | ${fmt(lt.median)} / ${fmt(lt.p95)} | ${fmt(count.median, 0)} | ${fmt(bytes.median / 1024, 0)} | ${fmt(events.median, 0)} |`,
+      `| ${name} | ${fmt(ms.median)} / ${fmt(ms.p95)} | ${fmt(lt.median)} / ${fmt(lt.p95)} | ${fmt(longest.median)} / ${fmt(longest.p95)} | ${fmt(count.median, 0)} | ${fmt(bytes.median / 1024, 0)} | ${fmt(events.median, 0)} |`,
     );
   }
   const append = summarize(results.map((r) => r.mutation.appendMs));
+  const stormed = results.filter((r) => r.mutation.stormed).length;
   lines.push(
     '',
-    `(the page's own \`appendChild\` of the batch, excluded from main-thread ms, included in long-task ms: median ${fmt(append.median)} ms)`,
+    `(the page's own \`appendChild\` of the batch, excluded from "done after", included in the long tasks: median ${fmt(append.median)} ms; ` +
+      `the batch was recorded as a storm checkout in ${stormed} of ${results.length} runs; a longest task of 0 means none reached 50 ms)`,
   );
   return lines.join('\n');
 }
