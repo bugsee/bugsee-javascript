@@ -464,6 +464,22 @@ describe('isMaskedTarget', () => {
     expect(isMaskedTarget({ tagName: 'IMG', closest: () => null })).toBe(false);
   });
 
+  it('also treats the replay block / mask markers as masked', () => {
+    const marked = (selector: string) => ({
+      tagName: 'IMG',
+      closest: (s: string) => (s.split(',').includes(selector) ? {} : null),
+    });
+    for (const m of [
+      '.bugsee-block',
+      '[data-bugsee-block]',
+      '.bugsee-mask',
+      '[data-bugsee-mask]',
+    ]) {
+      expect(isMaskedTarget(marked(m)), m).toBe(true);
+    }
+    expect(isMaskedTarget({ tagName: 'IMG' })).toBe(false); // no closest at all
+  });
+
   it('honours a custom mask selector', () => {
     const el = { tagName: 'DIV', closest: (s: string) => (s === '.private' ? {} : null) };
     expect(isMaskedTarget(el, '.private')).toBe(true);

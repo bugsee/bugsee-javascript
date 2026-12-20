@@ -91,11 +91,17 @@ export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string 
   }
 };
 
+const REPLAY_MASK_MARKERS = '.bugsee-block,[data-bugsee-block],.bugsee-mask,[data-bugsee-mask]';
+
 /** Whether the node is masked by the shared definition (a sensitive field or a `[data-bugsee-hidden]` subtree).
  *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
 export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
   try {
-    return describeTarget(node, mask).masked === true;
+    if (describeTarget(node, mask).masked === true) return true;
+    // Replay's namespaced opt-in markers: an element the app marked to be blocked / masked in the recording
+    // must not have its identifying data (an image URL) uploaded either.
+    const el = node as { closest?: (selector: string) => unknown } | null | undefined;
+    return typeof el?.closest === 'function' && el.closest(REPLAY_MASK_MARKERS) != null;
   } catch {
     return true;
   }

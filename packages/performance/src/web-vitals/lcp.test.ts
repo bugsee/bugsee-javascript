@@ -241,6 +241,8 @@ describe('onLCP attribution', () => {
     expect(run({ entry: lcp(100, { url: 'https://x/a.png' }) })[0]?.attribution).not.toHaveProperty(
       'url',
     ); // no element
+    const nonBoolean = (() => undefined) as unknown as (n: unknown) => boolean;
+    expect(run({ entry, isNodeMasked: nonBoolean })[0]?.attribution).not.toHaveProperty('url');
     expect(run({ entry })[0]?.attribution?.url).toBe('https://x/a.png');
   });
 

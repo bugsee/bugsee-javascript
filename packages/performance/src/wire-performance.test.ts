@@ -451,10 +451,24 @@ describe('wirePerformance', () => {
         },
       };
     }
-    const run = (describeNode?: (n: unknown) => string | undefined) => {
+    const run = (
+      opts: {
+        describeNode?: (n: unknown) => string | undefined;
+        isNodeMasked?: (n: unknown) => boolean;
+        envMasked?: (n: unknown) => boolean;
+      } = {},
+    ) => {
       const { client, perf } = fakeClient();
       const v = vitalsEnv();
-      wirePerformance(base({ client, env: v.env, ...(describeNode ? { describeNode } : {}) }));
+      if (opts.envMasked) v.env.isNodeMasked = opts.envMasked;
+      wirePerformance(
+        base({
+          client,
+          env: v.env,
+          ...(opts.describeNode ? { describeNode: opts.describeNode } : {}),
+          ...(opts.isNodeMasked ? { isNodeMasked: opts.isNodeMasked } : {}),
+        }),
+      );
       v.emit('largest-contentful-paint', [
         {
           name: '',
@@ -463,6 +477,7 @@ describe('wirePerformance', () => {
           duration: 0,
           element: {},
           size: 9,
+          url: 'https://x/hero.png',
         },
       ]);
       v.emit('layout-shift', [
@@ -481,8 +496,20 @@ describe('wirePerformance', () => {
       return serializeTransaction(txn).attributes;
     };
 
+    it('threads isNodeMasked: an unmasked element keeps its url, a masked one loses it', () => {
+      expect(run({ isNodeMasked: () => false })).toMatchObject({
+        'web_vital.lcp.url': 'https://x/hero.png',
+      });
+      expect(run({ isNodeMasked: () => true })).not.toHaveProperty('web_vital.lcp.url');
+    });
+
+    it('the explicit isNodeMasked option wins over one already on the env', () => {
+      const attrs = run({ isNodeMasked: () => true, envMasked: () => false });
+      expect(attrs).not.toHaveProperty('web_vital.lcp.url');
+    });
+
     it('threads the injected describer into the vitals: element + shifted node are named', () => {
-      const attrs = run(() => 'img#hero');
+      const attrs = run({ describeNode: () => 'img#hero' });
       expect(attrs).toMatchObject({
         'web_vital.lcp.element': 'img#hero',
         'web_vital.lcp.size': 9,

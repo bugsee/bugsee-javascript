@@ -226,6 +226,57 @@ describe('bugsee umbrella launch', () => {
     expect(txn.getAttributes()).not.toHaveProperty('web_vital.lcp.url'); // masked element: no url
   });
 
+  it('reports the LCP image url for an UNMASKED element through the umbrella wiring', async () => {
+    let deliver: ((list: { getEntries: () => unknown[] }) => void) | undefined;
+    class PO {
+      constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+        this.cb = cb;
+      }
+      cb: (list: { getEntries: () => unknown[] }) => void;
+      observe(o: { type: string }): void {
+        if (o.type === 'largest-contentful-paint') deliver = this.cb;
+      }
+      disconnect(): void {}
+      takeRecords(): unknown[] {
+        return [];
+      }
+    }
+    (PO as unknown as { supportedEntryTypes: string[] }).supportedEntryTypes = [
+      'largest-contentful-paint',
+    ];
+    vi.stubGlobal('PerformanceObserver', PO);
+    const hide: (() => void)[] = [];
+    vi.stubGlobal('window', {
+      addEventListener: (t: string, l: () => void) => {
+        if (t === 'pagehide') hide.push(l);
+      },
+    });
+    vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {} });
+    const client = await track(await launch('tok', base({ carrier: {} })));
+    const txn = client.ext('performance').getActiveSpan() as Transaction;
+    const password = { tagName: 'IMG', id: 'hero', closest: () => null };
+    deliver?.({
+      getEntries: () => [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 5,
+          duration: 0,
+          element: password,
+          size: 3,
+          url: 'https://x/files/jane-doe/id-card.png',
+        },
+      ],
+    });
+    await Promise.resolve(); // the observer defers its callback via queueMicrotask
+    for (const l of hide) l();
+    expect(txn.getAttributes()).toMatchObject({
+      'web_vital.lcp.element': 'img#hero',
+      'web_vital.lcp.url': 'https://x/files/jane-doe/id-card.png',
+      'web_vital.lcp.size': 3,
+    });
+  });
+
   it('exposes startTransaction / startSpan / getActiveSpan straight on the launched client', async () => {
     const client = await track(await launch('tok', base({ carrier: {} })));
     const txn = client.startTransaction('Checkout', 'ui.load', { cart: 2 });
