@@ -26,6 +26,8 @@ export type ApplicationState = 'foreground' | 'background';
 export interface ApplicationEvents {
   /** `pagehide`; `persisted` is true when the page enters the bfcache rather than unloading. */
   pagehide: { persisted: boolean };
+  /** `pageshow`; `persisted` is true when the page was restored from the bfcache (false on a plain load, which also fires it). */
+  pageshow: { persisted: boolean };
   /** `visibilitychange`, reduced to whether the document is now visible. */
   visibility: { visible: boolean };
   /** The aggregated app state; emitted when a visibility change CHANGES it (de-duplicated). */
@@ -82,6 +84,11 @@ export class ApplicationTracker extends InterceptorBase<ApplicationEvents> {
       this.#listen(win, 'pagehide', (e) =>
         this.#guard(() =>
           this.emit('pagehide', { persisted: (e as { persisted?: boolean }).persisted === true }),
+        ),
+      );
+      this.#listen(win, 'pageshow', (e) =>
+        this.#guard(() =>
+          this.emit('pageshow', { persisted: (e as { persisted?: boolean }).persisted === true }),
         ),
       );
       this.#listen(doc, 'visibilitychange', () => this.#guard(() => this.#onVisibility()));

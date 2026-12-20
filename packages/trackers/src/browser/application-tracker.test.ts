@@ -41,10 +41,26 @@ describe('ApplicationTracker', () => {
     const t = new ApplicationTracker({ window: win, document: doc });
     t.on('pagehide', () => {});
     expect(win.count('pagehide')).toBe(1);
-    expect(win.count()).toBe(1); // nothing else on the window: no online, offline or orientationchange
+    expect(win.count()).toBe(2); // nothing else on the window: no online, offline or orientationchange
     expect(win.count('online') + win.count('offline')).toBe(0);
     expect(win.count('orientationchange')).toBe(0);
     expect(doc.count('visibilitychange')).toBe(1);
+  });
+
+  it('pageshow is a WINDOW event reduced to the persisted (bfcache) flag', () => {
+    const { win, doc } = mkEnv();
+    const t = new ApplicationTracker({ window: win, document: doc });
+    const seen: boolean[] = [];
+    const off = t.on('pageshow', ({ persisted }) => seen.push(persisted));
+    expect(win.count('pageshow')).toBe(1);
+    expect(doc.count('pageshow')).toBe(0);
+    win.fire('pageshow', { persisted: true });
+    win.fire('pageshow', { persisted: false });
+    win.fire('pageshow', {}); // no flag: not a bfcache restore
+    win.fire('pageshow', { persisted: 'yes' }); // only a real true counts
+    expect(seen).toEqual([true, false, false, false]);
+    off();
+    expect(win.count('pageshow')).toBe(0);
   });
 
   it('freeze and resume are Page Lifecycle events on the DOCUMENT (they do not bubble to window)', () => {
@@ -72,7 +88,7 @@ describe('ApplicationTracker', () => {
     }).not.toThrow();
     expect(win.count('freeze')).toBe(0); // checked while SUBSCRIBED
     expect(win.count('resume')).toBe(0);
-    expect(win.count()).toBe(1); // only the window's own pagehide
+    expect(win.count()).toBe(2); // only the window's own pagehide
     off?.();
   });
 
@@ -99,11 +115,11 @@ describe('ApplicationTracker', () => {
     const offA = t.on('pagehide', () => {});
     const offB = t.on('visibility', () => {});
     offA();
-    expect(win.count() + doc.count()).toBe(4); // pagehide + visibilitychange + freeze + resume
+    expect(win.count() + doc.count()).toBe(5); // pagehide + pageshow + visibilitychange + freeze + resume
     offB();
     expect(win.count() + doc.count()).toBe(0);
     t.on('pagehide', () => {});
-    expect(win.count() + doc.count()).toBe(4);
+    expect(win.count() + doc.count()).toBe(5);
   });
 
   it('removes each listener exactly once per activation cycle (no stale entries replayed on a later stop)', () => {
@@ -117,7 +133,7 @@ describe('ApplicationTracker', () => {
     const t = new ApplicationTracker({ window: win, document: doc });
     t.on('pagehide', () => {})();
     t.on('pagehide', () => {})();
-    expect(removes).toHaveBeenCalledTimes(2); // pagehide, once per cycle (the document's are removed on the document)
+    expect(removes).toHaveBeenCalledTimes(4); // pagehide + pageshow, once per cycle (the document's are removed on the document)
   });
 
   it('emits typed events', () => {
@@ -599,7 +615,7 @@ describe('applicationTrackerFor (singleton per key)', () => {
     const { win, doc } = mkEnv();
     const a = applicationTrackerFor({ window: win, document: doc });
     a.on('pagehide', () => {});
-    expect(win.count()).toBe(1);
+    expect(win.count()).toBe(2);
     resetApplicationTracker({ window: win, document: doc });
     expect(win.count() + doc.count()).toBe(0);
     expect(applicationTrackerFor({ window: win, document: doc })).not.toBe(a);

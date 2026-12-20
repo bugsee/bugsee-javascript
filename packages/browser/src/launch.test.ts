@@ -6637,7 +6637,7 @@ describe("launch — a Bugsee worker's echoed uncaught error (#265)", () => {
       );
       await client.flush();
       expect(puts(transport)).toHaveLength(1);
-      expect(w.count('pageshow')).toBe(1); // the observer parks its channel across bfcache navigations
+      expect(w.count('pageshow')).toBe(2); // the observer parks its channel across bfcache navigations + the application tracker's page_restored
     } finally {
       stopAnnouncing();
     }

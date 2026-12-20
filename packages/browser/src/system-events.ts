@@ -15,6 +15,7 @@ import {
 import { ObjectEntries, ObjectFromEntries } from '@bugsee/util';
 import type { WindowEvents } from './detection-providers';
 import { hostGlobal, hostRead } from './host-global';
+import { sanitizeNotRestoredReasons } from './not-restored-reasons';
 import { orientationToWire } from './system-trace-values';
 
 // Browser system-event SOURCE for @bugsee/capture's systemEventsProvider (the node lifecycle-source
@@ -22,6 +23,10 @@ import { orientationToWire } from './system-trace-values';
 // to the browser lifecycle/context signals, mapping each to an events.system entry; on deactivate it
 // removes the listeners. Captured (Android events.system parity, web-native):
 //   pagehide               → process_exiting (the best "about to unload — flush now" signal + bfcache flag)
+//   pageshow               → page_restored ({persisted, notRestoredReasons?}): persisted=true is a bfcache restore; a
+//                            persisted=false pageshow (or the launch itself) reports ONLY a back/forward navigation the cache
+//                            refused, carrying the sanitized Chromium `notRestoredReasons` tree (no addresses/ids/names), once per launch
+//   document.wasDiscarded  → page_discarded (no params), read ONCE at launch (Chromium; the tab was discarded and reloaded)
 //   visibilitychange       → UIApplicationDidBecomeActiveNotification / UIApplicationDidEnterBackgroundNotification (Android names; app fg/bg, from document.visibilityState; only when the
 //                            de-duplicated ApplicationTracker `state` changes, so a duplicate/synthetic event emits nothing)
 //   online / offline       → online / offline (one event per DOM event; the ConnectivityTracker `transition` stage, its kind the
@@ -39,10 +44,17 @@ import { orientationToWire } from './system-trace-values';
 /** The document surface the source needs: visibilitychange + the current visibility state. */
 interface DocumentLike extends WindowEvents {
   readonly visibilityState: DocumentVisibilityState;
+  /** Chromium: the tab was discarded by the browser and reloaded. */
+  readonly wasDiscarded?: boolean;
 }
 /** The screen surface: the current orientation (absent on some browsers). */
 interface ScreenLike {
   readonly orientation?: { readonly type: OrientationType; readonly angle: number };
+}
+
+/** The window's `performance`, from which the back/forward `navigation` entry is read (Chromium adds `notRestoredReasons`). */
+interface PerformanceLike {
+  getEntriesByType?(type: string): ArrayLike<unknown>;
 }
 
 type UiEnvWindow = NonNullable<Parameters<typeof uiTrackerFor>[0]['window']>;
@@ -105,6 +117,12 @@ class BrowserSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> 
   readonly #ui: Pick<UiTracker, 'on' | 'current'>;
   readonly #connectivity: Pick<ConnectivityTracker, 'on'> | undefined;
   readonly #environment: EnvironmentSource;
+  readonly #report: (error: unknown) => void;
+  /** Resolves the document lazily (a host global read only when the source activates). */
+  readonly #document: () => DocumentLike | undefined;
+  readonly #window: WindowEvents | undefined;
+  /** A failed restore is reported once per activation (the launch read and a later persisted=false pageshow share it). */
+  #failedRestoreReported = false;
   /** This source's own opt-out, enforced at the sink: the shared tracker may run the probe for another consumer. */
   readonly #privateMode: boolean;
   #unsubscribe: Array<() => void> = [];
@@ -116,6 +134,8 @@ class BrowserSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> 
     environment: EnvironmentSource,
     onError: ((error: unknown) => void) | undefined,
     detectPrivateMode: boolean,
+    document: () => DocumentLike | undefined,
+    window: WindowEvents | undefined,
   ) {
     // A throwing reporter must not escape into the browser's event dispatch or abort activation.
     const report = (error: unknown): void => {
@@ -126,16 +146,51 @@ class BrowserSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> 
       }
     };
     super(report);
+    this.#report = report;
     this.#lifecycle = lifecycle;
     this.#ui = ui;
     this.#connectivity = connectivity;
     this.#environment = environment;
     this.#privateMode = detectPrivateMode;
+    this.#document = document;
+    this.#window = window;
+  }
+
+  /** The sanitized `notRestoredReasons` of a back/forward navigation the bfcache refused; undefined otherwise (never guessed). */
+  #failedRestoreReasons(): ReturnType<typeof sanitizeNotRestoredReasons> {
+    // One guarded read: a hostile `performance` / entry getter costs only this event.
+    return hostRead(() => {
+      const perf = (this.#window as { performance?: PerformanceLike } | undefined)?.performance;
+      const entry = perf?.getEntriesByType?.('navigation')?.[0] as
+        | { type?: unknown; notRestoredReasons?: unknown }
+        | undefined;
+      return entry?.type === 'back_forward'
+        ? sanitizeNotRestoredReasons(entry.notRestoredReasons)
+        : undefined;
+    }, this.#report);
+  }
+
+  #reportFailedRestore(): void {
+    if (this.#failedRestoreReported) return;
+    const notRestoredReasons = this.#failedRestoreReasons();
+    if (notRestoredReasons === undefined) return;
+    this.#failedRestoreReported = true;
+    this.emit('event', {
+      name: EventName.PAGE_RESTORED,
+      params: { persisted: false, notRestoredReasons },
+    });
   }
 
   protected onActivate(): void {
     const l = this.#lifecycle;
     this.emit('event', { name: EventName.PROCESS_STARTED });
+    this.#failedRestoreReported = false;
+    // Read ONCE at launch: a discarded tab is reloaded, so the flag is fixed for this document's life.
+    if (hostRead(() => this.#document()?.wasDiscarded, this.#report) === true) {
+      this.emit('event', { name: EventName.PAGE_DISCARDED });
+    }
+    // The SDK usually starts after the page's own pageshow, so a refused back/forward restore is also read now.
+    this.#reportFailedRestore();
     // The orientation this source last knew (the `prev` of the next OrientationChanged): read at subscription, then tracked.
     const known = this.#ui.current('orientation');
     let previousOrientation =
@@ -146,6 +201,10 @@ class BrowserSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> 
       l.on('pagehide', ({ persisted }) =>
         this.emit('event', { name: EventName.PROCESS_EXITING, params: { persisted } }),
       ),
+      l.on('pageshow', ({ persisted }) => {
+        if (persisted) this.emit('event', { name: EventName.PAGE_RESTORED, params: { persisted } });
+        else this.#reportFailedRestore();
+      }),
       // The de-duplicated `state` stage, NOT the raw `visibility` one: a visibilitychange that leaves the page where it
       // already was (a synthetic/duplicate event) is not a foreground/background transition.
       l.on('state', ({ state }) =>
@@ -351,5 +410,7 @@ export function createBrowserSystemEventsSource(
     environment,
     env.onError,
     env.detectPrivateMode ?? true,
+    hostDoc,
+    win,
   );
 }
