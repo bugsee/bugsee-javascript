@@ -330,7 +330,7 @@ export function createBrowserSystemEventsSource(
   // borrows the host's window or document. ONE read of the window serves the lifecycle tracker and the UI tracker.
   const injected = env.window !== undefined || env.document !== undefined;
   const win = injected ? env.window : hostGlobal<WindowEvents>('window', env.onError);
-  // The document is read lazily, once, and only when a tracker built here needs it (a supplied one already owns it).
+  // The document is read lazily, once, and only when a tracker built here needs it (a supplied one already owns it), and by the launch-time wasDiscarded read.
   let docRead: { doc: DocumentLike | undefined } | undefined;
   const hostDoc = (): DocumentLike | undefined => {
     docRead ??= { doc: injected ? env.document : hostGlobal('document', env.onError) };

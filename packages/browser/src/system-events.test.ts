@@ -443,16 +443,12 @@ describe('createBrowserSystemEventsSource: page_restored and page_discarded', ()
     url: 'https://secret.example/a?t=1',
     id: 'i',
     name: 'n',
-    blocked: true,
     reasons: [{ reason: 'unload-listener' }],
-    children: [
-      { src: 'https://x.example/f', url: 'https://x.example/f', blocked: false, reasons: [] },
-    ],
+    children: [{ src: 'https://x.example/f', url: 'https://x.example/f', reasons: [] }],
   };
   const SANITIZED = {
-    blocked: true,
     reasons: ['unload-listener'],
-    children: [{ blocked: false, reasons: [] }],
+    children: [{ reasons: [] }],
   };
   /** An env whose window answers `performance.getEntriesByType('navigation')` with `entries`. */
   function envWith(opts: { entries?: unknown[] | (() => never); wasDiscarded?: boolean } = {}) {

@@ -2,12 +2,11 @@ import { ArrayIsArray } from '@bugsee/util';
 
 // `PerformanceNavigationTiming.notRestoredReasons` (Chromium 125+): why a back/forward navigation was NOT served from
 // the bfcache. The browser's tree carries, per frame, `src` / `id` / `name` / `url` (page and iframe addresses and
-// identifiers) beside the `blocked` flag, the `reasons` list and the child frames. The wire shape is a WHITELIST
-// rebuild, so no address, id or name can ever reach a report: only the boolean, the reason tokens and the child tree.
+// identifiers) beside the `reasons` list and the child frames. The wire shape is a WHITELIST
+// rebuild, so no address, id or name can ever reach a report: only the reason tokens and the child tree.
 
 /** The sanitized wire shape (the `notRestoredReasons` param of `page_restored`). */
 export interface NotRestoredReasonsWire {
-  blocked: boolean;
   reasons: string[];
   children?: NotRestoredReasonsWire[];
 }
@@ -34,7 +33,7 @@ function node(
 ): NotRestoredReasonsWire | undefined {
   if (typeof raw !== 'object' || raw === null || budget.nodes <= 0) return undefined;
   budget.nodes--;
-  const source = raw as { blocked?: unknown; reasons?: unknown; children?: unknown };
+  const source = raw as { reasons?: unknown; children?: unknown };
   const reasons: string[] = [];
   if (ArrayIsArray(source.reasons)) {
     for (const entry of source.reasons.slice(0, MAX_REASONS)) {
@@ -43,10 +42,10 @@ function node(
       if (typeof reason === 'string') reasons.push(reason.slice(0, MAX_REASON_LENGTH));
     }
   }
-  const out: NotRestoredReasonsWire = { blocked: source.blocked === true, reasons };
+  const out: NotRestoredReasonsWire = { reasons };
   if (depth < MAX_DEPTH && ArrayIsArray(source.children)) {
     const children: NotRestoredReasonsWire[] = [];
-    for (const child of source.children.slice(0, MAX_NODES)) {
+    for (const child of source.children) {
       const sanitized = node(child, depth + 1, budget);
       if (sanitized !== undefined) children.push(sanitized);
     }

@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { sanitizeNotRestoredReasons } from './not-restored-reasons';
 
 describe('sanitizeNotRestoredReasons', () => {
-  it('keeps blocked + reason tokens and DROPS every address, id and name, at every level', () => {
+  it('keeps reason tokens and DROPS every address, id and name, at every level', () => {
     const raw = {
       src: 'https://secret.example/page?token=1',
       id: 'main-id',
       name: 'main-name',
       url: 'https://secret.example/page?token=1',
-      blocked: true,
       reasons: [{ reason: 'unload-listener' }, { reason: 'cache-control:no-store' }],
       children: [
         {
@@ -16,7 +15,6 @@ describe('sanitizeNotRestoredReasons', () => {
           id: 'frame-id',
           name: 'frame-name',
           url: 'https://ads.example/frame',
-          blocked: false,
           reasons: [],
           children: [],
         },
@@ -24,9 +22,8 @@ describe('sanitizeNotRestoredReasons', () => {
     };
     const out = sanitizeNotRestoredReasons(raw);
     expect(out).toEqual({
-      blocked: true,
       reasons: ['unload-listener', 'cache-control:no-store'],
-      children: [{ blocked: false, reasons: [] }],
+      children: [{ reasons: [] }],
     });
     expect(JSON.stringify(out)).not.toMatch(/example|secret|frame-id|main-name/);
   });
@@ -35,17 +32,16 @@ describe('sanitizeNotRestoredReasons', () => {
     expect(sanitizeNotRestoredReasons(raw)).toBeUndefined();
   });
 
-  it('tolerates hostile shapes: non-array reasons/children, non-string or null reasons, null children, blocked non-boolean', () => {
-    expect(sanitizeNotRestoredReasons({ blocked: 'yes', reasons: 'x', children: 'y' })).toEqual({
-      blocked: false,
+  it('tolerates hostile shapes: non-array reasons/children, non-string or null reasons, null children', () => {
+    expect(sanitizeNotRestoredReasons({ blocked: true, reasons: 'x', children: 'y' })).toEqual({
       reasons: [],
     });
     expect(
       sanitizeNotRestoredReasons({
         reasons: [null, { reason: 5 }, {}, { reason: 'ok' }],
-        children: [null, 7, { blocked: true }],
+        children: [null, 7, { reasons: ['x'] }],
       }),
-    ).toEqual({ blocked: false, reasons: ['ok'], children: [{ blocked: true, reasons: [] }] });
+    ).toEqual({ reasons: ['ok'], children: [{ reasons: [] }] });
   });
 
   it('caps reason length, reason count, depth and total node count', () => {
@@ -56,7 +52,7 @@ describe('sanitizeNotRestoredReasons', () => {
     expect(out?.reasons).toHaveLength(20);
 
     // depth: a chain 8 deep keeps the root + 4 levels of children
-    let chain: Record<string, unknown> = { blocked: true };
+    let chain: Record<string, unknown> = { reasons: ['x'] };
     for (let i = 0; i < 8; i++) chain = { blocked: true, children: [chain] };
     let depth = 0;
     let cur = sanitizeNotRestoredReasons(chain);
@@ -67,7 +63,7 @@ describe('sanitizeNotRestoredReasons', () => {
     expect(depth).toBe(4);
 
     // node budget: a wide tree stops at 50 nodes in total
-    const wide = { children: Array.from({ length: 100 }, () => ({ blocked: true })) };
+    const wide = { children: Array.from({ length: 100 }, () => ({ reasons: ['x'] })) };
     const w = sanitizeNotRestoredReasons(wide);
     expect(w?.children).toHaveLength(49); // root consumed one of the 50
   });
