@@ -283,6 +283,15 @@ function fontUrlOf(
   return candidates.length === 1 ? (candidates[0] as { name: string }).name : undefined;
 }
 
+/** `encodeURIComponent` throws on a lone surrogate: such a name keeps its other characters. */
+function safeEncode(text: string): string {
+  try {
+    return encodeURIComponent(text);
+  } catch {
+    return encodeURIComponent(text.replace(/[\uD800-\uDFFF]/g, ''));
+  }
+}
+
 /** One failure per failed `FontFace`; with no resolvable address the entry's URL is `font-face:<family>`. */
 function describeFontFailures(
   faces: readonly FontFaceLike[],
@@ -297,7 +306,7 @@ function describeFontFailures(
     const style = fontText(face.style, 'normal');
     const weight = fontText(face.weight, 'normal');
     const font = `FontFace "${family}" style=${style} weight=${weight}`;
-    const url = resolved?.slice(0, MAX_URL_LENGTH) ?? `font-face:${encodeURIComponent(family)}`;
+    const url = resolved?.slice(0, MAX_URL_LENGTH) ?? `font-face:${safeEncode(family)}`;
     const key = resolved ?? `font-face:${family}|${style}|${weight}`;
     const status = statusOf(perf, key);
     return { kind: 'font', url, key, at: now(), font, ...(status !== undefined ? { status } : {}) };

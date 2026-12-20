@@ -830,6 +830,24 @@ describe('resource error source: web fonts (#505)', () => {
     expect(urls).toEqual([`font-face:${'a'.repeat(199)}`, 'font-face:Next']);
   });
 
+  it('a lone surrogate in a family name costs only that name its odd character, never the other faces', () => {
+    const { events, fire } = fontSetup();
+    fire([{ family: 'a\uDC00b' }, { family: 'Next' }]);
+    expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual([
+      'font-face:ab',
+      'font-face:Next',
+    ]);
+  });
+
+  it('empty descriptors fall back to the defaults', () => {
+    const { events, fire } = fontSetup();
+    fire([{ family: '', style: '', weight: '' }]);
+    expect(events[1]?.[1].url).toBe('font-face:unknown');
+    expect(events[1]?.[1].custom).toEqual({
+      error: 'FontFace "unknown" style=normal weight=normal',
+    });
+  });
+
   it('keeps a #fragment-bearing font address and a single-quoted family', () => {
     const { events, fire } = fontSetup({ entries: [entry('https://f.test/a.woff2#x')] });
     fire([{ family: "'Inter'" }]);
