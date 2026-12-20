@@ -1302,7 +1302,8 @@ async function buildLaunch(
   // The lazy replay chunk is a network fetch on a cold ESM load, so a report built right after launch() can be assembled before
   // the recorder exists, and its window then holds no replay at all (#356). Such a report is HELD for the chunk (bounded), and the
   // recorder's opening snapshot, which lands in the store only after that report's window was frozen, is read back in as a
-  // report-time snapshot. A report whose window was frozen with the chunk already settled has its replay in the window: nothing to do.
+  // report-time snapshot. The same holds after a restart (`rebaseReplay`: a checkout, a blackout end), until the new base lands.
+  // A report whose window was frozen with the wait settled has its replay in the window: nothing to do.
   let replaySettled = false;
   // Latched by the bound: one hung chunk costs the application ONE deadline, not one per report (assembly is serial).
   let replayGaveUp = false;
