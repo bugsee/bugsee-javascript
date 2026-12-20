@@ -935,7 +935,7 @@ function startEarlyResourceBuffer(options: BugseeLaunchOptions): EarlyResourceBu
   );
 }
 
-/** The window as the resource-error source/buffer see it: its events, and its `performance` read guarded. */
+/** The window as the resource-error source/buffer see it: its events, its `performance` and `document.fonts` (both read guarded). */
 function resourceEnvOf(
   win: object | undefined,
   onError: BugseeLaunchOptions['onError'],

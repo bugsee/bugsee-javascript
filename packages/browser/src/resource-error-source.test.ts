@@ -957,6 +957,29 @@ describe('resource error source: web fonts (#505)', () => {
     expect(errors[1]?.url).toBe('font-face:Inter');
   });
 
+  it('replays early element failures BEFORE the faces that had already failed (chronological order)', () => {
+    const early = {
+      take: () => [
+        { kind: 'img', url: 'https://x.test/1.png', key: 'https://x.test/1.png', at: 1 },
+      ],
+    };
+    const events: Array<[NetworkStage, NetworkEvent]> = [];
+    const env = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      fonts: {
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        forEach: (cb: (f: unknown) => void) => cb({ family: 'Bad', status: 'error' }),
+      },
+    } as unknown as ResourceErrorEnv;
+    createResourceErrorSource(env, { now: () => 9, early }).onAny((s, e) => events.push([s, e]));
+    expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual([
+      'https://x.test/1.png',
+      'font-face:Bad',
+    ]);
+  });
+
   it('ignores an event without a fontfaces array', () => {
     const { events, fire } = fontSetup();
     fire(undefined);

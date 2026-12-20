@@ -421,10 +421,11 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
 
   protected onActivate(): void {
     this.#env.addEventListener('error', this.#handler, true);
-    this.#watchFonts();
     for (const failure of this.#early?.take() ?? []) {
       neverThrow(() => this.#report(failure));
     }
+    // After the early replay: those carry their own (earlier) times, these are stamped now.
+    this.#watchFonts();
   }
 
   protected override onDeactivate(): void {
