@@ -2,8 +2,8 @@
   "source": {
     "repo": "bugsee/specs",
     "path": "sdk/reporting/platforms/javascript.md",
-    "commit": "af00cf09e6464e4f62d20bc407758e1f673112ef",
-    "committed": "2026-10-27T17:07:50+05:00"
+    "commit": "82a8c74398cea5589b127d52f25785b71be94157",
+    "committed": "2026-12-21T00:38:40+05:00"
   },
   "traces": [
     {
@@ -312,9 +312,7 @@
         "browser",
         "node"
       ],
-      "pending": [
-        "C22"
-      ],
+      "pending": [],
       "valueType": "int",
       "unit": "bytes",
       "held": false
@@ -325,9 +323,7 @@
         "browser",
         "node"
       ],
-      "pending": [
-        "C22"
-      ],
+      "pending": [],
       "valueType": "int",
       "unit": "bytes",
       "held": false
@@ -338,9 +334,7 @@
         "browser",
         "node"
       ],
-      "pending": [
-        "C22"
-      ],
+      "pending": [],
       "valueType": "int",
       "unit": "bytes",
       "held": false
@@ -873,7 +867,6 @@
     "accessibility",
     "bluetooth",
     "cellular",
-    "contrast",
     "cpu",
     "device_idle",
     "fold_state",
@@ -891,7 +884,6 @@
     "screen_brightness",
     "sound_volume",
     "thermal_headroom",
-    "ui_mode",
     "wifi"
   ]
 }

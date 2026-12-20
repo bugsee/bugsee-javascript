@@ -1,0 +1,243 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  PRESSURE_SAMPLE_INTERVAL_MS,
+  type PressureObserverCtor,
+  type PressureRecordLike,
+  PressureTracker,
+  pressureTrackerFor,
+  resetPressureTracker,
+} from './pressure-tracker';
+
+function mkObserverClass(observe?: () => Promise<void>) {
+  const instances: Array<{
+    cb: (r: readonly PressureRecordLike[]) => void;
+    observe: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
+  const Ctor = class {
+    observe = vi.fn(observe ?? (() => Promise.resolve()));
+    disconnect = vi.fn();
+    constructor(public cb: (r: readonly PressureRecordLike[]) => void) {
+      instances.push(this);
+    }
+  };
+  return { Ctor: Ctor as unknown as PressureObserverCtor, instances };
+}
+const rec = (state: unknown, source: unknown = 'cpu'): PressureRecordLike => ({
+  source,
+  state,
+  time: 1,
+});
+const flush = (): Promise<void> => Promise.resolve().then(() => Promise.resolve());
+
+describe('PressureTracker', () => {
+  it('does nothing at construction and nothing without a PressureObserver', () => {
+    const { Ctor, instances } = mkObserverClass();
+    new PressureTracker({ PressureObserver: Ctor });
+    expect(instances).toHaveLength(0);
+    const onError = vi.fn();
+    const t = new PressureTracker({}, onError);
+    const seen: string[] = [];
+    const off = t.on('state', (e) => seen.push(e.state));
+    off();
+    expect(seen).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(t.current()).toBeUndefined();
+  });
+
+  it('observes cpu at the sample interval on the first subscriber only, and emits the state', async () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    const a: string[] = [];
+    const b: string[] = [];
+    t.on('state', (e) => a.push(e.state));
+    t.on('state', (e) => b.push(e.state));
+    expect(instances).toHaveLength(1);
+    expect(instances[0]?.observe).toHaveBeenCalledTimes(1);
+    expect(instances[0]?.observe).toHaveBeenCalledWith('cpu', {
+      sampleInterval: PRESSURE_SAMPLE_INTERVAL_MS,
+    });
+    expect(PRESSURE_SAMPLE_INTERVAL_MS).toBe(1000);
+    instances[0]?.cb([rec('fair')]);
+    expect(a).toEqual(['fair']);
+    expect(b).toEqual(['fair']);
+    expect(t.current()).toBe('fair');
+    await flush(); // the resolved observe() is a quiet no-op
+    expect(a).toEqual(['fair']);
+  });
+
+  it('takes the LAST valid cpu record of a batch and ignores other sources and unknown states', () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    const seen: string[] = [];
+    t.on('state', (e) => seen.push(e.state));
+    instances[0]?.cb([rec('serious'), rec('critical', 'gpu'), rec('weird'), rec(undefined)]);
+    expect(seen).toEqual(['serious']);
+    instances[0]?.cb([rec('critical', 'gpu'), rec(7)]);
+    expect(seen).toEqual(['serious']); // nothing usable: no emit
+    instances[0]?.cb([rec('nominal'), rec('critical')]);
+    expect(seen).toEqual(['serious', 'critical']);
+  });
+
+  it('accepts each of the four states', () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    const seen: string[] = [];
+    t.on('state', (e) => seen.push(e.state));
+    for (const s of ['nominal', 'fair', 'serious', 'critical']) instances[0]?.cb([rec(s)]);
+    expect(seen).toEqual(['nominal', 'fair', 'serious', 'critical']);
+  });
+
+  it('disconnects on the last unsubscribe, ignores late records, keeps the last state, and re-observes on resubscribe', () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    const seen: string[] = [];
+    const off1 = t.on('state', (e) => seen.push(e.state));
+    const off2 = t.on('state', () => {});
+    instances[0]?.cb([rec('fair')]);
+    off1();
+    expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+    off2();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    instances[0]?.cb([rec('critical')]); // queued before the disconnect
+    expect(t.current()).toBe('fair');
+    t.on('state', (e) => seen.push(e.state));
+    expect(instances).toHaveLength(2);
+    instances[0]?.cb([rec('critical')]); // the OLD observer is dead
+    instances[1]?.cb([rec('serious')]);
+    expect(seen).toEqual(['fair', 'serious']);
+  });
+
+  it('swallows a rejected observe() quietly (permissions policy, insecure context): no error, no state', async () => {
+    const onError = vi.fn();
+    const { Ctor, instances } = mkObserverClass(() => Promise.reject(new Error('NotAllowedError')));
+    const t = new PressureTracker({ PressureObserver: Ctor }, onError);
+    t.on('state', () => {});
+    await flush();
+    expect(onError).not.toHaveBeenCalled();
+    expect(t.current()).toBeUndefined();
+    expect(instances[0]?.observe).toHaveBeenCalled();
+  });
+
+  it('swallows a synchronously throwing observe()', () => {
+    const onError = vi.fn();
+    const { Ctor } = mkObserverClass(() => {
+      throw new Error('boom');
+    });
+    const t = new PressureTracker({ PressureObserver: Ctor }, onError);
+    expect(() => t.on('state', () => {})).not.toThrow();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('reports a throwing constructor and stays inert', () => {
+    const onError = vi.fn();
+    const Boom = class {
+      constructor() {
+        throw new Error('ctor');
+      }
+    } as unknown as PressureObserverCtor;
+    const t = new PressureTracker({ PressureObserver: Boom }, onError);
+    expect(() => t.on('state', () => {})).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('tolerates a throwing disconnect()', () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    const off = t.on('state', () => {});
+    instances[0]?.disconnect.mockImplementation(() => {
+      throw new Error('x');
+    });
+    expect(() => off()).not.toThrow();
+    t.reset(); // the dead observer was forgotten: not disconnected a second time
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('survives hostile record getters and a throwing subscriber without throwing into the browser', () => {
+    const onError = vi.fn();
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor }, onError);
+    const seen: string[] = [];
+    t.on('state', (e) => seen.push(e.state));
+    const hostile = {
+      get source(): string {
+        throw new Error('revoked');
+      },
+      state: 'critical',
+    };
+    expect(() => instances[0]?.cb([hostile, rec('fair')])).not.toThrow();
+    expect(seen).toEqual(['fair']);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes a throwing subscriber to onError without breaking the others', () => {
+    const onError = vi.fn();
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor }, onError);
+    const seen: string[] = [];
+    t.on('state', () => {
+      throw new Error('subscriber');
+    });
+    t.on('state', (e) => seen.push(e.state));
+    expect(() => instances[0]?.cb([rec('fair')])).not.toThrow();
+    expect(seen).toEqual(['fair']);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reset() disconnects and forgets the state', () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    t.on('state', () => {});
+    instances[0]?.cb([rec('fair')]);
+    t.reset();
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(t.current()).toBeUndefined();
+    instances[0]?.cb([rec('critical')]);
+    expect(t.current()).toBeUndefined();
+  });
+
+  it('rebind replaces the reporter and the constructor, but undefined never clobbers', () => {
+    const first = mkObserverClass();
+    const second = mkObserverClass();
+    const e1 = vi.fn();
+    const e2 = vi.fn();
+    const t = new PressureTracker({ PressureObserver: first.Ctor }, e1);
+    t.rebind({}); // keeps both
+    const off = t.on('state', () => {});
+    expect(first.instances).toHaveLength(1);
+    off();
+    t.rebind({ PressureObserver: second.Ctor }, e2);
+    const seen: string[] = [];
+    t.on('state', (e) => seen.push(e.state));
+    expect(second.instances).toHaveLength(1);
+    second.instances[0]?.cb([rec('fair')]);
+    expect(seen).toEqual(['fair']);
+    expect(first.instances).toHaveLength(1);
+  });
+});
+
+describe('pressureTrackerFor', () => {
+  it('is one tracker per window, rebound by every call, and resettable', () => {
+    const win = {};
+    const a = mkObserverClass();
+    const b = mkObserverClass();
+    const t1 = pressureTrackerFor({ window: win, PressureObserver: a.Ctor });
+    const t2 = pressureTrackerFor({ window: win, PressureObserver: b.Ctor });
+    expect(t2).toBe(t1);
+    t1.on('state', () => {});
+    expect(b.instances).toHaveLength(1); // the latest launch's constructor
+    expect(a.instances).toHaveLength(0);
+    resetPressureTracker({ window: win });
+    expect(b.instances[0]?.disconnect).toHaveBeenCalled();
+    expect(pressureTrackerFor({ window: win })).not.toBe(t1);
+  });
+
+  it('falls back to the env object as key without a window, and without a PressureObserver', () => {
+    const env = {};
+    const t = pressureTrackerFor(env);
+    expect(pressureTrackerFor(env)).toBe(t);
+    t.on('state', () => {})();
+    expect(t.current()).toBeUndefined();
+    resetPressureTracker(env);
+  });
+});
