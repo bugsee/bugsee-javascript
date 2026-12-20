@@ -6,6 +6,7 @@ import {
   REQUEST_JSON_FILENAME,
 } from '@bugsee/protocol';
 import {
+  ArrayIsArray,
   createDeferred,
   JSONStringify,
   MathMin,
@@ -16,6 +17,7 @@ import {
   strToU8,
   Zip,
   ZipDeflate,
+  ZipPassThrough,
 } from '@bugsee/util';
 import {
   type BundleAssemblyContext,
@@ -52,8 +54,10 @@ interface EncodedMember {
   /** The visual source this member holds (`CaptureDataEntry.lane`); absent for the unkeyed source. */
   readonly lane: string | undefined;
   readonly session: StreamEncoderSession;
+  /** The encoder's output is already compressed: the member is stored, not deflated again. */
+  readonly stored: boolean;
   /** Created with the first chunk, so a source that produced nothing leaves no empty member behind. */
-  file: ZipDeflate | undefined;
+  file: ZipDeflate | ZipPassThrough | undefined;
   /** The member's file name, fixed when the file is created. */
   name: string | undefined;
 }
@@ -120,9 +124,17 @@ async function build(
 ): Promise<Bundle & { body: BundleBody }> {
   const writer = await (context.sink ?? defaultSink).open();
   const queue = createWriteQueue(writer);
+  const sessions: StreamEncoderSession[] = [];
   try {
-    return await buildInto(writer, queue, request, iterator, context, extra, plan);
+    return await buildInto(writer, queue, request, iterator, context, extra, plan, sessions);
   } catch (error) {
+    for (const session of sessions) {
+      try {
+        session.abort?.(); // a session that never ended must not keep its codec (a native stream) alive
+      } catch {
+        // The ORIGINAL failure is what the caller needs.
+      }
+    }
     try {
       await queue.idle(); // a write still in flight must land (or fail) before the artifact is deleted under it
       await writer.abort(); // drop the partial artifact; the ORIGINAL failure is what the caller needs
@@ -195,6 +207,7 @@ async function buildInto(
   context: BundleAssemblyContext,
   extra: ReadonlyMap<FileType, readonly CaptureDataEntry[]> | undefined,
   plan: TimeRange | undefined,
+  sessions: StreamEncoderSession[],
 ): Promise<Bundle & { body: BundleBody }> {
   request = readableRequest(request); // read once, guarded (round 18)
   const now = context.clock.wallNow();
@@ -255,13 +268,37 @@ async function buildInto(
         const index = filesOfType.get(member.type) ?? 0;
         filesOfType.set(member.type, index + 1);
         member.name = claim(nthFileName(member.type, index));
-        member.file = new ZipDeflate(member.name);
+        member.file = member.stored ? new ZipPassThrough(member.name) : new ZipDeflate(member.name);
         zip.add(member.file);
       }
       member.file.push(chunk, false);
     }
   };
-  const take = (original: CaptureDataEntry, rolling: boolean): void => {
+  // One record into a stream encoder. A record the encoder cannot take (a throw, or a rejection of an asynchronous encoder)
+  // is reported and skipped; writing the chunks is OUTSIDE that guard, so a name clash (or any zip failure) is not a bad
+  // record and fails the bundle, as it does everywhere. Returns a promise only when the encoder's `write` returned one.
+  const feed = (member: EncodedMember, entry: CaptureDataEntry): Promise<void> | undefined => {
+    let result: Uint8Array[] | Promise<Uint8Array[]>;
+    try {
+      result = member.session.write(entry);
+    } catch (error) {
+      context.onError?.(error); // one bad record never costs the member
+      return undefined;
+    }
+    if (ArrayIsArray(result)) {
+      writeChunks(member, result);
+      return undefined;
+    }
+    return result.then(
+      (chunks) => {
+        writeChunks(member, chunks);
+      },
+      (error: unknown) => {
+        context.onError?.(error);
+      },
+    );
+  };
+  const take = (original: CaptureDataEntry, rolling: boolean): Promise<void> | undefined => {
     let entry = original;
     const type = entry.type;
     if (
@@ -299,7 +336,7 @@ async function buildInto(
       context.fileEncoders?.[entry.type] === undefined &&
       context.streamEncoders?.[entry.type] === undefined
     ) {
-      return; // before the window; types with an encoder (the replay) are clamped by it instead
+      return undefined; // before the window; types with an encoder (the replay) are clamped by it instead
     }
     const streamEncoder = context.streamEncoders?.[type];
     // Only a type with an encoder (the reconstructed replay, the pixel video) splits by source, one member per lane: every
@@ -309,10 +346,13 @@ async function buildInto(
     if (!streamed.has(key) && !collected.has(key) && !encoded.has(key)) {
       order.push(key);
       if (streamEncoder !== undefined) {
+        const session = streamEncoder.begin({ start: plan?.start, end: planEnd });
+        sessions.push(session);
         encoded.set(key, {
           type,
           lane: entry.lane,
-          session: streamEncoder.begin({ start: plan?.start, end: planEnd }),
+          session,
+          stored: streamEncoder.compressed === true,
           file: undefined,
           name: undefined,
         });
@@ -327,21 +367,12 @@ async function buildInto(
     }
     const session = encoded.get(key);
     if (session !== undefined) {
-      let chunks: Uint8Array[];
-      try {
-        chunks = session.session.write(entry);
-      } catch (error) {
-        context.onError?.(error); // one bad record never costs the member
-        return;
-      }
-      // Outside the try: a name clash (or any zip failure) is not a bad record and must fail the bundle, as it does everywhere.
-      writeChunks(session, chunks);
-      return;
+      return feed(session, entry);
     }
     const payloads = collected.get(key);
     if (payloads !== undefined) {
       payloads.push(entry.data);
-      return;
+      return undefined;
     }
     const member = streamed.get(key) as StreamMember;
     if (member.shape.single) {
@@ -356,9 +387,13 @@ async function buildInto(
       );
     }
     member.count += 1;
+    return undefined;
   };
   for await (const entry of { [Symbol.asyncIterator]: () => iterator }) {
-    take(entry, true);
+    const pending = take(entry, true);
+    if (pending !== undefined) {
+      await pending; // an asynchronous encoder: one record at a time, in order
+    }
     queue.throwIfFailed(); // the sink already failed: stop reading, nothing more can be delivered
     if (queue.queued > MAX_QUEUED_BYTES) {
       await queue.settle(); // the sink is behind: let it catch up before reading more
@@ -366,7 +401,10 @@ async function buildInto(
   }
   for (const list of extra?.values() ?? []) {
     for (const entry of list) {
-      take(entry, false);
+      const pending = take(entry, false);
+      if (pending !== undefined) {
+        await pending;
+      }
     }
   }
 
@@ -378,7 +416,7 @@ async function buildInto(
     const type = (stream?.type ?? buffered?.type ?? key) as FileType;
     const lane = stream?.lane ?? buffered?.lane;
     if (stream !== undefined) {
-      writeChunks(stream, stream.session.end());
+      writeChunks(stream, await stream.session.end());
       if (stream.file === undefined) {
         continue; // nothing was produced: no member, no manifest entry
       }

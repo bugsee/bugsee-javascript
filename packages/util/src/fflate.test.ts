@@ -7,6 +7,7 @@ import {
   unzipSync,
   Zip,
   ZipDeflate,
+  ZipPassThrough,
   zipSync,
 } from './fflate';
 
@@ -50,5 +51,49 @@ describe('streaming zip (the export path depends on this fflate behaviour)', () 
     const files = unzipSync(out);
     expect(strFromU8(files['a.json'] as Uint8Array)).toBe('A1A2');
     expect(strFromU8(files['b.json'] as Uint8Array)).toBe('B1B2');
+  });
+});
+
+describe('streaming zip, stored members (already-compressed data must not be deflated again)', () => {
+  it('writes a ZipPassThrough member with the STORE method (0) next to a deflated one, both readable', () => {
+    const chunks: Uint8Array[] = [];
+    const zip = new Zip((error, data) => {
+      if (error) throw error;
+      chunks.push(data);
+    });
+    const stored = new ZipPassThrough('s.bin');
+    const deflated = new ZipDeflate('d.json');
+    zip.add(stored);
+    zip.add(deflated);
+    const payload = gzipSync(strToU8('x'.repeat(5000)));
+    stored.push(payload.subarray(0, 10), false);
+    stored.push(payload.subarray(10), true);
+    deflated.push(strToU8('{}'), true);
+    zip.end();
+    const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) {
+      out.set(c, at);
+      at += c.length;
+    }
+    const files = unzipSync(out);
+    expect(files['s.bin']).toEqual(payload);
+    expect(strFromU8(files['d.json'] as Uint8Array)).toBe('{}');
+    // The central directory records the method per member: stored = 0, deflate = 8.
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    const methods: Record<string, number> = {};
+    for (let i = out.length - 22; i >= 0; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        let p = view.getUint32(i + 16, true);
+        for (let n = view.getUint16(i + 10, true); n > 0; n--) {
+          const nameLen = view.getUint16(p + 28, true);
+          const name = strFromU8(out.subarray(p + 46, p + 46 + nameLen));
+          methods[name] = view.getUint16(p + 10, true);
+          p += 46 + nameLen + view.getUint16(p + 30, true) + view.getUint16(p + 32, true);
+        }
+        break;
+      }
+    }
+    expect(methods).toEqual({ 's.bin': 0, 'd.json': 8 });
   });
 });
