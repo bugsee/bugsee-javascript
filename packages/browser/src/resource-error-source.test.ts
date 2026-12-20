@@ -740,6 +740,20 @@ describe('resource error source: web fonts (#505)', () => {
     expect(errors[1]?.url).toBe(`font-face:${'x'.repeat(200)}`);
   });
 
+  it('a family cut inside a surrogate pair still reports (no half character, no thrown encode)', () => {
+    const { events, fire } = fontSetup();
+    fire([{ family: `${'a'.repeat(199)}\u{1F600}` }, { family: 'Next' }]);
+    const urls = events.filter(([s]) => s === 'error').map(([, e]) => e.url);
+    expect(urls).toEqual([`font-face:${'a'.repeat(199)}`, 'font-face:Next']);
+  });
+
+  it('keeps a #fragment-bearing font address and a single-quoted family', () => {
+    const { events, fire } = fontSetup({ entries: [entry('https://f.test/a.woff2#x')] });
+    fire([{ family: "'Inter'" }]);
+    expect(events[1]?.[1].url).toBe('https://f.test/a.woff2#x');
+    expect(events[1]?.[1].custom).toEqual({ error: 'FontFace "Inter" style=normal weight=normal' });
+  });
+
   it('encodes the family in the placeholder address', () => {
     const { events, fire } = fontSetup();
     fire([{ family: "My Font's/1" }]);

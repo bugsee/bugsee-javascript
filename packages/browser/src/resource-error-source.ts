@@ -218,7 +218,10 @@ const MAX_FAMILY_LENGTH = 200;
 const FONT_ENTRY_RECENCY_MS = 5000;
 
 function fontText(value: unknown, fallback: string): string {
-  return typeof value === 'string' && value !== '' ? value.slice(0, MAX_FAMILY_LENGTH) : fallback;
+  // The cut must not leave half of a surrogate pair (`encodeURIComponent` throws on a lone surrogate).
+  return typeof value === 'string' && value !== ''
+    ? value.slice(0, MAX_FAMILY_LENGTH).replace(/[\uD800-\uDBFF]$/, '')
+    : fallback;
 }
 
 /** Every `css`-initiated font resource-timing entry with an HTTP failure status, as `{name, end}` (deduplicated by name). */
