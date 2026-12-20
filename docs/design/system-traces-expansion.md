@@ -114,7 +114,7 @@ There is NO Electron sampler today: `launchMain` (`electron/src/launch-main.ts:1
 
 ### Explicitly NOT ported
 `wifi`, `cellular`, `bluetooth`, `nfc`, `screen_brightness`, `game_mode`, `satellite`, `device_idle`,
-`low_power_*`, `thermal_state`/`thermal_headroom` (browser Compute Pressure now feeds `thermal_state`, see #509 and the superseded `cpu_pressure` row above), iOS `accessibility`/`fold_state`/`hinge_angle`, `ram_low_memory` /
+`low_power_*`, `thermal_headroom`, (`thermal_state` is NOT in this list any more: the browser's Compute Pressure feeds it since #509, see the superseded `cpu_pressure` row above), iOS `accessibility`/`fold_state`/`hinge_angle`, `ram_low_memory` /
 `MemoryPressure` / `TrimMemory` (no JS signal; a heap-ratio threshold would be an invention — if wanted later it
 must be named derived, e.g. `heap_pressure`), `UserDidTakeScreenshot`, `ClipboardChanged` content, input-device
 events. Reasons: no API, privacy, or Bugsee-internal state.
@@ -395,7 +395,7 @@ change as the viewer entry (the specs README says implementations are checked ag
 | `connection` | `processConnection` handles the browser shape, `online`-first, `effectiveType` as label only | Nothing for the current shape; ST5 must keep it |
 | `orientation` | `RecordingOrientationsMap` ints 0–4 | Nothing |
 | `rendering_fps` | groups `fps` + `fps_max` | `fps` renders with no new entry; `fps_max` has no browser source |
-| `v8_heap_*`, `gc_*`, `process_memory_limit`, `process_uptime_s`, `handles_active`, `requests_active`, `main_thread_lag_ms`, `screen_size`, `cpu_pressure`, `app_metrics` | Undefined → generic value blocks | Viewer PR: definitions + titles (+ spec entry in `traces.md` where cross-platform) |
+| `v8_heap_*`, `gc_*`, `process_memory_limit`, `process_uptime_s`, `handles_active`, `requests_active`, `main_thread_lag_ms`, `screen_size`, `app_metrics` | Undefined → generic value blocks | Viewer PR: definitions + titles (+ spec entry in `traces.md` where cross-platform) |
 | `DarkModeChanged`, `freeze`, `resume`, `child_process_gone`, `power_*`, window events | Generic ticks rows | Nothing to render; keep names stable and, where Android has one (`DarkModeChanged`), decide on cross-platform grouping |
 | `charging` | **see 13.4** | **change the SDK** |
 
