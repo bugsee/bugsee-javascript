@@ -25,7 +25,7 @@ import { orientationToWire } from './system-trace-values';
 //   pagehide               → process_exiting (the best "about to unload — flush now" signal + bfcache flag)
 //   pageshow               → page_restored ({persisted, notRestoredReasons?}): persisted=true is a bfcache restore; a
 //                            persisted=false pageshow (or the launch itself) reports ONLY a back/forward navigation the cache
-//                            refused, carrying the sanitized Chromium `notRestoredReasons` tree (no addresses/ids/names), once per launch
+//                            refused, carrying the sanitized Chromium `notRestoredReasons` tree (no addresses/ids/names), once per activation
 //   document.wasDiscarded  → page_discarded (no params), read ONCE per activation (Chromium; the tab was discarded and reloaded)
 //   visibilitychange       → UIApplicationDidBecomeActiveNotification / UIApplicationDidEnterBackgroundNotification (Android names; app fg/bg, from document.visibilityState; only when the
 //                            de-duplicated ApplicationTracker `state` changes, so a duplicate/synthetic event emits nothing)
