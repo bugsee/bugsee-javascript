@@ -60,6 +60,12 @@ const replayBlocked = {
   getAttribute: (n: string) => (n === 'class' ? 'user-4711 bugsee-block' : null),
   closest: (selector: string) => (selector.includes('.bugsee-block') ? {} : null),
 };
+const rrBlocked = {
+  tagName: 'IMG',
+  id: 'user-4711-avatar',
+  getAttribute: (n: string) => (n === 'class' ? 'user-4711 rr-block' : null),
+  closest: (selector: string) => (selector.includes('.rr-block') ? {} : null),
+};
 const plain = {
   tagName: 'IMG',
   id: 'hero',
@@ -180,6 +186,27 @@ describe('LCP / CLS attribution masking (real describer)', () => {
     ]);
     cls.hide();
     expect(sources).toEqual(['img']);
+  });
+
+  it('treats an rrweb rr-block element as masked: bare-tag label, no url', () => {
+    const lcp = observerEnv('largest-contentful-paint');
+    let attribution: { element?: string; url?: string } | undefined;
+    onLCP(lcp.env, (_m, a) => {
+      attribution = a;
+    });
+    lcp.emit([
+      {
+        name: '',
+        entryType: 'largest-contentful-paint',
+        startTime: 10,
+        duration: 0,
+        element: rrBlocked,
+        url: 'https://cdn.example.com/u/4711/avatar.png',
+      },
+    ]);
+    lcp.hide();
+    expect(attribution?.element).toBe('img');
+    expect(attribution).not.toHaveProperty('url');
   });
 
   it('masks shifted sensitive nodes in CLS sources', () => {

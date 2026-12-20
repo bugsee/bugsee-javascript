@@ -500,15 +500,14 @@ describe('wirePerformance', () => {
       expect(run({ isNodeMasked: () => false })).toMatchObject({
         'web_vital.lcp.url': 'https://x/hero.png',
       });
-      expect(
-        (run({ isNodeMasked: () => true }) as Record<string, unknown> | undefined)?.[
-          'web_vital.lcp.url'
-        ],
-      ).toBeUndefined();
+      const masked = run({ isNodeMasked: () => true }) as Record<string, unknown> | undefined;
+      expect(masked?.['web_vital.lcp.size']).toBe(9); // the LCP WAS stamped (anchor)
+      expect(masked?.['web_vital.lcp.url']).toBeUndefined();
     });
 
     it('the explicit isNodeMasked option wins over one already on the env', () => {
       const attrs = run({ isNodeMasked: () => true, envMasked: () => false });
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.size']).toBe(9);
       expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.url']).toBeUndefined();
     });
 

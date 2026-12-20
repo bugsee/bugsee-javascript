@@ -113,7 +113,7 @@ export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string 
 const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR},${RRWEB_MARKER_SELECTOR}`;
 
 /** Whether the node is masked: a sensitive field (the shared definition), a `[data-bugsee-hidden]` subtree, or
- *  under replay's `.bugsee-block` / `.bugsee-mask` markers.
+ *  under replay's `.bugsee-block` / `.bugsee-mask` markers or rrweb's `.rr-block` / `.rr-mask` classes.
  *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
 export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
   try {

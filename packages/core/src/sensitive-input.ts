@@ -87,6 +87,8 @@ export function isSensitiveInput(node: unknown): boolean {
  * The Bugsee-namespaced opt-in markers an app puts on an element it wants masked (`MASK`) or blocked
  * (`BLOCK`) in the recording. ONE definition: replay masks with them, and anything else that reports
  * identifying data about an element (the LCP image URL) derives from them, so the two cannot drift apart.
+ * (`RRWEB_MARKER_SELECTOR` below mirrors rrweb's own defaults that replay's recorder relies on
+ * (`rr-block` in recorder.ts, rrweb's implicit `rr-mask`); it is NOT consumed by replay, so keep them in step.)
  */
 export const BUGSEE_MASK_SELECTOR = '.bugsee-mask,[data-bugsee-mask]';
 export const BUGSEE_BLOCK_SELECTOR = '.bugsee-block,[data-bugsee-block]';
