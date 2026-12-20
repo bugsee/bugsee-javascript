@@ -8,7 +8,7 @@ Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full archit
 
 ## 2026-12-20 — CSP violations become `csp.violation` breadcrumbs (#494)
 
-`@bugsee/browser` listens to `securitypolicyviolation` (`csp-violation-source.ts`, carrier-shared source `browser-csp-violations`, gated by `captureBreadcrumbs`). The breadcrumb carries `effectiveDirective`, `blockedURI`, `disposition`, `sourceFile:line:col`, `statusCode`; URLs go through `sanitizeLocationUrl` (Firefox/WebKit report the page address as `sourceFile` for inline scripts). The event's `sample` is never read. Dedupe seam for the future ReportingObserver source (#493): `cspViolationKey(detail)` + `CspViolationDeduper` (1 s window). E2E: `csp-violation.browser.e2e.ts` (Chromium/Firefox/WebKit under a strict CSP).
+`@bugsee/browser` listens to `securitypolicyviolation` (`csp-violation-source.ts`, carrier-shared source `browser-csp-violations`, gated by `captureBreadcrumbs`). The breadcrumb carries `effectiveDirective`, `blockedURI`, `disposition`, `sourceFile:line:col`, `statusCode`; URLs go through `sanitizeLocationUrl` (Firefox/WebKit report the page address as `sourceFile` for inline scripts). The event's `sample` is never read. Dedupe seam for the future ReportingObserver source (#493): `cspViolationKey(detail)` + `CspViolationDeduper` (1 s per key on a monotonic clock, 20 violations per 10 s overall). Untrusted (page-dispatched) events and browser-extension violations are ignored. E2E: `csp-violation.browser.e2e.ts` (Chromium/Firefox/WebKit under a strict CSP).
 
 ## 2026-12-18 — replay checkout cadence adapts to snapshot cost (#485)
 

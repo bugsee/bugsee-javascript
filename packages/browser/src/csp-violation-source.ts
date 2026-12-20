@@ -69,6 +69,15 @@ export interface CspViolationDeduper {
 /** Keys remembered at once; the oldest goes first, so a hostile page can not grow the map without bound. */
 const MAX_KEYS = 100;
 
+/**
+ * Milliseconds on a MONOTONIC clock: a wall-clock step backwards would otherwise make every repeat look recent and keep
+ * the rate window shut. Falls back to `Date.now` where `performance` is absent.
+ */
+const monotonicNow = (): number => {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
+};
+
 /** At most this many violations are reported per {@link RATE_WINDOW_MS}, however many distinct keys arrive. */
 const MAX_PER_RATE_WINDOW = 20;
 const RATE_WINDOW_MS = 10_000;
@@ -80,7 +89,7 @@ const RATE_WINDOW_MS = 10_000;
  */
 export function createCspViolationDeduper(
   windowMs = 1000,
-  now: () => number = Date.now,
+  now: () => number = monotonicNow,
 ): CspViolationDeduper {
   const last = new Map<string, number>();
   let rateStart = 0;
@@ -120,6 +129,8 @@ export interface CspViolationEnv {
   target?: CspEventTarget;
 }
 
+/** Extension schemes (Chrome / Firefox / Safari): the extension id would also reveal what the user has installed. */
+const EXTENSION_URL = /^(?:chrome|moz|safari-web|ms-browser)-extension:/i;
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 /** A page script can dispatch its own (untrusted) event: a directive name is short, so clip anything longer. */
 const MAX_DIRECTIVE = 64;
@@ -140,11 +151,17 @@ class CspViolationSourceImpl extends InterceptorBase<{ violation: CspViolationDe
     try {
       // `sample` is deliberately never read.
       const e = event as unknown as Record<string, unknown>;
+      // A page script can dispatch its own event; only the browser's own are violations.
+      if (e.isTrusted === false) return;
+      const blocked = url(e.blockedURI);
+      const file = url(e.sourceFile);
+      // A browser extension's own violation (its injected script blocked by the page's policy) is not the app's.
+      if (EXTENSION_URL.test(blocked) || EXTENSION_URL.test(file)) return;
       this.emit('violation', {
         effectiveDirective: directive(e.effectiveDirective),
-        blockedURI: url(e.blockedURI),
+        blockedURI: blocked,
         disposition: disposition(e.disposition),
-        sourceFile: url(e.sourceFile),
+        sourceFile: file,
         lineNumber: num(e.lineNumber),
         columnNumber: num(e.columnNumber),
         statusCode: num(e.statusCode),

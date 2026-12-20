@@ -144,6 +144,29 @@ describe('createCspViolationSource', () => {
     ]);
   });
 
+  it('ignores an event the page dispatched itself (isTrusted false)', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', { ...EVENT, isTrusted: false });
+    expect(seen).toStrictEqual([]);
+    target.emit('securitypolicyviolation', { ...EVENT, isTrusted: true });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("ignores a browser extension's own violation (blocked target or source)", () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      blockedURI: 'chrome-extension://abcdef/x.js',
+    });
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      sourceFile: 'moz-extension://uuid/inject.js',
+    });
+    expect(seen).toStrictEqual([]);
+  });
+
   it('never reads the sample getter', () => {
     const target = fakeTarget();
     const { seen } = collect(target);
@@ -328,8 +351,39 @@ describe('createCspViolationDeduper', () => {
     expect(d.seen('u22')).toBe(false); // new rate window
   });
 
-  it('defaults to a 1 s window on the wall clock', () => {
-    const now = vi.spyOn(Date, 'now');
+  it('keeps working when the wall clock steps back (the default clock is monotonic)', () => {
+    const wall = vi.spyOn(Date, 'now');
+    const mono = vi.spyOn(performance, 'now');
+    try {
+      wall.mockReturnValue(1e12);
+      mono.mockReturnValue(10);
+      const d = createCspViolationDeduper();
+      expect(d.seen('a')).toBe(false);
+      wall.mockReturnValue(1e12 - 3_600_000); // the wall clock jumps back an hour...
+      mono.mockReturnValue(2010); // ...while 2 s really pass
+      expect(d.seen('a')).toBe(false); // the window is over
+    } finally {
+      wall.mockRestore();
+      mono.mockRestore();
+    }
+  });
+
+  it('falls back to Date.now where performance is absent', () => {
+    vi.stubGlobal('performance', undefined);
+    const wall = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const d = createCspViolationDeduper();
+      expect(d.seen('a')).toBe(false);
+      wall.mockReturnValue(2000);
+      expect(d.seen('a')).toBe(false);
+    } finally {
+      wall.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('defaults to a 1 s window', () => {
+    const now = vi.spyOn(performance, 'now');
     try {
       now.mockReturnValue(5000);
       const d = createCspViolationDeduper();
