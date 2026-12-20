@@ -1110,7 +1110,7 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     a.rec.emit(meta('https://x.test/'));
     a.rec.emit({ type: 2, data: {}, timestamp: 6 } as never);
     expect(a.onOpening).toHaveBeenCalledTimes(1);
-    expect(a.onOpening).toHaveBeenCalledWith(false); // dropped: nothing to read back
+    expect(a.onOpening).toHaveBeenCalledWith(undefined); // dropped: no base to read back
     expect(a.baseAtCall).toEqual([false]);
     a.rec.emit(snap(7)); // the next checkout's base: settled already, not again
     expect(a.onOpening).toHaveBeenCalledTimes(1);
@@ -1155,7 +1155,8 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     expect(b.onOpening).toHaveBeenCalledTimes(1);
     b.provider.stopBlackout();
     b.rec.emit(snap(9));
-    expect(b.onOpening).toHaveBeenCalledTimes(1);
+    // The end of the blackout is a new opening: its base is reported too (a report frozen meanwhile waits for it).
+    expect(b.onOpening.mock.calls).toEqual([[undefined], [9]]);
 
     const gate = createBlackoutState();
     gate.start();
@@ -1166,7 +1167,8 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     const d = setup({ record: vi.fn(() => undefined) });
     d.provider.start(options());
     expect(d.onOpening).toHaveBeenCalledTimes(1);
-    for (const x of [a, b, c, d]) expect(x.baseAtCall).toEqual([false]);
+    for (const x of [a, c, d]) expect(x.baseAtCall).toEqual([false]);
+    expect(b.baseAtCall).toEqual([false, true]);
   });
 
   it('a throwing onOpening never reaches the recording', () => {
@@ -1198,7 +1200,7 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     rec.emit(snap(8)); // rrweb's own later checkout: not a requested opening
     expect(onOpening).toHaveBeenCalledTimes(2);
     expect(baseAtCall).toEqual([true, true]);
-    expect(onOpening.mock.calls).toEqual([[true], [true]]); // captured: a base is in the store
+    expect(onOpening.mock.calls).toEqual([[6], [7]]); // each captured base, by its timestamp
   });
 
   it('a checkout during a blackout settles at once (no snapshot comes from it), and before start does nothing', () => {
@@ -1221,7 +1223,60 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     for (const l of listeners) l(true);
     provider.checkout();
     expect(onOpening).toHaveBeenCalledTimes(2);
-    expect(onOpening).toHaveBeenLastCalledWith(false); // no base from this request
+    expect(onOpening).toHaveBeenLastCalledWith(undefined); // no base from this request
+  });
+
+  it('calls onRebase before a restart (checkout, blackout end), never for a request that records nothing', () => {
+    let active = false;
+    const listeners: ((a: boolean) => void)[] = [];
+    const blackout = {
+      isActive: () => active,
+      onChange: (cb: (a: boolean) => void) => {
+        listeners.push(cb);
+        return () => {};
+      },
+    } as unknown as BlackoutGate;
+    const rec = fakeRecord();
+    const order: string[] = [];
+    const provider = createReplayCaptureProvider({
+      record: Object.assign(
+        vi.fn((o: Parameters<ReplayRecordFn>[0]) => {
+          order.push('record');
+          return rec.record(o);
+        }),
+        {},
+      ) as ReplayRecordFn,
+      masking: resolveReplayMaskingOptions(),
+      blackout,
+      onOpening: (base) => order.push(`opening:${base}`),
+      onRebase: () => {
+        order.push('rebase');
+        throw new Error('host'); // swallowed
+      },
+    });
+    provider.init(fakeInit().init);
+    provider.checkout(); // not started: nothing
+    provider.start(options());
+    rec.emit(snap(6));
+    provider.checkout();
+    rec.emit(snap(7));
+    active = true;
+    for (const l of listeners) l(true);
+    provider.checkout(); // blacked out: settles at once, no rebase
+    active = false;
+    for (const l of listeners) l(false);
+    rec.emit(snap(8));
+    expect(order).toEqual([
+      'record',
+      'opening:6',
+      'rebase',
+      'record',
+      'opening:7',
+      'opening:undefined',
+      'rebase',
+      'record',
+      'opening:8',
+    ]);
   });
 
   it('a dropped opening does not settle the wait when its report restarted the recording: the new session settles it', () => {

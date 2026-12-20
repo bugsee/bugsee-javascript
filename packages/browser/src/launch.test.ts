@@ -4920,6 +4920,7 @@ describe('launch — session replay (lazy)', () => {
       adaptiveCheckout: { maxEveryNms: 60_000 },
       blackout: expect.any(Object),
       onOpening: expect.any(Function),
+      onRebase: expect.any(Function),
       checkoutEveryNms: 30_000,
       streamEncoders: {},
     }); // default 60 s window → 30 s cadence; no caller overrides → replay's own fail-closed defaults apply
@@ -5010,6 +5011,7 @@ describe('launch — session replay (lazy)', () => {
       checkoutEveryNms: 5000,
       blackout: expect.any(Object),
       onOpening: expect.any(Function),
+      onRebase: expect.any(Function),
       streamEncoders: {},
     }); // options forwarded
   });
@@ -5038,6 +5040,7 @@ describe('launch — session replay (lazy)', () => {
       adaptiveCheckout: { maxEveryNms: 60_000 },
       blackout: expect.any(Object),
       onOpening: expect.any(Function),
+      onRebase: expect.any(Function),
       checkoutEveryNms: 30_000,
       streamEncoders: {},
     }); // no options object

@@ -34,7 +34,10 @@ The vendored recorder rebuilt from fork `main` at `69ba35c0` (P18 to P28, fork P
   FullSnapshot; the span since the request stays as the fallback for a bundle without it.
 - A report frozen while the recorder restarts after a byte-cap reset (a sliced snapshot, up to 2 s) now waits for the new
   base on the 3 s snapshot bound and reads it back from that base on (the window already holds what came before), as at a
-  cold start. `checkout()` re-arms the provider's `onOpening` (at once during a blackout); each restart gets a fresh bound.
+  cold start. The provider calls `onRebase` before every restart (a checkout, the end of a blackout) and `onOpening(base)`
+  with the captured FullSnapshot's timestamp; the read-back starts at that very entry, so a base the store did not keep, or
+  a restart that ended without one, reads nothing back (an older base would be a duplicate). Each restart gets a fresh
+  bound.
 - A dropped opening snapshot settles the wait only if its session is still the current one (a host `onError` may have
   restarted the recording; the new session's snapshot settles it then).
 - SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:

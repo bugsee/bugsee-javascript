@@ -154,11 +154,17 @@ export interface ReplayCaptureProviderOptions {
    * Called ONCE per opening: when the first recording's opening FullSnapshot has been captured (it is in the store when this runs),
    * or when none will be: the recorder never started (a blackout already in force, `record()` gave no handle) or its first
    * recording ended before its snapshot was captured (a blackout, stop). Each `checkout()` is a new opening and calls it again
-   * once its snapshot is captured or will not come (a blackout: at once). `captured` says which: true only when that
-   * FullSnapshot is in the store. With `sliceSnapshot` the snapshot comes in a later task than `record()`
+   * once its snapshot is captured or will not come (a blackout: at once), and so does the end of a blackout. `base` is the
+   * captured FullSnapshot's timestamp (the entry's, so a reader can find that very entry and tell whether the store kept it),
+   * `undefined` when none was captured. With `sliceSnapshot` the snapshot comes in a later task than `record()`
    * (up to `maxDurationMs`, 2 s), so "the recorder exists" no longer means "its base is in the store". A throw is swallowed.
    */
-  onOpening?: (captured: boolean) => void;
+  onOpening?: (base: number | undefined) => void;
+  /**
+   * Called right before the recorder restarts (a `checkout()`, the end of a blackout): until `onOpening` follows, the store
+   * holds no base of the new recording. A throw is swallowed.
+   */
+  onRebase?: () => void;
 }
 
 /** A capture provider that also exposes blackout controls (wired to the client `startBlackout`). */
@@ -255,8 +261,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   #probePatches: ((done: () => void) => () => void) | undefined;
   /** The cancel of a probe waiting for its recording's `load`. */
   #cancelProbe: (() => void) | undefined;
-  #onOpening: ((captured: boolean) => void) | undefined;
-  readonly #onOpeningCb: ((captured: boolean) => void) | undefined;
+  #onOpening: ((base: number | undefined) => void) | undefined;
+  readonly #onOpeningCb: ((base: number | undefined) => void) | undefined;
+  readonly #onRebase: (() => void) | undefined;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -273,14 +280,24 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#probePatches = options.probePatches;
     this.#onOpening = options.onOpening;
     this.#onOpeningCb = options.onOpening;
+    this.#onRebase = options.onRebase;
+  }
+
+  /** A new recording is about to open: tell the caller, whose store holds no base of it until `#opened`. */
+  #rebase(): void {
+    try {
+      this.#onRebase?.();
+    } catch {
+      /* the caller's business, never the recording's */
+    }
   }
 
   /** The opening is settled (captured, or never coming): tell the caller once. */
-  #opened(captured = false): void {
+  #opened(base?: number): void {
     const cb = this.#onOpening;
     this.#onOpening = undefined;
     try {
-      cb?.(captured);
+      cb?.(base);
     } catch {
       /* the caller's business, never the recording's */
     }
@@ -414,7 +431,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
               return;
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
-            if (safe.type === 2) this.#opened(true);
+            if (safe.type === 2) this.#opened(safe.timestamp);
             if (adaptive !== undefined) {
               this.#adapt(adaptive, safe, received);
             }
@@ -593,6 +610,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       this.#opened(); // nothing is recorded until the blackout ends: no base comes from this request
       return;
     }
+    this.#rebase();
     this.#halt();
     this.#begin();
   }
@@ -607,6 +625,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
         this.#mark(false); // before the restarted recorder's fresh Meta + FullSnapshot
       }
       this.#markedStart = false;
+      this.#onOpening = this.#onOpeningCb; // a new opening, as for checkout()
+      this.#rebase();
       this.#begin(); // a restarted recorder opens with a fresh full snapshot
     }
   }

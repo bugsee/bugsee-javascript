@@ -55,7 +55,9 @@ export interface RegisterReplayOptions extends ReplayMaskingOptions {
   /** The client's blackout gate (`client.getService(BlackoutToken)`): the recorder pauses/resumes with it. */
   blackout?: BlackoutGate;
   /** Called once the recorder's opening FullSnapshot is in the store, or once none will be (see `ReplayCaptureProviderOptions`). */
-  onOpening?: (captured: boolean) => void;
+  onOpening?: (base: number | undefined) => void;
+  /** Called right before the recorder restarts (see `ReplayCaptureProviderOptions.onRebase`). */
+  onRebase?: () => void;
 }
 
 /**
@@ -104,6 +106,7 @@ export function registerReplay(
     ...(options.blackout !== undefined ? { blackout: options.blackout } : {}),
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
     ...(options.onOpening !== undefined ? { onOpening: options.onOpening } : {}),
+    ...(options.onRebase !== undefined ? { onRebase: options.onRebase } : {}),
     // rrweb's patches on methods the application calls are on its stack: registered as the SDK's own once recording runs.
     probePatches: (done) => probeRecorderPatches(undefined, undefined, done),
   });

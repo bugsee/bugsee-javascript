@@ -1308,11 +1308,20 @@ async function buildLaunch(
   // Whether the last settle brought a base into the store: only then is there something the frozen window lacks. A settle
   // without one (a blackout, stop, a dropped snapshot, a failed chunk) reads nothing back: the store's older replay, if
   // any, is already in the window.
-  let replayLanded = false;
-  const settleReplay = (captured = false): void => {
+  let replayLandedAt: number | undefined;
+  const settleReplay = (base?: number): void => {
     replaySettled = true;
-    replayLanded = captured;
+    replayLandedAt = base;
     endReplayWait();
+  };
+  // The recorder restarts (a byte-cap reset, the disk-pressure checkout, a host's `onReplayRestart`, the end of a blackout):
+  // its store holds no base of the new recording until the new (sliced) snapshot lands, so a report frozen meanwhile waits
+  // for it, on a fresh bound, and reads it back, as at a cold start. The reset gate's back-off bounds how often a restart can
+  // cost a report a wait.
+  const rebaseReplay = (): void => {
+    replaySettled = false;
+    replayGaveUp = false;
+    replayLandedAt = undefined;
   };
 
   // The streaming counterpart of `fileEncoders`: the replay registers its entry-by-entry encoder here, and the client reads
@@ -1330,19 +1339,24 @@ async function buildLaunch(
           return [];
         }
         await armReplayWait();
-        if (!replaySettled || !replayLanded) {
+        const landedAt = replayLandedAt;
+        if (!replaySettled || landedAt === undefined) {
           return [];
         }
         // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest), and only from
-        // the newest base on. That base was captured after the freeze (the wait was unsettled then), so nothing from it on is in
-        // the window; what came before it is, after a restart (a byte-cap reset) or not at all, at a cold start.
+        // the base that settled the wait on. It was captured after the freeze (the wait was unsettled then), so nothing from it
+        // on is in the window; what came before it is (after a restart) or there is nothing before it (a cold start). Found by
+        // its timestamp: if the store did not keep it, nothing is read back (an older base would be a duplicate).
         const entries: CaptureDataEntry[] = [];
-        let base = 0;
+        let base = -1;
         for await (const entry of createCaptureExporter(captureStore, undefined, (error) =>
           reportGuarded(options.onError, error),
         ).stream()) {
           if (entry.type === 'replay') {
-            if ((entry.data as { type?: unknown } | null)?.type === 2) {
+            if (
+              entry.timestamp === landedAt &&
+              (entry.data as { type?: unknown } | null)?.type === 2
+            ) {
               const before = entries[entries.length - 1];
               // Its Meta comes right before it (the fork emits nothing between them).
               base =
@@ -1353,7 +1367,7 @@ async function buildLaunch(
             entries.push(entry);
           }
         }
-        return entries.slice(base);
+        return base === -1 ? [] : entries.slice(base);
       }
     : undefined;
   const reportSources: ReportSnapshotSource[] = [
@@ -1716,7 +1730,8 @@ async function buildLaunch(
             // stored them): a window frozen from then on holds them, so a held report must stop reading them back this very
             // tick. The snapshot is sliced (`sliceSnapshot`), so it may come tasks after registerReplay returns; it also
             // runs when no snapshot will come (a blackout, stop). The wait's own bound still caps a held report.
-            onOpening: (captured) => settleReplay(captured),
+            onOpening: (base) => settleReplay(base),
+            onRebase: rebaseReplay,
           });
           if (recorder === undefined) {
             settleReplay(); // a DOM-less host: nothing will record
@@ -1726,14 +1741,7 @@ async function buildLaunch(
             // The chunk is in: a report already waiting now waits for the (sliced) opening snapshot on its own bound.
             replayWaitMs = REPLAY_SNAPSHOT_WAIT_MAX_MS;
             replayWait?.rearm(REPLAY_SNAPSHOT_WAIT_MAX_MS);
-            // A restart after a byte-cap reset (or the host's): the store holds no base until the new (sliced) snapshot lands, so a
-            // report frozen meanwhile waits for it, on a fresh bound, and reads it back, as at a cold start. The reset gate's
-            // back-off bounds how often that can cost a report a wait. `onOpening` settles it again (the provider re-arms it).
-            restartReplay = (): void => {
-              replaySettled = false;
-              replayGaveUp = false;
-              recorder.checkout();
-            };
+            restartReplay = (): void => recorder.checkout(); // the provider calls `onRebase`, then `onOpening`
             captureState?.setVisualCapture(true);
             // Replay stops being persisted under pressure (the window stays in memory), so the durable stream has a
             // gap of incremental events. When persistence resumes, restart the recorder: the resumed tail then begins
