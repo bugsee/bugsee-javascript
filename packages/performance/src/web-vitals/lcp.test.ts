@@ -178,7 +178,7 @@ describe('onLCP attribution', () => {
     const env = makeEnv(Ctor, win, doc, opts.nav);
     const base = env.performance as { getEntriesByType(t: string): PerformanceEntryLike[] };
     env.performance = {
-      now: () => 0,
+      now: () => 1e6,
       getEntriesByType: (t) =>
         t === 'resource'
           ? (opts.resources ?? []).map(
@@ -346,6 +346,50 @@ describe('onLCP attribution', () => {
       resourceLoadDuration: 350,
       elementRenderDelay: 500,
     });
+  });
+
+  it('measures load delay from requestStart (not startTime) when the resource has one', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(1000, { url }),
+      nav: { responseStart: 200 },
+      resources: [{ name: url, startTime: 250, requestStart: 400, responseEnd: 800 }],
+    });
+    expect(r?.attribution).toMatchObject({
+      resourceLoadDelay: 200,
+      resourceLoadDuration: 400,
+      elementRenderDelay: 200,
+    });
+  });
+
+  it('matches the resource entry by the RAW url (the sanitized one differs when a secret is present)', () => {
+    const url = 'https://cdn.example.com/hero.jpg?token=abc123secret';
+    const [r] = run({
+      entry: lcp(1000, { url }),
+      nav: { responseStart: 200 },
+      resources: [{ name: url, startTime: 350, responseEnd: 800 }],
+    });
+    expect(r?.attribution?.url).not.toContain('abc123secret');
+    expect(r?.attribution).toMatchObject({ resourceLoadDelay: 150, resourceLoadDuration: 450 });
+  });
+
+  it('the LAST candidate wins: attribution (element, url, parts) follows the final entry', () => {
+    const { Ctor, instances } = fakeLcpObserver();
+    const win = fakeTarget();
+    const env = makeEnv(Ctor, win, fakeTarget({ visibilityState: 'visible' }));
+    env.describeNode = (n) => (n as { l: string }).l;
+    const got: (LcpAttribution | undefined)[] = [];
+    onLCP(env, (_m, a) => got.push(a));
+    instances[0]?.emit([lcp(100, { element: { l: 'h1' }, size: 1 })]);
+    instances[0]?.emit([lcp(300, { element: { l: 'img#big' }, size: 9 })]); // a LATER batch
+    win.emit('click', { isTrusted: true });
+    expect(got.at(-1)).toMatchObject({ element: 'img#big', size: 9 });
+  });
+
+  it('reports no sub-parts for an invalid responseStart (0, or not yet elapsed), like onTTFB', () => {
+    expect(run({ entry: lcp(700), nav: { responseStart: 0 } })[0]?.attribution).toEqual({});
+    expect(run({ entry: lcp(700), nav: { responseStart: 2e6 } })[0]?.attribution).toEqual({});
+    expect(run({ entry: lcp(700), nav: {} })[0]?.attribution).toEqual({});
   });
 
   it('reports no sub-parts without navigation timing, and still reports the value', () => {

@@ -331,10 +331,8 @@ describe('onCLS attribution', () => {
     });
     const notArray = run([shiftWith(7, 0.2, 'nope' as never)], label);
     expect(notArray?.attribution?.largestShiftSources).toEqual([]);
-    const calls: unknown[] = [];
     const noDescriber = run([shiftWith(7, 0.2, [src({ l: 'a' })])]);
     expect(noDescriber?.attribution?.largestShiftSources).toEqual([]);
-    expect(calls).toEqual([]);
   });
 
   it('does not attribute shifts that followed recent input', () => {

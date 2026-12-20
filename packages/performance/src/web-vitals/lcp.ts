@@ -43,6 +43,7 @@ interface LcpEntryLike extends PerformanceEntryLike {
 }
 
 interface ResourceEntryLike extends PerformanceEntryLike {
+  readonly requestStart?: number;
   readonly responseEnd?: number;
 }
 
@@ -72,7 +73,10 @@ function attribute(
   if (typeof entry.size === 'number' && entry.size >= 0) out.size = entry.size;
 
   const navResponseStart = getNavigationEntry(env)?.responseStart;
-  if (typeof navResponseStart !== 'number') return out; // no navigation timing → no honest sub-parts
+  // Same validity rule as onTTFB (responseStart 0 / not-yet-elapsed is not a measurement): else no sub-parts.
+  const now = env.performance?.now() ?? 0;
+  if (typeof navResponseStart !== 'number' || navResponseStart <= 0 || navResponseStart >= now)
+    return out;
   // The web-vitals attribution algorithm: each boundary is clamped to be >= the previous one.
   const ttfb = MathMax(navResponseStart - activationStart, 0);
   const resource =
@@ -83,7 +87,9 @@ function attribute(
         );
   const loadStart = MathMax(
     ttfb,
-    resource !== undefined ? MathMax(resource.startTime - activationStart, 0) : 0,
+    resource !== undefined
+      ? MathMax((resource.requestStart || resource.startTime) - activationStart, 0)
+      : 0,
   );
   const responseEnd = MathMax(
     loadStart,
