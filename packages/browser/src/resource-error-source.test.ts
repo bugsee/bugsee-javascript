@@ -736,6 +736,23 @@ describe('resource error source: web fonts (#505)', () => {
     ]);
   });
 
+  it('faces of one family differing by weight or style are separate failures', () => {
+    const { events, fire } = fontSetup();
+    fire([
+      { family: 'Inter', weight: '400' },
+      { family: 'Inter', weight: '700' },
+      { family: 'Inter', weight: '700', style: 'italic' },
+    ]);
+    const details = events
+      .filter(([s]) => s === 'error')
+      .map(([, e]) => (e.custom as { error: string }).error);
+    expect(details).toEqual([
+      'FontFace "Inter" style=normal weight=400',
+      'FontFace "Inter" style=normal weight=700',
+      'FontFace "Inter" style=italic weight=700',
+    ]);
+  });
+
   it('treats 400 as a failure and 399 as not', () => {
     const at = (status: number) => {
       const { events, fire } = fontSetup({
