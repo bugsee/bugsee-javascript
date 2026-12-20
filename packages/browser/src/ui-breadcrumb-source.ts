@@ -8,8 +8,8 @@ import {
   InterceptorBase,
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
-import { MathMin, NumberIsFinite, ObjectKeys } from '@bugsee/util';
-import { hostGlobal } from './host-global';
+import { MathMin, NumberIsFinite, ObjectAssign, ObjectKeys } from '@bugsee/util';
+import { hostGlobal, hostRead } from './host-global';
 import { describeTarget } from './input-source';
 
 // Browser UI-BREADCRUMB SOURCE — the DOM analog of Android's gesture-to-breadcrumb producer
@@ -37,8 +37,9 @@ import { describeTarget } from './input-source';
 // `client.event()`/`client.trace()`. Do not "fix" this to something else.
 //
 // Android also stamps `displayId` and (for scrolls) `direction`; a browser has neither, so `data` holds
-// only the three `view.*` keys, each omitted when the descriptor does not carry it — exactly the
-// null-checked `setData` calls Android makes.
+// the three `view.*` keys (each omitted when the descriptor does not carry it — exactly the
+// null-checked `setData` calls Android makes) plus, for the signals that have one, `validity` (ui.invalid:
+// the true ValidityState flag names), `action` (ui.dialog: close|cancel) or `state` (ui.popover: open|closed).
 //
 // PII discipline: the target descriptor is `describeTarget` (`input-source.ts`) — the ONE PII-safe
 // descriptor, which collapses anything the SHARED `isSensitiveInput` definition matches, or anything
@@ -67,6 +68,11 @@ export interface UiBreadcrumbEnv {
   target?: UiEventTarget;
   /** Elements (or subtrees) the app marked hidden. Default `[data-bugsee-hidden]`. */
   maskSelector?: string;
+  /**
+   * Which optional DOM features exist. Each default is detected off the host global (`HTMLDialogElement`
+   * / `HTMLElement.prototype.popover`); the listeners for an absent feature are never attached.
+   */
+  supports?: { dialog?: boolean; popover?: boolean };
   /** Wall-clock reading; default `Date.now`. */
   now?: () => number;
   /** The `Event.timeStamp` epoch anchor; default `performance.timeOrigin` (absent → `now()` is used). */
@@ -86,7 +92,35 @@ const SIGNALS = {
   change: 'ui.change',
   submit: 'ui.submit',
   focusin: 'ui.focus',
+  invalid: 'ui.invalid',
 } as const;
+
+// Feature-gated signals (self-skipped where the platform lacks them). `invalid`, `close`, `cancel` and
+// `toggle` do not bubble, which is why every listener here is capture-phase.
+//  - `close`/`cancel` also fire on non-dialogs (`cancel` on `<input type=file>`), so the handler filters
+//    on the target being a `<dialog>`.
+//  - `toggle` also fires on `<details>`, so the handler filters on the `popover` attribute. We observe
+//    the settled `toggle`, not the cancelable `beforetoggle`, so one transition yields one breadcrumb.
+const DIALOG_SIGNALS = { close: 'ui.dialog', cancel: 'ui.dialog' } as const;
+const POPOVER_SIGNALS = { toggle: 'ui.popover' } as const;
+type DomSignal = keyof typeof SIGNALS | keyof typeof DIALOG_SIGNALS | keyof typeof POPOVER_SIGNALS;
+
+const INVALID_DEDUPE_MS = 1_000;
+
+// The `ValidityState` flags (never `validationMessage`, which an app can set to echo the input, and
+// never the value). `valid` is the absence of every other flag, so it is not listed.
+const VALIDITY_FLAGS = [
+  'valueMissing',
+  'typeMismatch',
+  'patternMismatch',
+  'tooLong',
+  'tooShort',
+  'rangeUnderflow',
+  'rangeOverflow',
+  'stepMismatch',
+  'badInput',
+  'customError',
+] as const;
 
 // Capture phase so we observe before the app's bubbling handlers; passive so the browser knows we never
 // preventDefault. We never call stopPropagation/preventDefault — the event reaches the app untouched.
@@ -104,19 +138,66 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
   // event, an instrumented DOM target, or an invalid app-supplied maskSelector (Element.closest throws)
   // can NEVER propagate out of the capture-phase listener into the app's own dispatch. A build throw
   // drops the whole breadcrumb — fail-safe, never a partial/unmasked leak.
-  readonly #handlers: Record<keyof typeof SIGNALS, (event: Event) => void>;
+  readonly #handlers: Partial<Record<DomSignal, (event: Event) => void>> = {};
 
-  constructor(target: UiEventTarget | undefined, mask: string, now: () => number, origin?: number) {
+  // `invalid` also fires when the APP calls `checkValidity()`/`reportValidity()` (e.g. validate-as-you-type),
+  // which would flood the bounded breadcrumb buffer with one crumb per field per keystroke; the same
+  // element is therefore reported at most once per INVALID_DEDUPE_MS.
+  readonly #lastInvalid = new WeakMap<object, number>();
+
+  #invalidNotRepeated(node: unknown): boolean {
+    if (typeof node !== 'object' || node === null) return true;
+    const now = this.#now();
+    const last = this.#lastInvalid.get(node);
+    if (last !== undefined && now - last < INVALID_DEDUPE_MS) return false;
+    this.#lastInvalid.set(node, now);
+    return true;
+  }
+
+  constructor(
+    target: UiEventTarget | undefined,
+    mask: string,
+    now: () => number,
+    origin?: number,
+    supports: { dialog?: boolean; popover?: boolean } = {},
+  ) {
     super();
     this.#target = target;
     this.#mask = mask;
     this.#now = now;
     this.#timeOrigin = origin;
-    this.#handlers = {
-      change: this.#dispatch('change'),
-      submit: this.#dispatch('submit'),
-      focusin: this.#dispatch('focusin'),
-    };
+    const handlers = this.#handlers;
+    handlers.change = this.#dispatch(SIGNALS.change);
+    handlers.submit = this.#dispatch(SIGNALS.submit);
+    handlers.focusin = this.#dispatch(SIGNALS.focusin);
+    handlers.invalid = this.#dispatch(
+      SIGNALS.invalid,
+      (e) => {
+        const validity = (e.target as { validity?: Record<string, unknown> } | null)?.validity;
+        const failed = VALIDITY_FLAGS.filter((flag) => validity?.[flag] === true);
+        return failed.length > 0 ? { validity: failed } : {};
+      },
+      (e) => this.#invalidNotRepeated(e.target),
+    );
+    if (supports.dialog === true) {
+      for (const type of ObjectKeys(DIALOG_SIGNALS) as (keyof typeof DIALOG_SIGNALS)[]) {
+        handlers[type] = this.#dispatch(
+          DIALOG_SIGNALS[type],
+          () => ({ action: type }),
+          (e) => tagOf(e.target) === 'dialog',
+        );
+      }
+    }
+    if (supports.popover === true) {
+      handlers.toggle = this.#dispatch(
+        POPOVER_SIGNALS.toggle,
+        (e) => {
+          const state = (e as { newState?: unknown }).newState;
+          return state === 'open' || state === 'closed' ? { state } : {};
+        },
+        (e) => hasPopoverAttribute(e.target),
+      );
+    }
   }
 
   /**
@@ -151,7 +232,11 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
     return MathMin(origin + (stamp as number), now);
   }
 
-  #build(event: Event, signal: keyof typeof SIGNALS): BreadcrumbInput | undefined {
+  #build(
+    event: Event,
+    category: string,
+    extra?: (event: Event) => Record<string, unknown>,
+  ): BreadcrumbInput | undefined {
     const desc = describeTarget(event.target, this.#mask);
     // THE SECURE-FIELD EXCLUSION (the same call `input-source.ts` makes for a keystroke).
     //
@@ -161,7 +246,7 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
     // focus/change pairs on one masked field is itself a side channel — it counts retries, and pairs
     // with the network trail to say which submission was the failed one. `masked` already means "we
     // may report nothing about this element", so the breadcrumb is dropped OUTRIGHT rather than
-    // emitted with a tag-only descriptor. Applied to all three signals, not just focus: `change` on a
+    // emitted with a tag-only descriptor. Applied to every signal (change/submit/focus/invalid/dialog/popover), not just focus: `change` on a
     // masked field leaks the same rhythm, and `submit` reaches here masked only when the app put the
     // whole form under its mask selector — i.e. explicitly asked for exactly this.
     //
@@ -174,9 +259,10 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
     if (desc.id !== undefined) data['view.id'] = desc.id;
     if (desc.class !== undefined) data['view.class'] = desc.class;
     if (desc.tag !== undefined) data['view.tag'] = desc.tag;
+    if (extra !== undefined) ObjectAssign(data, extra(event));
     return {
       type: 'user', // Android's literal `entry.type = "user"` — user-ORIGINATED, not the `user.*` stream
-      category: SIGNALS[signal],
+      category,
       level: 'info',
       timestamp: this.#eventTime(event),
       // Omitted rather than sent empty when the target is not an element (nothing describable), the way
@@ -185,10 +271,15 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
     };
   }
 
-  #dispatch(signal: keyof typeof SIGNALS): (event: Event) => void {
+  #dispatch(
+    category: string,
+    extra?: (event: Event) => Record<string, unknown>,
+    accepts?: (event: Event) => boolean,
+  ): (event: Event) => void {
     return (event) => {
       try {
-        const crumb = this.#build(event, signal);
+        if (accepts !== undefined && !accepts(event)) return;
+        const crumb = this.#build(event, category, extra);
         if (crumb !== undefined) this.emit('breadcrumb', crumb);
       } catch {
         // Observe-only: a throwing event/target/selector must never disrupt the application.
@@ -197,16 +288,47 @@ class UiBreadcrumbSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInp
   }
 
   protected onActivate(): void {
-    for (const type of ObjectKeys(SIGNALS) as (keyof typeof SIGNALS)[]) {
-      this.#target?.addEventListener(type, this.#handlers[type], ADD_OPTIONS);
+    for (const type of ObjectKeys(this.#handlers) as DomSignal[]) {
+      this.#target?.addEventListener(type, this.#handlers[type] as (e: Event) => void, ADD_OPTIONS);
     }
   }
 
   protected override onDeactivate(): void {
-    for (const type of ObjectKeys(SIGNALS) as (keyof typeof SIGNALS)[]) {
-      this.#target?.removeEventListener(type, this.#handlers[type], REMOVE_OPTIONS);
+    for (const type of ObjectKeys(this.#handlers) as DomSignal[]) {
+      this.#target?.removeEventListener(
+        type,
+        this.#handlers[type] as (e: Event) => void,
+        REMOVE_OPTIONS,
+      );
     }
   }
+}
+
+function tagOf(node: unknown): string | undefined {
+  const tag = (node as { tagName?: unknown } | null)?.tagName;
+  return typeof tag === 'string' ? tag.toLowerCase() : undefined;
+}
+
+// `popover` is an enumerated attribute whose mere presence marks a popover (`<details>` has none).
+function hasPopoverAttribute(node: unknown): boolean {
+  const has = (node as { hasAttribute?: (name: string) => boolean } | null)?.hasAttribute;
+  return typeof has === 'function' && has.call(node, 'popover') === true;
+}
+
+// Feature detection off the host global; a throwing/absent global just means unsupported.
+function detectSupport(): { dialog: boolean; popover: boolean } {
+  return {
+    dialog:
+      hostRead(
+        () =>
+          typeof (globalThis as { HTMLDialogElement?: unknown }).HTMLDialogElement === 'function',
+      ) === true,
+    popover:
+      hostRead(
+        () =>
+          'popover' in (globalThis as { HTMLElement: { prototype: object } }).HTMLElement.prototype,
+      ) === true,
+  };
 }
 
 // `performance.timeOrigin` off the host global; a throwing/absent `performance` just means no origin.
@@ -228,6 +350,7 @@ export function createUiBreadcrumbSource(
     env.maskSelector ?? '[data-bugsee-hidden]',
     env.now ?? Date.now,
     origin,
+    { ...detectSupport(), ...env.supports },
   );
 }
 
@@ -238,7 +361,7 @@ export function createUiBreadcrumbSource(
  * GATED TWICE, by two different options:
  *  - `captureInteractions` gates this PROVIDER (`controllingOption`): turning it off keeps meaning "the SDK
  *    does not watch what I click and type", whatever stream the observation lands on. A user who set
- *    `captureInteractions: false` gets no change/submit/focus record.
+ *    `captureInteractions: false` gets no change/submit/focus/invalid/dialog/popover record.
  *  - `captureBreadcrumbs` (Android `Options.CaptureBreadcrumbs`) gates the SINK: every breadcrumb enters
  *    through `client.addBreadcrumb`, which drops it when that option is off. That switch is applied by the
  *    client rather than by this provider because it covers the application's own `addBreadcrumb` calls as
