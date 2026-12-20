@@ -490,6 +490,27 @@ describe('wirePerformance', () => {
       });
     });
 
+    it('the explicit describeNode option wins over one already on the env', () => {
+      const { client, perf } = fakeClient();
+      const v = vitalsEnv();
+      v.env.describeNode = () => 'from-env';
+      wirePerformance(base({ client, env: v.env, describeNode: () => 'from-option' }));
+      v.emit('largest-contentful-paint', [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 10,
+          duration: 0,
+          element: {},
+        },
+      ]);
+      const txn = perf()?.getActiveSpan() as Transaction;
+      v.hide();
+      expect(serializeTransaction(txn).attributes).toMatchObject({
+        'web_vital.lcp.element': 'from-option',
+      });
+    });
+
     it('without a describer no element is ever named (the SDK never describes a node on its own)', () => {
       const attrs = run();
       expect(attrs).not.toHaveProperty('web_vital.lcp.element');

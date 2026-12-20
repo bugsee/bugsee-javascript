@@ -56,10 +56,12 @@ function describeSources(env: WebVitalsEnv, shift: LayoutShiftLike): string[] {
   const ranked = sources
     .filter((s) => s?.node != null)
     .map((s) => ({ node: s.node, size: MathMax(area(s.previousRect), area(s.currentRect)) }))
-    .sort((a, b) => b.size - a.size)
-    .slice(0, MAX_CLS_SOURCES);
+    .sort((a, b) => b.size - a.size);
   const labels: string[] = [];
+  // Label in rank order and stop at the cap: a source that cannot be labelled (a Text node, a masked-away
+  // empty label) must not use up one of the slots.
   for (const { node } of ranked) {
+    if (labels.length >= MAX_CLS_SOURCES) break;
     try {
       const label = env.describeNode(node);
       if (typeof label === 'string' && label !== '') labels.push(label.slice(0, MAX_LABEL_LENGTH));

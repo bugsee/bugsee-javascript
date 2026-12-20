@@ -303,6 +303,17 @@ describe('onCLS attribution', () => {
     expect(r?.metric.value).toBeCloseTo(0.2);
   });
 
+  it('a source that cannot be labelled does not use up one of the capped slots', () => {
+    const unlabellable = Array.from({ length: 5 }, (_, i) =>
+      src({ l: '' }, rect(1, 1), rect(100 + i, 1)),
+    ); // largest areas, but no label (e.g. a Text node)
+    const real = Array.from({ length: 5 }, (_, i) =>
+      src({ l: `n${i}` }, rect(1, 1), rect(i + 1, 1)),
+    );
+    const r = run([shiftWith(0, 0.2, [...unlabellable, ...real])], label);
+    expect(r?.attribution?.largestShiftSources).toEqual(['n4', 'n3', 'n2', 'n1', 'n0']);
+  });
+
   it('caps a very long label', () => {
     const r = run([shiftWith(0, 0.2, [src({})])], () => 'z'.repeat(2000));
     expect(r?.attribution?.largestShiftSources?.[0]).toHaveLength(512);

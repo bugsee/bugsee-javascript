@@ -328,8 +328,43 @@ describe('onLCP attribution', () => {
     expect(r?.attribution).toMatchObject({
       timeToFirstByte: 300,
       resourceLoadDelay: 0,
-      resourceLoadDuration: 400,
+      resourceLoadDuration: 200, // capped at the LCP value: the download continued after the render
       elementRenderDelay: 0,
+    });
+    const a = r?.attribution;
+    expect(
+      (a?.timeToFirstByte ?? 0) +
+        (a?.resourceLoadDelay ?? 0) +
+        (a?.resourceLoadDuration ?? 0) +
+        (a?.elementRenderDelay ?? 0),
+    ).toBe(500); // the parts always add up to the LCP value
+  });
+
+  it('caps ttfb at the LCP value', () => {
+    const [r] = run({ entry: lcp(100), nav: { responseStart: 300 } });
+    expect(r?.attribution).toMatchObject({
+      timeToFirstByte: 100,
+      resourceLoadDelay: 0,
+      resourceLoadDuration: 0,
+      elementRenderDelay: 0,
+    });
+  });
+
+  it('uses the LAST request of the url that began before the render, ignoring a later refetch', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(1000, { url }),
+      nav: { responseStart: 100 },
+      resources: [
+        { name: url, startTime: 150, responseEnd: 300 }, // preload
+        { name: url, startTime: 400, responseEnd: 700 }, // the request that fed the render
+        { name: url, startTime: 1500, responseEnd: 1600 }, // refetch AFTER the render
+      ],
+    });
+    expect(r?.attribution).toMatchObject({
+      resourceLoadDelay: 300,
+      resourceLoadDuration: 300,
+      elementRenderDelay: 300,
     });
   });
 
@@ -388,6 +423,7 @@ describe('onLCP attribution', () => {
 
   it('reports no sub-parts for an invalid responseStart (0, or not yet elapsed), like onTTFB', () => {
     expect(run({ entry: lcp(700), nav: { responseStart: 0 } })[0]?.attribution).toEqual({});
+    expect(run({ entry: lcp(700), nav: { responseStart: 1e6 } })[0]?.attribution).toEqual({}); // == now
     expect(run({ entry: lcp(700), nav: { responseStart: 2e6 } })[0]?.attribution).toEqual({});
     expect(run({ entry: lcp(700), nav: {} })[0]?.attribution).toEqual({});
   });

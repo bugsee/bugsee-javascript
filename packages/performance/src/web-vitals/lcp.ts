@@ -1,5 +1,5 @@
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathMax } from '@bugsee/util';
+import { MathMax, MathMin } from '@bugsee/util';
 import type { PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getActivationStart, getNavigationEntry, getNavigationType } from './navigation';
@@ -77,31 +77,41 @@ function attribute(
   const now = env.performance?.now() ?? 0;
   if (typeof navResponseStart !== 'number' || navResponseStart <= 0 || navResponseStart >= now)
     return out;
-  // The web-vitals attribution algorithm: each boundary is clamped to be >= the previous one.
-  const ttfb = MathMax(navResponseStart - activationStart, 0);
-  const resource =
-    url === undefined
-      ? undefined
-      : (env.performance?.getEntriesByType('resource') as ResourceEntryLike[] | undefined)?.find(
-          (r) => r.name === url,
-        );
-  const loadStart = MathMax(
-    ttfb,
-    resource !== undefined
-      ? MathMax((resource.requestStart || resource.startTime) - activationStart, 0)
-      : 0,
+  // The web-vitals attribution algorithm: every boundary is clamped to be >= the previous one and <= the LCP
+  // value (a resource can keep downloading after the element rendered), so the four parts add up to it.
+  const value = MathMax(entry.startTime - activationStart, 0);
+  const ttfb = MathMin(MathMax(navResponseStart - activationStart, 0), value);
+  let resource: ResourceEntryLike | undefined;
+  if (url !== undefined) {
+    // The LAST request for this url that began no later than the render (a preload + refetch, or a reload of
+    // the same url after LCP, must not be picked).
+    const all = env.performance?.getEntriesByType('resource') as ResourceEntryLike[] | undefined;
+    for (const r of all ?? []) {
+      if (r.name === url && r.startTime <= entry.startTime) resource = r;
+    }
+  }
+  const loadStart = MathMin(
+    value,
+    MathMax(
+      ttfb,
+      resource !== undefined
+        ? MathMax((resource.requestStart || resource.startTime) - activationStart, 0)
+        : 0,
+    ),
   );
-  const responseEnd = MathMax(
-    loadStart,
-    resource !== undefined && typeof resource.responseEnd === 'number'
-      ? resource.responseEnd - activationStart
-      : 0,
+  const responseEnd = MathMin(
+    value,
+    MathMax(
+      loadStart,
+      resource !== undefined && typeof resource.responseEnd === 'number'
+        ? resource.responseEnd - activationStart
+        : 0,
+    ),
   );
-  const renderTime = MathMax(responseEnd, entry.startTime - activationStart);
   out.timeToFirstByte = ttfb;
   out.resourceLoadDelay = loadStart - ttfb;
   out.resourceLoadDuration = responseEnd - loadStart;
-  out.elementRenderDelay = renderTime - responseEnd;
+  out.elementRenderDelay = value - responseEnd;
   return out;
 }
 
