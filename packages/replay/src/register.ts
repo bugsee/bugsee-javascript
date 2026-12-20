@@ -55,7 +55,7 @@ export interface RegisterReplayOptions extends ReplayMaskingOptions {
   /** The client's blackout gate (`client.getService(BlackoutToken)`): the recorder pauses/resumes with it. */
   blackout?: BlackoutGate;
   /** Called once the recorder's opening FullSnapshot is in the store, or once none will be (see `ReplayCaptureProviderOptions`). */
-  onOpening?: () => void;
+  onOpening?: (captured: boolean) => void;
 }
 
 /**

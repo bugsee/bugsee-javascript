@@ -121,11 +121,11 @@ async function boot(extra: Partial<BugseeLaunchOptions> = {}): Promise<Harness> 
     (
       _c: unknown,
       files: { replay?: (p: unknown[]) => Uint8Array },
-      opts?: { onOpening?: () => void },
+      opts?: { onOpening?: (captured: boolean) => void },
     ) => {
       files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
       launched?.captureAggregator.addEntry(new CaptureDataEntryBase('replay', NOW, { type: 2 }));
-      opts?.onOpening?.();
+      opts?.onOpening?.(true);
       return { checkout: vi.fn() };
     },
   );
@@ -495,13 +495,13 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       (
         _c: unknown,
         files: { replay?: (p: unknown[]) => Uint8Array },
-        opts?: { onOpening?: () => void },
+        opts?: { onOpening?: (captured: boolean) => void },
       ) => {
         files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
         client.captureAggregator.addEntry(
           new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
         );
-        opts?.onOpening?.();
+        opts?.onOpening?.(true);
         // The first job after this handler's synchronous part: a freeze here already holds the snapshot.
         queueMicrotask(() => {
           probe = sources[0]?.(NOW);
@@ -522,7 +522,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       (
         _c: unknown,
         files: { replay?: (p: unknown[]) => Uint8Array },
-        opts?: { onOpening?: () => void },
+        opts?: { onOpening?: (captured: boolean) => void },
       ) => {
         files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
         // The snapshot is still being serialized in slices when registerReplay returns.
@@ -530,7 +530,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
           client.captureAggregator.addEntry(
             new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
           );
-          opts?.onOpening?.();
+          opts?.onOpening?.(true);
         };
         return { checkout: vi.fn() };
       },
@@ -556,14 +556,14 @@ describe('browser launch — a report built before the lazy replay chunk arrived
         (
           _c: unknown,
           files: { replay?: (p: unknown[]) => Uint8Array },
-          opts?: { onOpening?: () => void },
+          opts?: { onOpening?: (captured: boolean) => void },
         ) => {
           files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
           state.open = () => {
             client.captureAggregator.addEntry(
               new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
             );
-            opts?.onOpening?.();
+            opts?.onOpening?.(true);
           };
           return { checkout: vi.fn() };
         },
@@ -636,7 +636,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
         (
           _c: unknown,
           files: { replay?: (p: unknown[]) => Uint8Array },
-          opts?: { onOpening?: () => void },
+          opts?: { onOpening?: (captured: boolean) => void },
         ) => {
           files.replay = (payloads) =>
             new TextEncoder().encode(
@@ -646,7 +646,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
             client.captureAggregator.addEntry(new core.CaptureDataEntryBase('replay', NOW, data));
           add({ type: 4, n: 40 });
           add({ type: 2, n: 20 });
-          opts?.onOpening?.();
+          opts?.onOpening?.(true);
           add({ type: 3, n: 30 }); // a mutation after the opening base
           return {
             checkout: () => {
@@ -655,7 +655,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
               state.land = () => {
                 add({ type: 4, n: 41 });
                 add({ type: 2, n: 21 });
-                opts?.onOpening?.();
+                opts?.onOpening?.(true);
                 add({ type: 3, n: 31 });
               };
             },
@@ -689,6 +689,47 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       expect(puts).toHaveLength(1);
       // The window (opening base + mutation), then the read-back from the new base on: nothing twice.
       expect(replayOf(puts[0])).toBe('R:40,20,30,41,21,31');
+    });
+
+    it('a restart that settles without a new base (a blackout, a dropped snapshot) reads nothing back: no duplicate', async () => {
+      let restart: (() => void) | undefined;
+      gate.promise = Promise.resolve();
+      let settle: ((captured: boolean) => void) | undefined;
+      const { client, puts, core } = await boot({
+        onReplayRestart: (fn: () => void) => {
+          restart = fn;
+        },
+      } as Partial<BugseeLaunchOptions>);
+      const state = restartable(client, core);
+      registerReplay.mockImplementation(
+        (
+          _c: unknown,
+          files: { replay?: (p: unknown[]) => Uint8Array },
+          opts?: { onOpening?: (captured: boolean) => void },
+        ) => {
+          files.replay = (payloads) =>
+            new TextEncoder().encode(
+              `R:${payloads.map((p) => (p as { n?: number }).n ?? (p as { type: number }).type).join(',')}`,
+            );
+          const add = (data: object): void =>
+            client.captureAggregator.addEntry(new core.CaptureDataEntryBase('replay', NOW, data));
+          add({ type: 4, n: 40 });
+          add({ type: 2, n: 20 });
+          opts?.onOpening?.(true);
+          add({ type: 3, n: 30 });
+          settle = (captured) => opts?.onOpening?.(captured);
+          return { checkout: () => {} };
+        },
+      );
+      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      expect(state.checkouts).toBe(0);
+      restart?.();
+      const reported = client.logException(new Error('during the restart'));
+      for (let i = 0; i < 5; i++) await flush();
+      settle?.(false); // e.g. a blackout began: no snapshot comes from this restart
+      await reported;
+      // The window only: the store's old base is already in it.
+      expect(replayOf(puts[0])).toBe('R:40,20,30');
     });
 
     it('a base that never comes ends the wait on the snapshot bound; the next restart gets a fresh one', async () => {
@@ -872,7 +913,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       (
         _c: unknown,
         _files: unknown,
-        o: { streamEncoders?: { replay?: unknown }; onOpening?: () => void },
+        o: { streamEncoders?: { replay?: unknown }; onOpening?: (captured: boolean) => void },
       ) => {
         (o.streamEncoders as { replay: unknown }).replay = real.createReplayStreamEncoder();
         now = NOW + 500; // the chunk arrives half a second after the report froze its window
@@ -887,7 +928,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
           );
         emit(4, NOW + 500);
         emit(2, NOW + 501);
-        o.onOpening?.();
+        o.onOpening?.(true);
         return { checkout: vi.fn() };
       },
     );

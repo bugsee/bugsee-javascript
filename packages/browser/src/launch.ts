@@ -1305,8 +1305,13 @@ async function buildLaunch(
     }
     return replayWait.done;
   };
-  const settleReplay = (): void => {
+  // Whether the last settle brought a base into the store: only then is there something the frozen window lacks. A settle
+  // without one (a blackout, stop, a dropped snapshot, a failed chunk) reads nothing back: the store's older replay, if
+  // any, is already in the window.
+  let replayLanded = false;
+  const settleReplay = (captured = false): void => {
     replaySettled = true;
+    replayLanded = captured;
     endReplayWait();
   };
 
@@ -1325,7 +1330,7 @@ async function buildLaunch(
           return [];
         }
         await armReplayWait();
-        if (!replaySettled) {
+        if (!replaySettled || !replayLanded) {
           return [];
         }
         // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest), and only from
@@ -1711,7 +1716,7 @@ async function buildLaunch(
             // stored them): a window frozen from then on holds them, so a held report must stop reading them back this very
             // tick. The snapshot is sliced (`sliceSnapshot`), so it may come tasks after registerReplay returns; it also
             // runs when no snapshot will come (a blackout, stop). The wait's own bound still caps a held report.
-            onOpening: settleReplay,
+            onOpening: (captured) => settleReplay(captured),
           });
           if (recorder === undefined) {
             settleReplay(); // a DOM-less host: nothing will record

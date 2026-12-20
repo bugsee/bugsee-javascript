@@ -1110,6 +1110,7 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     a.rec.emit(meta('https://x.test/'));
     a.rec.emit({ type: 2, data: {}, timestamp: 6 } as never);
     expect(a.onOpening).toHaveBeenCalledTimes(1);
+    expect(a.onOpening).toHaveBeenCalledWith(false); // dropped: nothing to read back
     expect(a.baseAtCall).toEqual([false]);
     a.rec.emit(snap(7)); // the next checkout's base: settled already, not again
     expect(a.onOpening).toHaveBeenCalledTimes(1);
@@ -1197,6 +1198,7 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     rec.emit(snap(8)); // rrweb's own later checkout: not a requested opening
     expect(onOpening).toHaveBeenCalledTimes(2);
     expect(baseAtCall).toEqual([true, true]);
+    expect(onOpening.mock.calls).toEqual([[true], [true]]); // captured: a base is in the store
   });
 
   it('a checkout during a blackout settles at once (no snapshot comes from it), and before start does nothing', () => {
@@ -1219,6 +1221,7 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     for (const l of listeners) l(true);
     provider.checkout();
     expect(onOpening).toHaveBeenCalledTimes(2);
+    expect(onOpening).toHaveBeenLastCalledWith(false); // no base from this request
   });
 
   it('a dropped opening does not settle the wait when its report restarted the recording: the new session settles it', () => {

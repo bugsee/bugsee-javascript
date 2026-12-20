@@ -151,10 +151,11 @@ export interface ReplayCaptureProviderOptions {
    * Called ONCE per opening: when the first recording's opening FullSnapshot has been captured (it is in the store when this runs),
    * or when none will be: the recorder never started (a blackout already in force, `record()` gave no handle) or its first
    * recording ended before its snapshot was captured (a blackout, stop). Each `checkout()` is a new opening and calls it again
-   * once its snapshot is captured or will not come (a blackout: at once). With `sliceSnapshot` the snapshot comes in a later task than `record()`
+   * once its snapshot is captured or will not come (a blackout: at once). `captured` says which: true only when that
+   * FullSnapshot is in the store. With `sliceSnapshot` the snapshot comes in a later task than `record()`
    * (up to `maxDurationMs`, 2 s), so "the recorder exists" no longer means "its base is in the store". A throw is swallowed.
    */
-  onOpening?: () => void;
+  onOpening?: (captured: boolean) => void;
 }
 
 /** A capture provider that also exposes blackout controls (wired to the client `startBlackout`). */
@@ -251,8 +252,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   #probePatches: ((done: () => void) => () => void) | undefined;
   /** The cancel of a probe waiting for its recording's `load`. */
   #cancelProbe: (() => void) | undefined;
-  #onOpening: (() => void) | undefined;
-  readonly #onOpeningCb: (() => void) | undefined;
+  #onOpening: ((captured: boolean) => void) | undefined;
+  readonly #onOpeningCb: ((captured: boolean) => void) | undefined;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -272,11 +273,11 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   }
 
   /** The opening is settled (captured, or never coming): tell the caller once. */
-  #opened(): void {
+  #opened(captured = false): void {
     const cb = this.#onOpening;
     this.#onOpening = undefined;
     try {
-      cb?.();
+      cb?.(captured);
     } catch {
       /* the caller's business, never the recording's */
     }
@@ -408,7 +409,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
               return;
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
-            if (safe.type === 2) this.#opened();
+            if (safe.type === 2) this.#opened(true);
             if (adaptive !== undefined) {
               this.#adapt(adaptive, safe);
             }
