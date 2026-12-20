@@ -933,6 +933,126 @@ describe('launch', () => {
     expect(await drain(store, 'events.user')).toBeUndefined();
   });
 
+  it('records a CSP violation as a sanitized csp.violation breadcrumb, never its sample', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({ captureStore: store, document: doc.win as unknown as Document }),
+    );
+    const violation = {
+      effectiveDirective: 'script-src-elem',
+      blockedURI: 'https://cdn.example.com/lib.js?token=abc',
+      disposition: 'enforce',
+      sourceFile: 'https://app.example.com/main.js',
+      lineNumber: 3,
+      columnNumber: 9,
+      statusCode: 200,
+      sample: 'secret inline code',
+    };
+    doc.emit('securitypolicyviolation', violation);
+    doc.emit('securitypolicyviolation', violation); // the same violation again: deduped
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => e.data)).toStrictEqual([
+      expect.objectContaining({
+        category: 'csp.violation',
+        level: 'error',
+        data: {
+          effectiveDirective: 'script-src-elem',
+          blockedURI: 'https://cdn.example.com/lib.js?token=%3Credacted%3E',
+          disposition: 'enforce',
+          sourceFile: 'https://app.example.com/main.js',
+          lineNumber: 3,
+          columnNumber: 9,
+          statusCode: 200,
+        },
+      }),
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
+  });
+
+  it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
+    const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
+    class FakeObserver {
+      cb: (reports: unknown[]) => void;
+      constructor(cb: (reports: unknown[]) => void) {
+        this.cb = cb;
+        instances.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ReportingObserver', FakeObserver);
+    const store = memStore();
+    await launchTracked('tok', baseOptions({ captureStore: store }));
+    instances[0]?.cb([
+      {
+        type: 'deprecation',
+        body: {
+          id: 'Old',
+          message: 'old api',
+          sourceFile: 'https://a.example.com/x.js?token=abc',
+          lineNumber: 1,
+          columnNumber: 2,
+        },
+      },
+      { type: 'intervention', body: { id: 'NoAlert', message: 'alert blocked' } },
+      { type: 'csp-violation', body: { message: 'csp' } },
+    ]);
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => (e.data as { category?: string }).category)).toStrictEqual([
+      'browser.deprecation',
+      'browser.intervention',
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('abc');
+  });
+
+  it('disconnects the ReportingObserver when the client stops', async () => {
+    const disconnect = vi.fn();
+    class FakeObserver {
+      observe() {}
+      disconnect = disconnect;
+    }
+    vi.stubGlobal('ReportingObserver', FakeObserver);
+    const client = await launchTracked('tok', baseOptions({ captureStore: memStore() }));
+    expect(disconnect).not.toHaveBeenCalled();
+    await client.stop();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('records no browser report when captureBreadcrumbs is off', async () => {
+    const instances: Array<{ cb: (reports: unknown[]) => void }> = [];
+    class FakeObserver {
+      cb: (reports: unknown[]) => void;
+      constructor(cb: (reports: unknown[]) => void) {
+        this.cb = cb;
+        instances.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ReportingObserver', FakeObserver);
+    const store = memStore();
+    await launchTracked('tok', baseOptions({ captureStore: store, captureBreadcrumbs: false }));
+    expect(instances).toHaveLength(0); // the gate: no observer is built at all
+    expect(await drain(store, 'breadcrumbs')).toBeUndefined();
+  });
+
+  it('records no CSP violation when captureBreadcrumbs is off', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        captureBreadcrumbs: false,
+        document: doc.win as unknown as Document,
+      }),
+    );
+    doc.emit('securitypolicyviolation', { effectiveDirective: 'img-src', blockedURI: 'inline' });
+    expect(await drain(store, 'breadcrumbs')).toBeUndefined();
+  });
+
   it('runs the app breadcrumb filter over a ui.* breadcrumb (it goes through addBreadcrumb)', async () => {
     const store = memStore();
     const doc = fakeWindow();
@@ -2748,6 +2868,227 @@ describe('launch', () => {
     }
   });
 
+  describe('failed resource loads (#492)', () => {
+    const brokenImg = (src: string) => ({ nodeType: 1, tagName: 'IMG', src, currentSrc: src });
+
+    it('a failed <img> load becomes a failed network entry with the URL redacted by the shared network sanitizer', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: w.win, captureNetwork: true, captureStore: store }),
+      );
+      w.emit('error', { target: brokenImg('https://cdn.test/a.png?token=sekret123&w=2') });
+      const net = ((await drain(store, 'network')) ?? []).map(
+        (e) => e.data as Record<string, unknown>,
+      );
+      expect(net.map((e) => e.type)).toEqual(['before', 'error']);
+      expect(net[1]).toMatchObject({
+        mechanism: 'fetch',
+        method: 'GET',
+        customError: 'img load failed',
+      });
+      expect(String(net[1]?.url)).toContain('https://cdn.test/a.png');
+      expect(JSON.stringify(net)).not.toContain('sekret123');
+    });
+
+    it('a failure that fires while launch() is still running is reported once the provider starts', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      const launching = launchTracked(
+        'tok',
+        baseOptions({ window: w.win, captureNetwork: true, captureStore: store }),
+      );
+      w.emit('error', { target: brokenImg('https://cdn.test/early.png') }); // nobody is listening yet
+      await launching;
+      const net = ((await drain(store, 'network')) ?? []).map(
+        (e) => e.data as { url: string; type: string },
+      );
+      expect(net.map((e) => [e.type, e.url])).toEqual([
+        ['before', 'https://cdn.test/early.png'],
+        ['error', 'https://cdn.test/early.png'],
+      ]);
+    });
+
+    it('an early failure is reported as it was when it failed, even if an onerror fallback rewrote the element', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      const launching = launchTracked(
+        'tok',
+        baseOptions({ window: w.win, captureNetwork: true, captureStore: store }),
+      );
+      const img = {
+        ...brokenImg('https://cdn.test/broken.png'),
+        getAttribute: () => 'https://cdn.test/broken.png',
+      };
+      w.emit('error', { target: img });
+      img.src = 'https://cdn.test/fallback.png';
+      img.currentSrc = 'https://cdn.test/fallback.png';
+      img.getAttribute = () => 'https://cdn.test/fallback.png';
+      await launching;
+      const urls = ((await drain(store, 'network')) ?? []).map(
+        (e) => (e.data as { url: string }).url,
+      );
+      expect(urls).toEqual(['https://cdn.test/broken.png', 'https://cdn.test/broken.png']);
+    });
+
+    it('with crash detection off an early failure is still reported, and the window-error buffer stays off', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      const launching = launchTracked(
+        'tok',
+        baseOptions({
+          window: w.win,
+          captureNetwork: true,
+          detectCrashes: false,
+          captureStore: store,
+        }),
+      );
+      expect(w.count('unhandledrejection')).toBe(0);
+      w.emit('error', { target: brokenImg('https://cdn.test/early2.png') });
+      await launching;
+      const types = ((await drain(store, 'network')) ?? []).map(
+        (e) => (e.data as { type: string }).type,
+      );
+      expect(types).toEqual(['before', 'error']);
+    });
+
+    it('with captureNetwork off no early resource buffer is installed', async () => {
+      const w = fakeWindow();
+      const launching = launchTracked('tok', baseOptions({ window: w.win, captureNetwork: false }));
+      expect(w.count('error')).toBe(1); // only the window-error detector's early buffer
+      await launching;
+    });
+
+    it('is off with captureNetwork: false (no listener, no entry)', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: w.win, captureNetwork: false, captureStore: store }),
+      );
+      w.emit('error', { target: brokenImg('https://cdn.test/a.png') });
+      expect(await drain(store, 'network')).toBeUndefined();
+    });
+
+    it('listens in the CAPTURE phase and removes that same listener on stop()', async () => {
+      const calls: Array<['add' | 'remove', string, unknown, unknown]> = [];
+      const w = fakeWindow();
+      const win = w.win;
+      const add = win.addEventListener.bind(win);
+      const remove = win.removeEventListener.bind(win);
+      (win as { addEventListener: unknown }).addEventListener = (
+        type: string,
+        l: (e: Event) => void,
+        o?: unknown,
+      ) => {
+        calls.push(['add', type, l, o]);
+        add(type, l);
+      };
+      (win as { removeEventListener: unknown }).removeEventListener = (
+        type: string,
+        l: (e: Event) => void,
+        o?: unknown,
+      ) => {
+        calls.push(['remove', type, l, o]);
+        remove(type, l);
+      };
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ window: win, captureNetwork: true, captureStore: memStore() }),
+      );
+      // Two capture-phase `error` listeners: the early buffer's (released once launched) and the source's own.
+      const added = calls.filter(([k, t, , o]) => k === 'add' && t === 'error' && o === true);
+      expect(added).toHaveLength(2);
+      const afterLaunch = calls.filter(
+        ([k, t, , o]) => k === 'remove' && t === 'error' && o === true,
+      );
+      expect(afterLaunch).toHaveLength(1); // the early buffer's, released as soon as the providers took over
+      await client.stop();
+      const removed = calls.filter(([k, t, , o]) => k === 'remove' && t === 'error' && o === true);
+      for (const [, , listener] of added) {
+        expect(removed.map(([, , l]) => l)).toContain(listener);
+      }
+    });
+
+    it('with captureNetwork on it listens on the window; with it off it does not', async () => {
+      const on = fakeWindow();
+      const off = fakeWindow();
+      await launchTracked('tok', baseOptions({ window: on.win, captureNetwork: true }));
+      const onCount = on.count('error');
+      vi.unstubAllGlobals();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: off.win, captureNetwork: false, carrier: {} }),
+      );
+      expect(onCount - off.count('error')).toBe(1);
+    });
+
+    it('a failed 5xx image never reaches the HTTP-error detector (it is not a fetch request)', async () => {
+      const w = fakeWindow();
+      const transport = uploadTransport();
+      const perf = { getEntriesByName: () => [{ responseStatus: 503 }] };
+      Object.defineProperty(w.win, 'performance', { value: perf });
+      const store = memStore();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          window: w.win,
+          transport,
+          captureNetwork: true,
+          detectHttpErrors: true,
+          captureStore: store,
+        }),
+      );
+      w.emit('error', { target: brokenImg('https://cdn.test/a.png') });
+      await new Promise((r) => setTimeout(r, 20));
+      const net = ((await drain(store, 'network')) ?? []).map((e) => e.data as { status?: number });
+      expect(net.map((e) => e.status)).toEqual([undefined, 503]);
+      // (The fake window has no capture/bubble split, so the window crash detector also sees this event as a bare
+      // `Error`; a real browser never bubbles it. What must be absent is an http-error report.)
+      expect(issueSummary(transport) ?? '').not.toMatch(/503|HTTP|cdn\.test/);
+    });
+
+    it('a launch with no window at all (a bare runtime) launches without the source', async () => {
+      vi.stubGlobal('window', undefined);
+      const store = memStore();
+      const { window: _omit, ...rest } = baseOptions({ captureNetwork: true, captureStore: store });
+      await launchTracked('tok', rest);
+      expect(await drain(store, 'network')).toBeUndefined();
+    });
+
+    it('a window whose addEventListener getter throws does not fail the launch (reported, source skipped)', async () => {
+      const onError = vi.fn();
+      const win = fakeWindow().win;
+      Object.defineProperty(win, 'addEventListener', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      const store = memStore();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ window: win as never, captureNetwork: true, captureStore: store, onError }),
+      );
+      expect(client.isLaunched()).toBe(true);
+      expect(onError.mock.calls.some(([e]) => String(e).includes('hostile'))).toBe(true);
+    });
+
+    it('a window without an event surface launches without the source', async () => {
+      const store = memStore();
+      const win = {
+        ...fakeWindow().win,
+        addEventListener: undefined,
+        removeEventListener: undefined,
+      };
+      await launchTracked(
+        'tok',
+        baseOptions({ window: win as never, captureNetwork: true, captureStore: store }),
+      );
+      expect(await drain(store, 'network')).toBeUndefined();
+    });
+  });
+
   it('a host the application vetoed with setNetworkEventFilter never appears in a rejection description', async () => {
     const slot = globalThis as unknown as {
       fetch?: (i: unknown, init?: unknown) => Promise<unknown>;
@@ -2987,6 +3328,40 @@ describe('launch', () => {
       ).rejects.toBeDefined();
       expect(w.count('error')).toBe(0);
       expect(w.count('unhandledrejection')).toBe(0);
+    });
+
+    it('releases the early resource buffer too when the launch fails (captureNetwork on)', async () => {
+      const w = fakeWindow();
+      await expect(
+        launch(
+          'tok',
+          baseOptions({
+            window: w.win,
+            captureNetwork: true,
+            transport: () => Promise.reject(new Error('x')),
+            captureStore: undefined,
+            clock: {
+              now: () => {
+                throw new Error('boom');
+              },
+            } as never,
+          }),
+        ),
+      ).rejects.toBeDefined();
+      expect(w.count('error')).toBe(0);
+    });
+
+    it('releases the early resource buffer of a repeat launch (captureNetwork on)', async () => {
+      const w = fakeWindow();
+      await launchTracked(
+        'tok',
+        baseOptions({ window: fakeWindow().win, captureNetwork: true, captureStore: memStore() }),
+      );
+      await launch(
+        'tok',
+        baseOptions({ window: w.win, captureNetwork: true, captureStore: memStore() }),
+      );
+      expect(w.count('error')).toBe(0);
     });
 
     it('a launch that waits for one in flight buffers from its own call: when that launch fails, it reports what was raised meanwhile', async () => {
@@ -3613,10 +3988,10 @@ describe('launch', () => {
     expect(reg.get('browser-viewport')).toBeDefined();
     // The navigation source behind the `url` trace: shared so `history` is patched once per process.
     expect(reg.get('browser-navigation')).toBeDefined();
-    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + the 6
-    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 11. No node-http.
+    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + browser-reporting-observer + the 6
+    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 13. No node-http.
     expect(reg.get('sendbeacon')).toBeDefined();
-    expect(reg.size).toBe(11);
+    expect(reg.size).toBe(13);
   });
 
   it('is a per-process singleton: a second launch() warns, is ignored, and returns the first', async () => {

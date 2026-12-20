@@ -94,6 +94,12 @@ export async function startPageServer(
       js(script);
       return;
     }
+    if (path.startsWith('/__404__/')) {
+      // A real HTTP 404 (every other unknown path is the empty HTML page): an <img>/<script> pointed here fires `error`.
+      res.writeHead(404, { 'content-type': 'text/plain', 'x-content-type-options': 'nosniff' });
+      res.end('not found');
+      return;
+    }
     if (path === '/broken.mp4') {
       // 200 and a video type, but not a video: the element fails to open it and `play()` rejects with NotSupportedError.
       // (Any OTHER unknown path gets the empty HTML page below, so `/missing-sw.js`, `/broken.png` and the like fail as a wrong
