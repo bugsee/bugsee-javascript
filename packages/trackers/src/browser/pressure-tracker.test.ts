@@ -385,6 +385,39 @@ describe('PressureTracker.currentLive', () => {
     expect(win.count()).toBe(1);
   });
 
+  it('a running tracker moves its listeners to a rebound document and window', () => {
+    const win1 = mkTarget();
+    const doc1 = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win1, document: doc1 });
+    t.on('state', () => {});
+    const win2 = mkTarget();
+    const doc2 = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
+    t.rebind({ window: win2, document: doc2 });
+    expect(win1.count() + doc1.count()).toBe(0);
+    expect(win2.count()).toBe(1);
+    expect(doc2.count()).toBe(1);
+    instances[0]?.cb([rec('fair')]);
+    doc2.fire('visibilitychange');
+    expect(t.currentLive()).toBeUndefined();
+    t.rebind({ window: win2, document: doc2 }); // same targets: nothing to move
+    expect(win2.count()).toBe(1);
+    t.reset();
+    expect(win2.count() + doc2.count()).toBe(0);
+  });
+
+  it('attaches no listeners when the observer constructor throws', () => {
+    const win = mkTarget();
+    const Boom = class {
+      constructor() {
+        throw new Error('ctor');
+      }
+    } as unknown as PressureObserverCtor;
+    const t = new PressureTracker({ PressureObserver: Boom, window: win }, () => {});
+    t.on('state', () => {});
+    expect(win.count()).toBe(0);
+  });
+
   it('a hostile addEventListener / removeEventListener is reported, never thrown', () => {
     const onError = vi.fn();
     const boom = (): void => {

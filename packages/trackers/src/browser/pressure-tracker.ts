@@ -87,8 +87,15 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   rebind(env: PressureEnv, onError?: (error: unknown) => void): void {
     if (onError !== undefined) this.#report.fn = onError;
     if (env.PressureObserver !== undefined) this.#ctor = env.PressureObserver;
+    const moved =
+      (env.document !== undefined && env.document !== this.#document) ||
+      (env.window !== undefined && env.window !== this.#window);
     if (env.document !== undefined) this.#document = env.document;
     if (env.window !== undefined) this.#window = env.window;
+    if (moved && this.#listening !== undefined) {
+      this.#unlisten(); // a running tracker follows its new targets
+      this.#listen();
+    }
   }
 
   /** Last known state; undefined until the first record. Retained after the last unsubscribe. */
