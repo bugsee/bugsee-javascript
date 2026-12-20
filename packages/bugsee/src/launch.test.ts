@@ -203,7 +203,12 @@ describe('bugsee umbrella launch', () => {
     vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {} });
     const client = await track(await launch('tok', base({ carrier: {} })));
     const txn = client.ext('performance').getActiveSpan() as Transaction;
-    const password = { tagName: 'INPUT', type: 'password', id: 'card', closest: () => null };
+    const password = {
+      tagName: 'IMG',
+      id: 'user-4711-avatar',
+      getAttribute: (n: string) => (n === 'class' ? 'bugsee-block' : null),
+      closest: (selector: string) => (selector.includes('.bugsee-block') ? {} : null),
+    };
     deliver?.({
       getEntries: () => [
         {
@@ -220,7 +225,7 @@ describe('bugsee umbrella launch', () => {
     await Promise.resolve(); // the observer defers its callback via queueMicrotask
     for (const l of hide) l();
     expect(txn.getAttributes()).toMatchObject({
-      'web_vital.lcp.element': 'input', // masked: the tag only, never id/value
+      'web_vital.lcp.element': 'img', // masked (replay block marker): the tag only, never id/class
       'web_vital.lcp.size': 3,
     });
     expect(txn.getAttributes()).not.toHaveProperty('web_vital.lcp.url'); // masked element: no url

@@ -54,6 +54,12 @@ const hiddenSubtree = {
   id: 'account-balance',
   closest: (selector: string) => (selector === '[data-bugsee-hidden]' ? {} : null),
 };
+const replayBlocked = {
+  tagName: 'IMG',
+  id: 'user-4711-avatar',
+  getAttribute: (n: string) => (n === 'class' ? 'user-4711 bugsee-block' : null),
+  closest: (selector: string) => (selector.includes('.bugsee-block') ? {} : null),
+};
 const plain = {
   tagName: 'IMG',
   id: 'hero',
@@ -133,6 +139,47 @@ describe('LCP / CLS attribution masking (real describer)', () => {
       },
     };
     expect(run(throwingCheck)).toBeUndefined(); // fails closed
+  });
+
+  it('treats a replay .bugsee-block element as masked: bare-tag label, no url, bare tag in CLS sources', () => {
+    const lcp = observerEnv('largest-contentful-paint');
+    let attribution: { element?: string; url?: string } | undefined;
+    onLCP(lcp.env, (_m, a) => {
+      attribution = a;
+    });
+    lcp.emit([
+      {
+        name: '',
+        entryType: 'largest-contentful-paint',
+        startTime: 10,
+        duration: 0,
+        element: replayBlocked,
+        url: 'https://cdn.example.com/u/4711/avatar.png',
+      },
+    ]);
+    lcp.hide();
+    expect(attribution?.element).toBe('img');
+    expect(attribution).not.toHaveProperty('url');
+    expect(JSON.stringify(attribution)).not.toContain('4711');
+
+    const cls = observerEnv('layout-shift');
+    let sources: string[] | undefined;
+    onCLS(cls.env, (_m, a) => {
+      sources = a?.largestShiftSources;
+    });
+    cls.emit([
+      {
+        name: '',
+        entryType: 'layout-shift',
+        startTime: 1,
+        duration: 0,
+        value: 0.3,
+        hadRecentInput: false,
+        sources: [{ node: replayBlocked }],
+      },
+    ]);
+    cls.hide();
+    expect(sources).toEqual(['img']);
   });
 
   it('masks shifted sensitive nodes in CLS sources', () => {
