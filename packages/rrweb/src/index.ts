@@ -27,7 +27,7 @@ export type MaskAttributeFn = (key: string, value: string, element: HTMLElement)
 // The record options type — carries the masking/blocking surface (`maskAllInputs`/`blockClass`/
 // `maskInputOptions`/`checkoutEveryNms`/`emit`/…) that @bugsee/replay's masking config maps onto,
 // augmented with the Bugsee fork's privacy options:
-//   • `maskAttributeFn` — redact attribute values;
+//   • `maskAttributeFn` — redact attribute values (since fork P19 URL and `style` attributes too, already absolute);
 //   • `maskAllText` + `unmaskTextClass`/`unmaskTextSelector` — mask-everything with per-element opt-out;
 //   • `unblockSelector` — un-block specific media; `unmaskInputSelector` — un-mask specific inputs;
 // and with its opt-in performance options (BUGSEE_PORT.md in the fork, P9-P16):

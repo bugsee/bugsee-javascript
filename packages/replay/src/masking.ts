@@ -245,8 +245,10 @@ const STRUCTURAL_ATTRIBUTES = new Set([
   'role',
   'slot',
   'part',
-  // links + embedded resources (rrweb resolves these on its own path and never calls this function for
-  // them — listed for intent, see the KNOWN RESIDUAL note on `maskAttribute`)
+  // links + embedded resources. The recorder hands them to this function already absolute (fork P19), so
+  // they must pass, or replay requests `****` from the viewer's origin; their secrets are scrubbed AFTER the
+  // recorder by `url-attributes.ts` (see the note on `maskAttribute`). `background` and `data` are URLs on
+  // some elements only: see `URL_ATTRIBUTE_TAGS`.
   'href',
   'src',
   'srcset',
@@ -401,22 +403,47 @@ const STRUCTURAL_ATTRIBUTES = new Set([
 const STRUCTURAL_PREFIXES = ['data-bugsee-', 'data-rr', 'rr_', '_'];
 
 /**
+ * Attributes that are a URL on the listed elements only, and pass through there: the recorder makes exactly these
+ * absolute (`background` on `table`/`td`/`th`, `data` on `object`), and `url-attributes.ts` scrubs them. On any other
+ * element they are an ordinary attribute that may carry user data (`<x-card data="…">`), and are masked.
+ */
+const URL_ATTRIBUTE_TAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['background', new Set(['table', 'td', 'th'])],
+  ['data', new Set(['object'])],
+]);
+
+/** Whether `name` passes through unmasked on `element` (the allowlist). An unreadable element fails closed. */
+function isStructuralAttribute(name: string, element: unknown): boolean {
+  if (STRUCTURAL_ATTRIBUTES.has(name) || STRUCTURAL_PREFIXES.some((p) => name.startsWith(p))) {
+    return true;
+  }
+  const tags = URL_ATTRIBUTE_TAGS.get(name);
+  if (tags === undefined) {
+    return false;
+  }
+  try {
+    const tagName = (element as { tagName?: unknown } | null | undefined)?.tagName;
+    return typeof tagName === 'string' && tags.has(tagName.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fail-closed attribute masker: passes rendering-critical attributes through and masks every other value,
  * preserving its length so layout is unaffected.
  *
- * URL attributes never reach here (measured against the fork: `<a href="/reset?token=…">`, `<img src="/p.png?sig=…">`
- * arrive neither as `maskAttributeFn` calls nor masked); rrweb resolves and absolutizes `href`/`src`/`srcset`/`style` on
- * its own path. They are scrubbed AFTER the recorder instead, event by event, by `url-attributes.ts` with the shared URL
- * sanitizer (`code`/`key`/tokens/userinfo/nested URLs). What that pass does not cover is listed there; a signed or keyed
- * resource is replayed with its secret replaced, so it may render broken. A path segment carrying an email is still not
- * redacted (only keys are).
+ * URL attributes reach here too (fork P19), already absolute: `href`/`src`/`srcset`/`xlink:href`/`style`, `background`
+ * on a table cell, `data` on an `<object>`. They pass through, since replay needs the URL, and are scrubbed AFTER the
+ * recorder instead, event by event, by `url-attributes.ts` with the shared URL sanitizer (`code`/`key`/tokens/userinfo/
+ * nested URLs). What that pass does not cover is listed there; a signed or keyed resource is replayed with its secret
+ * replaced, so it may render broken. A path segment carrying an email is still not redacted (only keys are).
  */
-function maskAttribute(key: string, value: string): string {
+function maskAttribute(key: string, value: string, element?: unknown): string {
   if (typeof value !== 'string') {
     return value; // rrweb hands booleans/numbers for some properties — never call String methods on them
   }
-  const name = key.toLowerCase();
-  if (STRUCTURAL_ATTRIBUTES.has(name) || STRUCTURAL_PREFIXES.some((p) => name.startsWith(p))) {
+  if (isStructuralAttribute(key.toLowerCase(), element)) {
     return value;
   }
   return '*'.repeat(value.length);
@@ -435,6 +462,10 @@ function maskMarkedAttribute(key: string, value: string, element: unknown): stri
     | { closest?: (selector: string) => { matches?: (selector: string) => boolean } | null }
     | null
     | undefined;
+  // An attribute that passes through anyway needs no walk: since P19 every `href`/`src`/`style` reaches here too.
+  if (typeof value === 'string' && isStructuralAttribute(key.toLowerCase(), element)) {
+    return value;
+  }
   try {
     // ONE ancestor walk, not three. `closest` is called per ATTRIBUTE, so an element with five attributes
     // paid five walks — and the naive form asked for the mask, then the unmask, then both, tripling it
@@ -445,9 +476,9 @@ function maskMarkedAttribute(key: string, value: string, element: unknown): stri
       return value; // under neither mark
     }
     // Nearest wins, matching how text resolves `.bugsee-unmask` against `.bugsee-mask`.
-    return nearest.matches?.(BUGSEE_UNMASK) === true ? value : maskAttribute(key, value);
+    return nearest.matches?.(BUGSEE_UNMASK) === true ? value : maskAttribute(key, value, element);
   } catch {
-    return maskAttribute(key, value); // unreadable element → mask (fail closed)
+    return maskAttribute(key, value, element); // unreadable element → mask (fail closed)
   }
 }
 
@@ -485,8 +516,11 @@ export type ResolvedReplayMasking = Pick<
   recordOptions<unknown>,
   'maskAllInputs' | 'maskAttributeFn' | 'maskAllText'
 > & {
-  // The vendored recorder (Bugsee port P5b) also understands `hidden`, which upstream's typings omit.
-  maskInputOptions: NonNullable<recordOptions<unknown>['maskInputOptions']> & { hidden?: boolean };
+  // The vendored recorder also understands `hidden` (Bugsee port P5b) and `file` (P18), which upstream's typings omit.
+  maskInputOptions: NonNullable<recordOptions<unknown>['maskInputOptions']> & {
+    hidden?: boolean;
+    file?: boolean;
+  };
   maskTextSelector: string;
   unmaskTextSelector: string;
   unmaskInputSelector: string;
@@ -611,7 +645,8 @@ export function resolveReplayMaskingOptions(
     // buys nothing and leaks a session-bound secret when an app opts out of `maskAllInputs`. It is also in
     // core's `SENSITIVE_INPUT_MATCHERS`, so the input un-mask guard excludes it (rrweb reads the un-mask
     // selector BEFORE this map, so the map alone did not hold against a `.bugsee-unmask` on the field).
-    maskInputOptions: { password: true, tel: true, hidden: true },
+    // `file` (fork P18): the chosen file's name (`C:\fakepath\<name>`), which can name a person or a document.
+    maskInputOptions: { password: true, tel: true, hidden: true, file: true },
     // When masking all text, also redact attribute values, which rrweb serializes separately from text
     // nodes. Consistent with text: skipped when maskAllText is off.
     // With maskAllText off, attribute masking still applies to elements the app EXPLICITLY marked — the

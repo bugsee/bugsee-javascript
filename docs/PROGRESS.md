@@ -6,6 +6,27 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-20 — Replay recorder: fork P18 to P23, privacy, stability, leaks, Zone.js, correctness (#473)
+
+The vendored recorder rebuilt from fork `main` at `77ae99c9` (P18 to P23, fork PRs #47, #48, #49, #50, #54, #53; the
+replayer-only RP1 to RP3 change nothing in the bundle). 188699 B raw / ~59.5 KB gzip (was 174430 B / ~54.9 KB), sha256
+`9594d7ae...9d55`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
+`packages/types/src` (29 files), where P22 put the untainted timers and listeners. The public record options are unchanged.
+- Fork: input privacy (P18), shadow DOM and URL privacy (P19), a failed snapshot retried and tainted canvases handled
+  (P20), leaks (P21), Zone.js and `Proxy` (P22), recording correctness (P23); see `vendor/rrweb-record/README.md`.
+- SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:
+  - Every attribute now reaches `maskAttributeFn`, URL and `style` attributes already absolute. `href`/`src`/`srcset`/
+    `xlink:href`/`style` were already on the allowlist; `background` (on `table`/`td`/`th`) and `data` (on `object`) pass
+    on those elements only, since elsewhere they are ordinary attributes. Without that they became `****` and the replayer
+    requested them from the viewer's origin. `url-attributes.ts` still scrubs their secrets after the recorder.
+  - `maskMarkedAttribute` (maskAllText off) answers an allowlisted attribute before its ancestor walk, now that every
+    URL and `style` attribute reaches it.
+  - `file: true` joins the `maskInputOptions` floor (the chosen file's name).
+  - The integration test that asserted the old gap (URL attributes never reach the masker) now asserts the new
+    behaviour: they reach it, absolute.
+- Note for anyone wiring a custom `maskAttributeFn` onto the recorder directly (not a public SDK option): it now also
+  receives `src`/`href`/`srcset`/`style`/`background`/`data`, so a blanket `() => '***'` would break their replay.
+
 ## 2026-12-20 — Replay recorder: fork P17, review fixes and a flush before each report (#473)
 
 The vendored recorder rebuilt from fork `main` at `8bfd0d3d` (P17, fork PR #35: the fixes from this PR's review of the

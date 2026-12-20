@@ -34,7 +34,7 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
     // declared, since the live observer gates on this map alone.
     const m = resolveReplayMaskingOptions({ maskAllInputs: false });
     expect(m.maskAllInputs).toBe(false);
-    expect(m.maskInputOptions).toEqual({ password: true, tel: true, hidden: true });
+    expect(m.maskInputOptions).toEqual({ password: true, tel: true, hidden: true, file: true });
   });
 
   it('falls back to the fail-closed defaults when handed a non-object', () => {
@@ -488,5 +488,68 @@ describe('resolveReplayMaskingOptions — attribute masking (maskAttributeFn)', 
     const plain = { closest: () => null };
     expect(mask('data-ssn', '123-45-6789', marked)).toBe('***********');
     expect(mask('data-ssn', '123-45-6789', plain)).toBe('123-45-6789');
+  });
+
+  it('passes the URL attributes the recorder now hands over, absolute (fork P19)', () => {
+    const { maskAttributeFn } = resolveReplayMaskingOptions();
+    const tag = (tagName: string) => ({ tagName: tagName.toUpperCase() }) as unknown as HTMLElement;
+    for (const [name, tagName] of [
+      ['href', 'a'],
+      ['src', 'img'],
+      ['srcset', 'img'],
+      ['xlink:href', 'use'],
+      ['style', 'div'],
+    ] as const) {
+      expect(maskAttributeFn?.(name, 'https://x.test/a.png', tag(tagName)), name).toBe(
+        'https://x.test/a.png',
+      );
+    }
+    // `background` and `data` are URLs only where the recorder makes them absolute; replay needs them there.
+    for (const tagName of ['table', 'td', 'th']) {
+      expect(maskAttributeFn?.('background', 'https://x.test/bg.png', tag(tagName)), tagName).toBe(
+        'https://x.test/bg.png',
+      );
+    }
+    expect(maskAttributeFn?.('data', 'https://x.test/doc.pdf', tag('object'))).toBe(
+      'https://x.test/doc.pdf',
+    );
+  });
+
+  it('masks `background` and `data` where they are not a URL, and when the element cannot be read', () => {
+    const { maskAttributeFn } = resolveReplayMaskingOptions();
+    const tag = (tagName: string) => ({ tagName }) as unknown as HTMLElement;
+    expect(maskAttributeFn?.('data', 'jane@x.test', tag('X-CARD'))).toBe('***********');
+    expect(maskAttributeFn?.('background', 'jane', tag('DIV'))).toBe('****');
+    expect(maskAttributeFn?.('data', 'jane', {} as HTMLElement)).toBe('****');
+    expect(maskAttributeFn?.('data', 'jane', undefined as unknown as HTMLElement)).toBe('****');
+    const throwing = {
+      get tagName(): string {
+        throw new Error('detached');
+      },
+    } as unknown as HTMLElement;
+    expect(maskAttributeFn?.('data', 'jane', throwing)).toBe('****');
+  });
+
+  it('with maskAllText off, an attribute that passes anyway costs no ancestor walk, and the rest still masks', () => {
+    const mask = resolveReplayMaskingOptions({ maskAllText: false }).maskAttributeFn as (
+      k: string,
+      v: string,
+      el: unknown,
+    ) => string;
+    let walks = 0;
+    const marked = {
+      tagName: 'OBJECT',
+      closest: (sel: string) => {
+        walks++;
+        return sel.includes('bugsee-mask') ? {} : null;
+      },
+    };
+    expect(mask('src', 'https://x.test/a.png', marked)).toBe('https://x.test/a.png');
+    expect(mask('data', 'https://x.test/doc.pdf', marked)).toBe('https://x.test/doc.pdf');
+    expect(walks).toBe(0);
+    expect(mask('data-ssn', '123', marked)).toBe('***');
+    expect(walks).toBe(1);
+    // `data` off an `<object>` is not structural: under the mark it masks.
+    expect(mask('data', 'jane', { ...marked, tagName: 'DIV' })).toBe('****');
   });
 });

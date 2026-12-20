@@ -318,7 +318,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             // guard dropped never leaves a base that has no snapshot.
             let clean: eventWithTime;
             try {
-              // URL attributes (`href`/`src`/`srcset`/…) never reach `maskAttributeFn`: scrub them here (url-attributes.ts).
+              // URL attributes (`href`/`src`/`srcset`/…) pass `maskAttributeFn` unmasked (replay needs them): scrub them here (url-attributes.ts).
               clean = withSafeHref(scrubEventUrls(safe));
             } catch (error) {
               // An event this pass cannot read is dropped, never captured unscrubbed (fail closed), and reported.
