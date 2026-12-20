@@ -592,8 +592,9 @@ export class UserIdleProducer extends TraceProducerBase {
  * record the observer delivers. The user agent delivers records only while the frame is visible AND focused, so a
  * background tab writes nothing. Absent API, a rejected `observe()` (permissions policy `compute-pressure`, insecure
  * context) or no record yet: no trace. No permission prompt exists for this API and none is ever requested.
- * No `sampleNow`: like Electron's `cpu_speed_limit`, the last record is a past event, not a current reading (nothing is
- * delivered while the frame is hidden), so re-writing it at report time would present an old state as current.
+ * The API delivers a record only on a CHANGE, so a steady state would age out of the recording window. `sampleNow` therefore
+ * re-states the last record at report time, but ONLY while the document is visible and focused (`currentLive`): otherwise it
+ * is a past event (nothing is delivered while hidden) and presenting it as current would be wrong, so nothing is written.
  */
 export class CpuPressureProducer extends TraceProducerBase {
   readonly name = 'cpu-pressure';
@@ -607,6 +608,11 @@ export class CpuPressureProducer extends TraceProducerBase {
 
   protected onStart(): void {
     this.#off = this.#tracker.on('state', (e) => this.poll(() => this.#publish(e.state)));
+  }
+
+  sampleNow(): void {
+    const cur = this.#tracker.currentLive();
+    if (cur !== undefined) this.poll(() => this.#publish(cur));
   }
 
   protected override onStop(): void {
@@ -918,6 +924,7 @@ export function createBrowserSystemTraceProducers(
             pressureTrackerFor(
               {
                 ...(env.window !== undefined ? { window: env.window } : {}),
+                ...(env.document !== undefined ? { document: env.document } : {}),
                 PressureObserver: env.PressureObserver,
               },
               onError,

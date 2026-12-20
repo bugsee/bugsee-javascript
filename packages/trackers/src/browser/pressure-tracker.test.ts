@@ -213,6 +213,88 @@ describe('PressureTracker', () => {
     second.instances[0]?.cb([rec('fair')]);
     expect(seen).toEqual(['fair']);
     expect(first.instances).toHaveLength(1);
+    // the latest reporter receives errors, the replaced one does not
+    const hostile = {
+      get source(): string {
+        throw new Error('revoked');
+      },
+    };
+    second.instances[0]?.cb([hostile]);
+    expect(e2).toHaveBeenCalledTimes(1);
+    expect(e1).not.toHaveBeenCalled();
+  });
+});
+
+describe('PressureTracker.currentLive', () => {
+  const doc = (visibilityState: unknown, focus: unknown) => ({
+    visibilityState: visibilityState as string,
+    hasFocus: (): boolean => focus as boolean,
+  });
+  const withState = (document: object | undefined, onError?: (e: unknown) => void) => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker(
+      { PressureObserver: Ctor, ...(document !== undefined ? { document } : {}) },
+      onError,
+    );
+    t.on('state', () => {});
+    return { t, instances };
+  };
+
+  it('answers the last state only while the document is visible AND focused', () => {
+    const { t, instances } = withState(doc('visible', true));
+    expect(t.currentLive()).toBeUndefined(); // no record yet
+    instances[0]?.cb([rec('serious')]);
+    expect(t.currentLive()).toBe('serious');
+  });
+
+  it.each([
+    ['hidden', doc('hidden', true)],
+    ['unfocused', doc('visible', false)],
+    ['no document', undefined],
+    ['no hasFocus', { visibilityState: 'visible' }],
+    ['no visibilityState', { hasFocus: (): boolean => true }],
+    ['non-boolean focus', doc('visible', 1)],
+  ])('answers undefined when %s', (_label, document) => {
+    const { t, instances } = withState(document as object | undefined);
+    instances[0]?.cb([rec('serious')]);
+    expect(t.current()).toBe('serious');
+    expect(t.currentLive()).toBeUndefined();
+  });
+
+  it('reports a throwing document read and answers undefined', () => {
+    const onError = vi.fn();
+    const hostile = {
+      get visibilityState(): string {
+        throw new Error('torn down');
+      },
+      hasFocus: (): boolean => true,
+    };
+    const { t, instances } = withState(hostile, onError);
+    instances[0]?.cb([rec('fair')]);
+    expect(t.currentLive()).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebind replaces the document and the reporter', () => {
+    const onError = vi.fn();
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, document: doc('hidden', true) });
+    t.on('state', () => {});
+    instances[0]?.cb([rec('fair')]);
+    expect(t.currentLive()).toBeUndefined();
+    t.rebind({ document: doc('visible', true) }, onError);
+    expect(t.currentLive()).toBe('fair');
+    t.rebind({
+      document: {
+        get visibilityState(): string {
+          throw new Error('x');
+        },
+      },
+    });
+    expect(t.currentLive()).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1); // the replaced reporter received it
+    t.rebind({}); // undefined never clobbers
+    expect(t.currentLive()).toBeUndefined();
   });
 });
 

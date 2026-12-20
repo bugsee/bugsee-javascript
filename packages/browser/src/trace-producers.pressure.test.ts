@@ -48,14 +48,24 @@ describe('CpuPressureProducer (thermal_state from the Compute Pressure API)', ()
     ]);
   });
 
-  it('has no sampleNow: a past record is never re-written as the current state at report time', () => {
+  it('sampleNow re-states the last record ONLY while the document is visible and focused', () => {
+    const doc = { visibilityState: 'visible', hasFocus: (): boolean => true };
     const { Ctor, instances } = mkPressure();
-    const p = new CpuPressureProducer(new PressureTracker({ PressureObserver: Ctor as never }));
+    const p = new CpuPressureProducer(
+      new PressureTracker({ PressureObserver: Ctor as never, document: doc }),
+    );
     const out = start(p);
+    p.sampleNow();
     expect(out).toEqual([]); // nothing before the first record
     instances[0]?.cb(rec('serious'));
-    expect('sampleNow' in p).toBe(false);
-    expect(out).toEqual([{ name: 'thermal_state', value: 2 }]);
+    p.sampleNow();
+    expect(out).toEqual([
+      { name: 'thermal_state', value: 2 },
+      { name: 'thermal_state', value: 2 },
+    ]);
+    doc.visibilityState = 'hidden'; // a past event now: not re-written as current
+    p.sampleNow();
+    expect(out).toHaveLength(2);
   });
 
   it('stop disconnects the observer and stops writing; a rejected observe() writes nothing', async () => {
@@ -110,6 +120,21 @@ describe('createBrowserSystemTraceProducers: PressureObserver wiring', () => {
     start(a);
     start(b);
     expect(instances).toHaveLength(1);
+  });
+
+  it('feeds the launch document to the tracker, so sampleNow is gated on its visibility and focus', () => {
+    const { Ctor, instances } = mkPressure();
+    const doc = { visibilityState: 'visible', hasFocus: () => false };
+    const p = createBrowserSystemTraceProducers(
+      browserTraceEnvFrom({ PressureObserver: Ctor }, doc),
+    ).filter((x) => x instanceof CpuPressureProducer)[0] as TraceProducer;
+    const out = start(p);
+    instances[0]?.cb(rec('fair'));
+    p.sampleNow?.();
+    expect(out).toHaveLength(1); // unfocused: the live record only
+    doc.hasFocus = () => true;
+    p.sampleNow?.();
+    expect(out).toHaveLength(2);
   });
 
   it('is omitted with sensors: false', () => {

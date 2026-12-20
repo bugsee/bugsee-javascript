@@ -37,8 +37,10 @@ export type PressureObserverCtor = new (
 /** All the tracker needs from a launch. `PressureObserver` is absent where the API is unsupported. */
 export interface PressureEnv {
   PressureObserver?: PressureObserverCtor;
-  /** Only the singleton key (see `pressureTrackerFor`). */
+  /** The singleton key (see `pressureTrackerFor`). */
   window?: object;
+  /** Read only by `currentLive()`: whether the frame is visible and focused. */
+  document?: { readonly visibilityState?: string; hasFocus?(): boolean };
 }
 export interface PressureEvents {
   state: { state: PressureState };
@@ -54,6 +56,7 @@ function isPressureState(value: unknown): value is PressureState {
 export class PressureTracker extends InterceptorBase<PressureEvents> {
   readonly name = 'browser-pressure';
   #ctor: PressureObserverCtor | undefined;
+  #document: PressureEnv['document'];
   #generation = 0;
   #observer: PressureObserverLike | undefined;
   #state: PressureState | undefined;
@@ -64,17 +67,32 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     super((error) => report.fn?.(error));
     this.#report = report;
     this.#ctor = env.PressureObserver;
+    this.#document = env.document;
   }
 
   /** Hand the latest launch's seams to this shared tracker (a defined value replaces ours; undefined never clobbers). */
   rebind(env: PressureEnv, onError?: (error: unknown) => void): void {
     if (onError !== undefined) this.#report.fn = onError;
     if (env.PressureObserver !== undefined) this.#ctor = env.PressureObserver;
+    if (env.document !== undefined) this.#document = env.document;
   }
 
   /** Last known state; undefined until the first record. Retained after the last unsubscribe. */
   current(): PressureState | undefined {
     return this.#state;
+  }
+
+  /**
+   * The last state, but ONLY while the frame is visible AND focused (the only time the user agent delivers records, and so
+   * the only time the retained state is the one in force). The API reports changes only, so a steady state is delivered once;
+   * this is what lets a report re-state it. Undefined when hidden, unfocused, or when either cannot be read (omit, never guess).
+   */
+  currentLive(): PressureState | undefined {
+    const report = (error: unknown): void => this.#report.fn?.(error);
+    const doc = this.#document;
+    const visible = hostRead(() => doc?.visibilityState, report) === 'visible';
+    const focused = hostRead(() => doc?.hasFocus?.(), report) === true;
+    return visible && focused ? this.#state : undefined;
   }
 
   /** Test/teardown: disconnect and forget the state. */
@@ -150,8 +168,10 @@ export function pressureTrackerFor(
   env: PressureEnv,
   onError?: (error: unknown) => void,
 ): PressureTracker {
-  const seams: PressureEnv =
-    env.PressureObserver !== undefined ? { PressureObserver: env.PressureObserver } : {};
+  const seams: PressureEnv = {
+    ...(env.PressureObserver !== undefined ? { PressureObserver: env.PressureObserver } : {}),
+    ...(env.document !== undefined ? { document: env.document } : {}),
+  };
   return registry.for(
     keyOf(env),
     () => new PressureTracker(seams, onError),

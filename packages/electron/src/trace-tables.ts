@@ -15,8 +15,8 @@ export const ELECTRON_MAIN_HEAP_TRACES: readonly TraceName[] = [
  * full `displays` list and the `capture` state belong to main (pixel video; the blackout state is session-wide), and the
  * heap `ram_js_heap_*` is main's own V8 heap (the spec marks it "-" for renderers). `thermal_state` is main's too (macOS
  * `getCurrentThermalState()`): a renderer's Compute Pressure reading must not interleave into the same curve. Main may not write them (no `screen`, no
- * pixel video, a producer set without a heap producer, the legacy sampler, system traces off), but then nobody does: a
- * renderer's own entry would be a per-window value interleaving into the session, two heaps in one curve.
+ * pixel video, a producer set without a heap producer, the legacy sampler, system traces off; `thermal_state` off macOS), but
+ * then nobody does: a renderer's own entry would be a per-window value interleaving into the session, two heaps in one curve.
  */
 export const ELECTRON_RENDERER_NEVER_WRITES: readonly TraceName[] = [
   TraceName.DISPLAYS,
