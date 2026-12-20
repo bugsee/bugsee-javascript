@@ -971,6 +971,73 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
   });
 
+  it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
+    const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
+    class FakeObserver {
+      cb: (reports: unknown[]) => void;
+      constructor(cb: (reports: unknown[]) => void) {
+        this.cb = cb;
+        instances.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ReportingObserver', FakeObserver);
+    const store = memStore();
+    await launchTracked('tok', baseOptions({ captureStore: store }));
+    instances[0]?.cb([
+      {
+        type: 'deprecation',
+        body: {
+          id: 'Old',
+          message: 'old api',
+          sourceFile: 'https://a.example.com/x.js?token=abc',
+          lineNumber: 1,
+          columnNumber: 2,
+        },
+      },
+      { type: 'intervention', body: { id: 'NoAlert', message: 'alert blocked' } },
+      { type: 'csp-violation', body: { message: 'csp' } },
+    ]);
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => (e.data as { category?: string }).category)).toStrictEqual([
+      'browser.deprecation',
+      'browser.intervention',
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('abc');
+  });
+
+  it('disconnects the ReportingObserver when the client stops', async () => {
+    const disconnect = vi.fn();
+    class FakeObserver {
+      observe() {}
+      disconnect = disconnect;
+    }
+    vi.stubGlobal('ReportingObserver', FakeObserver);
+    const client = await launchTracked('tok', baseOptions({ captureStore: memStore() }));
+    expect(disconnect).not.toHaveBeenCalled();
+    await client.stop();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('records no browser report when captureBreadcrumbs is off', async () => {
+    const instances: Array<{ cb: (reports: unknown[]) => void }> = [];
+    class FakeObserver {
+      cb: (reports: unknown[]) => void;
+      constructor(cb: (reports: unknown[]) => void) {
+        this.cb = cb;
+        instances.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ReportingObserver', FakeObserver);
+    const store = memStore();
+    await launchTracked('tok', baseOptions({ captureStore: store, captureBreadcrumbs: false }));
+    expect(instances).toHaveLength(0); // the gate: no observer is built at all
+    expect(await drain(store, 'breadcrumbs')).toBeUndefined();
+  });
+
   it('records no CSP violation when captureBreadcrumbs is off', async () => {
     const store = memStore();
     const doc = fakeWindow();
@@ -3921,10 +3988,10 @@ describe('launch', () => {
     expect(reg.get('browser-viewport')).toBeDefined();
     // The navigation source behind the `url` trace: shared so `history` is patched once per process.
     expect(reg.get('browser-navigation')).toBeDefined();
-    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + the 6
-    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 12. No node-http.
+    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + browser-reporting-observer + the 6
+    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 13. No node-http.
     expect(reg.get('sendbeacon')).toBeDefined();
-    expect(reg.size).toBe(12);
+    expect(reg.size).toBe(13);
   });
 
   it('is a per-process singleton: a second launch() warns, is ignored, and returns the first', async () => {
