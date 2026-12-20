@@ -211,7 +211,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/browser:createWindowErrorProvider#win',
     '@bugsee/browser:createWindowErrorProvider#workerSessions',
     '@bugsee/browser:describeTarget#node',
-    '@bugsee/browser:describeTargetLabel#node',
+    '@bugsee/browser:describeNodeLabel#node',
     '@bugsee/browser:isMaskedTarget#node',
     '@bugsee/browser:generateDeviceId#env',
     '@bugsee/browser:navigationSourceFor#options',

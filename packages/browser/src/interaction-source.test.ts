@@ -2,6 +2,7 @@ import { createBlackoutState } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import {
   createBrowserInteractionSource,
+  describeNodeLabel,
   type InteractionDetail,
   type InteractionEnv,
   isMaskedTarget,
@@ -495,5 +496,35 @@ describe('isMaskedTarget', () => {
         },
       }),
     ).toBe(true);
+  });
+});
+
+describe('describeNodeLabel', () => {
+  it('gives the selector hint for an unmasked element', () => {
+    expect(describeNodeLabel({ tagName: 'IMG', id: 'hero', closest: () => null })).toBe('img#hero');
+  });
+
+  it('gives the BARE TAG (no id / class) for a masked element, incl. replay markers', () => {
+    const attrs = (n: string) => (n === 'class' ? 'user-4711 bugsee-block' : null);
+    const blocked = {
+      tagName: 'IMG',
+      id: 'user-4711-avatar',
+      getAttribute: attrs,
+      closest: (s: string) => (s.includes('.bugsee-block') ? {} : null),
+    };
+    expect(describeNodeLabel(blocked)).toBe('img');
+    expect(
+      describeNodeLabel({ tagName: 'INPUT', type: 'password', id: 'card', closest: () => null }),
+    ).toBe('input');
+  });
+
+  it('is undefined for a non-element, and never throws (hostile node)', () => {
+    expect(describeNodeLabel(null)).toBeUndefined();
+    const hostile = {
+      get tagName(): string {
+        throw new Error('boom');
+      },
+    };
+    expect(describeNodeLabel(hostile)).toBeUndefined();
   });
 });

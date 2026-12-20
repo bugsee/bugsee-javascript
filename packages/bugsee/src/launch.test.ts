@@ -254,7 +254,7 @@ describe('bugsee umbrella launch', () => {
     vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {} });
     const client = await track(await launch('tok', base({ carrier: {} })));
     const txn = client.ext('performance').getActiveSpan() as Transaction;
-    const password = { tagName: 'IMG', id: 'hero', closest: () => null };
+    const hero = { tagName: 'IMG', id: 'hero', closest: () => null };
     deliver?.({
       getEntries: () => [
         {
@@ -262,7 +262,7 @@ describe('bugsee umbrella launch', () => {
           entryType: 'largest-contentful-paint',
           startTime: 5,
           duration: 0,
-          element: password,
+          element: hero,
           size: 3,
           url: 'https://x/files/jane-doe/id-card.png',
         },

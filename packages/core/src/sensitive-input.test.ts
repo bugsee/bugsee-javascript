@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BUGSEE_BLOCK_SELECTOR,
+  BUGSEE_MASK_SELECTOR,
   isSensitiveInput,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
@@ -113,5 +115,12 @@ describe('the shared sensitive-input definition', () => {
     expect(isSensitiveInput(null)).toBe(false);
     expect(isSensitiveInput(undefined)).toBe(false);
     expect(isSensitiveInput('a string')).toBe(false);
+  });
+});
+
+describe('replay opt-in marker selectors', () => {
+  it('are the documented Bugsee-namespaced class + data-attribute pairs', () => {
+    expect(BUGSEE_MASK_SELECTOR).toBe('.bugsee-mask,[data-bugsee-mask]');
+    expect(BUGSEE_BLOCK_SELECTOR).toBe('.bugsee-block,[data-bugsee-block]');
   });
 });

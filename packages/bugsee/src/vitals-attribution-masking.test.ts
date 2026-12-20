@@ -1,9 +1,9 @@
-import { describeTargetLabel, isMaskedTarget } from '@bugsee/browser';
+import { describeNodeLabel, isMaskedTarget } from '@bugsee/browser';
 import { onCLS, onLCP, type WebVitalsEnv } from '@bugsee/performance';
 import { describe, expect, it } from 'vitest';
 
 // Integration: the umbrella's real wiring hands @bugsee/performance the browser's MASKED describer
-// (`describeTargetLabel`, built on the shared sensitive-field definition). A sensitive field that is the
+// (`describeNodeLabel`, built on the shared sensitive-field definition). A sensitive field that is the
 // LCP element, or that shifted, must be named by its bare tag - never by id/class/value.
 
 function observerEnv(type: string) {
@@ -29,7 +29,7 @@ function observerEnv(type: string) {
         if (t === 'pagehide') hidden.push(l);
       },
     } as never,
-    describeNode: (node) => describeTargetLabel(node),
+    describeNode: (node) => describeNodeLabel(node),
     isNodeMasked: (node) => isMaskedTarget(node),
   };
   return {

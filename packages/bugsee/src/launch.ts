@@ -2,7 +2,7 @@ import {
   type Bugsee as BrowserBugsee,
   type BugseeLaunchOptions,
   createBrowserInteractionSource,
-  describeTargetLabel,
+  describeNodeLabel,
   isMaskedTarget,
   launchCore,
   navigationSourceFor,
@@ -58,7 +58,7 @@ export async function launch(
           createInteractionSource: () =>
             createBrowserInteractionSource({ blackout: client.getService(BlackoutToken) }),
           readMetaTraceContinuation,
-          describeNode: (node) => describeTargetLabel(node),
+          describeNode: (node) => describeNodeLabel(node),
           isNodeMasked: (node) => isMaskedTarget(node),
           // The pageload name comes from the window the SDK is bound to, like the navigation source above.
           readLocation: () =>

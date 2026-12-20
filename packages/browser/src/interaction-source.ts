@@ -1,4 +1,10 @@
-import { type BlackoutGate, type Interceptor, InterceptorBase } from '@bugsee/core';
+import {
+  type BlackoutGate,
+  BUGSEE_BLOCK_SELECTOR,
+  BUGSEE_MASK_SELECTOR,
+  type Interceptor,
+  InterceptorBase,
+} from '@bugsee/core';
 import { componentNameFromElement } from './component-name';
 import { describeTarget } from './input-source';
 
@@ -91,9 +97,10 @@ export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string 
   }
 };
 
-const REPLAY_MASK_MARKERS = '.bugsee-block,[data-bugsee-block],.bugsee-mask,[data-bugsee-mask]';
+const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR}`;
 
-/** Whether the node is masked by the shared definition (a sensitive field or a `[data-bugsee-hidden]` subtree).
+/** Whether the node is masked: a sensitive field (the shared definition), a `[data-bugsee-hidden]` subtree, or
+ *  under replay's `.bugsee-block` / `.bugsee-mask` markers.
  *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
 export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
   try {
@@ -104,6 +111,20 @@ export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): bool
     return typeof el?.closest === 'function' && el.closest(REPLAY_MASK_MARKERS) != null;
   } catch {
     return true;
+  }
+};
+
+/** A PII-safe label for ANY node-describing consumer (web-vitals attribution): the selector hint for an
+ *  unmasked element, the BARE TAG for a masked one (so an id / class of a hidden element never uploads). */
+export const describeNodeLabel = (
+  node: unknown,
+  mask: string = DEFAULT_MASK,
+): string | undefined => {
+  if (!isMaskedTarget(node, mask)) return targetLabel(node, mask);
+  try {
+    return describeTarget(node, mask).tag;
+  } catch {
+    return undefined;
   }
 };
 
