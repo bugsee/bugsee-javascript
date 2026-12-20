@@ -29,7 +29,7 @@ export interface Span {
    * Record an ALREADY-COMPLETED child span with explicit start/end times — for post-hoc timing data
    * (navigation/resource timing, long tasks) read from completed PerformanceEntrys, not opened live.
    */
-  recordChildSpan(operation: string, options: RecordChildSpanOptions): void;
+  recordChildSpan(operation: string, options: RecordChildSpanOptions): RecordedChildSpan;
   getSpanId(): string;
   getTraceId(): string;
   getStatus(): SpanStatus;
@@ -46,6 +46,14 @@ export interface Span {
 export interface Transaction extends Span {
   getName(): string;
   isSampled(): boolean;
+}
+
+/** Handle to an already-recorded child span: lets a late-arriving fact (e.g. a Resource Timing entry that
+ *  only exists after the response body finished) be added after the fact. Each serialization snapshots the
+ *  span, so a write only shows up in transactions serialized AFTER it: once the owning transaction has
+ *  finished (and was serialized for upload) a later write is a no-op for that wire. */
+export interface RecordedChildSpan {
+  setAttribute(key: string, value: unknown): void;
 }
 
 /** Explicit timing for a recorded (already-completed) child span. */
@@ -169,13 +177,21 @@ interface TraceEnv {
 }
 
 /** An already-completed span recorded with explicit times (no live Clock capture). */
-class RecordedSpan implements SerializableSpan {
+class RecordedSpan implements SerializableSpan, RecordedChildSpan {
   readonly #wire: SpanWire;
   constructor(wire: SpanWire) {
     this.#wire = wire;
   }
+  setAttribute(key: string, value: unknown): void {
+    this.#wire.attributes = { ...this.#wire.attributes, [key]: value };
+  }
+  /** A COPY: a handle write after the transaction was serialized must not reach the already-queued wire
+   *  (it would bypass the span filter/sanitizer that ran on it). */
   toSpanWire(): SpanWire {
-    return this.#wire;
+    return {
+      ...this.#wire,
+      ...(this.#wire.attributes !== undefined ? { attributes: { ...this.#wire.attributes } } : {}),
+    };
   }
 }
 
@@ -237,7 +253,7 @@ class SpanImpl implements Span {
     }
     return child;
   }
-  recordChildSpan(operation: string, options: RecordChildSpanOptions): void {
+  recordChildSpan(operation: string, options: RecordChildSpanOptions): RecordedChildSpan {
     const wire: SpanWire = {
       spanId: this.env.newSpanId(),
       parentSpanId: this.#spanId,
@@ -258,7 +274,9 @@ class SpanImpl implements Span {
     if (attributes !== undefined && ObjectKeys(attributes).length > 0) {
       wire.attributes = attributes;
     }
-    this.env.spans.push(new RecordedSpan(wire));
+    const recorded = new RecordedSpan(wire);
+    this.env.spans.push(recorded);
+    return recorded;
   }
   getSpanId(): string {
     return this.#spanId;

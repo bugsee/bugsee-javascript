@@ -275,9 +275,10 @@ framework first (table per adapter, as the backend did).
   header — already captured in the NetworkEvent's `custom.headers` for SDK-owned requests — and stamp it on
   the FE `http.client` span as `bugsee.server_span_id` (the FE↔BE link recorded on the frontend side). Parsed
   inline (performance has no capture dep); case-insensitive; rejects invalid/zero ids. Mutation-verified +
-  a `wirePerformance` e2e test. NO competitor reads this. **DEFERRED: the PASSIVE `PerformanceObserver`
-  (`PerformanceResourceTiming.serverTiming`) path** — for resources the SDK did NOT issue (cross-origin,
-  TAO-gated); the active path covers the common SDK-owned case. Follow-up F3b.
+  a `wirePerformance` e2e test. NO competitor reads this. **F3b DONE (#495, `PROGRESS.md` X4b): the `resource`
+  `PerformanceObserver` (`PerformanceResourceTiming.serverTiming`) path** for the cross-origin, TAO-gated
+  case, scoped to SDK-issued fetch/XHR spans whose headers carried no id (it enriches the same
+  `http.client` span; it does not span resources the SDK did not issue).
 - **F4 DONE** (2026-06-23) Interaction transactions (Event Timing) + the active-context binding (O1).
   Built: a browser `interaction-source` (Event Timing `PerformanceObserver`, dedupe by monotonic
   `interactionId`, PII-safe target via `describeTarget`) → `collectInteractions` opens a `ui.interaction`

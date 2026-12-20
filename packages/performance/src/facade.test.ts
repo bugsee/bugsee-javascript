@@ -31,7 +31,9 @@ describe('createNoopTransaction', () => {
     expect(t.getDescription()).toBeUndefined();
     expect(t.getAttributes()).toEqual({});
     expect(t.getStatus()).toBe('UNKNOWN');
-    t.recordChildSpan('child', { startTimestampMs: 1, endTimestampMs: 2 });
+    // the no-op span still hands back a handle (callers enrich it late without checking for a no-op)
+    const handle = t.recordChildSpan('child', { startTimestampMs: 1, endTimestampMs: 2 });
+    expect(() => handle.setAttribute('k', 'v')).not.toThrow();
     const child = t.startChildSpan('db', 'q');
     expect(child.getOperation()).toBe('db');
     expect(child.getDescription()).toBe('q');

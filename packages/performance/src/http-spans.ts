@@ -1,7 +1,9 @@
 import type { EventSubscribable } from '@bugsee/core';
 import { type NetworkEvent, type NetworkStage, sanitizeUrl } from '@bugsee/protocol';
 import { ObjectEntries } from '@bugsee/util';
-import type { Span } from './span';
+import type { ResourceServerTiming } from './resource-server-timing';
+import type { RecordedChildSpan, Span } from './span';
+import { serverTimingTraceContext, spanIdFromTraceContext } from './trace-context';
 
 // Active-APM http instrumentation: subscribe to the network interceptor (the cross-runtime
 // fetch/xhr/ws/… source) and turn each completed request into an `http.client` child span on the ACTIVE
@@ -16,44 +18,16 @@ export interface HttpSpanCollectorDeps {
   source: NetworkSource;
   /** The currently active span/transaction to attach the http span to. */
   getActiveSpan: () => Span | undefined;
+  /**
+   * Cross-origin backend-span-id reader (Resource Timing `serverTiming`). Optional: absent → only the
+   * response-header path runs. Owned by the collector once passed (disposed on teardown).
+   */
+  resourceServerTiming?: ResourceServerTiming;
+  /** Wall clock for expiring requests still waiting for their entry. Default `Date.now`. */
+  now?: () => number;
 }
 
 const END_STAGES = ['complete', 'error', 'abort'] as const;
-
-const VERSION_RE = /^[0-9a-f]{2}$/;
-const TRACE_ID_RE = /^[0-9a-f]{32}$/;
-const SPAN_ID_RE = /^[0-9a-f]{16}$/;
-const ZERO_TRACE_ID = '0'.repeat(32);
-const ZERO_SPAN_ID = '0'.repeat(16);
-
-/** Extract the BACKEND span id from a W3C `traceparent`-format value `00-<traceId>-<spanId>-<flags>`.
- *  Validated like @bugsee/capture's `parseTraceparent` (lowercase-normalized, reject the `ff` forbidden
- *  version + the all-zero trace/span ids) so a third-party backend's value is handled correctly, not just
- *  the (lowercase, conformant) Bugsee backend. Reimplemented inline — performance has no capture dep.
- *  Deliberately does NOT require the `flags` segment (we only need the span id) — slightly MORE lenient
- *  than `parseTraceparent`, which rejects a missing/non-hex flags field; that tolerance is desirable when
- *  reading a return header we did not author. */
-function spanIdFromTraceContext(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const [version = '', traceId = '', spanId = ''] = value.trim().toLowerCase().split('-');
-  if (
-    !VERSION_RE.test(version) ||
-    version === 'ff' || // the forbidden version
-    !TRACE_ID_RE.test(traceId) ||
-    traceId === ZERO_TRACE_ID ||
-    !SPAN_ID_RE.test(spanId) ||
-    spanId === ZERO_SPAN_ID
-  ) {
-    return undefined;
-  }
-  return spanId;
-}
-
-/** Pull the trace context out of a `Server-Timing` value: a `traceparent;desc="00-…"` metric entry. */
-function serverTimingTraceContext(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  return /(?:^|,)\s*traceparent\s*;\s*desc="([^"]+)"/.exec(value)?.[1];
-}
 
 /**
  * the BE→FE RETURN-HEADER reader (the cross-project differentiator). The backend returns its
@@ -62,9 +36,9 @@ function serverTimingTraceContext(value: string | undefined): string | undefined
  * backend span id from them so the FE `http.client` span records which server span handled it — completing
  * the FE↔BE link on the frontend side. The header-NAME match is case-insensitive; prefers `traceresponse`,
  * falls back to `Server-Timing`. Cross-origin this active (header-read) path works for `traceresponse` once
- * The backend's ACEH exposes it; `Server-Timing` off `response.headers` is same-origin-only (cross-origin its value
- * is readable only via `PerformanceResourceTiming.serverTiming` + TAO — the deferred passive path). No
- * competitor reads this.
+ * the backend's ACEH exposes it; `Server-Timing` off `response.headers` is same-origin-only (cross-origin its value
+ * is readable only via `PerformanceResourceTiming.serverTiming` + TAO — read by `resource-server-timing.ts`,
+ * which `finish` consults when the headers gave nothing). No competitor reads this.
  */
 function backendSpanIdFromHeaders(headers: Record<string, string> | undefined): string | undefined {
   if (headers === undefined) return undefined;
@@ -88,6 +62,12 @@ function backendSpanIdFromHeaders(headers: Record<string, string> | undefined): 
 // transaction — a single session-wide counter would starve http spans on every transaction after the
 // first ~100 requests of the whole session.
 const MAX_HTTP_SPANS = 100;
+
+// A fetch() resolves at headers; its Resource Timing entry (and so its serverTiming) is published only once
+// the body has been read, which can be arbitrarily later. Spans stay enrichable for this long after the
+// request ended, bounded in count.
+const SERVER_TIMING_GRACE_MS = 30_000;
+const MAX_WAITING = 50;
 
 export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
   // WAVE 3b.4 — the OWNER is bound when the call starts, not looked up when it finishes.
@@ -116,8 +96,25 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
   // Per-active-transaction recorded count (each transaction gets its own MAX_HTTP_SPANS budget). A
   // WeakMap so finished transactions are GC'd, never leaking entries over a long SPA session.
   const recordedByTxn = new WeakMap<Span, number>();
+  const timing = deps.resourceServerTiming;
+  const now = deps.now ?? (() => Date.now());
+  // Recorded spans still waiting for their Resource Timing entry (cross-origin serverTiming path).
+  let waiting: Array<{
+    request: { id: string; mechanism: string };
+    endMs: number;
+    owner: Span;
+    handle: RecordedChildSpan;
+  }> = [];
+  // Expired, or the transaction already finished (its spans were serialized: a late stamp would land on a wire
+  // that is never sent again, so stop waiting and release the references).
+  const isStale = (t: number, endMs: number, owner: Span): boolean =>
+    t - endMs > SERVER_TIMING_GRACE_MS || owner.isFinished();
   const offs: Array<() => void> = [
     deps.source.on('before', (e) => {
+      // Noted BEFORE the owner check: a request with no active transaction never becomes a span, but it
+      // is still a competitor for same-URL Resource Timing entries.
+      // (Only fetch/xhr have Resource Timing entries: ws/sse/beacon traffic must not crowd real competitors out.)
+      if (e.mechanism === 'fetch' || e.mechanism === 'xhr') timing?.noteStart(e.id, e.url);
       const owner = deps.getActiveSpan();
       // No transaction when the call was issued → it is not part of any trace. Adopting it at completion
       // would attach it to a transaction that did not make it.
@@ -141,8 +138,16 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     recordedByTxn.set(active, recorded + 1);
     // read the backend's http.server span from the response's return headers and stamp it on the
     // FE client span — the FE↔BE link completed on the frontend side.
-    const backendSpanId = backendSpanIdFromHeaders(e.custom?.headers);
-    active.recordChildSpan('http.client', {
+    let backendSpanId = backendSpanIdFromHeaders(e.custom?.headers);
+    // Headers gave nothing (always so cross-origin): ask Resource Timing. `wait` = entry not published yet.
+    const request = { id: e.id, mechanism: e.mechanism };
+    let awaiting = false;
+    if (backendSpanId === undefined && timing !== undefined) {
+      const m = timing.match(request);
+      if (m.status === 'found') backendSpanId = m.spanId;
+      else awaiting = m.status === 'wait';
+    }
+    const handle = active.recordChildSpan('http.client', {
       startTimestampMs: start.startTimestampMs,
       endTimestampMs: e.timestamp,
       // Dropping `?…` removes query secrets but NOT a `user:pass@` credential, which node:http fully
@@ -155,11 +160,34 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
         ...(backendSpanId !== undefined ? { 'bugsee.server_span_id': backendSpanId } : {}),
       },
     });
+    // (a span implementation that hands back no handle simply cannot be enriched late)
+    if (awaiting && typeof handle?.setAttribute === 'function') {
+      const t = now();
+      waiting = waiting.filter((w) => !isStale(t, w.endMs, w.owner)); // bounded; stale ones are dropped whenever a new one queues
+      waiting.push({ request, endMs: e.timestamp, owner: active, handle });
+      if (waiting.length > MAX_WAITING) waiting.shift();
+    }
   };
   for (const stage of END_STAGES) offs.push(deps.source.on(stage, finish));
 
+  if (timing !== undefined) {
+    offs.push(
+      timing.onEntries(() => {
+        const t = now();
+        waiting = waiting.filter(({ request, endMs, owner, handle }) => {
+          if (isStale(t, endMs, owner)) return false;
+          const m = timing.match(request);
+          if (m.status === 'found') handle.setAttribute('bugsee.server_span_id', m.spanId);
+          return m.status === 'wait';
+        });
+      }),
+    );
+  }
+
   return () => {
     for (const off of offs) off();
+    timing?.dispose();
+    waiting = []; // release the owner transactions/handles held for late enrichment
     pending.clear(); // drop any still-in-flight starts (a hung request never delivers an END stage)
   };
 }

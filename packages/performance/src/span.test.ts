@@ -126,6 +126,68 @@ describe('recordChildSpan', () => {
     ]);
   });
 
+  it('returns a handle whose setAttribute enriches the already-recorded span (serialized later)', () => {
+    const txn = mk(clockAt(1000, 0));
+    const handle = txn.recordChildSpan('http.client', { startTimestampMs: 1, endTimestampMs: 2 });
+    handle.setAttribute('bugsee.server_span_id', 'b7ad6b7169203331');
+    txn.finish();
+    expect(serializeTransaction(txn).spans[0]?.attributes).toEqual({
+      'bugsee.server_span_id': 'b7ad6b7169203331',
+    });
+  });
+
+  it('a handle write after the transaction was serialized does not alter that wire (snapshot)', () => {
+    const txn = mk(clockAt(1000, 0));
+    const handle = txn.recordChildSpan('http.client', {
+      startTimestampMs: 1,
+      endTimestampMs: 2,
+      attributes: { a: 1 },
+    });
+    txn.finish();
+    const sent = serializeTransaction(txn);
+    handle.setAttribute('late', true);
+    expect(sent.spans[0]?.attributes).toEqual({ a: 1 });
+    expect(serializeTransaction(txn).spans[0]?.attributes).toEqual({ a: 1, late: true });
+  });
+
+  it('a serialized span is a snapshot: mutating its attributes in place does not leak into later wires', () => {
+    const txn = mk(clockAt(1000, 0));
+    txn.recordChildSpan('http.client', {
+      startTimestampMs: 1,
+      endTimestampMs: 2,
+      attributes: { a: 1 },
+    });
+    txn.finish();
+    const first = serializeTransaction(txn);
+    (first.spans[0]?.attributes as Record<string, unknown>).tampered = true;
+    expect(serializeTransaction(txn).spans[0]?.attributes).toEqual({ a: 1 });
+  });
+
+  it('handle.setAttribute merges into existing attributes (incl. the stamped device_id) and overwrites a key', () => {
+    const txn = createTransaction(
+      { name: 'Checkout', operation: 'ui.load' },
+      {
+        clock: clockAt(1000, 0),
+        newTraceId: () => 'trace-1',
+        newSpanId: ids('span-'),
+        deviceId: 'dev-1',
+      },
+    );
+    const handle = txn.recordChildSpan('http.client', {
+      startTimestampMs: 1,
+      endTimestampMs: 2,
+      attributes: { a: 1 },
+    });
+    handle.setAttribute('b', 2);
+    handle.setAttribute('a', 3);
+    txn.finish();
+    expect(serializeTransaction(txn).spans[0]?.attributes).toEqual({
+      device_id: 'dev-1',
+      a: 3,
+      b: 2,
+    });
+  });
+
   it('clamps the duration to 0 when end precedes start, and omits an empty description/attributes', () => {
     const txn = mk(clockAt(1, 0));
     txn.recordChildSpan('browser.dns', {

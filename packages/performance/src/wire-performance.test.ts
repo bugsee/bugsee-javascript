@@ -276,6 +276,125 @@ describe('wirePerformance', () => {
     expect(httpSpan?.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
   });
 
+  describe('cross-origin serverTiming (Resource Timing)', () => {
+    const ORIGIN = 5_000_000;
+    function resourceEnv() {
+      const observers: Array<{
+        type?: string;
+        disconnected: boolean;
+        emit: (e: unknown[]) => void;
+      }> = [];
+      class PO {
+        static supportedEntryTypes = ['resource'];
+        o = {
+          type: undefined as string | undefined,
+          disconnected: false,
+          emit: (_e: unknown[]) => {},
+        };
+        constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+          this.o.emit = (e) => cb({ getEntries: () => e });
+          observers.push(this.o);
+        }
+        observe(opts: { type: string }) {
+          this.o.type = opts.type;
+        }
+        disconnect() {
+          this.o.disconnected = true;
+        }
+        takeRecords() {
+          return [];
+        }
+      }
+      const env = {
+        PerformanceObserver: PO,
+        performance: { now: () => 5, timeOrigin: ORIGIN, getEntriesByType: () => [] },
+        queueMicrotask: (cb: () => void) => cb(),
+      } as unknown as WebVitalsEnv;
+      return { env, resource: () => observers.find((o) => o.type === 'resource') };
+    }
+    const entry = {
+      name: 'https://api.other.example/items',
+      entryType: 'resource',
+      initiatorType: 'fetch',
+      startTime: 8, // performance.now() is 5 at the call
+      duration: 20,
+      serverTiming: [
+        {
+          name: 'traceparent',
+          description: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+        },
+      ],
+    };
+
+    it('stamps the backend span id from the later-published entry on a cross-origin fetch span', () => {
+      const { client, perf } = fakeClient();
+      const { source, emit } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      wirePerformance(base({ client, networkSource: source, env }));
+      const T = Date.now();
+      emit('before', netEvent({ id: 'r1', timestamp: T, url: 'https://api.other.example/items' }));
+      emit('complete', netEvent({ id: 'r1', timestamp: T + 40, status: 200 }));
+      const spans = () =>
+        serializeTransaction(perf()?.getActiveSpan() as Transaction).spans.filter(
+          (s) => s.operation === 'http.client',
+        );
+      expect(spans()[0]?.attributes).not.toHaveProperty('bugsee.server_span_id');
+      resource()?.emit([entry]); // the entry shows up after the body finished
+      expect(spans()[0]?.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
+    });
+
+    it('uses the real globals when no env is injected (production path)', () => {
+      const created: Array<{ type?: string; disconnected: boolean }> = [];
+      class PO {
+        static supportedEntryTypes = ['resource'];
+        o: { type?: string; disconnected: boolean } = { disconnected: false };
+        constructor() {
+          created.push(this.o);
+        }
+        observe(opts: { type: string }) {
+          this.o.type = opts.type;
+        }
+        disconnect() {
+          this.o.disconnected = true;
+        }
+        takeRecords() {
+          return [];
+        }
+      }
+      vi.stubGlobal('PerformanceObserver', PO);
+      try {
+        const { client } = fakeClient();
+        const { source } = fakeNetworkSource();
+        const { env: _unused, ...noEnv } = base({ client, networkSource: source });
+        const stop = wirePerformance(noEnv);
+        const resource = created.find((o) => o.type === 'resource');
+        expect(resource).toBeDefined();
+        stop?.stop();
+        expect(resource?.disconnected).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('does not install the resource observer for a non-browser launch (pageload:false)', () => {
+      const { client } = fakeClient();
+      const { source } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      wirePerformance(base({ client, networkSource: source, env, pageload: false }));
+      expect(resource()).toBeUndefined();
+    });
+
+    it('disconnects the resource observer on stop', () => {
+      const { client } = fakeClient();
+      const { source } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      const stop = wirePerformance(base({ client, networkSource: source, env }));
+      expect(resource()?.disconnected).toBe(false);
+      stop?.stop();
+      expect(resource()?.disconnected).toBe(true);
+    });
+  });
+
   it('opens a `navigation` transaction from the navigation source, stamped + idle-managed (F1c)', () => {
     vi.useFakeTimers();
     try {
