@@ -112,6 +112,15 @@ export {
   type ReportDialogOptions,
   type ReportDialogStrings,
 } from './report-dialog';
+export {
+  type BrowserReportDetail,
+  type BrowserReportEnv,
+  type BrowserReportSource,
+  browserReportBreadcrumb,
+  browserReportKey,
+  createBrowserReportProvider,
+  createBrowserReportSource,
+} from './reporting-observer-source';
 export { respectingNetworkFilter } from './respecting-network-filter';
 export { parseStack } from './stack';
 export { createBrowserFrameEnricher } from './stackless-error-context';

@@ -22,7 +22,11 @@ import {
   sanitizeUrl,
 } from '@bugsee/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createNetworkCaptureProvider, getDefaultNetworkSanitizer } from './network-provider';
+import {
+  createNetworkCaptureProvider,
+  createNetworkSourceProvider,
+  getDefaultNetworkSanitizer,
+} from './network-provider';
 
 // Publish a filter store as the singleton client's `filters` service on the global carrier (the
 // provider reads it via getFilters()); reset between tests.
@@ -56,6 +60,22 @@ const netEvent = (over: Partial<NetworkEvent> = {}): NetworkEvent => ({
 });
 const drainNetwork = async (store: CaptureStore) =>
   (await createCaptureExporter(store).drain()).get('network');
+
+describe('createNetworkSourceProvider', () => {
+  it('is a network provider under its own name: same gate, same redaction, `network` entries', async () => {
+    const store = mkStore();
+    const source = mkSource();
+    const p = createNetworkSourceProvider('network-extra', source);
+    expect(p.name).toBe('network-extra');
+    expect(p.controllingOption).toBe(BugseeOption.CaptureNetwork);
+    p.init(buildInit(store));
+    p.start(options);
+    source.emit('error', netEvent({ type: 'error', url: 'https://x.test/a.png?token=sekret123' }));
+    const entries = await drainNetwork(store);
+    expect(entries).toHaveLength(1);
+    expect(JSON.stringify(entries)).not.toContain('sekret123');
+  });
+});
 
 describe('createNetworkCaptureProvider', () => {
   it('is named "network" and gated by the captureNetwork option', () => {

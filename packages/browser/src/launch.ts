@@ -15,6 +15,7 @@ import {
   createHttpErrorDetectionProvider,
   createInputProvider,
   createLogCaptureProvider,
+  createNetworkSourceProvider,
   createSystemEventsProvider,
   createSystemTracesProvider,
   createTraceSuppression,
@@ -137,6 +138,16 @@ import {
   type ReportDialogOptions,
   type SeverityName,
 } from './report-dialog';
+import {
+  createBrowserReportProvider,
+  createBrowserReportSource,
+} from './reporting-observer-source';
+import {
+  bufferEarlyResourceErrors,
+  createResourceErrorSource,
+  type EarlyResourceBuffer,
+  type ResourceErrorEnv,
+} from './resource-error-source';
 import { respectingNetworkFilter } from './respecting-network-filter';
 import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
@@ -831,6 +842,9 @@ export async function launchCore(
   // waits for fails, that launch drops what IT buffered. Released once the providers have taken it over (or the launch
   // ends any other way, a repeat call included).
   const early = options.detectCrashes === false ? undefined : startEarlyErrorBuffer(options);
+  // Same reason for element load failures (#492), which the window `error` buffer cannot hold (they do not bubble).
+  const earlyResources =
+    options.captureNetwork === false ? undefined : startEarlyResourceBuffer(options);
   // The default transport is this launch's own (round 22), and it is built HERE, before the first await (round 23): its check of the
   // page having left is decided when it is built, from the realm's document, and a page that has begun to leave answers that document's
   // `defaultView === null` (the check is then off for good). Built after the wait below or the device id's IndexedDB open, a page that
@@ -868,6 +882,7 @@ export async function launchCore(
     const lateDisabled = createDisabledClientForMissingToken(appToken, options);
     if (lateDisabled !== undefined) {
       early?.release();
+      earlyResources?.release();
       return disabledResult(lateDisabled);
     }
   }
@@ -879,7 +894,7 @@ export async function launchCore(
   // The build is async, so `relaunch()` must be able to wait for it: until the client exists there is
   // nothing on the carrier to stop, and a relaunch that ran now would build a second client (or be handed
   // this one back with its own options dropped). Registered synchronously, cleared when it settles.
-  const building = buildLaunch(appToken, options, transport, early);
+  const building = buildLaunch(appToken, options, transport, early, earlyResources);
   const inFlight = owned ? building.then(noop, noop) : undefined;
   if (inFlight !== undefined) {
     setCarrierPendingLaunch(inFlight, carrier);
@@ -898,6 +913,7 @@ export async function launchCore(
     throw error;
   } finally {
     early?.release();
+    earlyResources?.release();
     if (inFlight !== undefined && getCarrierPendingLaunch(carrier) === inFlight) {
       setCarrierPendingLaunch(undefined, carrier);
     }
@@ -908,6 +924,34 @@ function startEarlyErrorBuffer(options: BugseeLaunchOptions): EarlyErrorBuffer {
   return bufferEarlyWindowErrors(
     options.window ?? (globalThis as { window?: Partial<WindowEvents> }).window,
   );
+}
+
+function startEarlyResourceBuffer(options: BugseeLaunchOptions): EarlyResourceBuffer {
+  const win = options.window ?? (globalThis as { window?: Partial<ResourceErrorEnv> }).window;
+  return bufferEarlyResourceErrors(
+    win === undefined ? undefined : resourceEnvOf(win, options.onError),
+  );
+}
+
+/** The window as the resource-error source/buffer see it: its events, and its `performance` read guarded. */
+function resourceEnvOf(
+  win: object | undefined,
+  onError: BugseeLaunchOptions['onError'],
+): Partial<ResourceErrorEnv> {
+  // Read through `hostRead`: touching a property of a hostile window (a throwing getter) must not fail the launch.
+  const target = (win ?? {}) as Partial<ResourceErrorEnv>;
+  const listens = hostRead(() => typeof target.addEventListener === 'function', onError) === true;
+  return {
+    ...(listens
+      ? {
+          addEventListener: (type, listener, capture) =>
+            target.addEventListener?.(type, listener, capture),
+          removeEventListener: (type, listener, capture) =>
+            target.removeEventListener?.(type, listener, capture),
+        }
+      : {}),
+    performance: hostRead(() => target.performance, onError),
+  };
 }
 
 const noop = (): void => {};
@@ -926,6 +970,7 @@ async function buildLaunch(
   options: BugseeLaunchOptions,
   sendThrough: HttpTransport,
   early?: EarlyErrorBuffer,
+  earlyResources?: EarlyResourceBuffer,
 ): Promise<LaunchResult> {
   const sdkVersion = options.sdkVersion ?? SDK_VERSION;
   const baseUrl = options.endpoint ?? DEFAULT_ENDPOINT;
@@ -1460,6 +1505,20 @@ async function buildLaunch(
     const maxBodyBytes = resolved.options.get(BugseeOption.CaptureNetworkBodySizeLimit, 20480);
     const network = installNetworkCapture({ carrier, captureBodies, maxBodyBytes });
     client.addCaptureProvider(network.provider);
+    // Failed <img>/<script>/<link>/media loads fire a NON-bubbling `error` on the element: a capture-phase window listener
+    // (#492) feeds a SECOND network provider, so they take the same option/redaction/filter path as fetch/xhr but never
+    // reach the umbrella (its http-error detector and APM spans would take them for real fetch requests).
+    const resourceEnv = resourceEnvOf(win, options.onError);
+    if (resourceEnv.addEventListener !== undefined) {
+      client.addCaptureProvider(
+        createNetworkSourceProvider(
+          'network-resource-errors',
+          createResourceErrorSource(resourceEnv as ResourceErrorEnv, {
+            ...(earlyResources !== undefined ? { early: earlyResources } : {}),
+          }),
+        ),
+      );
+    }
     // ONE lifecycle tracker over the injected window+document, shared by the traces' connection/app_state
     // producers and the events source: the listeners are bound in a single place. (Orientation, screen size, fps and
     // dark mode come from the per-window UiTracker, not from here.)
@@ -1613,6 +1672,19 @@ async function buildLaunch(
     );
     client.addCaptureProvider(
       createCspViolationProvider(cspViolationSource, (crumb) => {
+        client.addBreadcrumb(crumb);
+      }),
+    );
+
+    // Browser deprecation / intervention reports (`ReportingObserver`, buffered) → `browser.*` breadcrumbs. CSP reports are
+    // left to the DOM source above. Self-skips where `ReportingObserver` is absent. Gated by `captureBreadcrumbs`.
+    const browserReportSource = getOrCreateInterceptor(
+      'browser-reporting-observer',
+      () => createBrowserReportSource(),
+      carrier,
+    );
+    client.addCaptureProvider(
+      createBrowserReportProvider(browserReportSource, (crumb) => {
         client.addBreadcrumb(crumb);
       }),
     );
