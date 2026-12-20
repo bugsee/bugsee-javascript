@@ -388,7 +388,8 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
     neverThrow(() => {
       const raw = (event as { fontfaces?: unknown }).fontfaces;
       const faces = ArrayIsArray(raw) ? (raw as FontFaceLike[]) : [];
-      this.#reportFaces(faces, this.#claimedFonts);
+      // Another face still loading may be the owner of a failed entry whose own event has not fired yet: no address then.
+      this.#reportFaces(faces, this.#anyFaceLoading() ? undefined : this.#claimedFonts);
     });
   };
 
@@ -421,6 +422,14 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
     this.#env.removeEventListener('error', this.#handler, true);
     neverThrow(() => this.#env.fonts?.removeEventListener('loadingerror', this.#fontHandler));
     this.#seen.clear();
+  }
+
+  #anyFaceLoading(): boolean {
+    let loading = false;
+    this.#env.fonts?.forEach?.((face) => {
+      loading = loading || face.status === 'loading';
+    });
+    return loading;
   }
 
   /** Listen for `loadingerror`, and report faces that had already failed before the source started. */

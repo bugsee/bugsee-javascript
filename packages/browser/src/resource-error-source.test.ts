@@ -753,6 +753,16 @@ describe('resource error source: web fonts (#505)', () => {
     ]);
   });
 
+  it('no address while another face is still loading (its failed entry may belong to that face), and a throwing set costs nothing', () => {
+    const e = entry('https://f.test/a.woff2');
+    const loading = fontSetup({ entries: [e], faces: [{ family: 'Other', status: 'loading' }] });
+    loading.fire([face]);
+    expect(loading.events[1]?.[1].url).toBe('font-face:Inter');
+    const idle = fontSetup({ entries: [e], faces: [{ family: 'Other', status: 'loaded' }] });
+    idle.fire([face]);
+    expect(idle.events[1]?.[1].url).toBe('https://f.test/a.woff2');
+  });
+
   it('treats 400 as a failure and 399 as not', () => {
     const at = (status: number) => {
       const { events, fire } = fontSetup({
