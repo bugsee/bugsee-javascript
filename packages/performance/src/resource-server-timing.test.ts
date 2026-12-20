@@ -589,6 +589,34 @@ describe('createResourceServerTiming', () => {
     expect(r.match(req('r2', 7000))).toEqual({ status: 'none' });
   });
 
+  it('a cache-served entry (transferSize 0) is never trusted, empty body or not: its serverTiming is a stored copy', () => {
+    for (const decodedBodySize of [120, 0, undefined]) {
+      const f = setup();
+      f.r.noteStart('r1', URL_, 5000);
+      f.po().emit([
+        entry(URL_, 5001, A, {
+          transferSize: 0,
+          ...(decodedBodySize !== undefined ? { decodedBodySize } : {}),
+        }),
+      ]);
+      expect(f.r.match(req('r1', 5000))).toEqual({ status: 'none' });
+    }
+  });
+
+  it('a network-served entry is trusted, and absent sizes are not mistaken for a cache hit', () => {
+    const served = [
+      { transferSize: 300 }, // over the wire
+      { transferSize: 300, decodedBodySize: 0 }, // empty body, headers still travelled
+      {}, // engine reports no sizes
+    ];
+    for (const sizes of served) {
+      const { r, po } = setup();
+      r.noteStart('r1', URL_, 5000);
+      po().emit([entry(URL_, 5001, A, sizes)]);
+      expect(r.match(req('r1', 5000))).toEqual({ status: 'found', spanId: A });
+    }
+  });
+
   it('dispose disconnects the observer and stops notifying', () => {
     const { r, po } = setup();
     const seen = vi.fn();

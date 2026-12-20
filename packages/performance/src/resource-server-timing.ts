@@ -22,6 +22,8 @@ import { observe } from './web-vitals/observe';
 //     a tracked request. Only same-URL requests within ~50 ms of each other are exposed. The same holds for a
 //     tracked request whose `before` listener was delayed (see above): it can be noted too late to count as a
 //     competitor, and may then lend its id to a neighbour. Delays of that size need a large request body.
+//   * Not detectable either: a 304 whose revalidation carried no Server-Timing, or a shared cache/CDN
+//     replaying an earlier response's `Server-Timing` over the network (transferSize > 0).
 //   * requests with no active transaction are still noted (`noteStart`): they are real competitors for the
 //     same entries even though they never become spans.
 //   * a fetch() promise resolves at HEADERS, before the body finishes; the Resource Timing entry is only
@@ -31,6 +33,7 @@ import { observe } from './web-vitals/observe';
 /** The slice of PerformanceResourceTiming this module reads. */
 export interface ResourceEntryLike extends PerformanceEntryLike {
   readonly initiatorType?: string;
+  readonly transferSize?: number;
   readonly serverTiming?: ReadonlyArray<{
     readonly name: string;
     readonly description?: string;
@@ -122,6 +125,14 @@ function readSpanId(entry: ResourceEntryLike): string | undefined {
   return ids[0];
 }
 
+/** Served from the local HTTP cache: with Timing-Allow-Origin (which serverTiming needs) a network response has
+ *  a non-zero transferSize (headers alone count), so 0 means the stored copy, whose Server-Timing is the FIRST
+ *  request's. Its span id would belong to another request: never trusted. (Not detectable: a 304 whose
+ *  revalidation carried no Server-Timing, or a shared cache/CDN replaying an earlier response.) */
+function isCacheHit(entry: ResourceEntryLike): boolean {
+  return entry.transferSize === 0;
+}
+
 function defaultBase(): string | undefined {
   try {
     const g = globalThis as unknown as {
@@ -154,7 +165,12 @@ export function createResourceServerTiming(
       if (typeof raw.name !== 'string' || !NumberIsFinite(raw.startTime)) continue;
       const name = normalizeUrl(raw.name, undefined);
       if (name === undefined) continue;
-      entries.push({ name, initiatorType, startTime: raw.startTime, spanId: readSpanId(raw) });
+      entries.push({
+        name,
+        initiatorType,
+        startTime: raw.startTime,
+        spanId: isCacheHit(raw) ? undefined : readSpanId(raw),
+      });
       added += 1;
       if (entries.length > MAX_ENTRIES) {
         evictedEntry = MathMax(evictedEntry, (entries.shift() as Stored).startTime);

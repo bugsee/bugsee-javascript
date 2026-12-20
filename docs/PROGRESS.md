@@ -1364,7 +1364,8 @@ finished protocol**. All slices test-first → per-entity mutator → multi-agen
   (30 s grace, 50 pending; dropped once the owning transaction finishes, so a body that outlasts the
   transaction loses the link — documented limit). KNOWN LIMITS: a same-URL request the SDK never saw within ~50 ms can lend its id; for fetch the start is read
   in the `before` listener, right after the real call (a slow `before`, i.e. a large request body read, can
-  exceed the window: link lost, or — for two same-URL requests that close — a neighbour's id lent). MEASURED: WebKit (Playwright 27.2) exposes `serverTiming` same-origin only, so
+  exceed the window: link lost, or — for two same-URL requests that close — a neighbour's id lent). Cache-served entries (`transferSize 0`: a stored copy carrying the FIRST request's Server-Timing)
+  are never trusted (a 304 without Server-Timing, or a CDN replaying an earlier response, is undetectable). MEASURED: WebKit (Playwright 27.2) exposes `serverTiming` same-origin only, so
   there the link is simply absent. Real-browser e2e: `server-timing-cross-origin.browser.e2e.ts`. The
   `traceResponse` defaults were NOT flipped (open question in the PR).
 - **X3b — DONE (2026-06-22):** retired the umbrella's OTel-gated propagation path (deleted `wireOpenTelemetry`);
