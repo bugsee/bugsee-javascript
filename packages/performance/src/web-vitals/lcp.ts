@@ -77,7 +77,8 @@ function attribute(
   const now = env.performance?.now() ?? 0;
   if (typeof navResponseStart !== 'number' || navResponseStart <= 0 || navResponseStart >= now)
     return out;
-  // The web-vitals attribution algorithm: every boundary is clamped to be >= the previous one and <= the LCP
+  // A variant of the web-vitals attribution algorithm (it takes the LAST matching request that began before
+  // the render, and also caps ttfb / load start): every boundary is clamped to be >= the previous one and <= the LCP
   // value (a resource can keep downloading after the element rendered), so the four parts add up to it.
   const value = MathMax(entry.startTime - activationStart, 0);
   const ttfb = MathMin(MathMax(navResponseStart - activationStart, 0), value);

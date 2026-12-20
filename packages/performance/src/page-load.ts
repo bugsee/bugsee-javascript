@@ -124,7 +124,7 @@ export function collectResourceTiming(env: WebVitalsEnv, transaction: Span): voi
 // vital onHidden listeners are registered before this one, so they run first). The finished transaction
 // is buffered by the controller for delivery (bundle / continuous upload).
 
-// LCP / CLS attribution as scalar `web_vital.*` attributes (ms rounded). Only what was observed is stamped.
+// LCP / CLS attribution as `web_vital.*` attributes (scalars; the CLS sources a string list, flattened at the wire) (ms rounded). Only what was observed is stamped.
 const ms = (value: number): number => MathRound(value);
 
 function stampLcpAttribution(transaction: Span, a: LcpAttribution): void {

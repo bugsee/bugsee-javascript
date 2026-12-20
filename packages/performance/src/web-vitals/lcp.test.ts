@@ -340,6 +340,26 @@ describe('onLCP attribution', () => {
     ).toBe(500); // the parts always add up to the LCP value
   });
 
+  it('falls back to startTime when requestStart is 0 (cross-origin without Timing-Allow-Origin)', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(1000, { url }),
+      nav: { responseStart: 100 },
+      resources: [{ name: url, startTime: 350, requestStart: 0, responseEnd: 800 }],
+    });
+    expect(r?.attribution).toMatchObject({ resourceLoadDelay: 250, resourceLoadDuration: 450 });
+  });
+
+  it('a request that began exactly at the render time still counts', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(500, { url }),
+      nav: { responseStart: 100 },
+      resources: [{ name: url, startTime: 500, responseEnd: 900 }],
+    });
+    expect(r?.attribution).toMatchObject({ resourceLoadDelay: 400, resourceLoadDuration: 0 });
+  });
+
   it('caps ttfb at the LCP value', () => {
     const [r] = run({ entry: lcp(100), nav: { responseStart: 300 } });
     expect(r?.attribution).toMatchObject({

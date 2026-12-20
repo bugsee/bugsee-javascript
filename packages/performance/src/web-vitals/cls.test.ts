@@ -314,6 +314,15 @@ describe('onCLS attribution', () => {
     expect(r?.attribution?.largestShiftSources).toEqual(['n4', 'n3', 'n2', 'n1', 'n0']);
   });
 
+  it('never hands a detached (null / undefined) node to the describer', () => {
+    const seen: unknown[] = [];
+    run([shiftWith(0, 0.2, [src(null), src(undefined), src({ l: 'a' })])], (n) => {
+      seen.push(n);
+      return 'label';
+    });
+    expect(seen).toEqual([{ l: 'a' }]);
+  });
+
   it('caps a very long label', () => {
     const r = run([shiftWith(0, 0.2, [src({})])], () => 'z'.repeat(2000));
     expect(r?.attribution?.largestShiftSources?.[0]).toHaveLength(512);

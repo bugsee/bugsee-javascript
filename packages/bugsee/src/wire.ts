@@ -311,7 +311,7 @@ export function wireUmbrella<C extends BugseeClient>(
       perf.options.get<PerformanceUploadMode>(PerformanceOption.UploadMode, 'batched') ===
       'realtime',
     pageload: platform.pageload,
-    ...(platform.pageload && browserSources.describeNode !== undefined
+    ...(browserSources.describeNode !== undefined
       ? { describeNode: browserSources.describeNode }
       : {}),
     networkSource: internals.network.interceptor,
