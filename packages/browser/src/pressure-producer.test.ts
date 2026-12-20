@@ -1,11 +1,7 @@
 import type { TraceProducer } from '@bugsee/capture';
 import { PressureTracker } from '@bugsee/trackers/browser';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  browserTraceEnvFrom,
-  CpuPressureProducer,
-  createBrowserSystemTraceProducers,
-} from './trace-producers';
+import { CpuPressureProducer, createCpuPressureProducers } from './pressure-producer';
 
 type Row = { name: string; value: unknown };
 type Cb = (r: Array<{ source: string; state: string; time: number }>) => void;
@@ -88,46 +84,45 @@ describe('CpuPressureProducer (thermal_state from the Compute Pressure API)', ()
   });
 });
 
-describe('createBrowserSystemTraceProducers: PressureObserver wiring', () => {
-  it('builds the producer only when the window has a PressureObserver, from that window', () => {
+const one = (producers: TraceProducer[]): TraceProducer => producers[0] as TraceProducer;
+
+describe('createCpuPressureProducers', () => {
+  it('builds the producer only for a window with a PressureObserver function, from that window', () => {
     const { Ctor, instances } = mkPressure();
-    const win = { PressureObserver: Ctor };
-    const withApi = createBrowserSystemTraceProducers(browserTraceEnvFrom(win, undefined)).filter(
-      (p) => p instanceof CpuPressureProducer,
-    );
+    const withApi = createCpuPressureProducers({ PressureObserver: Ctor }, undefined);
     expect(withApi).toHaveLength(1);
-    const out = start(withApi[0] as TraceProducer);
+    expect(withApi[0]).toBeInstanceOf(CpuPressureProducer);
+    const out = start(one(withApi));
     instances[0]?.cb(rec('fair'));
     expect(out).toEqual([{ name: 'thermal_state', value: 1 }]);
 
-    const without = createBrowserSystemTraceProducers(browserTraceEnvFrom({}, undefined));
-    expect(without.some((p) => p instanceof CpuPressureProducer)).toBe(false);
-    const notCtor = createBrowserSystemTraceProducers(
-      browserTraceEnvFrom({ PressureObserver: 'nope' }, undefined),
-    );
-    expect(notCtor.some((p) => p instanceof CpuPressureProducer)).toBe(false);
+    expect(createCpuPressureProducers({}, undefined)).toEqual([]);
+    expect(createCpuPressureProducers({ PressureObserver: 'nope' }, undefined)).toEqual([]);
+  });
+
+  it('a throwing window getter is reported and yields no producer', () => {
+    const onError = vi.fn();
+    const hostile = {
+      get PressureObserver(): unknown {
+        throw new Error('torn down');
+      },
+    };
+    expect(createCpuPressureProducers(hostile, undefined, onError)).toEqual([]);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('producers built twice from one window share ONE observer', () => {
     const { Ctor, instances } = mkPressure();
-    const env = browserTraceEnvFrom({ PressureObserver: Ctor }, undefined);
-    const mk = () =>
-      createBrowserSystemTraceProducers(env).filter(
-        (p) => p instanceof CpuPressureProducer,
-      )[0] as TraceProducer;
-    const a = mk();
-    const b = mk();
-    start(a);
-    start(b);
+    const win = { PressureObserver: Ctor };
+    start(one(createCpuPressureProducers(win, undefined)));
+    start(one(createCpuPressureProducers(win, undefined)));
     expect(instances).toHaveLength(1);
   });
 
   it('feeds the launch document to the tracker, so sampleNow is gated on its visibility and focus', () => {
     const { Ctor, instances } = mkPressure();
-    const doc = { visibilityState: 'visible', hasFocus: () => false };
-    const p = createBrowserSystemTraceProducers(
-      browserTraceEnvFrom({ PressureObserver: Ctor }, doc),
-    ).filter((x) => x instanceof CpuPressureProducer)[0] as TraceProducer;
+    const doc = { visibilityState: 'visible', hasFocus: (): boolean => false };
+    const p = one(createCpuPressureProducers({ PressureObserver: Ctor }, doc));
     const out = start(p);
     instances[0]?.cb(rec('fair'));
     p.sampleNow?.();
@@ -146,9 +141,7 @@ describe('createBrowserSystemTraceProducers: PressureObserver wiring', () => {
       removeEventListener: (t: string) => void listeners.delete(t),
     };
     const doc = { visibilityState: 'visible', hasFocus: (): boolean => true };
-    const p = createBrowserSystemTraceProducers(browserTraceEnvFrom(win, doc)).filter(
-      (x) => x instanceof CpuPressureProducer,
-    )[0] as TraceProducer;
+    const p = one(createCpuPressureProducers(win, doc));
     const out = start(p);
     instances[0]?.cb(rec('fair'));
     listeners.get('blur')?.();
@@ -166,20 +159,7 @@ describe('createBrowserSystemTraceProducers: PressureObserver wiring', () => {
         throw new Error('ctor');
       }
     };
-    const p = createBrowserSystemTraceProducers(
-      browserTraceEnvFrom({ PressureObserver: Boom }, undefined),
-      onError,
-    ).filter((x) => x instanceof CpuPressureProducer)[0] as TraceProducer;
-    start(p);
+    start(one(createCpuPressureProducers({ PressureObserver: Boom }, undefined, onError)));
     expect(onError).toHaveBeenCalledTimes(1);
-  });
-
-  it('is omitted with sensors: false', () => {
-    const { Ctor } = mkPressure();
-    const ps = createBrowserSystemTraceProducers({
-      ...browserTraceEnvFrom({ PressureObserver: Ctor }, undefined),
-      sensors: false,
-    });
-    expect(ps.some((p) => p instanceof CpuPressureProducer)).toBe(false);
   });
 });

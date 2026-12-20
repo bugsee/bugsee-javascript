@@ -5,7 +5,7 @@ import {
   TraceProducerBase,
 } from '@bugsee/capture';
 import type { Scheduler } from '@bugsee/core';
-import { bytesToMegabytes, TraceName, thermalStateWire } from '@bugsee/protocol';
+import { bytesToMegabytes, TraceName } from '@bugsee/protocol';
 import {
   type ApplicationTracker,
   type BatteryEnv,
@@ -18,13 +18,9 @@ import {
   type HeapState,
   type OrientationState,
   type PowerTracker,
-  type PressureObserverCtor,
-  type PressureState,
-  type PressureTracker,
   type ProcessEnv,
   type ProcessTracker,
   powerTrackerFor,
-  pressureTrackerFor,
   processTrackerFor,
   type StorageEstimate,
   type StorageManagerLike,
@@ -585,47 +581,6 @@ export class UserIdleProducer extends TraceProducerBase {
 }
 
 /**
- * `thermal_state` from the Compute Pressure API (Chromium 125+ desktop): the user agent's CPU pressure summary
- * (`nominal` / `fair` / `serious` / `critical`, which folds in thermal throttling) mapped through the SAME wire table
- * Electron uses (`thermalStateWire`, one definition in `@bugsee/protocol`), so the viewer reads either source alike.
- * SAMPLED, never held (spec: a state the source stops reporting leaves a gap, not a frozen line): written once per
- * delivery (the last valid record of the batch). The user agent delivers records only to a frame that has focus, so a
- * background tab normally writes nothing. Absent API, a rejected `observe()` (permissions policy `compute-pressure`; an insecure page has no API at all) or no record yet: no trace. No permission prompt exists for this API and none is ever requested.
- * The API reports state CHANGES, so a steady state could age out of the recording window. `sampleNow` therefore
- * re-states the last record at report time, but ONLY while the document is visible and focused and no blur / visibility change happened since the last record (`currentLive`): otherwise it
- * is a past event (nothing is delivered while hidden) and presenting it as current would be wrong, so nothing is written.
- */
-export class CpuPressureProducer extends TraceProducerBase {
-  readonly name = 'cpu-pressure';
-  readonly #tracker: PressureTracker;
-  #off: (() => void) | undefined;
-
-  constructor(tracker: PressureTracker) {
-    super();
-    this.#tracker = tracker;
-  }
-
-  protected onStart(): void {
-    this.#off = this.#tracker.on('state', (e) => this.poll(() => this.#publish(e.state)));
-  }
-
-  sampleNow(): void {
-    const cur = this.#tracker.currentLive();
-    if (cur !== undefined) this.poll(() => this.#publish(cur));
-  }
-
-  protected override onStop(): void {
-    this.#off?.();
-    this.#off = undefined;
-  }
-
-  #publish(state: PressureState): void {
-    const wire = thermalStateWire(state);
-    if (wire !== undefined) this.emit(TraceName.THERMAL_STATE, wire);
-  }
-}
-
-/**
  * Injected browser surfaces. Each is optional and an absent one is simply not sampled; pass the LIVE
  * objects (`navigator`, `performance`, `screen`, `window`) — never a spread copy, since a real
  * `navigator` keeps `onLine` / `connection` / `deviceMemory` as accessors on its prototype.
@@ -677,8 +632,6 @@ export interface BrowserTraceEnv extends BatteryEnv {
   /** `window.IdleDetector` (Chromium, secure context) and `window.AbortController`: drive `user_idle_state`. */
   IdleDetector?: ProcessEnv['IdleDetector'];
   AbortController?: ProcessEnv['AbortController'];
-  /** `window.PressureObserver` (Chromium 125+ desktop, secure context): drives `thermal_state`. Absent = no trace. */
-  PressureObserver?: PressureObserverCtor;
   /**
    * Build the `user_idle_state` producer. OFF unless exactly `true` (the launch's `captureUserIdle` option). It also
    * needs the page's `idle-detection` permission to be ALREADY granted; the SDK never prompts for it.
@@ -704,7 +657,6 @@ interface WindowSurfaces {
   cancelIdleCallback?: (handle: number) => void;
   IdleDetector?: ProcessEnv['IdleDetector'];
   AbortController?: ProcessEnv['AbortController'];
-  PressureObserver?: PressureObserverCtor;
 }
 
 // One bound wrapper per (window, function) pair, so wrapping the same window function twice yields the SAME closure.
@@ -759,7 +711,6 @@ export function browserTraceEnvFrom(
   const cic = read(() => win.cancelIdleCallback);
   const idleDetector = read(() => win.IdleDetector);
   const abortController = read(() => win.AbortController);
-  const pressureObserver = read(() => win.PressureObserver);
   // Stable identities: the shared trackers restart their armed stages when a seam changes identity, so wrapping the
   // SAME window function must hand back the SAME closure on every launch (a no-op relaunch stays a no-op).
   const raf2 = typeof raf === 'function' ? boundTo(win, raf) : undefined;
@@ -780,7 +731,6 @@ export function browserTraceEnvFrom(
     ...(cic2 !== undefined ? { cancelIdleCallback: cic2 } : {}),
     ...(typeof idleDetector === 'function' ? { IdleDetector: idleDetector } : {}),
     ...(typeof abortController === 'function' ? { AbortController: abortController } : {}),
-    ...(typeof pressureObserver === 'function' ? { PressureObserver: pressureObserver } : {}),
     ...(nav !== undefined && typeof getBattery === 'function'
       ? { getBattery: () => getBattery.call(nav) }
       : {}),
@@ -917,20 +867,6 @@ export function createBrowserSystemTraceProducers(
       ),
     ),
     new ConnectionProducer(connectivityTrackerFor(env, onError)),
-    ...(env.PressureObserver !== undefined
-      ? [
-          new CpuPressureProducer(
-            pressureTrackerFor(
-              {
-                ...(env.window !== undefined ? { window: env.window } : {}),
-                ...(env.document !== undefined ? { document: env.document } : {}),
-                PressureObserver: env.PressureObserver,
-              },
-              onError,
-            ),
-          ),
-        ]
-      : []),
     new OrientationProducer(ui),
     ...(env.lifecycle !== undefined
       ? [
