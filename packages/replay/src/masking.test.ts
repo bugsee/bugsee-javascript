@@ -83,6 +83,25 @@ describe('resolveReplayMaskingOptions — fail-closed defaults', () => {
     expect(m.unmaskTextSelector).toContain('*'); // the caller's text opt-out is untouched
   });
 
+  it('keeps a file input out of the input un-mask selector, so the `file` floor holds under a mark', () => {
+    const m = resolveReplayMaskingOptions({ maskAllInputs: false });
+    for (const mark of ['class', 'data']) {
+      for (const type of ['file', 'FILE']) {
+        const el = document.createElement('input');
+        if (mark === 'class') el.className = 'bugsee-unmask';
+        else el.setAttribute('data-bugsee-unmask', '');
+        el.setAttribute('type', type);
+        expect(el.matches(m.unmaskInputSelector), `${mark} ${type}`).toBe(false);
+        // the file name then reaches rrweb's input rules, where the floor masks it
+        expect(m.maskInputOptions.file).toBe(true);
+      }
+    }
+    const text = document.createElement('input');
+    text.className = 'bugsee-unmask';
+    text.setAttribute('type', 'text');
+    expect(text.matches(m.unmaskInputSelector)).toBe(true); // the mark still works on an ordinary field
+  });
+
   it('excludes an element rrweb has stamped as a former password field', () => {
     // rrweb sets `data-rr-is-password` when a field's type is flipped away from `password` — its own memory
     // of what the field is. Without it in the guard, a `.bugsee-unmask` show-password toggle un-masked a

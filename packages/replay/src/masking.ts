@@ -149,6 +149,11 @@ const SENSITIVE_INPUT_MATCHERS = CORE_SENSITIVE_INPUT_MATCHERS;
  *  `:not(a, b)` because the selector-list form of `:not()` is newer than the browsers we support. */
 const SENSITIVE_INPUT_GUARD = SENSITIVE_INPUT_MATCHERS.map((m) => `:not(${m})`).join('');
 
+/** File inputs are excluded from the input un-mask too, so the `file` floor in `maskInputOptions` holds against a
+ *  `.bugsee-unmask` on the field (rrweb reads the un-mask selector first). Replay's own rule, not core's: a file name
+ *  is no keystroke, so the input source and webview have nothing to withhold or paint over. */
+const FILE_INPUT_GUARD = ':not(input[type="file" i])';
+
 /** The same sensitive inputs as a positive selector, for the IGNORE set. Imported from `@bugsee/core`
  *  rather than re-derived here (`SENSITIVE_INPUT_MATCHERS.join(',')`) — that join is the exact rule
  *  this module's own header warns against restating: core already computes it once
@@ -164,7 +169,7 @@ const SENSITIVE_INPUT_SELECTOR = CORE_SENSITIVE_INPUT_SELECTOR;
  * input's LABEL text without also un-masking its VALUE — the two were the same knob.
  */
 const BUGSEE_UNMASK_INPUT = BUGSEE_UNMASK.split(',')
-  .map((fragment) => `${fragment}${SENSITIVE_INPUT_GUARD}`)
+  .map((fragment) => `${fragment}${SENSITIVE_INPUT_GUARD}${FILE_INPUT_GUARD}`)
   .join(',');
 
 /**
@@ -645,7 +650,8 @@ export function resolveReplayMaskingOptions(
     // buys nothing and leaks a session-bound secret when an app opts out of `maskAllInputs`. It is also in
     // core's `SENSITIVE_INPUT_MATCHERS`, so the input un-mask guard excludes it (rrweb reads the un-mask
     // selector BEFORE this map, so the map alone did not hold against a `.bugsee-unmask` on the field).
-    // `file` (fork P18): the chosen file's name (`C:\fakepath\<name>`), which can name a person or a document.
+    // `file` (fork P18): the chosen file's name (`C:\fakepath\<name>`), which can name a person or a document. A
+    // Bugsee un-mask mark does not lift it (`FILE_INPUT_GUARD`).
     maskInputOptions: { password: true, tel: true, hidden: true, file: true },
     // When masking all text, also redact attribute values, which rrweb serializes separately from text
     // nodes. Consistent with text: skipped when maskAllText is off.
