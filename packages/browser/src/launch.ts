@@ -1273,6 +1273,8 @@ async function buildLaunch(
   };
   // The wait every report that needs it SHARES: armed by the first, ended by the chunk, the bound, or a departure.
   let replayWait: { done: Promise<void>; end: () => void; rearm: (ms: number) => void } | undefined;
+  // The bound of a fresh wait: the chunk's until the recorder exists, then its (sliced) snapshot's.
+  let replayWaitMs = REPLAY_CHUNK_WAIT_MAX_MS;
   const endReplayWait = (): void => replayWait?.end();
   const giveUpReplay = (): void => {
     replayGaveUp = true;
@@ -1284,7 +1286,7 @@ async function buildLaunch(
       const done = new Promise<void>((resolve) => {
         end = resolve;
       });
-      let timer = replayTimers.setTimeout(giveUpReplay, REPLAY_CHUNK_WAIT_MAX_MS);
+      let timer = replayTimers.setTimeout(giveUpReplay, replayWaitMs);
       const wait = {
         done,
         end: (): void => {
@@ -1326,16 +1328,27 @@ async function buildLaunch(
         if (!replaySettled) {
           return [];
         }
-        // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest).
+        // A fresh read of the store: only the replay entries are kept (the frozen window already holds the rest), and only from
+        // the newest base on. That base was captured after the freeze (the wait was unsettled then), so nothing from it on is in
+        // the window; what came before it is, after a restart (a byte-cap reset) or not at all, at a cold start.
         const entries: CaptureDataEntry[] = [];
+        let base = 0;
         for await (const entry of createCaptureExporter(captureStore, undefined, (error) =>
           reportGuarded(options.onError, error),
         ).stream()) {
           if (entry.type === 'replay') {
+            if ((entry.data as { type?: unknown } | null)?.type === 2) {
+              const before = entries[entries.length - 1];
+              // Its Meta comes right before it (the fork emits nothing between them).
+              base =
+                before !== undefined && (before.data as { type?: unknown } | null)?.type === 4
+                  ? entries.length - 1
+                  : entries.length;
+            }
             entries.push(entry);
           }
         }
-        return entries;
+        return entries.slice(base);
       }
     : undefined;
   const reportSources: ReportSnapshotSource[] = [
@@ -1706,8 +1719,16 @@ async function buildLaunch(
           // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
           if (recorder !== undefined) {
             // The chunk is in: a report already waiting now waits for the (sliced) opening snapshot on its own bound.
+            replayWaitMs = REPLAY_SNAPSHOT_WAIT_MAX_MS;
             replayWait?.rearm(REPLAY_SNAPSHOT_WAIT_MAX_MS);
-            restartReplay = (): void => recorder.checkout();
+            // A restart after a byte-cap reset (or the host's): the store holds no base until the new (sliced) snapshot lands, so a
+            // report frozen meanwhile waits for it, on a fresh bound, and reads it back, as at a cold start. The reset gate's
+            // back-off bounds how often that can cost a report a wait. `onOpening` settles it again (the provider re-arms it).
+            restartReplay = (): void => {
+              replaySettled = false;
+              replayGaveUp = false;
+              recorder.checkout();
+            };
             captureState?.setVisualCapture(true);
             // Replay stops being persisted under pressure (the window stays in memory), so the durable stream has a
             // gap of incremental events. When persistence resumes, restart the recorder: the resumed tail then begins

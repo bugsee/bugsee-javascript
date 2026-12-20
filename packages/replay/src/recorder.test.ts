@@ -1097,9 +1097,7 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     expect(onOpening).not.toHaveBeenCalled();
     rec.emit(snap(6));
     expect(onOpening).toHaveBeenCalledTimes(1);
-    rec.emit(snap(7)); // a checkout
-    provider.checkout();
-    rec.emit(snap(8));
+    rec.emit(snap(7)); // rrweb's own checkout: not an opening
     provider.stop();
     expect(onOpening).toHaveBeenCalledTimes(1);
     expect(baseAtCall).toEqual([true]); // the snapshot was captured before the caller was told
@@ -1185,6 +1183,112 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     expect(() => rec.emit(snap(6))).not.toThrow();
     rec.emit(evt(7));
     expect(real(added).map((e) => e.timestamp)).toEqual([6, 7]);
+  });
+  it('a checkout is a new opening: it fires again when that snapshot is captured (a report held across a restart)', () => {
+    const { rec, provider, onOpening, baseAtCall } = setup();
+    provider.start(options());
+    rec.emit(snap(6));
+    expect(onOpening).toHaveBeenCalledTimes(1);
+    provider.checkout();
+    expect(onOpening).toHaveBeenCalledTimes(1); // the new snapshot is sliced: not yet
+    rec.emit(meta('https://x.test/'));
+    rec.emit(snap(7));
+    expect(onOpening).toHaveBeenCalledTimes(2);
+    rec.emit(snap(8)); // rrweb's own later checkout: not a requested opening
+    expect(onOpening).toHaveBeenCalledTimes(2);
+    expect(baseAtCall).toEqual([true, true]);
+  });
+
+  it('a checkout during a blackout settles at once (no snapshot comes from it), and before start does nothing', () => {
+    let active = false;
+    const listeners: ((a: boolean) => void)[] = [];
+    const blackout = {
+      isActive: () => active,
+      onChange: (cb: (a: boolean) => void) => {
+        listeners.push(cb);
+        return () => {};
+      },
+    } as unknown as BlackoutGate;
+    const { rec, provider, onOpening } = setup({ blackout });
+    provider.checkout(); // not started
+    expect(onOpening).not.toHaveBeenCalled();
+    provider.start(options());
+    rec.emit(snap(6));
+    expect(onOpening).toHaveBeenCalledTimes(1);
+    active = true;
+    for (const l of listeners) l(true);
+    provider.checkout();
+    expect(onOpening).toHaveBeenCalledTimes(2);
+  });
+
+  it('a dropped opening does not settle the wait when its report restarted the recording: the new session settles it', () => {
+    const rec = fakeRecord();
+    const { init } = fakeInit();
+    const onOpening = vi.fn();
+    let restarted = false;
+    const provider = createReplayCaptureProvider({
+      record: rec.record,
+      masking: resolveReplayMaskingOptions(),
+      onOpening,
+      onError: () => {
+        // The host reacts to the dropped snapshot by restarting the recording (a fresh snapshot).
+        if (!restarted) {
+          restarted = true;
+          provider.checkout();
+        }
+      },
+    });
+    provider.init(init);
+    provider.start(options());
+    const oldEmit = rec.latestEmit();
+    oldEmit({
+      type: 2,
+      timestamp: 6,
+      data: {
+        node: {
+          type: 2,
+          get attributes(): never {
+            throw new Error('boom');
+          },
+        },
+      },
+    } as never);
+    expect(restarted).toBe(true);
+    expect(onOpening).not.toHaveBeenCalled(); // the old session's drop is not the new one's base
+    rec.emit({
+      type: 2,
+      data: { node: { type: 0, childNodes: [], id: 1 } },
+      timestamp: 7,
+    } as never);
+    expect(onOpening).toHaveBeenCalledTimes(1);
+  });
+
+  it('the same for a FullSnapshot the guard drops (malformed) when its report restarted the recording', () => {
+    const rec = fakeRecord();
+    const onOpening = vi.fn();
+    let restarted = false;
+    const provider = createReplayCaptureProvider({
+      record: rec.record,
+      masking: resolveReplayMaskingOptions(),
+      onOpening,
+      onError: () => {
+        if (!restarted) {
+          restarted = true;
+          provider.checkout();
+        }
+      },
+    });
+    provider.init(fakeInit().init);
+    provider.start(options());
+    rec.latestEmit()({ type: 2, data: {}, timestamp: 6 } as never);
+    expect(restarted).toBe(true);
+    expect(onOpening).not.toHaveBeenCalled();
+    rec.emit({
+      type: 2,
+      data: { node: { type: 0, childNodes: [], id: 1 } },
+      timestamp: 7,
+    } as never);
+    expect(onOpening).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1379,6 +1483,26 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).toHaveBeenCalledTimes(1);
   });
 
+  it('times a snapshot from its request: a sliced pass emits its Meta at the end, with the FullSnapshot', () => {
+    // The opening one: requested by record() at start; the Meta and FullSnapshot land together 150 ms later.
+    const { f, take, tick } = setup({ maxEveryNms: 60_000 });
+    tick(150);
+    f.emit(metaEvt(0));
+    f.emit(snapEvt(0));
+    f.emit(evt(44_999));
+    expect(take).not.toHaveBeenCalled(); // 150 x 300 = 45 s, not the base
+    f.emit(evt(45_001));
+    expect(take).toHaveBeenCalledTimes(1);
+    // A checkout the provider requested: timed from takeFullSnapshot(), again with a late Meta.
+    tick(200);
+    f.emit(metaEvt(45_001));
+    f.emit(snapEvt(45_001));
+    f.emit(evt(45_001 + 59_999));
+    expect(take).toHaveBeenCalledTimes(1); // 200 x 300 = 60 s
+    f.emit(evt(45_001 + 60_001));
+    expect(take).toHaveBeenCalledTimes(2);
+  });
+
   it('a FullSnapshot without a preceding Meta keeps the current interval', () => {
     const { f, take } = setup({ maxEveryNms: 60_000 });
     f.emit(snapEvt(0));
@@ -1473,9 +1597,9 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
   it('a restarted session discards a Meta whose snapshot never came', () => {
     const { f, take, tick, provider } = setup({ maxEveryNms: 60_000 });
     f.emit(metaEvt(0)); // measured start, no snapshot
-    provider.checkout();
     tick(1_000_000);
-    f.emit(snapEvt(0)); // bare: must keep the base interval, not 1e6 x 300
+    provider.checkout(); // the new session times its own snapshot from here
+    f.emit(snapEvt(0)); // must keep the base interval, not 1e6 x 300
     f.emit(evt(30_001));
     expect(take).toHaveBeenCalledTimes(1);
   });

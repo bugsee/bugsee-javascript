@@ -629,6 +629,109 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     });
   });
 
+  describe('a restart (a byte-cap reset) holds a report until its new base lands', () => {
+    const restartable = (client: Bugsee, core: typeof import('@bugsee/core')) => {
+      const state: { land?: () => void; checkouts: number } = { checkouts: 0 };
+      registerReplay.mockImplementation(
+        (
+          _c: unknown,
+          files: { replay?: (p: unknown[]) => Uint8Array },
+          opts?: { onOpening?: () => void },
+        ) => {
+          files.replay = (payloads) =>
+            new TextEncoder().encode(
+              `R:${payloads.map((p) => (p as { type: number; n?: number }).n ?? (p as { type: number }).type).join(',')}`,
+            );
+          const add = (data: object): void =>
+            client.captureAggregator.addEntry(new core.CaptureDataEntryBase('replay', NOW, data));
+          add({ type: 4, n: 40 });
+          add({ type: 2, n: 20 });
+          opts?.onOpening?.();
+          add({ type: 3, n: 30 }); // a mutation after the opening base
+          return {
+            checkout: () => {
+              state.checkouts += 1;
+              // The new pass is sliced: its Meta + FullSnapshot land in a later task, then what the page did meanwhile.
+              state.land = () => {
+                add({ type: 4, n: 41 });
+                add({ type: 2, n: 21 });
+                opts?.onOpening?.();
+                add({ type: 3, n: 31 });
+              };
+            },
+          };
+        },
+      );
+      return state;
+    };
+
+    it('waits for the new base and reads back only from it (the window already has what came before)', async () => {
+      let restart: (() => void) | undefined;
+      gate.promise = Promise.resolve();
+      const { client, puts, core } = await boot({
+        onReplayRestart: (fn: () => void) => {
+          restart = fn;
+        },
+      } as Partial<BugseeLaunchOptions>);
+      const state = restartable(client, core);
+      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      expect(registerReplay).toHaveBeenCalledTimes(1);
+      restart?.();
+      expect(state.checkouts).toBe(1);
+      let done = false;
+      const reported = client.logException(new Error('during the restart')).then(() => {
+        done = true;
+      });
+      for (let i = 0; i < 5; i++) await flush();
+      expect(done, 'shipped without the new base').toBe(false);
+      state.land?.();
+      await reported;
+      expect(puts).toHaveLength(1);
+      // The window (opening base + mutation), then the read-back from the new base on: nothing twice.
+      expect(replayOf(puts[0])).toBe('R:40,20,30,41,21,31');
+    });
+
+    it('a base that never comes ends the wait on the snapshot bound; the next restart gets a fresh one', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let restart: (() => void) | undefined;
+        gate.promise = Promise.resolve();
+        const { client, puts, core } = await boot({
+          onReplayRestart: (fn: () => void) => {
+            restart = fn;
+          },
+        } as Partial<BugseeLaunchOptions>);
+        const state = restartable(client, core);
+        for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++)
+          await vi.advanceTimersByTimeAsync(0);
+        restart?.();
+        let done = false;
+        const first = client.logException(new Error('a')).then(() => {
+          done = true;
+        });
+        await vi.advanceTimersByTimeAsync(2999);
+        await flush();
+        expect(done).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await first;
+        expect(replayOf(puts[0])).toBe('R:40,20,30'); // the window only
+        restart?.(); // a later restart waits again (the give-up was for the previous one)
+        let done2 = false;
+        const second = client.logException(new Error('b')).then(() => {
+          done2 = true;
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        await flush();
+        expect(done2).toBe(false);
+        state.land?.();
+        await second;
+        expect(replayOf(puts[1])).toBe('R:40,20,30,41,21,31');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('a recorder that will record nothing (no handle) does not hold a report', async () => {
     pendingGate();
     const { client, puts } = await boot();

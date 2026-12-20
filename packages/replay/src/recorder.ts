@@ -31,9 +31,10 @@ export type ReplayRecordFn = ((
  * after the last one, where `cost` is the measured main-thread time of that snapshot (rrweb's Meta to the end of
  * capturing the FullSnapshot, i.e. serialization + masking + the SDK's own work). A small DOM (cost x factor below the
  * base) keeps exactly the base cadence; a very large one is stretched up to the ceiling. Trade-off: a longer interval
- * means a longer replay prefix after the ring evicts (up to window + interval). With the fork's `sliceSnapshot` (on in
- * `RECORDER_PERFORMANCE`) the snapshot spans several tasks, so the measured span is wall time: it also counts the page's own
- * tasks between slices and overstates the cost on a busy page. The ceiling bounds the effect (at most `maxEveryNms`).
+ * means a longer replay prefix after the ring evicts (up to window + interval). A snapshot this provider requests is timed
+ * from the request (with the fork's `sliceSnapshot`, on in `RECORDER_PERFORMANCE`, the Meta comes at the END of the pass,
+ * with the FullSnapshot, so it cannot start the clock). A sliced pass spans several tasks, so that span is wall time: it also
+ * counts the page's tasks between slices and overstates the cost on a busy page, never past `maxEveryNms`.
  */
 export interface AdaptiveCheckoutOptions {
   /** Ceiling of the stretched interval, ms. A value below the base is ignored (the base is the floor). */
@@ -147,9 +148,10 @@ export interface ReplayCaptureProviderOptions {
    */
   probePatches?: (done: () => void) => () => void;
   /**
-   * Called ONCE: when the first recording's opening FullSnapshot has been captured (it is in the store when this runs), or when
-   * none will be: the recorder never started (a blackout already in force, `record()` gave no handle) or its first recording ended
-   * before its snapshot was captured (a blackout, stop). With `sliceSnapshot` the snapshot comes in a later task than `record()`
+   * Called ONCE per opening: when the first recording's opening FullSnapshot has been captured (it is in the store when this runs),
+   * or when none will be: the recorder never started (a blackout already in force, `record()` gave no handle) or its first
+   * recording ended before its snapshot was captured (a blackout, stop). Each `checkout()` is a new opening and calls it again
+   * once its snapshot is captured or will not come (a blackout: at once). With `sliceSnapshot` the snapshot comes in a later task than `record()`
    * (up to `maxDurationMs`, 2 s), so "the recorder exists" no longer means "its base is in the store". A throw is swallowed.
    */
   onOpening?: () => void;
@@ -181,7 +183,8 @@ export interface ReplayRecorder extends CaptureProvider {
    * Restart the recorder so the stream continues from a fresh Meta + FullSnapshot, WITHOUT any blackout marker. Used
    * when part of the stream was not persisted (disk pressure): a durable replay that resumes with incremental events
    * the player never saw their base for cannot be replayed, a fresh snapshot makes the resumed tail self-contained.
-   * A no-op while blacked out (the end of the blackout restarts it anyway) or when not started.
+   * A no-op while blacked out (the end of the blackout restarts it anyway) or when not started. Once started, it re-arms
+   * `onOpening` (at once while blacked out, since no snapshot comes from it).
    */
   checkout(): void;
 }
@@ -249,6 +252,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   /** The cancel of a probe waiting for its recording's `load`. */
   #cancelProbe: (() => void) | undefined;
   #onOpening: (() => void) | undefined;
+  readonly #onOpeningCb: (() => void) | undefined;
 
   constructor(options: ReplayCaptureProviderOptions) {
     super();
@@ -264,6 +268,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#onError = options.onError;
     this.#probePatches = options.probePatches;
     this.#onOpening = options.onOpening;
+    this.#onOpeningCb = options.onOpening;
   }
 
   /** The opening is settled (captured, or never coming): tell the caller once. */
@@ -335,7 +340,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
         : undefined;
     this.#interval = this.#checkoutEveryNms;
     this.#baseAt = undefined;
-    this.#snapshotStart = undefined;
+    // The opening snapshot is requested now (record() below): its cost is timed from here, not from its Meta, which a sliced
+    // pass emits at its end, together with the FullSnapshot.
+    this.#snapshotStart = adaptive !== undefined ? this.#now() : undefined;
     // One guard per recording session (rrweb ids are only meaningful within one): blocked-iframe content the
     // recorder should never have emitted is removed before capture (see iframe-guard.ts).
     const guard = createIframeGuard({
@@ -368,14 +375,17 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
           const safe = guard(event);
           // The guard's report goes to host code, which may have started a blackout (or stopped the recorder)
           // in the meantime: whatever the guard let through is dropped then too.
-          if (safe === undefined && event.type === 2) {
+          if (safe === undefined && event.type === 2 && session === this.#session) {
             // A FullSnapshot the guard dropped is no base, and none comes before the next checkout: a held report stops
-            // waiting for one now rather than at its time limit (it would ship without the replay either way).
+            // waiting for one now rather than at its time limit (it would ship without the replay either way). Not when the
+            // guard's report restarted the recording (`checkout()`): the new session's own snapshot settles it then.
             this.#opened();
           }
           if (safe !== undefined && session === this.#session && !this.#blackedOut) {
             if (adaptive !== undefined && safe.type === 4) {
-              this.#snapshotStart = this.#now();
+              // A snapshot rrweb started on its own (a mutation storm): timed from its Meta, the only start there is. One this
+              // provider requested keeps the request time.
+              this.#snapshotStart ??= this.#now();
             }
             // rrweb's FullSnapshot (type 2) completes every self-contained base (Meta + FullSnapshot, emitted
             // together at the start, at each checkout and for a mutation storm; with `sliceSnapshot` in a later task
@@ -393,7 +403,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
               } catch {
                 /* a throwing sink is the host's problem, never the recording's */
               }
-              if (safe.type === 2) this.#opened(); // dropped: no base will come from it (see the guard's case above)
+              // Dropped: no base will come from it (see the guard's case above), unless `onError` restarted the recording.
+              if (safe.type === 2 && session === this.#session) this.#opened();
               return;
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
@@ -466,6 +477,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     }
     // Moved first: the snapshot's own events (and a throw) must not re-request it.
     this.#baseAt = timestamp;
+    this.#snapshotStart ??= this.#now(); // timed from the request (see #begin)
     try {
       this.#record.takeFullSnapshot?.(true);
     } catch (error) {
@@ -553,7 +565,13 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   }
 
   checkout(): void {
-    if (!this.#started || this.#blackedOut) {
+    if (!this.#started) {
+      return;
+    }
+    // A new opening: whoever waits for a base (a report held across a restart) is told again when this one lands.
+    this.#onOpening = this.#onOpeningCb;
+    if (this.#blackedOut) {
+      this.#opened(); // nothing is recorded until the blackout ends: no base comes from this request
       return;
     }
     this.#halt();

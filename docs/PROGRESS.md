@@ -24,9 +24,16 @@ the replayer-only RP1 to RP3 change nothing in the bundle). 190009 B raw / ~59.8
   separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
   report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
   cost.
-- With `main`'s adaptive checkout cadence (#485): under `sliceSnapshot` the Meta-to-FullSnapshot span it measures is wall
-  time across slices, so it also counts the page's tasks between slices and stretches the cadence more on a busy page,
-  never past `maxEveryNms`. Documented on `AdaptiveCheckoutOptions`; the measure is unchanged.
+- With `main`'s adaptive checkout cadence (#485): a sliced pass emits its Meta at its END, with the FullSnapshot, so timing
+  from the Meta measured almost nothing and the cadence never stretched. A requested snapshot (the opening one, the
+  provider's own checkouts) is now timed from the request; a storm checkout rrweb starts itself still from its Meta. That
+  span is wall time across slices (it overstates on a busy page, never past `maxEveryNms`); fork P26 (#59) will report
+  the recorder's own time.
+- A report frozen while the recorder restarts after a byte-cap reset (a sliced snapshot, up to 2 s) now waits for the new
+  base on the 3 s snapshot bound and reads it back from that base on (the window already holds what came before), as at a
+  cold start. `checkout()` re-arms the provider's `onOpening` (at once during a blackout); each restart gets a fresh bound.
+- A dropped opening snapshot settles the wait only if its session is still the current one (a host `onError` may have
+  restarted the recording; the new session's snapshot settles it then).
 - SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:
   - Every attribute now reaches `maskAttributeFn`, URL and `style` attributes already absolute. `href`/`src`/`srcset`/
     `xlink:href`/`style` were already on the allowlist; `background` (on `table`/`td`/`th`) and `data` (on `object`) pass
