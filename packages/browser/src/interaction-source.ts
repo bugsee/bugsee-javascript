@@ -4,6 +4,7 @@ import {
   BUGSEE_MASK_SELECTOR,
   type Interceptor,
   InterceptorBase,
+  RRWEB_MARKER_SELECTOR,
 } from '@bugsee/core';
 import { aggregateInteractionTiming } from '@bugsee/util';
 import { componentNameFromElement } from './component-name';
@@ -109,7 +110,7 @@ export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string 
   }
 };
 
-const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR}`;
+const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR},${RRWEB_MARKER_SELECTOR}`;
 
 /** Whether the node is masked: a sensitive field (the shared definition), a `[data-bugsee-hidden]` subtree, or
  *  under replay's `.bugsee-block` / `.bugsee-mask` markers.

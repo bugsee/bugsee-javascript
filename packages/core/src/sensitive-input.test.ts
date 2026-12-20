@@ -3,6 +3,7 @@ import {
   BUGSEE_BLOCK_SELECTOR,
   BUGSEE_MASK_SELECTOR,
   isSensitiveInput,
+  RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
 } from './sensitive-input';
@@ -122,5 +123,6 @@ describe('replay opt-in marker selectors', () => {
   it('are the documented Bugsee-namespaced class + data-attribute pairs', () => {
     expect(BUGSEE_MASK_SELECTOR).toBe('.bugsee-mask,[data-bugsee-mask]');
     expect(BUGSEE_BLOCK_SELECTOR).toBe('.bugsee-block,[data-bugsee-block]');
+    expect(RRWEB_MARKER_SELECTOR).toBe('.rr-block,.rr-mask');
   });
 });

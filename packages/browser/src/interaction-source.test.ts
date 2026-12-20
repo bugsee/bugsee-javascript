@@ -605,6 +605,8 @@ describe('isMaskedTarget', () => {
       '[data-bugsee-block]',
       '.bugsee-mask',
       '[data-bugsee-mask]',
+      '.rr-block',
+      '.rr-mask',
     ]) {
       expect(isMaskedTarget(marked(m)), m).toBe(true);
     }

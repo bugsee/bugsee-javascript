@@ -90,3 +90,5 @@ export function isSensitiveInput(node: unknown): boolean {
  */
 export const BUGSEE_MASK_SELECTOR = '.bugsee-mask,[data-bugsee-mask]';
 export const BUGSEE_BLOCK_SELECTOR = '.bugsee-block,[data-bugsee-block]';
+/** rrweb's own default block / mask-text classes, which replay also honours (additive to the Bugsee markers). */
+export const RRWEB_MARKER_SELECTOR = '.rr-block,.rr-mask';
