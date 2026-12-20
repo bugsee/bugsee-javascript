@@ -6,11 +6,11 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
-## 2026-12-20 — Replay recorder: fork P18 to P28, privacy, stability, leaks, Zone.js, correctness (#473)
+## 2026-12-20 — Replay recorder: fork P18 to P29, privacy, stability, leaks, Zone.js, correctness (#473)
 
-The vendored recorder rebuilt from fork `main` at `69ba35c0` (P18 to P28, fork PRs #47, #48, #49, #50, #54, #53, #56, #58,
-#63, #62, #64; the replayer-only RP1 to RP3 change nothing in the bundle). 192150 B raw / ~60.5 KB gzip (was 174430 B /
-~54.9 KB), sha256 `f65c8b25...554c`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
+The vendored recorder rebuilt from fork `main` at `a7acd6c4` (P18 to P29, fork PRs #47, #48, #49, #50, #54, #53, #56, #58,
+#63, #62, #64, #66; the replayer-only RP1 to RP3 change nothing in the bundle). 192305 B raw / ~60.6 KB gzip (was 174430 B /
+~54.9 KB), sha256 `20c06b62...5eea`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
 `packages/types/src` (29 files), where P22 put the untainted timers and listeners. The public record options are unchanged.
 - Fork: input privacy (P18), shadow DOM and URL privacy (P19), a failed snapshot retried and tainted canvases handled
   (P20), leaks (P21), Zone.js and `Proxy` (P22), recording correctness (P23), and P24: the fork fixes for CodeRabbit's
@@ -21,7 +21,8 @@ The vendored recorder rebuilt from fork `main` at `69ba35c0` (P18 to P28, fork P
   stars; form `tagName` reads no longer trust a shadowing named control, also cross-realm), P26 (`record.lastSnapshotCost()`),
   P27 (privacy: `srcdoc` never recorded, a select's revalidation fallback is the fixed token, blocked-canvas setters and
   queued commands) and P28 (fidelity: an unblocked element re-added with its content, clicks during a sliced snapshot
-  keep their target, nested `all`); see `vendor/rrweb-record/README.md`.
+  keep their target, nested `all`) and P29 (a DOM change made in the same task as a checkout is no longer recorded twice);
+  see `vendor/rrweb-record/README.md`.
 - SDK: a cold-start report held for the replay's first FullSnapshot now has its own 3 s bound once the recorder starts,
   separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
   report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
