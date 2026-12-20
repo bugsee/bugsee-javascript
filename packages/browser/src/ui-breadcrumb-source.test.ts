@@ -13,7 +13,7 @@ import {
 } from './ui-breadcrumb-source';
 
 const MASK = '[data-bugsee-hidden]';
-const SIGNALS = ['change', 'submit', 'focusin'];
+const SIGNALS = ['change', 'submit', 'focusin', 'invalid'];
 
 /** A minimal element fake accepted by `describeTarget`. */
 function el(props: {
@@ -293,6 +293,253 @@ describe('createUiBreadcrumbSource', () => {
     // timeOrigin + 0 is the page's start instant: a real wall-clock ms in the past, never the future.
     expect(stamped).toBeGreaterThan(before - 86_400_000);
     expect(stamped).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+/** An element fake with the extra surface the validation/dialog/popover signals read. */
+function rich(
+  base: Parameters<typeof el>[0],
+  extra: Record<string, unknown> = {},
+  popover = false,
+): unknown {
+  return Object.assign(el(base) as object, {
+    hasAttribute: (n: string) => popover && n === 'popover',
+    ...extra,
+  });
+}
+
+const BOTH = { dialog: true, popover: true };
+
+describe('ui.invalid (constraint-validation failure)', () => {
+  it('listens capture-phase+passive (invalid does not bubble)', () => {
+    const target = fakeTarget();
+    activate({ target, maskSelector: MASK });
+    expect(target.count('invalid')).toBe(1);
+    expect(target.optionsFor('invalid')).toEqual({ capture: true, passive: true });
+  });
+
+  it('records the element identity and ONLY the true validity flags', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, now: () => 9 });
+    target.emit('invalid', {
+      target: rich(
+        { tag: 'input', id: 'email', type: 'email' },
+        {
+          validity: {
+            valueMissing: true,
+            typeMismatch: true,
+            patternMismatch: false,
+            valid: false,
+          },
+          validationMessage: 'secret@example.com is bad',
+          value: 'secret@example.com',
+        },
+      ),
+    });
+    expect(crumbs).toStrictEqual([
+      {
+        type: 'user',
+        category: 'ui.invalid',
+        level: 'info',
+        timestamp: 9,
+        data: {
+          'view.id': 'email',
+          'view.tag': 'input',
+          validity: ['valueMissing', 'typeMismatch'],
+        },
+      },
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('secret@example.com');
+  });
+
+  it('reports an empty flag set as no validity key, and tolerates a missing validity object', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK });
+    target.emit('invalid', { target: rich({ tag: 'input', id: 'a' }, { validity: {} }) });
+    target.emit('invalid', { target: rich({ tag: 'input', id: 'b' }) });
+    target.emit('invalid', { target: null });
+    expect(crumbs.map((c) => c.data)).toStrictEqual([
+      { 'view.id': 'a', 'view.tag': 'input' },
+      { 'view.id': 'b', 'view.tag': 'input' },
+      undefined,
+    ]);
+  });
+
+  it('DROPS a sensitive field and an app-masked field entirely', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK });
+    const v = { validity: { valueMissing: true } };
+    target.emit('invalid', { target: rich({ tag: 'input', type: 'password', id: 'pw' }, v) });
+    target.emit('invalid', { target: rich({ tag: 'input', id: 'ssn', hidden: true }, v) });
+    target.emit('invalid', { target: rich({ tag: 'input', id: 'ok' }, v) });
+    expect(crumbs.map((c) => (c.data as Record<string, unknown>)['view.id'])).toStrictEqual(['ok']);
+  });
+});
+
+describe('ui.invalid flag catalogue', () => {
+  it('reports every ValidityState flag that is true, in a stable order', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK });
+    const all = [
+      'valueMissing',
+      'typeMismatch',
+      'patternMismatch',
+      'tooLong',
+      'tooShort',
+      'rangeUnderflow',
+      'rangeOverflow',
+      'stepMismatch',
+      'badInput',
+      'customError',
+    ];
+    target.emit('invalid', {
+      target: rich({ tag: 'input' }, { validity: Object.fromEntries(all.map((f) => [f, true])) }),
+    });
+    expect((crumbs[0]?.data as Record<string, unknown>).validity).toStrictEqual(all);
+  });
+});
+
+describe('ui.invalid de-duplication', () => {
+  it('reports one element at most once per second, but other elements and later times independently', () => {
+    const target = fakeTarget();
+    let t = 0;
+    const { crumbs } = activate({ target, maskSelector: MASK, now: () => t });
+    const a = rich({ tag: 'input', id: 'a' });
+    const b = rich({ tag: 'input', id: 'b' });
+    target.emit('invalid', { target: a });
+    t = 999;
+    target.emit('invalid', { target: a }); // app-driven checkValidity() storm: suppressed
+    target.emit('invalid', { target: b });
+    t = 1_000;
+    target.emit('invalid', { target: a }); // window elapsed
+    target.emit('invalid', { target: null }); // not an element: never suppressed
+    target.emit('invalid', { target: null });
+    expect(
+      crumbs.map((c) => (c.data as Record<string, unknown> | undefined)?.['view.id']),
+    ).toStrictEqual(['a', 'b', 'a', undefined, undefined]);
+  });
+});
+
+describe('ui.dialog', () => {
+  it('records close and cancel of a <dialog> with its identity and the action, never returnValue', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, supports: BOTH, now: () => 3 });
+    expect(target.optionsFor('close')).toEqual({ capture: true, passive: true });
+    expect(target.optionsFor('cancel')).toEqual({ capture: true, passive: true });
+    const dlg = rich({ tag: 'dialog', id: 'confirm' }, { returnValue: 'jane@x.com' });
+    target.emit('cancel', { target: dlg });
+    target.emit('close', { target: dlg });
+    expect(crumbs).toStrictEqual([
+      {
+        type: 'user',
+        category: 'ui.dialog',
+        level: 'info',
+        timestamp: 3,
+        data: { 'view.id': 'confirm', 'view.tag': 'dialog', action: 'cancel' },
+      },
+      {
+        type: 'user',
+        category: 'ui.dialog',
+        level: 'info',
+        timestamp: 3,
+        data: { 'view.id': 'confirm', 'view.tag': 'dialog', action: 'close' },
+      },
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('jane');
+  });
+
+  it('ignores close/cancel from non-dialogs (e.g. a file input cancel) and masked dialogs', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, supports: BOTH });
+    target.emit('cancel', { target: rich({ tag: 'input', type: 'file' }) });
+    target.emit('close', { target: null });
+    target.emit('close', { target: { tagName: 5 } });
+    target.emit('close', { target: rich({ tag: 'dialog', hidden: true }) });
+    expect(crumbs).toStrictEqual([]);
+  });
+
+  it('self-skips (no listeners) where <dialog> is unsupported', () => {
+    const target = fakeTarget();
+    activate({ target, maskSelector: MASK, supports: { dialog: false, popover: true } });
+    expect(target.count('close')).toBe(0);
+    expect(target.count('cancel')).toBe(0);
+  });
+});
+
+describe('ui.popover', () => {
+  it('records the settled toggle of a popover with newState', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, supports: BOTH, now: () => 4 });
+    expect(target.optionsFor('toggle')).toEqual({ capture: true, passive: true });
+    const pop = rich({ tag: 'div', id: 'menu' }, {}, true);
+    target.emit('toggle', { target: pop, newState: 'open' });
+    target.emit('toggle', { target: pop, newState: 'closed' });
+    target.emit('toggle', { target: pop, newState: 'bogus' });
+    expect(crumbs.map((c) => c.data)).toStrictEqual([
+      { 'view.id': 'menu', 'view.tag': 'div', state: 'open' },
+      { 'view.id': 'menu', 'view.tag': 'div', state: 'closed' },
+      { 'view.id': 'menu', 'view.tag': 'div' },
+    ]);
+    expect(crumbs[0]?.category).toBe('ui.popover');
+  });
+
+  it('ignores <details> toggles (no popover attribute), non-elements and masked popovers', () => {
+    const target = fakeTarget();
+    const { crumbs } = activate({ target, maskSelector: MASK, supports: BOTH });
+    target.emit('toggle', { target: rich({ tag: 'details' }), newState: 'open' });
+    target.emit('toggle', { target: null, newState: 'open' });
+    target.emit('toggle', { target: el({ tag: 'div' }), newState: 'open' });
+    target.emit('toggle', {
+      target: rich({ tag: 'div', hidden: true }, {}, true),
+      newState: 'open',
+    });
+    expect(crumbs).toStrictEqual([]);
+  });
+
+  it('self-skips where popover is unsupported', () => {
+    const target = fakeTarget();
+    activate({ target, maskSelector: MASK, supports: { dialog: true, popover: false } });
+    expect(target.count('toggle')).toBe(0);
+  });
+
+  it('removes the optional listeners on deactivate too', () => {
+    const target = fakeTarget();
+    const { off } = activate({ target, maskSelector: MASK, supports: BOTH });
+    off();
+    for (const t of ['invalid', 'close', 'cancel', 'toggle']) {
+      expect(target.count(t)).toBe(0);
+      expect(target.removeOptionsFor(t)).toEqual({ capture: true });
+    }
+  });
+});
+
+describe('feature detection defaults', () => {
+  it('attaches dialog/popover listeners only when the host globals exist', () => {
+    const g = globalThis as Record<string, unknown>;
+    const had = { d: g.HTMLDialogElement, h: g.HTMLElement };
+    try {
+      g.HTMLDialogElement = function HTMLDialogElement() {};
+      const withPopover = function HTMLElement() {};
+      withPopover.prototype.popover = null;
+      g.HTMLElement = withPopover;
+      const on = fakeTarget();
+      activate({ target: on, maskSelector: MASK });
+      expect(on.count('close')).toBe(1);
+      expect(on.count('toggle')).toBe(1);
+      g.HTMLElement = class {};
+      g.HTMLDialogElement = undefined;
+      const off = fakeTarget();
+      activate({ target: off, maskSelector: MASK });
+      expect(off.count('close')).toBe(0);
+      expect(off.count('toggle')).toBe(0);
+      g.HTMLElement = undefined; // `'popover' in undefined.prototype` throws -> unsupported
+      const none = fakeTarget();
+      activate({ target: none, maskSelector: MASK });
+      expect(none.count('toggle')).toBe(0);
+    } finally {
+      g.HTMLDialogElement = had.d;
+      g.HTMLElement = had.h;
+    }
   });
 });
 
