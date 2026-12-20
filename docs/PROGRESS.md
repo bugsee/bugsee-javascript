@@ -1354,6 +1354,19 @@ finished protocol**. All slices test-first → per-entity mutator → multi-agen
   node/bun/deno — which also covers OTel-interop (the inbound header is arbitrary W3C).
 - **Y1** `to-otlp` conforms to Profile v1 §4/§5/§6/§8/§10 (resource constants, `bugsee.*` namespace,
   http.server→SERVER kind, lossless status, root `parentSpanId`).
+- **X4b — DONE (#495):** cross-origin BE→FE span link via `PerformanceResourceTiming.serverTiming`
+  (`packages/performance/src/resource-server-timing.ts`, browser only). When a fetch/XHR `http.client` span got
+  no backend span id from response headers, the matching `resource` entry's `traceparent` Server-Timing metric
+  supplies it. Matching is on (normalized URL, initiator type, ±50 ms start window) on ONE clock
+  (`performance.now()` at the call vs `entry.startTime`; never Date.now); same-URL requests within
+  100 ms (inclusive), or >1 candidate entry, attach NOTHING (never mis-attribute). A fetch's entry is published after
+  the body, so the span is recorded at once and enriched later through the new `recordChildSpan` handle
+  (30 s grace, 50 pending; dropped once the owning transaction finishes, so a body that outlasts the
+  transaction loses the link — documented limit). KNOWN LIMITS: a same-URL request the SDK never saw within ~50 ms can lend its id; for fetch the start is read
+  in the `before` listener, right after the real call (a slow `before`, i.e. a large request body read, can
+  exceed the window: link lost, or — for two same-URL requests that close — a neighbour's id lent). MEASURED: WebKit (Playwright 27.2) exposes `serverTiming` same-origin only, so
+  there the link is simply absent. Real-browser e2e: `server-timing-cross-origin.browser.e2e.ts`. The
+  `traceResponse` defaults were NOT flipped (open question in the PR).
 - **X3b — DONE (2026-06-22):** retired the umbrella's OTel-gated propagation path (deleted `wireOpenTelemetry`);
   the umbrella now wires the native `createTraceparentDecorator` browser-only (node's launch owns it — no
   double-wire) + emits the `bugsee=` session, and the options use the native `propagateTrace`/

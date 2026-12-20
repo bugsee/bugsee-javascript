@@ -1,6 +1,7 @@
 import type { NetworkEvent } from '@bugsee/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { collectHttpSpans, type NetworkSource } from './http-spans';
+import type { ResourceServerTiming } from './resource-server-timing';
 import type { RecordChildSpanOptions } from './span';
 
 const netEvent = (over: Partial<NetworkEvent>): NetworkEvent =>
@@ -408,5 +409,328 @@ describe('concurrent requests', () => {
     emit('complete', netEvent({ id: 'b1', timestamp: 2100, type: 'complete' }));
     expect(a.calls).toHaveLength(100); // A hit its own cap…
     expect(b.calls).toHaveLength(1); // …and B still has its own budget
+  });
+});
+
+describe('cross-origin backend span id via Resource Timing serverTiming', () => {
+  type Match = ReturnType<ResourceServerTiming['match']>;
+  function fakeTiming(answer: () => Match) {
+    const listeners = new Set<() => void>();
+    const starts: Array<[string, string]> = [];
+    const matched: Array<Record<string, unknown>> = [];
+    const timing = {
+      noteStart: (id: string, url: string) => {
+        starts.push([id, url]);
+      },
+      match: (r: Record<string, unknown>) => {
+        matched.push(r);
+        return answer();
+      },
+      onEntries: (l: () => void) => {
+        listeners.add(l);
+        return () => {
+          listeners.delete(l);
+        };
+      },
+      dispose: vi.fn(),
+    } as unknown as ResourceServerTiming;
+    return {
+      timing,
+      starts,
+      matched,
+      fire: () => {
+        for (const l of [...listeners]) l();
+      },
+      listeners,
+    };
+  }
+  function activeWithHandle() {
+    const calls: { op: string; opts: RecordChildSpanOptions }[] = [];
+    const handles: { setAttribute: ReturnType<typeof vi.fn> }[] = [];
+    const state = { finished: false };
+    const span = {
+      isFinished: () => state.finished,
+      recordChildSpan: (op: string, opts: RecordChildSpanOptions) => {
+        calls.push({ op, opts });
+        const h = { setAttribute: vi.fn() };
+        handles.push(h);
+        return h;
+      },
+    };
+    return { span, calls, handles, state };
+  }
+  const run = (
+    answer: () => Match,
+    extra: Partial<Parameters<typeof collectHttpSpans>[0]> = {},
+    headers?: Record<string, string>,
+  ) => {
+    const { source, emit } = fakeNetworkSource();
+    const a = activeWithHandle();
+    const t = fakeTiming(answer);
+    collectHttpSpans({
+      source,
+      getActiveSpan: () => a.span as never,
+      resourceServerTiming: t.timing,
+      ...extra,
+    });
+    emit(
+      'before',
+      netEvent({ id: 'r1', timestamp: 1000, url: 'https://api.x/a?q=1', mechanism: 'xhr' }),
+    );
+    emit(
+      'complete',
+      netEvent({
+        id: 'r1',
+        timestamp: 1040,
+        mechanism: 'xhr',
+        ...(headers !== undefined ? { custom: { headers } } : {}),
+      }),
+    );
+    return { ...a, ...t, emit };
+  };
+
+  it('notes every request start (raw url) even when there is no active transaction', () => {
+    const { source, emit } = fakeNetworkSource();
+    const t = fakeTiming(() => ({ status: 'none' }));
+    collectHttpSpans({ source, getActiveSpan: () => undefined, resourceServerTiming: t.timing });
+    emit('before', netEvent({ id: 'z', timestamp: 7, url: 'https://api.x/a?q=1' }));
+    expect(t.starts).toEqual([['z', 'https://api.x/a?q=1']]);
+  });
+
+  it('does not note ws/sse/other mechanisms as competitors', () => {
+    const { source, emit } = fakeNetworkSource();
+    const t = fakeTiming(() => ({ status: 'none' }));
+    collectHttpSpans({ source, getActiveSpan: () => undefined, resourceServerTiming: t.timing });
+    emit('before', netEvent({ id: 'w', mechanism: 'ws' as never, url: 'wss://x' }));
+    emit('before', netEvent({ id: 'f', mechanism: 'fetch', url: 'https://x/f' }));
+    emit('before', netEvent({ id: 'x', mechanism: 'xhr', url: 'https://x/x' }));
+    expect(t.starts.map((s) => s[0])).toEqual(['f', 'x']);
+  });
+
+  it('stamps the id immediately when the entry is already there', () => {
+    const r = run(() => ({ status: 'found', spanId: 'b7ad6b7169203331' }));
+    expect(r.calls[0]?.opts.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
+    expect(r.matched).toEqual([{ id: 'r1', mechanism: 'xhr' }]);
+  });
+
+  it('never asks when the response headers already gave the id (header path wins)', () => {
+    const r = run(
+      () => ({ status: 'found', spanId: 'ffffffffffffffff' }),
+      {},
+      {
+        traceresponse: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+      },
+    );
+    expect(r.calls[0]?.opts.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
+    expect(r.matched).toEqual([]);
+  });
+
+  it('`none` -> span recorded without the attribute and nothing is waited on', () => {
+    const r = run(() => ({ status: 'none' }));
+    expect(r.calls[0]?.opts.attributes).not.toHaveProperty('bugsee.server_span_id');
+    expect(r.handles[0]?.setAttribute).not.toHaveBeenCalled();
+    r.fire();
+    expect(r.matched).toHaveLength(1); // not re-asked
+  });
+
+  it('`wait` -> span recorded now, enriched through the handle when the entry arrives', () => {
+    let answer: Match = { status: 'wait' };
+    const r = run(() => answer, { now: () => 1100 });
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0]?.opts.attributes).not.toHaveProperty('bugsee.server_span_id');
+    r.fire(); // still waiting
+    expect(r.handles[0]?.setAttribute).not.toHaveBeenCalled();
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    r.fire();
+    expect(r.handles[0]?.setAttribute).toHaveBeenCalledWith(
+      'bugsee.server_span_id',
+      'b7ad6b7169203331',
+    );
+    r.fire(); // resolved -> no longer tracked
+    expect(r.handles[0]?.setAttribute).toHaveBeenCalledTimes(1);
+  });
+
+  it('a waiting request that later turns ambiguous is dropped, never stamped', () => {
+    let answer: Match = { status: 'wait' };
+    const r = run(() => answer, { now: () => 1100 });
+    answer = { status: 'none' };
+    r.fire();
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    r.fire();
+    expect(r.handles[0]?.setAttribute).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting once the owning transaction finished (its wire is already serialized)', () => {
+    let answer: Match = { status: 'wait' };
+    const r = run(() => answer, { now: () => 1100 });
+    r.state.finished = true;
+    r.fire();
+    expect(r.matched).toHaveLength(1); // dropped without being re-asked
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    r.fire();
+    expect(r.handles[0]?.setAttribute).not.toHaveBeenCalled();
+  });
+
+  it('a new waiting request prunes stale ones (retention is bounded at 50 and shrinks on new activity)', () => {
+    const { source, emit } = fakeNetworkSource();
+    const a1 = activeWithHandle();
+    const a2 = activeWithHandle();
+    let current = a1;
+    const t = fakeTiming(() => ({ status: 'wait' }));
+    collectHttpSpans({
+      source,
+      getActiveSpan: () => current.span as never,
+      resourceServerTiming: t.timing,
+      now: () => 1100,
+    });
+    emit('before', netEvent({ id: 'r1', timestamp: 1000, url: 'https://api.x/a' }));
+    emit('complete', netEvent({ id: 'r1', timestamp: 1040 }));
+    a1.state.finished = true; // its transaction ends; the page then goes quiet
+    current = a2;
+    emit('before', netEvent({ id: 'r2', timestamp: 1050, url: 'https://api.x/a' }));
+    emit('complete', netEvent({ id: 'r2', timestamp: 1060 }));
+    t.matched.length = 0;
+    t.fire();
+    expect(t.matched.map((m) => m.id)).toEqual(['r2']); // r1 was pruned when r2 queued
+  });
+
+  it('prunes stale entries BEFORE enforcing the 50 cap (a fresh one is not displaced by a stale one)', () => {
+    const { source, emit } = fakeNetworkSource();
+    const live = activeWithHandle();
+    const dying = activeWithHandle();
+    let current = live;
+    let answer: Match = { status: 'wait' };
+    const t = fakeTiming(() => answer);
+    collectHttpSpans({
+      source,
+      getActiveSpan: () => current.span as never,
+      resourceServerTiming: t.timing,
+      now: () => 1100,
+    });
+    const request = (id: string): void => {
+      emit('before', netEvent({ id, timestamp: 1000, url: 'https://api.x/a' }));
+      emit('complete', netEvent({ id, timestamp: 1040 }));
+    };
+    request('fresh0'); // live owner, oldest in the list
+    current = dying;
+    request('stale'); // owner will finish
+    dying.state.finished = true;
+    current = live;
+    for (let i = 1; i < 49; i++) request(`fresh${i}`); // exactly 50 queued (fresh0, stale, fresh1..48)
+    request('fresh49'); // would overflow: prune drops `stale`, so fresh0 must NOT be evicted
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    t.fire();
+    expect(live.handles[0]?.setAttribute).toHaveBeenCalledTimes(1); // fresh0 survived
+  });
+
+  it('expires on the real wall clock by default (Date.now), exactly 30 s after the request ended', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(2_000);
+      const answer: Match = { status: 'wait' };
+      const r = run(() => answer); // no `now` injected: request ended at 1040
+      vi.setSystemTime(1040 + 30_000);
+      r.fire(); // still inside the grace
+      expect(r.matched).toHaveLength(2);
+      vi.setSystemTime(1040 + 30_001);
+      r.fire(); // expired
+      expect(r.matched).toHaveLength(2);
+      r.fire();
+      expect(r.matched).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up on a waiting request after 30s (measured from its end)', () => {
+    let now = 1040;
+    const answer: Match = { status: 'wait' };
+    const r = run(() => answer, { now: () => now });
+    now = 1040 + 30_000;
+    r.fire(); // at the limit: still waiting
+    expect(r.matched).toHaveLength(2);
+    now = 1040 + 30_001;
+    r.fire(); // expired: dropped without being asked
+    expect(r.matched).toHaveLength(2);
+    r.fire();
+    expect(r.matched).toHaveLength(2);
+  });
+
+  it('caps the waiting list at 50 (the oldest is dropped)', () => {
+    const { source, emit } = fakeNetworkSource();
+    const a = activeWithHandle();
+    let answer: Match = { status: 'wait' };
+    const t = fakeTiming(() => answer);
+    collectHttpSpans({
+      source,
+      getActiveSpan: () => a.span as never,
+      resourceServerTiming: t.timing,
+      now: () => 1100,
+    });
+    for (let i = 0; i < 51; i++) {
+      emit('before', netEvent({ id: `r${i}`, timestamp: 1000 + i, url: 'https://api.x/a' }));
+      emit('complete', netEvent({ id: `r${i}`, timestamp: 1001 + i }));
+    }
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    t.fire();
+    expect(a.handles[0]?.setAttribute).not.toHaveBeenCalled(); // r0 evicted
+    expect(a.handles[1]?.setAttribute).toHaveBeenCalledTimes(1);
+    expect(a.handles[50]?.setAttribute).toHaveBeenCalledTimes(1);
+  });
+
+  it('after teardown nothing is re-asked or stamped, and a span without a handle is tolerated', () => {
+    const { source, emit } = fakeNetworkSource();
+    let answer: Match = { status: 'wait' };
+    const t = fakeTiming(() => answer);
+    const a = activeWithHandle();
+    const noHandle = {
+      isFinished: () => false,
+      recordChildSpan: () => undefined, // a legacy Span implementation: no handle
+    };
+    let current: unknown = a.span;
+    const off = collectHttpSpans({
+      source,
+      getActiveSpan: () => current as never,
+      resourceServerTiming: t.timing,
+      now: () => 1100,
+    });
+    emit('before', netEvent({ id: 'r1', timestamp: 1000, url: 'https://api.x/a' }));
+    emit('complete', netEvent({ id: 'r1', timestamp: 1040 }));
+    current = noHandle;
+    emit('before', netEvent({ id: 'r2', timestamp: 1050, url: 'https://api.x/a' }));
+    expect(() => emit('complete', netEvent({ id: 'r2', timestamp: 1060 }))).not.toThrow();
+    t.matched.length = 0;
+    t.fire();
+    expect(t.matched.map((m) => m.id)).toEqual(['r1']); // r2 was never queued (nothing to enrich)
+    off();
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    t.fire(); // listeners are gone: a late arrival must not reach the old handle
+    expect(a.handles[0]?.setAttribute).not.toHaveBeenCalled();
+  });
+
+  it('teardown unsubscribes from the matcher and disposes it', () => {
+    const { source, emit } = fakeNetworkSource();
+    const a = activeWithHandle();
+    const t = fakeTiming(() => ({ status: 'wait' }));
+    const off = collectHttpSpans({
+      source,
+      getActiveSpan: () => a.span as never,
+      resourceServerTiming: t.timing,
+    });
+    emit('before', netEvent({ id: 'r1', timestamp: 1, url: 'https://api.x/a' }));
+    emit('complete', netEvent({ id: 'r1', timestamp: 2 }));
+    expect(t.listeners.size).toBe(1);
+    off();
+    expect(t.listeners.size).toBe(0);
+    expect(t.timing.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('is entirely off when no matcher is supplied (no handle needed from the span)', () => {
+    const { source, emit } = fakeNetworkSource();
+    const { span, calls } = fakeActive();
+    collectHttpSpans({ source, getActiveSpan: () => span as never });
+    emit('before', netEvent({ id: 'r1', timestamp: 1, url: 'https://api.x/a' }));
+    emit('complete', netEvent({ id: 'r1', timestamp: 2 }));
+    expect(calls).toHaveLength(1);
   });
 });

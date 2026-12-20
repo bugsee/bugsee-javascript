@@ -4294,7 +4294,7 @@ describe('launch — incoming-server instrumentation wiring', () => {
         return txn;
       },
       startChildSpan: () => txn,
-      recordChildSpan: () => {},
+      recordChildSpan: () => ({ setAttribute: () => {} }),
       finish: () => {
         finished = true;
       },
