@@ -604,6 +604,7 @@ describe('resource error source: web fonts (#505)', () => {
       noType?: boolean;
       forEach?: boolean;
       byName?: unknown[];
+      noClock?: boolean;
     } = {},
   ) {
     const listeners = new Map<string, (e: Event) => void>();
@@ -618,7 +619,7 @@ describe('resource error source: web fonts (#505)', () => {
     const performance = {
       getEntriesByName: (n: string) =>
         (opts.byName ?? []).filter((e) => (e as { name: string }).name === n),
-      now: () => 1000,
+      ...(opts.noClock ? {} : { now: () => 1000 }),
       ...(opts.noType ? {} : { getEntriesByType: () => opts.entries ?? [] }),
     };
     const env = {
@@ -630,8 +631,8 @@ describe('resource error source: web fonts (#505)', () => {
     const source = createResourceErrorSource(env, { now: () => 5 });
     const events: Array<[NetworkStage, NetworkEvent]> = [];
     const off = source.onAny((s, e) => events.push([s, e]));
-    const fire = (fontfaces: unknown): void =>
-      listeners.get('loadingerror')?.({ fontfaces } as unknown as Event);
+    const fire = (fontfaces: unknown, trusted = true): void =>
+      listeners.get('loadingerror')?.({ fontfaces, isTrusted: trusted } as unknown as Event);
     return { events, fire, removed, off, listeners, source };
   }
   const face = { family: '"Inter"', style: 'italic', weight: '700' };
@@ -687,7 +688,7 @@ describe('resource error source: web fonts (#505)', () => {
     expect(events[1]?.[1].status).toBe(404);
   });
 
-  it('never credits a stale entry (older than the recency window) or any entry without a clock', () => {
+  it('never credits a stale entry (older than the recency window)', () => {
     const stale = fontSetup({ entries: [entry('https://f.test/a.woff2', { responseEnd: -4001 })] });
     stale.fire([face]);
     expect(stale.events[1]?.[1].url).toBe('font-face:Inter');
@@ -773,6 +774,72 @@ describe('resource error source: web fonts (#505)', () => {
       entries: [entry('https://f.test/early.woff2')],
     });
     expect(events[1]?.[1].url).toBe('font-face:Early');
+  });
+
+  it('without a clock an address is never credited', () => {
+    const { events, fire } = fontSetup({
+      entries: [entry('https://f.test/a.woff2')],
+      noClock: true,
+    });
+    fire([face]);
+    expect(events[1]?.[1].url).toBe('font-face:Inter');
+  });
+
+  it('a throwing clock leaves the address unknown', () => {
+    const listeners: Array<(e: Event) => void> = [];
+    const env = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      performance: {
+        getEntriesByName: () => [],
+        getEntriesByType: () => [entry('https://f.test/a.woff2')],
+        now: () => {
+          throw new Error('x');
+        },
+      },
+      fonts: {
+        addEventListener: (_t: string, l: (e: Event) => void) => listeners.push(l),
+        removeEventListener: () => undefined,
+      },
+    } as unknown as ResourceErrorEnv;
+    const urls: string[] = [];
+    createResourceErrorSource(env).onAny((s, e) => s === 'error' && urls.push(e.url));
+    listeners[0]?.({ fontfaces: [{ family: 'F' }], isTrusted: true } as unknown as Event);
+    expect(urls).toEqual(['font-face:F']);
+  });
+
+  it('ignores null and primitive entries in fontfaces', () => {
+    const { events, fire } = fontSetup();
+    fire([null, 'x', 7, { family: 'Real' }]);
+    expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual(['font-face:Real']);
+  });
+
+  it('ignores a loadingerror dispatched by a page script (isTrusted false)', () => {
+    const { events, fire } = fontSetup();
+    fire([face], false);
+    expect(events).toEqual([]);
+  });
+
+  it('an entry left over from an ambiguous or pre-start failure is never credited to a later face', () => {
+    const left = entry('https://f.test/a.woff2');
+    const pre = fontSetup({ faces: [{ family: 'Early', status: 'error' }], entries: [left] });
+    pre.fire([{ family: 'Later' }]);
+    expect(pre.events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual([
+      'font-face:Early',
+      'font-face:Later',
+    ]);
+  });
+
+  it('keeps the FULL address as key for a long URL: status found, claimed once, only the reported URL clipped', () => {
+    const long = `https://f.test/${'a'.repeat(3000)}.woff2`;
+    const e = entry(long);
+    const { events, fire } = fontSetup({ entries: [e], byName: [e] });
+    fire([face]);
+    fire([{ ...face }]);
+    const errors = events.filter(([s]) => s === 'error').map(([, x]) => x);
+    expect(errors[0]?.url).toHaveLength(2048);
+    expect(errors[0]?.status).toBe(404);
+    expect(errors[1]?.url).toBe('font-face:Inter');
   });
 
   it('ignores an event without a fontfaces array', () => {
