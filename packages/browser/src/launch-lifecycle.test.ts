@@ -950,7 +950,12 @@ describe('relaunch', () => {
     const plainWindow = fakeTarget();
     const plain = launch(
       undefined as unknown as string,
-      opts({ window: plainWindow.target as unknown as Window, onError: plainError }),
+      // captureNetwork on: the early RESOURCE buffer (#492) is installed too, and must be released as well.
+      opts({
+        window: plainWindow.target as unknown as Window,
+        onError: plainError,
+        captureNetwork: true,
+      }),
     );
     await expect(relaunching).rejects.toThrow('no idb');
     const p = await plain;

@@ -1,0 +1,324 @@
+import { type Interceptor, InterceptorBase, neverThrow } from '@bugsee/core';
+import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+
+// Browser RESOURCE-LOAD-FAILURE SOURCE (#492). A broken <img>, a 404 <script>/<link rel=stylesheet>, a media
+// element the browser cannot decode: each fires `error` ON THE ELEMENT, and that event does NOT bubble, so the
+// window `error` detector (bubble phase) never sees it. A CAPTURE-phase listener on `window` does.
+//
+// Destination: a `network` entry (the viewer's failed-request UI), fed to a network capture provider of its own
+// (same class as the umbrella's), so redaction (`sanitizeUrl`, the user's network filter, `captureNetwork`) is the ONE
+// existing seam — nothing here sanitizes on its own, and nothing bypasses it. Mechanism is `fetch` (the contract has
+// no resource-load value; a new one is a protocol change). It rides its OWN provider, never the umbrella: the HTTP-error
+// detector and APM spans treat a `fetch` entry as a real request.
+//
+// NOT seen (verified in all three engines): element `error` events are not composed, so a failing <img> inside a shadow
+// root never reaches the window, nor does a detached `new Image()`; and an <iframe> whose page is a 404 fires `load`, so
+// the iframe kind reports only where an engine fires `error` (a refused connection, in Firefox). A module script whose
+// own import fails is reported against the script element's URL.
+//
+// No double reporting: fetch/XHR failures never fire element `error` events, and a window-level script error has
+// `target === window` (not an element) and is left to the window error detector.
+
+/** Element kinds reported, keyed by upper-case tag name. */
+const KINDS: Readonly<Record<string, string>> = {
+  IMG: 'img',
+  SCRIPT: 'script',
+  LINK: 'link',
+  VIDEO: 'video',
+  AUDIO: 'audio',
+  SOURCE: 'source',
+  IFRAME: 'iframe',
+};
+
+/** `<link rel>` values that load a resource (an `icon`/`canonical` link failing is not worth an entry). */
+const LOADING_RELS: readonly string[] = ['stylesheet', 'preload', 'modulepreload'];
+
+/** Reports per URL within this window collapse to one (a broken image repeated across a list). */
+export const RESOURCE_ERROR_THROTTLE_MS = 10_000;
+/** Distinct URLs remembered for the throttle; the oldest is forgotten first. */
+export const RESOURCE_ERROR_MAX_URLS = 200;
+/** Longest URL kept (a data: URI is cut to its header first, so this only bounds a pathological http URL). */
+const MAX_URL_LENGTH = 2048;
+
+interface PerformanceLike {
+  getEntriesByName(name: string, type?: string): ArrayLike<unknown>;
+}
+
+/** Injected browser surfaces (the real window by default in launch). */
+export interface ResourceErrorEnv {
+  addEventListener(type: string, listener: (event: Event) => void, options?: boolean): void;
+  removeEventListener(type: string, listener: (event: Event) => void, options?: boolean): void;
+  performance?: PerformanceLike;
+}
+
+export interface ResourceErrorSourceOptions {
+  now?: () => number;
+  /** Failures that fired while `launch()` was still running (nobody listened yet), already snapshotted when they fired:
+   *  replayed, in order, on activation. */
+  early?: { take(): ResourceFailure[] };
+}
+
+/** One failed load, read off the element AT THE MOMENT IT FAILED (an `onerror` fallback may rewrite `src` right after). */
+export interface ResourceFailure {
+  kind: string;
+  url: string;
+  at: number;
+  status?: number;
+  media?: string;
+}
+
+interface ElementLike {
+  tagName?: unknown;
+  nodeType?: unknown;
+  rel?: unknown;
+  src?: unknown;
+  currentSrc?: unknown;
+  href?: unknown;
+  error?: { code?: unknown; message?: unknown } | null;
+  getAttribute?(name: string): string | null;
+}
+
+/** The address the element tried to load; a data:/blob: URL is reduced to its header and a javascript: URL to its scheme (never a payload). */
+function urlOf(el: ElementLike): string | undefined {
+  // An EMPTY (or absent) attribute is no load at all, yet the `src`/`href` PROPERTY of `src=""` resolves to the page's own
+  // URL (and `currentSrc` is ''): reading the property alone would report the page as a failed resource.
+  // A BLANK attribute is no load whatever `currentSrc` says: a media element that loaded fine and is then cleared
+  // (`audio.src = ''`) fires `error` with `currentSrc` still the old, working URL. An ABSENT attribute is fine when the
+  // browser chose the address itself (`<video>` fed by <source> children, a `srcset`-only image).
+  const attr = el.getAttribute?.(String(el.tagName).toUpperCase() === 'LINK' ? 'href' : 'src');
+  if (el.getAttribute !== undefined) {
+    const hasCurrent = typeof el.currentSrc === 'string' && el.currentSrc !== '';
+    if (attr === null || attr === undefined ? !hasCurrent : attr.trim() === '') {
+      return undefined;
+    }
+  }
+  const raw = [el.currentSrc, el.src, el.href].find((v) => typeof v === 'string' && v !== '');
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  // `javascript:` has no header/payload split: its whole body is script text, so only the scheme survives.
+  if (/^javascript:/i.test(raw)) {
+    return 'javascript:';
+  }
+  // A blob: URL carries no payload (an origin and an id), so it is kept whole; only data: has one to cut.
+  if (/^data:/i.test(raw)) {
+    const comma = raw.indexOf(',');
+    return (comma === -1 ? raw : raw.slice(0, comma + 1)).slice(0, 64);
+  }
+  return raw.slice(0, MAX_URL_LENGTH);
+}
+
+/** HTTP failure status (>= 400) of the matching resource-timing entry (Chrome 109+, Firefox 129+); undefined elsewhere. */
+function statusOf(perf: PerformanceLike | undefined, url: string): number | undefined {
+  try {
+    const entries = perf?.getEntriesByName(url, 'resource');
+    if (entries === undefined || entries.length === 0) {
+      return undefined;
+    }
+    const status = (entries[entries.length - 1] as { responseStatus?: unknown }).responseStatus;
+    // A FAILURE status only: a 200 here means the element failed for another reason (an undecodable image, a module
+    // script whose own import 404'd), and a success status on a failed entry would mislead.
+    return typeof status === 'number' && status >= 400 ? status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `MediaError` of a media element, as `MediaError N: message`. (A failing `<source>` sets none on its parent: the
+ *  browser just tries the next source, so it carries no media detail.) */
+function mediaErrorOf(el: ElementLike): string | undefined {
+  const err = el.error;
+  if (err === null || err === undefined || typeof err.code !== 'number') {
+    return undefined;
+  }
+  return typeof err.message === 'string' && err.message !== ''
+    ? `MediaError ${err.code}: ${err.message}`
+    : `MediaError ${err.code}`;
+}
+
+/** Read a failure off an `error` event, or undefined when it is not one to report (not an element, a kind outside the
+ *  list, a non-loading <link>, no real address). Reads the element now: call it while the event is being dispatched. */
+function describeFailure(
+  event: Event,
+  perf: PerformanceLike | undefined,
+  now: () => number,
+): ResourceFailure | undefined {
+  const el = event.target as ElementLike | null;
+  // An element only: window-level errors (target is the window, no `tagName`) belong to the window detector.
+  if (
+    el === null ||
+    typeof el !== 'object' ||
+    el.nodeType !== 1 ||
+    typeof el.tagName !== 'string'
+  ) {
+    return undefined;
+  }
+  const tag = el.tagName.toUpperCase();
+  const kind = KINDS[tag];
+  if (kind === undefined) {
+    return undefined;
+  }
+  if (
+    tag === 'LINK' &&
+    !String(el.rel)
+      .toLowerCase()
+      .split(/\s+/)
+      .some((rel) => LOADING_RELS.includes(rel))
+  ) {
+    return undefined;
+  }
+  const url = urlOf(el);
+  if (url === undefined) {
+    return undefined;
+  }
+  const status = statusOf(perf, url);
+  const media = mediaErrorOf(el);
+  return {
+    kind,
+    url,
+    at: now(),
+    ...(status !== undefined ? { status } : {}),
+    ...(media !== undefined ? { media } : {}),
+  };
+}
+
+/** The most failures held before the source starts: one per distinct URL, so a repeated broken thumbnail cannot crowd out others. */
+export const MAX_EARLY_RESOURCE_FAILURES = 20;
+
+export interface EarlyResourceBuffer {
+  /** Remove and return the held failures (oldest first). */
+  take(): ResourceFailure[];
+  /** Stop listening and drop everything held. Idempotent. */
+  release(): void;
+}
+
+/**
+ * Listen (capture phase) from `launch()`'s first synchronous moment, before the source exists: `launch()` is async, and an
+ * element that fails meanwhile (a 404 stylesheet in the initial HTML) would otherwise be lost. Each failure is snapshotted
+ * and de-duplicated by URL as it fires. A window without an event surface yields an inert buffer.
+ */
+export function bufferEarlyResourceErrors(
+  env: Partial<ResourceErrorEnv> | undefined,
+  options: { now?: () => number } = {},
+): EarlyResourceBuffer {
+  const now = options.now ?? ((): number => Date.now());
+  const held = new Map<string, ResourceFailure>();
+  const listener = (event: Event): void => {
+    neverThrow(() => {
+      const failure = describeFailure(event, env?.performance, now);
+      if (
+        failure !== undefined &&
+        !held.has(failure.url) &&
+        held.size < MAX_EARLY_RESOURCE_FAILURES
+      ) {
+        held.set(failure.url, failure);
+      }
+    });
+  };
+  let attached = false;
+  try {
+    // Inside the guard: reading a property of a window can itself throw (a cross-origin WindowProxy).
+    if (env?.addEventListener !== undefined) {
+      env.addEventListener('error', listener, true);
+      attached = true;
+    }
+  } catch {
+    // A window whose listener surface throws is simply not buffered.
+  }
+  return {
+    take() {
+      const out = [...held.values()];
+      held.clear();
+      return out;
+    },
+    release() {
+      held.clear();
+      if (!attached) {
+        return;
+      }
+      attached = false;
+      try {
+        env?.removeEventListener?.('error', listener, true);
+      } catch {
+        // Nothing left to undo on a window that cannot be reached.
+      }
+    },
+  };
+}
+
+class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEvent>> {
+  readonly name = 'resource-error';
+  readonly #env: ResourceErrorEnv;
+  readonly #now: () => number;
+  readonly #early: ResourceErrorSourceOptions['early'];
+  readonly #seen = new Map<string, number>();
+  #counter = 0;
+
+  readonly #handler = (event: Event): void => {
+    // Contained: this runs in the page's event dispatch, and every element error lands here.
+    neverThrow(() => {
+      const failure = describeFailure(event, this.#env.performance, this.#now);
+      if (failure !== undefined) {
+        this.#report(failure);
+      }
+    });
+  };
+
+  constructor(env: ResourceErrorEnv, options: ResourceErrorSourceOptions) {
+    super();
+    this.#env = env;
+    this.#now = options.now ?? (() => Date.now());
+    this.#early = options.early;
+  }
+
+  protected onActivate(): void {
+    this.#env.addEventListener('error', this.#handler, true);
+    for (const failure of this.#early?.take() ?? []) {
+      neverThrow(() => this.#report(failure));
+    }
+  }
+
+  protected override onDeactivate(): void {
+    this.#env.removeEventListener('error', this.#handler, true);
+    this.#seen.clear();
+  }
+
+  #report({ kind, url, at: now, status, media }: ResourceFailure): void {
+    const last = this.#seen.get(url);
+    if (last !== undefined && now - last < RESOURCE_ERROR_THROTTLE_MS) {
+      return;
+    }
+    this.#seen.delete(url); // re-insert at the end: insertion order is the eviction order
+    this.#seen.set(url, now);
+    if (this.#seen.size > RESOURCE_ERROR_MAX_URLS) {
+      this.#seen.delete(this.#seen.keys().next().value as string);
+    }
+
+    this.#counter += 1;
+    const id = `r${this.#counter}`;
+    const base: NetworkEvent = {
+      timestamp: now,
+      id,
+      sequence: id,
+      mechanism: 'fetch',
+      url,
+      method: 'GET',
+      type: 'before',
+    };
+    this.emit('before', base);
+    this.emit('error', {
+      ...base,
+      type: 'error',
+      ...(status !== undefined ? { status } : {}),
+      customError: `${kind} load failed`,
+      ...(media !== undefined ? { custom: { error: media } } : {}),
+    });
+  }
+}
+
+export function createResourceErrorSource(
+  env: ResourceErrorEnv,
+  options: ResourceErrorSourceOptions = {},
+): Interceptor<Record<NetworkStage, NetworkEvent>> {
+  return new ResourceErrorSource(env, options);
+}
