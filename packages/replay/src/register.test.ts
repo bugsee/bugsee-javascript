@@ -46,16 +46,20 @@ describe('registerReplay', () => {
     vi.unstubAllGlobals();
   });
 
-  it('registers the streaming replay encoder into the stream map when one is given, and not otherwise', () => {
+  it('registers the streaming replay encoder into the stream map when one is given, and not otherwise', async () => {
     const streamEncoders: ReplayStreamEncoders = {};
     mustRegister(fakeClient(), {}, { record: fakeRecord().record, streamEncoders });
     expect(typeof streamEncoders.replay?.begin).toBe('function');
     // It is the real encoder: a base in, a gzip out; and nothing is written when the map is not given.
     const session = streamEncoders.replay?.begin({ start: undefined, end: 1 });
     const chunks = [
-      ...(session?.write(new CaptureDataEntryBase('replay', 1, { type: 4, timestamp: 1 })) ?? []),
-      ...(session?.write(new CaptureDataEntryBase('replay', 1, { type: 2, timestamp: 1 })) ?? []),
-      ...(session?.end() ?? []),
+      ...((await session?.write(
+        new CaptureDataEntryBase('replay', 1, { type: 4, timestamp: 1 }),
+      )) ?? []),
+      ...((await session?.write(
+        new CaptureDataEntryBase('replay', 1, { type: 2, timestamp: 1 }),
+      )) ?? []),
+      ...((await session?.end()) ?? []),
     ];
     expect(chunks[0]?.[0]).toBe(0x1f);
     const fileEncoders: ReplayFileEncoders = {};
@@ -207,6 +211,19 @@ describe('registerReplay', () => {
     expect(o?.maskAllInputs).toBe(true);
     expect(o?.maskAllText).toBe(true);
     expect(o?.checkoutEveryNms).toBe(15_000);
+  });
+
+  it('forwards adaptiveCheckout: the recorder then drives the cadence itself (rrweb gets no static interval)', () => {
+    const rec = fakeRecord();
+    Object.assign(rec.record, { takeFullSnapshot: vi.fn() });
+    const recorder = mustRegister(
+      fakeClient(),
+      {},
+      { record: rec.record, checkoutEveryNms: 15_000, adaptiveCheckout: { maxEveryNms: 60_000 } },
+    );
+    recorder.init(fakeInit());
+    recorder.start({} as never);
+    expect(rec.getOptions()?.checkoutEveryNms).toBeUndefined();
   });
 
   it('forwards masking option overrides (maskAllText:false → only Bugsee-marked text)', () => {

@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test:electron-smoke": "tsx harness/electron-smoke.mts",
     "test:invariants": "tsx harness/invariants.mts",
-    "bench:replay": "tsx bench/replay-capture/run.mts"
+    "bench:replay": "tsx bench/replay-capture/run.mts",
+    "bench:compress": "tsx bench/replay-capture/compress.mts"
   },
   "dependencies": {
     "@bugsee/angular": "workspace:*",

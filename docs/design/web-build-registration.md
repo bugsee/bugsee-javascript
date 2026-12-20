@@ -237,7 +237,27 @@ registered, against the `artifact_size` D5 measured. A WARN goes to `onNotice`; 
 build). Everything infrastructural is contained, as on mobile: no baseline yet (silent), server unreachable / non-2xx / bad body
 (a notice, then skip), a malformed threshold (`BUGSEE_SIZE_CHECK_FAIL_PCT=10..0`: a notice naming it, shown when the check is enabled and the build registers; that gate is off, as on Android), enabled with no threshold, no `package_id`, nothing measured, a dry run (each a notice, then skip). The
 single deliberate difference from mobile: `failOnError: true` turns an unreachable baseline server into a failure (after the build is registered), because that
-option already means "stop me when Bugsee cannot be reached". `@bugsee/nextjs` and `@bugsee/nuxt` rethrow a FAIL even though they otherwise contain upload errors. *Known limitations:* a re-run of a build that FAILED does not find its first attempt as its own baseline, because `exclude_uuid` names it (the uuid is derived from the debug ids, or from package/version/build/configuration when there are none, so with debug ids it matches only while the output is unchanged), and — inherited from D5 — a build that registers several outputs of one package in one lineup compares later outputs against the earlier one's size; set `registerBuild: false` on all but one output. `@bugsee/nextjs` `silent: true` also hides WARN lines. On Next **webpack with `productionBrowserSourceMaps: false`** the registration is deferred from the server compilation to Next's post-build hook (`ensureWebpackBuildRegistered`), which measures the finished `.next/static` like Turbopack, so the gate runs there too; that hook registration carries no build timings, names webpack by the Next version, and measures the whole of `.next/static` (so with `cleanDistDir: false` files left by earlier builds are counted, as on Turbopack); only a Next without that hook (< 15.4) still registers from the server compilation and skips the gate (`size check skipped: no output was measured`). *Known limitation:* the lookup is a direct `fetch`, so unlike every `bugsee-cli` call it does not follow `HTTP_PROXY`/`HTTPS_PROXY` (unless `NODE_USE_ENV_PROXY` is set), has no custom-CA handling and makes one attempt of 15 s (no retry of 5xx); behind such a proxy the gate skips with a notice (or, with `failOnError`, fails). The CLI has no format-agnostic baseline subcommand (its size check is `xcode`/`ipa`-only); tracked in bugsee/bugsee-cli#121, after which the lookup moves to the CLI.
+option already means "stop me when Bugsee cannot be reached". `@bugsee/nextjs` and `@bugsee/nuxt` rethrow a FAIL even though they otherwise contain upload errors. *Known limitations:* a re-run of a build that FAILED does not find its first attempt as its own baseline, because `exclude_uuid` names it (the uuid is derived from the debug ids, or from package/version/build/configuration when there are none, so with debug ids it matches only while the output is unchanged), and — inherited from D5 — a build that registers several outputs of one package in one lineup compares later outputs against the earlier one's size; set `registerBuild: false` on all but one output. `@bugsee/nextjs` `silent: true` also hides WARN lines. On Next **webpack with `productionBrowserSourceMaps: false`** the registration is deferred from the server compilation to Next's post-build hook (`ensureWebpackBuildRegistered`), which measures the finished `.next/static` like Turbopack, so the gate runs there too; that hook registration carries no build timings, names webpack by the Next version, and measures the whole of `.next/static` (so with `cleanDistDir: false` files left by earlier builds are counted, as on Turbopack); only a Next without that hook (< 15.4) still registers from the server compilation and skips the gate (`size check skipped: no output was measured`). *Known limitation (superseded by D8a, #438):* only the fallback for an old CLI is a direct `fetch` (no `HTTP_PROXY` support, no retry).
+
+**D8a — the check runs through the CLI (#438, bugsee-cli >= 0.10.0).** The plugin no longer queries the baseline itself:
+before registering it runs `bugsee-cli build size-check --package-id=<id> --format js [--build-configuration=<cfg>]
+--artifact-size <bytes> --exclude-uuid <the uuid about to be registered> --warning-pct/--fail-pct/--warning-bytes/--fail-bytes
+[--fail-on-error] --json` and reads the verdict from stdout (`pass|warn|fail|skipped`, `reason`, `message`, `delta_bytes`,
+`delta_pct`, `triggered_by`), so the lookup rides the CLI's HTTP stack (proxy variables, OS trust store, retries) and the
+comparison is the one `xcode post-action` uses. Exit codes: `0` pass/warn/skipped (an outage is `skipped` /
+`baseline_unavailable`), `40` fail (the JSON is still on stdout; the exit code is the authority), `20` invalid input
+(contained as a skip even under `failOnError`: it is about our input, not about Bugsee being unreachable), `21/30/31` only
+with `--fail-on-error` (the plugin's `failOnError`; fails the build after it registered), `2` + "unrecognized subcommand" = a
+CLI older than 0.10.0. Every gate is always sent (an inactive one as `0`) so the CLI never falls back to its own
+`BUGSEE_SIZE_CHECK_*` variables behind an option the user turned off. The CLI is killed after 60 s (it alone allows ~4 minutes on a black-holed host); that is a skip, or a failure under `failOnError`. The token travels in the environment only and every
+CLI-derived text is masked before it is logged. `@bugsee/cli` is raised to `^0.10.0` (a `^0.9` range never matched 0.10). The
+direct `fetch` is kept ONLY as the fallback for a `BUGSEE_CLI_PATH` that points at an older CLI (one notice, then the D8
+behaviour above); it is also the injectable `fetchBaseline` seam tests use. Differences of the CLI path, all deliberate:
+the verdict is the CLI's, but the message is re-worded by the plugin's own evaluator when it reaches the same verdict (the
+CLI prints percents at one decimal: a 0.27% gate would read 0.3%); a baseline answer the server gave but the CLI could not
+use is exit 30, so under `failOnError` it now stops the build (the direct path contained it as "malformed"); a baseline with
+no usable `artifact_size` is `baseline_has_no_size` (silent, like a first build); an artifact of 0 bytes is skipped
+(`no-artifact-size`; the CLI rejects it with exit 20); a percent gate below 1e-12 is sent as off (the CLI would refuse it with exit 20 and drop the other gates); exit 20 / an unreadable answer are a contained skip even under `failOnError`.
 
 **D6 — the sidecars come later** (`timings.json`: built, §7). `dependencies.json` from a lockfile and `timings.json` from bundler
 phases are additive (the CLI's `--deps` / `--timings` flags on `upload build`; `--sidecar NAME=PATH` exists only on `upload build-info`, which makes its own registration), and neither is needed for a build to exist.
@@ -409,6 +429,48 @@ and `bun.lockb` through `bun bun.lockb`, skipped with an actionable notice when 
 walked upward from the built package to the first lockfile (stopping after a `.git`). With several managers present the
 `packageManager` field wins, then the running manager's `npm_config_user_agent`, then pnpm > yarn > bun > npm. Monorepo
 members resolve against the root lockfile, and the sidecar covers the built package's own graph only.
+
+### 7.2.1 Which package owns the build (#420)
+
+Two start points exist and they may name different packages in a monorepo (`projectRoot` set to the repository root, the
+app built in `apps/web`):
+
+- **Dependency list: the bundler's own project directory first.** Vite's resolved `root` (the working directory when none is set), webpack/Rspack `context`, esbuild
+  `absWorkingDir` (else the working directory, which esbuild itself builds from), then `projectRoot`, then the output
+  directory. Rollup reports no directory (the working directory is not a project the bundler states), so it keeps the old
+  start. The list is the one of the app the bundler actually built, which is what the vulnerability scan must see.
+- **A cwd-default is not a project.** webpack's `context` and esbuild's working directory default to the process cwd,
+  which in a monorepo is usually the workspace root (an ancestor of the app). The bundler directory therefore only wins when
+  its package is the one found from the old start (`projectRoot`, else the output) or lies inside it; otherwise the old
+  start is kept, as before this change (`fallbackFrom` in `deps/index.ts`).
+- **Registration `package_id`: unchanged** (nearest named package.json from `projectRoot`, else the output directory), so no
+  existing build identity or history moves. When the two starts resolve to different packages one notice per registration says which package
+  the id and the list were taken from (names only, no paths); it is silent when they agree, or when the user set `packageId`. The root is one value per plugin instance, so one instance shared by builds with different roots uses the last.
+- **Framework integrations keep their own start.** `@bugsee/nextjs`, `nuxt` and `angular` call the shared upload with
+  `projectRoot` already set to the framework's project directory and report no `bundlerRoot`, so their list starts at
+  that directory, as before; a user who overrides `projectRoot` with the repository root there still gets the root package.
+  The notice compares against a fresh `projectRoot` lookup, so a lineup-deferred registration whose manifest was removed
+  meanwhile may skip it (never a wrong id or list).
+- **Moving the id too is not implemented** (documented follow-up). It would touch the lineup key, `@bugsee/nextjs`'s own
+  start and the size-check baseline scope (all keyed by `package_id`), so it is not cheap, and `packageId` already is the
+  explicit override. Add an opt-in only if a user needs the id to follow the bundler root.
+
+How comparable tools decide the owner (public docs only; design references, not migration sources):
+
+| Tool | Project / owner | Monorepo handling | Dependencies |
+|---|---|---|---|
+| Sentry bundler plugins / sentry-cli | explicit `org`/`project` (options or `SENTRY_ORG`/`SENTRY_PROJECT`), never derived from the tree | none documented; release name from env/CI detection, else git HEAD of the cwd; `.env.sentry-build-plugin` read from the cwd | not read from lockfiles |
+| Datadog build plugins / datadog-ci | explicit `service` + `version`; `--project-path` fixes the repo-relative source prefix | one upload per service, you run it per package | not read |
+| Bugsnag webpack/vite plugins | API key; `appVersion` defaults to the project's package.json; `path` (cwd default) locates VCS info | none documented, set `appVersion`/`path` | not read |
+| Rollbar | project access token plus `code_version` | none documented | not read |
+
+Findings. Nobody derives the owner from directory layout: identity is an explicit token/slug, and the working directory is
+only a default for version and VCS lookups. Bugsee already matches that (the app token binds the application; `package_id`
+is a scoping key with an explicit `packageId` override). The competitors read no dependency graph, so there is no prior art
+to copy for the list; the bundler-root rule above follows what the bundlers themselves treat as the project (Vite `root`,
+webpack `context`), and what the app identity (`appVersion`) already does here. Adopted: the explicit-override stance (kept
+`packageId`) and "the cwd is only a default" (the working directory is used only for esbuild, whose own base it is). Not
+adopted: deriving anything from the tree beyond the existing nearest-package.json rule. The accepted direction holds.
 
 ### 7.3 Options, failure, limits
 

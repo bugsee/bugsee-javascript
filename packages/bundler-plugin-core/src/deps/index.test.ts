@@ -40,6 +40,55 @@ describe('collectBuildDependencies', () => {
     expect(result).toMatchObject({ collected: true, lockfile: join(dir, 'package-lock.json') });
   });
 
+  describe('a bundler-reported start against the build output (#420)', () => {
+    const lock = { lockfileVersion: 3, packages: {} };
+    const setup = async (name: string) => {
+      const ws = join(scratch, name);
+      await mkdir(join(ws, '.git'), { recursive: true });
+      await mkdir(join(ws, 'apps/web/dist'), { recursive: true });
+      await writeFile(join(ws, 'package.json'), '{"name":"ws","dependencies":{}}');
+      await writeFile(join(ws, 'apps/web/package.json'), '{"name":"web","dependencies":{}}');
+      await writeFile(join(ws, 'package-lock.json'), JSON.stringify(lock));
+      return ws;
+    };
+
+    it('uses a bundler directory inside the old start (an app below the repository root)', async () => {
+      const ws = await setup('fallback-inside');
+      const result = await collectBuildDependencies({
+        ...base,
+        from: join(ws, 'apps/web'),
+        fallbackFrom: ws,
+      });
+      expect(result).toMatchObject({ collected: true, packageDir: join(ws, 'apps/web') });
+    });
+
+    it('keeps the old start when the bundler only reports an ancestor (the cwd, a workspace root)', async () => {
+      const ws = await setup('fallback-ancestor');
+      const result = await collectBuildDependencies({
+        ...base,
+        from: ws,
+        fallbackFrom: join(ws, 'apps/web/dist'),
+      });
+      expect(result).toMatchObject({ collected: true, packageDir: join(ws, 'apps/web') });
+    });
+
+    it('treats the same package as the bundler directory, and falls back when it has no package', async () => {
+      const ws = await setup('fallback-same');
+      expect(
+        await collectBuildDependencies({
+          ...base,
+          from: join(ws, 'apps/web'),
+          fallbackFrom: join(ws, 'apps/web/dist'),
+        }),
+      ).toMatchObject({ collected: true, packageDir: join(ws, 'apps/web') });
+      const none = await mkdtemp(join(scratch, 'nopkg-fb-'));
+      await mkdir(join(none, '.git'));
+      expect(
+        await collectBuildDependencies({ ...base, from: none, fallbackFrom: join(ws, 'apps/web') }),
+      ).toMatchObject({ collected: true, packageDir: join(ws, 'apps/web') });
+    });
+  });
+
   it('uses the injected clock for collected_at, and the real one by default', async () => {
     const dir = join(FIXTURES, 'npm11-single');
     const fixed = await collectBuildDependencies({ ...base, from: dir, now: () => new Date(0) });

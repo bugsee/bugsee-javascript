@@ -81,11 +81,14 @@ export interface RunBugseeCliOptions {
 export class BugseeCliError extends Error {
   readonly code: number;
   readonly stderr: string;
-  constructor(message: string, code: number, stderr: string) {
+  /** What the child wrote to stdout before failing: `build size-check --json` prints its verdict there on exit 40. */
+  readonly stdout: string;
+  constructor(message: string, code: number, stderr: string, stdout = '') {
     super(message);
     this.name = 'BugseeCliError';
     this.code = code;
     this.stderr = stderr;
+    this.stdout = stdout;
   }
 }
 
@@ -103,6 +106,26 @@ export function failedAfterRegistration(error: unknown): boolean {
   return error instanceof BugseeCliError && /\bbuild registered\b/.test(error.stderr);
 }
 
+/**
+ * The JSON object a `--json` command printed on stdout: the whole of it, else its last non-empty line (a launcher
+ * or banner may print before the CLI's object). `undefined` for anything that is not an object. Never throws.
+ */
+export function parseJsonObject(stdout: string): Record<string, unknown> | undefined {
+  const lines = stdout.trim().split('\n');
+  let value: unknown;
+  for (const candidate of [stdout.trim(), lines[lines.length - 1] as string]) {
+    try {
+      value = JSON.parse(candidate);
+      break;
+    } catch {
+      // try the next candidate
+    }
+  }
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 /** The structured outcome of `bugsee-cli upload build --json` (one JSON object on stdout). */
 export interface BuildOutcome {
   buildRegistered: boolean;
@@ -117,21 +140,10 @@ export interface BuildOutcome {
  * CLI, empty output, anything else): the caller then falls back to the exit code, as before. Never throws.
  */
 export function parseBuildOutcome(stdout: string): BuildOutcome | undefined {
-  // The whole of stdout, else its last non-empty line: a launcher or banner may print before the CLI's object.
-  const lines = stdout.trim().split('\n');
-  let value: unknown;
-  for (const candidate of [stdout.trim(), lines[lines.length - 1] as string]) {
-    try {
-      value = JSON.parse(candidate);
-      break;
-    } catch {
-      // try the next candidate
-    }
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  const o = parseJsonObject(stdout);
+  if (o === undefined) {
     return undefined;
   }
-  const o = value as Record<string, unknown>;
   if (typeof o.build_registered !== 'boolean') {
     return undefined;
   }
@@ -328,6 +340,7 @@ export async function runBugseeCli(
       `bugsee-cli ${args.join(' ')} failed (exit ${result.code})`,
       result.code,
       result.stderr,
+      result.stdout,
     );
   }
   return result;

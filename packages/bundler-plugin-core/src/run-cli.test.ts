@@ -242,11 +242,17 @@ describe('runBugseeCli', () => {
   });
 
   it('throws BugseeCliError (with exit code + stderr) on a non-zero exit', async () => {
-    const { spawn } = fakeSpawn({ code: 2, stderr: 'boom: bad token' });
+    const { spawn } = fakeSpawn({
+      code: 2,
+      stderr: 'boom: bad token',
+      stdout: '{"verdict":"fail"}',
+    });
     await expect(runBugseeCli(['x'], { spawn, env: {} })).rejects.toBeInstanceOf(BugseeCliError);
     await expect(runBugseeCli(['x'], { spawn, env: {} })).rejects.toMatchObject({
       code: 2,
       stderr: 'boom: bad token',
+      // `build size-check --json` prints its verdict on stdout BEFORE exiting 40.
+      stdout: '{"verdict":"fail"}',
     });
   });
 
