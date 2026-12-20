@@ -110,6 +110,7 @@ import {
   withGuardedOnError,
 } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
+import { createCspViolationProvider, createCspViolationSource } from './csp-violation-source';
 import type { WindowEvents } from './detection-providers';
 import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
 import { type DeviceIdEnv, realDeviceIdEnv, resolveBrowserDeviceId } from './device-id';
@@ -1602,6 +1603,18 @@ async function buildLaunch(
         },
         blackout,
       ),
+    );
+    // CSP violations (`securitypolicyviolation`) → `csp.violation` breadcrumbs: what the page's policy blocked.
+    // The event's `sample` is never read; URLs are sanitized in the source. Gated by `captureBreadcrumbs`.
+    const cspViolationSource = getOrCreateInterceptor(
+      'browser-csp-violations',
+      () => createCspViolationSource({ target: domDocument }),
+      carrier,
+    );
+    client.addCaptureProvider(
+      createCspViolationProvider(cspViolationSource, (crumb) => {
+        client.addBreadcrumb(crumb);
+      }),
     );
 
     // Session replay: lazy-`import()` @bugsee/replay unless it was opted OUT (`replay: false`) or this host

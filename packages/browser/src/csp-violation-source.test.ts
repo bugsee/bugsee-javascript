@@ -1,0 +1,333 @@
+import type { BreadcrumbInput, OptionsContainer } from '@bugsee/core';
+import { BugseeOption } from '@bugsee/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  type CspViolationDetail,
+  createCspViolationDeduper,
+  createCspViolationProvider,
+  createCspViolationSource,
+  cspViolationBreadcrumb,
+  cspViolationKey,
+} from './csp-violation-source';
+
+function fakeTarget() {
+  const listeners = new Map<string, Set<(event: Event) => void>>();
+  return {
+    addEventListener(type: string, l: (event: Event) => void) {
+      const set = listeners.get(type) ?? new Set();
+      set.add(l);
+      listeners.set(type, set);
+    },
+    removeEventListener(type: string, l: (event: Event) => void) {
+      listeners.get(type)?.delete(l);
+    },
+    emit(type: string, event: unknown) {
+      for (const l of listeners.get(type) ?? []) l(event as Event);
+    },
+    count: (type: string) => listeners.get(type)?.size ?? 0,
+  };
+}
+
+const EVENT = {
+  effectiveDirective: 'script-src-elem',
+  blockedURI: 'https://cdn.example.com/lib.js?token=abc',
+  disposition: 'enforce',
+  sourceFile: 'https://app.example.com/main.js?token=xyz',
+  lineNumber: 12,
+  columnNumber: 7,
+  statusCode: 200,
+  sample: 'const secret = "hunter2"',
+  documentURI: 'https://app.example.com/page',
+};
+
+const DETAIL: CspViolationDetail = {
+  effectiveDirective: 'script-src-elem',
+  blockedURI: 'https://cdn.example.com/lib.js',
+  disposition: 'enforce',
+  sourceFile: 'https://app.example.com/main.js',
+  lineNumber: 12,
+  columnNumber: 7,
+  statusCode: 200,
+};
+
+function collect(target: ReturnType<typeof fakeTarget>) {
+  const source = createCspViolationSource({ target });
+  const seen: CspViolationDetail[] = [];
+  const off = source.on('violation', (d) => seen.push(d));
+  return { source, seen, off };
+}
+
+describe('createCspViolationSource', () => {
+  it('listens to securitypolicyviolation only while subscribed, and detaches on unsubscribe', () => {
+    const target = fakeTarget();
+    const source = createCspViolationSource({ target });
+    expect(target.count('securitypolicyviolation')).toBe(0);
+    const off = source.on('violation', () => undefined);
+    expect(target.count('securitypolicyviolation')).toBe(1);
+    off();
+    expect(target.count('securitypolicyviolation')).toBe(0);
+  });
+
+  it('maps every field, sanitizing both URLs, and never carries sample or documentURI', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', EVENT);
+    expect(seen).toStrictEqual([
+      {
+        effectiveDirective: 'script-src-elem',
+        blockedURI: 'https://cdn.example.com/lib.js?token=%3Credacted%3E',
+        disposition: 'enforce',
+        sourceFile: 'https://app.example.com/main.js?token=%3Credacted%3E',
+        lineNumber: 12,
+        columnNumber: 7,
+        statusCode: 200,
+      },
+    ]);
+    expect(JSON.stringify(seen)).not.toContain('hunter2');
+    expect(JSON.stringify(seen)).not.toContain('documentURI');
+  });
+
+  it('never reads the sample getter', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    const sample = vi.fn(() => 'secret');
+    target.emit(
+      'securitypolicyviolation',
+      Object.defineProperty({ ...EVENT }, 'sample', { get: sample }),
+    );
+    expect(seen).toHaveLength(1);
+    expect(sample).not.toHaveBeenCalled();
+  });
+
+  it('keeps the browser keywords (inline, eval) as-is and redacts a data: payload', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', { ...EVENT, blockedURI: 'inline', sourceFile: '' });
+    target.emit('securitypolicyviolation', { ...EVENT, blockedURI: 'eval' });
+    target.emit('securitypolicyviolation', { ...EVENT, blockedURI: 'data:text/html,secret stuff' });
+    expect(seen.map((d) => d.blockedURI)).toStrictEqual(['inline', 'eval', 'data:%3Credacted%3E']);
+    expect(seen[0]?.sourceFile).toBe('');
+  });
+
+  it('defaults absent or mistyped fields', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', {
+      lineNumber: NaN,
+      columnNumber: '3',
+      statusCode: null,
+    });
+    expect(seen).toStrictEqual([
+      {
+        effectiveDirective: '',
+        blockedURI: '',
+        disposition: '',
+        sourceFile: '',
+        lineNumber: 0,
+        columnNumber: 0,
+        statusCode: 0,
+      },
+    ]);
+  });
+
+  it('never throws into the page when the event is hostile', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    const hostile = {
+      get effectiveDirective(): string {
+        throw new Error('boom');
+      },
+    };
+    expect(() => target.emit('securitypolicyviolation', hostile)).not.toThrow();
+    expect(seen).toStrictEqual([]);
+  });
+
+  it('self-skips with no document', () => {
+    vi.stubGlobal('document', undefined);
+    try {
+      const source = createCspViolationSource();
+      expect(() => source.on('violation', () => undefined)()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('defaults to the global document', () => {
+    const target = fakeTarget();
+    vi.stubGlobal('document', target);
+    try {
+      const { seen, off } = collect(target);
+      const source = createCspViolationSource();
+      const off2 = source.on('violation', (d) => seen.push(d));
+      target.emit('securitypolicyviolation', EVENT);
+      expect(seen).toHaveLength(2);
+      off();
+      off2();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('cspViolationKey', () => {
+  it('is equal for equal violations and differs in every component', () => {
+    expect(cspViolationKey({ ...DETAIL })).toBe(cspViolationKey(DETAIL));
+    const variants: Partial<CspViolationDetail>[] = [
+      { effectiveDirective: 'img-src' },
+      { blockedURI: 'inline' },
+      { disposition: 'report' },
+      { sourceFile: 'x' },
+      { lineNumber: 13 },
+      { columnNumber: 8 },
+    ];
+    for (const v of variants) {
+      expect(cspViolationKey({ ...DETAIL, ...v }), JSON.stringify(v)).not.toBe(
+        cspViolationKey(DETAIL),
+      );
+    }
+  });
+
+  it('ignores statusCode (a Reporting API report has none of the DOM event)', () => {
+    expect(cspViolationKey({ ...DETAIL, statusCode: 0 })).toBe(cspViolationKey(DETAIL));
+  });
+
+  it('does not collide when adjacent components shift characters', () => {
+    expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'bc' })).not.toBe(
+      cspViolationKey({ ...DETAIL, effectiveDirective: 'ab', blockedURI: 'c' }),
+    );
+    // Even for values that contain the usual separator characters.
+    expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a,b', blockedURI: 'c' })).not.toBe(
+      cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'b,c' }),
+    );
+  });
+});
+
+describe('createCspViolationDeduper', () => {
+  it('reports a key as seen within the window and fresh after it', () => {
+    let t = 0;
+    const d = createCspViolationDeduper(1000, () => t);
+    expect(d.seen('a')).toBe(false);
+    t = 999;
+    expect(d.seen('a')).toBe(true);
+    t = 1000; // the window runs from the FIRST report, so a flood still gets through once a second
+    expect(d.seen('a')).toBe(false);
+    t = 1500;
+    expect(d.seen('a')).toBe(true);
+  });
+
+  it('tracks keys independently', () => {
+    const d = createCspViolationDeduper(1000, () => 0);
+    expect(d.seen('a')).toBe(false);
+    expect(d.seen('b')).toBe(false);
+    expect(d.seen('a')).toBe(true);
+    expect(d.seen('b')).toBe(true);
+  });
+
+  it('bounds its memory: the oldest key is forgotten past 100 keys', () => {
+    const d = createCspViolationDeduper(1000, () => 0);
+    for (let i = 0; i < 101; i += 1) d.seen(`k${i}`);
+    expect(d.seen('k0')).toBe(false); // forgotten
+    expect(d.seen('k100')).toBe(true); // newest still remembered
+  });
+
+  it('defaults to a 1 s window on the wall clock', () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(5000);
+      const d = createCspViolationDeduper();
+      expect(d.seen('a')).toBe(false);
+      now.mockReturnValue(5999);
+      expect(d.seen('a')).toBe(true);
+      now.mockReturnValue(6000);
+      expect(d.seen('a')).toBe(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
+describe('cspViolationBreadcrumb', () => {
+  it('maps the detail to an error-level csp.violation breadcrumb', () => {
+    expect(cspViolationBreadcrumb(DETAIL)).toStrictEqual({
+      type: 'error',
+      category: 'csp.violation',
+      level: 'error',
+      message:
+        'CSP script-src-elem blocked https://cdn.example.com/lib.js at https://app.example.com/main.js:12:7',
+      data: { ...DETAIL },
+    });
+  });
+
+  it('is a warning for a report-only policy, and tolerates an unknown source and blocked URI', () => {
+    const crumb = cspViolationBreadcrumb({
+      ...DETAIL,
+      disposition: 'report',
+      sourceFile: '',
+      blockedURI: '',
+    });
+    expect(crumb.level).toBe('warning');
+    expect(crumb.message).toBe('CSP script-src-elem blocked a resource');
+  });
+});
+
+describe('createCspViolationProvider', () => {
+  const noOptions = {} as OptionsContainer;
+
+  function setup(deduper?: Parameters<typeof createCspViolationProvider>[2]) {
+    const target = fakeTarget();
+    const source = createCspViolationSource({ target });
+    const crumbs: BreadcrumbInput[] = [];
+    const provider = createCspViolationProvider(source, (c) => crumbs.push(c), deduper);
+    return { target, crumbs, provider };
+  }
+
+  it('is gated by captureBreadcrumbs', () => {
+    expect(setup().provider.controllingOption).toBe(BugseeOption.CaptureBreadcrumbs);
+  });
+
+  it('turns violations into breadcrumbs while started and stops when stopped', () => {
+    const { target, crumbs, provider } = setup(createCspViolationDeduper(1000, () => 0));
+    provider.start(noOptions);
+    target.emit('securitypolicyviolation', EVENT);
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0]?.category).toBe('csp.violation');
+    expect(JSON.stringify(crumbs)).not.toContain('hunter2');
+    provider.stop();
+    expect(target.count('securitypolicyviolation')).toBe(0);
+    target.emit('securitypolicyviolation', { ...EVENT, lineNumber: 99 });
+    expect(crumbs).toHaveLength(1);
+  });
+
+  it('drops a repeat of the same violation but keeps a different one', () => {
+    const { target, crumbs, provider } = setup(createCspViolationDeduper(1000, () => 0));
+    provider.start(noOptions);
+    target.emit('securitypolicyviolation', EVENT);
+    target.emit('securitypolicyviolation', EVENT);
+    target.emit('securitypolicyviolation', { ...EVENT, effectiveDirective: 'img-src' });
+    expect(
+      crumbs.map((c) => (c.data as { effectiveDirective: string }).effectiveDirective),
+    ).toStrictEqual(['script-src-elem', 'img-src']);
+  });
+
+  it('consults the injected deduper with the violation key (the seam another source shares)', () => {
+    const seen = vi.fn(() => false);
+    const { target, provider } = setup({ seen });
+    provider.start(noOptions);
+    target.emit('securitypolicyviolation', EVENT);
+    expect(seen).toHaveBeenCalledWith(
+      cspViolationKey({
+        ...DETAIL,
+        blockedURI: 'https://cdn.example.com/lib.js?token=%3Credacted%3E',
+        sourceFile: 'https://app.example.com/main.js?token=%3Credacted%3E',
+      }),
+    );
+  });
+
+  it('builds its own default deduper', () => {
+    const { target, crumbs, provider } = setup();
+    provider.start(noOptions);
+    target.emit('securitypolicyviolation', EVENT);
+    target.emit('securitypolicyviolation', EVENT);
+    expect(crumbs).toHaveLength(1);
+  });
+});

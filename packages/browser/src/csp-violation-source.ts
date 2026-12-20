@@ -1,0 +1,218 @@
+import {
+  type BreadcrumbInput,
+  type CaptureProvider,
+  CaptureProviderBase,
+  type EventSubscribable,
+  type Interceptor,
+  InterceptorBase,
+} from '@bugsee/core';
+import { BugseeOption, sanitizeUrl } from '@bugsee/protocol';
+import { NumberIsFinite } from '@bugsee/util';
+import { hostGlobal } from './host-global';
+
+// Browser CSP-VIOLATION SOURCE — `securitypolicyviolation` → a `csp.violation` breadcrumb.
+//
+// When the page's Content Security Policy blocks a script, an image, a fetch or an inline handler the feature
+// silently breaks; this records that something was blocked. Trusted Types violations arrive through the same event
+// (`effectiveDirective: require-trusted-types-for`), so they need no separate path.
+//
+// PRIVACY. The event's `sample` (the first 40 characters of the blocked inline script / the injected value) can hold
+// user data and is NEVER read, so it can not reach a breadcrumb, a filter or a bundle. Every URL (`blockedURI`,
+// `sourceFile`) goes through `sanitizeUrl`; the non-URL keywords the browser uses (`inline`, `eval`, `data`, …) pass
+// through it unchanged. `documentURI` is not recorded (the page address is already on the `url` trace).
+//
+// DEDUPE SEAM (for a later ReportingObserver `csp-violation` source). Chromium raises BOTH the DOM event and a Reporting
+// API report for one violation. A source normalizes its violation to a {@link CspViolationDetail} and gets one
+// {@link cspViolationKey} from it: the same violation yields the same key whichever API reported it, and the provider's
+// {@link CspViolationDeduper} drops a key it has already seen within its window. Another source plugs in by emitting
+// the same detail shape (and sharing the deduper); nothing here is specific to the DOM event but the listener.
+
+/** One violation, normalized and ALREADY sanitized (no `sample` field exists, by design). */
+export interface CspViolationDetail {
+  effectiveDirective: string;
+  /** Sanitized blocked URL, or the browser's keyword (`inline`, `eval`, `data`, …). `''` when unknown. */
+  blockedURI: string;
+  /** `enforce` (blocked) or `report` (report-only policy: nothing was blocked). */
+  disposition: string;
+  /** Sanitized address of the script that violated the policy, `''` when unknown. */
+  sourceFile: string;
+  lineNumber: number;
+  columnNumber: number;
+  /** HTTP status of the document the policy came with; `0` when unknown. */
+  statusCode: number;
+}
+
+/** Event map of a CSP-violation source. */
+export type CspViolationSource = EventSubscribable<{ violation: CspViolationDetail }>;
+
+/**
+ * The identity of a violation, equal for the DOM event and for a Reporting API report of the same violation (their
+ * field names differ — `blockedURI`/`blockedURL` — but the normalized detail does not). Built from sanitized values
+ * only, so it carries nothing the breadcrumb does not.
+ */
+export function cspViolationKey(detail: CspViolationDetail): string {
+  return [
+    detail.effectiveDirective,
+    detail.blockedURI,
+    detail.disposition,
+    detail.sourceFile,
+    detail.lineNumber,
+    detail.columnNumber,
+  ].join('\u0000');
+}
+
+/** Remembers recent violation keys; `seen()` is true when the key was already reported within the window. */
+export interface CspViolationDeduper {
+  seen(key: string): boolean;
+}
+
+/** Keys remembered at once; the oldest goes first, so a hostile page can not grow the map without bound. */
+const MAX_KEYS = 100;
+
+/** A deduper over a wall clock: a key repeats only after `windowMs` (default 1 s) since it was last reported. */
+export function createCspViolationDeduper(
+  windowMs = 1000,
+  now: () => number = Date.now,
+): CspViolationDeduper {
+  const last = new Map<string, number>();
+  return {
+    seen(key) {
+      const t = now();
+      const prev = last.get(key);
+      const dup = prev !== undefined && t - prev < windowMs;
+      last.delete(key); // re-insert so insertion order is recency order
+      last.set(key, dup ? prev : t);
+      if (last.size > MAX_KEYS) {
+        last.delete(last.keys().next().value as string);
+      }
+      return dup;
+    },
+  };
+}
+
+/** The add/remove-listener surface (a document). */
+interface CspEventTarget {
+  addEventListener(type: string, listener: (event: Event) => void): void;
+  removeEventListener(type: string, listener: (event: Event) => void): void;
+}
+
+/** Injected configuration (defaults to the real `document`; absent → the source self-skips). */
+export interface CspViolationEnv {
+  target?: CspEventTarget;
+}
+
+const str = (value: unknown): string => (typeof value === 'string' ? value : '');
+const num = (value: unknown): number => (NumberIsFinite(value) ? (value as number) : 0);
+const url = (value: unknown): string =>
+  typeof value === 'string' && value !== '' ? sanitizeUrl(value) : '';
+
+class CspViolationSourceImpl extends InterceptorBase<{ violation: CspViolationDetail }> {
+  readonly name = 'browser-csp-violations';
+  readonly #target: CspEventTarget | undefined;
+
+  // Observe-only: reading a hostile event can never throw into the app's dispatch.
+  readonly #onViolation = (event: Event): void => {
+    try {
+      // `sample` is deliberately never read.
+      const e = event as unknown as Record<string, unknown>;
+      this.emit('violation', {
+        effectiveDirective: str(e.effectiveDirective),
+        blockedURI: url(e.blockedURI),
+        disposition: str(e.disposition),
+        sourceFile: url(e.sourceFile),
+        lineNumber: num(e.lineNumber),
+        columnNumber: num(e.columnNumber),
+        statusCode: num(e.statusCode),
+      });
+    } catch {
+      // observe-only
+    }
+  };
+
+  constructor(target: CspEventTarget | undefined) {
+    super();
+    this.#target = target;
+  }
+
+  protected onActivate(): void {
+    this.#target?.addEventListener('securitypolicyviolation', this.#onViolation);
+  }
+
+  protected override onDeactivate(): void {
+    this.#target?.removeEventListener('securitypolicyviolation', this.#onViolation);
+  }
+}
+
+export function createCspViolationSource(
+  env: CspViolationEnv = {},
+): Interceptor<{ violation: CspViolationDetail }> {
+  return new CspViolationSourceImpl(env.target ?? hostGlobal<CspEventTarget>('document'));
+}
+
+/** The breadcrumb for one violation: `error` when the policy blocked it, `warning` for a report-only policy. */
+export function cspViolationBreadcrumb(detail: CspViolationDetail): BreadcrumbInput {
+  const where =
+    detail.sourceFile === ''
+      ? ''
+      : ` at ${detail.sourceFile}:${detail.lineNumber}:${detail.columnNumber}`;
+  return {
+    type: 'error',
+    category: 'csp.violation',
+    level: detail.disposition === 'report' ? 'warning' : 'error',
+    message: `CSP ${detail.effectiveDirective} blocked ${detail.blockedURI === '' ? 'a resource' : detail.blockedURI}${where}`,
+    data: {
+      effectiveDirective: detail.effectiveDirective,
+      blockedURI: detail.blockedURI,
+      disposition: detail.disposition,
+      sourceFile: detail.sourceFile,
+      lineNumber: detail.lineNumber,
+      columnNumber: detail.columnNumber,
+      statusCode: detail.statusCode,
+    },
+  };
+}
+
+/**
+ * Pumps a CSP-violation source into `client.addBreadcrumb`, dropping repeats through the deduper. Gated by
+ * `captureBreadcrumbs` (the client sink applies the same switch to every breadcrumb).
+ */
+class CspViolationProvider extends CaptureProviderBase {
+  readonly name = 'csp-violations';
+  readonly controllingOption = BugseeOption.CaptureBreadcrumbs;
+  readonly #source: CspViolationSource;
+  readonly #sink: (breadcrumb: BreadcrumbInput) => void;
+  readonly #deduper: CspViolationDeduper;
+  #off: (() => void) | null = null;
+
+  constructor(
+    source: CspViolationSource,
+    sink: (breadcrumb: BreadcrumbInput) => void,
+    deduper: CspViolationDeduper,
+  ) {
+    super();
+    this.#source = source;
+    this.#sink = sink;
+    this.#deduper = deduper;
+  }
+
+  protected onStart(): void {
+    this.#off = this.#source.on('violation', (detail) => {
+      if (!this.#deduper.seen(cspViolationKey(detail))) {
+        this.#sink(cspViolationBreadcrumb(detail));
+      }
+    });
+  }
+
+  protected override onStop(): void {
+    this.#off?.();
+    this.#off = null;
+  }
+}
+
+export function createCspViolationProvider(
+  source: CspViolationSource,
+  sink: (breadcrumb: BreadcrumbInput) => void,
+  deduper: CspViolationDeduper = createCspViolationDeduper(),
+): CaptureProvider {
+  return new CspViolationProvider(source, sink, deduper);
+}
