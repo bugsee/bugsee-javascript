@@ -2973,6 +2973,31 @@ describe('launch', () => {
       expect(JSON.stringify(net)).not.toContain('sekret123');
     });
 
+    it('a web font that fails to load (document.fonts loadingerror) becomes a failed network entry (#505)', async () => {
+      const w = fakeWindow();
+      const store = memStore();
+      const fontListeners: Array<(e: Event) => void> = [];
+      (w.win as unknown as { document: unknown }).document = {
+        fonts: {
+          addEventListener: (_t: string, l: (e: Event) => void) => fontListeners.push(l),
+          removeEventListener: () => undefined,
+        },
+      };
+      await launchTracked(
+        'tok',
+        baseOptions({ window: w.win, captureNetwork: true, captureStore: store }),
+      );
+      expect(fontListeners).toHaveLength(1);
+      fontListeners[0]?.({
+        fontfaces: [{ family: 'Inter', style: 'normal', weight: '400' }],
+      } as unknown as Event);
+      const net = ((await drain(store, 'network')) ?? []).map(
+        (e) => e.data as Record<string, unknown>,
+      );
+      expect(net[1]).toMatchObject({ type: 'error', customError: 'font load failed' });
+      expect(String(net[1]?.url)).toContain('font-face:Inter');
+    });
+
     it('a failure that fires while launch() is still running is reported once the provider starts', async () => {
       const w = fakeWindow();
       const store = memStore();

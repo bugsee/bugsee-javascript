@@ -147,6 +147,7 @@ import {
   bufferEarlyResourceErrors,
   createResourceErrorSource,
   type EarlyResourceBuffer,
+  type FontFaceSetLike,
   type ResourceErrorEnv,
 } from './resource-error-source';
 import { respectingNetworkFilter } from './respecting-network-filter';
@@ -952,6 +953,10 @@ function resourceEnvOf(
         }
       : {}),
     performance: hostRead(() => target.performance, onError),
+    fonts: hostRead(
+      () => (target as { document?: { fonts?: FontFaceSetLike } }).document?.fonts,
+      onError,
+    ),
   };
 }
 

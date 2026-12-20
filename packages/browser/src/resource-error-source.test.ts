@@ -595,3 +595,196 @@ describe('resource error source: containment', () => {
     expect(events).toEqual([]);
   });
 });
+
+describe('resource error source: web fonts (#505)', () => {
+  function fontSetup(
+    opts: {
+      entries?: unknown[];
+      faces?: Array<Record<string, unknown>>;
+      noType?: boolean;
+      forEach?: boolean;
+    } = {},
+  ) {
+    const listeners = new Map<string, (e: Event) => void>();
+    const removed: string[] = [];
+    const fonts = {
+      addEventListener: (t: string, l: (e: Event) => void) => listeners.set(t, l),
+      removeEventListener: (t: string) => removed.push(t),
+      ...(opts.forEach === false
+        ? {}
+        : { forEach: (cb: (f: unknown) => void) => (opts.faces ?? []).forEach(cb) }),
+    };
+    const performance = {
+      getEntriesByName: () => [],
+      ...(opts.noType ? {} : { getEntriesByType: () => opts.entries ?? [] }),
+    };
+    const env = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      performance,
+      fonts,
+    } as unknown as ResourceErrorEnv;
+    const source = createResourceErrorSource(env, { now: () => 5 });
+    const events: Array<[NetworkStage, NetworkEvent]> = [];
+    const off = source.onAny((s, e) => events.push([s, e]));
+    const fire = (fontfaces: unknown): void =>
+      listeners.get('loadingerror')?.({ fontfaces } as unknown as Event);
+    return { events, fire, removed, off, listeners };
+  }
+  const face = { family: '"Inter"', style: 'italic', weight: '700' };
+  const entry = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    initiatorType: 'css',
+    responseStatus: 404,
+    ...extra,
+  });
+
+  it('reports a failed face as a failed font entry with its descriptors, address when exactly one failed font entry exists', () => {
+    const { events, fire } = fontSetup({
+      entries: [
+        entry('https://f.test/a.woff2?x=1'),
+        entry('https://f.test/ok.woff2', { responseStatus: 200 }),
+        entry('https://f.test/s.css'),
+        entry('https://f.test/img.woff2', { initiatorType: 'img' }),
+      ],
+    });
+    fire([face]);
+    expect(events.map(([s]) => s)).toEqual(['before', 'error']);
+    expect(events[1]?.[1]).toMatchObject({
+      url: 'https://f.test/a.woff2?x=1',
+      customError: 'font load failed',
+      mechanism: 'fetch',
+      timestamp: 5,
+      custom: { error: 'FontFace "Inter" style=italic weight=700' },
+    });
+  });
+
+  it('never guesses an address: ambiguous candidates, several faces, none, or no timing API', () => {
+    for (const setupOpts of [
+      { entries: [entry('https://f.test/a.woff'), entry('https://f.test/b.ttf')] },
+      { entries: [entry('https://f.test/a.woff')], two: true },
+      { entries: [] },
+      { entries: undefined, noType: true },
+    ]) {
+      const { events, fire } = fontSetup(setupOpts);
+      fire(setupOpts.two ? [face, { family: 'Other' }] : [face]);
+      const errors = events.filter(([s]) => s === 'error');
+      expect(errors.length).toBe(setupOpts.two ? 2 : 1);
+      expect(errors[0]?.[1].url).toBe('font-face:Inter');
+      expect(errors[0]?.[1].url).not.toContain('f.test');
+    }
+  });
+
+  it('treats 400 as a failure and 399 as not', () => {
+    const at = (status: number) => {
+      const { events, fire } = fontSetup({
+        entries: [entry('https://f.test/a.woff', { responseStatus: status })],
+      });
+      fire([face]);
+      return events[1]?.[1].url;
+    };
+    expect(at(400)).toBe('https://f.test/a.woff');
+    expect(at(399)).toBe('font-face:Inter');
+  });
+
+  it('counts a duplicated candidate once and ignores a malformed entry', () => {
+    const { events, fire } = fontSetup({
+      entries: [entry('https://f.test/a.otf'), entry('https://f.test/a.otf'), entry(42 as never)],
+    });
+    fire([face]);
+    expect(events[1]?.[1].url).toBe('https://f.test/a.otf');
+  });
+
+  it('falls back to defaults for a face without descriptors, and bounds the family', () => {
+    const { events, fire } = fontSetup();
+    fire([{}, { family: 'x'.repeat(500) }]);
+    const errors = events.filter(([s]) => s === 'error').map(([, e]) => e);
+    expect(errors[0]?.url).toBe('font-face:unknown');
+    expect(errors[0]?.custom).toEqual({ error: 'FontFace "unknown" style=normal weight=normal' });
+    expect(errors[1]?.url).toBe(`font-face:${'x'.repeat(200)}`);
+  });
+
+  it('encodes the family in the placeholder address', () => {
+    const { events, fire } = fontSetup();
+    fire([{ family: "My Font's/1" }]);
+    expect(events[1]?.[1].url).toBe("font-face:My%20Font's%2F1");
+  });
+
+  it('throttles one face per key, and shares the key with an element failure of the same URL', () => {
+    const { events, fire } = fontSetup({ entries: [entry('https://f.test/a.woff2')] });
+    fire([face]);
+    fire([face]);
+    expect(events.filter(([s]) => s === 'error')).toHaveLength(1);
+  });
+
+  it('reports faces that had already failed when the source starts, and only those', () => {
+    const { events } = fontSetup({
+      faces: [
+        { family: 'Bad', status: 'error' },
+        { family: 'Good', status: 'loaded' },
+        { family: 'Pending', status: 'loading' },
+        { family: 'Idle', status: 'unloaded' },
+      ],
+    });
+    expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual(['font-face:Bad']);
+  });
+
+  it('ignores an event without a fontfaces array', () => {
+    const { events, fire } = fontSetup();
+    fire(undefined);
+    fire('nope');
+    expect(events).toEqual([]);
+  });
+
+  it('works on a set without forEach, and removes the listener on deactivation', () => {
+    const { events, listeners, removed, off } = fontSetup({ forEach: false });
+    expect(events).toEqual([]);
+    expect(listeners.has('loadingerror')).toBe(true);
+    off();
+    expect(removed).toEqual(['loadingerror']);
+  });
+
+  it('a hostile font set costs nothing', () => {
+    const env = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      fonts: {
+        addEventListener: () => {
+          throw new Error('x');
+        },
+        removeEventListener: () => {
+          throw new Error('x');
+        },
+      },
+    } as unknown as ResourceErrorEnv;
+    const source = createResourceErrorSource(env);
+    const off = source.onAny(() => undefined);
+    expect(() => off()).not.toThrow();
+  });
+
+  it('a throwing timing API leaves the address unknown', () => {
+    const env = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      performance: {
+        getEntriesByName: () => [],
+        getEntriesByType: () => {
+          throw new Error('x');
+        },
+      },
+      fonts: {
+        addEventListener: (_t: string, l: (e: Event) => void) =>
+          l({ fontfaces: [{ family: 'F' }] } as unknown as Event),
+        removeEventListener: () => undefined,
+      },
+    } as unknown as ResourceErrorEnv;
+    const events: NetworkEvent[] = [];
+    createResourceErrorSource(env).onAny((s, e) => s === 'error' && events.push(e));
+    expect(events[0]?.url).toBe('font-face:F');
+  });
+
+  it('no fonts surface: nothing to watch', () => {
+    const { events } = setup();
+    expect(events).toEqual([]);
+  });
+});
