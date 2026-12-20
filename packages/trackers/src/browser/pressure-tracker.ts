@@ -17,7 +17,8 @@ import { hostRead } from './host-read';
 // The user agent delivers records only to a frame that HAS FOCUS (the W3C rule is "implicit focus", which also admits a frame
 // that is capturing media or in Picture-in-Picture), so a background tab normally gets none and is simply silent. The last
 // state may therefore be old; `currentLive()` re-states it only while the page is visible and focused, and only if no blur
-// or visibility change happened since the last record (nothing guarantees a fresh record when focus returns).
+// happened since the last record; a refocus or a visibility change observes AGAIN with a new observer, whose first
+// record re-arms it (the API reports changes and guarantees nothing when focus returns).
 //
 // SINGLETON per key object (see `pressureTrackerFor`). The observer lives only while somebody subscribes: the last
 // unsubscribe disconnects it. The last state is retained (`current()`), though it can be old: nothing is delivered while
@@ -40,9 +41,9 @@ export type PressureObserverCtor = new (
 /** All the tracker needs from a launch. `PressureObserver` is absent where the API is unsupported. */
 export interface PressureEnv {
   PressureObserver?: PressureObserverCtor;
-  /** The singleton key (see `pressureTrackerFor`); its `blur` marks the retained state as possibly outdated. */
+  /** The singleton key (see `pressureTrackerFor`); its `blur` marks the retained state as possibly outdated, its `focus` starts a new observation. */
   window?: object & EventTargetLike;
-  /** Read by `currentLive()` (visible and focused); its `visibilitychange` marks the retained state as possibly outdated. */
+  /** Read by `currentLive()` (visible and focused); its `visibilitychange` starts a new observation. */
   document?: EventTargetLike & { readonly visibilityState?: string; hasFocus?(): boolean };
 }
 export interface EventTargetLike {
@@ -70,7 +71,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   #state: PressureState | undefined;
   /** True once the CURRENT observer has delivered a record: a state retained from before a stop is not the one in force. */
   #fresh = false;
-  /** Present only while the blur / visibilitychange listeners are attached. */
+  /** Present only while the blur / focus / visibilitychange listeners are attached. */
   #listening: { off: () => void } | undefined;
   readonly #report: { fn: ((error: unknown) => void) | undefined };
 
@@ -105,8 +106,8 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
 
   /**
    * The last state, but ONLY while the frame is visible AND focused, once the CURRENT observer has delivered a record, and
-   * with no blur / visibility change since that record (a state may then have moved with nothing delivered, and the API
-   * guarantees no fresh record on return). The API reports state changes (a steady state may be delivered only once);
+   * with no blur since that record (a state may then have moved with nothing delivered; a refocus or visibility change starts
+   * a new observation, whose first record re-arms this). The API reports state changes (a steady state may be delivered only once);
    * this is what lets a report re-state it. Undefined when hidden, unfocused, outdated, or when either cannot be read
    * (omit, never guess).
    */
@@ -128,19 +129,23 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   }
 
   protected onActivate(): void {
+    if (this.#startObserver()) this.#listen();
+  }
+
+  /** Builds and starts a NEW observer (the previous one, if any, must already be disconnected). False when none could be built. */
+  #startObserver(): boolean {
     const Ctor = this.#ctor;
-    if (Ctor === undefined) return;
-    const mine = ++this.#generation;
+    if (Ctor === undefined) return false;
+    const mine = ++this.#generation; // a callback of any earlier observer is ignored from now on
     this.#fresh = false; // wait for this observer's first record before re-stating anything
     let observer: PressureObserverLike;
     try {
       observer = new Ctor((records) => this.#onRecords(mine, records));
     } catch (error) {
       this.#report.fn?.(error); // a constructor that throws is a bug in the host, not a policy answer
-      return;
+      return false;
     }
     this.#observer = observer;
-    this.#listen();
     try {
       observer.observe('cpu', { sampleInterval: PRESSURE_SAMPLE_INTERVAL_MS }).then(
         () => {},
@@ -149,6 +154,14 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     } catch {
       /* a synchronous throw is the same answer */
     }
+    return true;
+  }
+
+  // The API reports changes and guarantees nothing when focus returns, so a refocus or a visibility change observes AGAIN
+  // with a new observer: a fresh observation delivers the state in force, which is what keeps a steady state re-statable.
+  #restart(): void {
+    this.#disconnect();
+    this.#startObserver();
   }
 
   protected override onDeactivate(): void {
@@ -157,7 +170,8 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     this.#disconnect();
   }
 
-  // Blur / hide means records stop and the state may move unseen: it stops being re-statable until a new record arrives.
+  // Blur means records stop and the state may move unseen: it stops being re-statable until a new record arrives. Focus and a
+  // visibility change start a new observation (see #restart), whose first record makes it re-statable again.
   #listen(): void {
     const report = (error: unknown): void => this.#report.fn?.(error);
     const win = this.#window;
@@ -165,12 +179,15 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     const outdated = (): void => {
       this.#fresh = false;
     };
+    const restart = (): void => this.#restart();
     hostRead(() => win?.addEventListener?.('blur', outdated), report);
-    hostRead(() => doc?.addEventListener?.('visibilitychange', outdated), report);
+    hostRead(() => win?.addEventListener?.('focus', restart), report);
+    hostRead(() => doc?.addEventListener?.('visibilitychange', restart), report);
     this.#listening = {
       off: () => {
         hostRead(() => win?.removeEventListener?.('blur', outdated), report);
-        hostRead(() => doc?.removeEventListener?.('visibilitychange', outdated), report);
+        hostRead(() => win?.removeEventListener?.('focus', restart), report);
+        hostRead(() => doc?.removeEventListener?.('visibilitychange', restart), report);
       },
     };
   }

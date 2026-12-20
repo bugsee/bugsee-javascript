@@ -22,7 +22,7 @@ import { hostRead } from './host-global';
  * insecure page has no API at all) or no record yet: no trace. No permission prompt exists for this API and none is ever
  * requested.
  * The API reports state CHANGES, so a steady state could age out of the recording window. `sampleNow` therefore re-states
- * the last record at report time, but ONLY while the document is visible and focused and no blur / visibility change
+ * the last record at report time, but ONLY while the document is visible and focused and no blur
  * happened since the last record (`currentLive`): otherwise it is a past event (nothing is delivered while hidden) and
  * presenting it as current would be wrong, so nothing is written.
  */

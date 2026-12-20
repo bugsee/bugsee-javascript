@@ -339,23 +339,70 @@ describe('PressureTracker.currentLive', () => {
     };
   };
 
-  it('a blur or a visibility change makes the state outdated until the next record', () => {
-    for (const [event, host] of [
-      ['blur', 'win'],
-      ['visibilitychange', 'doc'],
-    ] as const) {
-      const win = mkTarget();
-      const document = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
-      const { Ctor, instances } = mkObserverClass();
-      const t = new PressureTracker({ PressureObserver: Ctor, window: win, document });
-      t.on('state', () => {});
-      instances[0]?.cb([rec('fair')]);
-      expect(t.currentLive()).toBe('fair');
-      (host === 'win' ? win : document).fire(event);
-      expect(t.currentLive()).toBeUndefined(); // refocused, but nothing fresh arrived
-      instances[0]?.cb([rec('serious')]);
-      expect(t.currentLive()).toBe('serious');
-    }
+  const liveDoc = () => ({
+    ...mkTarget(),
+    visibilityState: 'visible',
+    hasFocus: (): boolean => true,
+  });
+
+  it('a blur makes the state outdated until the next record', () => {
+    const win = mkTarget();
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win, document: liveDoc() });
+    t.on('state', () => {});
+    instances[0]?.cb([rec('fair')]);
+    expect(t.currentLive()).toBe('fair');
+    win.fire('blur');
+    expect(t.currentLive()).toBeUndefined();
+    expect(instances).toHaveLength(1); // a blur alone does not re-observe
+    instances[0]?.cb([rec('serious')]);
+    expect(t.currentLive()).toBe('serious');
+  });
+
+  it.each([
+    ['focus', 'win'],
+    ['visibilitychange', 'doc'],
+  ] as const)('a %s observes AGAIN with a new observer, so a steady state is re-delivered', (event, host) => {
+    const win = mkTarget();
+    const document = liveDoc();
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win, document });
+    t.on('state', () => {});
+    instances[0]?.cb([rec('fair')]);
+    win.fire('blur');
+    expect(t.currentLive()).toBeUndefined();
+    (host === 'win' ? win : document).fire(event);
+    expect(instances).toHaveLength(2);
+    expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(instances[1]?.observe).toHaveBeenCalledWith('cpu', {
+      sampleInterval: PRESSURE_SAMPLE_INTERVAL_MS,
+    });
+    expect(t.currentLive()).toBeUndefined(); // nothing from the new observer yet
+    instances[0]?.cb([rec('critical')]); // the old observer is dead
+    expect(t.currentLive()).toBeUndefined();
+    instances[1]?.cb([rec('fair')]);
+    expect(t.currentLive()).toBe('fair');
+  });
+
+  it('a re-observation whose constructor now throws is reported, and the tracker keeps listening', () => {
+    const onError = vi.fn();
+    const win = mkTarget();
+    let throwNow = false;
+    const instances: unknown[] = [];
+    const Flaky = class {
+      observe = vi.fn(() => Promise.resolve());
+      disconnect = vi.fn();
+      constructor() {
+        if (throwNow) throw new Error('later');
+        instances.push(this);
+      }
+    } as unknown as PressureObserverCtor;
+    const t = new PressureTracker({ PressureObserver: Flaky, window: win }, onError);
+    t.on('state', () => {});
+    throwNow = true;
+    win.fire('focus');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(win.count()).toBe(2);
   });
 
   it('listens only while active and removes both listeners on the last unsubscribe and on reset', () => {
@@ -365,12 +412,12 @@ describe('PressureTracker.currentLive', () => {
     const t = new PressureTracker({ PressureObserver: Ctor, window: win, document });
     expect(win.count() + document.count()).toBe(0);
     const off = t.on('state', () => {});
-    expect(win.count()).toBe(1);
+    expect(win.count()).toBe(2);
     expect(document.count()).toBe(1);
     off();
     expect(win.count() + document.count()).toBe(0);
     t.on('state', () => {});
-    expect(win.count() + document.count()).toBe(2);
+    expect(win.count() + document.count()).toBe(3);
     t.reset();
     expect(win.count() + document.count()).toBe(0);
   });
@@ -382,7 +429,7 @@ describe('PressureTracker.currentLive', () => {
     t.rebind({ window: win });
     t.rebind({});
     t.on('state', () => {});
-    expect(win.count()).toBe(1);
+    expect(win.count()).toBe(2);
   });
 
   it('a running tracker moves its listeners to a rebound document and window', () => {
@@ -395,13 +442,13 @@ describe('PressureTracker.currentLive', () => {
     const doc2 = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
     t.rebind({ window: win2, document: doc2 });
     expect(win1.count() + doc1.count()).toBe(0);
-    expect(win2.count()).toBe(1);
+    expect(win2.count()).toBe(2);
     expect(doc2.count()).toBe(1);
     instances[0]?.cb([rec('fair')]);
     doc2.fire('visibilitychange');
     expect(t.currentLive()).toBeUndefined();
     t.rebind({ window: win2, document: doc2 }); // same targets: nothing to move
-    expect(win2.count()).toBe(1);
+    expect(win2.count()).toBe(2);
     t.reset();
     expect(win2.count() + doc2.count()).toBe(0);
   });
@@ -415,7 +462,7 @@ describe('PressureTracker.currentLive', () => {
     const win2 = mkTarget();
     t.rebind({ window: win2 });
     expect(win1.count()).toBe(0);
-    expect(win2.count()).toBe(1);
+    expect(win2.count()).toBe(2);
     expect(doc.count()).toBe(1);
   });
 
@@ -428,7 +475,7 @@ describe('PressureTracker.currentLive', () => {
     t.rebind({ window: win2 });
     expect(win2.count()).toBe(0);
     const off = t.on('state', () => {});
-    expect(win2.count()).toBe(1);
+    expect(win2.count()).toBe(2);
     off();
     expect(win1.count() + win2.count()).toBe(0);
   });
@@ -459,9 +506,9 @@ describe('PressureTracker.currentLive', () => {
     expect(() => {
       off = t.on('state', () => {});
     }).not.toThrow();
-    expect(onError).toHaveBeenCalledTimes(1); // add
+    expect(onError).toHaveBeenCalledTimes(2); // add (blur, focus)
     expect(() => off()).not.toThrow();
-    expect(onError).toHaveBeenCalledTimes(2); // remove
+    expect(onError).toHaveBeenCalledTimes(4); // remove
   });
 
   it('rebind replaces the document and the reporter', () => {
