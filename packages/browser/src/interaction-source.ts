@@ -180,7 +180,7 @@ class BrowserInteractionSource extends InterceptorBase<{ interact: InteractionDe
       // usually share a paint and a delivery): one entry alone would book later handlers as presentation.
       // Best effort — an entry delivered in a later batch cannot revise the already-emitted interaction.
       const timing = aggregateInteractionTiming(
-        entries.filter((e) => (e.interactionId ?? 0) === id),
+        entries.filter((e) => (e.interactionId ?? 0) === id && !this.#inBlackoutSpan(e)),
       );
       this.emit('interact', {
         interactionType: entry.name,

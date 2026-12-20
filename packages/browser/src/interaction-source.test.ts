@@ -389,6 +389,42 @@ describe('createBrowserInteractionSource', () => {
       expect(h.seen.map((d) => d.interactionId)).toEqual([2]);
     });
 
+    it('does not let a blacked-out sibling entry of the same interaction supply the timing', () => {
+      const h = setup();
+      h.at(1000);
+      h.blackout.start();
+      h.at(2000);
+      h.blackout.end();
+      h.at(3000);
+      const timed = (
+        name: string,
+        startTime: number,
+        duration: number,
+        ps: number,
+        pe: number,
+      ) => ({
+        name,
+        duration,
+        startTime,
+        processingStart: ps,
+        processingEnd: pe,
+        interactionId: 5,
+        target: { tagName: 'BUTTON', id: 'b' },
+      });
+      // pointerdown at 2500 (outside the blackout) + a LONGER same-id click at 1500 (inside it).
+      h.instances[0]?.push([
+        timed('pointerdown', 2500, 50, 2510, 2520),
+        timed('click', 1500, 400, 1510, 1800),
+      ]);
+      expect(h.seen).toHaveLength(1);
+      expect(h.seen[0]).toMatchObject({
+        startTime: 2500,
+        endTime: 2550,
+        processingStart: 2510,
+        processingEnd: 2520,
+      });
+    });
+
     it('drops an interaction that STARTED before the blackout but was still processing when it began', () => {
       const h = setup();
       h.at(1000);
