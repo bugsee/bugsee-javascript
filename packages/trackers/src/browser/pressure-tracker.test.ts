@@ -406,6 +406,19 @@ describe('PressureTracker.currentLive', () => {
     expect(win2.count() + doc2.count()).toBe(0);
   });
 
+  it('a running tracker follows a rebound window alone', () => {
+    const win1 = mkTarget();
+    const doc = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
+    const { Ctor } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win1, document: doc });
+    t.on('state', () => {});
+    const win2 = mkTarget();
+    t.rebind({ window: win2 });
+    expect(win1.count()).toBe(0);
+    expect(win2.count()).toBe(1);
+    expect(doc.count()).toBe(1);
+  });
+
   it('attaches no listeners when the observer constructor throws', () => {
     const win = mkTarget();
     const Boom = class {
