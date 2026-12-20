@@ -19,7 +19,7 @@ import {
 } from '@bugsee/core';
 import { BugseeOption } from '@bugsee/protocol';
 import { createFailureTracker, describeOpaqueScriptError } from './cross-origin-attribution';
-import type { EarlyErrorBuffer } from './early-errors';
+import { type EarlyErrorBuffer, hasZoneJs } from './early-errors';
 import { createLateRejectionRegistry, type LateRejectionRegistry } from './late-rejection-registry';
 import { describeUnlocatedRejection, type RejectionContextEnv } from './rejection-context';
 import { parseStack } from './stack';
@@ -407,7 +407,9 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     super(win, origins, early);
     this.#onLateHandled = onLateHandled;
     this.#earlyBuffer = early;
-    this.#late = onLateHandled === undefined ? undefined : createLateRejectionRegistry(now);
+    // Not on a zone.js page: a registered `rejectionhandled` listener makes it deliver unhandled rejections again (see hasZoneJs).
+    this.#late =
+      onLateHandled === undefined || hasZoneJs(win) ? undefined : createLateRejectionRegistry(now);
     this.#window = win;
     this.#network = network;
     this.#failures = createFailureTracker(undefined, () => {
@@ -419,7 +421,8 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
   protected override onStart(): void {
     // Feeds the context of a rejection nothing located: the hosts of requests that failed just before it.
     this.#offNetwork = this.#network?.onAny((stage, event) => this.#failures.observe(stage, event));
-    // The rejections the page already caught while nothing listened were never reported: they are not replayed (see shouldReplay).
+    // The rejections the page already caught while nothing listened were never reported: they are not replayed (see shouldReplay). Not on a
+    // zone.js page, where no early `rejectionhandled` was buffered (see hasZoneJs): there such a rejection is replayed as before.
     this.#caughtEarly = new WeakSet<object>();
     for (const event of this.#earlyBuffer?.take('rejectionhandled') ?? []) {
       neverThrow(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bufferEarlyWindowErrors, MAX_EARLY_EVENTS } from './early-errors';
+import { bufferEarlyWindowErrors, hasZoneJs, MAX_EARLY_EVENTS } from './early-errors';
 
 function fakeWin() {
   const listeners = new Map<string, Set<(e: Event) => void>>();
@@ -41,6 +41,16 @@ describe('bufferEarlyWindowErrors', () => {
     expect(buffer.take('rejectionhandled')).toEqual([]);
     buffer.release();
     expect(w.count('rejectionhandled')).toBe(0);
+  });
+
+  it('registers no rejectionhandled listener on a zone.js page, and still buffers the rest', () => {
+    const w = fakeWin();
+    (w.win as unknown as { Zone: object }).Zone = function Zone() {};
+    const buffer = bufferEarlyWindowErrors(w.win);
+    expect(w.count('rejectionhandled')).toBe(0);
+    expect(w.count('error')).toBe(1);
+    expect(w.count('unhandledrejection')).toBe(1);
+    buffer.release();
   });
 
   it('bounds what it holds per type, keeping the first events', () => {
@@ -110,5 +120,23 @@ describe('bufferEarlyWindowErrors', () => {
     const buffer = bufferEarlyWindowErrors(win);
     expect(buffer.take('error')).toEqual([]);
     expect(() => buffer.release()).not.toThrow();
+  });
+});
+
+describe('hasZoneJs', () => {
+  it('is true only where a Zone global is present', () => {
+    expect(hasZoneJs({ Zone: function Zone() {} })).toBe(true);
+    expect(hasZoneJs({})).toBe(false);
+    expect(hasZoneJs({ Zone: {} })).toBe(false); // a named element is not zone.js
+    expect(hasZoneJs(undefined)).toBe(false);
+  });
+
+  it('is false for a window whose property read throws', () => {
+    const hostile = {
+      get Zone(): unknown {
+        throw new Error('cross-origin');
+      },
+    };
+    expect(hasZoneJs(hostile)).toBe(false);
   });
 });

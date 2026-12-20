@@ -1763,4 +1763,20 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
     now.mockRestore();
     expect(crumbs[0]?.data?.delayMs).toBe(250);
   });
+
+  it('steps aside on a zone.js page: no rejectionhandled listener, no breadcrumb', () => {
+    const w = fakeWindow();
+    (w.win as unknown as { Zone: object }).Zone = function Zone() {};
+    const crumbs: unknown[] = [];
+    const provider = createUnhandledRejectionProvider(w.win, undefined, undefined, undefined, (c) =>
+      crumbs.push(c),
+    );
+    provider.start(dummyClient, () => true);
+    expect(w.count('rejectionhandled')).toBe(0);
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', rejection(promise));
+    w.emit('rejectionhandled', handledEvent(promise));
+    expect(crumbs).toEqual([]);
+    provider.stop();
+  });
 });
