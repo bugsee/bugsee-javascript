@@ -68,6 +68,7 @@ export {
   type InteractionDetail,
   type InteractionEnv,
   type InteractionSource,
+  isMaskedTarget,
   targetLabel as describeTargetLabel,
 } from './interaction-source';
 export {

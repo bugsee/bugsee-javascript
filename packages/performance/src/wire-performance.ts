@@ -52,6 +52,8 @@ export interface WirePerformanceOptions {
   /** Masked, selector-like label for a DOM node (the browser's shared sensitive-field describer). Enables
    *  LCP-element / CLS-shifted-node attribution; omitted → those vitals carry no element names. */
   describeNode?: (node: unknown) => string | undefined;
+  /** Whether a node is masked (same definition); the LCP image URL is reported only for an unmasked element. */
+  isNodeMasked?: (node: unknown) => boolean;
   onError?: (error: unknown) => void;
   /**
    * Where the controller's active transaction lives. Default the process-wide single slot. A server
@@ -99,9 +101,11 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   if (options.pageload !== false) {
     const vitalsEnv = options.env ?? realWebVitalsEnv();
     collectPageLoadVitals(
-      options.describeNode !== undefined
-        ? { ...vitalsEnv, describeNode: options.describeNode }
-        : vitalsEnv,
+      {
+        ...vitalsEnv,
+        ...(options.describeNode !== undefined ? { describeNode: options.describeNode } : {}),
+        ...(options.isNodeMasked !== undefined ? { isNodeMasked: options.isNodeMasked } : {}),
+      },
       api,
       {
         name: options.pageName,

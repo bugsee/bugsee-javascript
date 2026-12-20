@@ -169,6 +169,7 @@ describe('onLCP attribution', () => {
   function run(opts: {
     entry: PerformanceEntryLike;
     describeNode?: (n: unknown) => string | undefined;
+    isNodeMasked?: ((n: unknown) => boolean) | 'absent';
     nav?: Record<string, unknown>;
     resources?: Record<string, unknown>[];
   }) {
@@ -187,6 +188,7 @@ describe('onLCP attribution', () => {
           : base.getEntriesByType(t),
     };
     if (opts.describeNode !== undefined) env.describeNode = opts.describeNode;
+    if (opts.isNodeMasked !== 'absent') env.isNodeMasked = opts.isNodeMasked ?? (() => false);
     const got: { metric: Metric; attribution: LcpAttribution | undefined }[] = [];
     onLCP(env, (metric, attribution) => got.push({ metric, attribution }));
     instances[0]?.emit([opts.entry]);
@@ -210,6 +212,36 @@ describe('onLCP attribution', () => {
     expect(r?.attribution?.size).toBe(4800);
     expect(r?.attribution?.url).toContain('https://cdn.example.com/hero.jpg');
     expect(r?.attribution?.url).not.toContain('abc123secret');
+  });
+
+  it('withholds the url of a MASKED element (fail closed), keeping size and the timing sub-parts', () => {
+    const url = 'https://x/files/jane-doe/id-card.png';
+    const [r] = run({
+      entry: lcp(1000, { url, element: {}, size: 7 }),
+      isNodeMasked: () => true,
+      nav: { responseStart: 100 },
+      resources: [{ name: url, startTime: 300, responseEnd: 600 }],
+    });
+    expect(r?.attribution).not.toHaveProperty('url');
+    expect(JSON.stringify(r?.attribution)).not.toContain('jane-doe');
+    expect(r?.attribution).toMatchObject({
+      size: 7,
+      resourceLoadDelay: 200,
+      resourceLoadDuration: 300,
+    });
+  });
+
+  it('withholds the url when masking cannot be determined: no checker injected, or it throws', () => {
+    const entry = lcp(100, { url: 'https://x/a.png', element: {} });
+    expect(run({ entry, isNodeMasked: 'absent' })[0]?.attribution).not.toHaveProperty('url');
+    const boom = () => {
+      throw new Error('x');
+    };
+    expect(run({ entry, isNodeMasked: boom })[0]?.attribution).not.toHaveProperty('url');
+    expect(run({ entry: lcp(100, { url: 'https://x/a.png' }) })[0]?.attribution).not.toHaveProperty(
+      'url',
+    ); // no element
+    expect(run({ entry })[0]?.attribution?.url).toBe('https://x/a.png');
   });
 
   it('never describes (or reports) an element without an injected describer', () => {
@@ -420,7 +452,7 @@ describe('onLCP attribution', () => {
   it('matches the resource entry by the RAW url (the sanitized one differs when a secret is present)', () => {
     const url = 'https://cdn.example.com/hero.jpg?token=abc123secret';
     const [r] = run({
-      entry: lcp(1000, { url }),
+      entry: lcp(1000, { url, element: {} }),
       nav: { responseStart: 200 },
       resources: [{ name: url, startTime: 350, responseEnd: 800 }],
     });

@@ -176,6 +176,7 @@ describe('collectPageLoadVitals', () => {
         document: fakeTarget({ visibilityState: 'visible' }) as never,
         window: win as never,
         describeNode: (n) => (n as { l: string }).l,
+        isNodeMasked: () => false,
       };
       const store = createTransactionStore();
       collectPageLoadVitals(env, createPerformanceController({ clock, store }), { name: '/' });

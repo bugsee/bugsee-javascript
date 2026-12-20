@@ -4,6 +4,7 @@ import {
   createBrowserInteractionSource,
   type InteractionDetail,
   type InteractionEnv,
+  isMaskedTarget,
   targetLabel,
 } from './interaction-source';
 
@@ -448,5 +449,35 @@ describe('targetLabel (exported for performance attribution)', () => {
       },
     };
     expect(targetLabel(throwing)).toBeUndefined();
+  });
+});
+
+describe('isMaskedTarget', () => {
+  it('is true for a sensitive field and for the default hidden subtree, false for a plain element', () => {
+    expect(isMaskedTarget({ tagName: 'INPUT', type: 'password' })).toBe(true);
+    expect(
+      isMaskedTarget({
+        tagName: 'IMG',
+        closest: (s: string) => (s === '[data-bugsee-hidden]' ? {} : null),
+      }),
+    ).toBe(true);
+    expect(isMaskedTarget({ tagName: 'IMG', closest: () => null })).toBe(false);
+  });
+
+  it('honours a custom mask selector', () => {
+    const el = { tagName: 'DIV', closest: (s: string) => (s === '.private' ? {} : null) };
+    expect(isMaskedTarget(el, '.private')).toBe(true);
+    expect(isMaskedTarget(el)).toBe(false);
+  });
+
+  it('fails CLOSED: a throwing describer (invalid mask selector) reads as masked', () => {
+    expect(
+      isMaskedTarget({
+        tagName: 'DIV',
+        closest: () => {
+          throw new Error('bad selector');
+        },
+      }),
+    ).toBe(true);
   });
 });

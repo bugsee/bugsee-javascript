@@ -3,6 +3,7 @@ import {
   type BugseeLaunchOptions,
   createBrowserInteractionSource,
   describeTargetLabel,
+  isMaskedTarget,
   launchCore,
   navigationSourceFor,
   readMetaTraceContinuation,
@@ -58,6 +59,7 @@ export async function launch(
             createBrowserInteractionSource({ blackout: client.getService(BlackoutToken) }),
           readMetaTraceContinuation,
           describeNode: (node) => describeTargetLabel(node),
+          isNodeMasked: (node) => isMaskedTarget(node),
           // The pageload name comes from the window the SDK is bound to, like the navigation source above.
           readLocation: () =>
             (boundWindow as { location?: LocationLike } | undefined)?.location ??

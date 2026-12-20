@@ -213,6 +213,7 @@ describe('bugsee umbrella launch', () => {
           duration: 0,
           element: password,
           size: 3,
+          url: 'https://x/files/jane-doe/id-card.png',
         },
       ],
     });
@@ -222,6 +223,7 @@ describe('bugsee umbrella launch', () => {
       'web_vital.lcp.element': 'input', // masked: the tag only, never id/value
       'web_vital.lcp.size': 3,
     });
+    expect(txn.getAttributes()).not.toHaveProperty('web_vital.lcp.url'); // masked element: no url
   });
 
   it('exposes startTransaction / startSpan / getActiveSpan straight on the launched client', async () => {

@@ -1,4 +1,4 @@
-import { describeTargetLabel } from '@bugsee/browser';
+import { describeTargetLabel, isMaskedTarget } from '@bugsee/browser';
 import { onCLS, onLCP, type WebVitalsEnv } from '@bugsee/performance';
 import { describe, expect, it } from 'vitest';
 
@@ -30,6 +30,7 @@ function observerEnv(type: string) {
       },
     } as never,
     describeNode: (node) => describeTargetLabel(node),
+    isNodeMasked: (node) => isMaskedTarget(node),
   };
   return {
     env,
@@ -100,6 +101,38 @@ describe('LCP / CLS attribution masking (real describer)', () => {
     };
     expect(run(hiddenSubtree)).toBe('div');
     expect(run(plain)).toBe('img#hero.big');
+  });
+
+  it('reports the LCP image url for a plain element but never for a masked one', () => {
+    const run = (element: unknown) => {
+      const { env, emit, hide } = observerEnv('largest-contentful-paint');
+      let url: string | undefined;
+      onLCP(env, (_m, a) => {
+        url = a?.url;
+      });
+      emit([
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 10,
+          duration: 0,
+          element,
+          url: 'https://cdn.example.com/files/jane-doe/id-card.png',
+        },
+      ]);
+      hide();
+      return url;
+    };
+    expect(run(plain)).toBe('https://cdn.example.com/files/jane-doe/id-card.png');
+    expect(run(hiddenSubtree)).toBeUndefined();
+    expect(run(password)).toBeUndefined();
+    const throwingCheck = {
+      tagName: 'IMG',
+      closest: () => {
+        throw new Error('bad selector');
+      },
+    };
+    expect(run(throwingCheck)).toBeUndefined(); // fails closed
   });
 
   it('masks shifted sensitive nodes in CLS sources', () => {

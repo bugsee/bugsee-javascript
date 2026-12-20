@@ -82,6 +82,8 @@ export interface UmbrellaBrowserSources {
   readLocation?: () => { pathname?: string; href?: string } | undefined;
   /** The browser's masked node describer (shared sensitive-field definition) → LCP-element / CLS-node attribution. */
   describeNode?: (node: unknown) => string | undefined;
+  /** The browser's mask check (same definition) — the LCP image URL is withheld for a masked element. */
+  isNodeMasked?: (node: unknown) => boolean;
 }
 
 // The runtime-agnostic umbrella wiring: given a launched client + its LaunchInternals (from EITHER the
@@ -311,6 +313,9 @@ export function wireUmbrella<C extends BugseeClient>(
       perf.options.get<PerformanceUploadMode>(PerformanceOption.UploadMode, 'batched') ===
       'realtime',
     pageload: platform.pageload,
+    ...(browserSources.isNodeMasked !== undefined
+      ? { isNodeMasked: browserSources.isNodeMasked }
+      : {}),
     ...(browserSources.describeNode !== undefined
       ? { describeNode: browserSources.describeNode }
       : {}),

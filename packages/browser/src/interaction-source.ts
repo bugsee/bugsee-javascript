@@ -91,6 +91,16 @@ export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string 
   }
 };
 
+/** Whether the node is masked by the shared definition (a sensitive field or a `[data-bugsee-hidden]` subtree).
+ *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
+export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
+  try {
+    return describeTarget(node, mask).masked === true;
+  } catch {
+    return true;
+  }
+};
+
 class BrowserInteractionSource extends InterceptorBase<{ interact: InteractionDetail }> {
   readonly name = 'browser-interaction';
   readonly #Ctor: PerformanceObserverCtorLike | undefined;

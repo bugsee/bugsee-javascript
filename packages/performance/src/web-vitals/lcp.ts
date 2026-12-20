@@ -50,6 +50,14 @@ interface ResourceEntryLike extends PerformanceEntryLike {
 const cap = (text: string): string =>
   text.length > MAX_LABEL_LENGTH ? text.slice(0, MAX_LABEL_LENGTH) : text;
 
+function isUnmasked(env: WebVitalsEnv, element: unknown): boolean {
+  try {
+    return env.isNodeMasked !== undefined && env.isNodeMasked(element) === false;
+  } catch {
+    return false;
+  }
+}
+
 // Read at OBSERVATION time and returned as plain values: the DOM node itself is never retained (a detached
 // LCP element would otherwise stay reachable for the page's lifetime).
 function attribute(
@@ -69,7 +77,11 @@ function attribute(
     if (typeof label === 'string' && label !== '') out.element = cap(label);
   }
   const url = typeof entry.url === 'string' && entry.url !== '' ? entry.url : undefined;
-  if (url !== undefined) out.url = cap(sanitizeUrl(url));
+  // The URL is withheld unless the element is KNOWN to be unmasked (fail closed): `sanitizeUrl` only redacts
+  // secret-looking pairs, not a path / value that identifies what a masked element shows.
+  if (url !== undefined && element != null && isUnmasked(env, element)) {
+    out.url = cap(sanitizeUrl(url));
+  }
   if (typeof entry.size === 'number' && entry.size >= 0) out.size = entry.size;
 
   const navResponseStart = getNavigationEntry(env)?.responseStart;
