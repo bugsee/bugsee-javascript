@@ -153,6 +153,23 @@ describe('PressureTracker', () => {
     expect(instances[0]?.disconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('a throwing `state` getter is reported and skipped too', () => {
+    const onError = vi.fn();
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor }, onError);
+    const seen: string[] = [];
+    t.on('state', (e) => seen.push(e.state));
+    const hostile = {
+      source: 'cpu',
+      get state(): string {
+        throw new Error('revoked');
+      },
+    };
+    expect(() => instances[0]?.cb([rec('fair'), hostile])).not.toThrow();
+    expect(seen).toEqual(['fair']);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it('survives hostile record getters and a throwing subscriber without throwing into the browser', () => {
     const onError = vi.fn();
     const { Ctor, instances } = mkObserverClass();

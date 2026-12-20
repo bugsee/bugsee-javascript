@@ -33,7 +33,7 @@ const start = (p: TraceProducer) => {
 const rec = (state: string) => [{ source: 'cpu', state, time: 1 }];
 
 describe('CpuPressureProducer (thermal_state from the Compute Pressure API)', () => {
-  it('writes the SAME wire ints Electron writes for the four states, unheld (plain emit each record)', () => {
+  it('writes the SAME wire ints Electron writes for the four states, unheld (plain emit each delivery)', () => {
     const { Ctor, instances } = mkPressure();
     const p = new CpuPressureProducer(new PressureTracker({ PressureObserver: Ctor as never }));
     const out = start(p);
@@ -135,6 +135,21 @@ describe('createBrowserSystemTraceProducers: PressureObserver wiring', () => {
     doc.hasFocus = () => true;
     p.sampleNow?.();
     expect(out).toHaveLength(2);
+  });
+
+  it('hands the launch error reporter to the tracker (a throwing constructor reaches it)', () => {
+    const onError = vi.fn();
+    const Boom = class {
+      constructor() {
+        throw new Error('ctor');
+      }
+    };
+    const p = createBrowserSystemTraceProducers(
+      browserTraceEnvFrom({ PressureObserver: Boom }, undefined),
+      onError,
+    ).filter((x) => x instanceof CpuPressureProducer)[0] as TraceProducer;
+    start(p);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('is omitted with sensors: false', () => {

@@ -7,11 +7,12 @@ import { hostRead } from './host-read';
 // summary of CPU load AND thermal throttling as `nominal` / `fair` / `serious` / `critical`.
 //
 // Support: Chromium 125+ on DESKTOP only (not Android, not Firefox, not Safari). Where `PressureObserver` is absent the
-// tracker never activates anything and emits nothing.
+// tracker never activates anything and emits nothing (an insecure page has no `PressureObserver`: the interface is
+// secure-context only).
 //
 // NO PERMISSION PROMPT: the API has no permission and shows no UI. It is gated by the `compute-pressure` Permissions
-// Policy (default `self`) and a secure context, so `observe()` may REJECT (NotAllowedError in a cross-origin frame
-// without the policy, SecurityError on an insecure page, NotSupportedError for a source the device lacks). A rejection is
+// Policy (default `self`), so `observe()` may REJECT (NotAllowedError in a cross-origin frame without the policy,
+// NotSupportedError for a source the device lacks). A rejection is
 // the normal "this page may not know" answer: it is swallowed silently, never reported, and costs only this trace.
 // The user agent delivers records ONLY while the observing frame is visible AND focused (no records for a background
 // tab); the tracker adds no visibility handling of its own, a hidden tab is simply silent.
@@ -121,7 +122,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     try {
       observer.observe('cpu', { sampleInterval: PRESSURE_SAMPLE_INTERVAL_MS }).then(
         () => {},
-        () => {}, // permissions policy / insecure context / unsupported source: quietly no trace
+        () => {}, // permissions policy / unsupported source: quietly no trace
       );
     } catch {
       /* a synchronous throw is the same answer */

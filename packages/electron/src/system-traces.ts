@@ -181,7 +181,7 @@ class DisplaysProducer extends TraceProducerBase {
 // SAMPLED / event-driven (never held, spec javascript.md "Electron main traces"): a state the OS stops reporting leaves
 // a gap rather than a frozen line.
 //
-//   thermal_state    the wire value is decided by `thermal-state-wire.ts` (OPEN OWNER QUESTION, bugsee-cocoa#288; today the
+//   thermal_state    the wire value is decided by `@bugsee/protocol` `thermal-state.ts` (via `thermal-state-wire.ts`) (OPEN OWNER QUESTION, bugsee-cocoa#288; today the
 //                    iOS int 0-3). Written at start (a live read of `getCurrentThermalState()`) and on every
 //                    `thermal-state-change`. macOS only: elsewhere the method is absent / answers `unknown`, which writes
 //                    nothing (omit, never zero).
