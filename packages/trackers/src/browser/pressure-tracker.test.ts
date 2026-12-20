@@ -384,28 +384,32 @@ describe('PressureTracker.currentLive', () => {
     expect(t.currentLive()).toBe('fair');
   });
 
-  it('a re-observation whose constructor now throws is reported, and the tracker keeps listening', () => {
+  it('a re-observation whose constructor now throws is reported, the tracker keeps listening, and the dead observer is no longer re-stated', () => {
     const onError = vi.fn();
     const win = mkTarget();
+    const document = liveDoc();
     let throwNow = false;
-    const instances: unknown[] = [];
+    const callbacks: Array<(r: unknown[]) => void> = [];
     const Flaky = class {
       observe = vi.fn(() => Promise.resolve());
       disconnect = vi.fn();
-      constructor() {
+      constructor(cb: (r: unknown[]) => void) {
         if (throwNow) throw new Error('later');
-        instances.push(this);
+        callbacks.push(cb);
       }
     } as unknown as PressureObserverCtor;
-    const t = new PressureTracker({ PressureObserver: Flaky, window: win }, onError);
+    const t = new PressureTracker({ PressureObserver: Flaky, window: win, document }, onError);
     t.on('state', () => {});
+    callbacks[0]?.([rec('fair')]);
+    expect(t.currentLive()).toBe('fair');
     throwNow = true;
-    win.fire('focus');
+    document.fire('visibilitychange');
     expect(onError).toHaveBeenCalledTimes(1);
     expect(win.count()).toBe(2);
+    expect(t.currentLive()).toBeUndefined(); // no observer is alive to vouch for the state
   });
 
-  it('listens only while active and removes both listeners on the last unsubscribe and on reset', () => {
+  it('listens only while active and removes its listeners on the last unsubscribe and on reset', () => {
     const win = mkTarget();
     const document = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
     const { Ctor } = mkObserverClass();
