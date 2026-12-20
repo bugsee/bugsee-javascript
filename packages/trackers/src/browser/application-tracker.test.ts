@@ -41,7 +41,7 @@ describe('ApplicationTracker', () => {
     const t = new ApplicationTracker({ window: win, document: doc });
     t.on('pagehide', () => {});
     expect(win.count('pagehide')).toBe(1);
-    expect(win.count()).toBe(2); // nothing else on the window: no online, offline or orientationchange
+    expect(win.count()).toBe(2); // pagehide + pageshow, nothing else on the window: no online, offline or orientationchange
     expect(win.count('online') + win.count('offline')).toBe(0);
     expect(win.count('orientationchange')).toBe(0);
     expect(doc.count('visibilitychange')).toBe(1);
@@ -88,7 +88,7 @@ describe('ApplicationTracker', () => {
     }).not.toThrow();
     expect(win.count('freeze')).toBe(0); // checked while SUBSCRIBED
     expect(win.count('resume')).toBe(0);
-    expect(win.count()).toBe(2); // only the window's own pagehide
+    expect(win.count()).toBe(2); // only the window's own pagehide + pageshow
     off?.();
   });
 

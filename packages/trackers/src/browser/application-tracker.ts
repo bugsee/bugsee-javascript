@@ -13,7 +13,7 @@ import { hostRead } from './host-read';
 // `current()` answers at once, with no wait for an event. Stopping therefore loses nothing a later subscriber needs.
 //
 // SINGLETON PER KEY. `applicationTrackerFor` returns one instance per KEY OBJECT: the document when one is given
-// (it owns visibility/freeze/resume), else the window (pagehide), else a shared module key for an env with neither.
+// (it owns visibility/freeze/resume), else the window (pagehide/pageshow), else a shared module key for an env with neither.
 // LATEST request wins (see `rebind`): a defined onError replaces the reporter; while idle the window/document are
 // re-bound, while active the binding is kept and a differing window/document (only a target the request supplies counts) is reported once.
 //

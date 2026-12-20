@@ -26,7 +26,7 @@ import { orientationToWire } from './system-trace-values';
 //   pageshow               → page_restored ({persisted, notRestoredReasons?}): persisted=true is a bfcache restore; a
 //                            persisted=false pageshow (or the launch itself) reports ONLY a back/forward navigation the cache
 //                            refused, carrying the sanitized Chromium `notRestoredReasons` tree (no addresses/ids/names), once per launch
-//   document.wasDiscarded  → page_discarded (no params), read ONCE at launch (Chromium; the tab was discarded and reloaded)
+//   document.wasDiscarded  → page_discarded (no params), read ONCE per activation (Chromium; the tab was discarded and reloaded)
 //   visibilitychange       → UIApplicationDidBecomeActiveNotification / UIApplicationDidEnterBackgroundNotification (Android names; app fg/bg, from document.visibilityState; only when the
 //                            de-duplicated ApplicationTracker `state` changes, so a duplicate/synthetic event emits nothing)
 //   online / offline       → online / offline (one event per DOM event; the ConnectivityTracker `transition` stage, its kind the
@@ -185,7 +185,7 @@ class BrowserSystemEventsSource extends InterceptorBase<{ event: SystemEvent }> 
     const l = this.#lifecycle;
     this.emit('event', { name: EventName.PROCESS_STARTED });
     this.#failedRestoreReported = false;
-    // Read ONCE at launch: a discarded tab is reloaded, so the flag is fixed for this document's life.
+    // Read ONCE per activation: a discarded tab is reloaded, so the flag is fixed for this document's life.
     if (hostRead(() => this.#document()?.wasDiscarded, this.#report) === true) {
       this.emit('event', { name: EventName.PAGE_DISCARDED });
     }
