@@ -711,6 +711,31 @@ describe('resource error source: web fonts (#505)', () => {
     expect(events.filter(([s]) => s === 'error')).toHaveLength(1);
   });
 
+  it('only a font file path counts (case-insensitive extension, anchored), with a numeric status', () => {
+    const resolve = (e: unknown) => {
+      const { events, fire } = fontSetup({ entries: [e] });
+      fire([face]);
+      return events[1]?.[1].url;
+    };
+    expect(resolve(entry('https://f.test/A.WOFF2'))).toBe('https://f.test/A.WOFF2');
+    expect(resolve(entry('https://f.test/a.woff2x'))).toBe('font-face:Inter');
+    expect(resolve(entry('https://f.test/a.woff2', { responseStatus: '404' }))).toBe(
+      'font-face:Inter',
+    );
+  });
+
+  it('an entry with a non-numeric responseEnd is neither credited nor left to be claimed by its absence', () => {
+    // A malformed entry (no usable end) must not be listed as a failed font at all: it is not claimed either.
+    const bad = entry('https://f.test/b.woff2', { responseEnd: 'x' });
+    const { events, fire } = fontSetup({ entries: [bad, entry('https://f.test/a.woff2')] });
+    fire([face]);
+    fire([{ family: 'Second' }]);
+    expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual([
+      'https://f.test/a.woff2',
+      'font-face:Second',
+    ]);
+  });
+
   it('treats 400 as a failure and 399 as not', () => {
     const at = (status: number) => {
       const { events, fire } = fontSetup({
@@ -725,7 +750,7 @@ describe('resource error source: web fonts (#505)', () => {
 
   it('counts a duplicated candidate once and ignores a malformed entry', () => {
     const { events, fire } = fontSetup({
-      entries: [entry('https://f.test/a.otf'), entry('https://f.test/a.otf'), entry(42 as never)],
+      entries: [entry(42 as never), entry('https://f.test/a.otf'), entry('https://f.test/a.otf')],
     });
     fire([face]);
     expect(events[1]?.[1].url).toBe('https://f.test/a.otf');
@@ -894,6 +919,7 @@ describe('resource error source: web fonts (#505)', () => {
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
       performance: {
+        now: () => 1000,
         getEntriesByName: () => [],
         getEntriesByType: () => {
           throw new Error('x');
