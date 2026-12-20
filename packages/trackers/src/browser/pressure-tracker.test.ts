@@ -419,6 +419,20 @@ describe('PressureTracker.currentLive', () => {
     expect(doc.count()).toBe(1);
   });
 
+  it('rebinding a STOPPED tracker attaches nothing, and the next run leaves nothing behind', () => {
+    const win1 = mkTarget();
+    const { Ctor } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win1 });
+    t.on('state', () => {})();
+    const win2 = mkTarget();
+    t.rebind({ window: win2 });
+    expect(win2.count()).toBe(0);
+    const off = t.on('state', () => {});
+    expect(win2.count()).toBe(1);
+    off();
+    expect(win1.count() + win2.count()).toBe(0);
+  });
+
   it('attaches no listeners when the observer constructor throws', () => {
     const win = mkTarget();
     const Boom = class {
