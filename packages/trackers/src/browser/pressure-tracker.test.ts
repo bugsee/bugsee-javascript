@@ -331,8 +331,9 @@ describe('PressureTracker.currentLive', () => {
     });
     expect(t.currentLive()).toBeUndefined();
     expect(onError).toHaveBeenCalledTimes(1); // the replaced reporter received it
-    t.rebind({}); // undefined never clobbers
-    expect(t.currentLive()).toBeUndefined();
+    t.rebind({ document: doc('visible', true) });
+    t.rebind({}); // undefined never clobbers the document
+    expect(t.currentLive()).toBe('fair');
   });
 });
 
