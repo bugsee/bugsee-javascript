@@ -24,6 +24,8 @@ export type ReplayRecordFn = ((
   flush?: () => void;
   /** rrweb's static full-snapshot trigger; used for the adaptive checkout cadence when present. */
   takeFullSnapshot?: (isCheckout?: boolean) => void;
+  /** The fork's P26: the recorder's own main-thread time on the last full snapshot, readable when its FullSnapshot is emitted. */
+  lastSnapshotCost?: () => number | undefined;
 };
 
 /**
@@ -31,10 +33,11 @@ export type ReplayRecordFn = ((
  * after the last one, where `cost` is the measured main-thread time of that snapshot (rrweb's Meta to the end of
  * capturing the FullSnapshot, i.e. serialization + masking + the SDK's own work). A small DOM (cost x factor below the
  * base) keeps exactly the base cadence; a very large one is stretched up to the ceiling. Trade-off: a longer interval
- * means a longer replay prefix after the ring evicts (up to window + interval). A snapshot this provider requests is timed
- * from the request (with the fork's `sliceSnapshot`, on in `RECORDER_PERFORMANCE`, the Meta comes at the END of the pass,
- * with the FullSnapshot, so it cannot start the clock). A sliced pass spans several tasks, so that span is wall time: it also
- * counts the page's tasks between slices and overstates the cost on a busy page, never past `maxEveryNms`.
+ * means a longer replay prefix after the ring evicts (up to window + interval). The recorder's part is the fork's
+ * `record.lastSnapshotCost()` (P26: its own main-thread time, without the gaps a sliced pass yields to the page), plus this
+ * provider's work on the FullSnapshot. With an older bundle, a snapshot this provider requests is timed from the request
+ * (a sliced pass emits its Meta at its END, so the Meta cannot start the clock): wall time across slices, which overstates
+ * the cost on a busy page, never past `maxEveryNms`.
  */
 export interface AdaptiveCheckoutOptions {
   /** Ceiling of the stretched interval, ms. A value below the base is ignored (the base is the floor). */
@@ -371,6 +374,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       // blocked iframe that reaches `emit` regardless (fail-closed, independent of the recorder).
       recordCrossOriginIframes: false,
       emit: (event) => {
+        // When this sink's own work on a FullSnapshot starts (the recorder's part is P26's `lastSnapshotCost`).
+        const received = adaptive !== undefined && event.type === 2 ? this.#now() : 0;
         // Blackout suspends VISUAL capture only (see startBlackout); a stale session is dead.
         if (session === this.#session && !this.#blackedOut) {
           const safe = guard(event);
@@ -411,7 +416,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
             if (safe.type === 2) this.#opened(true);
             if (adaptive !== undefined) {
-              this.#adapt(adaptive, safe);
+              this.#adapt(adaptive, safe, received);
             }
           }
         }
@@ -444,11 +449,24 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
   }
 
   /** After an event was captured: re-measure on a FullSnapshot, or start the next one once the interval has passed. */
-  #adapt(adaptive: AdaptiveCheckoutOptions, event: eventWithTime): void {
+  #adapt(adaptive: AdaptiveCheckoutOptions, event: eventWithTime, received: number): void {
     const { type, timestamp } = event;
     if (type === 2) {
-      if (this.#snapshotStart !== undefined) {
-        const cost = this.#now() - this.#snapshotStart;
+      // The recorder's own time (P26), without the gaps a sliced pass yields to the page, plus this sink's work on the
+      // FullSnapshot (guard, URL scrub, capture). Without P26 (an older bundle): the span since the request.
+      let recorderCost: number | undefined;
+      try {
+        recorderCost = this.#record.lastSnapshotCost?.();
+      } catch {
+        recorderCost = undefined;
+      }
+      const cost =
+        typeof recorderCost === 'number' && NumberIsFinite(recorderCost) && recorderCost >= 0
+          ? recorderCost + (this.#now() - received)
+          : this.#snapshotStart !== undefined
+            ? this.#now() - this.#snapshotStart
+            : undefined;
+      if (cost !== undefined) {
         this.#interval = MathMin(
           MathMax(
             cost * (adaptive.costFactor ?? DEFAULT_CHECKOUT_COST_FACTOR),

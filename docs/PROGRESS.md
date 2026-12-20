@@ -6,11 +6,11 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
-## 2026-12-20 — Replay recorder: fork P18 to P25, privacy, stability, leaks, Zone.js, correctness (#473)
+## 2026-12-20 — Replay recorder: fork P18 to P28, privacy, stability, leaks, Zone.js, correctness (#473)
 
-The vendored recorder rebuilt from fork `main` at `3ac67efd` (P18 to P25, fork PRs #47, #48, #49, #50, #54, #53, #56, #58;
-the replayer-only RP1 to RP3 change nothing in the bundle). 190009 B raw / ~59.8 KB gzip (was 174430 B / ~54.9 KB), sha256
-`9f387e71...8e37`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
+The vendored recorder rebuilt from fork `main` at `69ba35c0` (P18 to P28, fork PRs #47, #48, #49, #50, #54, #53, #56, #58,
+#63, #62, #64; the replayer-only RP1 to RP3 change nothing in the bundle). 192150 B raw / ~60.5 KB gzip (was 174430 B /
+~54.9 KB), sha256 `f65c8b25...554c`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
 `packages/types/src` (29 files), where P22 put the untainted timers and listeners. The public record options are unchanged.
 - Fork: input privacy (P18), shadow DOM and URL privacy (P19), a failed snapshot retried and tainted canvases handled
   (P20), leaks (P21), Zone.js and `Proxy` (P22), recording correctness (P23), and P24: the fork fixes for CodeRabbit's
@@ -18,8 +18,10 @@ the replayer-only RP1 to RP3 change nothing in the bundle). 190009 B raw / ~59.8
   checkout refreshes a blocked placeholder's size, a held batch keeps typed form values out of the attribute rule),
   and P25: the fixes for the next review round (sliced revalidation re-checks an iframe's `rr_src` and a captured
   input value, and never emits more than the current rule allows; an earlier redaction it cannot reconcile becomes
-  stars; form `tagName` reads no longer trust a shadowing named control, also cross-realm); see
-  `vendor/rrweb-record/README.md`.
+  stars; form `tagName` reads no longer trust a shadowing named control, also cross-realm), P26 (`record.lastSnapshotCost()`),
+  P27 (privacy: `srcdoc` never recorded, a select's revalidation fallback is the fixed token, blocked-canvas setters and
+  queued commands) and P28 (fidelity: an unblocked element re-added with its content, clicks during a sliced snapshot
+  keep their target, nested `all`); see `vendor/rrweb-record/README.md`.
 - SDK: a cold-start report held for the replay's first FullSnapshot now has its own 3 s bound once the recorder starts,
   separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
   report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
@@ -27,8 +29,9 @@ the replayer-only RP1 to RP3 change nothing in the bundle). 190009 B raw / ~59.8
 - With `main`'s adaptive checkout cadence (#485): a sliced pass emits its Meta at its END, with the FullSnapshot, so timing
   from the Meta measured almost nothing and the cadence never stretched. A requested snapshot (the opening one, the
   provider's own checkouts) is now timed from the request; a storm checkout rrweb starts itself still from its Meta. That
-  span is wall time across slices (it overstates on a busy page, never past `maxEveryNms`); fork P26 (#59) will report
-  the recorder's own time.
+  span is wall time across slices (it overstates on a busy page, never past `maxEveryNms`). With P26 the cost is the
+  recorder's own time (`record.lastSnapshotCost()`, without the gaps between slices) plus the provider's own work on the
+  FullSnapshot; the span since the request stays as the fallback for a bundle without it.
 - A report frozen while the recorder restarts after a byte-cap reset (a sliced snapshot, up to 2 s) now waits for the new
   base on the 3 s snapshot bound and reads it back from that base on (the window already holds what came before), as at a
   cold start. `checkout()` re-arms the provider's `onOpening` (at once during a blackout); each restart gets a fresh bound.

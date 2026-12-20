@@ -1506,6 +1506,63 @@ describe('createReplayCaptureProvider — adaptive checkout cadence (#485)', () 
     expect(take).toHaveBeenCalledTimes(2);
   });
 
+  it("prefers the recorder's own cost (P26) over the wall span of a sliced pass, plus the sink's own work", () => {
+    const { f, take, tick } = setup({ maxEveryNms: 600_000 });
+    let recorderCost: number | undefined = 140;
+    Object.assign(f.record, { lastSnapshotCost: () => recorderCost });
+    tick(5_000); // the pass spans 5 s of wall time, mostly the page's own tasks between slices
+    f.emit(metaEvt(0));
+    f.emit(snapEvt(0)); // the sink's own work takes no fake time here
+    f.emit(evt(41_999));
+    expect(take).not.toHaveBeenCalled(); // 140 x 300 = 42 s, not 5000 x 300
+    f.emit(evt(42_001));
+    expect(take).toHaveBeenCalledTimes(1);
+
+    // An unusable value (missing, not finite, negative, throwing) falls back to the span since the request.
+    for (const bad of [undefined, Number.NaN, -1, 'throw'] as const) {
+      const t = setup({ maxEveryNms: 600_000 });
+      Object.assign(t.f.record, {
+        lastSnapshotCost: () => {
+          if (bad === 'throw') throw new Error('boom');
+          return bad;
+        },
+      });
+      t.tick(200);
+      t.f.emit(metaEvt(0));
+      t.f.emit(snapEvt(0));
+      t.f.emit(evt(59_999));
+      expect(t.take, String(bad)).not.toHaveBeenCalled(); // 200 x 300 = 60 s
+      t.f.emit(evt(60_001));
+      expect(t.take, String(bad)).toHaveBeenCalledTimes(1);
+    }
+    recorderCost = undefined;
+  });
+
+  it("adds the sink's own work on the FullSnapshot to the recorder's cost", () => {
+    const f = fakeRecord();
+    Object.assign(f.record, { takeFullSnapshot: vi.fn(), lastSnapshotCost: () => 100 });
+    let clock = 0;
+    const provider = createReplayCaptureProvider({
+      record: f.record,
+      masking: resolveReplayMaskingOptions(),
+      checkoutEveryNms: 30_000,
+      adaptiveCheckout: { maxEveryNms: 600_000 },
+      // Each clock read inside the sink's handling of the FullSnapshot advances 25 ms: the read when it arrives and the
+      // one at the end of its handling are 25 ms apart.
+      now: () => (clock += 25),
+    });
+    provider.init(fakeInit().init);
+    provider.start(options());
+    f.emit(metaEvt(0));
+    f.emit(snapEvt(0));
+    const take = (f.record as unknown as { takeFullSnapshot: ReturnType<typeof vi.fn> })
+      .takeFullSnapshot;
+    f.emit(evt(37_499));
+    expect(take).not.toHaveBeenCalled(); // (100 + 25) x 300 = 37.5 s
+    f.emit(evt(37_501));
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
   it('a FullSnapshot without a preceding Meta keeps the current interval', () => {
     const { f, take } = setup({ maxEveryNms: 60_000 });
     f.emit(snapEvt(0));

@@ -33,4 +33,11 @@ export declare namespace record {
    * holds is not emitted. A no-op when not recording.
    */
   function flush(): void;
+  /**
+   * Bugsee P26: the main-thread time (ms) the recorder spent on the last full snapshot: every slice of a sliced pass, its
+   * revalidation and its Meta (the sink's handling of the Meta included), without the time yielded between slices. Set
+   * right before the FullSnapshot reaches `emit`, so a sink reads it there. `undefined` before the first snapshot, after a
+   * failed pass and once recording stopped.
+   */
+  function lastSnapshotCost(): number | undefined;
 }
