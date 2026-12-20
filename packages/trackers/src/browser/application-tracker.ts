@@ -86,17 +86,18 @@ export class ApplicationTracker extends InterceptorBase<ApplicationEvents> {
           this.emit('pagehide', { persisted: (e as { persisted?: boolean }).persisted === true }),
         ),
       );
-      this.#listen(win, 'pageshow', (e) =>
-        this.#guard(() =>
-          this.emit('pageshow', { persisted: (e as { persisted?: boolean }).persisted === true }),
-        ),
-      );
       this.#listen(doc, 'visibilitychange', () => this.#guard(() => this.#onVisibility()));
       // After visibilitychange: a document that refuses only the newer Page Lifecycle types must not cost
       // foreground/background (and app_state / fps) for an optional signal.
       for (const type of ['freeze', 'resume'] as const) {
         this.#listen(doc, type, () => this.#guard(() => this.emit(type, undefined)));
       }
+      // LAST: a window that refuses only `pageshow` (an optional signal) must not cost the document signals above.
+      this.#listen(win, 'pageshow', (e) =>
+        this.#guard(() =>
+          this.emit('pageshow', { persisted: (e as { persisted?: boolean }).persisted === true }),
+        ),
+      );
     } catch (error) {
       this.#onError(error);
     }

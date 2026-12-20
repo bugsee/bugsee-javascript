@@ -92,6 +92,29 @@ describe('ApplicationTracker', () => {
     off?.();
   });
 
+  it('a window that refuses only pageshow still delivers pagehide, visibility, freeze and resume', () => {
+    const { win, doc } = mkEnv();
+    const realAdd = win.addEventListener;
+    win.addEventListener = (type: string, f: (e: unknown) => void) => {
+      if (type === 'pageshow') throw new Error('pageshow refused');
+      realAdd(type, f);
+    };
+    const onError = vi.fn();
+    const t = new ApplicationTracker({ window: win, document: doc }, onError);
+    const seen: string[] = [];
+    t.on('pagehide', () => seen.push('pagehide'));
+    t.on('visibility', () => seen.push('visibility'));
+    t.on('freeze', () => seen.push('freeze'));
+    t.on('resume', () => seen.push('resume'));
+    win.fire('pagehide');
+    doc.visibilityState = 'hidden';
+    doc.fire('visibilitychange');
+    doc.fire('freeze');
+    doc.fire('resume');
+    expect(seen).toEqual(['pagehide', 'visibility', 'freeze', 'resume']);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it('a document that refuses only freeze/resume still delivers visibility', () => {
     const { win, doc } = mkEnv();
     const realAdd = doc.addEventListener;
