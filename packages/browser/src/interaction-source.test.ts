@@ -11,6 +11,8 @@ interface EntryLike {
   name: string;
   duration: number;
   startTime?: number;
+  processingStart?: number;
+  processingEnd?: number;
   interactionId?: number;
   target?: unknown;
 }
@@ -63,6 +65,98 @@ describe('createBrowserInteractionSource', () => {
     expect(seen).toEqual([
       { interactionType: 'click', target: 'button#submit', duration: 120, interactionId: 14 },
     ]);
+  });
+
+  it('forwards startTime / processingStart / processingEnd when they are finite numbers', () => {
+    const { Ctor, instances } = fakeObserver();
+    const { seen } = wire({ PerformanceObserver: Ctor });
+    instances[0]?.push([
+      {
+        name: 'click',
+        duration: 120,
+        interactionId: 14,
+        startTime: 100,
+        processingStart: 130,
+        processingEnd: 190,
+        target: { tagName: 'B' },
+      },
+    ]);
+    expect(seen[0]).toMatchObject({
+      startTime: 100,
+      endTime: 220,
+      processingStart: 130,
+      processingEnd: 190,
+    });
+  });
+
+  it('aggregates the timing window over all entries of the interaction in the batch', () => {
+    const { Ctor, instances } = fakeObserver();
+    const { seen } = wire({ PerformanceObserver: Ctor });
+    instances[0]?.push([
+      {
+        name: 'pointerdown',
+        duration: 150,
+        interactionId: 7,
+        startTime: 100,
+        processingStart: 110,
+        processingEnd: 120,
+        target: { tagName: 'B' },
+      },
+      {
+        name: 'click',
+        duration: 110,
+        interactionId: 7,
+        startTime: 140,
+        processingStart: 150,
+        processingEnd: 230,
+        target: { tagName: 'B' },
+      },
+      {
+        name: 'keydown',
+        duration: 500,
+        interactionId: 14,
+        startTime: 900,
+        processingStart: 905,
+        processingEnd: 906,
+        target: { tagName: 'B' },
+      },
+    ]);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({
+      interactionId: 7,
+      duration: 150,
+      startTime: 100,
+      endTime: 250,
+      processingStart: 110,
+      processingEnd: 230,
+    });
+    expect(seen[1]).toMatchObject({
+      interactionId: 14,
+      startTime: 900,
+      endTime: 1400,
+      processingStart: 905,
+      processingEnd: 906,
+    });
+  });
+
+  it('omits the timing fields when the entry has no usable (finite) timestamps', () => {
+    const { Ctor, instances } = fakeObserver();
+    const { seen } = wire({ PerformanceObserver: Ctor });
+    instances[0]?.push([
+      {
+        name: 'click',
+        duration: 120,
+        interactionId: 14,
+        startTime: Number.NaN,
+        processingStart: '5' as never,
+        processingEnd: Number.POSITIVE_INFINITY,
+        target: { tagName: 'B' },
+      },
+    ]);
+    expect(seen[0]).not.toHaveProperty('startTime');
+    expect(seen[0]).not.toHaveProperty('processingStart');
+    expect(seen[0]).not.toHaveProperty('processingEnd');
+    expect(seen[0]).not.toHaveProperty('endTime');
   });
 
   it('observes the `event` type buffered, with the default 40ms durationThreshold', () => {

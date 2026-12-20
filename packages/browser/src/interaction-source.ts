@@ -1,4 +1,5 @@
 import { type BlackoutGate, type Interceptor, InterceptorBase } from '@bugsee/core';
+import { aggregateInteractionTiming } from '@bugsee/util';
 import { componentNameFromElement } from './component-name';
 import { describeTarget } from './input-source';
 
@@ -25,6 +26,15 @@ export interface InteractionDetail {
   duration: number;
   /** The Event Timing `interactionId` (groups one interaction's events; used to dedupe). */
   interactionId: number;
+  /** The interaction's aggregate Event Timing window (ms) — inputs of the INP sub-part split computed in
+   *  @bugsee/performance: earliest `startTime`, latest `startTime + duration` (`endTime`), earliest
+   *  `processingStart`, latest `processingEnd`. Omitted when no entry carries usable timestamps. Describes the
+   *  interaction's LONGEST same-frame entries, whereas `interactionType`/`duration` are the first entry's
+   *  (pre-existing fields), so the parts need not sum to `duration`. */
+  startTime?: number;
+  endTime?: number;
+  processingStart?: number;
+  processingEnd?: number;
 }
 
 /** The interaction source: a listenable `interact` emitter (a framework adapter can subscribe to refine). */
@@ -34,6 +44,8 @@ interface EventTimingEntryLike {
   readonly name: string;
   readonly duration: number;
   readonly startTime?: number;
+  readonly processingStart?: number;
+  readonly processingEnd?: number;
   readonly interactionId?: number;
   readonly target?: unknown;
 }
@@ -164,12 +176,19 @@ class BrowserInteractionSource extends InterceptorBase<{ interact: InteractionDe
       if (this.#blackout?.isActive() === true || this.#inBlackoutSpan(entry)) continue;
       const target = targetLabel(entry.target, this.#mask);
       const component = componentNameFromElement(entry.target); // nearest data-bugsee-component
+      // The sub-part window merges the interaction's same-frame entries in THIS batch (pointerdown/up/click
+      // usually share a paint and a delivery): one entry alone would book later handlers as presentation.
+      // Best effort — an entry delivered in a later batch cannot revise the already-emitted interaction.
+      const timing = aggregateInteractionTiming(
+        entries.filter((e) => (e.interactionId ?? 0) === id),
+      );
       this.emit('interact', {
         interactionType: entry.name,
         ...(target !== undefined ? { target } : {}),
         ...(component !== undefined ? { component } : {}),
         duration: entry.duration,
         interactionId: id,
+        ...timing,
       });
     }
   }
