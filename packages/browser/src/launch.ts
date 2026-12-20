@@ -139,6 +139,10 @@ import {
   type SeverityName,
 } from './report-dialog';
 import {
+  createBrowserReportProvider,
+  createBrowserReportSource,
+} from './reporting-observer-source';
+import {
   bufferEarlyResourceErrors,
   createResourceErrorSource,
   type EarlyResourceBuffer,
@@ -1668,6 +1672,19 @@ async function buildLaunch(
     );
     client.addCaptureProvider(
       createCspViolationProvider(cspViolationSource, (crumb) => {
+        client.addBreadcrumb(crumb);
+      }),
+    );
+
+    // Browser deprecation / intervention reports (`ReportingObserver`, buffered) → `browser.*` breadcrumbs. CSP reports are
+    // left to the DOM source above. Self-skips where `ReportingObserver` is absent. Gated by `captureBreadcrumbs`.
+    const browserReportSource = getOrCreateInterceptor(
+      'browser-reporting-observer',
+      () => createBrowserReportSource(),
+      carrier,
+    );
+    client.addCaptureProvider(
+      createBrowserReportProvider(browserReportSource, (crumb) => {
         client.addBreadcrumb(crumb);
       }),
     );

@@ -21,11 +21,10 @@ import { hostGlobal } from './host-global';
 // `sourceFile`) goes through `sanitizeLocationUrl`; the non-URL keywords the browser uses (`inline`, `eval`, `data`, …) pass
 // through it unchanged. `documentURI` is not recorded (the page address is already on the `url` trace).
 //
-// DEDUPE SEAM (for a later ReportingObserver `csp-violation` source). Chromium raises BOTH the DOM event and a Reporting
-// API report for one violation. A source normalizes its violation to a {@link CspViolationDetail} and gets one
-// {@link cspViolationKey} from it: the same violation yields the same key whichever API reported it, and the provider's
-// {@link CspViolationDeduper} drops a key it has already seen within its window. Another source plugs in by emitting
-// the same detail shape (and sharing the deduper); nothing here is specific to the DOM event but the listener.
+// DEDUPE. {@link cspViolationKey} + {@link CspViolationDeduper} drop a repeat of the same violation within a window and
+// cap the volume. `csp-violation` Reporting API reports are deliberately NOT observed (#493: this DOM event carries
+// strictly more and fires wherever the report exists), so this is the one CSP source; the deduper is generic over its
+// string key and is also reused by the browser-report (deprecation / intervention) provider.
 
 /** One violation, normalized and ALREADY sanitized (no `sample` field exists, by design). */
 export interface CspViolationDetail {
@@ -46,9 +45,8 @@ export interface CspViolationDetail {
 export type CspViolationSource = EventSubscribable<{ violation: CspViolationDetail }>;
 
 /**
- * The identity of a violation, equal for the DOM event and for a Reporting API report of the same violation (their
- * field names differ — `blockedURI`/`blockedURL` — but the normalized detail does not). Built from sanitized values
- * only, so it carries nothing the breadcrumb does not.
+ * The identity of a violation, used to drop a repeat of it. Built from sanitized values only, so it carries nothing
+ * the breadcrumb does not.
  */
 export function cspViolationKey(detail: CspViolationDetail): string {
   return [
