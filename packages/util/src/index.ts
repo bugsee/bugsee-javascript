@@ -31,6 +31,12 @@ export {
   ZipPassThrough,
   zipSync,
 } from './fflate';
+export {
+  aggregateInteractionTiming,
+  computeInteractionSubParts,
+  type InteractionSubParts,
+  type InteractionTimingLike,
+} from './interaction-timing';
 export * from './intrinsics';
 export { jsonSafeStringify } from './json-safe-stringify';
 export { randomId } from './random-id';

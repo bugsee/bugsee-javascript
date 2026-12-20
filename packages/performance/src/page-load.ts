@@ -6,6 +6,7 @@ import { onCLS } from './web-vitals/cls';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { onFCP } from './web-vitals/fcp';
 import { onINP } from './web-vitals/inp';
+import { inpSubParts } from './web-vitals/interaction-timing';
 import { onLCP } from './web-vitals/lcp';
 import type { Metric } from './web-vitals/metric';
 import { getNavigationEntry } from './web-vitals/navigation';
@@ -152,7 +153,16 @@ export function collectPageLoadVitals(
   onFCP(env, stamp('fcp'));
   onLCP(env, stamp('lcp'));
   onCLS(env, stamp('cls'));
-  onINP(env, stamp('inp'));
+  onINP(env, (metric) => {
+    stamp('inp')(metric);
+    // INP sub-parts across the interaction's entries. Stamped on EVERY report so they always match the
+    // current `.value`; `undefined` (engine gave no processing timestamps) clears a stale earlier split
+    // (undefined attributes are dropped at serialization) rather than leaving another interaction's.
+    const parts = inpSubParts(metric.entries);
+    transaction.setAttribute('web_vital.inp.input_delay', parts?.inputDelay);
+    transaction.setAttribute('web_vital.inp.processing_duration', parts?.processingDuration);
+    transaction.setAttribute('web_vital.inp.presentation_delay', parts?.presentationDelay);
+  });
   collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
   // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
   // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.

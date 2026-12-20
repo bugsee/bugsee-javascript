@@ -1,4 +1,5 @@
 import type { EventSubscribable } from '@bugsee/core';
+import { computeInteractionSubParts } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { NetworkSource } from './http-spans';
 import {
@@ -26,7 +27,7 @@ import { onHidden } from './web-vitals/observe';
 // independently. A previous interaction is superseded (rapid taps collapse to the latest).
 //
 // SCOPE: this records the interaction TRANSACTION + its triggered work (the http.client async tail) and
-// stamps the Event-Timing latency as an attribute. Per-interaction CLS/INP web-vital ATTRIBUTION is
+// stamps the Event-Timing latency and its input-delay / processing / presentation-delay split as attributes. Per-interaction CLS/INP web-vital ATTRIBUTION is
 // intentionally DEFERRED to a later change (per-navigation/interaction vitals are not included yet).
 
 /** The minimal interaction detail the wiring reads — structurally matches the browser `InteractionDetail`. */
@@ -42,6 +43,13 @@ export interface InteractionDetailLike {
   duration: number;
   /** The Event Timing interactionId (carried for correlation; not used by the wiring). */
   interactionId: number;
+  /** The interaction's aggregate Event Timing window (ms, one clock) → the input-delay / processing /
+   *  presentation-delay split: earliest `startTime`, latest `startTime + duration` (`endTime`), earliest
+   *  `processingStart`, latest `processingEnd`. Each omitted when the engine did not provide it. */
+  startTime?: number;
+  endTime?: number;
+  processingStart?: number;
+  processingEnd?: number;
 }
 
 /** A listenable source of interactions (the browser `InteractionSource` satisfies this). */
@@ -87,6 +95,12 @@ export function collectInteractions(deps: CollectInteractionsDeps): () => void {
       if (detail.component !== undefined)
         transaction.setAttribute('ui.component', detail.component); // component attribution
       transaction.setAttribute('ui.interaction_duration_ms', detail.duration);
+      const parts = computeInteractionSubParts(detail);
+      if (parts !== undefined) {
+        transaction.setAttribute('ui.interaction_input_delay_ms', parts.inputDelay);
+        transaction.setAttribute('ui.interaction_processing_duration_ms', parts.processingDuration);
+        transaction.setAttribute('ui.interaction_presentation_delay_ms', parts.presentationDelay);
+      }
       current = createIdleTransaction({
         transaction,
         ...(deps.timer !== undefined ? { timer: deps.timer } : {}),
