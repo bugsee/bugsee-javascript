@@ -35,7 +35,8 @@ The `replay` option takes `false`, `true` or an object. Masking is fail-closed: 
 - `maskAllInputs`: mask every input value, default `true`.
 - `blockAllMedia`: block all media and iframes, default `true`. A blocked iframe is recorded as an empty placeholder of the same size: its document, text, inputs and live changes are never recorded. Mark an iframe `.bugsee-show` to record it (its content is then masked like the rest of the page). Limit: a defence-in-depth guard re-checks every iframe against your block rules on a detached copy of the element. A contextual `unblockSelector` (`#trusted iframe`, `.x > iframe`, `:first-child`; any combinator or pseudo-class, even `:not(.x)`) cannot be evaluated there, so for such a selector the guard trusts the recorder for iframes that carry no placeholder marker (the recorder evaluates it on the live element); the guard's own block rules are then not applied to unmarked iframes. Value selectors (`.bugsee-show`, `iframe#x`) keep the full check.
 - `maskTextSelector`, `blockSelector`, `ignoreSelector`: extra CSS selectors to mask, block or ignore.
-- `checkoutEveryNms`: full-snapshot interval in milliseconds, default `60000`.
+- `checkoutEveryNms`: full-snapshot interval in milliseconds, default `60000`. Pinned when set through the browser launch (`replay.checkoutEveryNms`).
+- `adaptiveCheckout` (`registerReplay` / provider option, set by the browser launch unless the interval is pinned): `{ maxEveryNms, costFactor = 300 }`. The next snapshot is due `clamp(measured snapshot ms x costFactor, checkoutEveryNms, maxEveryNms)` after the last, so a page with a ~200 ms snapshot checks out every 60 s instead of 30 s while a small page keeps `checkoutEveryNms`. Trade-off: a longer interval means a longer replay prefix after eviction (up to window + interval).
 - `canvas`: opt-in canvas recording, see `@bugsee/replay-canvas`.
 
 Replay needs a DOM. During server rendering nothing is recorded, whatever the option says.
