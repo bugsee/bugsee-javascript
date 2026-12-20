@@ -44,7 +44,7 @@ const password = {
   tagName: 'INPUT',
   type: 'password',
   id: 'card-number',
-  className: 'secret',
+  getAttribute: (n: string) => (n === 'class' ? 'secret-class' : null),
   value: 'hunter2',
   closest: () => null,
 };
@@ -53,7 +53,12 @@ const hiddenSubtree = {
   id: 'account-balance',
   closest: (selector: string) => (selector === '[data-bugsee-hidden]' ? {} : null),
 };
-const plain = { tagName: 'IMG', id: 'hero', closest: () => null };
+const plain = {
+  tagName: 'IMG',
+  id: 'hero',
+  getAttribute: (n: string) => (n === 'class' ? 'big' : null),
+  closest: () => null,
+};
 
 describe('LCP / CLS attribution masking (real describer)', () => {
   it('describes a sensitive input LCP element by its tag only, never its id or value', () => {
@@ -77,6 +82,7 @@ describe('LCP / CLS attribution masking (real describer)', () => {
     expect(label).toBe('input');
     expect(serialized).not.toContain('card-number');
     expect(serialized).not.toContain('hunter2');
+    expect(serialized).not.toContain('secret-class');
   });
 
   it('masks an element under a [data-bugsee-hidden] subtree, but names a plain one by selector', () => {
@@ -93,7 +99,7 @@ describe('LCP / CLS attribution masking (real describer)', () => {
       return label;
     };
     expect(run(hiddenSubtree)).toBe('div');
-    expect(run(plain)).toBe('img#hero');
+    expect(run(plain)).toBe('img#hero.big');
   });
 
   it('masks shifted sensitive nodes in CLS sources', () => {
@@ -125,6 +131,6 @@ describe('LCP / CLS attribution masking (real describer)', () => {
       },
     ]);
     hide();
-    expect(sources).toEqual(['input', 'img#hero']);
+    expect(sources).toEqual(['input', 'img#hero.big']);
   });
 });
