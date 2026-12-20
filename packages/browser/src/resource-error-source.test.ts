@@ -753,14 +753,44 @@ describe('resource error source: web fonts (#505)', () => {
     ]);
   });
 
-  it('no address while another face is still loading (its failed entry may belong to that face), and a throwing set costs nothing', () => {
+  it('no address while another face is still loading (its failed entry may belong to that face), whichever position it has', () => {
     const e = entry('https://f.test/a.woff2');
     const loading = fontSetup({ entries: [e], faces: [{ family: 'Other', status: 'loading' }] });
     loading.fire([face]);
     expect(loading.events[1]?.[1].url).toBe('font-face:Inter');
+    const first = fontSetup({
+      entries: [e],
+      faces: [
+        { family: 'A', status: 'loading' },
+        { family: 'B', status: 'loaded' },
+      ],
+    });
+    first.fire([face]);
+    expect(first.events[1]?.[1].url).toBe('font-face:Inter');
     const idle = fontSetup({ entries: [e], faces: [{ family: 'Other', status: 'loaded' }] });
     idle.fire([face]);
     expect(idle.events[1]?.[1].url).toBe('https://f.test/a.woff2');
+  });
+
+  it('a font set whose forEach throws costs nothing in the live handler', () => {
+    const listeners: Array<(e: Event) => void> = [];
+    const env = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      fonts: {
+        addEventListener: (_t: string, l: (e: Event) => void) => listeners.push(l),
+        removeEventListener: () => undefined,
+        forEach: () => {
+          throw new Error('x');
+        },
+      },
+    } as unknown as ResourceErrorEnv;
+    const events: NetworkEvent[] = [];
+    createResourceErrorSource(env).onAny((_s, e) => events.push(e));
+    expect(() =>
+      listeners[0]?.({ fontfaces: [{ family: 'F' }], isTrusted: true } as unknown as Event),
+    ).not.toThrow();
+    expect(events).toEqual([]);
   });
 
   it('treats 400 as a failure and 399 as not', () => {
