@@ -83,7 +83,7 @@ const MAX_PER_RATE_WINDOW = 20;
 const RATE_WINDOW_MS = 10_000;
 
 /**
- * A deduper over a wall clock: a key repeats only after `windowMs` (default 1 s) since it was last reported, and no more
+ * A deduper over a monotonic clock: a key repeats only after `windowMs` (default 1 s) since it was last reported, and no more
  * than 20 violations pass per 10 s overall (a blocked script that retries with a cache-busting URL makes a new key each
  * time and must not flood the shared breadcrumb buffer). A rate-limited violation counts as seen.
  */
@@ -129,8 +129,8 @@ export interface CspViolationEnv {
   target?: CspEventTarget;
 }
 
-/** Extension schemes (Chrome / Firefox / Safari): the extension id would also reveal what the user has installed. */
-const EXTENSION_URL = /^(?:chrome|moz|safari-web|ms-browser)-extension:/i;
+/** Extension schemes (Chrome / Firefox / Safari; Chromium and Firefox report a bare `chrome-extension` for the blocked URL): the extension id would also reveal what the user has installed. */
+const EXTENSION_URL = /^(?:chrome|moz|safari-web|ms-browser)-extension(?::|$)/i;
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 /** A page script can dispatch its own (untrusted) event: a directive name is short, so clip anything longer. */
 const MAX_DIRECTIVE = 64;

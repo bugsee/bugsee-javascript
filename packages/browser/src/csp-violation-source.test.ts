@@ -153,18 +153,36 @@ describe('createCspViolationSource', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it("ignores a browser extension's own violation (blocked target or source)", () => {
+  it("ignores a browser extension's own violation: full URLs and the bare scheme browsers report", () => {
     const target = fakeTarget();
     const { seen } = collect(target);
-    target.emit('securitypolicyviolation', {
-      ...EVENT,
-      blockedURI: 'chrome-extension://abcdef/x.js',
-    });
+    const blocked = [
+      'chrome-extension://abcdef/x.js',
+      'chrome-extension',
+      'moz-extension',
+      'safari-web-extension://id/x.png',
+      'ms-browser-extension://id/y',
+      'CHROME-EXTENSION://ABC/x',
+    ];
+    for (const blockedURI of blocked) {
+      target.emit('securitypolicyviolation', { ...EVENT, blockedURI });
+    }
     target.emit('securitypolicyviolation', {
       ...EVENT,
       sourceFile: 'moz-extension://uuid/inject.js',
     });
     expect(seen).toStrictEqual([]);
+    // Look-alikes are the app's.
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      blockedURI: 'https://chrome-extension.example.com/x',
+    });
+    target.emit('securitypolicyviolation', { ...EVENT, blockedURI: 'chrome-extensions' });
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      blockedURI: 'https://example.com/a/chrome-extension',
+    });
+    expect(seen).toHaveLength(3);
   });
 
   it('never reads the sample getter', () => {
