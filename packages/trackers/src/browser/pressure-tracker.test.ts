@@ -30,15 +30,40 @@ const rec = (state: unknown, source: unknown = 'cpu'): PressureRecordLike => ({
 });
 const flush = (): Promise<void> => Promise.resolve().then(() => Promise.resolve());
 
+const mkTarget = () => {
+  const l = new Map<string, Set<() => void>>();
+  return {
+    addEventListener: (t: string, f: () => void) => {
+      const set = l.get(t) ?? new Set<() => void>();
+      set.add(f);
+      l.set(t, set);
+    },
+    removeEventListener: (t: string, f: () => void) => void l.get(t)?.delete(f),
+    fire: (t: string) =>
+      l.get(t)?.forEach((f) => {
+        f();
+      }),
+    count: () => [...l.values()].reduce((n, set) => n + set.size, 0),
+  };
+};
+
+const liveDoc = () => ({
+  ...mkTarget(),
+  visibilityState: 'visible',
+  hasFocus: (): boolean => true,
+});
+
 describe('PressureTracker', () => {
   it('does nothing at construction and nothing without a PressureObserver', () => {
     const { Ctor, instances } = mkObserverClass();
     new PressureTracker({ PressureObserver: Ctor });
     expect(instances).toHaveLength(0);
     const onError = vi.fn();
-    const t = new PressureTracker({}, onError);
+    const win = mkTarget();
+    const t = new PressureTracker({ window: win }, onError);
     const seen: string[] = [];
     const off = t.on('state', (e) => seen.push(e.state));
+    expect(win.count()).toBe(0); // no observer, so nothing to keep fresh: no listeners either
     off();
     expect(seen).toEqual([]);
     expect(onError).not.toHaveBeenCalled();
@@ -322,29 +347,6 @@ describe('PressureTracker.currentLive', () => {
     expect(t.currentLive()).toBe('nominal');
   });
 
-  const mkTarget = () => {
-    const l = new Map<string, Set<() => void>>();
-    return {
-      addEventListener: (t: string, f: () => void) => {
-        const set = l.get(t) ?? new Set<() => void>();
-        set.add(f);
-        l.set(t, set);
-      },
-      removeEventListener: (t: string, f: () => void) => void l.get(t)?.delete(f),
-      fire: (t: string) =>
-        l.get(t)?.forEach((f) => {
-          f();
-        }),
-      count: () => [...l.values()].reduce((n, set) => n + set.size, 0),
-    };
-  };
-
-  const liveDoc = () => ({
-    ...mkTarget(),
-    visibilityState: 'visible',
-    hasFocus: (): boolean => true,
-  });
-
   it('a blur makes the state outdated until the next record', () => {
     const win = mkTarget();
     const { Ctor, instances } = mkObserverClass();
@@ -468,6 +470,19 @@ describe('PressureTracker.currentLive', () => {
     expect(win1.count()).toBe(0);
     expect(win2.count()).toBe(2);
     expect(doc.count()).toBe(1);
+  });
+
+  it('a running tracker follows a rebound document alone', () => {
+    const win = mkTarget();
+    const doc1 = liveDoc();
+    const { Ctor } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win, document: doc1 });
+    t.on('state', () => {});
+    const doc2 = liveDoc();
+    t.rebind({ document: doc2 });
+    expect(doc1.count()).toBe(0);
+    expect(doc2.count()).toBe(1);
+    expect(win.count()).toBe(2);
   });
 
   it('rebinding a STOPPED tracker attaches nothing, and the next run leaves nothing behind', () => {
