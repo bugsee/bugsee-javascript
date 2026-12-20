@@ -104,7 +104,9 @@ const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR}`;
  *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
 export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
   try {
-    if (describeTarget(node, mask).masked === true) return true;
+    const desc = describeTarget(node, mask);
+    // Not an element at all (no tag) cannot be shown to be unmasked → fail closed too.
+    if (desc.masked === true || desc.tag === undefined) return true;
     // Replay's namespaced opt-in markers: an element the app marked to be blocked / masked in the recording
     // must not have its identifying data (an image URL) uploaded either.
     const el = node as { closest?: (selector: string) => unknown } | null | undefined;

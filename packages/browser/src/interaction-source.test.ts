@@ -487,6 +487,11 @@ describe('isMaskedTarget', () => {
     expect(isMaskedTarget(el)).toBe(false);
   });
 
+  it('fails CLOSED for a non-element (no tag): masking cannot be established', () => {
+    expect(isMaskedTarget(null)).toBe(true);
+    expect(isMaskedTarget({})).toBe(true);
+  });
+
   it('fails CLOSED: a throwing describer (invalid mask selector) reads as masked', () => {
     expect(
       isMaskedTarget({
