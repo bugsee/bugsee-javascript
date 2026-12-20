@@ -33,6 +33,8 @@ describe('@bugsee/util public surface', () => {
       'jsonSafeStringify',
       'sha256Hex',
       'utf8ByteLength',
+      'aggregateInteractionTiming',
+      'computeInteractionSubParts',
     ];
     const surface = util as Record<string, unknown>;
     for (const name of expected) {

@@ -123,7 +123,16 @@ describe('collectPageLoadVitals', () => {
     ]);
     emit(
       'event',
-      [entry({ entryType: 'event', startTime: 0, duration: 90, interactionId: 1 })],
+      [
+        entry({
+          entryType: 'event',
+          startTime: 0,
+          duration: 90,
+          interactionId: 1,
+          processingStart: 10,
+          processingEnd: 70,
+        }),
+      ],
       40,
     );
     expect(store.size()).toBe(0); // nothing buffered until the page is hidden
@@ -141,6 +150,9 @@ describe('collectPageLoadVitals', () => {
       'web_vital.cls.value': 0.05,
       'web_vital.inp.value': 90,
       'web_vital.inp.rating': 'good',
+      'web_vital.inp.input_delay': 10,
+      'web_vital.inp.processing_duration': 60,
+      'web_vital.inp.presentation_delay': 20,
       // navigation-timing breakdown collected at finalize
       'nav.dns_ms': 20,
       'nav.connect_ms': 50,
@@ -248,6 +260,123 @@ describe('collectPageLoadVitals', () => {
         'web_vital.cls.largest_shift_value',
       );
     });
+  });
+
+  it('omits the INP sub-part attributes when the entry has no processing timestamps', () => {
+    const { Ctor, emit } = fakeObservers();
+    const win = fakeTarget();
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: fakeTarget({ visibilityState: 'visible' }) as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+    collectPageLoadVitals(env, api, { name: '/p' });
+    emit(
+      'event',
+      [entry({ entryType: 'event', startTime: 0, duration: 90, interactionId: 1 })],
+      40,
+    );
+    win.emit('pagehide');
+    const attrs = store.drain()[0]?.attributes ?? {};
+    expect(attrs['web_vital.inp.value']).toBe(90);
+    for (const part of ['input_delay', 'processing_duration', 'presentation_delay']) {
+      expect(attrs[`web_vital.inp.${part}`]).toBeUndefined();
+    }
+  });
+
+  it('INP sub-parts aggregate ALL entries of the winning interaction (pointerdown + click)', () => {
+    const { Ctor, emit } = fakeObservers();
+    const win = fakeTarget();
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: fakeTarget({ visibilityState: 'visible' }) as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+    collectPageLoadVitals(env, api, { name: '/p' });
+    emit(
+      'event',
+      [
+        entry({
+          entryType: 'event',
+          startTime: 100,
+          duration: 150,
+          interactionId: 1,
+          processingStart: 110,
+          processingEnd: 120,
+        }),
+        entry({
+          entryType: 'event',
+          startTime: 140,
+          duration: 110,
+          interactionId: 1,
+          processingStart: 150,
+          processingEnd: 230,
+        }),
+      ],
+      40,
+    );
+    win.emit('pagehide');
+    const attrs = store.drain()[0]?.attributes ?? {};
+    expect(attrs['web_vital.inp.input_delay']).toBe(10);
+    expect(attrs['web_vital.inp.processing_duration']).toBe(120);
+    expect(attrs['web_vital.inp.presentation_delay']).toBe(20);
+  });
+
+  it('a later INP report without processing timestamps clears the earlier split (no stale attributes)', () => {
+    const { Ctor, emit } = fakeObservers();
+    const win = fakeTarget();
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: fakeTarget({ visibilityState: 'visible' }) as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+    let txn: { getAttributes(): Record<string, unknown> } | undefined;
+    const start = api.startTransaction.bind(api);
+    api.startTransaction = ((o: never) => {
+      const t = start(o);
+      txn = t;
+      return t;
+    }) as never;
+    collectPageLoadVitals(env, api, { name: '/p' });
+    emit(
+      'event',
+      [
+        entry({
+          entryType: 'event',
+          startTime: 0,
+          duration: 90,
+          interactionId: 1,
+          processingStart: 10,
+          processingEnd: 70,
+        }),
+      ],
+      40,
+    );
+    win.emit('pagehide'); // first report: INP 90 with its split
+    expect(txn?.getAttributes()['web_vital.inp.input_delay']).toBe(10);
+    emit(
+      'event',
+      [entry({ entryType: 'event', startTime: 500, duration: 300, interactionId: 2 })],
+      40,
+    );
+    win.emit('pagehide'); // second report: a worse interaction with NO timestamps
+    const attrs = txn?.getAttributes() ?? {};
+    expect(attrs['web_vital.inp.value']).toBe(300);
+    expect(attrs['web_vital.inp.input_delay']).toBeUndefined();
+    expect(attrs['web_vital.inp.processing_duration']).toBeUndefined();
+    expect(attrs['web_vital.inp.presentation_delay']).toBeUndefined();
   });
 
   it('navigation timing: emits nav.<phase>_ms durations + milestones, skipping zero/missing phases', () => {

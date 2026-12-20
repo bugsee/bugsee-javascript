@@ -81,6 +81,22 @@ describe('onINP', () => {
     expect(inp()).toBe(120);
   });
 
+  it('exposes the winning interaction entries (incl. processing timestamps) on the metric', () => {
+    const { find, win, seen } = setup(1);
+    const withTiming = {
+      name: 'click',
+      entryType: 'event',
+      startTime: 100,
+      duration: 120,
+      processingStart: 130,
+      processingEnd: 190,
+      interactionId: 3,
+    } as never;
+    find('event', 40)?.emit([withTiming]);
+    win.emit('pagehide');
+    expect(seen.at(-1)?.entries).toEqual([withTiming]);
+  });
+
   it('does not double-report when the page hides twice (bindReporter delta-dedup)', () => {
     const { find, win, seen } = setup(1);
     find('event', 40)?.emit([ev(1, 120)]);
