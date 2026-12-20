@@ -630,9 +630,9 @@ describe('write-queue back-pressure', () => {
     }
     s.release();
     await b.flush?.();
-    const landed = (await s.inner.readPrefix(dataPrefixFor(2, 0))).map(
-      ([, v]) => (JSON.parse(new TextDecoder().decode(v)) as { s: string }).s,
-    );
+    // A SECOND backend over the same medium: it has no in-memory copies, so this is what physically landed.
+    const reader = createIdbChunkBackend(s.inner, { generation: 2, cleanOtherGenerations: false });
+    const landed = await collect(reader.snapshot([{ ref: ref(2, 0), count: 40 }]));
     expect(landed).toContain('entry-39'); // the last thing before the crash survived
     expect(landed).not.toContain('entry-0'); // the oldest was the one given up
   });
@@ -750,6 +750,389 @@ describe('write-queue back-pressure', () => {
     b.appendEntry(ref(8, 0), rec('a-record-far-larger-than-the-byte-bound'));
     await b.flush?.();
     expect(await store.readPrefix(dataPrefixFor(8, 0))).toHaveLength(1);
+  });
+
+  describe('an oversized entry (larger than maxPendingBytes)', () => {
+    const big = (tag: string, size: number): string => `${tag}:${'x'.repeat(size)}`;
+    const landedKeys = async (store: AsyncKeyedStore, gen: number): Promise<string[]> =>
+      (await store.readPrefix(dataPrefixFor(gen, 0))).map(([key]) => key);
+
+    it('does NOT evict the writes queued ahead of it (the snapshot a batch depends on)', async () => {
+      const s = stalledStore();
+      const onError = vi.fn();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 20,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 50_000,
+        onError,
+      });
+      b.openPart(ref(20, 0), 1000);
+      for (let i = 0; i < 6; i += 1) {
+        b.appendEntry(ref(20, 0), rec(big(`small-${i}`, 5_000))); // 30 KB queued, under the cap
+      }
+      b.appendEntry(ref(20, 0), rec(big('batch', 60_000))); // alone exceeds the 50 KB cap
+      s.release();
+      await b.flush?.();
+      expect(await landedKeys(s.inner, 20)).toHaveLength(7);
+      expect(onError).not.toHaveBeenCalled(); // nothing was shed, so nothing is reported
+    });
+
+    it('is NOT evicted by the next ordinary append (it stays until it lands)', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 21,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 50_000,
+      });
+      b.openPart(ref(21, 0), 1000);
+      b.appendEntry(ref(21, 0), rec(big('batch', 60_000)));
+      for (let i = 0; i < 20; i += 1) {
+        b.appendEntry(ref(21, 0), rec(big(`mousemove-${i}`, 5_000))); // 100 KB of small writes
+      }
+      s.release();
+      await b.flush?.();
+      // A second backend over the same medium: only what physically landed (a live snapshot also serves shed writes).
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 21,
+        cleanOtherGenerations: false,
+      });
+      const snap = await collect(reader.snapshot([{ ref: ref(21, 0), count: 22 }]));
+      expect(snap.some((r) => r.startsWith('batch:'))).toBe(true);
+      // The ordinary writes are still bounded by the cap: the OLDEST of them were the ones given up.
+      expect(snap.some((r) => r.startsWith('mousemove-19:'))).toBe(true);
+      expect(snap.some((r) => r.startsWith('mousemove-0:'))).toBe(false);
+    });
+
+    it('keeps the ordinary writes queued AHEAD of it (the snapshot) while newer ordinary writes are shed', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 30,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+      });
+      b.openPart(ref(30, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(30, 0), rec(big('snapshot', 600))); // ordinary, 0.6 KB: the batch's base
+      b.appendEntry(ref(30, 0), rec(big('batch', 1_500))); // oversized
+      for (let i = 0; i < 20; i += 1) {
+        b.appendEntry(ref(30, 0), rec(big(`later-${i}`, 300))); // far over the remaining headroom
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 30,
+        cleanOtherGenerations: false,
+      });
+      const landed = (await collect(reader.snapshot([{ ref: ref(30, 0), count: 22 }]))).map((r) =>
+        r.slice(0, r.indexOf(':')),
+      );
+      expect(landed.slice(0, 2)).toEqual(['snapshot', 'batch']);
+      expect(landed).toContain('later-19');
+      expect(landed).not.toContain('later-0'); // the newer ordinary writes stay bounded
+    });
+
+    it('does not shed the chunk delete queued after an oversized write (the part must stay retired)', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 32,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+      });
+      b.openPart(ref(32, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(32, 0), rec(big('batch', 1_500))); // oversized put
+      b.removePart(ref(32, 0)); // 0-byte prefix deletes queued after it
+      for (let i = 0; i < 20; i += 1) {
+        b.appendEntry(ref(32, 1), rec(big(`later-${i}`, 300))); // trips the ordinary cap repeatedly
+      }
+      s.release();
+      await b.flush?.();
+      expect(await landedKeys(s.inner, 32)).toEqual([]); // the put landed, then the delete retired it
+    });
+
+    it('the protected base is itself bounded: displacing oversized writes cannot ratchet ordinary memory upward', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 33,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+        maxOversizedPendingBytes: 1_500, // each oversized write displaces the previous one
+      });
+      b.openPart(ref(33, 0), 1000); // in flight (stalled)
+      for (let i = 0; i < 30; i += 1) {
+        b.appendEntry(ref(33, 0), rec(big(`base-${i}`, 400)));
+        b.appendEntry(ref(33, 0), rec(big(`over-${i}`, 1_200)));
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 33,
+        cleanOtherGenerations: false,
+      });
+      const landed = await collect(reader.snapshot([{ ref: ref(33, 0), count: 60 }]));
+      const ordinaryBytes = landed
+        .filter((r) => r.startsWith('base-'))
+        .reduce((sum, r) => sum + r.length, 0);
+      expect(ordinaryBytes).toBeLessThanOrEqual(2_000); // 2 x maxPendingBytes, not 30 x 400
+      expect(landed.some((r) => r.startsWith('over-29:'))).toBe(true);
+      expect(landed.some((r) => r.startsWith('base-29:'))).toBe(true);
+    });
+
+    it('the depth cap sheds the oldest ordinary data queued after an oversized write, keeping its base', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 34,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+        maxPendingWrites: 4,
+      });
+      b.openPart(ref(34, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(34, 0), rec(big('base', 100)));
+      b.appendEntry(ref(34, 0), rec(big('over', 1_500)));
+      for (let i = 0; i < 6; i += 1) {
+        b.appendEntry(ref(34, 0), rec(`n-${i}`)); // newer ordinary data goes first, then the cap is met
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 34,
+        cleanOtherGenerations: false,
+      });
+      const landed = (await collect(reader.snapshot([{ ref: ref(34, 0), count: 8 }]))).map((r) =>
+        r.slice(0, r.indexOf(':') < 0 ? undefined : r.indexOf(':')),
+      );
+      expect(landed.slice(0, 2)).toEqual(['base', 'over']);
+      expect(landed).toHaveLength(4);
+      expect(landed.slice(2)).toEqual(['n-4', 'n-5']); // the OLDEST newer writes went, not the newest
+    });
+
+    it('bounds the oversized entries themselves: the oldest is given up, and that is reported', async () => {
+      const s = stalledStore();
+      const onError = vi.fn();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 22,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 10_000,
+        maxOversizedPendingBytes: 100_000,
+        onError,
+      });
+      b.openPart(ref(22, 0), 1000);
+      // (the openPart meta write is the one the drain has taken and the stalled store holds)
+      for (let i = 0; i < 5; i += 1) {
+        b.appendEntry(ref(22, 0), rec(big(`over-${i}`, 40_000))); // 5 x 40 KB > 100 KB allowed
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 22,
+        cleanOtherGenerations: false,
+      });
+      const landed = await collect(reader.snapshot([{ ref: ref(22, 0), count: 5 }]));
+      // the two NEWEST oversized writes (80 KB <= 100 KB) survive; the three oldest were given up
+      expect(landed.map((r) => r.slice(0, r.indexOf(':')))).toEqual(['over-3', 'over-4']);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect((onError.mock.calls[0]?.[0] as Error).message).toContain('dropped 3 capture write(s)');
+    });
+
+    it('defaults the oversized bound to 4 x maxPendingBytes', async () => {
+      const s = stalledStore();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 28,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+      });
+      b.openPart(ref(28, 0), 1000);
+      for (let i = 0; i < 5; i += 1) {
+        b.appendEntry(ref(28, 0), rec(big(`o-${i}`, 1_500))); // 5 x 1.5 KB; 4 KB allowed -> two fit
+      }
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 28,
+        cleanOtherGenerations: false,
+      });
+      const landed = await collect(reader.snapshot([{ ref: ref(28, 0), count: 5 }]));
+      expect(landed.map((r) => r.slice(0, r.indexOf(':')))).toEqual(['o-3', 'o-4']);
+    });
+
+    it('the depth cap sheds ordinary writes before oversized ones, and oversized ones only as a last resort', async () => {
+      const s = stalledStore();
+      const onError = vi.fn();
+      const b = createIdbChunkBackend(s.store, {
+        generation: 23,
+        cleanOtherGenerations: false,
+        maxPendingBytes: 1_000,
+        maxOversizedPendingBytes: 10_000_000,
+        maxPendingWrites: 4,
+        onError,
+      });
+      b.openPart(ref(23, 0), 1000); // in flight (stalled)
+      b.appendEntry(ref(23, 0), rec(big('big-a', 2_000)));
+      for (let i = 0; i < 3; i += 1) {
+        b.appendEntry(ref(23, 0), rec(`small-${i}`));
+      }
+      b.appendEntry(ref(23, 0), rec(big('big-b', 2_000))); // depth cap: a small one goes, not big-a
+      for (let i = 3; i < 5; i += 1) {
+        b.appendEntry(ref(23, 0), rec(`small-${i}`));
+      }
+      b.appendEntry(ref(23, 0), rec(big('big-c', 2_000)));
+      b.appendEntry(ref(23, 0), rec(big('big-d', 2_000)));
+      b.appendEntry(ref(23, 0), rec(big('big-e', 2_000))); // only oversized left to shed: the oldest goes
+      s.release();
+      await b.flush?.();
+      const reader = createIdbChunkBackend(s.inner, {
+        generation: 23,
+        cleanOtherGenerations: false,
+      });
+      const landed = await collect(reader.snapshot([{ ref: ref(23, 0), count: 10 }]));
+      expect(landed.map((r) => r.slice(0, r.indexOf(':')))).toEqual([
+        'big-b',
+        'big-c',
+        'big-d',
+        'big-e',
+      ]);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect((onError.mock.calls[0]?.[0] as Error).message).toContain('dropped 6 capture write(s)');
+    });
+  });
+
+  describe('record framing', () => {
+    const rawData = async (store: AsyncKeyedStore, gen: number): Promise<Uint8Array[]> =>
+      (await store.readPrefix(dataPrefixFor(gen, 0))).map(([, v]) => v);
+
+    it('does not re-escape the serialized payload (one stringify, no +16 % growth)', async () => {
+      const store = keyed();
+      const b = createIdbChunkBackend(store, { generation: 24, cleanOtherGenerations: false });
+      b.openPart(ref(24, 0), 1000);
+      const serialized = JSON.stringify({ a: 'quote " and \\ backslash', n: [1, 2, 3] });
+      const size = b.appendEntry(ref(24, 0), rec(serialized, 'replay', 77));
+      await b.flush?.();
+      const [raw] = await rawData(store, 24);
+      expect(size).toBe(new TextEncoder().encode(serialized).length);
+      // payload bytes + a small fixed header, NOT the payload re-quoted (which would add 2 + an escape per quote)
+      expect((raw as Uint8Array).length).toBeLessThan(size + 40);
+      expect(new TextDecoder().decode(raw)).toContain(serialized); // verbatim, unescaped
+    });
+
+    it('round-trips type, timestamp and payload incl. BOM, multi-byte, newlines and an empty string', async () => {
+      const store = keyed();
+      const b = createIdbChunkBackend(store, { generation: 25, cleanOtherGenerations: false });
+      b.openPart(ref(25, 0), 1000);
+      const payloads = [
+        '\uFEFFbom',
+        'h\u00e9llo \u4e16\u754c \u{1F600}',
+        'a\nb\r\n"c"',
+        '',
+        '\u0000nul',
+      ];
+      for (const [i, p] of payloads.entries()) {
+        b.appendEntry(ref(25, 0), rec(p, 'network', 500 + i));
+      }
+      await b.flush?.();
+      const b2 = createIdbChunkBackend(store, { generation: 25, cleanOtherGenerations: false });
+      const out: StoredEntry[] = [];
+      for await (const r of b2.snapshot([{ ref: ref(25, 0), count: 5 }]).stream()) {
+        out.push(r);
+      }
+      expect(out.map((r) => r.serialized)).toEqual(payloads);
+      expect(out.map((r) => r.type)).toEqual(payloads.map(() => 'network'));
+      expect(out.map((r) => r.timestamp)).toEqual([500, 501, 502, 503, 504]);
+    });
+
+    it.each([
+      ['native isWellFormed', true],
+      ['regex fallback', false],
+    ])('keeps a lone surrogate from a custom serializer lossless (%s)', async (_name, native) => {
+      const proto = String.prototype as unknown as { isWellFormed?: () => boolean };
+      const original = proto.isWellFormed;
+      if (!native) {
+        proto.isWellFormed = undefined;
+      }
+      try {
+        const store = keyed();
+        const b = createIdbChunkBackend(store, { generation: 31, cleanOtherGenerations: false });
+        b.openPart(ref(31, 0), 1000);
+        const lone = [
+          'a\ud800b',
+          '\udc00',
+          'tail\ud83d',
+          'pair \u{1F600} ok',
+          '\ud83d\ud83d\ude00',
+        ];
+        const sizes = lone.map((value) => b.appendEntry(ref(31, 0), rec(value)));
+        await b.flush?.();
+        const reader = createIdbChunkBackend(store, {
+          generation: 31,
+          cleanOtherGenerations: false,
+        });
+        expect(await collect(reader.snapshot([{ ref: ref(31, 0), count: 5 }]))).toEqual(lone);
+        // the byte count still follows the 3-byte replacement rule for a lone surrogate
+        expect(sizes).toEqual([5, 3, 7, 4 + 1 + 4 + 3, 3 + 4]);
+      } finally {
+        proto.isWellFormed = original;
+      }
+    });
+
+    it('still reads a record written by the previous JSON envelope (data already on disk)', async () => {
+      const store = keyed();
+      const b = createIdbChunkBackend(store, { generation: 26, cleanOtherGenerations: false });
+      b.openPart(ref(26, 0), 1000);
+      await b.flush?.();
+      const legacy = new TextEncoder().encode(
+        JSON.stringify({ t: 9, s: 'old "record"', ty: 'log' }),
+      );
+      await store.put(`${dataPrefixFor(26, 0)}${'0'.repeat(12)}`, legacy);
+      const b2 = createIdbChunkBackend(store, { generation: 26, cleanOtherGenerations: false });
+      const out: StoredEntry[] = [];
+      for await (const r of b2.snapshot([{ ref: ref(26, 0), count: 1 }]).stream()) {
+        out.push(r);
+      }
+      expect(out).toEqual([{ type: 'log', timestamp: 9, serialized: 'old "record"' }]);
+    });
+
+    it('reads a framed record that is a VIEW into a larger buffer (non-zero byteOffset)', async () => {
+      const inner = keyed();
+      const b = createIdbChunkBackend(inner, { generation: 29, cleanOtherGenerations: false });
+      b.openPart(ref(29, 0), 1000);
+      b.appendEntry(ref(29, 0), rec('viewed "payload"', 'log', 42));
+      await b.flush?.();
+      const shifted: AsyncKeyedStore = {
+        ...inner,
+        readPrefix: async (prefix: string) =>
+          (await inner.readPrefix(prefix)).map(([key, bytes]) => {
+            const wide = new Uint8Array(bytes.length + 11).fill(0x7a);
+            wide.set(bytes, 7);
+            return [key, wide.subarray(7, 7 + bytes.length)] as [string, Uint8Array];
+          }),
+      };
+      const reader = createIdbChunkBackend(shifted, {
+        generation: 29,
+        cleanOtherGenerations: false,
+      });
+      const out: StoredEntry[] = [];
+      for await (const r of reader.snapshot([{ ref: ref(29, 0), count: 1 }]).stream()) {
+        out.push(r);
+      }
+      expect(out).toEqual([{ type: 'log', timestamp: 42, serialized: 'viewed "payload"' }]);
+    });
+
+    it('treats a truncated framed record as torn (loses that record only)', async () => {
+      const store = keyed();
+      const b = createIdbChunkBackend(store, { generation: 27, cleanOtherGenerations: false });
+      b.openPart(ref(27, 0), 1000);
+      b.appendEntry(ref(27, 0), rec('good-0'));
+      b.appendEntry(ref(27, 0), rec('torn-1'));
+      b.appendEntry(ref(27, 0), rec('good-2'));
+      await b.flush?.();
+      const keys = (await store.readPrefix('d/')).map(([k]) => k).sort();
+      const [, framed] = (await store.readPrefix(dataPrefixFor(27, 0)))[1] as [string, Uint8Array];
+      for (const cut of [1, 3, 6]) {
+        await store.put(keys[1] as string, framed.slice(0, cut)); // cuts 1 and 3 fall inside the 5-byte prefix, 6 inside the JSON header
+        const b2 = createIdbChunkBackend(store, { generation: 27, cleanOtherGenerations: false });
+        expect(await collect(b2.snapshot([{ ref: ref(27, 0), count: 3 }]))).toEqual([
+          'good-0',
+          'good-2',
+        ]);
+      }
+    });
   });
 
   it('a HEALTHY store still writes every entry — the canary', async () => {

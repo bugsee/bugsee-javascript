@@ -9,6 +9,7 @@ export {
   resolveReplayMaskingOptions,
 } from './masking';
 export {
+  type AdaptiveCheckoutOptions,
   type CanvasRecordConfig,
   createReplayCaptureProvider,
   RECORDER_PERFORMANCE,

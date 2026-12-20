@@ -24,6 +24,9 @@ the replayer-only RP1 to RP3 change nothing in the bundle). 190009 B raw / ~59.8
   separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
   report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
   cost.
+- With `main`'s adaptive checkout cadence (#485): under `sliceSnapshot` the Meta-to-FullSnapshot span it measures is wall
+  time across slices, so it also counts the page's tasks between slices and stretches the cadence more on a busy page,
+  never past `maxEveryNms`. Documented on `AdaptiveCheckoutOptions`; the measure is unchanged.
 - SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:
   - Every attribute now reaches `maskAttributeFn`, URL and `style` attributes already absolute. `href`/`src`/`srcset`/
     `xlink:href`/`style` were already on the allowlist; `background` (on `table`/`td`/`th`) and `data` (on `object`) pass
@@ -95,6 +98,10 @@ sha256 `42de66ee...5c57`, reproduced by two clean builds; record-path `.patch` r
 - Tests: `sliced-recording.integration.test.ts` (real provider + real rrweb in jsdom, budget 0 so every pass and batch
   is sliced: masking and the guard across parts, stream shape, stop and blackout mid-pass); the masking integration
   harness records with `RECORDER_PERFORMANCE`; the replay e2e suites (80 tests, real Chromium) pass.
+
+## 2026-12-18 — replay checkout cadence adapts to snapshot cost (#485)
+
+`@bugsee/replay` provider option `adaptiveCheckout: { maxEveryNms, costFactor = 300 }` (+ injectable `now`): the provider (not rrweb's static `checkoutEveryNms`, which is then not armed) times each snapshot (Meta to captured FullSnapshot) and calls `record.takeFullSnapshot(true)` once `clamp(cost x factor, base, max)` has passed on an incoming event; each recording session starts at the base; without `takeFullSnapshot` on the record fn it falls back to the static interval. Browser launch enables it unless the app pinned `replay.checkoutEveryNms`, with ceiling `max(derived, min(60 s, window))` (default 60 s recording window: 30 s base, 60 s ceiling). Measured (500-row page, 125 s): 5 -> 3 snapshots, 1,056 -> 642 ms of snapshot time; small page unchanged (`docs/testing/replay-capture-benchmark.md`, `bench:replay --cadence`).
 
 ## 2026-12-18 — bundler plugins: the size check runs through `bugsee-cli build size-check` (#438)
 

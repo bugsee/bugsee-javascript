@@ -140,6 +140,25 @@ Reading it:
   table page with 5,000 rows kept: inserting 3,000 rows, one 93 ms task becomes none of 50 ms or more; inserting
   10,000, one 253 ms task becomes a longest of 55 ms (bugsee/rrweb `BUGSEE_PORT.md`, P12).
 
+## Checkout cadence (#485)
+
+```
+pnpm --filter @bugsee/instrumentation-tests bench:replay --cadence [--cadence-seconds 125]
+```
+
+Real-time (default 125 s per cell, so about 9 minutes in all): the provider with the cadence launch derives for the default 60 s window
+(base 30 s, adaptive ceiling 60 s), a page changing one attribute per second, static versus adaptive, on the 500-row page and on a 5-row page.
+Snapshot ms is Meta to FullSnapshot at the sink (serialization, masking, SDK work). Measured 2026-12-18, same machine as above, one run per cell:
+
+| page | cadence | snapshots | gaps s | snapshot ms each | total snapshot ms |
+|---|---|---|---|---|---|
+| large, 53,508 elements | static | 5 | 30.2, 31.1, 31.0, 31.0 | 202, 205, 222, 210, 217 | 1,056 |
+| large, 53,508 elements | adaptive | 3 | 60.3, 58.1 | 211, 190, 241 | 642 |
+| small, 543 elements | static | 5 | 30.0 x4 | 8.9, 3.6, 3.4, 2.6, 2.3 | 20.8 |
+| small, 543 elements | adaptive | 5 | 30.0 x4 | 8.9, 3.2, 3.3, 2.3, 2.3 | 20.0 |
+
+The large page pays 2 fewer ~200 ms tasks per 125 s (-40 % snapshot time); the small page is unchanged.
+
 ## Caveats
 
 - Absolute numbers are machine dependent; the workflow's hosted runners are slower and noisier. There is deliberately no

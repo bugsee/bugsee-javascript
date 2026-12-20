@@ -15,6 +15,7 @@ import { encodeReplay } from './encoder';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
 import { probeRecorderPatches } from './patch-probe';
 import {
+  type AdaptiveCheckoutOptions,
   type CanvasRecordConfig,
   createReplayCaptureProvider,
   type ReplayRecorder,
@@ -40,6 +41,8 @@ export interface ReplayStreamEncoders {
 export interface RegisterReplayOptions extends ReplayMaskingOptions {
   /** Full-snapshot cadence (ms) — bounds the retained ring window. Default 60000. */
   checkoutEveryNms?: number;
+  /** Stretch the cadence for pages whose snapshot is expensive; `checkoutEveryNms` is then the floor. Unset = pinned. */
+  adaptiveCheckout?: AdaptiveCheckoutOptions;
   /** Test/advanced seam: the rrweb record fn. Default the real `@bugsee/rrweb` `record`. */
   record?: ReplayRecordFn;
   /** Opt-in canvas recording (from `@bugsee/replay-canvas`); absent ⇒ DOM-only replay (unchanged). */
@@ -93,6 +96,9 @@ export function registerReplay(
     masking: resolveReplayMaskingOptions(options, { onError: options.onError }),
     ...(options.checkoutEveryNms !== undefined
       ? { checkoutEveryNms: options.checkoutEveryNms }
+      : {}),
+    ...(options.adaptiveCheckout !== undefined
+      ? { adaptiveCheckout: options.adaptiveCheckout }
       : {}),
     ...(options.canvas !== undefined ? { canvas: options.canvas } : {}),
     ...(options.blackout !== undefined ? { blackout: options.blackout } : {}),

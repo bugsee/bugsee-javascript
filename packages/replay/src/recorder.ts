@@ -9,6 +9,7 @@
 import { type BlackoutGate, type CaptureProvider, CaptureProviderBase } from '@bugsee/core';
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import type { eventWithTime, listenerHandler, recordOptions } from '@bugsee/rrweb';
+import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import { createIframeGuard } from './iframe-guard';
 import type { ResolvedReplayMasking } from './masking';
 import { scrubEventUrls } from './url-attributes';
@@ -21,7 +22,28 @@ export type ReplayRecordFn = ((
   options: recordOptions<eventWithTime>,
 ) => listenerHandler | undefined) & {
   flush?: () => void;
+  /** rrweb's static full-snapshot trigger; used for the adaptive checkout cadence when present. */
+  takeFullSnapshot?: (isCheckout?: boolean) => void;
 };
+
+/**
+ * Adaptive checkout cadence: the next full snapshot is due `clamp(cost x costFactor, checkoutEveryNms, maxEveryNms)`
+ * after the last one, where `cost` is the measured main-thread time of that snapshot (rrweb's Meta to the end of
+ * capturing the FullSnapshot, i.e. serialization + masking + the SDK's own work). A small DOM (cost x factor below the
+ * base) keeps exactly the base cadence; a very large one is stretched up to the ceiling. Trade-off: a longer interval
+ * means a longer replay prefix after the ring evicts (up to window + interval). With the fork's `sliceSnapshot` (on in
+ * `RECORDER_PERFORMANCE`) the snapshot spans several tasks, so the measured span is wall time: it also counts the page's own
+ * tasks between slices and overstates the cost on a busy page. The ceiling bounds the effect (at most `maxEveryNms`).
+ */
+export interface AdaptiveCheckoutOptions {
+  /** Ceiling of the stretched interval, ms. A value below the base is ignored (the base is the floor). */
+  maxEveryNms: number;
+  /** Snapshot cost multiplier. Default 300 (a snapshot may cost at most ~0.33 % of the time between snapshots). */
+  costFactor?: number;
+}
+
+/** Default `AdaptiveCheckoutOptions.costFactor`. */
+export const DEFAULT_CHECKOUT_COST_FACTOR = 300;
 
 /**
  * Opt-in canvas-recording options, produced by `@bugsee/replay-canvas` and spread into the rrweb
@@ -97,6 +119,14 @@ export interface ReplayCaptureProviderOptions {
   masking: ResolvedReplayMasking;
   /** Full-snapshot cadence (ms) — bounds the retained ring window to one interval. Default 60000. */
   checkoutEveryNms?: number;
+  /**
+   * Stretch the cadence for pages whose snapshot is expensive (see `AdaptiveCheckoutOptions`). `checkoutEveryNms` is then the
+   * floor. Ignored (rrweb keeps the static `checkoutEveryNms`) when the record function cannot take a snapshot itself. Leave it
+   * unset to pin the cadence.
+   */
+  adaptiveCheckout?: AdaptiveCheckoutOptions;
+  /** Monotonic clock in ms for the snapshot cost (default `performance.now()`, else `Date.now()`). */
+  now?: () => number;
   /** Opt-in canvas recording (from `@bugsee/replay-canvas`); `undefined` ⇒ DOM-only (unchanged). */
   canvas?: CanvasRecordConfig;
   /** The recorder's performance options. Default `RECORDER_PERFORMANCE`; `false` turns them all off (benchmark baseline). */
@@ -178,11 +208,23 @@ const CUSTOM_EVENT_TYPE = 5;
  */
 export const BLACKOUT_MARKER_TAG = 'bugsee.blackout';
 
+/** Monotonic ms where the host has it. */
+function defaultNow(): number {
+  const perf = (globalThis as unknown as { performance?: { now(): number } }).performance;
+  return perf !== undefined ? perf.now() : Date.now();
+}
+
 class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorder {
   readonly name = 'replay';
   readonly #record: ReplayRecordFn;
   readonly #masking: ResolvedReplayMasking;
   readonly #checkoutEveryNms: number;
+  readonly #adaptive: AdaptiveCheckoutOptions | undefined;
+  readonly #now: () => number;
+  // Adaptive cadence state of the CURRENT recording session (reset by `#begin`).
+  #interval = 0;
+  #baseAt: number | undefined;
+  #snapshotStart: number | undefined;
   readonly #canvas: CanvasRecordConfig | undefined;
   readonly #performance: RecorderPerformance | undefined;
   readonly #blackout: BlackoutGate | undefined;
@@ -213,6 +255,8 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
     this.#record = options.record;
     this.#masking = options.masking;
     this.#checkoutEveryNms = options.checkoutEveryNms ?? 60_000;
+    this.#adaptive = options.adaptiveCheckout;
+    this.#now = options.now ?? defaultNow;
     this.#canvas = options.canvas;
     this.#performance =
       options.performance === false ? undefined : (options.performance ?? RECORDER_PERFORMANCE);
@@ -278,6 +322,20 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
 
   #begin(): void {
     const session = this.#session;
+    // Adaptive only when the record fn can snapshot on request; rrweb's own (static) checkout is then not armed.
+    // Invalid numbers (NaN would make every event take a snapshot) fall back to rrweb's own static interval.
+    const adaptive =
+      this.#adaptive !== undefined &&
+      typeof this.#record.takeFullSnapshot === 'function' &&
+      NumberIsFinite(this.#adaptive.maxEveryNms) &&
+      NumberIsFinite(this.#adaptive.costFactor ?? DEFAULT_CHECKOUT_COST_FACTOR) &&
+      NumberIsFinite(this.#checkoutEveryNms) &&
+      this.#checkoutEveryNms > 0
+        ? this.#adaptive
+        : undefined;
+    this.#interval = this.#checkoutEveryNms;
+    this.#baseAt = undefined;
+    this.#snapshotStart = undefined;
     // One guard per recording session (rrweb ids are only meaningful within one): blocked-iframe content the
     // recorder should never have emitted is removed before capture (see iframe-guard.ts).
     const guard = createIframeGuard({
@@ -298,7 +356,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       // Opt-in canvas options (recordCanvas / sampling.canvas / dataURLOptions); nothing when DOM-only.
       ...this.#canvasForThisStart(),
       ...this.#performance,
-      checkoutEveryNms: this.#checkoutEveryNms,
+      ...(adaptive === undefined ? { checkoutEveryNms: this.#checkoutEveryNms } : {}),
       // Cross-origin iframes are never recorded (privacy). Same-origin iframes are blocked via the masking
       // blockSelector: the recorder serializes a blocked iframe as a placeholder and never enters its document
       // (the Bugsee rrweb fork, `bugsee-port-2.2.0-iframe-block`), and the guard above removes anything of a
@@ -316,6 +374,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             this.#opened();
           }
           if (safe !== undefined && session === this.#session && !this.#blackedOut) {
+            if (adaptive !== undefined && safe.type === 4) {
+              this.#snapshotStart = this.#now();
+            }
             // rrweb's FullSnapshot (type 2) completes every self-contained base (Meta + FullSnapshot, emitted
             // together at the start, at each checkout and for a mutation storm; with `sliceSnapshot` in a later task
             // than the one that asked, and nothing else in between): flag it so the store keeps the newest base at
@@ -337,6 +398,9 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
             if (safe.type === 2) this.#opened();
+            if (adaptive !== undefined) {
+              this.#adapt(adaptive, safe);
+            }
           }
         }
       },
@@ -363,6 +427,52 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
         if (!ran) this.#cancelProbe = cancel;
       } catch {
         this.#probePatches = undefined; // best effort, tried no more: the patches' frames simply stay as they were
+      }
+    }
+  }
+
+  /** After an event was captured: re-measure on a FullSnapshot, or start the next one once the interval has passed. */
+  #adapt(adaptive: AdaptiveCheckoutOptions, event: eventWithTime): void {
+    const { type, timestamp } = event;
+    if (type === 2) {
+      if (this.#snapshotStart !== undefined) {
+        const cost = this.#now() - this.#snapshotStart;
+        this.#interval = MathMin(
+          MathMax(
+            cost * (adaptive.costFactor ?? DEFAULT_CHECKOUT_COST_FACTOR),
+            this.#checkoutEveryNms,
+          ),
+          MathMax(adaptive.maxEveryNms, this.#checkoutEveryNms),
+        );
+        this.#snapshotStart = undefined;
+      }
+      this.#baseAt = timestamp;
+      return;
+    }
+    // Only incremental events can start one, as in rrweb's own check, and not an iframe attach (rrweb skips those too).
+    const data = (event as { data?: { source?: number; isAttachIframe?: boolean } }).data;
+    if (
+      type !== 3 ||
+      (data?.source === 0 && data.isAttachIframe === true) ||
+      (this.#baseAt !== undefined && timestamp - this.#baseAt <= this.#interval)
+    ) {
+      return;
+    }
+    if (this.#baseAt === undefined) {
+      // The opening FullSnapshot never reached us (dropped fail-closed by the guard or the URL scrub): count the interval
+      // from the first incremental event instead, so the session still gets its periodic checkouts (rrweb's own would).
+      this.#baseAt = timestamp;
+      return;
+    }
+    // Moved first: the snapshot's own events (and a throw) must not re-request it.
+    this.#baseAt = timestamp;
+    try {
+      this.#record.takeFullSnapshot?.(true);
+    } catch (error) {
+      try {
+        this.#onError?.(error);
+      } catch {
+        /* a throwing sink is the host's problem, never the recording's */
       }
     }
   }
