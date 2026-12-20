@@ -718,6 +718,7 @@ describe('resource error source: web fonts (#505)', () => {
       return events[1]?.[1].url;
     };
     expect(resolve(entry('https://f.test/A.WOFF2'))).toBe('https://f.test/A.WOFF2');
+    expect(resolve(entry('https://f.test/a.eot'))).toBe('https://f.test/a.eot');
     expect(resolve(entry('https://f.test/a.woff2x'))).toBe('font-face:Inter');
     expect(resolve(entry('https://f.test/a.woff2', { responseStatus: '404' }))).toBe(
       'font-face:Inter',
