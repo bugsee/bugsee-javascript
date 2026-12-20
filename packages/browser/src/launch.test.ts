@@ -933,6 +933,59 @@ describe('launch', () => {
     expect(await drain(store, 'events.user')).toBeUndefined();
   });
 
+  it('records a CSP violation as a sanitized csp.violation breadcrumb, never its sample', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({ captureStore: store, document: doc.win as unknown as Document }),
+    );
+    const violation = {
+      effectiveDirective: 'script-src-elem',
+      blockedURI: 'https://cdn.example.com/lib.js?token=abc',
+      disposition: 'enforce',
+      sourceFile: 'https://app.example.com/main.js',
+      lineNumber: 3,
+      columnNumber: 9,
+      statusCode: 200,
+      sample: 'secret inline code',
+    };
+    doc.emit('securitypolicyviolation', violation);
+    doc.emit('securitypolicyviolation', violation); // the same violation again: deduped
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => e.data)).toStrictEqual([
+      expect.objectContaining({
+        category: 'csp.violation',
+        level: 'error',
+        data: {
+          effectiveDirective: 'script-src-elem',
+          blockedURI: 'https://cdn.example.com/lib.js?token=%3Credacted%3E',
+          disposition: 'enforce',
+          sourceFile: 'https://app.example.com/main.js',
+          lineNumber: 3,
+          columnNumber: 9,
+          statusCode: 200,
+        },
+      }),
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
+  });
+
+  it('records no CSP violation when captureBreadcrumbs is off', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        captureBreadcrumbs: false,
+        document: doc.win as unknown as Document,
+      }),
+    );
+    doc.emit('securitypolicyviolation', { effectiveDirective: 'img-src', blockedURI: 'inline' });
+    expect(await drain(store, 'breadcrumbs')).toBeUndefined();
+  });
+
   it('runs the app breadcrumb filter over a ui.* breadcrumb (it goes through addBreadcrumb)', async () => {
     const store = memStore();
     const doc = fakeWindow();
@@ -3613,10 +3666,10 @@ describe('launch', () => {
     expect(reg.get('browser-viewport')).toBeDefined();
     // The navigation source behind the `url` trace: shared so `history` is patched once per process.
     expect(reg.get('browser-navigation')).toBeDefined();
-    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + the 6
-    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 11. No node-http.
+    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + the 6
+    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 12. No node-http.
     expect(reg.get('sendbeacon')).toBeDefined();
-    expect(reg.size).toBe(11);
+    expect(reg.size).toBe(12);
   });
 
   it('is a per-process singleton: a second launch() warns, is ignored, and returns the first', async () => {

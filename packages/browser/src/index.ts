@@ -31,6 +31,17 @@ export {
 } from '@bugsee/trackers/browser';
 export { COMPONENT_ATTRIBUTE, componentNameFromElement } from './component-name';
 export {
+  type CspViolationDeduper,
+  type CspViolationDetail,
+  type CspViolationEnv,
+  type CspViolationSource,
+  createCspViolationDeduper,
+  createCspViolationProvider,
+  createCspViolationSource,
+  cspViolationBreadcrumb,
+  cspViolationKey,
+} from './csp-violation-source';
+export {
   createUnhandledRejectionProvider,
   createWindowErrorProvider,
   type WindowEvents,

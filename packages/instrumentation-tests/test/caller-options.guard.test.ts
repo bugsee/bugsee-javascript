@@ -196,6 +196,9 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/browser:createBrowserNavigationSource#env',
     '@bugsee/browser:createBrowserSystemEventsSource#env',
     '@bugsee/browser:createBrowserSystemTraceProducers#env',
+    '@bugsee/browser:createCspViolationProvider#deduper',
+    '@bugsee/browser:createCspViolationProvider#source',
+    '@bugsee/browser:createCspViolationSource#env',
     '@bugsee/browser:createDomSnapshot#env',
     '@bugsee/browser:createUiBreadcrumbProvider#blackout',
     '@bugsee/browser:createUiBreadcrumbProvider#source',
@@ -333,6 +336,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   ]),
   ...allow(REASON.DATA, [
     '@bugsee/browser:chargingToWire#b',
+    '@bugsee/browser:cspViolationBreadcrumb#detail',
+    '@bugsee/browser:cspViolationKey#detail',
     '@bugsee/electron:encodeControl#message',
     '@bugsee/electron:encodePixelVideo#payloads',
     '@bugsee/electron:encodeStreamEntry#entry',
