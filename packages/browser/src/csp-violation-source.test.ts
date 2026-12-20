@@ -131,7 +131,7 @@ describe('createCspViolationSource', () => {
     expect(seen.slice(1).map((d) => d.disposition)).toStrictEqual(['report', 'enforce']);
   });
 
-  it('listens in the capture phase, so a handler that stops propagation cannot hide a violation', () => {
+  it('listens on the document in the capture phase, so a handler on the element or an ancestor that stops propagation cannot hide a violation', () => {
     const calls: Array<[string, boolean | undefined]> = [];
     const target = {
       addEventListener: (_t: string, _l: unknown, c?: boolean) => calls.push(['add', c]),
@@ -304,6 +304,17 @@ describe('createCspViolationDeduper', () => {
     d.seen('new'); // 101st key evicts k1, not k0
     expect(d.seen('k0')).toBe(true);
     expect(d.seen('k1')).toBe(false);
+  });
+
+  it('opens its first rate window at the first report, whatever the clock starts at', () => {
+    let t = 5000;
+    const d = createCspViolationDeduper(1000, () => t);
+    for (let i = 0; i < 20; i += 1) expect(d.seen(`u${i}`)).toBe(false);
+    expect(d.seen('over')).toBe(true);
+    t = 14_999;
+    expect(d.seen('still')).toBe(true);
+    t = 15_000;
+    expect(d.seen('again')).toBe(false);
   });
 
   it('rate-limits distinct keys: 20 per 10 s, then it reopens', () => {

@@ -114,7 +114,7 @@ describe.each(ENGINES)('CSP violations - real $name (#494)', (engine) => {
         document.addEventListener('securitypolicyviolation', (e) => rawSamples.push(e.sample));
         const inline = violated();
         const s = document.createElement('script');
-        s.textContent = `window.__inlineRan = "${sample}"`;
+        s.textContent = `window.__r="${sample}"`;
         document.body.append(s);
         await inline;
         const ev = violated();
@@ -138,9 +138,7 @@ describe.each(ENGINES)('CSP violations - real $name (#494)', (engine) => {
         return rawSamples;
       }, SAMPLE);
 
-      expect(
-        rawSamples.some((x) => x.includes(SAMPLE.slice(0, 10)) || x.includes('__inlineRan')),
-      ).toBe(true);
+      expect(rawSamples.some((x) => x.includes('SECRET_INLINE_MARKER'))).toBe(true);
       const bundles = parseBundles(collector);
       expect(bundles).toHaveLength(1);
       assertNoContractViolations(collector);
