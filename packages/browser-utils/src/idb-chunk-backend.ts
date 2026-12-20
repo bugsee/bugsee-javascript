@@ -86,8 +86,69 @@ interface StoredData {
   readonly ty: FileType;
 }
 
-const enc = (value: StoredMeta | StoredData): Uint8Array =>
-  new TextEncoder().encode(JSONStringify(value));
+const enc = (value: StoredMeta): Uint8Array => new TextEncoder().encode(JSONStringify(value));
+
+// A DATA record is framed, not enveloped in JSON. The old `{"t":…,"s":"<serialized>","ty":…}` envelope made
+// `JSON.stringify` walk (and re-escape: every `"` and `\` doubled, +16-18 %) a string that is ALREADY JSON, and
+// then needed a second UTF-8 scan for the byte count. Framing:
+//   0x01 | u32 big-endian header length H | H bytes of JSON {"t":<ts>,"ty":<type>} | payload (UTF-8, verbatim)
+// The first byte tells the formats apart: a legacy record is JSON and starts with `{` (0x7B), never 0x01. The
+// payload length is `bytes.length - 5 - H`, so the single `TextEncoder` pass is also the byte count.
+const FRAME_MARK = 0x01;
+const FRAME_PREFIX = 5;
+// `ignoreBOM`: a payload that begins with U+FEFF must keep it (the default decoder strips it).
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+interface Framed {
+  readonly bytes: Uint8Array;
+  /** UTF-8 length of the payload alone (what the capture store's byte cap counts). */
+  readonly payloadBytes: number;
+}
+// A lone surrogate cannot survive UTF-8 (the encoder writes U+FFFD). Default JSON serialization never produces one
+// (`JSON.stringify` escapes it), but a custom serializer may; such a record takes the lossless legacy JSON envelope.
+// `isWellFormed` is native and fast (Node 20+, 2023 browsers); the regex is the older-engine fallback.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const isWellFormed = (value: string): boolean => {
+  const native = (value as unknown as { isWellFormed?: () => boolean }).isWellFormed;
+  return typeof native === 'function' ? native.call(value) : !LONE_SURROGATE.test(value);
+};
+
+const frameData = (data: StoredData): Framed => {
+  if (!isWellFormed(data.s)) {
+    return {
+      bytes: new TextEncoder().encode(JSONStringify(data)),
+      payloadBytes: utf8ByteLength(data.s),
+    };
+  }
+  const encoder = new TextEncoder();
+  const header = encoder.encode(JSONStringify({ t: data.t, ty: data.ty }));
+  const payload = encoder.encode(data.s);
+  const bytes = new Uint8Array(FRAME_PREFIX + header.length + payload.length);
+  bytes[0] = FRAME_MARK;
+  new DataView(bytes.buffer).setUint32(1, header.length);
+  bytes.set(header, FRAME_PREFIX);
+  bytes.set(payload, FRAME_PREFIX + header.length);
+  return { bytes, payloadBytes: payload.length };
+};
+/**
+ * A framed record, or the legacy JSON envelope. Throws on a torn one (the caller treats that as unreadable): a cut
+ * inside the prefix is a RangeError, a cut inside the header leaves invalid JSON; the payload is the tail, so a cut
+ * there is a shorter payload (the record's own JSON is then invalid, which the replay reader already tolerates).
+ */
+const readData = (bytes: Uint8Array | undefined): StoredData => {
+  if (bytes !== undefined && bytes[0] === FRAME_MARK) {
+    const headerLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(
+      1,
+    );
+    const payloadAt = FRAME_PREFIX + headerLength;
+    const header = JSONParse(decoder.decode(bytes.subarray(FRAME_PREFIX, payloadAt))) as {
+      t: number;
+      ty: FileType;
+    };
+    return { t: header.t, ty: header.ty, s: decoder.decode(bytes.subarray(payloadAt)) };
+  }
+  return JSONParse(decoder.decode(bytes)) as StoredData;
+};
 /**
  * Decode one stored record, or `undefined` if it is unreadable.
  *
@@ -108,6 +169,15 @@ const enc = (value: StoredMeta | StoredData): Uint8Array =>
 const dec = <T>(bytes: Uint8Array | undefined): T | undefined => {
   try {
     return JSONParse(new TextDecoder().decode(bytes)) as T;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Decode one data record, or `undefined` if it is unreadable (same torn-record tolerance as {@link dec}). */
+const decData = (bytes: Uint8Array | undefined): StoredData | undefined => {
+  try {
+    return readData(bytes);
   } catch {
     return undefined;
   }
@@ -149,6 +219,17 @@ export interface IdbChunkBackendOptions {
    */
   maxPendingBytes?: number;
   /**
+   * Max BYTES of OVERSIZED writes (each one alone larger than `maxPendingBytes`) allowed to wait. Default 4 x
+   * `maxPendingBytes`. A SOFT bound: the newest oversized write is always queued, even when it alone exceeds this
+   * (it only displaces older oversized writes), so a single huge record is stored rather than discarded.
+   *
+   * An oversized record is a replay full snapshot or a big mutation batch: the one thing crash recovery cannot do
+   * without. It therefore neither evicts the ordinary writes queued ahead of it (it cannot fit anyway) nor is evicted
+   * by the ordinary writes that follow; it is counted against this separate bound instead, and only a NEWER oversized
+   * write (or the depth cap) can push the oldest one out. Every shed write is reported through `onError`.
+   */
+  maxOversizedPendingBytes?: number;
+  /**
    * Consecutive write failures after which the backend stops ATTEMPTING. Default 16.
    *
    * A store rejecting every put otherwise costs one transaction, one rejected promise and one `onError`
@@ -188,23 +269,28 @@ export function createIdbChunkBackend(
   // chain can only be APPENDED to: with `queue = queue.then(op)` there is no way to count what is waiting,
   // and no way to give up the oldest work when the store stops draining. Both are required here.
   //
-  // Behaviour under stall: bounded at `maxPendingWrites`, dropping the OLDEST — the same direction the
-  // capture ring evicts, because the moments before a crash are the ones worth keeping.
+  // Behaviour under stall: bounded at `maxPendingWrites` and `maxPendingBytes`, dropping the OLDEST — the same
+  // direction the capture ring evicts, because the moments before a crash are the ones worth keeping. The one
+  // exception is the base queued ahead of an oversized write, kept (up to 2 x `maxPendingBytes`) while it waits.
   // Behaviour under failure: after `failureThreshold` consecutive rejections the circuit opens and writes
   // stop being attempted, with one report rather than one per entry; every PROBE_INTERVAL-th write is let
   // through so a recovered store closes it again.
   const maxPending = options.maxPendingWrites ?? 2048;
   const maxPendingBytes = options.maxPendingBytes ?? 8 * 1024 * 1024;
+  const maxOversizedPendingBytes = options.maxOversizedPendingBytes ?? maxPendingBytes * 4;
   const failureThreshold = options.failureThreshold ?? 16;
   interface PendingWrite {
     run: () => Promise<unknown>;
     bytes: number;
+    /** Larger than `maxPendingBytes` alone: counted in `oversizedBytes`; shed by a newer oversized write or, last, the depth cap. */
+    oversized: boolean;
     write: boolean;
     /** Called when this write LANDED (it is then no longer an in-memory-only record). */
     onLanded?: () => void;
   }
   const pending: PendingWrite[] = [];
-  let pendingBytes = 0;
+  let pendingBytes = 0; // ordinary writes only
+  let oversizedBytes = 0;
   let draining = false;
   let idle: Promise<void> = Promise.resolve();
   let resolveIdle: (() => void) | undefined;
@@ -258,7 +344,7 @@ export function createIdbChunkBackend(
     let probe = true;
     while (pending.length > 0) {
       const item = pending.shift() as PendingWrite;
-      pendingBytes -= item.bytes;
+      uncount(item);
       if (consecutiveFailures >= failureThreshold && !probe) {
         sinceProbe += 1;
         if (sinceProbe < PROBE_INTERVAL) {
@@ -304,24 +390,84 @@ export function createIdbChunkBackend(
     resolveIdle = undefined;
   };
 
+  const uncount = (item: PendingWrite): void => {
+    if (item.oversized) {
+      oversizedBytes -= item.bytes;
+    } else {
+      pendingBytes -= item.bytes;
+    }
+  };
+
+  /** Give up the OLDEST waiting write at or after `from` that `eligible` accepts; false when there is none. */
+  const shedOldest = (eligible: (item: PendingWrite) => boolean, from = 0): boolean => {
+    for (let index = from; index < pending.length; index += 1) {
+      if (eligible(pending[index] as PendingWrite)) {
+        uncount(pending.splice(index, 1)[0] as PendingWrite);
+        dropped += 1;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Byte pressure sheds DATA writes only: a 0-byte op (a chunk delete, a meta rewrite) frees nothing, and dropping a
+  // delete while the put it retires stays queued would resurrect the retired part when the store resumes.
+  const isSheddableData = (w: PendingWrite): boolean => !w.oversized && w.bytes > 0;
+  /**
+   * Where ordinary shedding may start: AFTER the oldest queued oversized write. What was queued ahead of it (the
+   * full snapshot a mutation batch depends on) is kept with it, up to the hard bound of 2 x `maxPendingBytes`
+   * (see `enqueue`: past it the oldest ordinary data goes after all, so that protection cannot ratchet upward when
+   * a newer oversized write displaces the one the region was kept for).
+   */
+  const ordinaryShedFrom = (): number => pending.findIndex((w) => w.oversized) + 1;
+
   const enqueue = (
     run: () => Promise<unknown>,
     bytes = 0,
     write = false,
     onLanded?: () => void,
   ): void => {
-    while (
-      pending.length > 0 &&
-      (pending.length >= maxPending || pendingBytes + bytes > maxPendingBytes)
-    ) {
-      // Give up the OLDEST waiting write, matching the ring's eviction direction: the moments before a
-      // crash are the ones worth keeping.
-      const evicted = pending.shift() as PendingWrite;
-      pendingBytes -= evicted.bytes;
-      dropped += 1;
+    const oversized = bytes > maxPendingBytes;
+    // Give up the OLDEST waiting write, matching the ring's eviction direction: the moments before a crash are the
+    // ones worth keeping. An oversized write can never fit, so evicting for it would only empty the queue (the
+    // snapshot it depends on included) and still leave it over the bound: it is accounted separately instead.
+    if (oversized) {
+      while (oversizedBytes + bytes > maxOversizedPendingBytes && shedOldest((w) => w.oversized)) {
+        // shed until it fits, or until nothing older of its own kind is left
+      }
+    } else {
+      // Soft bound: shed the writes newer than the oldest queued oversized one (those ahead of it are its base).
+      while (
+        pendingBytes + bytes > maxPendingBytes &&
+        shedOldest(isSheddableData, ordinaryShedFrom())
+      ) {
+        // shed until it fits
+      }
+      // Hard bound: the kept base is itself bounded, whatever happened to the oversized write it was kept for.
+      while (pendingBytes + bytes > 2 * maxPendingBytes && shedOldest(isSheddableData)) {
+        // shed until it fits
+      }
     }
-    pending.push({ run, bytes, write, ...(onLanded !== undefined ? { onLanded } : {}) });
-    pendingBytes += bytes;
+    // The depth cap sheds ordinary data newer than the oldest oversized write first (its base stays), then simply the
+    // oldest write of any kind: past the depth cap the count, not the content, is the problem.
+    while (
+      pending.length >= maxPending &&
+      (shedOldest(isSheddableData, ordinaryShedFrom()) || shedOldest(() => true))
+    ) {
+      // shed until under the depth cap
+    }
+    pending.push({
+      run,
+      bytes,
+      oversized,
+      write,
+      ...(onLanded !== undefined ? { onLanded } : {}),
+    });
+    if (oversized) {
+      oversizedBytes += bytes;
+    } else {
+      pendingBytes += bytes;
+    }
     if (resolveIdle === undefined) {
       lastProgressAt = Date.now(); // the queue just became busy
       idle = new Promise<void>((resolve) => {
@@ -455,8 +601,11 @@ export function createIdbChunkBackend(
       const held = unlanded.get(key) ?? new Map<number, StoredEntry>();
       unlanded.set(key, held);
       held.set(seq, record);
-      const data: StoredData = { t: record.timestamp, s: record.serialized, ty: record.type };
-      const bytes = enc(data);
+      const { bytes, payloadBytes } = frameData({
+        t: record.timestamp,
+        s: record.serialized,
+        ty: record.type,
+      });
       // The payload is encoded here rather than inside the closure, so its size is known to the queue's
       // byte bound — a closure that encodes lazily hides exactly the memory this is meant to cap.
       enqueue(
@@ -467,7 +616,7 @@ export function createIdbChunkBackend(
           held.delete(seq);
         },
       );
-      return utf8ByteLength(record.serialized);
+      return payloadBytes;
     },
 
     closePart(ref: PartRef, end: number, byteSize: number): void {
@@ -579,7 +728,7 @@ export function createIdbChunkBackend(
             if (!(seq < count)) {
               continue;
             }
-            const d = dec<StoredData>(bytes);
+            const d = decData(bytes);
             if (d === undefined) {
               continue; // one torn envelope loses ONE record, never the generation
             }
