@@ -54,7 +54,7 @@ async function startPageServer(
     }
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': "script-src 'self'; img-src 'self'",
+      'content-security-policy': "script-src 'self' 'report-sample'; img-src 'self'",
     });
     res.end(PAGE);
   });
@@ -103,11 +103,15 @@ describe.each(ENGINES)('CSP violations - real $name (#494)', (engine) => {
       await page.waitForFunction(
         () => (window as unknown as { __ready?: boolean }).__ready === true,
       );
-      await page.evaluate(async (sample) => {
+      const rawSamples = await page.evaluate(async (sample) => {
         const violated = (): Promise<void> =>
           new Promise((resolve) =>
             document.addEventListener('securitypolicyviolation', () => resolve(), { once: true }),
           );
+        // Prove the browser really hands the sample over (it only does with 'report-sample'), so the
+        // not-in-the-bundle assertion below is not vacuous.
+        const rawSamples: string[] = [];
+        document.addEventListener('securitypolicyviolation', (e) => rawSamples.push(e.sample));
         const inline = violated();
         const s = document.createElement('script');
         s.textContent = `window.__inlineRan = "${sample}"`;
@@ -131,8 +135,12 @@ describe.each(ENGINES)('CSP violations - real $name (#494)', (engine) => {
         };
         await w.__bugsee.logException(new Error('csp report'));
         await w.__bugsee.flush();
+        return rawSamples;
       }, SAMPLE);
 
+      expect(
+        rawSamples.some((x) => x.includes(SAMPLE.slice(0, 10)) || x.includes('__inlineRan')),
+      ).toBe(true);
       const bundles = parseBundles(collector);
       expect(bundles).toHaveLength(1);
       assertNoContractViolations(collector);
@@ -160,7 +168,7 @@ describe.each(ENGINES)('CSP violations - real $name (#494)', (engine) => {
       // The blocked inline code (the event's `sample`) and the raw token are nowhere in the whole bundle.
       for (const file of Object.values(bundle.files)) {
         const text = new TextDecoder().decode(file as Uint8Array);
-        expect(text).not.toContain(SAMPLE);
+        expect(text).not.toContain('SECRET_INLINE_MARKER');
         expect(text).not.toContain('abc123');
       }
     } finally {

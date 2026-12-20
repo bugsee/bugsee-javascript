@@ -6,7 +6,7 @@ import {
   type Interceptor,
   InterceptorBase,
 } from '@bugsee/core';
-import { BugseeOption, sanitizeUrl } from '@bugsee/protocol';
+import { BugseeOption, sanitizeLocationUrl } from '@bugsee/protocol';
 import { NumberIsFinite } from '@bugsee/util';
 import { hostGlobal } from './host-global';
 
@@ -104,7 +104,7 @@ export interface CspViolationEnv {
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 const num = (value: unknown): number => (NumberIsFinite(value) ? (value as number) : 0);
 const url = (value: unknown): string =>
-  typeof value === 'string' && value !== '' ? sanitizeUrl(value) : '';
+  typeof value === 'string' && value !== '' ? sanitizeLocationUrl(value) : '';
 
 class CspViolationSourceImpl extends InterceptorBase<{ violation: CspViolationDetail }> {
   readonly name = 'browser-csp-violations';
@@ -151,6 +151,7 @@ export function createCspViolationSource(
 
 /** The breadcrumb for one violation: `error` when the policy blocked it, `warning` for a report-only policy. */
 export function cspViolationBreadcrumb(detail: CspViolationDetail): BreadcrumbInput {
+  const verb = detail.disposition === 'report' ? 'reported' : 'blocked'; // report-only: nothing was blocked
   const where =
     detail.sourceFile === ''
       ? ''
@@ -159,7 +160,7 @@ export function cspViolationBreadcrumb(detail: CspViolationDetail): BreadcrumbIn
     type: 'error',
     category: 'csp.violation',
     level: detail.disposition === 'report' ? 'warning' : 'error',
-    message: `CSP ${detail.effectiveDirective} blocked ${detail.blockedURI === '' ? 'a resource' : detail.blockedURI}${where}`,
+    message: `CSP ${detail.effectiveDirective} ${verb} ${detail.blockedURI === '' ? 'a resource' : detail.blockedURI}${where}`,
     data: {
       effectiveDirective: detail.effectiveDirective,
       blockedURI: detail.blockedURI,

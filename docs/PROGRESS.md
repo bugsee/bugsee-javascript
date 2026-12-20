@@ -6,6 +6,10 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-20 — CSP violations become `csp.violation` breadcrumbs (#494)
+
+`@bugsee/browser` listens to `securitypolicyviolation` (`csp-violation-source.ts`, carrier-shared source `browser-csp-violations`, gated by `captureBreadcrumbs`). The breadcrumb carries `effectiveDirective`, `blockedURI`, `disposition`, `sourceFile:line:col`, `statusCode`; URLs go through `sanitizeLocationUrl` (Firefox/WebKit report the page address as `sourceFile` for inline scripts). The event's `sample` is never read. Dedupe seam for the future ReportingObserver source (#493): `cspViolationKey(detail)` + `CspViolationDeduper` (1 s window). E2E: `csp-violation.browser.e2e.ts` (Chromium/Firefox/WebKit under a strict CSP).
+
 ## 2026-12-18 — replay checkout cadence adapts to snapshot cost (#485)
 
 `@bugsee/replay` provider option `adaptiveCheckout: { maxEveryNms, costFactor = 300 }` (+ injectable `now`): the provider (not rrweb's static `checkoutEveryNms`, which is then not armed) times each snapshot (Meta to captured FullSnapshot) and calls `record.takeFullSnapshot(true)` once `clamp(cost x factor, base, max)` has passed on an incoming event; each recording session starts at the base; without `takeFullSnapshot` on the record fn it falls back to the static interval. Browser launch enables it unless the app pinned `replay.checkoutEveryNms`, with ceiling `max(derived, min(60 s, window))` (default 60 s recording window: 30 s base, 60 s ceiling). Measured (500-row page, 125 s): 5 -> 3 snapshots, 1,056 -> 642 ms of snapshot time; small page unchanged (`docs/testing/replay-capture-benchmark.md`, `bench:replay --cadence`).

@@ -87,6 +87,18 @@ describe('createCspViolationSource', () => {
     expect(JSON.stringify(seen)).not.toContain('documentURI');
   });
 
+  it('redacts what a PAGE address carries (Firefox/WebKit report it as sourceFile for an inline script)', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      sourceFile: 'https://app.example.com/sso?ticket=ST-123&state=s1&session=abc&sid=q',
+    });
+    const file = seen[0]?.sourceFile ?? '';
+    for (const secret of ['ST-123', 's1', 'abc', '=q']) expect(file).not.toContain(secret);
+    expect(file).toContain('https://app.example.com/sso');
+  });
+
   it('never reads the sample getter', () => {
     const target = fakeTarget();
     const { seen } = collect(target);
@@ -226,8 +238,18 @@ describe('createCspViolationDeduper', () => {
   it('bounds its memory: the oldest key is forgotten past 100 keys', () => {
     const d = createCspViolationDeduper(1000, () => 0);
     for (let i = 0; i < 101; i += 1) d.seen(`k${i}`);
-    expect(d.seen('k0')).toBe(false); // forgotten
+    expect(d.seen('k1')).toBe(true); // exactly 100 remembered
     expect(d.seen('k100')).toBe(true); // newest still remembered
+    expect(d.seen('k0')).toBe(false); // forgotten
+  });
+
+  it('evicts the LEAST RECENTLY SEEN key: a touched key survives', () => {
+    const d = createCspViolationDeduper(1000, () => 0);
+    for (let i = 0; i < 100; i += 1) d.seen(`k${i}`);
+    d.seen('k0'); // touch: now the most recent
+    d.seen('new'); // 101st key evicts k1, not k0
+    expect(d.seen('k0')).toBe(true);
+    expect(d.seen('k1')).toBe(false);
   });
 
   it('defaults to a 1 s window on the wall clock', () => {
@@ -266,7 +288,10 @@ describe('cspViolationBreadcrumb', () => {
       blockedURI: '',
     });
     expect(crumb.level).toBe('warning');
-    expect(crumb.message).toBe('CSP script-src-elem blocked a resource');
+    expect(crumb.message).toBe('CSP script-src-elem reported a resource');
+    expect(cspViolationBreadcrumb({ ...DETAIL, disposition: 'report' }).message).toBe(
+      'CSP script-src-elem reported https://cdn.example.com/lib.js at https://app.example.com/main.js:12:7',
+    );
   });
 });
 
