@@ -285,7 +285,7 @@ describe('cspViolationKey', () => {
     }
   });
 
-  it('ignores statusCode (it is not part of a violation's identity)
+  it('ignores statusCode (it is not part of the identity of a violation)
   ', () => {
     expect(cspViolationKey(
   ...DETAIL, statusCode: 0
