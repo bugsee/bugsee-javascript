@@ -2990,6 +2990,23 @@ describe('launch', () => {
       expect(await drain(store, 'network')).toBeUndefined();
     });
 
+    it('a window whose addEventListener getter throws does not fail the launch (reported, source skipped)', async () => {
+      const onError = vi.fn();
+      const win = fakeWindow().win;
+      Object.defineProperty(win, 'addEventListener', {
+        get() {
+          throw new Error('hostile');
+        },
+      });
+      const store = memStore();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ window: win as never, captureNetwork: true, captureStore: store, onError }),
+      );
+      expect(client.isLaunched()).toBe(true);
+      expect(onError.mock.calls.some(([e]) => String(e).includes('hostile'))).toBe(true);
+    });
+
     it('a window without an event surface launches without the source', async () => {
       const store = memStore();
       const win = {

@@ -41,8 +41,20 @@ describe('resource error source: failures from before the listener existed', () 
   it('replays the held snapshots, in order, once, on activation, with their own time and detail', () => {
     const early = {
       take: vi.fn(() => [
-        { kind: 'img', url: 'https://x.test/1.png', at: 11, status: 404 },
-        { kind: 'video', url: 'https://x.test/2.mp4', at: 12, media: 'MediaError 4' },
+        {
+          kind: 'img',
+          url: 'https://x.test/1.png',
+          key: 'https://x.test/1.png',
+          at: 11,
+          status: 404,
+        },
+        {
+          kind: 'video',
+          url: 'https://x.test/2.mp4',
+          key: 'https://x.test/2.mp4',
+          at: 12,
+          media: 'MediaError 4',
+        },
       ]),
     };
     const events: Array<[NetworkStage, NetworkEvent]> = [];
@@ -65,8 +77,8 @@ describe('resource error source: failures from before the listener existed', () 
   it('the replay goes through the same throttle as live failures', () => {
     const early = {
       take: () => [
-        { kind: 'img', url: 'https://x.test/1.png', at: 1 },
-        { kind: 'img', url: 'https://x.test/1.png', at: 2 },
+        { kind: 'img', url: 'https://x.test/1.png', key: 'https://x.test/1.png', at: 1 },
+        { kind: 'img', url: 'https://x.test/1.png', key: 'https://x.test/1.png', at: 2 },
       ],
     };
     const events: Array<[NetworkStage, NetworkEvent]> = [];
@@ -110,7 +122,13 @@ describe('bufferEarlyResourceErrors', () => {
     img.currentSrc = 'https://x.test/fallback.png';
     img.getAttribute = () => 'https://x.test/fallback.png';
     expect(buffer.take()).toEqual([
-      { kind: 'img', url: 'https://x.test/broken.png', at: 7, status: 404 },
+      {
+        kind: 'img',
+        url: 'https://x.test/broken.png',
+        key: 'https://x.test/broken.png',
+        at: 7,
+        status: 404,
+      },
     ]);
     expect(buffer.take()).toEqual([]);
   });
@@ -386,6 +404,24 @@ describe('resource error source: URL handling', () => {
     expect(urls[0]).toBe('blob:https://x.test/uuid-1');
     expect(urls[1]).toHaveLength(64);
     expect(urls[2]).toBe('javascript:');
+  });
+
+  it('looks the status up and throttles by the FULL address; only the reported URL is clipped', () => {
+    const lookups: string[] = [];
+    const performance = {
+      getEntriesByName: (name: string) => {
+        lookups.push(name);
+        return [{ responseStatus: 404 }];
+      },
+    };
+    const { events, fire } = setup({ performance });
+    const base = `https://x.test/${'a'.repeat(2100)}`;
+    fire(el('IMG', { src: `${base}1.png` }));
+    fire(el('IMG', { src: `${base}2.png` })); // shares the first 2048 characters: a DISTINCT failure
+    expect(lookups).toEqual([`${base}1.png`, `${base}2.png`]);
+    const errors = events.filter(([s]) => s === 'error').map(([, e]) => e);
+    expect(errors).toHaveLength(2);
+    expect(errors.every((e) => e.url.length === 2048 && e.status === 404)).toBe(true);
   });
 
   it('bounds a pathological http URL', () => {

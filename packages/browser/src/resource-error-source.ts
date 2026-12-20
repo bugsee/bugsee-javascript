@@ -61,7 +61,10 @@ export interface ResourceErrorSourceOptions {
 /** One failed load, read off the element AT THE MOMENT IT FAILED (an `onerror` fallback may rewrite `src` right after). */
 export interface ResourceFailure {
   kind: string;
+  /** The reported address (bounded). */
   url: string;
+  /** The full, unclipped address: the throttle / de-duplication key and the resource-timing lookup name. */
+  key: string;
   at: number;
   status?: number;
   media?: string;
@@ -79,7 +82,7 @@ interface ElementLike {
 }
 
 /** The address the element tried to load; a data:/blob: URL is reduced to its header and a javascript: URL to its scheme (never a payload). */
-function urlOf(el: ElementLike): string | undefined {
+function urlOf(el: ElementLike): { url: string; key: string } | undefined {
   // An EMPTY (or absent) attribute is no load at all, yet the `src`/`href` PROPERTY of `src=""` resolves to the page's own
   // URL (and `currentSrc` is ''): reading the property alone would report the page as a failed resource.
   // A BLANK attribute is no load whatever `currentSrc` says: a media element that loaded fine and is then cleared
@@ -98,14 +101,16 @@ function urlOf(el: ElementLike): string | undefined {
   }
   // `javascript:` has no header/payload split: its whole body is script text, so only the scheme survives.
   if (/^javascript:/i.test(raw)) {
-    return 'javascript:';
+    return { url: 'javascript:', key: 'javascript:' };
   }
   // A blob: URL carries no payload (an origin and an id), so it is kept whole; only data: has one to cut.
   if (/^data:/i.test(raw)) {
     const comma = raw.indexOf(',');
-    return (comma === -1 ? raw : raw.slice(0, comma + 1)).slice(0, 64);
+    const header = (comma === -1 ? raw : raw.slice(0, comma + 1)).slice(0, 64);
+    return { url: header, key: header };
   }
-  return raw.slice(0, MAX_URL_LENGTH);
+  // `key` is the FULL address: resource timing names entries by it, and two long URLs sharing a prefix are distinct failures.
+  return { url: raw.slice(0, MAX_URL_LENGTH), key: raw };
 }
 
 /** HTTP failure status (>= 400) of the matching resource-timing entry (Chrome 109+, Firefox 129+); undefined elsewhere. */
@@ -167,15 +172,17 @@ function describeFailure(
   ) {
     return undefined;
   }
-  const url = urlOf(el);
-  if (url === undefined) {
+  const address = urlOf(el);
+  if (address === undefined) {
     return undefined;
   }
-  const status = statusOf(perf, url);
+  const { url, key } = address;
+  const status = statusOf(perf, key);
   const media = mediaErrorOf(el);
   return {
     kind,
     url,
+    key,
     at: now(),
     ...(status !== undefined ? { status } : {}),
     ...(media !== undefined ? { media } : {}),
@@ -208,10 +215,10 @@ export function bufferEarlyResourceErrors(
       const failure = describeFailure(event, env?.performance, now);
       if (
         failure !== undefined &&
-        !held.has(failure.url) &&
+        !held.has(failure.key) &&
         held.size < MAX_EARLY_RESOURCE_FAILURES
       ) {
-        held.set(failure.url, failure);
+        held.set(failure.key, failure);
       }
     });
   };
@@ -283,13 +290,13 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
     this.#seen.clear();
   }
 
-  #report({ kind, url, at: now, status, media }: ResourceFailure): void {
-    const last = this.#seen.get(url);
+  #report({ kind, url, key, at: now, status, media }: ResourceFailure): void {
+    const last = this.#seen.get(key);
     if (last !== undefined && now - last < RESOURCE_ERROR_THROTTLE_MS) {
       return;
     }
-    this.#seen.delete(url); // re-insert at the end: insertion order is the eviction order
-    this.#seen.set(url, now);
+    this.#seen.delete(key); // re-insert at the end: insertion order is the eviction order
+    this.#seen.set(key, now);
     if (this.#seen.size > RESOURCE_ERROR_MAX_URLS) {
       this.#seen.delete(this.#seen.keys().next().value as string);
     }

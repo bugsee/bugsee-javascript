@@ -934,9 +934,11 @@ function resourceEnvOf(
   win: object | undefined,
   onError: BugseeLaunchOptions['onError'],
 ): Partial<ResourceErrorEnv> {
+  // Read through `hostRead`: touching a property of a hostile window (a throwing getter) must not fail the launch.
   const target = (win ?? {}) as Partial<ResourceErrorEnv>;
+  const listens = hostRead(() => typeof target.addEventListener === 'function', onError) === true;
   return {
-    ...(typeof target.addEventListener === 'function'
+    ...(listens
       ? {
           addEventListener: (type, listener, capture) =>
             target.addEventListener?.(type, listener, capture),
