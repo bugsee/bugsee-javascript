@@ -12,9 +12,9 @@ interface WindowEvents {
   removeEventListener(type: string, listener: (event: Event) => void): void;
 }
 
-type EarlyType = 'error' | 'unhandledrejection';
+type EarlyType = 'error' | 'unhandledrejection' | 'rejectionhandled';
 
-const TYPES: readonly EarlyType[] = ['error', 'unhandledrejection'];
+const TYPES: readonly EarlyType[] = ['error', 'unhandledrejection', 'rejectionhandled'];
 
 /** The most events held per type: a burst this large is a loop, and the first ones carry the cause. */
 export const MAX_EARLY_EVENTS = 20;

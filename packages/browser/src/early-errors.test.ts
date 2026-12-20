@@ -33,6 +33,16 @@ describe('bufferEarlyWindowErrors', () => {
     expect(buffer.take('unhandledrejection')).toEqual(['r1']);
   });
 
+  it('holds rejectionhandled too (a rejection the page caught before the providers started)', () => {
+    const w = fakeWin();
+    const buffer = bufferEarlyWindowErrors(w.win);
+    w.emit('rejectionhandled', 'h1');
+    expect(buffer.take('rejectionhandled')).toEqual(['h1']);
+    expect(buffer.take('rejectionhandled')).toEqual([]);
+    buffer.release();
+    expect(w.count('rejectionhandled')).toBe(0);
+  });
+
   it('bounds what it holds per type, keeping the first events', () => {
     const w = fakeWin();
     const buffer = bufferEarlyWindowErrors(w.win);

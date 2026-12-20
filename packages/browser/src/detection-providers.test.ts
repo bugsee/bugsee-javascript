@@ -1580,3 +1580,187 @@ describe('early replay for the rejection provider (#253)', () => {
     early.release();
   });
 });
+
+describe('createUnhandledRejectionProvider: rejectionhandled', () => {
+  const rejection = (promise: unknown, reason: unknown = new Error('boom')) =>
+    ({ promise, reason, type: 'unhandledrejection' }) as unknown as PromiseRejectionEvent;
+  const handledEvent = (promise: unknown) => ({ promise, type: 'rejectionhandled' });
+
+  it('listens for rejectionhandled only when a sink is given, and removes it on stop', () => {
+    const none = fakeWindow();
+    createUnhandledRejectionProvider(none.win).start(dummyClient, () => true);
+    expect(none.count('rejectionhandled')).toBe(0);
+
+    const w = fakeWindow();
+    const provider = createUnhandledRejectionProvider(
+      w.win,
+      undefined,
+      undefined,
+      undefined,
+      () => {},
+    );
+    provider.start(dummyClient, () => true);
+    expect(w.count('rejectionhandled')).toBe(1);
+    provider.stop();
+    expect(w.count('rejectionhandled')).toBe(0);
+  });
+
+  it('records a breadcrumb when a reported rejection is handled later, and the report is untouched', () => {
+    const w = fakeWindow();
+    let t = 100;
+    const crumbs: unknown[] = [];
+    const requests: ReportingRequest[] = [];
+    createUnhandledRejectionProvider(
+      w.win,
+      undefined,
+      undefined,
+      undefined,
+      (c) => crumbs.push(c),
+      () => t,
+    ).start(dummyClient, (r) => requests.push(r));
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', rejection(promise));
+    expect(requests).toHaveLength(1);
+    t = 400;
+    w.emit('rejectionhandled', handledEvent(promise));
+    expect(requests).toHaveLength(1);
+    expect(crumbs).toEqual([
+      {
+        type: 'error',
+        category: 'unhandledrejection.handled',
+        message: 'A rejection that had been flagged unhandled was handled late',
+        level: 'info',
+        data: { delayMs: 300 },
+      },
+    ]);
+  });
+
+  it('says nothing for a promise it never reported, or twice for one', () => {
+    const w = fakeWindow();
+    const crumbs: unknown[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, undefined, undefined, (c) =>
+      crumbs.push(c),
+    ).start(dummyClient, () => true);
+    const promise = Promise.resolve();
+    w.emit('rejectionhandled', handledEvent(promise));
+    w.emit('unhandledrejection', rejection(promise));
+    w.emit('rejectionhandled', handledEvent(promise));
+    w.emit('rejectionhandled', handledEvent(promise));
+    expect(crumbs).toHaveLength(1);
+  });
+
+  it('does not remember a report the client dropped', () => {
+    const w = fakeWindow();
+    const crumbs: unknown[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, undefined, undefined, (c) =>
+      crumbs.push(c),
+    ).start(dummyClient, () => false);
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', rejection(promise));
+    w.emit('rejectionhandled', handledEvent(promise));
+    expect(crumbs).toEqual([]);
+  });
+
+  it('forgets on stop', () => {
+    const w = fakeWindow();
+    const crumbs: unknown[] = [];
+    const provider = createUnhandledRejectionProvider(w.win, undefined, undefined, undefined, (c) =>
+      crumbs.push(c),
+    );
+    provider.start(dummyClient, () => true);
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', rejection(promise));
+    provider.stop();
+    provider.start(dummyClient, () => true);
+    w.emit('rejectionhandled', handledEvent(promise));
+    expect(crumbs).toEqual([]);
+  });
+
+  it('never throws into the page when the sink or the event is hostile', () => {
+    const w = fakeWindow();
+    createUnhandledRejectionProvider(w.win, undefined, undefined, undefined, () => {
+      throw new Error('sink');
+    }).start(dummyClient, () => true);
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', rejection(promise));
+    expect(() => w.emit('rejectionhandled', handledEvent(promise))).not.toThrow();
+    const hostile = {
+      get promise() {
+        throw new Error('hostile');
+      },
+    };
+    expect(() => w.emit('rejectionhandled', hostile)).not.toThrow();
+  });
+
+  it('remembers a rejection replayed from the early buffer', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', rejection(promise));
+    const crumbs: unknown[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, early, undefined, (c) =>
+      crumbs.push(c),
+    ).start(dummyClient, () => true);
+    w.emit('rejectionhandled', handledEvent(promise));
+    expect(crumbs).toHaveLength(1);
+  });
+
+  it('does not report a rejection the page already caught before the providers started', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const caught = Promise.resolve();
+    const still = Promise.resolve();
+    w.emit('unhandledrejection', rejection(caught, new Error('caught early')));
+    w.emit('unhandledrejection', rejection(still, new Error('still unhandled')));
+    w.emit('rejectionhandled', handledEvent(caught));
+    const requests: ReportingRequest[] = [];
+    const crumbs: unknown[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, early, undefined, (c) =>
+      crumbs.push(c),
+    ).start(dummyClient, (r) => requests.push(r));
+    expect(requests.map((r) => r.report.summary)).toEqual(['still unhandled']);
+    // and the early catch is not told again later as a breadcrumb
+    w.emit('rejectionhandled', handledEvent(caught));
+    expect(crumbs).toEqual([]);
+  });
+
+  it('drops an early-caught rejection even without a breadcrumb sink', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const caught = Promise.resolve();
+    w.emit('unhandledrejection', rejection(caught));
+    w.emit('rejectionhandled', handledEvent(caught));
+    const requests = started(createUnhandledRejectionProvider(w.win, undefined, early));
+    expect(requests).toEqual([]);
+  });
+
+  it('ignores a buffered rejectionhandled that carries no promise, and one that throws', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    w.emit('unhandledrejection', rejection(Promise.resolve()));
+    w.emit('rejectionhandled', { promise: undefined });
+    w.emit('rejectionhandled', {
+      get promise() {
+        throw new Error('hostile');
+      },
+    });
+    const requests = started(createUnhandledRejectionProvider(w.win, undefined, early));
+    expect(requests).toHaveLength(1);
+  });
+
+  it('measures the delay on the wall clock by default', () => {
+    const w = fakeWindow();
+    const crumbs: { data?: { delayMs?: number } }[] = [];
+    createUnhandledRejectionProvider(w.win, undefined, undefined, undefined, (c) =>
+      crumbs.push(c),
+    ).start(dummyClient, () => true);
+    const now = vi.spyOn(Date, 'now');
+    const promise = Promise.resolve();
+    now.mockReturnValue(5_000);
+    w.emit('unhandledrejection', rejection(promise));
+    now.mockReturnValue(5_250);
+    w.emit('rejectionhandled', handledEvent(promise));
+    now.mockRestore();
+    expect(crumbs[0]?.data?.delayMs).toBe(250);
+  });
+});

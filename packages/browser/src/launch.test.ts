@@ -3400,6 +3400,26 @@ describe('launch', () => {
     expect(w.count('unhandledrejection')).toBe(1);
   });
 
+  it('records a late-handled rejection (rejectionhandled) as a breadcrumb', async () => {
+    const w = fakeWindow();
+    const store = memStore();
+    await launchTracked(
+      'tok',
+      baseOptions({ window: w.win, transport: uploadTransport(), captureStore: store }),
+    );
+    expect(w.count('rejectionhandled')).toBe(1);
+    const promise = Promise.resolve();
+    w.emit('unhandledrejection', { promise, reason: new Error('late one') });
+    w.emit('rejectionhandled', { promise });
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => e.data)).toStrictEqual([
+      expect.objectContaining({
+        category: 'unhandledrejection.handled',
+        message: 'A rejection that had been flagged unhandled was handled late',
+      }),
+    ]);
+  });
+
   describe('flood control of detected errors (limitDetectedReports)', () => {
     const flood = async (limitDetectedReports: unknown) => {
       const w = fakeWindow();

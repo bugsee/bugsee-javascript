@@ -1886,6 +1886,10 @@ async function buildLaunch(
         resolved.options.get(BugseeOption.CaptureNetwork, true)
           ? respectingNetworkFilter(network.interceptor)
           : undefined,
+        // A rejection the page handles only after it was reported (`rejectionhandled`): a breadcrumb on what follows.
+        (crumb) => {
+          client.addBreadcrumb(crumb);
+        },
       ),
     );
     // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
