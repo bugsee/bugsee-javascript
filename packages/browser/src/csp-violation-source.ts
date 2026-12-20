@@ -18,7 +18,7 @@ import { hostGlobal } from './host-global';
 //
 // PRIVACY. The event's `sample` (the first 40 characters of the blocked inline script / the injected value) can hold
 // user data and is NEVER read, so it can not reach a breadcrumb, a filter or a bundle. Every URL (`blockedURI`,
-// `sourceFile`) goes through `sanitizeUrl`; the non-URL keywords the browser uses (`inline`, `eval`, `data`, …) pass
+// `sourceFile`) goes through `sanitizeLocationUrl`; the non-URL keywords the browser uses (`inline`, `eval`, `data`, …) pass
 // through it unchanged. `documentURI` is not recorded (the page address is already on the `url` trace).
 //
 // DEDUPE SEAM (for a later ReportingObserver `csp-violation` source). Chromium raises BOTH the DOM event and a Reporting
@@ -69,19 +69,38 @@ export interface CspViolationDeduper {
 /** Keys remembered at once; the oldest goes first, so a hostile page can not grow the map without bound. */
 const MAX_KEYS = 100;
 
-/** A deduper over a wall clock: a key repeats only after `windowMs` (default 1 s) since it was last reported. */
+/** At most this many violations are reported per {@link RATE_WINDOW_MS}, however many distinct keys arrive. */
+const MAX_PER_RATE_WINDOW = 20;
+const RATE_WINDOW_MS = 10_000;
+
+/**
+ * A deduper over a wall clock: a key repeats only after `windowMs` (default 1 s) since it was last reported, and no more
+ * than 20 violations pass per 10 s overall (a blocked script that retries with a cache-busting URL makes a new key each
+ * time and must not flood the shared breadcrumb buffer). A rate-limited violation counts as seen.
+ */
 export function createCspViolationDeduper(
   windowMs = 1000,
   now: () => number = Date.now,
 ): CspViolationDeduper {
   const last = new Map<string, number>();
+  let rateStart = 0;
+  let rateCount = 0;
   return {
     seen(key) {
       const t = now();
       const prev = last.get(key);
-      const dup = prev !== undefined && t - prev < windowMs;
+      const within = prev !== undefined && t - prev < windowMs;
+      let dup = within;
+      if (!within) {
+        if (rateCount === 0 || t - rateStart >= RATE_WINDOW_MS) {
+          rateStart = t;
+          rateCount = 0;
+        }
+        rateCount += 1;
+        dup = rateCount > MAX_PER_RATE_WINDOW;
+      }
       last.delete(key); // re-insert so insertion order is recency order
-      last.set(key, dup ? prev : t);
+      last.set(key, within ? (prev as number) : t);
       if (last.size > MAX_KEYS) {
         last.delete(last.keys().next().value as string);
       }
@@ -92,8 +111,8 @@ export function createCspViolationDeduper(
 
 /** The add/remove-listener surface (a document). */
 interface CspEventTarget {
-  addEventListener(type: string, listener: (event: Event) => void): void;
-  removeEventListener(type: string, listener: (event: Event) => void): void;
+  addEventListener(type: string, listener: (event: Event) => void, capture?: boolean): void;
+  removeEventListener(type: string, listener: (event: Event) => void, capture?: boolean): void;
 }
 
 /** Injected configuration (defaults to the real `document`; absent → the source self-skips). */
@@ -102,6 +121,12 @@ export interface CspViolationEnv {
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
+/** A page script can dispatch its own (untrusted) event: a directive name is short, so clip anything longer. */
+const MAX_DIRECTIVE = 64;
+const directive = (value: unknown): string => str(value).slice(0, MAX_DIRECTIVE);
+/** Only the two dispositions the spec defines; anything else is unknown. */
+const disposition = (value: unknown): string =>
+  value === 'enforce' || value === 'report' ? value : '';
 const num = (value: unknown): number => (NumberIsFinite(value) ? (value as number) : 0);
 const url = (value: unknown): string =>
   typeof value === 'string' && value !== '' ? sanitizeLocationUrl(value) : '';
@@ -116,9 +141,9 @@ class CspViolationSourceImpl extends InterceptorBase<{ violation: CspViolationDe
       // `sample` is deliberately never read.
       const e = event as unknown as Record<string, unknown>;
       this.emit('violation', {
-        effectiveDirective: str(e.effectiveDirective),
+        effectiveDirective: directive(e.effectiveDirective),
         blockedURI: url(e.blockedURI),
-        disposition: str(e.disposition),
+        disposition: disposition(e.disposition),
         sourceFile: url(e.sourceFile),
         lineNumber: num(e.lineNumber),
         columnNumber: num(e.columnNumber),
@@ -135,11 +160,11 @@ class CspViolationSourceImpl extends InterceptorBase<{ violation: CspViolationDe
   }
 
   protected onActivate(): void {
-    this.#target?.addEventListener('securitypolicyviolation', this.#onViolation);
+    this.#target?.addEventListener('securitypolicyviolation', this.#onViolation, true);
   }
 
   protected override onDeactivate(): void {
-    this.#target?.removeEventListener('securitypolicyviolation', this.#onViolation);
+    this.#target?.removeEventListener('securitypolicyviolation', this.#onViolation, true);
   }
 }
 

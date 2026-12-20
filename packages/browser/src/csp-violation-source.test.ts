@@ -99,6 +99,51 @@ describe('createCspViolationSource', () => {
     expect(file).toContain('https://app.example.com/sso');
   });
 
+  it('keeps Trusted Types violations: the directive and the sink / policy keywords', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    for (const blockedURI of ['trusted-types-sink', 'trusted-types-policy', 'wasm-eval']) {
+      target.emit('securitypolicyviolation', {
+        ...EVENT,
+        effectiveDirective: 'require-trusted-types-for',
+        blockedURI,
+      });
+    }
+    expect(seen.map((d) => [d.effectiveDirective, d.blockedURI])).toStrictEqual([
+      ['require-trusted-types-for', 'trusted-types-sink'],
+      ['require-trusted-types-for', 'trusted-types-policy'],
+      ['require-trusted-types-for', 'wasm-eval'],
+    ]);
+  });
+
+  it('clips an absurd directive and ignores a made-up disposition (a page can dispatch its own event)', () => {
+    const target = fakeTarget();
+    const { seen } = collect(target);
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      effectiveDirective: 'x'.repeat(500),
+      disposition: 'secret text',
+    });
+    expect(seen[0]?.effectiveDirective).toBe('x'.repeat(64));
+    expect(seen[0]?.disposition).toBe('');
+    target.emit('securitypolicyviolation', { ...EVENT, disposition: 'report' });
+    target.emit('securitypolicyviolation', { ...EVENT, disposition: 'enforce' });
+    expect(seen.slice(1).map((d) => d.disposition)).toStrictEqual(['report', 'enforce']);
+  });
+
+  it('listens in the capture phase, so a handler that stops propagation cannot hide a violation', () => {
+    const calls: Array<[string, boolean | undefined]> = [];
+    const target = {
+      addEventListener: (_t: string, _l: unknown, c?: boolean) => calls.push(['add', c]),
+      removeEventListener: (_t: string, _l: unknown, c?: boolean) => calls.push(['remove', c]),
+    };
+    createCspViolationSource({ target: target as never }).on('violation', () => undefined)();
+    expect(calls).toStrictEqual([
+      ['add', true],
+      ['remove', true],
+    ]);
+  });
+
   it('never reads the sample getter', () => {
     const target = fakeTarget();
     const { seen } = collect(target);
@@ -214,6 +259,15 @@ describe('cspViolationKey', () => {
   });
 });
 
+/** A clock that moves 10 s per reading, so the rate limit never engages while the key window stays open. */
+const steppingClock = (): (() => number) => {
+  let t = 0;
+  return () => {
+    t += 10_000;
+    return t;
+  };
+};
+
 describe('createCspViolationDeduper', () => {
   it('reports a key as seen within the window and fresh after it', () => {
     let t = 0;
@@ -236,7 +290,7 @@ describe('createCspViolationDeduper', () => {
   });
 
   it('bounds its memory: the oldest key is forgotten past 100 keys', () => {
-    const d = createCspViolationDeduper(1000, () => 0);
+    const d = createCspViolationDeduper(1e12, steppingClock());
     for (let i = 0; i < 101; i += 1) d.seen(`k${i}`);
     expect(d.seen('k1')).toBe(true); // exactly 100 remembered
     expect(d.seen('k100')).toBe(true); // newest still remembered
@@ -244,12 +298,23 @@ describe('createCspViolationDeduper', () => {
   });
 
   it('evicts the LEAST RECENTLY SEEN key: a touched key survives', () => {
-    const d = createCspViolationDeduper(1000, () => 0);
+    const d = createCspViolationDeduper(1e12, steppingClock());
     for (let i = 0; i < 100; i += 1) d.seen(`k${i}`);
     d.seen('k0'); // touch: now the most recent
     d.seen('new'); // 101st key evicts k1, not k0
     expect(d.seen('k0')).toBe(true);
     expect(d.seen('k1')).toBe(false);
+  });
+
+  it('rate-limits distinct keys: 20 per 10 s, then it reopens', () => {
+    let t = 0;
+    const d = createCspViolationDeduper(1000, () => t);
+    for (let i = 0; i < 20; i += 1) expect(d.seen(`u${i}`), `u${i}`).toBe(false);
+    expect(d.seen('u20')).toBe(true); // 21st distinct key inside the window
+    t = 9999;
+    expect(d.seen('u21')).toBe(true);
+    t = 10_000;
+    expect(d.seen('u22')).toBe(false); // new rate window
   });
 
   it('defaults to a 1 s window on the wall clock', () => {
