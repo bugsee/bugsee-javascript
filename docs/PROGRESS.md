@@ -6,6 +6,21 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-20 — Replay recorder: fork P17, review fixes and a flush before each report (#473)
+
+The vendored recorder rebuilt from fork `main` at `8bfd0d3d` (P17, fork PR #35: the fixes from this PR's review of the
+P13-P16 vendoring). 174430 B raw / ~54.9 KB gzip, sha256 `52debb50...5a39`, reproduced by two clean builds; patch
+regenerated (21 files).
+- Fork fixes: visibility re-read per slice (P14), a fixed one-second deadline per held interaction (P15), the sink's
+  changes during the Meta revalidated and revalidation redactions kept (P11/P13), nothing dropped when recording stops
+  during a pass or with a batch declared a storm (P9), moves in place decided once per batch (P16).
+- `@bugsee/replay` implements `prepareSnapshot` (called right before a report's capture snapshot): it calls the
+  recorder's new `record.flush()`, so a batch waiting for the next frame (`afterFrameMinNodes`), a sliced or a coalesced
+  one is in the store before the window is frozen. Nothing outside a recording or during a blackout; a failing flush goes
+  to `onError`. What a sliced snapshot in progress holds stays held (completing it could be a long task).
+- Tests: provider unit tests for `prepareSnapshot`; a provider-level test with the real recorder (100 rows waiting for
+  the frame are in the store after `prepareSnapshot`, masked, and not again later).
+
 ## 2026-12-20 — Replay recorder: fork P13 to P16, sorts and reorders recorded as moves (#473)
 
 The vendored recorder rebuilt from fork `bugsee/rrweb` `main` at `77d2d53a` (P13 to P16, fork PRs #22, #31, #32, #33).

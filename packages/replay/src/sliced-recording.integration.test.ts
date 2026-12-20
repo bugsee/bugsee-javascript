@@ -31,7 +31,7 @@ function harness(performance: RecorderPerformance | false = SLICED) {
   const events: Ev[] = [];
   const errors: unknown[] = [];
   const provider = createReplayCaptureProvider({
-    record: (o) => record(o as never),
+    record: record as never, // as `registerReplay` passes it: with its `flush`
     masking: resolveReplayMaskingOptions({}),
     performance,
     onError: (error) => errors.push(error),
@@ -133,6 +133,28 @@ describe('sliced recording through the replay provider (RECORDER_PERFORMANCE, bu
     }
     const out = JSON.stringify(muts);
     expect(out).not.toMatch(/SECRET/);
+    expect(errors).toEqual([]);
+    provider.stop();
+  });
+
+  it('a report flushes what the recorder holds: a batch waiting for the next frame is in the store before the snapshot', async () => {
+    document.body.innerHTML = '<ul id="list"></ul>';
+    const { provider, events, errors } = harness(RECORDER_PERFORMANCE);
+    provider.start({} as never);
+    await until('the opening snapshot', () => events.some((e) => e.type === 2));
+    const list = document.getElementById('list') as HTMLElement;
+    list.insertAdjacentHTML(
+      'beforeend',
+      Array.from({ length: 100 }, (_, i) => `<li>ROW_SECRET_${i}</li>`).join(''),
+    );
+    await Promise.resolve(); // the observer took the batch: 100 rows (over afterFrameMinNodes) wait for the next frame
+    await Promise.resolve();
+    expect(rowsAdded(events, 'li')).toBe(0);
+    provider.prepareSnapshot?.({ start: 0, end: Date.now() }); // what the client calls right before a report's snapshot
+    expect(rowsAdded(events, 'li')).toBe(100);
+    expect(JSON.stringify(events)).not.toMatch(/ROW_SECRET/);
+    for (let i = 0; i < 5; i++) await tick();
+    expect(rowsAdded(events, 'li')).toBe(100); // nothing of it again later
     expect(errors).toEqual([]);
     provider.stop();
   });

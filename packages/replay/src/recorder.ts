@@ -13,8 +13,15 @@ import { createIframeGuard } from './iframe-guard';
 import type { ResolvedReplayMasking } from './masking';
 import { scrubEventUrls } from './url-attributes';
 
-/** The rrweb `record` function shape (from `@bugsee/rrweb`). */
-export type ReplayRecordFn = (options: recordOptions<eventWithTime>) => listenerHandler | undefined;
+/**
+ * The rrweb `record` function shape (from `@bugsee/rrweb`), with the fork's `record.flush()` (P17): it emits at once what the
+ * recorder holds for a later task.
+ */
+export type ReplayRecordFn = ((
+  options: recordOptions<eventWithTime>,
+) => listenerHandler | undefined) & {
+  flush?: () => void;
+};
 
 /**
  * Opt-in canvas-recording options, produced by `@bugsee/replay-canvas` and spread into the rrweb
@@ -400,6 +407,28 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
       data: { tag: BLACKOUT_MARKER_TAG, payload: { active } },
       timestamp,
     });
+  }
+
+  /**
+   * A report snapshot is about to cut the stream (CaptureProvider.prepareSnapshot). With `afterFrameMinNodes`, sliced and
+   * coalesced batches, the recorder holds the newest changes for a later task (up to a frame, or the parts of a large batch);
+   * `record.flush()` emits them now, so the replay ends with the page as it was when the report was made, not a frame or
+   * more before (the change that caused the failure). Nothing while no recording runs or during a blackout. What a sliced
+   * snapshot in progress holds stays held (completing it could be a long task): the replay then ends at the previous base.
+   */
+  prepareSnapshot(): void {
+    if (this.#stop === undefined || this.#blackedOut) {
+      return;
+    }
+    try {
+      this.#record.flush?.();
+    } catch (error) {
+      try {
+        this.#onError?.(error);
+      } catch {
+        /* a throwing sink is the host's problem, never the report's */
+      }
+    }
   }
 
   checkout(): void {

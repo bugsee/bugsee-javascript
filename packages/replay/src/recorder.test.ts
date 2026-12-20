@@ -1157,3 +1157,79 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     expect(real(added).map((e) => e.timestamp)).toEqual([6, 7]);
   });
 });
+
+describe('createReplayCaptureProvider — prepareSnapshot() (a report cuts the stream: flush what rrweb holds)', () => {
+  function withFlush(flush = vi.fn()) {
+    const rec = fakeRecord();
+    const record = Object.assign(rec.record, { flush });
+    const errors: unknown[] = [];
+    const { init, added } = fakeInit();
+    const provider = createReplayCaptureProvider({
+      record,
+      masking: resolveReplayMaskingOptions(),
+      onError: (e) => errors.push(e),
+    });
+    provider.init(init);
+    return { provider, rec, flush, errors, added };
+  }
+
+  it('flushes the running recorder, and what it emits then is captured before the snapshot', () => {
+    const t = withFlush();
+    t.provider.start(options());
+    t.flush.mockImplementation(() => t.rec.emit(evt(7)));
+    t.provider.prepareSnapshot?.({ start: 0, end: 10 });
+    expect(t.flush).toHaveBeenCalledTimes(1);
+    expect(real(t.added).map((e) => e.timestamp)).toEqual([7]);
+  });
+
+  it('does nothing before start, after stop, or during a blackout', () => {
+    const t = withFlush();
+    t.provider.prepareSnapshot?.({ start: 0, end: 10 });
+    t.provider.start(options());
+    t.provider.startBlackout();
+    t.provider.prepareSnapshot?.({ start: 0, end: 10 });
+    t.provider.stopBlackout();
+    t.provider.stop();
+    t.provider.prepareSnapshot?.({ start: 0, end: 10 });
+    expect(t.flush).not.toHaveBeenCalled();
+  });
+
+  it('works with a record function that has no flush (an older recorder)', () => {
+    const rec = fakeRecord();
+    const provider = createReplayCaptureProvider({
+      record: rec.record,
+      masking: resolveReplayMaskingOptions(),
+    });
+    provider.init(fakeInit().init);
+    provider.start(options());
+    expect(() => provider.prepareSnapshot?.({ start: 0, end: 10 })).not.toThrow();
+  });
+
+  it('reports a failing flush to onError and never throws into the report (nor when onError throws)', () => {
+    const boom = new Error('flush failed');
+    const t = withFlush(
+      vi.fn(() => {
+        throw boom;
+      }),
+    );
+    t.provider.start(options());
+    expect(() => t.provider.prepareSnapshot?.({ start: 0, end: 10 })).not.toThrow();
+    expect(t.errors).toEqual([boom]);
+
+    const rec = fakeRecord();
+    const provider = createReplayCaptureProvider({
+      record: Object.assign(rec.record, {
+        flush: () => {
+          throw boom;
+        },
+      }),
+      masking: resolveReplayMaskingOptions(),
+      onError: () => {
+        throw new Error('sink');
+      },
+    });
+    provider.init(fakeInit().init);
+    provider.start(options());
+    expect(() => provider.prepareSnapshot?.({ start: 0, end: 10 })).not.toThrow();
+  });
+});

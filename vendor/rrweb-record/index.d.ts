@@ -24,3 +24,12 @@ export declare function record<T = eventWithTime>(
     moveInPlace?: boolean;
   },
 ): listenerHandler | undefined;
+
+export declare namespace record {
+  /**
+   * Bugsee P17: emit now, in full, every mutation batch the recorder holds for a later task (sliced, waiting for the next
+   * frame, coalesced); the interactions that waited for it follow. Recording goes on. What a sliced snapshot in progress
+   * holds is not emitted. A no-op when not recording.
+   */
+  function flush(): void;
+}
