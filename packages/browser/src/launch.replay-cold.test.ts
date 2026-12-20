@@ -549,6 +549,86 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     expect(replayOf(puts[0])).toBe('R:1');
   });
 
+  describe('a slow chunk and a slow sliced snapshot do not share one bound', () => {
+    const slicedRecorder = (client: Bugsee, core: typeof import('@bugsee/core')) => {
+      const state: { open?: () => void } = {};
+      registerReplay.mockImplementation(
+        (
+          _c: unknown,
+          files: { replay?: (p: unknown[]) => Uint8Array },
+          opts?: { onOpening?: () => void },
+        ) => {
+          files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
+          state.open = () => {
+            client.captureAggregator.addEntry(
+              new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
+            );
+            opts?.onOpening?.();
+          };
+          return { checkout: vi.fn() };
+        },
+      );
+      return state;
+    };
+
+    it('the wait is re-armed when the recorder is created, and the report carries the snapshot', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        pendingGate();
+        const { client, puts, core } = await boot();
+        const state = slicedRecorder(client, core);
+        let done = false;
+        const reported = client.logException(new Error('early')).then(() => {
+          done = true;
+        });
+        await vi.advanceTimersByTimeAsync(2500); // the chunk takes 2.5 s
+        gate.release();
+        // not vi.waitFor: under fake timers it advances them while it polls
+        for (let i = 0; i < 50 && state.open === undefined; i++)
+          await vi.advanceTimersByTimeAsync(0);
+        expect(state.open).toBeDefined();
+        await vi.advanceTimersByTimeAsync(2000); // the sliced snapshot takes 2 s more: 4.5 s in all
+        await flush();
+        expect(done, 'gave up on the old bound').toBe(false);
+        state.open?.();
+        await reported;
+        expect(puts).toHaveLength(1);
+        expect(replayOf(puts[0])).toBe('R:1');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a snapshot that never comes still ends the wait, on the snapshot bound', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        pendingGate();
+        const { client, puts, core } = await boot();
+        const state = slicedRecorder(client, core);
+        let done = false;
+        const reported = client.logException(new Error('early')).then(() => {
+          done = true;
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        gate.release();
+        // not vi.waitFor: under fake timers it advances them while it polls
+        for (let i = 0; i < 50 && state.open === undefined; i++)
+          await vi.advanceTimersByTimeAsync(0);
+        expect(state.open).toBeDefined();
+        await vi.advanceTimersByTimeAsync(2999);
+        await flush();
+        expect(done).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await reported;
+        expect(puts).toHaveLength(1);
+        expect(replayOf(puts[0])).toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('a recorder that will record nothing (no handle) does not hold a report', async () => {
     pendingGate();
     const { client, puts } = await boot();

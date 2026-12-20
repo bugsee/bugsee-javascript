@@ -6,17 +6,24 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
-## 2026-12-20 — Replay recorder: fork P18 to P24, privacy, stability, leaks, Zone.js, correctness (#473)
+## 2026-12-20 — Replay recorder: fork P18 to P25, privacy, stability, leaks, Zone.js, correctness (#473)
 
-The vendored recorder rebuilt from fork `main` at `4aff11f3` (P18 to P24, fork PRs #47, #48, #49, #50, #54, #53, #56; the
-replayer-only RP1 to RP3 change nothing in the bundle). 189609 B raw / ~59.7 KB gzip (was 174430 B / ~54.9 KB), sha256
-`dba4b79d...3039`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
+The vendored recorder rebuilt from fork `main` at `3ac67efd` (P18 to P25, fork PRs #47, #48, #49, #50, #54, #53, #56, #58;
+the replayer-only RP1 to RP3 change nothing in the bundle). 190009 B raw / ~59.8 KB gzip (was 174430 B / ~54.9 KB), sha256
+`9f387e71...8e37`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
 `packages/types/src` (29 files), where P22 put the untainted timers and listeners. The public record options are unchanged.
 - Fork: input privacy (P18), shadow DOM and URL privacy (P19), a failed snapshot retried and tainted canvases handled
   (P20), leaks (P21), Zone.js and `Proxy` (P22), recording correctness (P23), and P24: the fork fixes for CodeRabbit's
   review of the P18-P23 vendoring (a URL made absolute no longer counts as a redaction in sliced revalidation, a
-  checkout refreshes a blocked placeholder's size, a held batch keeps typed form values out of the attribute rule);
-  see `vendor/rrweb-record/README.md`.
+  checkout refreshes a blocked placeholder's size, a held batch keeps typed form values out of the attribute rule),
+  and P25: the fixes for the next review round (sliced revalidation re-checks an iframe's `rr_src` and a captured
+  input value, and never emits more than the current rule allows; an earlier redaction it cannot reconcile becomes
+  stars; form `tagName` reads no longer trust a shadowing named control, also cross-realm); see
+  `vendor/rrweb-record/README.md`.
+- SDK: a cold-start report held for the replay's first FullSnapshot now has its own 3 s bound once the recorder starts,
+  separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
+  report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
+  cost.
 - SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:
   - Every attribute now reaches `maskAttributeFn`, URL and `style` attributes already absolute. `href`/`src`/`srcset`/
     `xlink:href`/`style` were already on the allowlist; `background` (on `table`/`td`/`th`) and `data` (on `object`) pass

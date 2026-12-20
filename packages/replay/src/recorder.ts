@@ -310,6 +310,11 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
           const safe = guard(event);
           // The guard's report goes to host code, which may have started a blackout (or stopped the recorder)
           // in the meantime: whatever the guard let through is dropped then too.
+          if (safe === undefined && event.type === 2) {
+            // A FullSnapshot the guard dropped is no base, and none comes before the next checkout: a held report stops
+            // waiting for one now rather than at its time limit (it would ship without the replay either way).
+            this.#opened();
+          }
           if (safe !== undefined && session === this.#session && !this.#blackedOut) {
             // rrweb's FullSnapshot (type 2) completes every self-contained base (Meta + FullSnapshot, emitted
             // together at the start, at each checkout and for a mutation storm; with `sliceSnapshot` in a later task
@@ -327,6 +332,7 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
               } catch {
                 /* a throwing sink is the host's problem, never the recording's */
               }
+              if (safe.type === 2) this.#opened(); // dropped: no base will come from it (see the guard's case above)
               return;
             }
             this.capture('replay', safe.timestamp, clean, safe.type === 2);
@@ -415,6 +421,11 @@ class ReplayCaptureProvider extends CaptureProviderBase implements ReplayRecorde
    * `record.flush()` emits them now, so the replay ends with the page as it was when the report was made, not a frame or
    * more before (the change that caused the failure). Nothing while no recording runs or during a blackout. What a sliced
    * snapshot in progress holds stays held (completing it could be a long task): the replay then ends at the previous base.
+   *
+   * COST (deliberate): the flush is not time-sliced. It serializes what is held in this task, so a report made while a
+   * large batch waits (a list of thousands of rows waiting for the frame, or the rest of a sliced batch) pays for that
+   * batch at once, the cost slicing would have spread over a few frames, not more. That batch is usually the change the
+   * failure came from, so the replay keeps it. A snapshot in progress, the one unbounded case, is not completed.
    */
   prepareSnapshot(): void {
     if (this.#stop === undefined || this.#blackedOut) {

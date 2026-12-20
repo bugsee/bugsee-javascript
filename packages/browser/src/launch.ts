@@ -187,6 +187,12 @@ const REPLAY_CHECKOUT_MIN_MS = 5000;
  * without a replay: a slow or failing chunk must not hold an incident back.
  */
 const REPLAY_CHUNK_WAIT_MAX_MS = 3000;
+/**
+ * The longest a held report waits, once the recorder exists, for its opening snapshot. The snapshot is sliced: the fork caps
+ * the sliced pass at 2 s (`sliceSnapshot.maxDurationMs`) and finishes it in one go after that. A wait armed while the chunk was
+ * loading is re-armed with this bound when the recorder is created, so a slow chunk and a slow snapshot do not share 3 s.
+ */
+const REPLAY_SNAPSHOT_WAIT_MAX_MS = 3000;
 const REPLAY_OPTION_KEY = 'com.bugsee.option.replay.enabled';
 /** Canonical identifier of the (browser-local) `persist` switch: no cross-SDK identity, so it lives here. */
 const PERSIST_OPTION_KEY = 'com.bugsee.option.browser.persist';
@@ -1266,18 +1272,19 @@ async function buildLaunch(
     clearTimeout(handle: unknown): void;
   };
   // The wait every report that needs it SHARES: armed by the first, ended by the chunk, the bound, or a departure.
-  let replayWait: { done: Promise<void>; end: () => void } | undefined;
+  let replayWait: { done: Promise<void>; end: () => void; rearm: (ms: number) => void } | undefined;
   const endReplayWait = (): void => replayWait?.end();
+  const giveUpReplay = (): void => {
+    replayGaveUp = true;
+    endReplayWait();
+  };
   const armReplayWait = (): Promise<void> => {
     if (replayWait === undefined) {
       let end!: () => void; // assigned by the executor below, which runs synchronously
       const done = new Promise<void>((resolve) => {
         end = resolve;
       });
-      const timer = replayTimers.setTimeout(() => {
-        replayGaveUp = true;
-        endReplayWait();
-      }, REPLAY_CHUNK_WAIT_MAX_MS);
+      let timer = replayTimers.setTimeout(giveUpReplay, REPLAY_CHUNK_WAIT_MAX_MS);
       const wait = {
         done,
         end: (): void => {
@@ -1286,6 +1293,10 @@ async function buildLaunch(
             replayWait = undefined;
           }
           end();
+        },
+        rearm: (ms: number): void => {
+          replayTimers.clearTimeout(timer);
+          timer = replayTimers.setTimeout(giveUpReplay, ms);
         },
       };
       replayWait = wait;
@@ -1681,6 +1692,8 @@ async function buildLaunch(
           }
           // `undefined` = a DOM-less host, where nothing records: only a real recorder makes `capture` claim `active`.
           if (recorder !== undefined) {
+            // The chunk is in: a report already waiting now waits for the (sliced) opening snapshot on its own bound.
+            replayWait?.rearm(REPLAY_SNAPSHOT_WAIT_MAX_MS);
             restartReplay = (): void => recorder.checkout();
             captureState?.setVisualCapture(true);
             // Replay stops being persisted under pressure (the window stays in memory), so the durable stream has a

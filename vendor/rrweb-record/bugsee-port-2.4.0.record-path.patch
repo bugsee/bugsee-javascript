@@ -20,12 +20,13 @@ index 11d10d5e..609ddca5 100644
            if (selector.includes(':hover')) {
              rule.selector += ',\n' + selector.replace(/:hover/g, '.\\:hover');
 diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
-index 0218c36b..c0462bfb 100644
+index 0218c36b..ab444116 100644
 --- a/packages/rrweb-snapshot/src/index.ts
 +++ b/packages/rrweb-snapshot/src/index.ts
-@@ -1,23 +1,51 @@
+@@ -1,23 +1,52 @@
  import snapshot, {
    serializeNodeWithId,
++  getValidTagName,
    transformAttribute,
 +  transformAttributePlain,
 +  maskTransformed,
@@ -75,7 +76,7 @@ index 0218c36b..c0462bfb 100644
  // Legacy broad export kept for compatibility. New internal imports should
  // prefer snapshot-utils.ts / rebuild-utils.ts domain entrypoints.
  export * from './utils';
-@@ -28,16 +56,43 @@ export {
+@@ -28,16 +57,44 @@ export {
    rebuild,
    createSandboxedIframe,
    rebuildIntoSandboxedIframe,
@@ -88,6 +89,7 @@ index 0218c36b..c0462bfb 100644
    createCache,
    transformAttribute,
 +  transformAttributePlain,
++  getValidTagName,
 +  maskTransformed,
    ignoreAttribute,
    slimDOMDefaults,
@@ -588,7 +590,7 @@ index 33455e21..d3cf014e 100644
 +  contentWindowOf,
  } from './utils';
 diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
-index 26c35212..ef06cdff 100644
+index 26c35212..d2d84a41 100644
 --- a/packages/rrweb-snapshot/src/snapshot.ts
 +++ b/packages/rrweb-snapshot/src/snapshot.ts
 @@ -3,6 +3,7 @@ import type {
@@ -650,7 +652,34 @@ index 26c35212..ef06cdff 100644
  
  let _id = 1;
  const tagNameRegex = new RegExp('[^a-z0-9-_:]');
-@@ -175,32 +208,68 @@ export function transformAttribute(
+@@ -42,12 +75,20 @@ export function genId(): number {
+   return _id++;
+ }
+ 
+-function getValidTagName(element: HTMLElement): Lowercase<string> {
+-  if (element instanceof HTMLFormElement) {
+-    return 'form';
+-  }
+-
+-  const processedTagName = toLowerCase(element.tagName);
++let tagNameGetter: ((this: Element) => string) | undefined;
++/**
++ * The tag name as the prototype's getter says: `element.tagName` of a `<form>` is shadowed by a control named
++ * `tagName` (named access), and `instanceof HTMLFormElement` is false for a form of another realm (an iframe).
++ */
++export function getValidTagName(element: HTMLElement): Lowercase<string> {
++  // eslint-disable-next-line @typescript-eslint/unbound-method
++  tagNameGetter ??= Object.getOwnPropertyDescriptor(
++    Element.prototype,
++    'tagName',
++  )?.get;
++  const processedTagName = toLowerCase(
++    tagNameGetter ? tagNameGetter.call(element) : element.tagName,
++  );
+ 
+   if (tagNameRegex.test(processedTagName)) {
+     // if the tag name is odd and we cannot extract
+@@ -175,32 +216,68 @@ export function transformAttribute(
    tagName: Lowercase<string>,
    name: Lowercase<string>,
    value: string | null,
@@ -726,7 +755,7 @@ index 26c35212..ef06cdff 100644
  }
  
  export function ignoreAttribute(
-@@ -218,28 +287,102 @@ export function _isBlockedElement(
+@@ -218,28 +295,102 @@ export function _isBlockedElement(
    element: HTMLElement,
    blockClass: string | RegExp,
    blockSelector: string | null,
@@ -843,7 +872,7 @@ index 26c35212..ef06cdff 100644
  }
  
  export function classMatchesRegex(
-@@ -250,7 +393,11 @@ export function classMatchesRegex(
+@@ -250,7 +401,11 @@ export function classMatchesRegex(
    if (!node) return false;
    if (node.nodeType !== node.ELEMENT_NODE) {
      if (!checkAncestors) return false;
@@ -856,7 +885,7 @@ index 26c35212..ef06cdff 100644
    }
  
    for (let eIndex = (node as HTMLElement).classList.length; eIndex--; ) {
-@@ -260,50 +407,377 @@ export function classMatchesRegex(
+@@ -260,50 +415,377 @@ export function classMatchesRegex(
      }
    }
    if (!checkAncestors) return false;
@@ -1262,7 +1291,7 @@ index 26c35212..ef06cdff 100644
  }
  
  // https://stackoverflow.com/a/36155560
-@@ -312,7 +786,7 @@ function onceIframeLoaded(
+@@ -312,7 +794,7 @@ function onceIframeLoaded(
    listener: () => unknown,
    iframeLoadTimeout: number,
  ) {
@@ -1271,7 +1300,7 @@ index 26c35212..ef06cdff 100644
    if (!win) {
      return;
    }
-@@ -323,19 +797,26 @@ function onceIframeLoaded(
+@@ -323,19 +805,26 @@ function onceIframeLoaded(
    try {
      readyState = win.document.readyState;
    } catch (error) {
@@ -1302,7 +1331,7 @@ index 26c35212..ef06cdff 100644
      });
      return;
    }
-@@ -348,20 +829,31 @@ function onceIframeLoaded(
+@@ -348,20 +837,31 @@ function onceIframeLoaded(
    ) {
      // iframe was already loaded, make sure we wait to trigger the listener
      // till _after_ the mutation that found this iframe has had time to process
@@ -1339,7 +1368,7 @@ index 26c35212..ef06cdff 100644
    let styleSheetLoaded: StyleSheet | null;
    try {
      styleSheetLoaded = link.sheet;
-@@ -371,17 +863,21 @@ function onceStylesheetLoaded(
+@@ -371,17 +871,21 @@ function onceStylesheetLoaded(
  
    if (styleSheetLoaded) return;
  
@@ -1371,7 +1400,7 @@ index 26c35212..ef06cdff 100644
    });
  }
  
-@@ -392,11 +888,16 @@ function serializeNode(
+@@ -392,11 +896,16 @@ function serializeNode(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -1388,7 +1417,7 @@ index 26c35212..ef06cdff 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -405,6 +906,8 @@ function serializeNode(
+@@ -405,6 +914,8 @@ function serializeNode(
       * `newlyAddedElement: true` skips scrollTop and scrollLeft check
       */
      newlyAddedElement?: boolean;
@@ -1397,7 +1426,7 @@ index 26c35212..ef06cdff 100644
      cssCaptured?: boolean;
    },
  ): serializedNode | false {
-@@ -413,17 +916,22 @@ function serializeNode(
+@@ -413,17 +924,22 @@ function serializeNode(
      mirror,
      blockClass,
      blockSelector,
@@ -1420,7 +1449,7 @@ index 26c35212..ef06cdff 100644
    } = options;
    // Only record root id when document object is not the base document
    const rootId = getRootId(doc, mirror);
-@@ -454,14 +962,19 @@ function serializeNode(
+@@ -454,14 +970,19 @@ function serializeNode(
          doc,
          blockClass,
          blockSelector,
@@ -1440,7 +1469,7 @@ index 26c35212..ef06cdff 100644
          rootId,
        });
      case n.TEXT_NODE:
-@@ -495,6 +1008,21 @@ function getRootId(doc: Document, mirror: Mirror): number | undefined {
+@@ -495,6 +1016,21 @@ function getRootId(doc: Document, mirror: Mirror): number | undefined {
    return docId === 1 ? undefined : docId;
  }
  
@@ -1462,7 +1491,7 @@ index 26c35212..ef06cdff 100644
  function serializeTextNode(
    n: Text,
    options: {
-@@ -527,7 +1055,7 @@ function serializeTextNode(
+@@ -527,7 +1063,7 @@ function serializeTextNode(
    }
    if (!isStyle && !isScript && textContent && needsMask) {
      textContent = maskTextFn
@@ -1471,7 +1500,7 @@ index 26c35212..ef06cdff 100644
        : textContent.replace(/[\S]/g, '*');
    }
  
-@@ -544,9 +1072,14 @@ function serializeElementNode(
+@@ -544,9 +1080,14 @@ function serializeElementNode(
      doc: Document;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -1486,7 +1515,7 @@ index 26c35212..ef06cdff 100644
      dataURLOptions?: DataURLOptions;
      inlineImages: boolean;
      recordCanvas: boolean;
-@@ -555,6 +1088,8 @@ function serializeElementNode(
+@@ -555,6 +1096,8 @@ function serializeElementNode(
       * `newlyAddedElement: true` skips scrollTop and scrollLeft check
       */
      newlyAddedElement?: boolean;
@@ -1495,7 +1524,7 @@ index 26c35212..ef06cdff 100644
      rootId: number | undefined;
    },
  ): serializedNode | false {
-@@ -562,17 +1097,27 @@ function serializeElementNode(
+@@ -562,17 +1105,27 @@ function serializeElementNode(
      doc,
      blockClass,
      blockSelector,
@@ -1524,7 +1553,7 @@ index 26c35212..ef06cdff 100644
    const tagName = getValidTagName(n);
    let attributes: attributes = {};
    const len = n.attributes.length;
-@@ -584,6 +1129,8 @@ function serializeElementNode(
+@@ -584,6 +1137,8 @@ function serializeElementNode(
          tagName,
          toLowerCase(attr.name),
          attr.value,
@@ -1533,7 +1562,7 @@ index 26c35212..ef06cdff 100644
        );
      }
    }
-@@ -618,27 +1165,69 @@ function serializeElementNode(
+@@ -618,27 +1173,69 @@ function serializeElementNode(
    if (['input', 'textarea', 'select'].includes(tagName)) {
      const value = (n as HTMLInputElement | HTMLTextAreaElement).value;
      const checked = (n as HTMLInputElement).checked;
@@ -1611,7 +1640,7 @@ index 26c35212..ef06cdff 100644
        attributes.selected = true;
      } else {
        // ignore the html attribute (which corresponds to DOM (n as HTMLOptionElement).defaultSelected)
-@@ -657,35 +1246,41 @@ function serializeElementNode(
+@@ -657,35 +1254,41 @@ function serializeElementNode(
    }
  
    // canvas image data
@@ -1676,7 +1705,7 @@ index 26c35212..ef06cdff 100644
      }
    }
    // save image offline
-@@ -699,7 +1294,7 @@ function serializeElementNode(
+@@ -699,7 +1302,7 @@ function serializeElementNode(
        image.currentSrc || image.getAttribute('src') || '<unknown-src>';
      const priorCrossOrigin = image.crossOrigin;
      const recordInlineImage = () => {
@@ -1685,7 +1714,7 @@ index 26c35212..ef06cdff 100644
        try {
          canvasService!.width = image.naturalWidth;
          canvasService!.height = image.naturalHeight;
-@@ -713,7 +1308,7 @@ function serializeElementNode(
+@@ -713,7 +1316,7 @@ function serializeElementNode(
            image.crossOrigin = 'anonymous';
            if (image.complete && image.naturalWidth !== 0)
              recordInlineImage(); // too early due to image reload
@@ -1694,7 +1723,7 @@ index 26c35212..ef06cdff 100644
            return;
          } else {
            console.warn(
-@@ -729,7 +1324,7 @@ function serializeElementNode(
+@@ -729,7 +1332,7 @@ function serializeElementNode(
      };
      // The image content may not have finished loading yet.
      if (image.complete && image.naturalWidth !== 0) recordInlineImage();
@@ -1703,7 +1732,7 @@ index 26c35212..ef06cdff 100644
    }
    // media elements
    if (['audio', 'video'].includes(tagName)) {
-@@ -744,17 +1339,25 @@ function serializeElementNode(
+@@ -744,17 +1347,25 @@ function serializeElementNode(
      mediaAttributes.rr_mediaVolume = (n as HTMLMediaElement).volume;
    }
    // Scroll
@@ -1738,7 +1767,7 @@ index 26c35212..ef06cdff 100644
    }
    // block element
    if (needBlock) {
-@@ -766,8 +1369,16 @@ function serializeElementNode(
+@@ -766,8 +1377,16 @@ function serializeElementNode(
      };
    }
    // iframe
@@ -1757,7 +1786,7 @@ index 26c35212..ef06cdff 100644
        // we can't record it directly as we can't see into it
        // preserve the src attribute so a decision can be taken at replay time
        attributes.rr_src = attributes.src;
-@@ -777,7 +1388,9 @@ function serializeElementNode(
+@@ -777,7 +1396,9 @@ function serializeElementNode(
  
    let isCustomElement: true | undefined;
    try {
@@ -1768,7 +1797,7 @@ index 26c35212..ef06cdff 100644
    } catch (e) {
      // In case old browsers don't support customElements
    }
-@@ -921,6 +1534,689 @@ function slimDOMExcluded(
+@@ -921,6 +1542,726 @@ function slimDOMExcluded(
    return false;
  }
  
@@ -2182,6 +2211,7 @@ index 26c35212..ef06cdff 100644
 +    maskAttributeFn,
 +  } = options;
 +  const maskCache = createMaskCache(); // the decisions of the pass are stale: that is the point
++  const rechecked = new Set<Node>(); // an element that is an attribute root and in a walked subtree is checked once
 +  const maskText = (n: Node, serialized: serializedNodeWithId) => {
 +    const text = dom.textContent(n) || '';
 +    (serialized as { textContent: string }).textContent = maskTextFn
@@ -2251,21 +2281,30 @@ index 26c35212..ef06cdff 100644
 +    el: HTMLElement,
 +    meta: serializedElementNodeWithId,
 +  ) => {
++    // (the rule is composed with what is held: applied twice to its own output, a transforming mask would undo itself)
++    if (rechecked.has(el)) return;
++    rechecked.add(el);
 +    const tagName = getValidTagName(el);
 +    const isField = ['input', 'textarea', 'select'].includes(tagName);
 +    if (maskAttributeFn) {
 +      for (const key of Object.keys(meta.attributes)) {
 +        // DOM-backed attributes only: not the serializer's own (`_cssText`, `rr_*`) nor those read from properties
++        // (an iframe `src` serialized as `rr_src` is checked as `src`: the attribute it came from)
++        const iframeSrc =
++          key === 'rr_src' &&
++          tagName === 'iframe' &&
++          typeof meta.attributes.src !== 'string';
 +        if (
 +          key[0] === '_' ||
-+          key.startsWith('rr_') ||
++          (key.startsWith('rr_') && !iframeSrc) ||
 +          key === 'value' ||
 +          key === 'checked' ||
 +          key === 'selected' ||
 +          typeof meta.attributes[key] !== 'string'
 +        )
 +          continue;
-+        if (!el.hasAttribute(key)) delete meta.attributes[key];
++        if (!el.hasAttribute(iframeSrc ? 'src' : key))
++          delete meta.attributes[key];
 +      }
 +    }
 +    for (let i = 0; i < el.attributes.length; i++) {
@@ -2287,7 +2326,20 @@ index 26c35212..ef06cdff 100644
 +      const plain = transformAttributePlain(doc, tagName, name, attr.value);
 +      const masked = maskTransformed(maskAttributeFn, name, plain, el);
 +      if (masked !== plain) {
-+        meta.attributes[key] = masked;
++        // Never weaker than a redaction made before. What the rule makes of the raw value now is emitted when that is
++        // what is held (an unchanged rule and value: asked again, a non-idempotent mask would change it). If a redaction
++        // is held that the rule of now does not make of it, which of the two shows less cannot be told for a callback
++        // that is not known, so neither is trusted: every character is starred (as for text), which shows no more than
++        // either. A scope that does not record redactions treats any value that is not the live one as one.
++        const prior = meta.attributes[key];
++        const next =
++          typeof prior === 'string' &&
++          prior !== plain &&
++          prior !== masked &&
++          (slice.maskedAttributes?.get(el)?.has(key) ?? !slice.maskedAttributes)
++            ? (plain ?? '').replace(/[\S]/g, '*')
++            : masked;
++        meta.attributes[key] = next;
 +        // P17: kept as a redaction made when serializing is (see the `else` branch): a later revalidation must not
 +        // apply an element-aware rule to it again
 +        if (slice.maskedAttributes) {
@@ -2353,23 +2405,37 @@ index 26c35212..ef06cdff 100644
 +    )
 +      meta.attributes.value = MASKED_CHOICE;
 +    if (isField && typeof meta.attributes.value === 'string') {
-+      // Only tightens, as above: a value masked when serialized stays masked if an opt-out matches now.
++      // As for attributes: what the rule makes of the live value is emitted, or what is held when it is that. If the
++      // rule leaves the live value as it is, what is held stays unless the rule would redact it (a clear value
++      // captured before the rule changed, or a live value that masks to itself). Anything else held (a redaction of an
++      // earlier rule, a value typed since) is not trusted, as which shows less cannot be told for an unknown rule:
++      // every character of the live value is starred. An emptied field has no value, as the serializer gives it.
++      const stored = meta.attributes.value;
 +      const live = (el as HTMLInputElement).value;
-+      const masked = resolveInputValue({
-+        element: el,
-+        type: getInputType(el),
-+        tagName,
-+        value: live,
-+        maskInputOptions,
-+        maskInputFn,
-+        unmaskInputSelector,
-+        inMaskRegion: inRegion,
-+        // the attribute rule reads a radio's or checkbox's `value` attribute, never what the user typed
-+        maskAttributeFn: isCheckable(el) ? maskAttributeFn : undefined,
-+      });
-+      // An emptied field has no value, as the serializer gives it; a value is otherwise replaced only to redact.
++      const ask = (value: string) =>
++        resolveInputValue({
++          element: el,
++          type: getInputType(el),
++          tagName,
++          value,
++          maskInputOptions,
++          maskInputFn,
++          unmaskInputSelector,
++          inMaskRegion: inRegion,
++          // the attribute rule reads a radio's or checkbox's `value` attribute, never what the user typed
++          maskAttributeFn: isCheckable(el) ? maskAttributeFn : undefined,
++        });
 +      if (!live) delete meta.attributes.value;
-+      else if (masked !== live) meta.attributes.value = masked;
++      else {
++        const ofLive = ask(live);
++        const next =
++          stored === live || stored === ofLive
++            ? ofLive
++            : ofLive === live && ask(stored) === stored
++            ? stored
++            : live.replace(/[\S]/g, '*');
++        if (next !== stored) meta.attributes.value = next;
++      }
 +    }
 +  };
 +  const serializedOf = (n: Node) =>
@@ -2458,7 +2524,7 @@ index 26c35212..ef06cdff 100644
  export function serializeNodeWithId(
    n: Node,
    options: {
-@@ -928,15 +2224,20 @@ export function serializeNodeWithId(
+@@ -928,15 +2269,20 @@ export function serializeNodeWithId(
      mirror: Mirror;
      blockClass: string | RegExp;
      blockSelector: string | null;
@@ -2480,7 +2546,7 @@ index 26c35212..ef06cdff 100644
      slimDOMOptions: SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      keepIframeSrcFn?: KeepIframeSrcFn;
-@@ -955,6 +2256,12 @@ export function serializeNodeWithId(
+@@ -955,6 +2301,12 @@ export function serializeNodeWithId(
      ) => unknown;
      stylesheetLoadTimeout?: number;
      cssCaptured?: boolean;
@@ -2493,7 +2559,7 @@ index 26c35212..ef06cdff 100644
    },
  ): serializedNodeWithId | null {
    const {
-@@ -962,13 +2269,19 @@ export function serializeNodeWithId(
+@@ -962,13 +2314,19 @@ export function serializeNodeWithId(
      mirror,
      blockClass,
      blockSelector,
@@ -2513,7 +2579,7 @@ index 26c35212..ef06cdff 100644
      slimDOMOptions,
      dataURLOptions = {},
      inlineImages = false,
-@@ -981,37 +2294,60 @@ export function serializeNodeWithId(
+@@ -981,37 +2339,60 @@ export function serializeNodeWithId(
      keepIframeSrcFn = () => false,
      newlyAddedElement = false,
      cssCaptured = false,
@@ -2582,7 +2648,7 @@ index 26c35212..ef06cdff 100644
    });
    if (!_serializedNode) {
      // TODO: dev only
-@@ -1027,7 +2363,8 @@ export function serializeNodeWithId(
+@@ -1027,7 +2408,8 @@ export function serializeNodeWithId(
      slimDOMExcluded(_serializedNode, slimDOMOptions) ||
      (!preserveWhiteSpace &&
        _serializedNode.type === NodeType.Text &&
@@ -2592,7 +2658,7 @@ index 26c35212..ef06cdff 100644
    ) {
      id = IGNORED_NODE;
    } else {
-@@ -1041,15 +2378,54 @@ export function serializeNodeWithId(
+@@ -1041,15 +2423,54 @@ export function serializeNodeWithId(
    if (id === IGNORED_NODE) {
      return null; // slimDOM
    }
@@ -2650,7 +2716,7 @@ index 26c35212..ef06cdff 100644
      const shadowRootEl = dom.shadowRoot(n);
      if (shadowRootEl && isNativeShadowDom(shadowRootEl))
        serializedNode.isShadowHost = true;
-@@ -1072,14 +2448,19 @@ export function serializeNodeWithId(
+@@ -1072,14 +2493,19 @@ export function serializeNodeWithId(
        mirror,
        blockClass,
        blockSelector,
@@ -2671,7 +2737,7 @@ index 26c35212..ef06cdff 100644
        slimDOMOptions,
        dataURLOptions,
        inlineImages,
-@@ -1092,6 +2473,9 @@ export function serializeNodeWithId(
+@@ -1092,6 +2518,9 @@ export function serializeNodeWithId(
        stylesheetLoadTimeout,
        keepIframeSrcFn,
        cssCaptured: false,
@@ -2681,7 +2747,7 @@ index 26c35212..ef06cdff 100644
      };
  
      if (
-@@ -1108,24 +2492,16 @@ export function serializeNodeWithId(
+@@ -1108,24 +2537,16 @@ export function serializeNodeWithId(
        ) {
          bypassOptions.cssCaptured = true;
        }
@@ -2714,7 +2780,7 @@ index 26c35212..ef06cdff 100644
      }
    }
  
-@@ -1137,26 +2513,43 @@ export function serializeNodeWithId(
+@@ -1137,26 +2558,43 @@ export function serializeNodeWithId(
    if (
      serializedNode.type === NodeType.Element &&
      serializedNode.tagName === 'iframe' &&
@@ -2761,7 +2827,7 @@ index 26c35212..ef06cdff 100644
              slimDOMOptions,
              dataURLOptions,
              inlineImages,
-@@ -1168,6 +2561,9 @@ export function serializeNodeWithId(
+@@ -1168,6 +2606,9 @@ export function serializeNodeWithId(
              onStylesheetLoad,
              stylesheetLoadTimeout,
              keepIframeSrcFn,
@@ -2771,7 +2837,7 @@ index 26c35212..ef06cdff 100644
            });
  
            if (serializedIframeNode) {
-@@ -1192,35 +2588,50 @@ export function serializeNodeWithId(
+@@ -1192,35 +2633,50 @@ export function serializeNodeWithId(
          typeof serializedNode.attributes.href === 'string' &&
          extractFileExtension(serializedNode.attributes.href) === 'css'))
    ) {
@@ -2847,7 +2913,7 @@ index 26c35212..ef06cdff 100644
  
            if (serializedLinkNode) {
              onStylesheetLoad(
-@@ -1231,6 +2642,7 @@ export function serializeNodeWithId(
+@@ -1231,6 +2687,7 @@ export function serializeNodeWithId(
          }
        },
        stylesheetLoadTimeout,
@@ -2855,7 +2921,7 @@ index 26c35212..ef06cdff 100644
      );
    }
  
-@@ -1243,12 +2655,18 @@ function snapshot(
+@@ -1243,12 +2700,18 @@ function snapshot(
      mirror?: Mirror;
      blockClass?: string | RegExp;
      blockSelector?: string | null;
@@ -2874,7 +2940,7 @@ index 26c35212..ef06cdff 100644
      slimDOM?: 'all' | boolean | SlimDOMOptions;
      dataURLOptions?: DataURLOptions;
      inlineImages?: boolean;
-@@ -1266,20 +2684,30 @@ function snapshot(
+@@ -1266,20 +2729,30 @@ function snapshot(
      ) => unknown;
      stylesheetLoadTimeout?: number;
      keepIframeSrcFn?: KeepIframeSrcFn;
@@ -2905,7 +2971,7 @@ index 26c35212..ef06cdff 100644
      slimDOM = false,
      dataURLOptions,
      preserveWhiteSpace,
-@@ -1289,27 +2717,12 @@ function snapshot(
+@@ -1289,27 +2762,12 @@ function snapshot(
      onStylesheetLoad,
      stylesheetLoadTimeout,
      keepIframeSrcFn = () => false,
@@ -2936,7 +3002,7 @@ index 26c35212..ef06cdff 100644
        : maskAllInputs === false
        ? {
            password: true,
-@@ -1322,13 +2735,19 @@ function snapshot(
+@@ -1322,13 +2780,19 @@ function snapshot(
      mirror,
      blockClass,
      blockSelector,
@@ -2956,7 +3022,7 @@ index 26c35212..ef06cdff 100644
      slimDOMOptions,
      dataURLOptions,
      inlineImages,
-@@ -1341,6 +2760,9 @@ function snapshot(
+@@ -1341,6 +2805,9 @@ function snapshot(
      stylesheetLoadTimeout,
      keepIframeSrcFn,
      newlyAddedElement: false,
@@ -5484,10 +5550,10 @@ index 00000000..f9b2d9c3
 +  }
 +}
 diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
-index 4c76dfb4..ed43df69 100644
+index 4c76dfb4..851e2ce9 100644
 --- a/packages/rrweb/src/record/mutation.ts
 +++ b/packages/rrweb/src/record/mutation.ts
-@@ -1,25 +1,39 @@
+@@ -1,25 +1,40 @@
  import {
    serializeNodeWithId,
 -  transformAttribute,
@@ -5506,6 +5572,7 @@ index 4c76dfb4..ed43df69 100644
    isNativeShadowDom,
    getInputType,
    toLowerCase,
++  getValidTagName,
 +  createMaskCache,
 +  type ScrollPass,
 +  hasNonLocalSelectors,
@@ -5530,7 +5597,7 @@ index 4c76dfb4..ed43df69 100644
    isAncestorRemoved,
    isIgnored,
    isSerialized,
-@@ -30,19 +44,96 @@ import {
+@@ -30,19 +45,96 @@ import {
    getShadowHost,
    closestElementOfNode,
  } from '../utils';
@@ -5628,7 +5695,7 @@ index 4c76dfb4..ed43df69 100644
    private attributeMap = new WeakMap<Node, attributeCursor>();
    private removes: removedNodeMutation[] = [];
    private mapRemoves: Node[] = [];
-@@ -72,14 +163,21 @@ export default class MutationBuffer {
+@@ -72,14 +164,21 @@ export default class MutationBuffer {
    private removesSubTreeCache = new Set<Node>();
  
    private mutationCb: observerParam['mutationCb'];
@@ -5650,7 +5717,7 @@ index 4c76dfb4..ed43df69 100644
    private keepIframeSrcFn: observerParam['keepIframeSrcFn'];
    private recordCanvas: observerParam['recordCanvas'];
    private inlineImages: observerParam['inlineImages'];
-@@ -93,19 +191,107 @@ export default class MutationBuffer {
+@@ -93,19 +192,107 @@ export default class MutationBuffer {
    private stylesheetManager: observerParam['stylesheetManager'];
    private shadowDomManager: observerParam['shadowDomManager'];
    private processedNodeManager: observerParam['processedNodeManager'];
@@ -5758,7 +5825,7 @@ index 4c76dfb4..ed43df69 100644
          'keepIframeSrcFn',
          'recordCanvas',
          'inlineImages',
-@@ -117,15 +303,77 @@ export default class MutationBuffer {
+@@ -117,15 +304,77 @@ export default class MutationBuffer {
          'stylesheetManager',
          'shadowDomManager',
          'processedNodeManager',
@@ -5837,7 +5904,7 @@ index 4c76dfb4..ed43df69 100644
    }
  
    public unfreeze() {
-@@ -139,20 +387,510 @@ export default class MutationBuffer {
+@@ -139,20 +388,510 @@ export default class MutationBuffer {
  
    public lock() {
      this.locked = true;
@@ -6181,7 +6248,7 @@ index 4c76dfb4..ed43df69 100644
 +    // Attribute and input values under the rules as they are now (see `tighten`). An emptied field stays empty.
 +    for (const a of this.attributes) {
 +      const el = a.node as HTMLElement;
-+      const tagName = toLowerCase(el.tagName);
++      const tagName = getValidTagName(el); // not `el.tagName`: a form's control named `tagName` shadows it
 +      const rawOf = this.rawAttributes.get(a);
 +      for (const [name, captured] of Object.entries(a.attributes)) {
 +        if (
@@ -6350,7 +6417,7 @@ index 4c76dfb4..ed43df69 100644
        return;
      }
  
-@@ -161,21 +899,37 @@ export default class MutationBuffer {
+@@ -161,21 +900,37 @@ export default class MutationBuffer {
  
      const adds: addedNodeMutation[] = [];
      const addedIds = new Set<number>();
@@ -6389,7 +6456,7 @@ index 4c76dfb4..ed43df69 100644
  
      let n: Node | null = null;
      let parentNode: Node | null = null;
-@@ -186,6 +940,14 @@ export default class MutationBuffer {
+@@ -186,6 +941,14 @@ export default class MutationBuffer {
      const iter = this.addedSet.values();
      let curr = iter.next();
      while (this.addedSet.size) {
@@ -6404,7 +6471,7 @@ index 4c76dfb4..ed43df69 100644
        if (n !== null && this.addedSet.has(dom.previousSibling(n) as Node)) {
          // reuse parentNode, parentId, ancestorBad
          nextSibling = n; // n is a good next sibling
-@@ -227,6 +989,22 @@ export default class MutationBuffer {
+@@ -227,6 +990,22 @@ export default class MutationBuffer {
                // not bad, just moved
                ancestorBad = false;
              }
@@ -6427,7 +6494,7 @@ index 4c76dfb4..ed43df69 100644
            }
  
            if (this.addedSet.has(dom.lastChild(parentNode) as Node)) {
-@@ -262,8 +1040,11 @@ export default class MutationBuffer {
+@@ -262,8 +1041,11 @@ export default class MutationBuffer {
        }
  
        this.addedSet.delete(n); // don't re-iterate
@@ -6439,7 +6506,7 @@ index 4c76dfb4..ed43df69 100644
          missingParents.add(n); // ensure any added child nodes can also early-out
          continue;
        } else if (ancestorBad) {
-@@ -301,49 +1082,15 @@ export default class MutationBuffer {
+@@ -301,49 +1083,15 @@ export default class MutationBuffer {
          n = null; // don't iterate to previousSibling as we haven't successful serialized this node
          continue;
        }
@@ -6498,7 +6565,7 @@ index 4c76dfb4..ed43df69 100644
        if (sn) {
          adds.push({
            parentId,
-@@ -351,9 +1098,19 @@ export default class MutationBuffer {
+@@ -351,9 +1099,19 @@ export default class MutationBuffer {
            node: sn,
          });
          addedIds.add(sn.id);
@@ -6518,7 +6585,7 @@ index 4c76dfb4..ed43df69 100644
      const payload = {
        texts: this.texts
          .map((text) => {
-@@ -380,7 +1137,11 @@ export default class MutationBuffer {
+@@ -380,7 +1138,11 @@ export default class MutationBuffer {
              const unchangedAsStr = JSON.stringify(attribute._unchangedStyles);
              // check if the style diff is actually shorter than the regular string based mutation
              // (which was the whole point of #464 'compact style mutation').
@@ -6531,7 +6598,7 @@ index 4c76dfb4..ed43df69 100644
                // also: CSSOM fails badly when var() is present on shorthand properties, so only proceed with
                // the compact style mutation if these have all been accounted for
                if (
-@@ -404,29 +1165,546 @@ export default class MutationBuffer {
+@@ -404,29 +1166,546 @@ export default class MutationBuffer {
        adds,
      };
      // payload may be empty if the mutations happened in some blocked elements
@@ -7092,7 +7159,7 @@ index 4c76dfb4..ed43df69 100644
    private genTextAreaValueMutation = (textarea: HTMLTextAreaElement) => {
      let item = this.attributeMap.get(textarea);
      if (!item) {
-@@ -443,77 +1721,188 @@ export default class MutationBuffer {
+@@ -443,77 +1722,188 @@ export default class MutationBuffer {
        dom.childNodes(textarea),
        (cn) => dom.textContent(cn) || '',
      ).join('');
@@ -7217,7 +7284,8 @@ index 4c76dfb4..ed43df69 100644
 +        )
 +          this.mutationStormManager.ruleTouched.add(m.target);
          const target = m.target as HTMLElement;
-         const tagNameLower = toLowerCase(target.tagName);
+-        const tagNameLower = toLowerCase(target.tagName);
++        const tagNameLower = getValidTagName(target);
          let attributeName = m.attributeName as string;
          let value = (m.target as HTMLElement).getAttribute(attributeName);
 +        const rawValue = value;
@@ -7233,7 +7301,8 @@ index 4c76dfb4..ed43df69 100644
 +          value = resolveInputValue({
              element: target,
              maskInputOptions: this.maskInputOptions,
-             tagName: target.tagName,
+-            tagName: target.tagName,
++            tagName: tagNameLower,
              type,
              value,
              maskInputFn: this.maskInputFn,
@@ -7291,7 +7360,7 @@ index 4c76dfb4..ed43df69 100644
              // we can't record it directly as we can't see into it
              // preserve the src attribute so a decision can be taken at replay time
              attributeName = 'rr_src';
-@@ -543,17 +1932,45 @@ export default class MutationBuffer {
+@@ -543,17 +1933,45 @@ export default class MutationBuffer {
          }
  
          if (!ignoreAttribute(tagNameLower, attributeName, value)) {
@@ -7341,7 +7410,7 @@ index 4c76dfb4..ed43df69 100644
              }
              for (const pname of Array.from(target.style)) {
                const newValue = target.style.getPropertyValue(pname);
-@@ -562,10 +1979,14 @@ export default class MutationBuffer {
+@@ -562,10 +1980,14 @@ export default class MutationBuffer {
                  newValue !== old.style.getPropertyValue(pname) ||
                  newPriority !== old.style.getPropertyPriority(pname)
                ) {
@@ -7358,7 +7427,16 @@ index 4c76dfb4..ed43df69 100644
                  }
                } else {
                  // for checking
-@@ -589,10 +2010,22 @@ export default class MutationBuffer {
+@@ -578,7 +2000,7 @@ export default class MutationBuffer {
+                 item.styleDiff[pname] = false; // delete
+               }
+             }
+-          } else if (attributeName === 'open' && target.tagName === 'DIALOG') {
++          } else if (attributeName === 'open' && tagNameLower === 'dialog') {
+             if (target.matches('dialog:modal')) {
+               item.attributes['rr_open_mode'] = 'modal';
+             } else {
+@@ -589,10 +2011,22 @@ export default class MutationBuffer {
          break;
        }
        case 'childList': {
@@ -7382,7 +7460,7 @@ index 4c76dfb4..ed43df69 100644
            return;
  
          if ((m.target as Element).tagName === 'TEXTAREA') {
-@@ -611,7 +2044,13 @@ export default class MutationBuffer {
+@@ -611,7 +2045,13 @@ export default class MutationBuffer {
              ? this.mirror.getId(dom.host(m.target))
              : this.mirror.getId(m.target);
            if (
@@ -7397,7 +7475,7 @@ index 4c76dfb4..ed43df69 100644
              isIgnored(n, this.mirror, this.slimDOMOptions) ||
              !isSerialized(n, this.mirror)
            ) {
-@@ -619,6 +2058,9 @@ export default class MutationBuffer {
+@@ -619,6 +2059,9 @@ export default class MutationBuffer {
            }
            // removed node has not been serialized yet, just remove it from the Set
            if (this.addedSet.has(n)) {
@@ -7407,7 +7485,7 @@ index 4c76dfb4..ed43df69 100644
              deepDelete(this.addedSet, n);
              this.droppedSet.add(n);
            } else if (this.addedSet.has(m.target) && nodeId === -1) {
-@@ -638,19 +2080,39 @@ export default class MutationBuffer {
+@@ -638,19 +2081,39 @@ export default class MutationBuffer {
               */
            } else if (
              this.movedSet.has(n) &&
@@ -7451,7 +7529,7 @@ index 4c76dfb4..ed43df69 100644
            }
            this.mapRemoves.push(n);
          });
-@@ -665,17 +2127,38 @@ export default class MutationBuffer {
+@@ -665,17 +2128,38 @@ export default class MutationBuffer {
     * Make sure you check if `n`'s parent is blocked before calling this function
     * */
    private genAdds = (n: Node, target?: Node) => {
@@ -7491,7 +7569,7 @@ index 4c76dfb4..ed43df69 100644
        let targetId: number | null = null;
        if (target && this.mirror.hasNode(target)) {
          targetId = this.mirror.getId(target);
-@@ -683,23 +2166,47 @@ export default class MutationBuffer {
+@@ -683,23 +2167,47 @@ export default class MutationBuffer {
        if (targetId && targetId !== -1) {
          this.movedMap[moveKey(this.mirror.getId(n), targetId)] = true;
        }

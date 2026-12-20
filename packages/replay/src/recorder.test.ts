@@ -1105,6 +1105,36 @@ describe('createReplayCaptureProvider — onOpening (the held cold-start report 
     expect(baseAtCall).toEqual([true]); // the snapshot was captured before the caller was told
   });
 
+  it('fires when the opening FullSnapshot is dropped (guard or scrub): no base comes from it, so no report waits for one', () => {
+    // The guard drops a snapshot with no node tree as malformed.
+    const a = setup();
+    a.provider.start(options());
+    a.rec.emit(meta('https://x.test/'));
+    a.rec.emit({ type: 2, data: {}, timestamp: 6 } as never);
+    expect(a.onOpening).toHaveBeenCalledTimes(1);
+    expect(a.baseAtCall).toEqual([false]);
+    a.rec.emit(snap(7)); // the next checkout's base: settled already, not again
+    expect(a.onOpening).toHaveBeenCalledTimes(1);
+
+    // The URL pass cannot read it: dropped (fail closed) and reported.
+    const b = setup();
+    b.provider.start(options());
+    b.rec.emit({
+      type: 2,
+      timestamp: 6,
+      data: {
+        node: {
+          type: 2,
+          get attributes(): never {
+            throw new Error('boom');
+          },
+        },
+      },
+    } as never);
+    expect(b.onOpening).toHaveBeenCalledTimes(1);
+    expect(b.baseAtCall).toEqual([false]);
+  });
+
   it('a checkout before the opening snapshot does not settle it: the restarted recorder brings one', () => {
     const { rec, provider, onOpening } = setup();
     provider.start(options());
