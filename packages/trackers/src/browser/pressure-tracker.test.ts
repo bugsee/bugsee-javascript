@@ -108,7 +108,7 @@ describe('PressureTracker', () => {
     expect(seen).toEqual(['fair', 'serious']);
   });
 
-  it('swallows a rejected observe() quietly (permissions policy, insecure context): no error, no state', async () => {
+  it('swallows a rejected observe() quietly (permissions policy, unsupported source): no error, no state', async () => {
     const onError = vi.fn();
     const { Ctor, instances } = mkObserverClass(() => Promise.reject(new Error('NotAllowedError')));
     const t = new PressureTracker({ PressureObserver: Ctor }, onError);
@@ -322,12 +322,86 @@ describe('PressureTracker.currentLive', () => {
     expect(t.currentLive()).toBe('nominal');
   });
 
-  it('reset() also forgets freshness', () => {
-    const { t, instances } = withState(doc('visible', true));
-    instances[0]?.cb([rec('fair')]);
+  const mkTarget = () => {
+    const l = new Map<string, Set<() => void>>();
+    return {
+      addEventListener: (t: string, f: () => void) => {
+        const set = l.get(t) ?? new Set<() => void>();
+        set.add(f);
+        l.set(t, set);
+      },
+      removeEventListener: (t: string, f: () => void) => void l.get(t)?.delete(f),
+      fire: (t: string) =>
+        l.get(t)?.forEach((f) => {
+          f();
+        }),
+      count: () => [...l.values()].reduce((n, set) => n + set.size, 0),
+    };
+  };
+
+  it('a blur or a visibility change makes the state outdated until the next record', () => {
+    for (const [event, host] of [
+      ['blur', 'win'],
+      ['visibilitychange', 'doc'],
+    ] as const) {
+      const win = mkTarget();
+      const document = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
+      const { Ctor, instances } = mkObserverClass();
+      const t = new PressureTracker({ PressureObserver: Ctor, window: win, document });
+      t.on('state', () => {});
+      instances[0]?.cb([rec('fair')]);
+      expect(t.currentLive()).toBe('fair');
+      (host === 'win' ? win : document).fire(event);
+      expect(t.currentLive()).toBeUndefined(); // refocused, but nothing fresh arrived
+      instances[0]?.cb([rec('serious')]);
+      expect(t.currentLive()).toBe('serious');
+    }
+  });
+
+  it('listens only while active and removes both listeners on the last unsubscribe and on reset', () => {
+    const win = mkTarget();
+    const document = { ...mkTarget(), visibilityState: 'visible', hasFocus: (): boolean => true };
+    const { Ctor } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor, window: win, document });
+    expect(win.count() + document.count()).toBe(0);
+    const off = t.on('state', () => {});
+    expect(win.count()).toBe(1);
+    expect(document.count()).toBe(1);
+    off();
+    expect(win.count() + document.count()).toBe(0);
+    t.on('state', () => {});
+    expect(win.count() + document.count()).toBe(2);
     t.reset();
-    instances[0]?.cb([rec('fair')]); // ignored: reset invalidated the observer
-    expect(t.currentLive()).toBeUndefined();
+    expect(win.count() + document.count()).toBe(0);
+  });
+
+  it('rebind hands the tracker the latest window; undefined never clobbers it', () => {
+    const win = mkTarget();
+    const { Ctor } = mkObserverClass();
+    const t = new PressureTracker({ PressureObserver: Ctor });
+    t.rebind({ window: win });
+    t.rebind({});
+    t.on('state', () => {});
+    expect(win.count()).toBe(1);
+  });
+
+  it('a hostile addEventListener / removeEventListener is reported, never thrown', () => {
+    const onError = vi.fn();
+    const boom = (): void => {
+      throw new Error('torn down');
+    };
+    const { Ctor } = mkObserverClass();
+    const t = new PressureTracker(
+      { PressureObserver: Ctor, window: { addEventListener: boom, removeEventListener: boom } },
+      onError,
+    );
+    let off = (): void => {};
+    expect(() => {
+      off = t.on('state', () => {});
+    }).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1); // add
+    expect(() => off()).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(2); // remove
   });
 
   it('rebind replaces the document and the reporter', () => {

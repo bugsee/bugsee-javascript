@@ -137,6 +137,28 @@ describe('createBrowserSystemTraceProducers: PressureObserver wiring', () => {
     expect(out).toHaveLength(2);
   });
 
+  it('feeds the launch window to the tracker: a blur stops sampleNow re-stating until a new record', () => {
+    const { Ctor, instances } = mkPressure();
+    const listeners = new Map<string, () => void>();
+    const win = {
+      PressureObserver: Ctor,
+      addEventListener: (t: string, f: () => void) => void listeners.set(t, f),
+      removeEventListener: (t: string) => void listeners.delete(t),
+    };
+    const doc = { visibilityState: 'visible', hasFocus: (): boolean => true };
+    const p = createBrowserSystemTraceProducers(browserTraceEnvFrom(win, doc)).filter(
+      (x) => x instanceof CpuPressureProducer,
+    )[0] as TraceProducer;
+    const out = start(p);
+    instances[0]?.cb(rec('fair'));
+    listeners.get('blur')?.();
+    p.sampleNow?.();
+    expect(out).toHaveLength(1);
+    instances[0]?.cb(rec('fair'));
+    p.sampleNow?.();
+    expect(out).toHaveLength(3);
+  });
+
   it('hands the launch error reporter to the tracker (a throwing constructor reaches it)', () => {
     const onError = vi.fn();
     const Boom = class {

@@ -14,8 +14,10 @@ import { hostRead } from './host-read';
 // Policy (default `self`), so `observe()` may REJECT (NotAllowedError in a cross-origin frame without the policy,
 // NotSupportedError for a source the device lacks). A rejection is
 // the normal "this page may not know" answer: it is swallowed silently, never reported, and costs only this trace.
-// The user agent delivers records ONLY while the observing frame is visible AND focused (no records for a background
-// tab); the tracker adds no visibility handling of its own, a hidden tab is simply silent.
+// The user agent delivers records only to a frame that HAS FOCUS (the W3C rule is "implicit focus", which also admits a frame
+// that is capturing media or in Picture-in-Picture), so a background tab normally gets none and is simply silent. The last
+// state may therefore be old; `currentLive()` re-states it only while the page is visible and focused, and only if no blur
+// or visibility change happened since the last record (nothing guarantees a fresh record when focus returns).
 //
 // SINGLETON per key object (see `pressureTrackerFor`). The observer lives only while somebody subscribes: the last
 // unsubscribe disconnects it. The last state is retained (`current()`), though it can be old: nothing is delivered while
@@ -38,10 +40,14 @@ export type PressureObserverCtor = new (
 /** All the tracker needs from a launch. `PressureObserver` is absent where the API is unsupported. */
 export interface PressureEnv {
   PressureObserver?: PressureObserverCtor;
-  /** The singleton key (see `pressureTrackerFor`). */
-  window?: object;
-  /** Read only by `currentLive()`: whether the frame is visible and focused. */
-  document?: { readonly visibilityState?: string; hasFocus?(): boolean };
+  /** The singleton key (see `pressureTrackerFor`); its `blur` marks the retained state as possibly outdated. */
+  window?: object & EventTargetLike;
+  /** Read by `currentLive()` (visible and focused); its `visibilitychange` marks the retained state as possibly outdated. */
+  document?: EventTargetLike & { readonly visibilityState?: string; hasFocus?(): boolean };
+}
+export interface EventTargetLike {
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
 }
 export interface PressureEvents {
   state: { state: PressureState };
@@ -58,11 +64,14 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   readonly name = 'browser-pressure';
   #ctor: PressureObserverCtor | undefined;
   #document: PressureEnv['document'];
+  #window: PressureEnv['window'];
   #generation = 0;
   #observer: PressureObserverLike | undefined;
   #state: PressureState | undefined;
   /** True once the CURRENT observer has delivered a record: a state retained from before a stop is not the one in force. */
   #fresh = false;
+  /** Present only while the blur / visibilitychange listeners are attached. */
+  #listening: { off: () => void } | undefined;
   readonly #report: { fn: ((error: unknown) => void) | undefined };
 
   constructor(env: PressureEnv, onError?: (error: unknown) => void) {
@@ -71,6 +80,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     this.#report = report;
     this.#ctor = env.PressureObserver;
     this.#document = env.document;
+    this.#window = env.window;
   }
 
   /** Hand the latest launch's seams to this shared tracker (a defined value replaces ours; undefined never clobbers). */
@@ -78,6 +88,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     if (onError !== undefined) this.#report.fn = onError;
     if (env.PressureObserver !== undefined) this.#ctor = env.PressureObserver;
     if (env.document !== undefined) this.#document = env.document;
+    if (env.window !== undefined) this.#window = env.window;
   }
 
   /** Last known state; undefined until the first record. Retained after the last unsubscribe. */
@@ -86,9 +97,11 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   }
 
   /**
-   * The last state, but ONLY while the frame is visible AND focused (the only time the user agent delivers records, and so
-   * the only time the retained state is the one in force; and only once the CURRENT observer has delivered a record). The API reports state changes (a steady state may be delivered only once);
-   * this is what lets a report re-state it. Undefined when hidden, unfocused, or when either cannot be read (omit, never guess).
+   * The last state, but ONLY while the frame is visible AND focused, once the CURRENT observer has delivered a record, and
+   * with no blur / visibility change since that record (a state may then have moved with nothing delivered, and the API
+   * guarantees no fresh record on return). The API reports state changes (a steady state may be delivered only once);
+   * this is what lets a report re-state it. Undefined when hidden, unfocused, outdated, or when either cannot be read
+   * (omit, never guess).
    */
   currentLive(): PressureState | undefined {
     const report = (error: unknown): void => this.#report.fn?.(error);
@@ -101,6 +114,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   /** Test/teardown: disconnect and forget the state. */
   reset(): void {
     this.#generation += 1;
+    this.#unlisten();
     this.#disconnect();
     this.#state = undefined;
     this.#fresh = false;
@@ -119,6 +133,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
       return;
     }
     this.#observer = observer;
+    this.#listen();
     try {
       observer.observe('cpu', { sampleInterval: PRESSURE_SAMPLE_INTERVAL_MS }).then(
         () => {},
@@ -131,7 +146,32 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
 
   protected override onDeactivate(): void {
     this.#generation += 1; // a callback still queued is ignored
+    this.#unlisten();
     this.#disconnect();
+  }
+
+  // Blur / hide means records stop and the state may move unseen: it stops being re-statable until a new record arrives.
+  #listen(): void {
+    const report = (error: unknown): void => this.#report.fn?.(error);
+    const win = this.#window;
+    const doc = this.#document;
+    const outdated = (): void => {
+      this.#fresh = false;
+    };
+    hostRead(() => win?.addEventListener?.('blur', outdated), report);
+    hostRead(() => doc?.addEventListener?.('visibilitychange', outdated), report);
+    this.#listening = {
+      off: () => {
+        hostRead(() => win?.removeEventListener?.('blur', outdated), report);
+        hostRead(() => doc?.removeEventListener?.('visibilitychange', outdated), report);
+      },
+    };
+  }
+
+  #unlisten(): void {
+    const listening = this.#listening;
+    this.#listening = undefined;
+    listening?.off();
   }
 
   #disconnect(): void {
@@ -177,6 +217,7 @@ export function pressureTrackerFor(
   const seams: PressureEnv = {
     ...(env.PressureObserver !== undefined ? { PressureObserver: env.PressureObserver } : {}),
     ...(env.document !== undefined ? { document: env.document } : {}),
+    ...(env.window !== undefined ? { window: env.window } : {}),
   };
   return registry.for(
     keyOf(env),

@@ -589,10 +589,10 @@ export class UserIdleProducer extends TraceProducerBase {
  * (`nominal` / `fair` / `serious` / `critical`, which folds in thermal throttling) mapped through the SAME wire table
  * Electron uses (`thermalStateWire`, one definition in `@bugsee/protocol`), so the viewer reads either source alike.
  * SAMPLED, never held (spec: a state the source stops reporting leaves a gap, not a frozen line): written once per
- * delivery (the last valid record of the batch). The user agent delivers records only while the frame is visible AND focused, so a
- * background tab writes nothing. Absent API, a rejected `observe()` (permissions policy `compute-pressure`; an insecure page has no API at all) or no record yet: no trace. No permission prompt exists for this API and none is ever requested.
+ * delivery (the last valid record of the batch). The user agent delivers records only to a frame that has focus, so a
+ * background tab normally writes nothing. Absent API, a rejected `observe()` (permissions policy `compute-pressure`; an insecure page has no API at all) or no record yet: no trace. No permission prompt exists for this API and none is ever requested.
  * The API reports state CHANGES, so a steady state could age out of the recording window. `sampleNow` therefore
- * re-states the last record at report time, but ONLY while the document is visible and focused (`currentLive`): otherwise it
+ * re-states the last record at report time, but ONLY while the document is visible and focused and no blur / visibility change happened since the last record (`currentLive`): otherwise it
  * is a past event (nothing is delivered while hidden) and presenting it as current would be wrong, so nothing is written.
  */
 export class CpuPressureProducer extends TraceProducerBase {
