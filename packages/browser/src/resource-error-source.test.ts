@@ -603,6 +603,7 @@ describe('resource error source: web fonts (#505)', () => {
       faces?: Array<Record<string, unknown>>;
       noType?: boolean;
       forEach?: boolean;
+      byName?: unknown[];
     } = {},
   ) {
     const listeners = new Map<string, (e: Event) => void>();
@@ -615,7 +616,9 @@ describe('resource error source: web fonts (#505)', () => {
         : { forEach: (cb: (f: unknown) => void) => (opts.faces ?? []).forEach(cb) }),
     };
     const performance = {
-      getEntriesByName: () => [],
+      getEntriesByName: (n: string) =>
+        (opts.byName ?? []).filter((e) => (e as { name: string }).name === n),
+      now: () => 1000,
       ...(opts.noType ? {} : { getEntriesByType: () => opts.entries ?? [] }),
     };
     const env = {
@@ -629,13 +632,14 @@ describe('resource error source: web fonts (#505)', () => {
     const off = source.onAny((s, e) => events.push([s, e]));
     const fire = (fontfaces: unknown): void =>
       listeners.get('loadingerror')?.({ fontfaces } as unknown as Event);
-    return { events, fire, removed, off, listeners };
+    return { events, fire, removed, off, listeners, source };
   }
   const face = { family: '"Inter"', style: 'italic', weight: '700' };
   const entry = (name: string, extra: Record<string, unknown> = {}) => ({
     name,
     initiatorType: 'css',
     responseStatus: 404,
+    responseEnd: 900,
     ...extra,
   });
 
@@ -672,7 +676,38 @@ describe('resource error source: web fonts (#505)', () => {
       expect(errors.length).toBe(setupOpts.two ? 2 : 1);
       expect(errors[0]?.[1].url).toBe('font-face:Inter');
       expect(errors[0]?.[1].url).not.toContain('f.test');
+      if (setupOpts.two) expect(errors[1]?.[1].url).toBe('font-face:Other');
     }
+  });
+
+  it('carries the status of the font entry (looked up by the reported address)', () => {
+    const e = entry('https://f.test/a.woff2');
+    const { events, fire } = fontSetup({ entries: [e], byName: [e] });
+    fire([face]);
+    expect(events[1]?.[1].status).toBe(404);
+  });
+
+  it('never credits a stale entry (older than the recency window) or any entry without a clock', () => {
+    const stale = fontSetup({ entries: [entry('https://f.test/a.woff2', { responseEnd: -4001 })] });
+    stale.fire([face]);
+    expect(stale.events[1]?.[1].url).toBe('font-face:Inter');
+    const edge = fontSetup({ entries: [entry('https://f.test/a.woff2', { responseEnd: -4000 })] });
+    edge.fire([face]);
+    expect(edge.events[1]?.[1].url).toBe('https://f.test/a.woff2'); // exactly 5000 ms: still recent
+    const noEnd = fontSetup({ entries: [entry('https://f.test/a.woff2', { responseEnd: 'x' })] });
+    noEnd.fire([face]);
+    expect(noEnd.events[1]?.[1].url).toBe('font-face:Inter');
+  });
+
+  it('does not report the same FontFace twice, across a stop and start either', () => {
+    const f = { family: 'Dup', status: 'error' };
+    const { events, fire, off, source } = fontSetup({ faces: [f] });
+    expect(events.filter(([s]) => s === 'error')).toHaveLength(1);
+    fire([f]);
+    expect(events.filter(([s]) => s === 'error')).toHaveLength(1);
+    off();
+    source.onAny((st, e) => events.push([st, e])); // restart: the scan runs again
+    expect(events.filter(([s]) => s === 'error')).toHaveLength(1);
   });
 
   it('treats 400 as a failure and 399 as not', () => {
@@ -710,11 +745,14 @@ describe('resource error source: web fonts (#505)', () => {
     expect(events[1]?.[1].url).toBe("font-face:My%20Font's%2F1");
   });
 
-  it('throttles one face per key, and shares the key with an element failure of the same URL', () => {
+  it('credits a font address to one failure only (an already-claimed entry is never reused)', () => {
     const { events, fire } = fontSetup({ entries: [entry('https://f.test/a.woff2')] });
     fire([face]);
-    fire([face]);
-    expect(events.filter(([s]) => s === 'error')).toHaveLength(1);
+    fire([{ ...face }]); // a different FontFace object, same entry already claimed: placeholder, own key
+    expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual([
+      'https://f.test/a.woff2',
+      'font-face:Inter',
+    ]);
   });
 
   it('reports faces that had already failed when the source starts, and only those', () => {
@@ -727,6 +765,14 @@ describe('resource error source: web fonts (#505)', () => {
       ],
     });
     expect(events.filter(([s]) => s === 'error').map(([, e]) => e.url)).toEqual(['font-face:Bad']);
+  });
+
+  it('a face that failed before the source started gets no address, even with a matching entry', () => {
+    const { events } = fontSetup({
+      faces: [{ family: 'Early', status: 'error' }],
+      entries: [entry('https://f.test/early.woff2')],
+    });
+    expect(events[1]?.[1].url).toBe('font-face:Early');
   });
 
   it('ignores an event without a fontfaces array', () => {

@@ -44,6 +44,7 @@ const MAX_URL_LENGTH = 2048;
 interface PerformanceLike {
   getEntriesByName(name: string, type?: string): ArrayLike<unknown>;
   getEntriesByType?(type: string): ArrayLike<unknown>;
+  now?(): number;
 }
 
 /** The `FontFace` fields read (a loading failure carries no URL). */
@@ -213,6 +214,8 @@ function describeFailure(
 /** Font file extensions: a `css`-initiated resource entry is only a font candidate when its path ends in one. */
 const FONT_PATH = /\.(?:woff2?|ttf|otf|eot)$/i;
 const MAX_FAMILY_LENGTH = 200;
+/** A failed font's resource entry must have ended this recently (ms) to be credited to the face that just failed. */
+const FONT_ENTRY_RECENCY_MS = 5000;
 
 function fontText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value !== '' ? value.slice(0, MAX_FAMILY_LENGTH) : fallback;
@@ -221,21 +224,35 @@ function fontText(value: unknown, fallback: string): string {
 /** The address of THE failed font, only when it is unambiguous: one failed face, and exactly one `css`-initiated font
  *  resource-timing entry with an HTTP failure status. (A network/CORS failure has status 0, which a successful
  *  cross-origin font without Timing-Allow-Origin shares: that is not told apart, so it is never guessed.) */
-function fontUrlOf(perf: PerformanceLike | undefined, faceCount: number): string | undefined {
+function fontUrlOf(
+  perf: PerformanceLike | undefined,
+  faceCount: number,
+  claimed: ReadonlySet<string>,
+): string | undefined {
   if (faceCount !== 1) {
     return undefined;
   }
   try {
     const entries = perf?.getEntriesByType?.('resource');
-    if (entries === undefined) {
+    const nowMs = perf?.now?.();
+    // Without a clock the entry cannot be tied to THIS failure (timing entries live as long as the page): no address.
+    if (entries === undefined || typeof nowMs !== 'number') {
       return undefined;
     }
     const failed: string[] = [];
     for (let i = 0; i < entries.length; i += 1) {
-      const e = entries[i] as { name?: unknown; initiatorType?: unknown; responseStatus?: unknown };
+      const e = entries[i] as {
+        name?: unknown;
+        initiatorType?: unknown;
+        responseStatus?: unknown;
+        responseEnd?: unknown;
+      };
       if (
         e.initiatorType === 'css' &&
         typeof e.name === 'string' &&
+        !claimed.has(e.name) &&
+        typeof e.responseEnd === 'number' &&
+        nowMs - e.responseEnd <= FONT_ENTRY_RECENCY_MS &&
         FONT_PATH.test(e.name.split(/[?#]/)[0] as string) &&
         typeof e.responseStatus === 'number' &&
         e.responseStatus >= 400 &&
@@ -255,8 +272,10 @@ function describeFontFailures(
   faces: readonly FontFaceLike[],
   perf: PerformanceLike | undefined,
   now: () => number,
+  claimed: ReadonlySet<string> | undefined,
 ): ResourceFailure[] {
-  const resolved = fontUrlOf(perf, faces.length);
+  // `claimed` undefined: the face failed BEFORE the source started, so no entry can be tied to it.
+  const resolved = claimed === undefined ? undefined : fontUrlOf(perf, faces.length, claimed);
   return faces.map((face) => {
     const family = fontText(face.family, 'unknown').replace(/^["']|["']$/g, '');
     const style = fontText(face.style, 'normal');
@@ -341,13 +360,15 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
   readonly #seen = new Map<string, number>();
   #counter = 0;
 
+  /** Font addresses already credited to a failure, and faces already reported (across a stop/start). */
+  readonly #claimedFonts = new Set<string>();
+  readonly #reportedFaces = new WeakSet<object>();
+
   readonly #fontHandler = (event: Event): void => {
     neverThrow(() => {
       const raw = (event as { fontfaces?: unknown }).fontfaces;
       const faces = ArrayIsArray(raw) ? (raw as FontFaceLike[]) : [];
-      for (const failure of describeFontFailures(faces, this.#env.performance, this.#now)) {
-        neverThrow(() => this.#report(failure));
-      }
+      this.#reportFaces(faces, this.#claimedFonts);
     });
   };
 
@@ -396,10 +417,23 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
           failed.push(face);
         }
       });
-      for (const failure of describeFontFailures(failed, this.#env.performance, this.#now)) {
-        neverThrow(() => this.#report(failure));
-      }
+      this.#reportFaces(failed, undefined);
     });
+  }
+
+  #reportFaces(faces: FontFaceLike[], claimed: ReadonlySet<string> | undefined): void {
+    const fresh = faces.filter(
+      (f) => typeof f === 'object' && f !== null && !this.#reportedFaces.has(f),
+    );
+    for (const failure of describeFontFailures(fresh, this.#env.performance, this.#now, claimed)) {
+      if (!failure.key.startsWith('font-face:')) {
+        this.#claimedFonts.add(failure.key);
+      }
+      neverThrow(() => this.#report(failure));
+    }
+    for (const f of fresh) {
+      this.#reportedFaces.add(f);
+    }
   }
 
   #report({ kind, url, key, at: now, status, media, font }: ResourceFailure): void {
