@@ -275,6 +275,44 @@ describe('PressureTracker.currentLive', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
+  it('calls hasFocus as a METHOD of the document (a real document throws when it is detached)', () => {
+    const real = {
+      visibilityState: 'visible',
+      hasFocus(this: unknown): boolean {
+        if (this !== real) throw new TypeError('Illegal invocation');
+        return true;
+      },
+    };
+    const { t, instances } = withState(real);
+    instances[0]?.cb([rec('fair')]);
+    expect(t.currentLive()).toBe('fair');
+  });
+
+  it('does not re-state a state retained from before a stop until the new observer delivers', () => {
+    const { Ctor, instances } = mkObserverClass();
+    const t = new PressureTracker({
+      PressureObserver: Ctor,
+      document: doc('visible', true),
+    });
+    const off = t.on('state', () => {});
+    instances[0]?.cb([rec('critical')]);
+    expect(t.currentLive()).toBe('critical');
+    off();
+    t.on('state', () => {});
+    expect(t.current()).toBe('critical'); // retained
+    expect(t.currentLive()).toBeUndefined(); // but not the one in force
+    instances[1]?.cb([rec('nominal')]);
+    expect(t.currentLive()).toBe('nominal');
+  });
+
+  it('reset() also forgets freshness', () => {
+    const { t, instances } = withState(doc('visible', true));
+    instances[0]?.cb([rec('fair')]);
+    t.reset();
+    instances[0]?.cb([rec('fair')]); // ignored: reset invalidated the observer
+    expect(t.currentLive()).toBeUndefined();
+  });
+
   it('rebind replaces the document and the reporter', () => {
     const onError = vi.fn();
     const { Ctor, instances } = mkObserverClass();

@@ -592,7 +592,7 @@ export class UserIdleProducer extends TraceProducerBase {
  * record the observer delivers. The user agent delivers records only while the frame is visible AND focused, so a
  * background tab writes nothing. Absent API, a rejected `observe()` (permissions policy `compute-pressure`, insecure
  * context) or no record yet: no trace. No permission prompt exists for this API and none is ever requested.
- * The API delivers a record only on a CHANGE, so a steady state would age out of the recording window. `sampleNow` therefore
+ * The API reports state CHANGES, so a steady state could age out of the recording window. `sampleNow` therefore
  * re-states the last record at report time, but ONLY while the document is visible and focused (`currentLive`): otherwise it
  * is a past event (nothing is delivered while hidden) and presenting it as current would be wrong, so nothing is written.
  */

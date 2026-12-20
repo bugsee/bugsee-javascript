@@ -60,6 +60,8 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
   #generation = 0;
   #observer: PressureObserverLike | undefined;
   #state: PressureState | undefined;
+  /** True once the CURRENT observer has delivered a record: a state retained from before a stop is not the one in force. */
+  #fresh = false;
   readonly #report: { fn: ((error: unknown) => void) | undefined };
 
   constructor(env: PressureEnv, onError?: (error: unknown) => void) {
@@ -84,7 +86,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
 
   /**
    * The last state, but ONLY while the frame is visible AND focused (the only time the user agent delivers records, and so
-   * the only time the retained state is the one in force). The API reports changes only, so a steady state is delivered once;
+   * the only time the retained state is the one in force; and only once the CURRENT observer has delivered a record). The API reports state changes (a steady state may be delivered only once);
    * this is what lets a report re-state it. Undefined when hidden, unfocused, or when either cannot be read (omit, never guess).
    */
   currentLive(): PressureState | undefined {
@@ -92,7 +94,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     const doc = this.#document;
     const visible = hostRead(() => doc?.visibilityState, report) === 'visible';
     const focused = hostRead(() => doc?.hasFocus?.(), report) === true;
-    return visible && focused ? this.#state : undefined;
+    return this.#fresh && visible && focused ? this.#state : undefined;
   }
 
   /** Test/teardown: disconnect and forget the state. */
@@ -100,12 +102,14 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     this.#generation += 1;
     this.#disconnect();
     this.#state = undefined;
+    this.#fresh = false;
   }
 
   protected onActivate(): void {
     const Ctor = this.#ctor;
     if (Ctor === undefined) return;
     const mine = ++this.#generation;
+    this.#fresh = false; // wait for this observer's first record before re-stating anything
     let observer: PressureObserverLike;
     try {
       observer = new Ctor((records) => this.#onRecords(mine, records));
@@ -153,6 +157,7 @@ export class PressureTracker extends InterceptorBase<PressureEvents> {
     }
     if (latest === undefined) return;
     this.#state = latest;
+    this.#fresh = true;
     this.emit('state', { state: latest });
   }
 }
