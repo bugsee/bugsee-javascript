@@ -1,0 +1,130 @@
+import { describeTargetLabel } from '@bugsee/browser';
+import { onCLS, onLCP, type WebVitalsEnv } from '@bugsee/performance';
+import { describe, expect, it } from 'vitest';
+
+// Integration: the umbrella's real wiring hands @bugsee/performance the browser's MASKED describer
+// (`describeTargetLabel`, built on the shared sensitive-field definition). A sensitive field that is the
+// LCP element, or that shifted, must be named by its bare tag - never by id/class/value.
+
+function observerEnv(type: string) {
+  const cbs: ((l: { getEntries(): unknown[] }) => void)[] = [];
+  const hidden: (() => void)[] = [];
+  class PO {
+    static supportedEntryTypes = [type];
+    constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+      cbs.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  const env: WebVitalsEnv = {
+    PerformanceObserver: PO as never,
+    performance: { now: () => 0, getEntriesByType: () => [] },
+    queueMicrotask: (cb) => cb(),
+    window: {
+      addEventListener: (t: string, l: () => void) => {
+        if (t === 'pagehide') hidden.push(l);
+      },
+    } as never,
+    describeNode: (node) => describeTargetLabel(node),
+  };
+  return {
+    env,
+    emit: (entries: unknown[]) => cbs[0]?.({ getEntries: () => entries }),
+    hide: () => {
+      for (const l of hidden) l();
+    },
+  };
+}
+
+const password = {
+  tagName: 'INPUT',
+  type: 'password',
+  id: 'card-number',
+  className: 'secret',
+  value: 'hunter2',
+  closest: () => null,
+};
+const hiddenSubtree = {
+  tagName: 'DIV',
+  id: 'account-balance',
+  closest: (selector: string) => (selector === '[data-bugsee-hidden]' ? {} : null),
+};
+const plain = { tagName: 'IMG', id: 'hero', closest: () => null };
+
+describe('LCP / CLS attribution masking (real describer)', () => {
+  it('describes a sensitive input LCP element by its tag only, never its id or value', () => {
+    const { env, emit, hide } = observerEnv('largest-contentful-paint');
+    let label: string | undefined;
+    let serialized = '';
+    onLCP(env, (_m, a) => {
+      label = a?.element;
+      serialized = JSON.stringify(a);
+    });
+    emit([
+      {
+        name: '',
+        entryType: 'largest-contentful-paint',
+        startTime: 10,
+        duration: 0,
+        element: password,
+      },
+    ]);
+    hide();
+    expect(label).toBe('input');
+    expect(serialized).not.toContain('card-number');
+    expect(serialized).not.toContain('hunter2');
+  });
+
+  it('masks an element under a [data-bugsee-hidden] subtree, but names a plain one by selector', () => {
+    const run = (element: unknown) => {
+      const { env, emit, hide } = observerEnv('largest-contentful-paint');
+      let label: string | undefined;
+      onLCP(env, (_m, a) => {
+        label = a?.element;
+      });
+      emit([
+        { name: '', entryType: 'largest-contentful-paint', startTime: 10, duration: 0, element },
+      ]);
+      hide();
+      return label;
+    };
+    expect(run(hiddenSubtree)).toBe('div');
+    expect(run(plain)).toBe('img#hero');
+  });
+
+  it('masks shifted sensitive nodes in CLS sources', () => {
+    const { env, emit, hide } = observerEnv('layout-shift');
+    let sources: string[] | undefined;
+    onCLS(env, (_m, a) => {
+      sources = a?.largestShiftSources;
+    });
+    emit([
+      {
+        name: '',
+        entryType: 'layout-shift',
+        startTime: 1,
+        duration: 0,
+        value: 0.3,
+        hadRecentInput: false,
+        sources: [
+          {
+            node: password,
+            previousRect: { width: 9, height: 9 },
+            currentRect: { width: 9, height: 9 },
+          },
+          {
+            node: plain,
+            previousRect: { width: 1, height: 1 },
+            currentRect: { width: 1, height: 1 },
+          },
+        ],
+      },
+    ]);
+    hide();
+    expect(sources).toEqual(['input', 'img#hero']);
+  });
+});

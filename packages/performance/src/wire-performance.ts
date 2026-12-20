@@ -49,6 +49,9 @@ export interface WirePerformanceOptions {
   interactionSource?: InteractionSource;
   /** Web-vitals env override (tests). Default the real globals. */
   env?: WebVitalsEnv;
+  /** Masked, selector-like label for a DOM node (the browser's shared sensitive-field describer). Enables
+   *  LCP-element / CLS-shifted-node attribution; omitted → those vitals carry no element names. */
+  describeNode?: (node: unknown) => string | undefined;
   onError?: (error: unknown) => void;
   /**
    * Where the controller's active transaction lives. Default the process-wide single slot. A server
@@ -94,12 +97,19 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   // The browser pageload transaction + web-vitals (default). Node opts out (`pageload: false`) — it has
   // no pageload/hidden lifecycle and records a startup transaction of its own instead.
   if (options.pageload !== false) {
-    collectPageLoadVitals(options.env ?? realWebVitalsEnv(), api, {
-      name: options.pageName,
-      ...(options.pageloadContinuation !== undefined
-        ? { continuation: options.pageloadContinuation }
-        : {}),
-    });
+    const vitalsEnv = options.env ?? realWebVitalsEnv();
+    collectPageLoadVitals(
+      options.describeNode !== undefined
+        ? { ...vitalsEnv, describeNode: options.describeNode }
+        : vitalsEnv,
+      api,
+      {
+        name: options.pageName,
+        ...(options.pageloadContinuation !== undefined
+          ? { continuation: options.pageloadContinuation }
+          : {}),
+      },
+    );
   }
 
   let offHttp: (() => void) | undefined;

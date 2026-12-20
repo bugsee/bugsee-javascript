@@ -82,7 +82,7 @@ const DEFAULT_MASK = '[data-bugsee-hidden]';
 /** A PII-safe label for the interaction target: the one-level selector, else the (masked) tag, else none.
  *  Observe-only: `describeTarget` reaches `Element.closest(maskSelector)`, which THROWS on an
  *  app-supplied invalid CSS selector — swallow it so the observer callback never surfaces an error. */
-const targetLabel = (node: unknown, mask: string): string | undefined => {
+export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string | undefined => {
   try {
     const desc = describeTarget(node, mask);
     return desc.selector ?? desc.tag; // masked → tag only (no selector); non-element → both undefined

@@ -75,6 +75,12 @@ export interface WebVitalsEnv {
   window?: EventTargetLike;
   /** Microtask scheduler (Safari fires observer callbacks sync; we defer). Default the global. */
   queueMicrotask?: (callback: () => void) => void;
+  /**
+   * A PII-safe label for a DOM node (selector-like, never text content or a value), injected by the browser
+   * umbrella (`@bugsee/browser`'s masked describer — the shared sensitive-field definition). Absent → no
+   * element attribution is reported: this package never describes a node on its own.
+   */
+  describeNode?: (node: unknown) => string | undefined;
 }
 
 export function realWebVitalsEnv(): WebVitalsEnv {

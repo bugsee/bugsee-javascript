@@ -2,11 +2,11 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { Span } from './span';
-import { onCLS } from './web-vitals/cls';
+import { type ClsAttribution, onCLS } from './web-vitals/cls';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { onFCP } from './web-vitals/fcp';
 import { onINP } from './web-vitals/inp';
-import { onLCP } from './web-vitals/lcp';
+import { type LcpAttribution, onLCP } from './web-vitals/lcp';
 import type { Metric } from './web-vitals/metric';
 import { getNavigationEntry } from './web-vitals/navigation';
 import { observe, onHidden } from './web-vitals/observe';
@@ -124,6 +124,31 @@ export function collectResourceTiming(env: WebVitalsEnv, transaction: Span): voi
 // vital onHidden listeners are registered before this one, so they run first). The finished transaction
 // is buffered by the controller for delivery (bundle / continuous upload).
 
+// LCP / CLS attribution as scalar `web_vital.*` attributes (ms rounded). Only what was observed is stamped.
+const ms = (value: number): number => MathRound(value);
+
+function stampLcpAttribution(transaction: Span, a: LcpAttribution): void {
+  if (a.element !== undefined) transaction.setAttribute('web_vital.lcp.element', a.element);
+  if (a.url !== undefined) transaction.setAttribute('web_vital.lcp.url', a.url);
+  if (a.size !== undefined) transaction.setAttribute('web_vital.lcp.size', a.size);
+  if (a.timeToFirstByte !== undefined)
+    transaction.setAttribute('web_vital.lcp.ttfb_ms', ms(a.timeToFirstByte));
+  if (a.resourceLoadDelay !== undefined)
+    transaction.setAttribute('web_vital.lcp.resource_load_delay_ms', ms(a.resourceLoadDelay));
+  if (a.resourceLoadDuration !== undefined)
+    transaction.setAttribute('web_vital.lcp.resource_load_time_ms', ms(a.resourceLoadDuration));
+  if (a.elementRenderDelay !== undefined)
+    transaction.setAttribute('web_vital.lcp.render_delay_ms', ms(a.elementRenderDelay));
+}
+
+function stampClsAttribution(transaction: Span, a: ClsAttribution): void {
+  transaction.setAttribute('web_vital.cls.largest_shift_value', a.largestShiftValue);
+  transaction.setAttribute('web_vital.cls.largest_shift_time_ms', ms(a.largestShiftTime));
+  // Chromium only (LayoutShiftAttribution) and only with a describer: otherwise there is nothing to name.
+  if (a.largestShiftSources.length > 0)
+    transaction.setAttribute('web_vital.cls.largest_shift_sources', a.largestShiftSources);
+}
+
 export interface PageLoadVitalsOptions {
   /** The page name (URL / route) used as the transaction name. */
   name: string;
@@ -150,8 +175,14 @@ export function collectPageLoadVitals(
     };
   onTTFB(env, stamp('ttfb'));
   onFCP(env, stamp('fcp'));
-  onLCP(env, stamp('lcp'));
-  onCLS(env, stamp('cls'));
+  onLCP(env, (metric, attribution) => {
+    stamp('lcp')(metric);
+    if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
+  });
+  onCLS(env, (metric, attribution) => {
+    stamp('cls')(metric);
+    if (attribution !== undefined) stampClsAttribution(transaction, attribution);
+  });
   onINP(env, stamp('inp'));
   collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
   // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource

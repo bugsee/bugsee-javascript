@@ -80,6 +80,8 @@ export interface UmbrellaBrowserSources {
   readMetaTraceContinuation?: () => WirePerformanceOptions['pageloadContinuation'];
   /** The location of the window the SDK is bound to (the pageload name). Absent: the host global. */
   readLocation?: () => { pathname?: string; href?: string } | undefined;
+  /** The browser's masked node describer (shared sensitive-field definition) → LCP-element / CLS-node attribution. */
+  describeNode?: (node: unknown) => string | undefined;
 }
 
 // The runtime-agnostic umbrella wiring: given a launched client + its LaunchInternals (from EITHER the
@@ -309,6 +311,9 @@ export function wireUmbrella<C extends BugseeClient>(
       perf.options.get<PerformanceUploadMode>(PerformanceOption.UploadMode, 'batched') ===
       'realtime',
     pageload: platform.pageload,
+    ...(platform.pageload && browserSources.describeNode !== undefined
+      ? { describeNode: browserSources.describeNode }
+      : {}),
     networkSource: internals.network.interceptor,
     ...(navigationSource !== undefined ? { navigationSource } : {}),
     ...(interactionSource !== undefined ? { interactionSource } : {}),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PerformanceEntryLike, WebVitalsEnv } from './env';
+import type { LcpAttribution } from './lcp';
 import { onLCP } from './lcp';
 import type { Metric } from './metric';
 
@@ -160,3 +161,208 @@ function setupAndFinalize(
   win.emit('click', { isTrusted: true });
   return seen[0]?.value;
 }
+
+describe('onLCP attribution', () => {
+  const lcp = (startTime: number, extra: Record<string, unknown> = {}): PerformanceEntryLike =>
+    ({ ...lcpEntry(startTime), ...extra }) as never;
+
+  function run(opts: {
+    entry: PerformanceEntryLike;
+    describeNode?: (n: unknown) => string | undefined;
+    nav?: Record<string, unknown>;
+    resources?: Record<string, unknown>[];
+  }) {
+    const { Ctor, instances } = fakeLcpObserver();
+    const win = fakeTarget();
+    const doc = fakeTarget({ visibilityState: 'visible' });
+    const env = makeEnv(Ctor, win, doc, opts.nav);
+    const base = env.performance as { getEntriesByType(t: string): PerformanceEntryLike[] };
+    env.performance = {
+      now: () => 0,
+      getEntriesByType: (t) =>
+        t === 'resource'
+          ? (opts.resources ?? []).map(
+              (r) => ({ entryType: 'resource', duration: 0, ...r }) as never,
+            )
+          : base.getEntriesByType(t),
+    };
+    if (opts.describeNode !== undefined) env.describeNode = opts.describeNode;
+    const got: { metric: Metric; attribution: LcpAttribution | undefined }[] = [];
+    onLCP(env, (metric, attribution) => got.push({ metric, attribution }));
+    instances[0]?.emit([opts.entry]);
+    win.emit('click', { isTrusted: true });
+    return got;
+  }
+
+  it('describes the element through the injected masked describer, sanitizes the url, reports size', () => {
+    const node = { tagName: 'IMG' };
+    const seenNodes: unknown[] = [];
+    const [r] = run({
+      entry: lcp(1200, {
+        element: node,
+        url: 'https://cdn.example.com/hero.jpg?token=abc123secret',
+        size: 4800,
+      }),
+      describeNode: (n) => (seenNodes.push(n), 'img#hero'),
+    });
+    expect(seenNodes).toEqual([node]);
+    expect(r?.attribution?.element).toBe('img#hero');
+    expect(r?.attribution?.size).toBe(4800);
+    expect(r?.attribution?.url).toContain('https://cdn.example.com/hero.jpg');
+    expect(r?.attribution?.url).not.toContain('abc123secret');
+  });
+
+  it('never describes (or reports) an element without an injected describer', () => {
+    const [r] = run({ entry: lcp(500, { element: { tagName: 'H1' } }) });
+    expect(r?.attribution).not.toHaveProperty('element');
+  });
+
+  it('omits element when the entry has none (null/absent), or the describer yields nothing / throws', () => {
+    const calls: unknown[] = [];
+    const d = (n: unknown) => (calls.push(n), 'x');
+    expect(
+      run({ entry: lcp(5, { element: null }), describeNode: d })[0]?.attribution,
+    ).not.toHaveProperty('element');
+    expect(calls).toEqual([]);
+    expect(
+      run({ entry: lcp(5, { element: {} }), describeNode: () => undefined })[0]?.attribution,
+    ).not.toHaveProperty('element');
+    expect(
+      run({ entry: lcp(5, { element: {} }), describeNode: () => '' })[0]?.attribution,
+    ).not.toHaveProperty('element');
+    const thrower = () => {
+      throw new Error('invalid selector');
+    };
+    const [r] = run({ entry: lcp(5, { element: {} }), describeNode: thrower });
+    expect(r?.metric.value).toBe(5); // observation was not disrupted
+    expect(r?.attribution).not.toHaveProperty('element');
+  });
+
+  it('caps a very long label and url', () => {
+    const [r] = run({
+      entry: lcp(5, { element: {}, url: `https://e.com/${'a'.repeat(2000)}` }),
+      describeNode: () => 'b'.repeat(2000),
+    });
+    expect(r?.attribution?.element).toHaveLength(512);
+    expect(r?.attribution?.url).toHaveLength(512);
+  });
+
+  it('omits url for a text LCP (empty / non-string) and size when not a number or negative', () => {
+    for (const bad of [{ url: '' }, { url: 7 }, {}]) {
+      expect(run({ entry: lcp(5, bad) })[0]?.attribution).not.toHaveProperty('url');
+    }
+    expect(run({ entry: lcp(5, { size: 'big' }) })[0]?.attribution).not.toHaveProperty('size');
+    expect(run({ entry: lcp(5, { size: -1 }) })[0]?.attribution).not.toHaveProperty('size');
+    expect(run({ entry: lcp(5, { size: 0 }) })[0]?.attribution?.size).toBe(0);
+  });
+
+  it('breaks the LCP into ttfb / load delay / load duration / render delay for an image', () => {
+    const url = 'https://cdn.example.com/hero.jpg';
+    const [r] = run({
+      entry: lcp(1000, { url }),
+      nav: { responseStart: 200 },
+      resources: [
+        { name: 'https://other/x.js', startTime: 10, responseEnd: 20 },
+        { name: url, startTime: 350, responseEnd: 800 },
+      ],
+    });
+    expect(r?.attribution).toMatchObject({
+      timeToFirstByte: 200,
+      resourceLoadDelay: 150,
+      resourceLoadDuration: 450,
+      elementRenderDelay: 200,
+    });
+    const a = r?.attribution;
+    expect(
+      (a?.timeToFirstByte ?? 0) +
+        (a?.resourceLoadDelay ?? 0) +
+        (a?.resourceLoadDuration ?? 0) +
+        (a?.elementRenderDelay ?? 0),
+    ).toBe(1000);
+  });
+
+  it('a text LCP has zero load parts: everything after ttfb is render delay', () => {
+    const [r] = run({ entry: lcp(900), nav: { responseStart: 300 } });
+    expect(r?.attribution).toMatchObject({
+      timeToFirstByte: 300,
+      resourceLoadDelay: 0,
+      resourceLoadDuration: 0,
+      elementRenderDelay: 600,
+    });
+  });
+
+  it('an image with no matching resource entry (cross-origin / evicted) degrades to a text-like split', () => {
+    const [r] = run({
+      entry: lcp(900, { url: 'https://x/y.png' }),
+      nav: { responseStart: 300 },
+      resources: [],
+    });
+    expect(r?.attribution).toMatchObject({
+      resourceLoadDelay: 0,
+      resourceLoadDuration: 0,
+      elementRenderDelay: 600,
+    });
+  });
+
+  it('a resource entry without responseEnd contributes only its start', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(900, { url }),
+      nav: { responseStart: 100 },
+      resources: [{ name: url, startTime: 400 }],
+    });
+    expect(r?.attribution).toMatchObject({
+      resourceLoadDelay: 300,
+      resourceLoadDuration: 0,
+      elementRenderDelay: 500,
+    });
+  });
+
+  it('clamps each boundary (resource started before ttfb; render before response end)', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(500, { url }),
+      nav: { responseStart: 300 },
+      resources: [{ name: url, startTime: 100, responseEnd: 700 }],
+    });
+    expect(r?.attribution).toMatchObject({
+      timeToFirstByte: 300,
+      resourceLoadDelay: 0,
+      resourceLoadDuration: 400,
+      elementRenderDelay: 0,
+    });
+  });
+
+  it('subtracts activationStart from every sub-part boundary (prerender)', () => {
+    const url = 'https://x/y.png';
+    const [r] = run({
+      entry: lcp(1100, { url }),
+      nav: { responseStart: 150, activationStart: 100 },
+      resources: [{ name: url, startTime: 250, responseEnd: 600 }],
+    });
+    expect(r?.attribution).toMatchObject({
+      timeToFirstByte: 50,
+      resourceLoadDelay: 100,
+      resourceLoadDuration: 350,
+      elementRenderDelay: 500,
+    });
+  });
+
+  it('reports no sub-parts without navigation timing, and still reports the value', () => {
+    const [r] = run({ entry: lcp(700, { size: 1 }) });
+    expect(r?.metric.value).toBe(700);
+    expect(r?.attribution).toEqual({ size: 1 });
+  });
+
+  it('does not retain the DOM node: metric.entries holds a node-free snapshot', () => {
+    const node = { tagName: 'IMG' };
+    const [r] = run({
+      entry: lcp(5, { element: node, url: 'https://x/y.png' }),
+      describeNode: () => 'img',
+    });
+    const kept = r?.metric.entries[0] as unknown as Record<string, unknown>;
+    expect(kept).toMatchObject({ entryType: 'largest-contentful-paint', startTime: 5 });
+    expect(Object.values(kept)).not.toContain(node);
+    expect(kept).not.toHaveProperty('element');
+  });
+});

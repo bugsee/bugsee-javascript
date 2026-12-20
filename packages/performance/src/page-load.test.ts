@@ -152,6 +152,103 @@ describe('collectPageLoadVitals', () => {
     });
   });
 
+  describe('LCP / CLS attribution attributes', () => {
+    const pageload = (
+      lcp: Record<string, unknown> | undefined,
+      shiftEntry: Record<string, unknown> | undefined,
+      resources: PerformanceEntryLike[] = [],
+    ) => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: (type: string) =>
+            type === 'navigation'
+              ? [entry({ entryType: 'navigation', responseStart: 200.4 })]
+              : type === 'resource'
+                ? resources
+                : [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+        describeNode: (n) => (n as { l: string }).l,
+      };
+      const store = createTransactionStore();
+      collectPageLoadVitals(env, createPerformanceController({ clock, store }), { name: '/' });
+      if (lcp)
+        emit('largest-contentful-paint', [
+          entry({ entryType: 'largest-contentful-paint', ...lcp }),
+        ]);
+      if (shiftEntry)
+        emit('layout-shift', [
+          entry({ entryType: 'layout-shift', hadRecentInput: false, ...shiftEntry }),
+        ]);
+      win.emit('pagehide');
+      return store.drain()[0]?.attributes;
+    };
+
+    it('stamps the LCP element, sanitized url, size and the four rounded sub-parts', () => {
+      const attrs = pageload(
+        {
+          startTime: 1000.6,
+          element: { l: 'img#hero' },
+          url: 'https://c.example/hero.jpg',
+          size: 5000,
+        },
+        undefined,
+        [entry({ name: 'https://c.example/hero.jpg', startTime: 350.2, responseEnd: 800.2 })],
+      );
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.element': 'img#hero',
+        'web_vital.lcp.url': 'https://c.example/hero.jpg',
+        'web_vital.lcp.size': 5000,
+        'web_vital.lcp.ttfb_ms': 200,
+        'web_vital.lcp.resource_load_delay_ms': 150,
+        'web_vital.lcp.resource_load_time_ms': 450,
+        'web_vital.lcp.render_delay_ms': 200,
+      });
+    });
+
+    it('a text LCP stamps only what exists (no element/url/size), but still the sub-parts', () => {
+      const attrs = pageload({ startTime: 900 }, undefined);
+      expect(attrs).not.toHaveProperty('web_vital.lcp.element');
+      expect(attrs).not.toHaveProperty('web_vital.lcp.url');
+      expect(attrs).not.toHaveProperty('web_vital.lcp.size');
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.ttfb_ms': 200,
+        'web_vital.lcp.resource_load_delay_ms': 0,
+        'web_vital.lcp.resource_load_time_ms': 0,
+        'web_vital.lcp.render_delay_ms': 700,
+      });
+    });
+
+    it('stamps the largest CLS shift (value, rounded time, shifted nodes) and omits empty sources', () => {
+      const withNodes = pageload(undefined, {
+        startTime: 12.6,
+        value: 0.3,
+        sources: [{ node: { l: 'div.ad' } }],
+      });
+      expect(withNodes).toMatchObject({
+        'web_vital.cls.largest_shift_value': 0.3,
+        'web_vital.cls.largest_shift_time_ms': 13,
+        'web_vital.cls.largest_shift_sources': ['div.ad'],
+      });
+      const noSources = pageload(undefined, { startTime: 1, value: 0.3 });
+      expect(noSources).toMatchObject({ 'web_vital.cls.largest_shift_value': 0.3 });
+      expect(noSources).not.toHaveProperty('web_vital.cls.largest_shift_sources');
+    });
+
+    it('stamps no CLS attribution on a shift-free page', () => {
+      expect(pageload(undefined, undefined)).not.toHaveProperty(
+        'web_vital.cls.largest_shift_value',
+      );
+    });
+  });
+
   it('navigation timing: emits nav.<phase>_ms durations + milestones, skipping zero/missing phases', () => {
     const attrsFor = (nav?: Record<string, unknown>) => {
       const attrs: Record<string, unknown> = {};

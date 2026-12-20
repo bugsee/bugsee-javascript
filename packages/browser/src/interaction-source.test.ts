@@ -4,6 +4,7 @@ import {
   createBrowserInteractionSource,
   type InteractionDetail,
   type InteractionEnv,
+  targetLabel,
 } from './interaction-source';
 
 // A fake PerformanceObserver: records the observe() options and lets the test push Event Timing entries.
@@ -417,5 +418,35 @@ describe('createBrowserInteractionSource', () => {
       h.blackout.end();
       expect(h.seen).toEqual([]);
     });
+  });
+});
+
+describe('targetLabel (exported for performance attribution)', () => {
+  it('labels an element by its selector, never its text or value', () => {
+    const el = { tagName: 'BUTTON', id: 'pay', textContent: 'Pay 4111 1111', closest: () => null };
+    expect(targetLabel(el)).toBe('button#pay');
+  });
+
+  it('masks a sensitive field and the DEFAULT [data-bugsee-hidden] subtree to the bare tag', () => {
+    expect(targetLabel({ tagName: 'INPUT', type: 'password', id: 'pw', value: 'hunter2' })).toBe(
+      'input',
+    );
+    const hidden = {
+      tagName: 'IMG',
+      id: 'avatar',
+      closest: (sel: string) => (sel === '[data-bugsee-hidden]' ? {} : null),
+    };
+    expect(targetLabel(hidden)).toBe('img');
+  });
+
+  it('is undefined for a non-element or when the describer throws (invalid mask selector)', () => {
+    expect(targetLabel(null)).toBeUndefined();
+    const throwing = {
+      tagName: 'DIV',
+      closest: () => {
+        throw new Error('bad selector');
+      },
+    };
+    expect(targetLabel(throwing)).toBeUndefined();
   });
 });
