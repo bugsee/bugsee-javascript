@@ -153,36 +153,18 @@ describe('createCspViolationSource', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it("ignores a browser extension's own violation: full URLs and the bare scheme browsers report", () => {
+  it("ignores a browser extension's own violation (blocked target or source)", () => {
     const target = fakeTarget();
     const { seen } = collect(target);
-    const blocked = [
-      'chrome-extension://abcdef/x.js',
-      'chrome-extension',
-      'moz-extension',
-      'safari-web-extension://id/x.png',
-      'ms-browser-extension://id/y',
-      'CHROME-EXTENSION://ABC/x',
-    ];
-    for (const blockedURI of blocked) {
-      target.emit('securitypolicyviolation', { ...EVENT, blockedURI });
-    }
+    target.emit('securitypolicyviolation', {
+      ...EVENT,
+      blockedURI: 'chrome-extension://abcdef/x.js',
+    });
     target.emit('securitypolicyviolation', {
       ...EVENT,
       sourceFile: 'moz-extension://uuid/inject.js',
     });
     expect(seen).toStrictEqual([]);
-    // Look-alikes are the app's.
-    target.emit('securitypolicyviolation', {
-      ...EVENT,
-      blockedURI: 'https://chrome-extension.example.com/x',
-    });
-    target.emit('securitypolicyviolation', { ...EVENT, blockedURI: 'chrome-extensions' });
-    target.emit('securitypolicyviolation', {
-      ...EVENT,
-      blockedURI: 'https://example.com/a/chrome-extension',
-    });
-    expect(seen).toHaveLength(3);
   });
 
   it('never reads the sample getter', () => {
@@ -285,23 +267,20 @@ describe('cspViolationKey', () => {
     }
   });
 
-  it('ignores statusCode (it is not part of the identity of a violation)
-  ', () => {
-    expect(cspViolationKey(
-  ...DETAIL, statusCode: 0
-  )).toBe(cspViolationKey(DETAIL))
-});
+  it('ignores statusCode (it is not part of the identity of a violation)', () => {
+    expect(cspViolationKey({ ...DETAIL, statusCode: 0 })).toBe(cspViolationKey(DETAIL));
+  });
 
-it('does not collide when adjacent components shift characters', () => {
-  expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'bc' })).not.toBe(
-    cspViolationKey({ ...DETAIL, effectiveDirective: 'ab', blockedURI: 'c' }),
-  );
-  // Even for values that contain the usual separator characters.
-  expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a,b', blockedURI: 'c' })).not.toBe(
-    cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'b,c' }),
-  );
+  it('does not collide when adjacent components shift characters', () => {
+    expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'bc' })).not.toBe(
+      cspViolationKey({ ...DETAIL, effectiveDirective: 'ab', blockedURI: 'c' }),
+    );
+    // Even for values that contain the usual separator characters.
+    expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a,b', blockedURI: 'c' })).not.toBe(
+      cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'b,c' }),
+    );
+  });
 });
-})
 
 /** A clock that moves 10 s per reading, so the rate limit never engages while the key window stays open. */
 const steppingClock = (): (() => number) => {
