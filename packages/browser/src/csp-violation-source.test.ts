@@ -285,20 +285,23 @@ describe('cspViolationKey', () => {
     }
   });
 
-  it('ignores statusCode (a Reporting API report has none of the DOM event)', () => {
-    expect(cspViolationKey({ ...DETAIL, statusCode: 0 })).toBe(cspViolationKey(DETAIL));
-  });
-
-  it('does not collide when adjacent components shift characters', () => {
-    expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'bc' })).not.toBe(
-      cspViolationKey({ ...DETAIL, effectiveDirective: 'ab', blockedURI: 'c' }),
-    );
-    // Even for values that contain the usual separator characters.
-    expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a,b', blockedURI: 'c' })).not.toBe(
-      cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'b,c' }),
-    );
-  });
+  it('ignores statusCode (it is not part of a violation's identity)
+  ', () => {
+    expect(cspViolationKey(
+  ...DETAIL, statusCode: 0
+  )).toBe(cspViolationKey(DETAIL))
 });
+
+it('does not collide when adjacent components shift characters', () => {
+  expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'bc' })).not.toBe(
+    cspViolationKey({ ...DETAIL, effectiveDirective: 'ab', blockedURI: 'c' }),
+  );
+  // Even for values that contain the usual separator characters.
+  expect(cspViolationKey({ ...DETAIL, effectiveDirective: 'a,b', blockedURI: 'c' })).not.toBe(
+    cspViolationKey({ ...DETAIL, effectiveDirective: 'a', blockedURI: 'b,c' }),
+  );
+});
+})
 
 /** A clock that moves 10 s per reading, so the rate limit never engages while the key window stays open. */
 const steppingClock = (): (() => number) => {
@@ -356,6 +359,13 @@ describe('createCspViolationDeduper', () => {
     expect(d.seen('still')).toBe(true);
     t = 15_000;
     expect(d.seen('again')).toBe(false);
+  });
+
+  it('does not count repeats inside a key window against the overall rate limit', () => {
+    const d = createCspViolationDeduper(1000, () => 0);
+    expect(d.seen('flood')).toBe(false);
+    for (let i = 0; i < 50; i += 1) expect(d.seen('flood')).toBe(true);
+    for (let i = 0; i < 19; i += 1) expect(d.seen(`other${i}`), `other${i}`).toBe(false);
   });
 
   it('rate-limits distinct keys: 20 per 10 s, then it reopens', () => {
