@@ -1602,6 +1602,52 @@ describe('launch', () => {
     expect(traces).toContainEqual(expect.objectContaining({ name: 'thermal_state', value: 2 }));
   });
 
+  it('hands the launch document to the pressure tracker: a report re-states the pressure only while visible and focused (#509)', async () => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const { win } = fakeWindow();
+    const document = {
+      visibilityState: 'visible',
+      hasFocus: (): boolean => true,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const store = memStore();
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        systemMetricsSampler: undefined,
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+        document: document as never,
+      }),
+    );
+    instances[0]?.([{ source: 'cpu', state: 'serious', time: 1 }]);
+    await client.logException(new Error('boom')); // the report-time sample
+    const traces = ((await drain(store, 'traces.system')) ?? []).map(
+      (e) => e.data as { name: string; value: unknown },
+    );
+    expect(traces.filter((t) => t.name === 'thermal_state').map((t) => t.value)).toEqual([2, 2]);
+  });
+
+  it('hands the launch error reporter to the pressure tracker (#509)', async () => {
+    const onError = vi.fn();
+    const hostile = Object.defineProperty(fakeWindow().win, 'PressureObserver', {
+      get() {
+        throw new Error('torn down');
+      },
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: memStore(),
+        systemMetricsSampler: undefined,
+        window: hostile,
+        onError,
+      }),
+    );
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'torn down' }));
+  });
+
   it('a caller sampler replaces the sensor traces, so no PressureObserver is started (#509)', async () => {
     const { FakePressureObserver, instances } = pressureObserver();
     const { win } = fakeWindow();
