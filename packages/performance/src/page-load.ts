@@ -125,29 +125,33 @@ export function collectResourceTiming(env: WebVitalsEnv, transaction: Span): voi
 // vital onHidden listeners are registered before this one, so they run first). The finished transaction
 // is buffered by the controller for delivery (bundle / continuous upload).
 
-// LCP / CLS attribution as `web_vital.*` attributes (scalars; the CLS sources a string list, flattened at the wire) (ms rounded). Only what was observed is stamped.
-const ms = (value: number): number => MathRound(value);
+// LCP / CLS attribution as `web_vital.*` attributes (scalars, ms rounded; the CLS sources a string list,
+// flattened at the wire). Stamped on EVERY report: a field the current candidate lacks is written as
+// `undefined` (dropped at serialization) so it clears an earlier candidate's value instead of leaving a
+// `url` / `element` / `sources` next to a `value` that belongs to another candidate.
+const ms = (value: number | undefined): number | undefined =>
+  value === undefined ? undefined : MathRound(value);
 
-function stampLcpAttribution(transaction: Span, a: LcpAttribution): void {
-  if (a.element !== undefined) transaction.setAttribute('web_vital.lcp.element', a.element);
-  if (a.url !== undefined) transaction.setAttribute('web_vital.lcp.url', a.url);
-  if (a.size !== undefined) transaction.setAttribute('web_vital.lcp.size', a.size);
-  if (a.timeToFirstByte !== undefined)
-    transaction.setAttribute('web_vital.lcp.ttfb_ms', ms(a.timeToFirstByte));
-  if (a.resourceLoadDelay !== undefined)
-    transaction.setAttribute('web_vital.lcp.resource_load_delay_ms', ms(a.resourceLoadDelay));
-  if (a.resourceLoadDuration !== undefined)
-    transaction.setAttribute('web_vital.lcp.resource_load_time_ms', ms(a.resourceLoadDuration));
-  if (a.elementRenderDelay !== undefined)
-    transaction.setAttribute('web_vital.lcp.render_delay_ms', ms(a.elementRenderDelay));
+/** @internal exported for tests. */
+export function stampLcpAttribution(transaction: Span, a: LcpAttribution): void {
+  transaction.setAttribute('web_vital.lcp.element', a.element);
+  transaction.setAttribute('web_vital.lcp.url', a.url);
+  transaction.setAttribute('web_vital.lcp.size', a.size);
+  transaction.setAttribute('web_vital.lcp.ttfb_ms', ms(a.timeToFirstByte));
+  transaction.setAttribute('web_vital.lcp.resource_load_delay_ms', ms(a.resourceLoadDelay));
+  transaction.setAttribute('web_vital.lcp.resource_load_time_ms', ms(a.resourceLoadDuration));
+  transaction.setAttribute('web_vital.lcp.render_delay_ms', ms(a.elementRenderDelay));
 }
 
-function stampClsAttribution(transaction: Span, a: ClsAttribution): void {
+/** @internal exported for tests. */
+export function stampClsAttribution(transaction: Span, a: ClsAttribution): void {
   transaction.setAttribute('web_vital.cls.largest_shift_value', a.largestShiftValue);
   transaction.setAttribute('web_vital.cls.largest_shift_time_ms', ms(a.largestShiftTime));
   // Chromium only (LayoutShiftAttribution) and only with a describer: otherwise there is nothing to name.
-  if (a.largestShiftSources.length > 0)
-    transaction.setAttribute('web_vital.cls.largest_shift_sources', a.largestShiftSources);
+  transaction.setAttribute(
+    'web_vital.cls.largest_shift_sources',
+    a.largestShiftSources.length > 0 ? a.largestShiftSources : undefined,
+  );
 }
 
 export interface PageLoadVitalsOptions {

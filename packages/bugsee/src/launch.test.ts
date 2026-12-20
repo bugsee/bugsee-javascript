@@ -228,7 +228,9 @@ describe('bugsee umbrella launch', () => {
       'web_vital.lcp.element': 'img', // masked (replay block marker): the tag only, never id/class
       'web_vital.lcp.size': 3,
     });
-    expect(txn.getAttributes()).not.toHaveProperty('web_vital.lcp.url'); // masked element: no url
+    expect(
+      (txn.getAttributes() as Record<string, unknown> | undefined)?.['web_vital.lcp.url'],
+    ).toBeUndefined(); // masked element: no url
   });
 
   it('reports the LCP image url for an UNMASKED element through the umbrella wiring', async () => {

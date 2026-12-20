@@ -6,6 +6,8 @@ import {
   collectNavigationTiming,
   collectPageLoadVitals,
   collectResourceTiming,
+  stampClsAttribution,
+  stampLcpAttribution,
 } from './page-load';
 import type { RecordChildSpanOptions } from './span';
 import { createTransactionStore } from './transaction-store';
@@ -228,9 +230,13 @@ describe('collectPageLoadVitals', () => {
 
     it('a text LCP stamps only what exists (no element/url/size), but still the sub-parts', () => {
       const attrs = pageload({ startTime: 900 }, undefined);
-      expect(attrs).not.toHaveProperty('web_vital.lcp.element');
-      expect(attrs).not.toHaveProperty('web_vital.lcp.url');
-      expect(attrs).not.toHaveProperty('web_vital.lcp.size');
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.element'],
+      ).toBeUndefined();
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.url']).toBeUndefined();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.size'],
+      ).toBeUndefined();
       expect(attrs).toMatchObject({
         'web_vital.lcp.ttfb_ms': 200,
         'web_vital.lcp.resource_load_delay_ms': 0,
@@ -252,7 +258,54 @@ describe('collectPageLoadVitals', () => {
       });
       const noSources = pageload(undefined, { startTime: 1, value: 0.3 });
       expect(noSources).toMatchObject({ 'web_vital.cls.largest_shift_value': 0.3 });
-      expect(noSources).not.toHaveProperty('web_vital.cls.largest_shift_sources');
+      expect(
+        (noSources as Record<string, unknown> | undefined)?.['web_vital.cls.largest_shift_sources'],
+      ).toBeUndefined();
+    });
+
+    it('a later report clears what an earlier candidate stamped (LCP and CLS)', () => {
+      const attrs: Record<string, unknown> = {};
+      const span = {
+        setAttribute: (k: string, v: unknown) => {
+          attrs[k] = v;
+          return span;
+        },
+      };
+      stampLcpAttribution(span as never, {
+        element: 'img#hero',
+        url: 'https://x/hero.jpg',
+        size: 9,
+        timeToFirstByte: 1.4,
+        resourceLoadDelay: 2,
+        resourceLoadDuration: 3,
+        elementRenderDelay: 4,
+      });
+      expect(attrs['web_vital.lcp.url']).toBe('https://x/hero.jpg');
+      stampLcpAttribution(span as never, { size: 5 }); // a text candidate
+      expect(attrs['web_vital.lcp.size']).toBe(5);
+      for (const k of [
+        'element',
+        'url',
+        'ttfb_ms',
+        'resource_load_delay_ms',
+        'resource_load_time_ms',
+        'render_delay_ms',
+      ]) {
+        expect(attrs[`web_vital.lcp.${k}`], k).toBeUndefined();
+      }
+      stampClsAttribution(span as never, {
+        largestShiftValue: 0.3,
+        largestShiftTime: 1,
+        largestShiftSources: ['div.ad'],
+      });
+      expect(attrs['web_vital.cls.largest_shift_sources']).toEqual(['div.ad']);
+      stampClsAttribution(span as never, {
+        largestShiftValue: 0.4,
+        largestShiftTime: 2,
+        largestShiftSources: [],
+      });
+      expect(attrs['web_vital.cls.largest_shift_value']).toBe(0.4);
+      expect(attrs['web_vital.cls.largest_shift_sources']).toBeUndefined();
     });
 
     it('stamps no CLS attribution on a shift-free page', () => {

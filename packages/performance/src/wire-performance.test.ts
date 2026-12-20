@@ -500,12 +500,16 @@ describe('wirePerformance', () => {
       expect(run({ isNodeMasked: () => false })).toMatchObject({
         'web_vital.lcp.url': 'https://x/hero.png',
       });
-      expect(run({ isNodeMasked: () => true })).not.toHaveProperty('web_vital.lcp.url');
+      expect(
+        (run({ isNodeMasked: () => true }) as Record<string, unknown> | undefined)?.[
+          'web_vital.lcp.url'
+        ],
+      ).toBeUndefined();
     });
 
     it('the explicit isNodeMasked option wins over one already on the env', () => {
       const attrs = run({ isNodeMasked: () => true, envMasked: () => false });
-      expect(attrs).not.toHaveProperty('web_vital.lcp.url');
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.url']).toBeUndefined();
     });
 
     it('threads the injected describer into the vitals: element + shifted node are named', () => {
@@ -540,8 +544,12 @@ describe('wirePerformance', () => {
 
     it('without a describer no element is ever named (the SDK never describes a node on its own)', () => {
       const attrs = run();
-      expect(attrs).not.toHaveProperty('web_vital.lcp.element');
-      expect(attrs).not.toHaveProperty('web_vital.cls.largest_shift_sources');
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.element'],
+      ).toBeUndefined();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.cls.largest_shift_sources'],
+      ).toBeUndefined();
       expect(attrs).toMatchObject({
         'web_vital.lcp.size': 9,
         'web_vital.cls.largest_shift_value': 0.2,
