@@ -405,8 +405,10 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
     soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
     expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(1);
+    soft.emitEntry({ name: 'https://app.test/never-detected-2', startTime: 4995 });
+    expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(2); // cumulative
     source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
-    expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
+    expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(2);
   });
 
   it('does not stamp the missed total on a transaction that already finished, but the next one carries it', () => {
@@ -438,6 +440,18 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
       Reflect.deleteProperty(globalThis, 'location');
     }
     expect('nav.soft_start_ms' in attrsOf(started[0])).toBe(false);
+  });
+
+  it('a missed soft navigation before any detected navigation neither throws nor stamps; the first navigation carries the count', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    soft.setNow(5000);
+    expect(() => soft.emitEntry({ name: 'https://app.test/x', startTime: 4990 })).not.toThrow();
+    soft.emitEntry({ name: 'https://app.test/y', startTime: 4995 });
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(2);
   });
 
   it('stamps no missed total when nothing was missed', () => {
