@@ -3,7 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ambientStorageBuckets,
-  defaultIndexedDbHasAny,
+  defaultIndexedDbNames,
   openStorageBucketFactory,
   STORAGE_BUCKET_NAME,
   STORAGE_BUCKET_QUOTA_BYTES,
@@ -51,16 +51,16 @@ describe('openStorageBucketFactory', () => {
     expect(STORAGE_BUCKET_QUOTA_BYTES).toBe(1024 * 1024 * 1024);
   });
 
-  it('falls back to the default factory, telling onError, when the bucket will not open (rejection or sync throw)', async () => {
+  it('rejects, telling onError, when the bucket will not open (rejection or sync throw): no silent switch of database', async () => {
     const onError = vi.fn();
     const denied = new Error('denied');
-    expect(await openStorageBucketFactory({ open: () => Promise.reject(denied) }, onError)).toBe(
-      globalThis.indexedDB,
-    );
+    await expect(
+      openStorageBucketFactory({ open: () => Promise.reject(denied) }, onError),
+    ).rejects.toBe(denied);
     expect(onError).toHaveBeenCalledWith(denied);
     const thrown = new Error('sync');
-    expect(
-      await openStorageBucketFactory(
+    await expect(
+      openStorageBucketFactory(
         {
           open: () => {
             throw thrown;
@@ -68,18 +68,18 @@ describe('openStorageBucketFactory', () => {
         },
         onError,
       ),
-    ).toBe(globalThis.indexedDB);
+    ).rejects.toBe(thrown);
     expect(onError).toHaveBeenLastCalledWith(thrown);
   });
 
-  it('falls back when the bucket exposes no indexedDB, and works without an onError', async () => {
+  it('rejects when the bucket exposes no indexedDB, and works without an onError', async () => {
     const open = () => Promise.resolve({} as { indexedDB: IDBFactory });
-    expect(await openStorageBucketFactory({ open })).toBe(globalThis.indexedDB);
+    await expect(openStorageBucketFactory({ open })).rejects.toThrow('no indexedDB');
   });
 });
 
-describe('defaultIndexedDbHasAny', () => {
-  it('is true only when the default IndexedDB holds one of the names', async () => {
+describe('defaultIndexedDbNames', () => {
+  it('returns only the names the default IndexedDB holds', async () => {
     const open = (name: string) =>
       new Promise<void>((resolve) => {
         const request = indexedDB.open(name, 1);
@@ -88,18 +88,20 @@ describe('defaultIndexedDbHasAny', () => {
           resolve();
         };
       });
-    expect(await defaultIndexedDbHasAny(['bugsee-probe-a'])).toBe(false);
+    expect(await defaultIndexedDbNames(['bugsee-probe-a'])).toEqual([]);
     await open('bugsee-probe-a');
-    expect(await defaultIndexedDbHasAny(['bugsee-probe-b', 'bugsee-probe-a'])).toBe(true);
-    expect(await defaultIndexedDbHasAny(['bugsee-probe-b'])).toBe(false);
+    expect(await defaultIndexedDbNames(['bugsee-probe-b', 'bugsee-probe-a'])).toEqual([
+      'bugsee-probe-a',
+    ]);
+    expect(await defaultIndexedDbNames(['bugsee-probe-b'])).toEqual([]);
   });
 
-  it('looks (true) when the host cannot list databases, and also when it throws (it then looks)', async () => {
+  it('returns every name (look) when the host cannot list databases, when listing fails, or without IndexedDB', async () => {
     vi.stubGlobal('indexedDB', {});
-    expect(await defaultIndexedDbHasAny(['x'])).toBe(true);
+    expect(await defaultIndexedDbNames(['x', 'y'])).toEqual(['x', 'y']);
     vi.stubGlobal('indexedDB', { databases: () => Promise.reject(new Error('no')) });
-    expect(await defaultIndexedDbHasAny(['x'])).toBe(true);
+    expect(await defaultIndexedDbNames(['x'])).toEqual(['x']);
     vi.stubGlobal('indexedDB', undefined);
-    expect(await defaultIndexedDbHasAny(['x'])).toBe(true);
+    expect(await defaultIndexedDbNames(['x'])).toEqual(['x']);
   });
 });

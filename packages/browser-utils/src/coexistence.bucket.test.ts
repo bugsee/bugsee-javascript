@@ -207,22 +207,46 @@ describe('createCoexistence - Storage Bucket', () => {
     optedOut.release();
   });
 
-  it('falls back to the default IndexedDB, telling onError, when the bucket will not open', async () => {
+  it('a bucket that will not open fails this launch’s stores, telling onError, and writes NOTHING to the default IndexedDB', async () => {
     const onError = vi.fn();
     const denied = new Error('denied');
+    const before = await dbNames(globalThis.indexedDB);
     const coex = createCoexistence({
-      appToken: `${TOK}-fallback`,
+      appToken: `${TOK}-denied`,
       persist: true,
       storageBuckets: { open: () => Promise.reject(denied) },
       onError,
       locks: fakeLocks().manager,
     });
-    await coex.bundleStore?.put('b1', new Uint8Array([1]));
+    await expect(coex.bundleStore?.put('b1', new Uint8Array([1]))).rejects.toBe(denied);
     expect(onError).toHaveBeenCalledWith(denied);
-    const stored = await createIdbBlobStore({
-      databaseName: coexistenceDatabaseName(`${TOK}-fallback`),
-    }).loadAll();
-    expect(stored.map(([k]) => k)).toEqual([`${coex.instanceId}/b1`]);
+    expect(await dbNames(globalThis.indexedDB)).toEqual(before);
+    coex.release();
+  });
+
+  it('a bucket that will not open, with no store ever touched, leaks no unhandled rejection', async () => {
+    const seen: unknown[] = [];
+    const listener = (reason: unknown) => seen.push(reason);
+    const proc = (
+      globalThis as unknown as {
+        process: {
+          on(e: string, f: (r: unknown) => void): void;
+          off(e: string, f: (r: unknown) => void): void;
+        };
+      }
+    ).process;
+    proc.on('unhandledRejection', listener);
+    const coex = createCoexistence({
+      appToken: `${TOK}-untouched`,
+      persist: false,
+      captureRecovery: true,
+      storageBuckets: { open: () => Promise.reject(new Error('denied')) },
+      onError: () => {},
+      locks: fakeLocks().manager,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    proc.off('unhandledRejection', listener);
+    expect(seen).toEqual([]);
     coex.release();
   });
 });
@@ -496,7 +520,6 @@ describe('createCoexistence - migration with the marker journal', () => {
       });
       await coex.lateRecovery();
       expect(offered).toEqual([]);
-      expect(journal.map.has(`${markerDatabaseName(TOK)}:t:olddead/mk1`)).toBe(true);
       coex.release();
     } finally {
       vi.unstubAllGlobals();
@@ -560,6 +583,25 @@ describe('createCoexistence - migration with the marker journal', () => {
     }
   });
 
+  it('recovers an older tab whose only trace is its journaled marker (never committed), against its default-database capture data', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const journal = memoryStorage();
+      const mk = JSON.stringify({
+        request: { id: 'mk1', source: { type: 'crash' }, report: { type: 'crash' } },
+      });
+      journal.map.set(`${markerDatabaseName(TOK)}:p:olddead/mk1`, `${Date.now()}|${mk}`);
+      const offered = await run(legacy, journal);
+      expect(offered).toEqual([{ markers: ['mk1'], chunks: 1 }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('an id only the journal knows (its marker is in the bucket) is left to the bucket pass', async () => {
     const legacy = new IDBFactory();
     try {
@@ -586,28 +628,48 @@ describe('createCoexistence - migration with the marker journal', () => {
 });
 
 describe('createCoexistence - bucket edge cases', () => {
-  it('recovers a dead sibling once when the bucket would not open (the fallback IS the default database)', async () => {
+  it('still recovers a default-database leftover when the bucket will not open', async () => {
     const legacy = new IDBFactory();
     vi.stubGlobal('indexedDB', legacy);
     try {
-      const markers = markerStore(legacy);
-      await markers.put('olddead/mk1', marker('mk1'));
-      markers.close?.();
-      const recover = vi.fn(() => Promise.resolve()); // leaves the marker pending, so a second pass would offer it again
+      const seed = bundleStore(legacy);
+      await seed.put('olddead/b1', serializeBundle(aBundle('left by the older SDK')));
+      seed.close?.();
+      const pipeline = okPipeline();
       const coex = createCoexistence({
         appToken: TOK,
-        persist: false,
-        captureRecovery: true,
+        persist: true,
         storageBuckets: { open: () => Promise.reject(new Error('denied')) },
         onError: () => {},
         locks: fakeLocks().manager,
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      await coex.lateRecovery();
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens only the legacy databases the default IndexedDB holds', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const seed = bundleStore(legacy);
+      await seed.put('olddead/b1', serializeBundle(aBundle('x')));
+      seed.close?.();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
         journalStorage: memoryStorage().storage,
       });
-      await coex.recoverDeadSiblings({
-        uploadPipeline: okPipeline(),
-        recoverReportsForSibling: recover,
-      });
-      expect(recover).toHaveBeenCalledTimes(1);
+      await coex.recoverDeadSiblings({ uploadPipeline: okPipeline() });
+      await coex.lateRecovery();
+      expect(await dbNames(legacy)).toEqual([coexistenceDatabaseName(TOK)]);
       coex.release();
     } finally {
       vi.unstubAllGlobals();

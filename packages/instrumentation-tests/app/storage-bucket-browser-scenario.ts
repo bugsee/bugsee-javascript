@@ -75,9 +75,10 @@ const countKeys = (factory: IDBFactory, database: string, store: string): Promis
 async function probe(): Promise<unknown> {
   const buckets = (navigator as unknown as { storageBuckets: StorageBucketManagerLike })
     .storageBuckets;
+  const bucketNames = await buckets.keys(); // BEFORE opening it ourselves: what the SDK created
   const bucket = await buckets.open('bugsee');
   return {
-    bucketNames: await buckets.keys(),
+    bucketNames,
     bucketQuota: (await bucket.estimate()).quota,
     bucketDatabases: await names(bucket.indexedDB),
     defaultDatabases: await names(indexedDB),

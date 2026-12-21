@@ -26,8 +26,8 @@ import { ambientIndexedDb } from './idb';
 // MIGRATION: data a previous SDK left in the DEFAULT IndexedDB is never copied: `coexistence.ts` recovers dead siblings from the
 // bucket AND, alongside it, from the legacy default databases (journaled in the namespace earlier SDKs used; the bucket's marker
 // journal has its own, since a journal replay clears tombstones the loaded database does not hold). A queued report is uploaded
-// whichever store holds it. KNOWN LIMIT: when the bucket cannot open and the default database is the fallback, an older SDK's
-// journal namespace is not read (a marker it journaled but never committed is not recovered).
+// whichever store holds it. A bucket that cannot be opened leaves THIS launch with no durable stores (reported to onError): the
+// legacy leftovers are still recovered.
 
 export const STORAGE_BUCKET_NAME = 'bugsee';
 /**
@@ -62,8 +62,10 @@ export function ambientStorageBuckets(): StorageBucketManagerLike | undefined {
 }
 
 /**
- * Open the SDK's bucket and resolve with its IndexedDB factory; resolves with the DEFAULT factory when the bucket cannot be
- * opened (denied, quota, a sandboxed frame): durability then simply works as it did before buckets. Never rejects.
+ * Open the SDK's bucket and resolve with its IndexedDB factory. REJECTS (after telling `onError`) when the bucket cannot be opened
+ * (denied, quota, a sandboxed frame): the stores built over it then fail like any store whose database will not open, so this
+ * launch has no durable stores. It does NOT fall back to the default IndexedDB: the marker journal is named for the database a
+ * launch writes to, and a launch that silently wrote to another one would split an incident's journal and its data.
  */
 export function openStorageBucketFactory(
   manager: StorageBucketManagerLike,
@@ -86,20 +88,23 @@ export function openStorageBucketFactory(
     })
     .catch((error: unknown) => {
       onError?.(error);
-      return ambientIndexedDb();
+      throw error;
     });
 }
 
-/** Whether the default IndexedDB holds any of `names` (a database the SDK never created is not opened, so a fresh install leaves none). */
-export async function defaultIndexedDbHasAny(names: readonly string[]): Promise<boolean> {
+/**
+ * The subset of `names` the default IndexedDB holds (a database the SDK never created is not opened, so a fresh install leaves
+ * none). When the host cannot list databases, or the listing fails, every name is returned: look.
+ */
+export async function defaultIndexedDbNames(names: readonly string[]): Promise<string[]> {
   try {
     const factory = ambientIndexedDb();
     if (typeof factory.databases !== 'function') {
-      return true; // cannot tell: look
+      return [...names];
     }
     const present = await factory.databases();
-    return present.some((db) => db.name !== undefined && names.includes(db.name));
+    return names.filter((name) => present.some((db) => db.name === name));
   } catch {
-    return true; // cannot tell: look (an absent IndexedDB then fails the open, which recovery already isolates)
+    return [...names];
   }
 }
