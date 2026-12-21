@@ -39,6 +39,20 @@ const SIGNALS: ReadonlyArray<readonly [string, Api, boolean]> = [
   ['contextrestored', '2d', false],
 ];
 
+/** The reporter wrapped so that a throwing reporter can never escape into the browser's event dispatch. */
+function guarded(
+  onError: ((error: unknown) => void) | undefined,
+): ((error: unknown) => void) | undefined {
+  if (onError === undefined) return undefined;
+  return (error) => {
+    try {
+      onError(error);
+    } catch {
+      /* the reporter itself failed */
+    }
+  };
+}
+
 class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   readonly name = 'browser-graphics-context';
   readonly #win: GraphicsEventTarget | undefined;
@@ -48,9 +62,10 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   readonly #onError: ((error: unknown) => void) | undefined;
 
   constructor(win: GraphicsEventTarget | undefined, onError?: (error: unknown) => void) {
-    super(onError);
+    const report = guarded(onError);
+    super(report);
     this.#win = win;
-    this.#onError = onError;
+    this.#onError = report;
   }
 
   protected onActivate(): void {
@@ -108,17 +123,7 @@ class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
 
   constructor(sources: readonly SystemEventSource[], onError?: (error: unknown) => void) {
     // A throw from the downstream listener (the events provider) must still be reported, as the source's own emitter did.
-    super(
-      onError === undefined
-        ? undefined
-        : (error) => {
-            try {
-              onError(error);
-            } catch {
-              /* the reporter itself failed */
-            }
-          },
-    );
+    super(guarded(onError));
     this.#sources = sources;
   }
 

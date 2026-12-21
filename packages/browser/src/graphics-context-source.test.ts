@@ -241,6 +241,32 @@ describe('graphics context source', () => {
     expect(String(onError.mock.calls[0]?.[0])).toContain('downstream');
   });
 
+  it('the merged source survives a reporter that itself throws', () => {
+    const a = fakeWindow();
+    const merged = mergeSystemEventSources(
+      createGraphicsContextSource({ window: a.win }),
+      createGraphicsContextSource({ window: fakeWindow().win }),
+      () => {
+        throw new Error('reporter down');
+      },
+    );
+    const off = merged.on('event', () => {
+      throw new Error('downstream');
+    });
+    expect(() => a.fire('contextlost', { target: canvas() })).not.toThrow();
+    off();
+  });
+
+  it('a reporter that itself throws never escapes into the event dispatch', () => {
+    const { fire, src } = setup(() => {
+      throw new Error('reporter down');
+    });
+    src.on('event', () => {
+      throw new Error('downstream');
+    });
+    expect(() => fire('contextlost', { target: canvas() })).not.toThrow();
+  });
+
   it('falls back to the host window when none is injected', () => {
     const w = fakeWindow();
     vi.stubGlobal('window', w.win);
