@@ -3,6 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ambientStorageBuckets,
+  createBucketFactoryProvider,
   defaultIndexedDbNames,
   openStorageBucketFactory,
   STORAGE_BUCKET_NAME,
@@ -96,12 +97,64 @@ describe('defaultIndexedDbNames', () => {
     expect(await defaultIndexedDbNames(['bugsee-probe-b'])).toEqual([]);
   });
 
-  it('returns every name (look) when the host cannot list databases, when listing fails, or without IndexedDB', async () => {
+  it('returns every name (look) only when the host cannot list databases at all', async () => {
     vi.stubGlobal('indexedDB', {});
     expect(await defaultIndexedDbNames(['x', 'y'])).toEqual(['x', 'y']);
+  });
+
+  it('returns none when listing FAILS or there is no IndexedDB (guessing would create empty databases)', async () => {
     vi.stubGlobal('indexedDB', { databases: () => Promise.reject(new Error('no')) });
-    expect(await defaultIndexedDbNames(['x'])).toEqual(['x']);
+    expect(await defaultIndexedDbNames(['x'])).toEqual([]);
     vi.stubGlobal('indexedDB', undefined);
-    expect(await defaultIndexedDbNames(['x'])).toEqual(['x']);
+    expect(await defaultIndexedDbNames(['x'])).toEqual([]);
+  });
+});
+
+describe('createBucketFactoryProvider', () => {
+  const fakeFactory = () => {
+    const errors: Array<() => void> = [];
+    const opened: string[] = [];
+    const factory = {
+      open: (name: string) => {
+        opened.push(name);
+        return { addEventListener: (_type: string, run: () => void) => errors.push(run) };
+      },
+    } as unknown as IDBFactory;
+    return { factory, errors, opened };
+  };
+
+  it('opens the bucket once, and hands out a factory that forwards open to it', async () => {
+    const fake = fakeFactory();
+    const open = vi.fn(() => Promise.resolve({ indexedDB: fake.factory }));
+    const provider = createBucketFactoryProvider({ open });
+    const first = await provider();
+    expect(await provider()).toBe(first);
+    first.open('db', 3);
+    expect(fake.opened).toEqual(['db']);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the bucket again after a database open on its factory ERRORS (a deleted bucket’s factory is dead for good)', async () => {
+    const first = fakeFactory();
+    const second = fakeFactory();
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce({ indexedDB: first.factory })
+      .mockResolvedValueOnce({ indexedDB: second.factory });
+    const provider = createBucketFactoryProvider({ open });
+    (await provider()).open('db');
+    first.errors[0]?.(); // the open failed: the bucket is gone
+    const next = await provider();
+    next.open('db');
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(second.opened).toEqual(['db']);
+  });
+
+  it('keeps a failed bucket open (asked once, not on every call)', async () => {
+    const open = vi.fn(() => Promise.reject(new Error('denied')));
+    const provider = createBucketFactoryProvider({ open }, () => {});
+    await expect(provider()).rejects.toThrow('denied');
+    await expect(provider()).rejects.toThrow('denied');
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });

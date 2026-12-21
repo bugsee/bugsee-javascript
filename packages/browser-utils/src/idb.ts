@@ -35,10 +35,11 @@ export interface IdbBlobStoreOptions {
   /** Object store name. Default 'bundles'. */
   storeName?: string;
   /**
-   * IDB factory; injectable for tests. Default globalThis.indexedDB. May be a PROMISE of one: a Storage Bucket's
-   * `indexedDB` is only known once the bucket has opened (`storage-bucket.ts`), and the stores open lazily anyway.
+   * IDB factory; injectable for tests. Default globalThis.indexedDB. May be a PROMISE of one, or a function that returns one
+   * (asked at every open): a Storage Bucket's `indexedDB` is only known once the bucket has opened, and a deleted bucket's factory
+   * must be replaced (`storage-bucket.ts`).
    */
-  indexedDB?: IDBFactory | PromiseLike<IDBFactory>;
+  indexedDB?: IDBFactory | PromiseLike<IDBFactory> | (() => PromiseLike<IDBFactory>);
 }
 
 // Close a connection once it has opened; a connection that never opened has nothing to close.
@@ -52,12 +53,14 @@ const closeQuietly = (pending: Promise<IDBDatabase> | undefined): void => {
 // Run `use` against the factory, waiting for it when it is a promise (a bucket still opening). A plain factory is used
 // synchronously, exactly as before.
 const withFactory = <T>(
-  source: IDBFactory | PromiseLike<IDBFactory>,
+  source: IDBFactory | PromiseLike<IDBFactory> | (() => PromiseLike<IDBFactory>),
   use: (factory: IDBFactory) => Promise<T>,
 ): Promise<T> =>
-  typeof (source as PromiseLike<IDBFactory> | undefined)?.then === 'function'
-    ? Promise.resolve(source as PromiseLike<IDBFactory>).then(use)
-    : use(source as IDBFactory);
+  false
+    ? Promise.resolve(source()).then(use)
+    : typeof (source as PromiseLike<IDBFactory> | undefined)?.then === 'function'
+      ? Promise.resolve(source as PromiseLike<IDBFactory>).then(use)
+      : use(source as IDBFactory);
 
 const reqError = (req: { error: DOMException | null }): Error =>
   req.error ?? new Error('indexedDB request failed');

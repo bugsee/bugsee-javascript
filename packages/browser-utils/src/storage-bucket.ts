@@ -20,7 +20,8 @@ import { ambientIndexedDb } from './idb';
 // they open the SAME bucket, so the name is a constant, never derived from options.
 //
 // EVICTION: the browser may delete this bucket at any time (storage pressure). Pending bundles and capture chunks in it are
-// then gone: that is the same loss as an eviction of the default database, just no longer coupled to the app's data. The next
+// then gone (a bucket deleted mid-session makes its factory fail every open: `createBucketFactoryProvider` asks the bucket again
+// for the next one, so durable capture resumes in the fresh bucket): that is the same loss as an eviction of the default database, just no longer coupled to the app's data. The next
 // launch opens a fresh empty bucket and carries on; nothing throws.
 //
 // MIGRATION: data a previous SDK left in the DEFAULT IndexedDB is never copied: `coexistence.ts` recovers dead siblings from the
@@ -95,7 +96,8 @@ export function openStorageBucketFactory(
 
 /**
  * The subset of `names` the default IndexedDB holds (a database the SDK never created is not opened, so a fresh install leaves
- * none). When the host cannot list databases, or the listing fails, every name is returned: look.
+ * none). A host that cannot list databases at all gets every name (look); a listing that FAILS gets none: guessing would create
+ * empty databases in the app's storage, and the next launch looks again.
  */
 export async function defaultIndexedDbNames(names: readonly string[]): Promise<string[]> {
   try {
@@ -108,4 +110,32 @@ export async function defaultIndexedDbNames(names: readonly string[]): Promise<s
   } catch {
     return [...names];
   }
+}
+
+/**
+ * A provider of the bucket's IndexedDB factory that SURVIVES the bucket being deleted mid-session (eviction under storage
+ * pressure): a factory taken from a deleted bucket fails every later open for good, while a fresh `storageBuckets.open()` works.
+ * The first call opens the bucket (and a failure to open is kept, so a denied bucket is asked once); a database open that then
+ * ERRORS on the returned factory forgets it, so the next open asks the bucket again.
+ */
+export function createBucketFactoryProvider(
+  manager: StorageBucketManagerLike,
+  onError?: (error: unknown) => void,
+): () => Promise<IDBFactory> {
+  let current: Promise<IDBFactory> | undefined;
+  return () => {
+    current ??= openStorageBucketFactory(manager, onError).then(
+      (real) =>
+        ({
+          open: (name: string, version?: number) => {
+            const request = real.open(name, version);
+            request.addEventListener('error', () => {
+              void 0;
+            });
+            return request;
+          },
+        }) as unknown as IDBFactory, // the stores only ever call `open`
+    );
+    return current;
+  };
 }

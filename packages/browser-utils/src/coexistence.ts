@@ -35,8 +35,8 @@ import {
 import { recoverSiblingBundleQueue } from './recover-dead-instances';
 import {
   ambientStorageBuckets,
+  createBucketFactoryProvider,
   defaultIndexedDbNames,
-  openStorageBucketFactory,
   type StorageBucketManagerLike,
 } from './storage-bucket';
 import { createWebLockLiveness, type LockManagerLike } from './web-lock-liveness';
@@ -196,10 +196,10 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       ? undefined
       : (options.storageBuckets ?? ambientStorageBuckets());
   const bucketFactory =
-    bucketManager !== undefined ? openStorageBucketFactory(bucketManager, onError) : undefined;
+    bucketManager !== undefined ? createBucketFactoryProvider(bucketManager, onError) : undefined;
   // A bucket that will not open fails the stores built over it; a launch whose stores are never touched must not leak that
-  // rejection into the host as `unhandledrejection`.
-  bucketFactory?.catch(() => undefined);
+  // rejection into the host as `unhandledrejection`. (The provider keeps the first outcome, so this also starts the open.)
+  bucketFactory?.().catch(() => undefined);
   const idbOption =
     options.indexedDB !== undefined
       ? { indexedDB: options.indexedDB }
@@ -298,9 +298,9 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (bundleShared !== undefined) wanted.push(coexistenceDatabaseName(appToken));
       if (captureShared !== undefined)
         wanted.push(captureDatabaseName(appToken), markerDatabaseName(appToken));
-      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass, and then every name is looked at.
+      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass; a listing that fails or is late finds none.
       const listing = defaultIndexedDbNames(wanted);
-      const present = bounded ? await withDeadline(listing, wanted) : await listing;
+      const present = bounded ? await withDeadline(listing, [] as string[]) : await listing;
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
       // An older launch whose IndexedDB would not open can leave a marker in the page's localStorage journal alone.
       const hasCapture =

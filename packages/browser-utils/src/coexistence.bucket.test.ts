@@ -1198,6 +1198,75 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('a default listing that fails finds no legacy databases and creates none', async () => {
+    const { manager, bucketIdb } = fakeBuckets();
+    await bundleStore(bucketIdb).put('newdead/b1', serializeBundle(aBundle('from the bucket')));
+    const created: string[] = [];
+    vi.stubGlobal('indexedDB', {
+      databases: () => Promise.reject(new Error('listing failed')),
+      open: (name: string) => {
+        created.push(name);
+        return {};
+      },
+    });
+    try {
+      const pipeline = okPipeline();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: manager,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      await coex.lateRecovery();
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      expect(created).toEqual([]);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps durable capture going when the bucket is deleted mid-session (the store reopens through a fresh bucket)', async () => {
+    const live = new IDBFactory();
+    // a factory taken from a bucket that has since been deleted: every open fails for good
+    const dead = {
+      open: () => {
+        const listeners: Array<() => void> = [];
+        const request = {
+          error: new DOMException('gone', 'UnknownError'),
+          onerror: null as null | (() => void),
+          addEventListener: (_type: string, run: () => void) => listeners.push(run),
+        };
+        queueMicrotask(() => {
+          request.onerror?.();
+          for (const run of listeners) run();
+        });
+        return request as unknown as IDBOpenDBRequest;
+      },
+    } as unknown as IDBFactory;
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce({ indexedDB: dead })
+      .mockResolvedValue({ indexedDB: live });
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      storageBuckets: { open },
+      onError: () => {},
+      locks: fakeLocks().manager,
+      journalStorage: memoryStorage().storage,
+    });
+    await expect(coex.captureView?.put('m/9/0', new Uint8Array([1]))).rejects.toThrow();
+    await coex.captureView?.put('m/9/1', new Uint8Array([2])); // the next write asks the bucket again
+    expect(open).toHaveBeenCalledTimes(2);
+    expect((await captureStore(live).keys('')).length).toBe(1);
+    coex.release();
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
