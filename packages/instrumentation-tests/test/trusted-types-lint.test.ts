@@ -259,4 +259,51 @@ describe('Trusted Types sink lint rule (#522)', () => {
       expect(packages.has(match?.[1] as string), glob).toBe(true);
     }
   });
+
+  // A package added later must be CLASSIFIED: in the override (browser-reachable) or here (never runs under a page's CSP:
+  // server, edge, build-time tooling, test harnesses). Otherwise it would silently escape the rule.
+  const NOT_BROWSER_REACHABLE = [
+    'astro-e2e',
+    'babel-plugin-component-annotate',
+    'bun',
+    'bundler-plugin-core',
+    'cloudflare',
+    'e2e-kit',
+    'elysia',
+    'express',
+    'fastify',
+    'hapi',
+    'hono',
+    'instrumentation-tests',
+    'koa',
+    'nestjs',
+    'nextjs-e2e',
+    'node',
+    'node-utils',
+    'nuxt-e2e',
+    'svelte-plugin-component-annotate',
+    'sveltekit-e2e',
+    'vercel-edge',
+    'vite-plugin',
+    'webpack-plugin',
+  ];
+
+  it('classifies every package: in the override or explicitly not browser-reachable', () => {
+    const covered = new Set(
+      (ruleOverride?.includes ?? []).flatMap((glob) => {
+        const match = /^packages\/([^/*]+)\/src\/\*\*$/.exec(glob);
+        return match ? [match[1] as string] : [];
+      }),
+    );
+    const unclassified = readdirSync(join(ROOT, 'packages'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .filter((pkg) => !covered.has(pkg) && !NOT_BROWSER_REACHABLE.includes(pkg));
+    expect(unclassified, 'add it to the biome.json override or to NOT_BROWSER_REACHABLE').toEqual(
+      [],
+    );
+    for (const pkg of NOT_BROWSER_REACHABLE) {
+      expect(covered.has(pkg), `${pkg} is both in the override and in the deny-list`).toBe(false);
+    }
+  });
 });

@@ -160,6 +160,17 @@ describe.each(ENGINES)('SDK under require-trusted-types-for - real $name (#522)'
       );
 
       // Launch (and the recorder's lazy start) must already be clean BEFORE the control adds a violation of its own.
+      // The canvas-snapshot shape is EXPECTED to violate at recorder start: wait for it (up to 10 s) so a slow runner cannot let it
+      // land after the control. The settle below still covers the other shapes, whose assertion is an absence.
+      if (typeof replay === 'object' && replay.canvas === true) {
+        await page
+          .waitForFunction(
+            () => (window as unknown as { __violations: string[] }).__violations.length > 0,
+            undefined,
+            { timeout: 10_000 },
+          )
+          .catch(() => undefined); // none arrived: the assertions below say so
+      }
       await page.waitForTimeout(2500); // generous: the lazy replay import and the recorder's start (and a canvas worker) land in it
       const TT_TEXT = /trusted[ -]?types|TrustedHTML|TrustedScript|injection sink/i;
       const preViolations = await page.evaluate(
