@@ -278,6 +278,7 @@ export const RELAUNCH_KEPT_OPTIONS: readonly string[] = [
   'document',
   'locks',
   'indexedDB',
+  'storageBuckets',
   'deviceIdEnv',
   'onError',
   'asyncLocalStorage',
