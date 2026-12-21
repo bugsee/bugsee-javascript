@@ -75,7 +75,6 @@ export {
   type TraceUnit,
   type TraceValueType,
 } from './system-names';
-export { THERMAL_STATE_WIRE, thermalStateWire } from './thermal-state';
 export { bytesToMegabytes } from './units';
 export { sanitizeErrorMessage, sanitizeOriginFormPath, sanitizeUrl, sanitizeUrlPath } from './url';
 export type {

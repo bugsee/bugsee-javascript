@@ -80,8 +80,8 @@ export const sanitizeTraceNames = (value: unknown): string[] | undefined =>
     : undefined;
 
 /**
- * WebView in a native app: the NATIVE host writes device battery, orientation, app state, connection, fps, view, display,
- * capture state and thermal state (and Android `ram_system_advertised`), and the battery qualifiers only make sense next to the
+ * WebView in a native app: the NATIVE host writes device battery, orientation, app state, connection, fps, view, display
+ * and capture state (and Android `ram_system_advertised`), and the battery qualifiers only make sense next to the
  * host's `battery`. The page's OWN heap (`ram_js_heap_*`, other names than the host's `ram_jvm_heap_*`), `url`, `route`
  * and the page-owned traces stay with the WebView.
  */
@@ -98,5 +98,4 @@ export const WEBVIEW_HOST_OWNED_TRACES: readonly string[] = [
   TraceName.RAM_SYSTEM_ADVERTISED,
   TraceName.DISPLAYS,
   TraceName.CAPTURE,
-  TraceName.THERMAL_STATE,
 ];

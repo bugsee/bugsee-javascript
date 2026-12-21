@@ -174,7 +174,6 @@ describe('the per-host tables (spec platforms/javascript.md "Host-owned traces")
       'fps',
       'orientation',
       'ram_system_advertised',
-      'thermal_state',
       'view',
     ]);
     for (const pageOwned of [

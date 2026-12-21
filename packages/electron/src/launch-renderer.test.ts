@@ -187,6 +187,19 @@ describe('launchRenderer', () => {
     expect('launch' in (f.received?.options ?? {})).toBe(false);
   });
 
+  it('forwards the opt-in captureCpuPressure to the browser launch, and a renderer may write it (it is not in the never-write set) (#571)', async () => {
+    const f = fakeLaunch();
+    await launchRenderer('tok', {
+      launch: f.launch,
+      post: () => {},
+      captureCpuPressure: true,
+    } as never);
+    expect(f.received?.options.captureCpuPressure).toBe(true);
+    const owned = f.received?.options.hostOwnedTraces as unknown as TraceSuppression;
+    expect(owned.has('cpu_pressure')).toBe(false);
+    expect(owned.has('thermal_state')).toBe(false); // no browser source writes it, so nothing to suppress
+  });
+
   it('keeps CPU profiling off in a renderer whatever the caller asks: main assembles the reports, a renderer profile would never be sent', async () => {
     const f = fakeLaunch();
     await launchRenderer('tok', { launch: f.launch, post: () => {}, profiling: true } as never);

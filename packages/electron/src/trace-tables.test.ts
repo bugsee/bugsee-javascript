@@ -15,14 +15,13 @@ describe('Electron trace tables', () => {
       TraceName.RAM_JS_HEAP_FREE,
     ]);
   });
-  it('a renderer never writes displays, capture, thermal_state or the heap, whatever main declares', () => {
+  it('a renderer never writes displays, capture or the heap, whatever main declares', () => {
     expect([...ELECTRON_RENDERER_NEVER_WRITES].sort()).toEqual([
       'capture',
       'displays',
       'ram_js_heap_free',
       'ram_js_heap_total',
       'ram_js_heap_used',
-      'thermal_state',
     ]);
     for (const heap of ELECTRON_MAIN_HEAP_TRACES)
       expect(ELECTRON_RENDERER_NEVER_WRITES).toContain(heap);

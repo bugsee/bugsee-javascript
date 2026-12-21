@@ -28,19 +28,19 @@ const start = (p: TraceProducer) => {
 };
 const rec = (state: string) => [{ source: 'cpu', state, time: 1 }];
 
-describe('CpuPressureProducer (thermal_state from the Compute Pressure API)', () => {
-  it('writes the SAME wire ints Electron writes for the four states, unheld (plain emit each delivery)', () => {
+describe('CpuPressureProducer (cpu_pressure from the Compute Pressure API)', () => {
+  it('writes the four state strings as given under cpu_pressure (never thermal_state), unheld (plain emit each delivery)', () => {
     const { Ctor, instances } = mkPressure();
     const p = new CpuPressureProducer(new PressureTracker({ PressureObserver: Ctor as never }));
     const out = start(p);
     for (const s of ['nominal', 'fair', 'serious', 'critical', 'critical'])
       instances[0]?.cb(rec(s));
     expect(out).toEqual([
-      { name: 'thermal_state', value: 0 },
-      { name: 'thermal_state', value: 1 },
-      { name: 'thermal_state', value: 2 },
-      { name: 'thermal_state', value: 3 },
-      { name: 'thermal_state', value: 3 },
+      { name: 'cpu_pressure', value: 'nominal' },
+      { name: 'cpu_pressure', value: 'fair' },
+      { name: 'cpu_pressure', value: 'serious' },
+      { name: 'cpu_pressure', value: 'critical' },
+      { name: 'cpu_pressure', value: 'critical' },
     ]);
   });
 
@@ -56,8 +56,8 @@ describe('CpuPressureProducer (thermal_state from the Compute Pressure API)', ()
     instances[0]?.cb(rec('serious'));
     p.sampleNow();
     expect(out).toEqual([
-      { name: 'thermal_state', value: 2 },
-      { name: 'thermal_state', value: 2 },
+      { name: 'cpu_pressure', value: 'serious' },
+      { name: 'cpu_pressure', value: 'serious' },
     ]);
     doc.visibilityState = 'hidden'; // a past event now: not re-written as current
     p.sampleNow();
@@ -94,7 +94,7 @@ describe('createCpuPressureProducers', () => {
     expect(withApi[0]).toBeInstanceOf(CpuPressureProducer);
     const out = start(one(withApi));
     instances[0]?.cb(rec('fair'));
-    expect(out).toEqual([{ name: 'thermal_state', value: 1 }]);
+    expect(out).toEqual([{ name: 'cpu_pressure', value: 'fair' }]);
 
     expect(createCpuPressureProducers({}, undefined)).toEqual([]);
     expect(createCpuPressureProducers({ PressureObserver: 'nope' }, undefined)).toEqual([]);

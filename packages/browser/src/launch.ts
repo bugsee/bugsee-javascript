@@ -239,6 +239,8 @@ export const CAPTURE_URL_OPTION_KEY = 'com.bugsee.option.browser.capture-url';
 const CAPTURE_PERMISSIONS_OPTION_KEY = 'com.bugsee.option.browser.capture-permissions';
 const CAPTURE_GPU_OPTION_KEY = 'com.bugsee.option.browser.capture-gpu';
 const CAPTURE_COOKIE_CHANGES_OPTION_KEY = 'com.bugsee.option.browser.capture-cookie-changes';
+/** Canonical identifier of the (browser-local) `captureCpuPressure` switch (no cross-SDK identity). */
+const CAPTURE_CPU_PRESSURE_OPTION_KEY = 'com.bugsee.option.browser.capture-cpu-pressure';
 /** How long launch waits for UA-CH, so the very first report and the session carry the real OS and browser versions. */
 const UA_CH_LAUNCH_WAIT_MS = 500;
 
@@ -407,6 +409,13 @@ const BROWSER_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     default: false,
     ...BOOLEAN_OPTION,
   },
+  // `cpu_pressure` (Compute Pressure API) is OPT-IN: only boolean `true` enables it, anything else stays OFF (reported).
+  {
+    friendly: 'captureCpuPressure',
+    key: CAPTURE_CPU_PRESSURE_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
 ];
 
 /** Session-replay options (a structural subset of `@bugsee/replay`'s options — no runtime dep here; replay
@@ -569,6 +578,13 @@ export interface BugseeLaunchOptions {
    * boolean `true` enables it. Needs `captureBreadcrumbs`.
    */
   captureCookieChanges?: boolean;
+  /**
+   * Record the `cpu_pressure` system trace (`nominal` / `fair` / `serious` / `critical`) from the Compute Pressure API
+   * (Chromium 125+ desktop, secure contexts; no permission and no prompt). Default FALSE. The state folds CPU load with
+   * thermal throttling, so it is its own trace and never `thermal_state`. Only boolean `true` enables it; any other
+   * value stays off and is reported. Needs `captureSystemTraces`; ignored when a `systemMetricsSampler` is supplied.
+   */
+  captureCpuPressure?: boolean;
   /**
    * Record the `user_idle_state` system trace (`active` / `idle` / `locked`, from the Idle Detection API). Default
    * FALSE: it is behavioural data, and a page's own `idle-detection` grant is not consent to upload it. Even when
@@ -1708,8 +1724,9 @@ async function buildLaunch(
             },
             options.onError,
           ),
-          // `thermal_state` from the Compute Pressure API; a caller sampler replaces the sensor traces, so it skips this one too.
-          ...(options.systemMetricsSampler === undefined
+          // Opt-in `cpu_pressure` from the Compute Pressure API; a caller sampler replaces the sensor traces, so it skips this one too.
+          ...(options.systemMetricsSampler === undefined &&
+          resolved.options.get<boolean>(CAPTURE_CPU_PRESSURE_OPTION_KEY, false)
             ? createCpuPressureProducers(win, domDocument, options.onError)
             : []),
           ...(captureState !== undefined ? [captureState] : []),
