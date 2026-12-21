@@ -1,6 +1,6 @@
 import { MathAbs, MathMax, NumberIsFinite } from '@bugsee/util';
 import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
-import { spanIdFromTraceContext } from './trace-context';
+import { parseTraceContext } from './trace-context';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { observe } from './web-vitals/observe';
 
@@ -25,7 +25,8 @@ import { observe } from './web-vitals/observe';
 //     tracked request whose `before` listener was delayed (see above): it can be noted too late to count as a
 //     competitor, and may then lend its id to a neighbour. Delays of that size need a large request body.
 //   * Not detectable either: a 304 whose revalidation carried no Server-Timing, or a shared cache/CDN
-//     replaying an earlier response's `Server-Timing` over the network (transferSize > 0).
+//     replaying an earlier response's `Server-Timing` over the network (transferSize > 0). With a propagated
+//     trace id the caller's trace-id check catches the replay; without one only `matchNetwork` guards.
 //   * requests with no active transaction are still noted (`noteStart`): they are real competitors for the
 //     same entries even though they never become spans.
 //   * a fetch() promise resolves at HEADERS, before the body finishes; the Resource Timing entry is only
@@ -64,7 +65,18 @@ export interface ResourceMatchRequest {
 export interface ResourceServerTiming {
   /** Register a request the moment it is issued (whether or not it will become a span). */
   noteStart(id: string, url: string): void;
-  match(request: ResourceMatchRequest): ServerTimingMatch;
+  /** The span id is returned only when the entry's `traceparent` carries `expectedTraceId` (the trace the request
+   *  propagated); a foreign trace (replayed/cached/CDN response) answers `none`. */
+  match(request: ResourceMatchRequest, expectedTraceId: string): ServerTimingMatch;
+  /** For a request that propagated NO `traceparent` (nothing to verify a trace id against, #579): the entry as
+   *  evidence that the response came over the network, not from a cache. `found` only when the entry is
+   *  unambiguous, has `transferSize > 0` and no `deliveryType: 'cache'` (checked only where the browser provides
+   *  it); `spanId` is the entry's own `traceparent` span id, when it advertises exactly one. A missing
+   *  `transferSize` is no proof. A shared cache/CDN replaying over the network, a 304 revalidation and a
+   *  service-worker response still pass: the weaker guarantee. */
+  matchNetwork(
+    request: ResourceMatchRequest,
+  ): { status: 'found'; spanId: string | undefined } | { status: 'none' } | { status: 'wait' };
   /** Same matching (and same refusal to guess) as `match`, answering with the entry's diagnostic fields. */
   matchResource(request: ResourceMatchRequest): ResourceFieldsMatch;
   /** Called after each batch of new resource entries; returns an unsubscribe. */
@@ -114,27 +126,36 @@ interface Stored {
   startTime: number;
   /** The backend span id; undefined when absent/invalid/ambiguous (the entry still counts as a candidate). */
   spanId: string | undefined;
+  /** The trace id of that same `traceparent` metric. */
+  traceId: string | undefined;
+  /** The entry proves a network delivery: `transferSize > 0` and not `deliveryType: 'cache'`. */
+  network: boolean;
   /** Free diagnostic fields (protocol, delivery type, …) as span attributes. */
   fields: Record<string, string | number>;
 }
 
-/** The single valid backend span id advertised by the entry's `traceparent` metric, if exactly one. */
-function readSpanId(entry: ResourceEntryLike): string | undefined {
-  let ids: Array<string | undefined>;
+const NO_CONTEXT = { spanId: undefined, traceId: undefined } as const;
+
+/** The single valid backend trace context advertised by the entry's `traceparent` metric, if exactly one. */
+function readTraceContext(entry: ResourceEntryLike): {
+  spanId: string | undefined;
+  traceId: string | undefined;
+} {
+  let ids: Array<{ traceId: string; spanId: string } | undefined>;
   try {
     const timings = entry.serverTiming;
-    if (timings === undefined) return undefined;
+    if (timings === undefined) return NO_CONTEXT;
     ids = [];
     for (const t of timings) {
       if (typeof t.name === 'string' && t.name.toLowerCase() === 'traceparent') {
-        ids.push(spanIdFromTraceContext(t.description));
+        ids.push(parseTraceContext(t.description));
       }
     }
   } catch {
-    return undefined;
+    return NO_CONTEXT;
   }
-  if (ids.length !== 1) return undefined; // none, or several claims on one response
-  return ids[0];
+  if (ids.length !== 1) return NO_CONTEXT; // none, or several claims on one response
+  return { spanId: ids[0]?.spanId, traceId: ids[0]?.traceId };
 }
 
 /** Served from the local HTTP cache: with Timing-Allow-Origin (which serverTiming needs) a network response has
@@ -142,7 +163,22 @@ function readSpanId(entry: ResourceEntryLike): string | undefined {
  *  request's. Its span id would belong to another request: never trusted. (Not detectable: a 304 whose
  *  revalidation carried no Server-Timing, or a shared cache/CDN replaying an earlier response.) */
 function isCacheHit(entry: ResourceEntryLike): boolean {
-  return entry.transferSize === 0;
+  try {
+    return entry.transferSize === 0;
+  } catch {
+    return true; // a host whose getter throws: its span id is not trusted
+  }
+}
+
+/** Positive evidence of a network delivery (see `matchNetwork`): a missing `transferSize` is none, and
+ *  `deliveryType` is an extra reject only where the browser provides it (Chromium). */
+function isNetworkDelivery(entry: ResourceEntryLike): boolean {
+  try {
+    const size = entry.transferSize;
+    return typeof size === 'number' && size > 0 && entry.deliveryType !== 'cache';
+  } catch {
+    return false;
+  }
 }
 
 function readFields(entry: ResourceEntryLike): Record<string, string | number> {
@@ -191,7 +227,8 @@ export function createResourceServerTiming(
         name,
         initiatorType,
         startTime: raw.startTime,
-        spanId: isCacheHit(raw) ? undefined : readSpanId(raw),
+        ...(isCacheHit(raw) ? NO_CONTEXT : readTraceContext(raw)),
+        network: isNetworkDelivery(raw),
         fields: readFields(raw),
       });
       added += 1;
@@ -263,12 +300,20 @@ export function createResourceServerTiming(
         evictedStart = MathMax(evictedStart, (starts.shift() as { startTime: number }).startTime);
       }
     },
-    match(request) {
+    match(request, expectedTraceId) {
       const found = find(request);
       if (found.status !== 'found') return found;
-      const spanId = found.entry.spanId;
-      if (found.competing || spanId === undefined) return { status: 'none' };
+      const { spanId, traceId } = found.entry;
+      if (found.competing || spanId === undefined || traceId !== expectedTraceId) {
+        return { status: 'none' };
+      }
       return { status: 'found', spanId };
+    },
+    matchNetwork(request) {
+      const found = find(request);
+      if (found.status !== 'found') return found;
+      if (found.competing || !found.entry.network) return { status: 'none' };
+      return { status: 'found', spanId: found.entry.spanId };
     },
     matchResource(request) {
       const found = find(request);

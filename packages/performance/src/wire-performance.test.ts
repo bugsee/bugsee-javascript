@@ -10,8 +10,10 @@ import { serializeTransaction, type Transaction, type TransactionWire } from './
 import type { WebVitalsEnv } from './web-vitals/env';
 import { type WirePerformanceOptions, wirePerformance } from './wire-performance';
 
+// A request propagates a traceparent of this trace (the response must echo it to be adopted, #579).
 const netEvent = (over: Partial<NetworkEvent>): NetworkEvent =>
   ({
+    custom: { headers: { traceparent: '00-0af7651916cd43dd8448eb211c80319c-1111111111111111-01' } },
     timestamp: 0,
     id: '',
     sequence: '',

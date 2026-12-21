@@ -7,14 +7,16 @@ const SPAN_ID_RE = /^[0-9a-f]{16}$/;
 const ZERO_TRACE_ID = '0'.repeat(32);
 const ZERO_SPAN_ID = '0'.repeat(16);
 
-/** Extract the BACKEND span id from a W3C `traceparent`-format value `00-<traceId>-<spanId>-<flags>`.
+/** Extract the trace id and the BACKEND span id from a W3C `traceparent`-format value `00-<traceId>-<spanId>-<flags>`.
  *  Validated like @bugsee/capture's `parseTraceparent` (lowercase-normalized, reject the `ff` forbidden
  *  version + the all-zero trace/span ids) so a third-party backend's value is handled correctly, not just
  *  the (lowercase, conformant) Bugsee backend. Reimplemented inline — performance has no capture dep.
- *  Deliberately does NOT require the `flags` segment (we only need the span id) — slightly MORE lenient
+ *  Deliberately does NOT require the `flags` segment (we only need the ids) — slightly MORE lenient
  *  than `parseTraceparent`, which rejects a missing/non-hex flags field; that tolerance is desirable when
  *  reading a return header we did not author. */
-export function spanIdFromTraceContext(value: string | undefined): string | undefined {
+export function parseTraceContext(
+  value: string | undefined,
+): { traceId: string; spanId: string } | undefined {
   if (value === undefined) return undefined;
   const [version = '', traceId = '', spanId = ''] = value.trim().toLowerCase().split('-');
   if (
@@ -27,7 +29,7 @@ export function spanIdFromTraceContext(value: string | undefined): string | unde
   ) {
     return undefined;
   }
-  return spanId;
+  return { traceId, spanId };
 }
 
 /** Pull the trace context out of a `Server-Timing` value: a `traceparent;desc="00-…"` metric entry. */
