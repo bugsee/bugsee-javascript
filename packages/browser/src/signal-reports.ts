@@ -33,7 +33,7 @@ import type { BrowserReportDetail, BrowserReportSource } from './reporting-obser
 // the `uncaught` / `unhandledrejection` / `http-error` mechanisms, and a new mechanism is a backend contract change), so these two
 // limits are the whole budget (at most 10 per minute and 200 per session, per signal). The client's answer is never read.
 //
-// NOT YET: late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as an error report when it was
+// NOT YET: Reporting API `crash` reports (the source observes deprecation and intervention only), late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as an error report when it was
 // reported unhandled), and lost graphics contexts (#502) have no source on `main` yet; both are follow-ups on this hook.
 //
 // PLUGGING IN ANOTHER SIGNAL (lost graphics contexts, #502): build a `SignalReportSpec` (`subscribe` to the source, `describe`
@@ -235,6 +235,8 @@ export function createNavigationErrorReportProvider(
  * A network source whose subscribers also get what its activation already replayed. A resource-error source replays the failures
  * from before `launch()` once, to the subscribers present when it activates, and capture providers start before detection
  * providers: without this the report provider would miss every failure of the initial page load.
+ * When the report provider is itself the subscriber that activates the source, it sees them twice (live, then replayed); the provider's
+ * key de-duplication absorbs the copy.
  */
 export function withActivationReplay(
   source: NetworkSource,
@@ -295,12 +297,11 @@ export function createCspViolationReportProvider(
     subscribe: (listener) => source.on('violation', listener),
     describe: (detail) => {
       if (detail.disposition !== 'enforce') return undefined;
-      const blocked = detail.blockedURI.includes('://')
-        ? reportableUrl(detail.blockedURI)
-        : detail.blockedURI;
+      // A keyword (`inline`, `eval`, `data`, ...) passes through the URL sanitizers unchanged.
+      const blocked = reportableUrl(detail.blockedURI);
       const file = detail.sourceFile === '' ? '' : reportableUrl(detail.sourceFile);
       return {
-        key: `${detail.effectiveDirective}\u0000${detail.disposition}\u0000${blocked}\u0000${file}`,
+        key: `${detail.effectiveDirective}\u0000${blocked}\u0000${file}`,
         name: 'CspViolation',
         domain: `CspViolation::${detail.effectiveDirective}`,
         summary: `Content Security Policy blocked ${detail.effectiveDirective}${blocked === '' ? '' : `: ${blocked}`}`,
