@@ -173,7 +173,6 @@ export function createSoftNavigationTracker(
     dispose() {
       disposed = true;
       observer.disconnect();
-      navs.length = 0;
     },
   };
 }

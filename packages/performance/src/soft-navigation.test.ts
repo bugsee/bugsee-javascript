@@ -193,6 +193,15 @@ describe('createSoftNavigationTracker', () => {
     expect(c.attrs['nav.soft_paint_ms']).toBe(0);
   });
 
+  it('accepts the hyphen and underscore a navigation type token may carry', () => {
+    const s = setup();
+    const t = txn();
+    s.setNow(1010);
+    s.tracker?.noteNavigation(t, NEXT);
+    s.deliver(entry({ navigationType: 'back_forward-x' }));
+    expect(t.attrs['nav.soft_type']).toBe('back_forward-x');
+  });
+
   it('only lets a plain lowercase navigation type through, and rounds fractional times', () => {
     for (const bad of ['push<x', 'x<push', 'a'.repeat(17), 'push https://x.test', '', 'PUSH']) {
       const s = setup();
@@ -204,13 +213,13 @@ describe('createSoftNavigationTracker', () => {
     }
     const s = setup();
     const t = txn();
-    s.setNow(1010.6);
+    s.setNow(1011.2);
     s.tracker?.noteNavigation(t, NEXT);
-    s.deliver(entry({ startTime: 1000.4, presentationTime: 1090.7, navigationType: 'traverse' }));
+    s.deliver(entry({ startTime: 1000.6, presentationTime: 1091.4, navigationType: 'traverse' }));
     expect(t.attrs).toMatchObject({
-      'nav.soft_start_ms': 1000,
-      'nav.soft_lead_ms': 10,
-      'nav.soft_paint_ms': 90,
+      'nav.soft_start_ms': 1001,
+      'nav.soft_lead_ms': 11,
+      'nav.soft_paint_ms': 91,
       'nav.soft_type': 'traverse',
     });
   });
