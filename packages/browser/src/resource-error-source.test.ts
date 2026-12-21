@@ -817,6 +817,42 @@ describe('resource error source: web fonts (#505)', () => {
     expect(urls).toEqual(['font-face:A', 'font-face:B', 'font-face:C']);
   });
 
+  it('a resolved font address shares the throttle key with an element failure of the same URL, in either order', () => {
+    const url = 'https://f.test/a.woff2';
+    const run = (elementFirst: boolean) => {
+      const win: Listener[] = [];
+      const fontL: Listener[] = [];
+      const env = {
+        addEventListener: (_t: string, l: Listener) => win.push(l),
+        removeEventListener: () => undefined,
+        performance: {
+          getEntriesByName: () => [],
+          getEntriesByType: () => [entry(url)],
+          now: () => 1000,
+        },
+        fonts: {
+          addEventListener: (_t: string, l: Listener) => fontL.push(l),
+          removeEventListener: () => undefined,
+        },
+      } as unknown as ResourceErrorEnv;
+      const events: Array<[NetworkStage, NetworkEvent]> = [];
+      createResourceErrorSource(env, { now: () => 5 }).onAny((s, e) => events.push([s, e]));
+      const element = () =>
+        win[0]?.({ target: el('LINK', { rel: 'preload', href: url }) } as unknown as Event);
+      const font = () => fontL[0]?.({ fontfaces: [face], isTrusted: true } as unknown as Event);
+      if (elementFirst) {
+        element();
+        font();
+      } else {
+        font();
+        element();
+      }
+      return events.filter(([s]) => s === 'error');
+    };
+    expect(run(true)).toHaveLength(1);
+    expect(run(false)).toHaveLength(1);
+  });
+
   it('treats 400 as a failure and 399 as not', () => {
     const at = (status: number) => {
       const { events, fire } = fontSetup({
