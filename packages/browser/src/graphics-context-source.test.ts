@@ -337,6 +337,44 @@ describe('graphics context source', () => {
     expect(w.count('webglcontextlost') + w.count('webglcontextrestored')).toBe(0);
   });
 
+  it('the merged source guards its reporter against a throwing reporter, even over a plain primary source', () => {
+    let deliver: ((e: SystemEvent) => void) | undefined;
+    const plain = {
+      on: (_stage: string, fn: (e: SystemEvent) => void) => {
+        deliver = fn;
+        return () => {};
+      },
+    } as unknown as SystemEventSource;
+    const merged = mergeSystemEventSources(
+      plain,
+      createGraphicsContextSource({ window: fakeWindow().win }),
+      () => {
+        throw new Error('reporter down');
+      },
+    );
+    merged.on('event', () => {
+      throw new Error('downstream');
+    });
+    expect(() => deliver?.({ name: EventName.GRAPHICS_CONTEXT_LOST })).not.toThrow();
+  });
+
+  it('the merged source re-subscribes cleanly on a second activation, releasing each cycle once', () => {
+    const w = fakeWindow();
+    const inner = createGraphicsContextSource({ window: w.win });
+    const onSpy = vi.spyOn(inner, 'on');
+    const merged = mergeSystemEventSources(
+      inner,
+      createGraphicsContextSource({ window: fakeWindow().win }),
+    );
+    const first = merged.on('event', () => {});
+    first();
+    const second = merged.on('event', () => {});
+    expect(w.count('contextlost')).toBe(1);
+    second();
+    expect(w.count('contextlost')).toBe(0);
+    expect(onSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('falls back to the host window when none is injected', () => {
     const w = fakeWindow();
     vi.stubGlobal('window', w.win);
