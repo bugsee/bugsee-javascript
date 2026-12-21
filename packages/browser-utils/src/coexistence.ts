@@ -372,8 +372,19 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
    */
   const recoverPass = async (
     { bundleShared, captureShared, markerShared }: StoreSet,
-    { uploadPipeline, recoverReportsForSibling, reconcileOwnQueue }: RecoverDeadSiblingsOptions,
+    {
+      uploadPipeline: livePipeline,
+      recoverReportsForSibling,
+      reconcileOwnQueue,
+    }: RecoverDeadSiblingsOptions,
   ): Promise<{ late?: Promise<void> }> => {
+    // A pass can outlive its launch (the default-database pass is only bounded by a deadline): once `release()` has run, nothing
+    // more is handed to the stopped launch's upload pipeline. A refused bundle is simply retained (not settled) for the next launch.
+    const uploadPipeline: UploadPipeline = {
+      ...livePipeline, // the pipelines are plain objects of closures
+      enqueue: (bundle, enqueueOptions) =>
+        released ? Promise.resolve({ ok: false }) : livePipeline.enqueue(bundle, enqueueOptions),
+    };
     let late = undefined as Promise<void> | undefined;
     // Discover dead-sibling instanceIds from the union of every shared store we have: the bundle +
     // marker blobs (cheap full loads) and the capture store (a keys-only scan — no values). A read failure
@@ -439,8 +450,6 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       [...ids].map((deadId) =>
         liveness
           .recoverIfDead(instanceLockName(appToken, deadId), async () => {
-            // A pass that outlived its launch (the default-database pass is only bounded by a deadline) must not start uploads after
-            // `release()`: the launch has stopped and drained.
             if (released) return;
             // The sibling's markers, read ONCE and shared by both legs. Built only when the launch has a
             // marker leg at all — with none, the queue is the only path and there is nothing to dedup.
@@ -484,6 +493,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                 }
               }
             }
+            if (released) return; // stopped meanwhile: what is left stays for the next launch
             // …and the same reconciliation for a queue OUTSIDE coexistence (an explicit `bundleStore`),
             // which is shared by every launch and so can hold this dead sibling's staged bundles.
             if (markers !== undefined && reconcileOwnQueue !== undefined) {
@@ -492,6 +502,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
               }
             }
 
+            if (released) return;
             if (markers !== undefined && captureShared !== undefined) {
               const view = createPrefixedKeyedStore(captureShared, deadId);
               await recoverReportsForSibling?.({

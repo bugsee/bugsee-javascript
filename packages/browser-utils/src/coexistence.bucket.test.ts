@@ -1101,6 +1101,62 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('a pass already running when the launch is released uploads nothing more, and keeps what is left', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const seed = bundleStore(legacy);
+      await seed.put('olddead/b1', serializeBundle(aBundle('one')));
+      await seed.put('olddead/b2', serializeBundle(aBundle('two')));
+      seed.close?.();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+      });
+      const enqueue = vi.fn(() => {
+        coex.release(); // the launch stops while this upload is in flight
+        return Promise.resolve({ ok: true });
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: { enqueue, flush: () => Promise.resolve(true), drop: vi.fn() },
+      });
+      await coex.lateRecovery();
+      expect(enqueue).toHaveBeenCalledTimes(1); // the second bundle was never handed over
+      expect((await keysOf(legacy)).length).toBe(1); // and stays for the next launch
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a launch released while its outside queue is reconciled does not start the marker leg', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const coex = legacyLaunch();
+      const recover = vi.fn(() => Promise.resolve());
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        reconcileOwnQueue: () => {
+          coex.release();
+          return Promise.resolve(new Set<string>());
+        },
+        recoverReportsForSibling: recover,
+      });
+      await coex.lateRecovery();
+      expect(recover).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
