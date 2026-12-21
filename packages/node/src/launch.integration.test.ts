@@ -331,6 +331,62 @@ describe('launch — loopback end-to-end', () => {
     }
   });
 
+  // The kill verdict must also stand the rolling diagnostics down: they ran on, sampling, until a stop() that a
+  // killed app never makes.
+  it('a KILL_SDK verdict stops the rolling CPU profiler and the hang watchdog; a later stop() is idempotent', async () => {
+    const server = await controlPlane((url) =>
+      url.endsWith('/v2/sessions')
+        ? {
+            status: 200,
+            body: { ok: false, error: { type: 'KillSdkError', message: 'off', code: 99099 } },
+          }
+        : { status: 200 },
+    );
+    try {
+      let sampling = false;
+      const cpuProfiler = {
+        get running() {
+          return sampling;
+        },
+        start: vi.fn(async () => {
+          sampling = true;
+        }),
+        collect: vi.fn(async () => undefined),
+        stop: vi.fn(async () => {
+          sampling = false;
+          return undefined;
+        }),
+      };
+      const watchdog = { start: vi.fn(), stop: vi.fn() };
+      const client = launch('killed-token', {
+        endpoint: server.origin,
+        process: fakeProcess(),
+        captureStore: createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY }),
+        captureNetwork: false,
+        captureSystemEvents: false,
+        systemMetricsSampler: () => [],
+        profiling: true,
+        cpuProfiler,
+        hangWatchdogFactory: () => watchdog,
+      });
+      await vi.waitFor(() => expect(sampling).toBe(true));
+      expect(watchdog.stop).not.toHaveBeenCalled();
+      await client.logException(new Error('boom')); // -> kill verdict
+      expect(client.isLaunched()).toBe(false);
+      expect(sampling).toBe(false); // sampling stopped
+      expect(cpuProfiler.stop).toHaveBeenCalledTimes(1);
+      expect(watchdog.stop).toHaveBeenCalledTimes(1);
+      const collectedByTheReport = cpuProfiler.collect.mock.calls.length; // the failed report's own snapshot
+      await client.stop(0); // after a kill: no throw, nothing restarted
+      await client.stop(0);
+      expect(sampling).toBe(false);
+      expect(cpuProfiler.start).toHaveBeenCalledTimes(1);
+      expect(cpuProfiler.collect).toHaveBeenCalledTimes(collectedByTheReport); // no profile assembled afterwards
+    } finally {
+      await server.close();
+    }
+  });
+
   // …and the one thing that DOES disable the SDK: the collector's KILL_SDK code. It arrives inside an
   // HTTP 200 envelope, which is why a status can never stand in for it (Android blacklists an app token
   // here and nowhere else, `BugseeCommunicationManager.java:776-781`).

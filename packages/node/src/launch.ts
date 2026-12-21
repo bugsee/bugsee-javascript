@@ -1343,6 +1343,12 @@ function buildLaunch(
 
     // Start the rolling CPU profiler (after launch, so the scheduler service is live).
     profilingController?.start();
+    // A collector kill verdict switches the SDK off WITHOUT going through stop(): stop sampling then too.
+    // (The ANR watchdog is a detection provider, halted by the same kill.)
+    if (profilingController !== undefined) {
+      const profiling = profilingController;
+      asInternalClient(client).onKill(() => profiling.stop());
+    }
 
     // Liveness heartbeat: while this instance lives it re-writes its `.live` (mtime) so a peer's recovery does
     // not reclaim its subtree (multi-instance coexistence). Started after launch (scheduler service is live).

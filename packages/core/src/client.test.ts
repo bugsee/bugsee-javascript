@@ -3897,6 +3897,44 @@ describe('createClient — kill-state (collector KILL_SDK)', () => {
     expect(provider.start).not.toHaveBeenCalled(); // capture was NOT restarted
   });
 
+  it('onKill: runs each listener once on the kill verdict, never on stop(), and a throwing one hurts nothing', async () => {
+    const { client, onError } = killClient({
+      enqueue: async () => ({ ok: false, error: fatal() }),
+    });
+    const first = vi.fn();
+    const second = vi.fn();
+    const internal = asInternalClient(client);
+    internal.onKill(() => {
+      throw new Error('listener bug');
+    });
+    internal.onKill(first);
+    internal.onKill(second);
+    client.launch();
+    expect(first).not.toHaveBeenCalled();
+    await client.logException(new Error('boom'));
+    await client.logException(new Error('again')); // already killed: no second verdict
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(client.isLaunched()).toBe(false); // the kill still completed
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'listener bug' }));
+  });
+
+  it('onKill: a listener added after the kill runs at once; a plain stop() never fires them', async () => {
+    const { client } = killClient({ enqueue: async () => ({ ok: false, error: fatal() }) });
+    client.launch();
+    const early = vi.fn();
+    asInternalClient(client).onKill(early);
+    await client.stop();
+    expect(early).not.toHaveBeenCalled();
+
+    const killed = killClient({ enqueue: async () => ({ ok: false, error: fatal() }) });
+    killed.client.launch();
+    await killed.client.logException(new Error('boom'));
+    const late = vi.fn();
+    asInternalClient(killed.client).onKill(late);
+    expect(late).toHaveBeenCalledTimes(1);
+  });
+
   it('does NOT kill on a non-fatal report failure', async () => {
     const nonFatal = new BugseeError('5xx', 500); // fatal defaults false
     const { client, store, onError } = killClient({

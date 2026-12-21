@@ -687,6 +687,11 @@ export interface InternalBugseeClient extends BugseeClient {
    */
   noteDroppedUpstream(count: number, reason: string): void;
   /**
+   * Run `listener` once when the collector's KILL_SDK verdict switches this SDK off (never on a plain `stop()`), so a
+   * diagnostic that keeps working on its own (a rolling profiler) can stand down. At once when already killed.
+   */
+  onKill(listener: () => void): void;
+  /**
    * Round 24: the shared, UNBOUNDED drain of the latest `stop()` (true at once when none was started), for a platform that only
    * OBSERVES it (node marks a clean stop when it completes). Unlike a repeat `stop()` it takes no hold on the pipeline's retry
    * back-offs: an observer is not a caller awaiting delivery, and holding for it kept the process alive after `stop(timeout)` answered.
@@ -701,7 +706,7 @@ export interface InternalBugseeClient extends BugseeClient {
  */
 export type CreatedClient = Omit<
   InternalBugseeClient,
-  'emitLifecycleEvent' | 'deferBlackoutStarted' | 'noteDroppedUpstream' | 'stopDrain'
+  'emitLifecycleEvent' | 'deferBlackoutStarted' | 'noteDroppedUpstream' | 'onKill' | 'stopDrain'
 >;
 
 /**
@@ -731,6 +736,7 @@ type InternalMethods = Pick<
   | 'emitLifecycleEvent'
   | 'deferBlackoutStarted'
   | 'noteDroppedUpstream'
+  | 'onKill'
   | 'stopDrain'
 >;
 
@@ -887,12 +893,14 @@ function exposePublicSurface(
     emitLifecycleEvent: client.emitLifecycleEvent,
     deferBlackoutStarted: client.deferBlackoutStarted,
     noteDroppedUpstream: client.noteDroppedUpstream,
+    onKill: client.onKill,
     stopDrain: client.stopDrain,
   };
   const {
     emitLifecycleEvent: _internalOnly,
     deferBlackoutStarted: _alsoInternalOnly,
     noteDroppedUpstream: _internalToo,
+    onKill: _killInternal,
     stopDrain: _internalAsWell,
     ...publicMethods
   } = client;
@@ -1951,6 +1959,7 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
 
   // Enter the permanent kill-state (collector KILL_SDK): fire onError ONCE, then halt capture/detection.
   // Idempotent. Pending uploads are not drained — further uploads on a rejected token are futile.
+  const killListeners: Array<() => void> = [];
   const enterKillState = (error: BugseeError): void => {
     if (killed) {
       return;
@@ -1958,6 +1967,9 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     killed = true;
     onError(error);
     notifyRelay?.suspend(); // a switched-off SDK sends nothing more, notifications included
+    for (const listener of killListeners.splice(0)) {
+      neverThrow(listener, onErrorSafe);
+    }
     if (launched) {
       // The same transition a stop() makes, announced the same way: Stopping, then Stopped, with the
       // state already settled when each is delivered. There is no drain to wait for.
@@ -3071,6 +3083,13 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
     },
     noteDroppedUpstream(count: number, reason: string): void {
       detectedLimiter.droppedUpstream(count, reason);
+    },
+    onKill(listener: () => void): void {
+      if (killed) {
+        neverThrow(listener, onErrorSafe);
+      } else {
+        killListeners.push(listener);
+      }
     },
     stopDrain(): Promise<boolean> {
       return stopDrain ?? Promise.resolve(true);
