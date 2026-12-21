@@ -33,7 +33,9 @@ function createNoopSpan(operation: string, description: string | undefined): Spa
     setStatus: () => span,
     startChildSpan: (childOperation: string, childDescription?: string) =>
       createNoopSpan(childOperation, childDescription),
-    recordChildSpan: (_operation: string, _options: RecordChildSpanOptions) => undefined,
+    recordChildSpan: (_operation: string, _options: RecordChildSpanOptions) => ({
+      setAttribute: () => {},
+    }),
     getSpanId: () => '',
     getTraceId: () => '',
     getStatus: (): SpanStatus => 'UNKNOWN',

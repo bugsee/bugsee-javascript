@@ -171,7 +171,7 @@ const CAPABILITIES = [
   'events.user',
   'input',
   // `breadcrumbs` carries BOTH the embedded app's own `client.addBreadcrumb()` calls (which have always
-  // streamed here, undeclared) and the SDK's `ui.change`/`ui.submit`/`ui.focus` trail — the state-change
+  // streamed here, undeclared) and the SDK's `ui.*` (change/submit/focus/invalid/dialog/popover) trail — the state-change
   // half of the DOM interaction split (see the ui-breadcrumb wiring below). Native routes records by
   // fileType, so an undeclared stream is one native was never told to expect.
   'breadcrumbs',

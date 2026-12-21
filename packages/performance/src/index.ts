@@ -87,6 +87,7 @@ export {
   createTransaction,
   defaultSpanId,
   defaultTraceId,
+  type RecordedChildSpan,
   type Span,
   type SpanStatus,
   type SpanWire,

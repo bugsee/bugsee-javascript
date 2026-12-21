@@ -100,6 +100,17 @@ export {
   readMetaTraceContinuation,
 } from './meta-trace';
 export {
+  createNavigationApiProvider,
+  createNavigationApiSource,
+  type NavigationActivationDetail,
+  type NavigationApiEnv,
+  type NavigationApiSource,
+  type NavigationErrorDetail,
+  navigationActivationBreadcrumb,
+  navigationApiSourceFor,
+  navigationErrorBreadcrumb,
+} from './navigation-api-source';
+export {
   createBrowserNavigationSource,
   type NavigationDetail,
   type NavigationEnv,

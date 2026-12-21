@@ -131,6 +131,7 @@ import {
 } from './environment-extras';
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
+import { createNavigationApiProvider, navigationApiSourceFor } from './navigation-api-source';
 import { nextTask } from './next-task';
 import { installPageHideFlush } from './page-lifecycle';
 import {
@@ -1688,6 +1689,20 @@ async function buildLaunch(
         client.addBreadcrumb(crumb);
       }),
     );
+
+    // Navigation API diagnostics: `navigateerror` (a failed `intercept()`) and how the page was activated, as breadcrumbs.
+    // Self-skips where the window has no `navigation`.
+    const navigationApiSource = navigationApiSourceFor(win, {
+      ...(carrier !== undefined ? { carrier } : {}),
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
+    if (navigationApiSource !== undefined) {
+      client.addCaptureProvider(
+        createNavigationApiProvider(navigationApiSource, (crumb) => {
+          client.addBreadcrumb(crumb);
+        }),
+      );
+    }
 
     // Session replay: lazy-`import()` @bugsee/replay unless it was opted OUT (`replay: false`) or this host
     // has no DOM (SSR / pre-render) — a separate chunk, so the errors-only opt-out keeps its ≤15KB bundle,

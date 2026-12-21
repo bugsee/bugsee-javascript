@@ -1038,6 +1038,87 @@ describe('launch', () => {
     expect(await drain(store, 'breadcrumbs')).toBeUndefined();
   });
 
+  it('records the page activation and a failed Navigation API navigation as sanitized breadcrumbs', async () => {
+    const store = memStore();
+    const w = fakeWindow();
+    const navListeners = new Map<string, Array<(event: unknown) => void>>();
+    const navigation = {
+      activation: {
+        navigationType: 'reload',
+        from: { url: 'https://app.example.com/a?token=abc123' },
+        entry: { url: 'https://app.example.com/b' },
+      },
+      addEventListener(type: string, l: (event: unknown) => void) {
+        navListeners.set(type, [...(navListeners.get(type) ?? []), l]);
+      },
+      removeEventListener() {},
+    };
+    const carrier = {};
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        carrier,
+        window: { ...w.win, navigation } as unknown as Window,
+      }),
+    );
+    // shared on the launch's carrier, not the process default
+    expect(getCarrier(carrier).interceptors.get('browser-navigation-api')).toBeDefined();
+    for (const l of navListeners.get('navigate') ?? []) {
+      l({ destination: { url: 'https://app.example.com/pay?code=sekret' } });
+    }
+    for (const l of navListeners.get('navigateerror') ?? []) {
+      l({ error: new TypeError('route handler rejected') });
+    }
+    const crumbs = await drain(store, 'breadcrumbs');
+    const nav = crumbs
+      ?.map((e) => e.data)
+      .filter((d) => String((d as { category?: string }).category).startsWith('navigation.'));
+    expect(nav).toStrictEqual([
+      expect.objectContaining({
+        category: 'navigation.activation',
+        data: {
+          navigationType: 'reload',
+          from: 'https://app.example.com/a?token=%3Credacted%3E',
+          entry: 'https://app.example.com/b',
+        },
+      }),
+      expect.objectContaining({
+        category: 'navigation.error',
+        data: {
+          destination: 'https://app.example.com/pay?code=%3Credacted%3E',
+          errorName: 'TypeError',
+          message: 'route handler rejected',
+        },
+      }),
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('sekret');
+    expect(JSON.stringify(crumbs)).not.toContain('abc123');
+  });
+
+  it('records no navigation breadcrumbs when captureBreadcrumbs is off', async () => {
+    const store = memStore();
+    const w = fakeWindow();
+    const navigation = {
+      activation: {
+        navigationType: 'reload',
+        from: null,
+        entry: { url: 'https://app.example.com/' },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        captureBreadcrumbs: false,
+        window: { ...w.win, navigation } as unknown as Window,
+      }),
+    );
+    expect(await drain(store, 'breadcrumbs')).toBeUndefined();
+  });
+
   it('records no CSP violation when captureBreadcrumbs is off', async () => {
     const store = memStore();
     const doc = fakeWindow();

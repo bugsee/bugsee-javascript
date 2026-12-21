@@ -6,6 +6,7 @@ import { collectInteractions, type InteractionSource } from './interactions';
 import { collectNavigations, type NavigationSource } from './navigations';
 import { collectPageLoadVitals } from './page-load';
 import { createPerformanceUploader } from './performance-uploader';
+import { createResourceServerTiming } from './resource-server-timing';
 import { createRateSampler } from './sampling';
 import type { TransactionWire } from './span';
 import { realWebVitalsEnv, type WebVitalsEnv } from './web-vitals/env';
@@ -118,9 +119,16 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
 
   let offHttp: (() => void) | undefined;
   if (options.networkSource !== undefined) {
+    // Cross-origin backend span id via Resource Timing serverTiming: browser only (the same `pageload`
+    // switch that gates the other Performance-API collectors; Node has no cross-origin header redaction).
+    const resourceServerTiming =
+      options.pageload !== false
+        ? createResourceServerTiming(options.env ?? realWebVitalsEnv(), {})
+        : undefined;
     offHttp = collectHttpSpans({
       source: options.networkSource,
       getActiveSpan: () => api.getActiveSpan(),
+      ...(resourceServerTiming !== undefined ? { resourceServerTiming } : {}),
     });
   }
 
