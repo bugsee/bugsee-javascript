@@ -658,7 +658,7 @@ export interface BugseeLaunchOptions {
   detectNavigationErrors?: boolean;
   /**
    * Also file an `error` report when a resource fails to load (`<img>`, `<script>`, `<link>`, media, web font). Once per session per (kind,
-   * templated URL), at most 10 per minute; a URL the `setNetworkEventFilter` filter drops is not reported. Default false: the failure
+   * templated URL), at most 10 per minute; a URL the `setNetworkEventFilter` filter drops is not reported (failures from before `launch()` returned are reported before a filter can be set). Default false: the failure
    * stays a network entry. A resource a CSP blocks also fires `detectCspViolations`: with both on it files two reports. Only boolean `true` enables it.
    */
   detectResourceErrors?: boolean;

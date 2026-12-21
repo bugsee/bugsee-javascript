@@ -260,6 +260,61 @@ describe('navigation errors', () => {
   });
 });
 
+describe('de-duplication keys keep every distinguishing part', () => {
+  it('navigation: same destination, different error class', () => {
+    const source = navSource();
+    const report = run(createNavigationErrorReportProvider(source));
+    source.emit('error', nav());
+    source.emit('error', nav({ errorName: 'RangeError' }));
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  it('resource: same kind, different templated url', () => {
+    const source = createMultiKeyEmitter<Record<NetworkStage, NetworkEvent>>();
+    const report = run(createResourceErrorReportProvider(source));
+    const e = { id: 'r', customError: 'img load failed' } as NetworkEvent;
+    source.emit('error', { ...e, url: 'https://cdn.example.com/a.png' });
+    source.emit('error', { ...e, url: 'https://cdn.example.com/b.png' });
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  it('csp: same directive and blocked url, different source file', () => {
+    const source = createMultiKeyEmitter<{ violation: CspViolationDetail }>();
+    const report = run(createCspViolationReportProvider(source));
+    const v = {
+      effectiveDirective: 'img-src',
+      blockedURI: 'inline',
+      disposition: 'enforce',
+      sourceFile: 'https://a.example.com/a.js',
+      lineNumber: 1,
+      columnNumber: 1,
+      statusCode: 200,
+    };
+    source.emit('violation', v);
+    source.emit('violation', { ...v, sourceFile: 'https://a.example.com/b.js' });
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  it('browser report: same message, different id; same message and id, different file', () => {
+    const source = createMultiKeyEmitter<{ report: BrowserReportDetail }>();
+    const report = run(createBrowserReportErrorProvider(source));
+    const r: BrowserReportDetail = {
+      type: 'deprecation',
+      id: 'A',
+      message: 'm',
+      sourceFile: 'https://a.example.com/a.js',
+      lineNumber: 0,
+      columnNumber: 0,
+      anticipatedRemoval: '',
+    };
+    source.emit('report', r);
+    source.emit('report', { ...r, id: 'B' });
+    source.emit('report', { ...r, sourceFile: 'https://a.example.com/b.js' });
+    source.emit('report', { ...r, type: 'intervention' });
+    expect(report).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe('free text', () => {
   it('is clipped to 200 characters', () => {
     const source = navSource();
