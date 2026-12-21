@@ -27,7 +27,8 @@ import { ambientIndexedDb } from './idb';
 // bucket AND, alongside it, from the legacy default databases (journaled in the namespace earlier SDKs used; the bucket's marker
 // journal has its own, since a journal replay clears tombstones the loaded database does not hold). A queued report is uploaded
 // whichever store holds it. A bucket that cannot be opened leaves THIS launch with no durable stores (reported to onError): the
-// legacy leftovers are still recovered.
+// legacy leftovers are still recovered. RECOVERY READS ONE WAY: a later launch that opts out of the bucket (`storageBuckets: null`,
+// an injected `indexedDB`) never opens it, so what a bucket-era sibling left there is not recovered by that launch.
 
 export const STORAGE_BUCKET_NAME = 'bugsee';
 /**

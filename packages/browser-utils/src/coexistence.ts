@@ -26,6 +26,7 @@ import {
 } from './instance-coexistence';
 import {
   createJournaledBlobStore,
+  JOURNAL_LOAD_TIMEOUT_MS,
   type JournalOptions,
   type JournalStorage,
   pageLocalStorage,
@@ -309,6 +310,12 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     return legacyStores;
   };
 
+  const setTimer =
+    options.journal?.setTimer ?? ((run: () => void, ms: number) => globalThis.setTimeout(run, ms));
+  const clearTimer =
+    options.journal?.clearTimer ??
+    ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+
   const closeLegacy = (): void => {
     void legacyStores?.then((legacy) => {
       legacy?.bundleShared?.close?.();
@@ -488,20 +495,35 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                   .catch((error: unknown) => onError?.(error)),
         };
       };
-      // What the default IndexedDB still holds (an earlier SDK's leftovers) runs ALONGSIDE the bucket's pass and is not awaited by
-      // it: its journal namespace is its own, so the two passes cannot disagree, and a default database that never answers must not
-      // hold the healthy bucket's recovery. `lateRecovery()` covers it (a test, never a `stop()`).
-      const legacyDone = legacySet()
+      // What the default IndexedDB still holds (an earlier SDK's leftovers) runs ALONGSIDE the bucket's pass. Its FIRST pass is
+      // part of this scan (the launch's recovery reconciles an integrator-owned queue right after the scan returns, and must see
+      // the markers that pass settles), but only up to the journal's deadline: a default database that never answers must not hold
+      // the healthy bucket's recovery. Its late second pass is covered by `lateRecovery()` (a test, never a `stop()`).
+      let legacyTail: Promise<void> = Promise.resolve();
+      const legacyBounded = legacySet()
         .then(async (legacy) => {
-          if (legacy !== undefined) await (await withLate(legacy)).done;
+          if (legacy === undefined) return;
+          const first = withLate(legacy);
+          legacyTail = first.then((settled) => settled.done);
+          let handle: unknown;
+          const deadline = new Promise<void>((resolve) => {
+            handle = setTimer(resolve, options.journal?.loadTimeoutMs ?? JOURNAL_LOAD_TIMEOUT_MS);
+          });
+          try {
+            await Promise.race([first, deadline]);
+          } finally {
+            clearTimer(handle);
+          }
         })
         /* v8 ignore start -- defensive: recoverPass isolates every failure itself; this only keeps a surprise off `unhandledrejection` */
-        .catch((error: unknown) => onError?.(error))
-        /* v8 ignore stop */
-        .finally(() => closeLegacy());
-      const primaryDone = (await withLate(primary)).done;
+        .catch((error: unknown) => onError?.(error));
+      /* v8 ignore stop */
+      const legacyDone = legacyBounded.then(() =>
+        legacyTail.catch((error: unknown) => onError?.(error)).finally(() => closeLegacy()),
+      );
+      const [primaryFirst] = await Promise.all([withLate(primary), legacyBounded]);
       // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.
-      deferred = Promise.all([primaryDone, legacyDone]).then(() => undefined);
+      deferred = Promise.all([primaryFirst.done, legacyDone]).then(() => undefined);
     },
     lateRecovery: () => deferred,
   };

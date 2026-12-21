@@ -676,6 +676,95 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  const legacyLaunch = () =>
+    createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      storageBuckets: fakeBuckets().manager,
+      locks: fakeLocks().manager,
+      journalStorage: memoryStorage().storage,
+    });
+
+  it('the scan has settled the default database’s markers before it returns (an outside queue is reconciled against them)', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const reconcile = vi.fn((_markers: unknown, _complete: boolean) =>
+        Promise.resolve(new Set<string>()),
+      );
+      const coex = legacyLaunch();
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        reconcileOwnQueue: reconcile,
+        recoverReportsForSibling: () => Promise.resolve(),
+      });
+      expect(reconcile).toHaveBeenCalledTimes(1); // without awaiting lateRecovery()
+      await coex.lateRecovery();
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('recovers from a default database that holds only the marker database', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const offered: string[] = [];
+      const coex = legacyLaunch();
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: ({ markers: seen }: DeadSiblingRecovery) => {
+          offered.push(...seen.list().map((m) => String(m.request.id)));
+          return Promise.resolve();
+        },
+      });
+      await coex.lateRecovery();
+      expect(offered).toEqual(['mk1']);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes the default database connections once their pass is done (no release needed)', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const seed = bundleStore(legacy);
+      await seed.put('olddead/b1', serializeBundle(aBundle('x')));
+      seed.close?.();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: okPipeline() });
+      await coex.lateRecovery();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise<void>((resolve, reject) => {
+        const request = legacy.deleteDatabase(coexistenceDatabaseName(TOK));
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(request.error);
+        request.onblocked = () => reject(new Error('a connection stayed open'));
+      });
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
