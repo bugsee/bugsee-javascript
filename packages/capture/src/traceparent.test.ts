@@ -417,7 +417,7 @@ describe('createTraceparentDecorator', () => {
         onError: (e) => errors.push(e),
       });
       expect(errors).toHaveLength(1);
-      expect(String(errors[0])).toContain('entries must be strings, RegExps or URLPatterns');
+      expect(String(errors[0])).toContain('non-empty string members');
       expect(d(req('/r?u=https://a.test/'))).toBeUndefined();
     });
 
@@ -491,6 +491,12 @@ describe('createTraceparentDecorator', () => {
       const errors = errorsFor([...wild, ...scoped].map((o) => fake(o as Record<string, string>)));
       expect(errors).toHaveLength(wild.length);
       expect(String(errors[0])).toContain('names no destination');
+    });
+
+    it('only a strict boolean true from the probe marks a wildcard (truthy non-booleans and undefined are kept)', () => {
+      const lax = (ret: unknown): unknown => ({ ...fake({}), test: () => ret });
+      expect(errorsFor([lax('yes'), lax(1), lax(undefined)])).toEqual([]);
+      expect(errorsFor([lax(true)])).toHaveLength(1);
     });
 
     it('a throwing probe is not a wildcard; a stand-in without a string hostname is not judged', () => {

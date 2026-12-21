@@ -291,7 +291,7 @@ function compileTargets(
         }
       } else {
         report(
-          `tracePropagationTargets entries must be strings, RegExps or URLPatterns (got ${describeValue(entry)}); the entry is ignored`,
+          `tracePropagationTargets entries must be strings, RegExps, URLPatterns or URLPatternInit dictionaries of non-empty string members (got ${describeValue(entry)}); the entry is ignored`,
         );
       }
     } catch {
