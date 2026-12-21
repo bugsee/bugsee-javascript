@@ -1390,6 +1390,204 @@ describe('launch', () => {
     }
   });
 
+  describe('CPU profiling (JS Self-Profiling API, opt-in)', () => {
+    const made: Array<{
+      init: { sampleInterval: number; maxBufferSize: number };
+      stop: ReturnType<typeof vi.fn>;
+    }> = [];
+    class FakeProfiler {
+      stop = vi.fn(async () => ({
+        resources: ['https://app.example/main.js?token=SECRET123'],
+        frames: [{ name: 'work', resourceId: 0, line: 2, column: 5 }],
+        stacks: [{ frameId: 0 }],
+        samples: [{ timestamp: performance.now(), stackId: 0 }],
+      }));
+      constructor(public init: { sampleInterval: number; maxBufferSize: number }) {
+        made.push(this);
+      }
+    }
+    const profileOf = (
+      transport: ReturnType<typeof uploadTransport>,
+    ): Record<string, unknown> | undefined => {
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const raw = files['profile.json'];
+      return raw === undefined ? undefined : JSON.parse(strFromU8(raw as Uint8Array));
+    };
+    afterEach(() => {
+      made.length = 0;
+      vi.unstubAllGlobals();
+    });
+
+    it('is off by default: no Profiler is constructed and no profile.json is attached', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore() }),
+      );
+      await client.logException(new Error('boom'));
+      expect(made).toHaveLength(0);
+      expect(profileOf(transport)).toBeUndefined();
+    });
+
+    it('attaches the rolling profile as profile.json (sanitized URLs) and samples at the configured interval', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          profiling: true,
+          profilingSamplingIntervalMicros: 25_000,
+        }),
+      );
+      expect(made[0]?.init.sampleInterval).toBe(25);
+      await client.logException(new Error('boom'));
+      const profile = profileOf(transport) as {
+        nodes: Array<{ callFrame: { url: string; functionName: string } }>;
+        samples: number[];
+      };
+      expect(profile.samples).toEqual([2]);
+      expect(profile.nodes[1]?.callFrame.functionName).toBe('work');
+      expect(profile.nodes[1]?.callFrame.url).toContain('https://app.example/main.js');
+      expect(profile.nodes[1]?.callFrame.url).not.toContain('SECRET123');
+    });
+
+    it('defaults to a 10 ms interval and stops the profiler with the client', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport: uploadTransport(), captureStore: memStore(), profiling: true }),
+      );
+      // The buffer holds one maxRecordingTime window (60 s) of 10 ms samples, plus headroom.
+      expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
+      await client.stop();
+      expect(made[0]?.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('rolls the profiler on the injected scheduler, every maxRecordingTime window', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const setInterval = vi.fn((_cb: () => void, _ms: number) => 1);
+      const clearInterval = vi.fn();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport: uploadTransport(),
+          captureStore: memStore(),
+          profiling: true,
+          maxRecordingTime: 30,
+          scheduler: { setInterval, clearInterval },
+        }),
+      );
+      expect(setInterval.mock.calls.some(([, ms]) => ms === 30_000)).toBe(true);
+      await client.stop();
+    });
+
+    it('takes the view tree before it waits for the profiler to stop', async () => {
+      const order: string[] = [];
+      class OrderedProfiler extends FakeProfiler {
+        constructor(init: { sampleInterval: number; maxBufferSize: number }) {
+          super(init);
+          const real = this.stop;
+          this.stop = vi.fn(async () => {
+            order.push('profiler-stop');
+            return real();
+          });
+        }
+      }
+      vi.stubGlobal('Profiler', OrderedProfiler);
+      const body = viewEl('body');
+      const doc = fakeDocument(undefined);
+      Object.defineProperty(doc, 'body', {
+        get() {
+          order.push('viewtree');
+          return body;
+        },
+      });
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport: uploadTransport(),
+          captureStore: memStore(),
+          document: doc,
+          profiling: true,
+        }),
+      );
+      await client.logException(new Error('boom'));
+      expect(order.indexOf('viewtree')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('viewtree')).toBeLessThan(order.indexOf('profiler-stop'));
+    });
+
+    it('sizes the profiler buffer from maxRecordingTime', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      await launchTracked(
+        'tok',
+        baseOptions({
+          transport: uploadTransport(),
+          captureStore: memStore(),
+          profiling: true,
+          maxRecordingTime: 30,
+        }),
+      );
+      expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 3750 });
+    });
+
+    it('keeps the profile on a report that is still being assembled when stop() is called', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), profiling: true }),
+      );
+      const logged = client.logException(new Error('boom'));
+      await client.stop();
+      await logged;
+      expect(profileOf(transport)).toBeDefined();
+    });
+
+    it('reports once, not twice, when reading the Profiler global throws', async () => {
+      Object.defineProperty(globalThis, 'Profiler', {
+        configurable: true,
+        get() {
+          throw new Error('hostile getter');
+        },
+      });
+      const onError = vi.fn();
+      try {
+        await launchTracked(
+          'tok',
+          baseOptions({ captureStore: memStore(), profiling: true, onError }),
+        );
+        expect(
+          onError.mock.calls.filter(([e]) => String((e as Error).message).includes('js-profiling')),
+        ).toHaveLength(1);
+        expect(
+          onError.mock.calls.filter(([e]) => String(e).includes('hostile getter')),
+        ).toHaveLength(0);
+      } finally {
+        Reflect.deleteProperty(globalThis, 'Profiler');
+      }
+    });
+
+    it('reports once through onError and attaches nothing where the Profiler API is absent', async () => {
+      const onError = vi.fn();
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), profiling: true, onError }),
+      );
+      await client.logException(new Error('boom'));
+      await client.logException(new Error('boom2'));
+      const policy = onError.mock.calls.filter(([e]) =>
+        String((e as Error).message).includes('js-profiling'),
+      );
+      expect(policy).toHaveLength(1);
+      expect(profileOf(transport)).toBeUndefined();
+    });
+  });
+
   describe('blackout', () => {
     const press = (doc: ReturnType<typeof fakeWindow>, id: number): void =>
       doc.emit('pointerdown', {

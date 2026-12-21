@@ -276,6 +276,51 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     expect(replayOf(puts[0])).toBe('R:1');
   });
 
+  it('with profiling on, a window frozen before the chunk settled is still completed', async () => {
+    gate.promise = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    class SlowProfiler {
+      stop = () =>
+        new Promise((r) =>
+          setTimeout(
+            () =>
+              r({
+                resources: [],
+                frames: [{ name: 'f' }],
+                stacks: [{ frameId: 0 }],
+                samples: [{ timestamp: performance.now(), stackId: 0 }],
+              }),
+            5,
+          ),
+        );
+    }
+    vi.stubGlobal('Profiler', SlowProfiler);
+    try {
+      const { core: c0 } = { core: await import('@bugsee/core') };
+      const real = c0.createMemoryCaptureStore();
+      const captureStore = {
+        ...real,
+        snapshot: (o?: { owner?: string }) => {
+          const snap = real.snapshot(o);
+          gate.release();
+          return snap;
+        },
+      } as unknown as NonNullable<BugseeLaunchOptions['captureStore']>;
+      ObjectSetPrototypeOf(captureStore, real);
+      const { client, puts } = await boot({
+        captureStore,
+        captureViewHierarchy: true,
+        profiling: true,
+      } as never);
+      await client.logException(new Error('edge'));
+      expect(unzipSync(puts[0] as Uint8Array)['profile.json']).toBeDefined();
+      expect(replayOf(puts[0])).toBe('R:1');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('releases the wait timer as soon as the chunk arrives', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {

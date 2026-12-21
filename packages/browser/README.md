@@ -123,6 +123,18 @@ No public method throws into your code. Each of these values is dropped, or chan
 - a filter that is not a function (the previous filter is kept);
 - a `flush` / `stop` timeout that is not a finite number.
 
+## CPU profiling (opt-in, Chromium)
+
+`launch(token, { profiling: true })` attaches a sampled CPU profile of the last minute (`maxRecordingTime`) to each report, as `profile.json`. It is the same V8 `.cpuprofile` format the Node SDK produces, so the viewer reads both. It uses the [JS Self-Profiling API](https://wicg.github.io/js-self-profiling/): Chromium 94+ only, off by default.
+
+The page MUST be served with this response header, or the browser refuses the `Profiler` constructor:
+
+```
+Document-Policy: js-profiling
+```
+
+Without the header (or in Firefox and Safari) the SDK reports one error to `onError`, once, and profiling stays off; nothing else changes. `profilingSamplingIntervalMicros` sets the sampling interval (default 10000, i.e. 10 ms; Chromium may raise it to its own minimum, 10 ms in current builds). Script URLs in the profile go through the same sanitizer as every other URL in a report. Measured overhead at 10 ms on a CPU-bound page: within measurement noise (under 1%).
+
 ## License
 
 MIT. See the LICENSE file.

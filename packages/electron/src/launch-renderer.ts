@@ -201,6 +201,9 @@ async function launchRendererOnce(
     // it is bookkeeping, not a blackout the application asked for. The caller's own `startInBlackout`
     // passes through untouched in `browserOptions`.
     holdBlackout: true,
+    // A renderer's reports are assembled by main (the browser launch's own report-time sources never run here), so a profile
+    // sampled in the renderer could never reach a bundle: keep the sampler off instead of burning CPU for nothing.
+    profiling: false,
   } as never);
 
   // THREE separate reasons to be dark, and the renderer is dark while ANY is set:

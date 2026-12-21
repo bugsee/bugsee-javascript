@@ -187,6 +187,12 @@ describe('launchRenderer', () => {
     expect('launch' in (f.received?.options ?? {})).toBe(false);
   });
 
+  it('keeps CPU profiling off in a renderer whatever the caller asks: main assembles the reports, a renderer profile would never be sent', async () => {
+    const f = fakeLaunch();
+    await launchRenderer('tok', { launch: f.launch, post: () => {}, profiling: true } as never);
+    expect(f.received?.options.profiling).toBe(false);
+  });
+
   it('tells the browser launch which names the host owns (displays, capture, ram_js_heap_*: main writes them) as a LIVE suppression, and a caller cannot switch that back off', async () => {
     const f = fakeLaunch();
     await launchRenderer('tok', {
