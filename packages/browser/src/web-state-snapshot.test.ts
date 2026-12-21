@@ -262,12 +262,12 @@ describe('user_activation', () => {
     expect(await run(nav)).toEqual([]);
   });
 
-  it('emits both entries together, locks first', async () => {
+  it('emits both entries together, the activation first (read before the locks wait)', async () => {
     const out = await run({
       ...lockNav([{ name: 'a' }], []),
       userActivation: { hasBeenActive: true, isActive: true },
     });
-    expect(out.map((e) => e.data.name)).toEqual([TraceName.WEB_LOCKS, TraceName.USER_ACTIVATION]);
+    expect(out.map((e) => e.data.name)).toEqual([TraceName.USER_ACTIVATION, TraceName.WEB_LOCKS]);
   });
 });
 
@@ -276,6 +276,11 @@ describe('global navigator', () => {
     vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
     const out = await createWebStateSnapshotSource()(NOW);
     expect(out).toHaveLength(1);
+  });
+
+  it('an explicit undefined navigator never falls back to the global one', async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
+    expect(await createWebStateSnapshotSource({ navigator: undefined })(NOW)).toEqual([]);
   });
 
   it('is a no-op without a navigator or with a throwing global getter', async () => {

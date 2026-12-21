@@ -1430,14 +1430,17 @@ async function buildLaunch(
     try {
       return (win as { navigator?: WebStateNavigator } | undefined)?.navigator;
     } catch {
-      return undefined; // a sandboxed/hostile window: the source then reads nothing of its own either
+      return undefined; // a sandboxed/hostile window: an injected window never falls back to the host's navigator
     }
   })();
   const reportSources: ReportSnapshotSource[] = [
     ...(replaySource !== undefined ? [replaySource] : []),
     ...(reportSnapshots ?? []),
-    // Report-time `web_locks` + `user_activation` (each self-skips where its API is absent). Last: it awaits.
-    createWebStateSnapshotSource(pageNavigator !== undefined ? { navigator: pageNavigator } : {}),
+    // Report-time `web_locks` + `user_activation` (system traces: off with `captureSystemTraces: false`; each part self-skips
+    // where its API is absent). Last: it awaits. An injected window supplies its own navigator, never the host's.
+    ...(resolved.options.get(BugseeOption.CaptureSystemTraces, true)
+      ? [createWebStateSnapshotSource(win !== undefined ? { navigator: pageNavigator } : {})]
+      : []),
   ];
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a

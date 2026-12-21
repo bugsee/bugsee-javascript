@@ -117,7 +117,8 @@ async function queryLocks(
  */
 export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnapshotSource {
   return async (now: number) => {
-    const nav = env.navigator ?? readNavigator();
+    // An explicit `navigator` key (even undefined: the page's own, unreadable) never falls back to the host's global.
+    const nav = 'navigator' in env ? env.navigator : readNavigator();
     if (nav === undefined || nav === null) {
       return [];
     }
@@ -130,14 +131,6 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
         );
       },
     };
-    const locks = await queryLocks(nav, env.timeoutMs ?? WEB_LOCKS_QUERY_TIMEOUT_MS);
-    if (locks !== undefined && (locks.held.length > 0 || locks.pending.length > 0)) {
-      sink.emit(TraceName.WEB_LOCKS, {
-        held: locks.held,
-        pending: locks.pending,
-        ...(locks.truncated ? { truncated: true } : {}),
-      });
-    }
     let activation: WebStateNavigator['userActivation'];
     try {
       activation = nav.userActivation;
@@ -153,6 +146,14 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
       sink.emit(TraceName.USER_ACTIVATION, {
         has_been_active: activation.hasBeenActive,
         is_active: activation.isActive,
+      });
+    }
+    const locks = await queryLocks(nav, env.timeoutMs ?? WEB_LOCKS_QUERY_TIMEOUT_MS);
+    if (locks !== undefined && (locks.held.length > 0 || locks.pending.length > 0)) {
+      sink.emit(TraceName.WEB_LOCKS, {
+        held: locks.held,
+        pending: locks.pending,
+        ...(locks.truncated ? { truncated: true } : {}),
       });
     }
     return entries;

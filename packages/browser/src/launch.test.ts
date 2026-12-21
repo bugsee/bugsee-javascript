@@ -1283,6 +1283,54 @@ describe('launch', () => {
     }
   });
 
+  it("reads web state from the injected window's own navigator, never the host's", async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: false, isActive: false } });
+    try {
+      const transport = uploadTransport();
+      const win = fakeWindow().win;
+      Object.defineProperty(win, 'navigator', {
+        get: () => ({ userActivation: { hasBeenActive: true, isActive: true } }),
+      });
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), window: win as never }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const traces = JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{
+        name: string;
+        value: unknown;
+      }>;
+      expect(traces.find((t) => t.name === 'user_activation')?.value).toEqual({
+        has_been_active: true,
+        is_active: true,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('captureSystemTraces: false leaves web_locks and user_activation out of the report', async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
+    try {
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), captureSystemTraces: false }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const raw = files['traces.system.json'];
+      expect(raw === undefined ? '' : strFromU8(raw as Uint8Array)).not.toContain(
+        'user_activation',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   describe('blackout', () => {
     const press = (doc: ReturnType<typeof fakeWindow>, id: number): void =>
       doc.emit('pointerdown', {
