@@ -62,6 +62,7 @@ const DIRECTIONS: Record<string, Direction> = {
   capturePermissions: 'default', // default OFF (opt-in user state): only boolean true enables
   captureCookieChanges: 'default', // default OFF (opt-in; cookie names can reveal the vendor stack): only boolean true enables
   captureGpu: 'default', // default OFF (opt-in; a WebGPU adapter request can start the GPU process): only boolean true enables
+  captureCpuPressure: 'default', // default OFF (opt-in; the Compute Pressure API): only boolean true enables
   captureUrl: 'off', // the url trace, default ON: an invalid value turns it OFF (fail closed)
   reportSummaryRequired: 'default',
   reportDescriptionRequired: 'default',

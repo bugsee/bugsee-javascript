@@ -2161,7 +2161,7 @@ describe('launch', () => {
     return { FakePressureObserver, instances };
   };
 
-  it('writes thermal_state from the window PressureObserver through the real provider (#509)', async () => {
+  it('writes cpu_pressure (never thermal_state) from the window PressureObserver through the real provider, when opted in (#571)', async () => {
     const { FakePressureObserver, instances } = pressureObserver();
     const store = memStore();
     const { win } = fakeWindow();
@@ -2170,6 +2170,7 @@ describe('launch', () => {
       baseOptions({
         captureStore: store,
         systemMetricsSampler: undefined, // the default sensor producers, not a caller sampler
+        captureCpuPressure: true,
         window: Object.assign(win, { PressureObserver: FakePressureObserver }),
       }),
     );
@@ -2178,7 +2179,10 @@ describe('launch', () => {
     const traces = (await drain(store, 'traces.system'))?.map(
       (e) => e.data as { name: string; value: unknown },
     );
-    expect(traces).toContainEqual(expect.objectContaining({ name: 'thermal_state', value: 2 }));
+    expect(traces).toContainEqual(
+      expect.objectContaining({ name: 'cpu_pressure', value: 'serious' }),
+    );
+    expect((traces ?? []).some((t) => t.name === 'thermal_state')).toBe(false);
   });
 
   it('hands the launch document to the pressure tracker: a report re-states the pressure only while visible and focused (#509)', async () => {
@@ -2196,6 +2200,7 @@ describe('launch', () => {
       baseOptions({
         captureStore: store,
         systemMetricsSampler: undefined,
+        captureCpuPressure: true,
         window: Object.assign(win, { PressureObserver: FakePressureObserver }),
         document: document as never,
       }),
@@ -2205,7 +2210,10 @@ describe('launch', () => {
     const traces = ((await drain(store, 'traces.system')) ?? []).map(
       (e) => e.data as { name: string; value: unknown },
     );
-    expect(traces.filter((t) => t.name === 'thermal_state').map((t) => t.value)).toEqual([2, 2]);
+    expect(traces.filter((t) => t.name === 'cpu_pressure').map((t) => t.value)).toEqual([
+      'serious',
+      'serious',
+    ]);
   });
 
   it('hands the launch error reporter to the pressure tracker (#509)', async () => {
@@ -2220,6 +2228,7 @@ describe('launch', () => {
       baseOptions({
         captureStore: memStore(),
         systemMetricsSampler: undefined,
+        captureCpuPressure: true,
         window: hostile,
         onError,
       }),
@@ -2236,9 +2245,51 @@ describe('launch', () => {
         window: Object.assign(win, { PressureObserver: FakePressureObserver }),
         captureStore: memStore(),
         systemMetricsSampler: () => [{ name: 'ram_js_heap_used', value: 42 }],
+        captureCpuPressure: true,
       }),
     );
     expect(instances).toHaveLength(0);
+  });
+
+  it('cpu_pressure is OFF by default: no PressureObserver is created (#571)', async () => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const { win } = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+        captureStore: memStore(),
+        systemMetricsSampler: undefined,
+      }),
+    );
+    expect(instances).toHaveLength(0);
+  });
+
+  it.each([
+    ['the string "true"', 'true'],
+    ['the number 1', 1],
+    ['an object', {}],
+    ['null', null],
+  ])('only boolean true opts in to cpu_pressure: %s stays off and is reported (#571)', async (_label, bad) => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const onError = vi.fn();
+    const { win } = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+        captureStore: memStore(),
+        systemMetricsSampler: undefined,
+        captureCpuPressure: bad as never,
+        onError,
+      }),
+    );
+    expect(instances).toHaveLength(0);
+    const msgs = onError.mock.calls.map((c) => String((c[0] as Error).message));
+    expect(
+      msgs.some((m) => /captureCpuPressure/.test(m)),
+      msgs.join('|'),
+    ).toBe(true);
   });
 
   it('a caller sampler returning battery/charging does not duplicate the battery producer (one writer per name)', async () => {

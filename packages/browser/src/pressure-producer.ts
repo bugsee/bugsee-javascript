@@ -1,5 +1,5 @@
 import { type TraceProducer, TraceProducerBase } from '@bugsee/capture';
-import { TraceName, thermalStateWire } from '@bugsee/protocol';
+import { TraceName } from '@bugsee/protocol';
 import {
   type PressureEnv,
   type PressureObserverCtor,
@@ -9,13 +9,13 @@ import {
 } from '@bugsee/trackers/browser';
 import { hostRead } from './host-global';
 
-// Kept in its OWN module (not in trace-producers.ts) so that only the browser launch pulls it in: a WebView never writes
-// `thermal_state` (the native host owns it) and its injectable bundle ships fixed inside a native binary, where size matters.
+// Kept in its OWN module (not in trace-producers.ts) so that only the browser launch pulls it in: a WebView does not offer
+// `cpu_pressure` and its injectable bundle ships fixed inside a native binary, where size matters.
 
 /**
- * `thermal_state` from the Compute Pressure API (Chromium 125+ desktop): the user agent's CPU pressure summary
- * (`nominal` / `fair` / `serious` / `critical`, which folds in thermal throttling) mapped through the SAME wire table
- * Electron uses (`thermalStateWire`, one definition in `@bugsee/protocol`), so the viewer reads either source alike.
+ * OPT-IN `cpu_pressure` from the Compute Pressure API (Chromium 125+ desktop): the user agent's CPU pressure summary
+ * (`nominal` / `fair` / `serious` / `critical`, which folds CPU load with thermal throttling, so it is NOT `thermal_state`),
+ * written as the API's own state string (no mapping). The launch builds it only for `captureCpuPressure: true`.
  * SAMPLED, never held (spec: a state the source stops reporting leaves a gap, not a frozen line): written once per
  * delivery (the last valid record of the batch). The user agent delivers records only to a frame that has focus, so a
  * background tab normally writes nothing. Absent API, a rejected `observe()` (permissions policy `compute-pressure`; an
@@ -51,13 +51,12 @@ export class CpuPressureProducer extends TraceProducerBase {
   }
 
   #publish(state: PressureState): void {
-    const wire = thermalStateWire(state);
-    if (wire !== undefined) this.emit(TraceName.THERMAL_STATE, wire);
+    this.emit(TraceName.CPU_PRESSURE, state);
   }
 }
 
 /**
- * The `thermal_state` producer for a launch, from ONE window (+ its document): `[]` where that window has no
+ * The `cpu_pressure` producer for a launch, from ONE window (+ its document): `[]` where that window has no
  * `PressureObserver` (Firefox, Safari, Android Chrome, an insecure page, a worker). Every host read is guarded.
  */
 export function createCpuPressureProducers(
