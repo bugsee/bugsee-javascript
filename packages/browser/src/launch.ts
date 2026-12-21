@@ -62,6 +62,7 @@ import {
   type DetectedReportLimitOptions,
   type DiskPressureState,
   DiskPressureToken,
+  defaultScheduler,
   defineService,
   FAIL_CLOSED_BOOLEAN_OPTION,
   FAIL_CLOSED_BOOLEAN_OR_BAG_OPTION,
@@ -153,6 +154,12 @@ import {
   type ResourceErrorEnv,
 } from './resource-error-source';
 import { respectingNetworkFilter } from './respecting-network-filter';
+import { createSelfProfiler, type ProfilerCtor, type SelfProfiler } from './self-profiler';
+import {
+  BROWSER_PROFILING_OPTION_DEFINITIONS,
+  BrowserProfilingOption,
+  DEFAULT_BROWSER_PROFILING_INTERVAL_MICROS,
+} from './self-profiler-options';
 import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
@@ -467,6 +474,14 @@ export interface BugseeLaunchOptions {
   captureInteractions?: boolean;
   /** Capture a DOM view hierarchy (→ viewtree) at report time. Default true. */
   captureViewHierarchy?: boolean;
+  /**
+   * Attach a rolling sampled CPU profile (`profile.json`, the format node uses) to incident bundles, from the JS Self-Profiling API.
+   * Chromium only, and the page must be served with the response header `Document-Policy: js-profiling`; without either, one
+   * error is reported to `onError` and profiling stays off. Default false (it costs CPU while sampling).
+   */
+  profiling?: boolean;
+  /** CPU profiler sampling interval in microseconds. Default 10000 (10 ms). Chromium may raise it to its own minimum. */
+  profilingSamplingIntervalMicros?: number;
   /**
    * Launch with a blackout ALREADY in force: visual and interaction capture (replay, input, wheel, UI
    * breadcrumbs, the view hierarchy) stays suppressed from the first instant until you call
@@ -1009,7 +1024,9 @@ async function buildLaunch(
   // and the wire-form record in environment.sdk.options).
   const resolved = resolveLaunchOptions(
     options as unknown as Record<string, unknown>,
-    BROWSER_OPTION_DEFINITIONS,
+    // The profiling definitions are spread HERE, not into the module-level list: that list survives tree-shaking in the WebView bundle,
+    // and a spread in it would keep the profiling options module (opt-in, browser-launch only) in it.
+    [...BROWSER_OPTION_DEFINITIONS, ...BROWSER_PROFILING_OPTION_DEFINITIONS],
     options.onError,
   );
 
@@ -1435,6 +1452,9 @@ async function buildLaunch(
       return undefined; // a sandboxed/hostile window: an injected window never falls back to the host's navigator
     }
   })();
+  // CPU profiling (opt-in): the controller is built after the client starts; the source is late-bound to it.
+  let selfProfiler: SelfProfiler | undefined;
+  const profilingEnabled = resolved.isEnabled(BrowserProfilingOption.Enabled);
   const reportSources: ReportSnapshotSource[] = [
     ...(replaySource !== undefined ? [replaySource] : []),
     ...(reportSnapshots ?? []),
@@ -1448,6 +1468,8 @@ async function buildLaunch(
           }),
         ]
       : []),
+    // LAST: it awaits the profiler's stop, which must delay neither the replay's freeze-time read nor the view tree (a report-moment DOM snapshot).
+    ...(profilingEnabled ? [(now: number) => selfProfiler?.snapshot(now) ?? []] : []),
   ];
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
@@ -1983,6 +2005,23 @@ async function buildLaunch(
     if (startInBlackout && !wasBlackedOut) {
       asInternalClient(client).deferBlackoutStarted();
     }
+    if (profilingEnabled) {
+      selfProfiler = createSelfProfiler({
+        // A throwing getter reads as "no API": the profiler's own one-time report covers it (no onError here, or it would be two).
+        profilerCtor: hostRead(
+          () => (globalThis as unknown as { Profiler?: ProfilerCtor }).Profiler,
+        ),
+        scheduler: options.scheduler ?? defaultScheduler,
+        windowMs: maxRecordingTime * 1000,
+        sampleIntervalMs:
+          resolved.options.get(
+            BrowserProfilingOption.SamplingInterval,
+            DEFAULT_BROWSER_PROFILING_INTERVAL_MICROS,
+          ) / 1000,
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      });
+      selfProfiler.start();
+    }
     // Free-space observation: the window's StorageTracker (headroom of the origin's quota) feeds the pressure. Released
     // by stop(); a host without the Storage API simply never reports, and the state never leaves `normal`.
     const stopDiskFeed =
@@ -2250,6 +2289,8 @@ async function buildLaunch(
           drained = await stopping;
           return drained;
         } finally {
+          // After the drain: a report still being assembled (a logged one waits a task) pulls the profile at assembly.
+          selfProfiler?.stop();
           // Make the data durable first (a launched client only: a killed one has no live store to flush).
           if (wasLaunched) {
             await makeDurable();
