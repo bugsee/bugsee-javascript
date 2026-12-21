@@ -146,11 +146,23 @@ describe('graphics context source', () => {
     const { fire, events, off, src, count, win } = setup();
     for (let i = 0; i < GRAPHICS_EVENT_CAP + 10; i++) fire('contextlost', { target: canvas() });
     expect(events).toHaveLength(GRAPHICS_EVENT_CAP);
+    // `restored` has its own budget: a flapping GPU that exhausted the losses must still report that it recovered
+    fire('contextrestored', { target: canvas() });
+    expect(events).toHaveLength(GRAPHICS_EVENT_CAP + 1);
+    expect(events.at(-1)?.name).toBe(EventName.GRAPHICS_CONTEXT_RESTORED);
+    for (let i = 0; i < GRAPHICS_EVENT_CAP + 10; i++) fire('contextrestored', { target: canvas() });
+    expect(events.filter((e) => e.name === EventName.GRAPHICS_CONTEXT_RESTORED)).toHaveLength(
+      GRAPHICS_EVENT_CAP,
+    );
     off();
     const again: SystemEvent[] = [];
     const offAgain = src.on('event', (e) => again.push(e));
     fire('contextlost', { target: canvas() });
-    expect(again).toHaveLength(1);
+    fire('contextrestored', { target: canvas() });
+    expect(again.map((e) => e.name)).toEqual([
+      EventName.GRAPHICS_CONTEXT_LOST,
+      EventName.GRAPHICS_CONTEXT_RESTORED,
+    ]);
     // each cycle's teardown removes exactly the four listeners it added (no stale remove-callbacks carried over)
     const removed = vi.spyOn(win, 'removeEventListener');
     offAgain();

@@ -17,7 +17,7 @@ import { isMaskedTarget, targetLabel } from './interaction-source';
 // point that the application owns. No canvas content is ever read: only the event, and the canvas's PII-safe label
 // (`targetLabel`, absent for a masked / blocked / indescribable canvas).
 
-/** At most this many events per activation, so a context-loss storm cannot flood `events.system`. */
+/** At most this many `lost` (and, separately, this many `restored`) events per activation, so a storm cannot flood `events.system`. */
 export const GRAPHICS_EVENT_CAP = 50;
 const MAX_STATUS_MESSAGE = 128;
 
@@ -59,7 +59,9 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   readonly name = 'browser-graphics-context';
   readonly #win: GraphicsEventTarget | undefined;
   #off: Array<() => void> = [];
-  #sent = 0;
+  // Separate budgets: a flapping GPU that exhausts the losses must still be able to report that it recovered.
+  #sentLost = 0;
+  #sentRestored = 0;
 
   readonly #onError: ((error: unknown) => void) | undefined;
 
@@ -73,7 +75,8 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   protected onActivate(): void {
     const win = this.#win;
     if (win === undefined) return;
-    this.#sent = 0;
+    this.#sentLost = 0;
+    this.#sentRestored = 0;
     for (const [type, api, lost] of SIGNALS) {
       const listener = (event: Event): void => this.#handle(event, api, lost);
       win.addEventListener(type, listener, true);
@@ -82,8 +85,13 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   }
 
   #handle(event: Event, api: Api, lost: boolean): void {
-    if (this.#sent >= GRAPHICS_EVENT_CAP) return;
-    this.#sent++;
+    if (lost) {
+      if (this.#sentLost >= GRAPHICS_EVENT_CAP) return;
+      this.#sentLost++;
+    } else {
+      if (this.#sentRestored >= GRAPHICS_EVENT_CAP) return;
+      this.#sentRestored++;
+    }
     const node = hostRead(() => event.target, this.#onError);
     const target = isMaskedTarget(node) ? undefined : targetLabel(node);
     const message =
