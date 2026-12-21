@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OutgoingRequest } from './request-decorator';
 import {
   createTraceparentDecorator,
+  type PropagationTarget,
   parseTraceparent,
   type TraceContextSource,
 } from './traceparent';
@@ -118,6 +119,562 @@ describe('createTraceparentDecorator', () => {
     });
     expect(d(req('https://a.internal.test/x'))).toBeDefined();
     expect(d(req('https://a.public.test/x'))).toBeUndefined();
+  });
+
+  describe('URLPattern targets', () => {
+    // one corpus, asserted on every path: native instance, native init, and a stand-in global (the engines that differ)
+    const corpus: Array<[string, boolean]> = [
+      ['https://a.internal.test/api/users', true],
+      ['https://internal.test/api/', true],
+      ['https://a.internal.test/web/users', false],
+      ['https://a.public.test/api/users', false],
+      ['https://evilinternal.test/api/x', false], // look-alike host
+      ['https://a.internal.test@evil.test/api/x', false], // credentials trick
+      ['https://evil.test/?u=https://a.internal.test/api/x', false], // a substring/RegExp would match this
+      ['/api/users', false], // relative: absolute-URL guard
+      ['::::bad', false],
+    ];
+    const init = { hostname: '{*.}?internal.test', pathname: '/api/*' };
+    const run = (allowlist: PropagationTarget[]): boolean[] => {
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        allowlist,
+        resolveOrigin: () => undefined, // nothing is same-origin: only the allowlist decides
+        onError: () => undefined,
+      });
+      return corpus.map(([u]) => d(req(u)) !== undefined);
+    };
+    const expected = corpus.map(([, m]) => m);
+    const nativeHas = typeof (globalThis as { URLPattern?: unknown }).URLPattern === 'function';
+
+    it.runIf(nativeHas)('a native instance and its init object give identical results', () => {
+      const Ctor = (globalThis as unknown as { URLPattern: new (i: unknown) => PropagationTarget })
+        .URLPattern;
+      expect(run([new Ctor(init)])).toEqual(expected);
+      expect(run([init])).toEqual(expected);
+    });
+
+    it('a stand-in URLPattern global (init path) gives the same results', () => {
+      class Fake {
+        pathname = '/api/*';
+        constructor(i?: unknown) {
+          // the init must reach the constructor untouched
+          if (i !== undefined && JSON.stringify(i) !== JSON.stringify(init)) {
+            throw new TypeError('init changed');
+          }
+        }
+        test(u: string): boolean {
+          const m = /^https:\/\/((?:[^/?#@.]+\.)?internal\.test)(\/api\/.*)$/.exec(u);
+          if (m === null) {
+            if (!/^[a-z]+:/.test(u)) {
+              throw new TypeError('relative');
+            }
+            return false;
+          }
+          return true;
+        }
+        exec(u: string): unknown {
+          return this.test(u);
+        }
+      }
+      vi.stubGlobal('URLPattern', Fake);
+      expect(run([init])).toEqual(expected);
+      expect(run([new Fake()])).toEqual(expected);
+    });
+
+    it('where URLPattern is absent an init object is ignored (reported), never a silent allow; other entries still work', () => {
+      vi.stubGlobal('URLPattern', undefined);
+      const errors: unknown[] = [];
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        allowlist: [init, 'svc.test'],
+        onError: (e) => errors.push(e),
+      });
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0])).toContain('URLPattern');
+      expect(d(req('https://a.internal.test/api/x'))).toBeUndefined();
+      expect(d(req('https://svc.test/x'))).toBeDefined();
+    });
+
+    it('an invalid init (constructor throws) is ignored and reported', () => {
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          constructor() {
+            throw new TypeError('bad');
+          }
+        },
+      );
+      const errors: unknown[] = [];
+      createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        allowlist: [{ pathname: '(' }],
+        onError: (e) => errors.push(e),
+      });
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0])).toContain('URLPattern init');
+    });
+
+    it('a look-alike without pathname or exec, and a non-empty array, are not URLPatterns', () => {
+      vi.stubGlobal('URLPattern', undefined);
+      const errors: unknown[] = [];
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [
+          { test: () => true, exec: () => null } as never,
+          { test: () => true, pathname: '/' } as never, // no exec
+          ['x'] as never,
+        ],
+        onError: (e) => errors.push(e),
+      });
+      expect(errors).toHaveLength(3);
+      expect(d(req('https://anything.test/x'))).toBeUndefined();
+    });
+
+    it('an object with an unknown key or a non-string member is rejected, never a match-everything pattern', () => {
+      const built: unknown[] = [];
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          constructor(i: unknown) {
+            built.push(i);
+          }
+        },
+      );
+      const errors: unknown[] = [];
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [
+          { host: 'a.test' } as never,
+          { hostname: 'a.test', extra: 'x' } as never,
+          { port: 8080 as never },
+        ],
+        onError: (e) => errors.push(e),
+      });
+      expect(built).toEqual([]); // a rejected entry never reaches the constructor
+      expect(errors).toHaveLength(3);
+      expect(d(req('https://a.test/x'))).toBeUndefined();
+    });
+
+    it('an undefined member is rejected (never a wildcard), baseURL is valid, and a hostile accessor is reported, not thrown', () => {
+      const seen: unknown[] = [];
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          pathname = '/';
+          constructor(i: unknown) {
+            seen.push(i);
+          }
+          test(): boolean {
+            return true;
+          }
+          exec(): unknown {
+            return null;
+          }
+        },
+      );
+      const errors: unknown[] = [];
+      const hostile = Object.defineProperty({}, 'hostname', {
+        enumerable: true,
+        get() {
+          throw new Error('boom');
+        },
+      });
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [
+          { hostname: 'a.test', pathname: undefined } as never, // unset env var: would be a wildcard
+          { baseURL: 'https://a.test' },
+          hostile as never,
+        ],
+        onError: (e) => errors.push(e),
+      });
+      expect(seen).toHaveLength(1);
+      expect(errors).toHaveLength(2);
+      expect(d(req('https://a.test/x'))).toBeDefined();
+      expect(
+        createTraceparentDecorator({
+          getActiveSpan: () => span(),
+          allowlist: [{ pathname: undefined } as never],
+          onError: (e) => errors.push(e),
+        }),
+      ).toBeTypeOf('function');
+      expect(errors).toHaveLength(3); // all-undefined is not a pattern
+    });
+
+    it('a matcher that accepts everything still never matches a relative or unparseable string', () => {
+      const all = {
+        test: () => true,
+        exec: () => null,
+        pathname: '/',
+      } as unknown as PropagationTarget;
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [all],
+      });
+      expect(d(req('/api/users'))).toBeUndefined();
+      expect(d(req('::::bad'))).toBeUndefined();
+      expect(d(req('HTTPS://a.test/x'))).toBeDefined();
+    });
+
+    it('a matcher that throws is simply no match', () => {
+      const bad = {
+        test: () => {
+          throw new Error('boom');
+        },
+        exec: () => null,
+        pathname: '/',
+      } as unknown as PropagationTarget;
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [bad, 'ok.test'],
+      });
+      expect(d(req('https://a.test/x'))).toBeUndefined();
+      expect(d(req('https://ok.test/x'))).toBeDefined();
+    });
+
+    it('the absolute-URL guard needs a scheme and "://"; scheme-less, protocol-relative and mailto strings never match', () => {
+      const all = {
+        test: () => true,
+        exec: () => null,
+        pathname: '/',
+      } as unknown as PropagationTarget;
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [all],
+      });
+      for (const u of [
+        'a.internal.test/api/x',
+        '//a.internal.test/api/x',
+        'mailto:a@b.test',
+        'x:y',
+      ]) {
+        expect(d(req(u)), u).toBeUndefined();
+      }
+      expect(d(req('wss://a.test/x'))).toBeDefined();
+    });
+
+    it('a pattern-shaped object is only recognised with test, exec and a STRING pathname', () => {
+      vi.stubGlobal('URLPattern', undefined);
+      const errors: unknown[] = [];
+      createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        allowlist: [
+          { exec: () => null, pathname: '/' } as never, // no test
+          { test: () => true, exec: () => null, pathname: 5 } as never,
+        ],
+        onError: (e) => errors.push(e),
+      });
+      expect(errors).toHaveLength(2);
+    });
+
+    it('an empty-string member (unset env var) is rejected: {port:""} would match every host', () => {
+      const built: unknown[] = [];
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          constructor(i: unknown) {
+            built.push(i);
+          }
+        },
+      );
+      const errors: unknown[] = [];
+      createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        allowlist: [{ port: '' }, { hash: '' }, { hostname: 'a.test', search: '' }],
+        onError: (e) => errors.push(e),
+      });
+      expect(built).toEqual([]);
+      expect(errors).toHaveLength(3);
+    });
+
+    it('null entries are reported as invalid entries; a relative URL with "://" later never matches', () => {
+      const errors: unknown[] = [];
+      const all = {
+        test: () => true,
+        exec: () => null,
+        pathname: '/',
+      } as unknown as PropagationTarget;
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [null as never, all],
+        onError: (e) => errors.push(e),
+      });
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0])).toContain('non-empty string members');
+      expect(d(req('/r?u=https://a.test/'))).toBeUndefined();
+    });
+
+    // a stand-in with native-like component getters and a matcher honouring `*` prefixes, `''` and literals
+    const COMPS = [
+      'protocol',
+      'username',
+      'password',
+      'hostname',
+      'port',
+      'pathname',
+      'search',
+      'hash',
+    ];
+    const fake = (over: Record<string, string>): Record<string, unknown> => {
+      const c: Record<string, string> = {
+        ...Object.fromEntries(COMPS.map((k) => [k, '*'])),
+        ...over,
+      };
+      const fit = (pat: string, v: string): boolean =>
+        new RegExp(
+          `^${pat
+            .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+            .replace(/:[a-z]+/g, '[^/.]+')
+            .replace(/\*/g, '.*')}$`,
+        ).test(v);
+      return {
+        ...c,
+        exec: () => null,
+        test: (input: unknown): boolean =>
+          typeof input === 'string' ||
+          COMPS.every((k) =>
+            fit(c[k] as string, ((input as Record<string, string>)[k] ?? '') as string),
+          ),
+      };
+    };
+    const errorsFor = (entries: unknown[]): unknown[] => {
+      const errors: unknown[] = [];
+      createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        allowlist: entries as PropagationTarget[],
+        onError: (e) => errors.push(e),
+      });
+      return errors;
+    };
+
+    it('an instance that accepts an arbitrary scheme+host+path (any spelling) is rejected; one naming a destination is kept', () => {
+      const wild = [
+        { pathname: '/:p' }, // shallow-only catch-alls: only the shallow probe sees them
+        { hostname: ':a.:b' },
+        { pathname: '/*/*' },
+        { hostname: '*.*.*' },
+        { protocol: 'https' },
+        { protocol: 'http' },
+        { protocol: 'wss' },
+        { protocol: 'ws' },
+        { protocol: 'https', port: '' },
+        {},
+        { port: '' },
+        { hash: '' },
+        { search: '' },
+        { pathname: '/*' },
+        { pathname: '/*', port: '' },
+      ];
+      const scoped = [
+        { hostname: 'a.test' },
+        { pathname: '/api/*' },
+        { hostname: 'a.test', port: '' },
+        { pathname: '/*', hostname: 'a.test' },
+      ];
+      const errors = errorsFor([...wild, ...scoped].map((o) => fake(o as Record<string, string>)));
+      expect(errors).toHaveLength(wild.length);
+      expect(String(errors[0])).toContain('names no destination');
+    });
+
+    it('only a strict boolean true from the probe marks a wildcard (truthy non-booleans and undefined are kept)', () => {
+      const lax = (ret: unknown): unknown => ({ ...fake({}), test: () => ret });
+      expect(errorsFor([lax('yes'), lax(1), lax(undefined)])).toEqual([]);
+      expect(errorsFor([lax(true)])).toHaveLength(1);
+    });
+
+    it('a throwing probe is not a wildcard; a stand-in without a string hostname is not judged', () => {
+      const throwing = {
+        ...fake({}),
+        test: () => {
+          throw new Error('boom');
+        },
+      };
+      expect(
+        errorsFor([throwing, { test: () => true, exec: () => null, pathname: '/', hostname: 5 }]),
+      ).toEqual([]);
+    });
+
+    it('an init dictionary that COMPILES to a match-everything pattern is rejected like the instance', () => {
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          constructor(i: Record<string, string>) {
+            Object.assign(this, fake(i));
+          }
+        },
+      );
+      expect(
+        errorsFor([
+          { pathname: '*' },
+          { hostname: '*' },
+          { pathname: '/*' },
+          { pathname: '/api/*' },
+        ]),
+      ).toHaveLength(3);
+    });
+
+    it.runIf(nativeHas)(
+      'native: every catch-all spelling is rejected, destination-naming patterns are kept',
+      () => {
+        const Ctor = (globalThis as unknown as { URLPattern: new (i?: unknown) => unknown })
+          .URLPattern;
+        const wild: Array<Record<string, string> | undefined> = [
+          undefined,
+          { hostname: undefined as never },
+          { port: '' },
+          { hash: '' },
+          { hostname: '*?' },
+          { hostname: '{*}?' },
+          { hostname: '(.*)?' },
+          { hostname: '**' },
+          { hostname: '(.+)' },
+          { hostname: ':x(.*)' },
+          { hostname: '*.*' },
+          { pathname: '/*' },
+          { pathname: '/**' },
+          { pathname: '/*?' },
+          { pathname: '*/*' },
+          { pathname: '/:x(.*)' },
+          { search: '**' },
+          { hash: '*?' },
+          { protocol: 'https' },
+          { protocol: 'http{s}?' },
+          { protocol: '(https?|wss?)' },
+          { pathname: '/*/*' },
+          { pathname: '/:p/*' },
+          { pathname: '/:p' },
+          { hostname: ':a.:b' },
+          { hostname: '*.*.*' },
+          { protocol: '*?', hostname: '*?', pathname: '/*?' },
+        ];
+        const scoped = [
+          { pathname: '/api/*' },
+          { hostname: 'a.test' },
+          { hostname: '{*.}?internal.test', pathname: '/api/*' },
+          { baseURL: 'https://a.test' },
+        ];
+        const errors = errorsFor([...wild, ...scoped].map((i) => new Ctor(i)));
+        expect(errors).toHaveLength(wild.length);
+        // the same entries as init dictionaries behave identically
+        const initWild = wild.filter(
+          (i): i is Record<string, string> =>
+            i !== undefined && !Object.values(i).includes(undefined as never),
+        );
+        expect(errorsFor([...initWild, ...scoped])).toHaveLength(initWild.length);
+      },
+    );
+
+    it.runIf(nativeHas)(
+      'native: new URLPattern() and {hostname: undefined} instances are rejected',
+      () => {
+        const Ctor = (
+          globalThis as unknown as { URLPattern: new (i?: unknown) => PropagationTarget }
+        ).URLPattern;
+        const errors: unknown[] = [];
+        createTraceparentDecorator({
+          getActiveSpan: () => span(),
+          allowlist: [
+            new Ctor(),
+            new Ctor({ hostname: undefined }),
+            new Ctor({ hostname: 'a.test' }),
+            new Ctor({ port: '' }),
+            new Ctor({ hostname: 'a.test', port: '' }),
+          ],
+          onError: (e) => errors.push(e),
+        });
+        expect(errors).toHaveLength(3);
+      },
+    );
+
+    it('only a strict boolean true from a custom matcher counts as a match', () => {
+      const truthy = {
+        test: () => 'yes',
+        exec: () => null,
+        pathname: '/',
+      } as unknown as PropagationTarget;
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        resolveOrigin: () => undefined,
+        allowlist: [truthy],
+      });
+      expect(d(req('https://a.test/x'))).toBeUndefined();
+    });
+
+    it('every URLPatternInit member is accepted when string-valued and reaches the constructor intact', () => {
+      const built: unknown[] = [];
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          constructor(i: unknown) {
+            built.push(i);
+          }
+          test(): boolean {
+            return true;
+          }
+        },
+      );
+      const members = [
+        'protocol',
+        'username',
+        'password',
+        'hostname',
+        'port',
+        'pathname',
+        'search',
+        'hash',
+        'baseURL',
+      ];
+      const errors: unknown[] = [];
+      createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        allowlist: members.map((m) => ({ [m]: 'x' }) as never),
+        onError: (e) => errors.push(e),
+      });
+      expect(errors).toEqual([]);
+      expect(built).toEqual(members.map((m) => ({ [m]: 'x' })));
+    });
+
+    it('an empty object or array entry is still rejected, and strings/RegExps keep their semantics', () => {
+      const built: unknown[] = [];
+      vi.stubGlobal(
+        'URLPattern',
+        class {
+          constructor(i: unknown) {
+            built.push(i);
+          }
+        },
+      );
+      const errors: unknown[] = [];
+      const d = createTraceparentDecorator({
+        getActiveSpan: () => span(),
+        origin: 'https://app.test',
+        allowlist: [{}, [] as never, 'a.test', /b\.test/g],
+        onError: (e) => errors.push(e),
+      });
+      expect(built).toEqual([]); // a rejected entry never reaches the constructor
+      expect(errors).toHaveLength(2);
+      expect(d(req('https://a.test/x'))).toBeDefined();
+      expect(d(req('https://b.test/x'))).toBeDefined();
+      expect(d(req('https://b.test/x'))).toBeDefined(); // /g stripped: no alternation
+    });
   });
 
   it('sets the sampled flag from the active transaction (unsampled → 00)', () => {

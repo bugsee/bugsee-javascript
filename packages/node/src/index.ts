@@ -3,7 +3,11 @@
 
 // The built-in network redaction, for composing with a custom `setNetworkEventFilter`.
 // A directly imported platform package exposes the same value surface as the umbrella entries.
-export { type DefaultNetworkSanitizer, getDefaultNetworkSanitizer } from '@bugsee/capture';
+export {
+  type DefaultNetworkSanitizer,
+  getDefaultNetworkSanitizer,
+  type PropagationTarget,
+} from '@bugsee/capture';
 // The `HttpTransport` primitive (+ its request/response option shapes) — used internally by the
 // `transport` launch option (launch.ts) but never re-exported, forcing a consumer wiring a custom
 // transport (a proxy, a queueing shim, a test double) into an unsafe `as never` cast to satisfy the

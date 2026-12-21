@@ -1,4 +1,8 @@
-import { createTraceparentDecorator, type RequestDecorator } from '@bugsee/capture';
+import {
+  createTraceparentDecorator,
+  type PropagationTarget,
+  type RequestDecorator,
+} from '@bugsee/capture';
 import { readContextIds } from '@bugsee/core';
 
 // Native trace-context propagation. Builds the
@@ -20,9 +24,9 @@ interface TraceSource {
 export interface TracePropagationOptions {
   /** Master switch (default true). `false` → no decorator (nothing is ever injected). */
   propagateTrace?: boolean;
-  /** Targets allowed to receive `traceparent` (substring or RegExp). Node has no same-origin default, so
+  /** Targets allowed to receive `traceparent` (substring, RegExp, URLPattern, or a URLPattern init object; init objects need a platform `URLPattern` (Node 24+, Bun, modern browsers) and are ignored (and reported) where it is missing). Node has no same-origin default, so
    *  without this nothing is propagated. */
-  tracePropagationTargets?: ReadonlyArray<string | RegExp>;
+  tracePropagationTargets?: ReadonlyArray<PropagationTarget>;
   /** Where an invalid `tracePropagationTargets` is reported. */
   onError?: (error: unknown) => void;
 }
