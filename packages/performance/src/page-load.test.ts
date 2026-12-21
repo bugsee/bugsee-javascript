@@ -28,6 +28,7 @@ function fakeObservers() {
       'layout-shift',
       'event',
       'first-input',
+      'long-animation-frame',
     ];
     readonly cb: (list: { getEntries(): PerformanceEntryLike[] }) => void;
     observed: { type: string; durationThreshold?: number } | undefined;
@@ -140,12 +141,29 @@ describe('collectPageLoadVitals', () => {
       ],
       40,
     );
+    emit('long-animation-frame', [
+      entry({
+        entryType: 'long-animation-frame',
+        startTime: 5,
+        duration: 90,
+        scripts: [{ invoker: 'window.onload', sourceURL: 'https://a.test/app.js?x=1' }],
+      }),
+    ]);
     expect(store.size()).toBe(0); // nothing buffered until the page is hidden
 
     win.emit('pagehide'); // LCP/CLS/INP finalize, then the transaction finishes
 
     const [txn] = store.drain();
     expect(txn).toMatchObject({ name: '/checkout', operation: 'pageload', appVersion: '1.0' });
+    expect(txn?.spans).toEqual([
+      expect.objectContaining({
+        operation: 'ui.long-animation-frame',
+        attributes: {
+          'loaf.script_count': 1,
+          'loaf.scripts': [{ invoker: 'window.onload', source_url: 'https://a.test/app.js' }],
+        },
+      }),
+    ]);
     expect(txn?.attributes).toMatchObject({
       'web_vital.ttfb.value': 300,
       'web_vital.ttfb.rating': 'good',
