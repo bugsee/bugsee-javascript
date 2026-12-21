@@ -828,12 +828,13 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     expect(replayOf(puts[0])).toBeUndefined();
   });
 
-  it('adds no source and no wait when replay is off', async () => {
+  it('adds no replay source and no wait when replay is off', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       pendingGate();
       const { client, puts } = await boot({ replay: false, captureViewHierarchy: false });
-      expect(created.at(-1)?.reportSnapshots).toBeUndefined();
+      // only the always-on web-state source (each of its parts self-skips without its API): no replay source, so no wait
+      expect(created.at(-1)?.reportSnapshots).toHaveLength(1);
       const before = vi.getTimerCount();
       await client.logException(new Error('plain'));
       expect(puts).toHaveLength(1);
@@ -844,13 +845,14 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     }
   });
 
-  it('adds no source and no wait on a host without a DOM', async () => {
+  it('adds no replay source and no wait on a host without a DOM', async () => {
     pendingGate();
     const { client, puts } = await boot({
       document: undefined,
       captureViewHierarchy: false,
     } as Partial<BugseeLaunchOptions>);
-    expect(created.at(-1)?.reportSnapshots).toBeUndefined();
+    // only the always-on web-state source (each of its parts self-skips without its API): no replay source, so no wait
+    expect(created.at(-1)?.reportSnapshots).toHaveLength(1);
     await client.logException(new Error('plain'));
     expect(puts).toHaveLength(1);
   });

@@ -75,7 +75,9 @@ export enum TraceName {
   V8_HEAP_MALLOCED = 'v8_heap_malloced',
   V8_HEAP_PEAK_MALLOCED = 'v8_heap_peak_malloced',
   V8_HEAP_SIZE_LIMIT = 'v8_heap_size_limit',
+  USER_ACTIVATION = 'user_activation',
   VIEW = 'view',
+  WEB_LOCKS = 'web_locks',
 }
 
 /** The spec metadata of every registered trace (compared against the vendored spec snapshot). */
@@ -124,7 +126,9 @@ export const TRACE_SPEC: { readonly [N in TraceName]: TraceSpec } = {
   [TraceName.V8_HEAP_MALLOCED]: { valueType: 'int', unit: 'bytes', held: false },
   [TraceName.V8_HEAP_PEAK_MALLOCED]: { valueType: 'int', unit: 'bytes', held: false },
   [TraceName.V8_HEAP_SIZE_LIMIT]: { valueType: 'int', unit: 'bytes', held: false },
+  [TraceName.USER_ACTIVATION]: { valueType: 'object', unit: null, held: false },
   [TraceName.VIEW]: { valueType: 'object', unit: null, held: true },
+  [TraceName.WEB_LOCKS]: { valueType: 'object', unit: null, held: false },
 };
 
 /** System event wire names (`events.system`). Mobile-shared names keep their mobile spelling; the rest are snake_case. */

@@ -1238,6 +1238,158 @@ describe('launch', () => {
     ]);
   });
 
+  it('adds report-time web_locks and user_activation traces, without the SDK own locks', async () => {
+    const realNavigator = (globalThis as { navigator?: object }).navigator ?? {};
+    vi.stubGlobal('navigator', {
+      ...realNavigator,
+      userActivation: { hasBeenActive: true, isActive: false },
+      locks: {
+        query: async () => ({
+          held: [
+            { name: 'app-sync', mode: 'exclusive', clientId: 'c1' },
+            { name: 'bugsee/abcd1234/inst', mode: 'exclusive' },
+          ],
+          pending: [],
+        }),
+      },
+    });
+    try {
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          document: fakeDocument(viewEl('body')),
+        }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const traces = JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{
+        name: string;
+        value: unknown;
+      }>;
+      expect(traces.find((t) => t.name === 'web_locks')?.value).toEqual({
+        held: [{ name: 'app-sync', mode: 'exclusive', client_id: 'c1' }],
+        pending: [],
+      });
+      expect(traces.find((t) => t.name === 'user_activation')?.value).toEqual({
+        has_been_active: true,
+        is_active: false,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reads web state from the injected window's own navigator, never the host's", async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: false, isActive: false } });
+    try {
+      const transport = uploadTransport();
+      const win = fakeWindow().win;
+      Object.defineProperty(win, 'navigator', {
+        get: () => ({ userActivation: { hasBeenActive: true, isActive: true } }),
+      });
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), window: win as never }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const traces = JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{
+        name: string;
+        value: unknown;
+      }>;
+      expect(traces.find((t) => t.name === 'user_activation')?.value).toEqual({
+        has_been_active: true,
+        is_active: true,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("an injected window whose navigator getter throws never lends the host's navigator to the report", async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
+    try {
+      const transport = uploadTransport();
+      const win = fakeWindow().win;
+      Object.defineProperty(win, 'navigator', {
+        get: () => {
+          throw new Error('sandboxed');
+        },
+      });
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          window: win as never,
+          onError: () => undefined,
+        }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const raw = files['traces.system.json'];
+      expect(raw === undefined ? '' : strFromU8(raw as Uint8Array)).not.toContain(
+        'user_activation',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('hostOwnedTraces drops user_activation from the report, and only that', async () => {
+    vi.stubGlobal('navigator', {
+      userActivation: { hasBeenActive: true, isActive: true },
+      locks: { query: async () => ({ held: [{ name: 'app', mode: 'exclusive' }], pending: [] }) },
+    });
+    try {
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          hostOwnedTraces: ['user_activation'],
+        }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const names = (
+        JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{ name: string }>
+      ).map((t) => t.name);
+      expect(names).not.toContain('user_activation');
+      expect(names).toContain('web_locks');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('captureSystemTraces: false leaves web_locks and user_activation out of the report', async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
+    try {
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), captureSystemTraces: false }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const raw = files['traces.system.json'];
+      expect(raw === undefined ? '' : strFromU8(raw as Uint8Array)).not.toContain(
+        'user_activation',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   describe('blackout', () => {
     const press = (doc: ReturnType<typeof fakeWindow>, id: number): void =>
       doc.emit('pointerdown', {

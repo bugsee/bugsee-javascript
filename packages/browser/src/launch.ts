@@ -162,6 +162,7 @@ import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
 import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
 import { createViewtreeSnapshotSource } from './viewtree';
+import { createWebStateSnapshotSource, type WebStateNavigator } from './web-state-snapshot';
 
 // @bugsee/browser launch() — the browser composition root, the fetch/DOM analog of node's
 // launch(). It assembles the runtime-agnostic kernel (createClient) with the browser's platform pieces
@@ -1425,9 +1426,28 @@ async function buildLaunch(
         return base === -1 ? [] : entries.slice(base);
       }
     : undefined;
+  // Late-bound: the host-owned suppression is resolved further down, but a report only runs after launch.
+  let webStateSuppression: TraceSuppression | undefined;
+  const pageNavigator = (() => {
+    try {
+      return (win as { navigator?: WebStateNavigator } | undefined)?.navigator;
+    } catch {
+      return undefined; // a sandboxed/hostile window: an injected window never falls back to the host's navigator
+    }
+  })();
   const reportSources: ReportSnapshotSource[] = [
     ...(replaySource !== undefined ? [replaySource] : []),
     ...(reportSnapshots ?? []),
+    // Report-time `web_locks` + `user_activation` (system traces: off with `captureSystemTraces: false`; each part self-skips
+    // where its API is absent). Last: it awaits. An injected window supplies its own navigator, never the host's.
+    ...(resolved.options.get(BugseeOption.CaptureSystemTraces, true)
+      ? [
+          createWebStateSnapshotSource({
+            ...(win !== undefined ? { navigator: pageNavigator } : {}),
+            isSuppressed: (name) => webStateSuppression?.has(name) === true,
+          }),
+        ]
+      : []),
   ];
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
@@ -1592,6 +1612,7 @@ async function buildLaunch(
     } else if (rawHostOwned !== undefined) {
       reportInvalidHostOwned(options.onError);
     }
+    webStateSuppression = suppression;
     // The `capture` trace (C7): only where visual capture is configured (rrweb replay on). Whether this launch may WRITE the
     // name is the provider suppression's call, live (a WebView / Electron renderer leaves it to its native host / main, and a
     // host can hand it back in its handshake). It writes `active`/`blackout` once the recorder
