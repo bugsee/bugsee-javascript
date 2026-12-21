@@ -1,0 +1,201 @@
+import type { SystemEvent } from '@bugsee/capture';
+import { EventName, eventParamProblems } from '@bugsee/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createGraphicsContextSource,
+  GRAPHICS_EVENT_CAP,
+  type GraphicsEventTarget,
+  mergeSystemEventSources,
+} from './graphics-context-source';
+
+type Listener = (event: Event) => void;
+
+function fakeWindow() {
+  const listeners = new Map<string, { fn: Listener; capture: unknown }[]>();
+  const win: GraphicsEventTarget = {
+    addEventListener(type, fn, capture) {
+      listeners.set(type, [...(listeners.get(type) ?? []), { fn, capture }]);
+    },
+    removeEventListener(type, fn, capture) {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((l) => l.fn !== fn || l.capture !== capture),
+      );
+    },
+  };
+  const fire = (type: string, event: object) => {
+    const e = Object.create(null, Object.getOwnPropertyDescriptors({ type, ...{} }));
+    for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(event)))
+      Object.defineProperty(e, k, d);
+    for (const l of listeners.get(type) ?? []) l.fn(e as Event);
+  };
+  const count = (type: string) => (listeners.get(type) ?? []).length;
+  return { win, fire, count, listeners };
+}
+
+function canvas(over: Record<string, unknown> = {}) {
+  return {
+    tagName: 'CANVAS',
+    id: 'game',
+    getAttribute: (n: string) => (n === 'class' ? 'hero' : null),
+    closest: () => null,
+    ...over,
+  };
+}
+
+function setup() {
+  const w = fakeWindow();
+  const src = createGraphicsContextSource({ window: w.win });
+  const events: SystemEvent[] = [];
+  const off = src.on('event', (e) => events.push(e));
+  return { ...w, src, events, off };
+}
+
+describe('graphics context source', () => {
+  it('listens in the CAPTURE phase for all four events, and only while subscribed', () => {
+    const { count, listeners, off } = setup();
+    for (const t of [
+      'webglcontextlost',
+      'webglcontextrestored',
+      'contextlost',
+      'contextrestored',
+    ]) {
+      expect(count(t)).toBe(1);
+      expect(listeners.get(t)?.[0]?.capture).toBe(true);
+    }
+    off();
+    for (const t of [
+      'webglcontextlost',
+      'webglcontextrestored',
+      'contextlost',
+      'contextrestored',
+    ]) {
+      expect(count(t)).toBe(0);
+    }
+  });
+
+  it('maps WebGL loss and restore, with a PII-safe target and the status message', () => {
+    const { fire, events } = setup();
+    fire('webglcontextlost', { target: canvas(), statusMessage: 'GPU reset' });
+    fire('webglcontextrestored', { target: canvas(), statusMessage: '' });
+    expect(events).toEqual([
+      {
+        name: EventName.GRAPHICS_CONTEXT_LOST,
+        params: { api: 'webgl', target: 'canvas#game.hero', statusMessage: 'GPU reset' },
+      },
+      {
+        name: EventName.GRAPHICS_CONTEXT_RESTORED,
+        params: { api: 'webgl', target: 'canvas#game.hero' },
+      },
+    ]);
+    for (const e of events) expect(eventParamProblems(e.name, e.params ?? {})).toEqual([]);
+  });
+
+  it('maps 2D canvas loss and restore', () => {
+    const { fire, events } = setup();
+    fire('contextlost', { target: canvas() });
+    fire('contextrestored', { target: canvas() });
+    expect(events.map((e) => [e.name, e.params?.api])).toEqual([
+      [EventName.GRAPHICS_CONTEXT_LOST, '2d'],
+      [EventName.GRAPHICS_CONTEXT_RESTORED, '2d'],
+    ]);
+  });
+
+  it('truncates a long status message and drops a non-string one', () => {
+    const { fire, events } = setup();
+    fire('webglcontextlost', { target: canvas(), statusMessage: 'x'.repeat(500) });
+    fire('webglcontextlost', { target: canvas(), statusMessage: 42 });
+    expect((events[0]?.params?.statusMessage as string).length).toBe(128);
+    expect(events[1]?.params).not.toHaveProperty('statusMessage');
+  });
+
+  it.each([
+    [
+      'a masked subtree',
+      { closest: (s: string) => (s.includes('data-bugsee-hidden') ? {} : null) },
+    ],
+    ['a replay block marker', { closest: (s: string) => (s.includes('bugsee-block') ? {} : null) }],
+  ])('omits the target under %s', (_n, over) => {
+    const { fire, events } = setup();
+    fire('webglcontextlost', { target: canvas(over) });
+    expect(events).toEqual([{ name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: 'webgl' } }]);
+  });
+
+  it('omits the target when it is not an element, and still reports the loss', () => {
+    const { fire, events } = setup();
+    fire('contextlost', { target: null });
+    expect(events).toEqual([{ name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: '2d' } }]);
+  });
+
+  it('never reads canvas content', () => {
+    const { fire } = setup();
+    const toDataURL = vi.fn();
+    const getContext = vi.fn();
+    fire('webglcontextlost', {
+      target: canvas({ toDataURL, getContext, getImageData: toDataURL }),
+    });
+    expect(toDataURL).not.toHaveBeenCalled();
+    expect(getContext).not.toHaveBeenCalled();
+  });
+
+  it('caps the events per activation, and re-arms on a new activation', () => {
+    const { fire, events, off, src } = setup();
+    for (let i = 0; i < GRAPHICS_EVENT_CAP + 10; i++) fire('contextlost', { target: canvas() });
+    expect(events).toHaveLength(GRAPHICS_EVENT_CAP);
+    off();
+    const again: SystemEvent[] = [];
+    src.on('event', (e) => again.push(e));
+    fire('contextlost', { target: canvas() });
+    expect(again).toHaveLength(1);
+  });
+
+  it('a throwing target description fails closed: the event is still emitted without a target', () => {
+    const { fire, events } = setup();
+    const hostile = {
+      get tagName(): string {
+        throw new Error('boom');
+      },
+    };
+    fire('contextlost', { target: hostile });
+    expect(events).toEqual([{ name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: '2d' } }]);
+  });
+
+  it('a throwing event-target read never throws into the dispatch', () => {
+    const { fire, events } = setup();
+    const hostile = {
+      get target(): never {
+        throw new Error('boom');
+      },
+    };
+    expect(() => fire('contextlost', hostile)).not.toThrow();
+    expect(events).toEqual([{ name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: '2d' } }]);
+  });
+
+  it('is inert without a window', () => {
+    const src = createGraphicsContextSource({});
+    const events: SystemEvent[] = [];
+    const off = src.on('event', (e) => events.push(e));
+    off();
+    expect(events).toEqual([]);
+  });
+
+  it('merges two sources into one that delivers from both and unsubscribes both', () => {
+    const a = fakeWindow();
+    const b = fakeWindow();
+    const merged = mergeSystemEventSources(
+      createGraphicsContextSource({ window: a.win }),
+      createGraphicsContextSource({ window: b.win }),
+    );
+    const events: SystemEvent[] = [];
+    const off = merged.on('event', (e) => events.push(e));
+    a.fire('contextlost', { target: canvas() });
+    b.fire('webglcontextrestored', { target: canvas() });
+    expect(events.map((e) => e.name)).toEqual([
+      EventName.GRAPHICS_CONTEXT_LOST,
+      EventName.GRAPHICS_CONTEXT_RESTORED,
+    ]);
+    off();
+    expect(a.count('contextlost')).toBe(0);
+    expect(b.count('contextlost')).toBe(0);
+  });
+});

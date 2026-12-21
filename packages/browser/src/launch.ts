@@ -132,6 +132,7 @@ import {
   collectAsyncEnvironment,
   type NavigatorLike,
 } from './environment-extras';
+import { createGraphicsContextSource, mergeSystemEventSources } from './graphics-context-source';
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
 import { createLateRejections } from './late-rejections';
@@ -1778,18 +1779,25 @@ async function buildLaunch(
     const matchMedia = boundMatchMedia(win, options.onError);
     client.addCaptureProvider(
       createSystemEventsProvider(
-        createBrowserSystemEventsSource({
-          window: win,
-          lifecycle,
-          // The window's environment singleton (EnvironmentTracker): language/timezone events, and the private-mode
-          // heuristic (on by default, `captureEnvironmentHints: false` opts out).
-          ...(domDocument !== undefined ? { document: domDocument } : {}),
-          detectPrivateMode: resolved.options.get(BugseeOption.CaptureEnvironmentHints, true),
-          ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-          // from the INJECTED window (bound to it); never the host global
-          ...(matchMedia !== undefined ? { matchMedia } : {}),
-          ...(options.onError !== undefined ? { onError: options.onError } : {}),
-        }),
+        mergeSystemEventSources(
+          createBrowserSystemEventsSource({
+            window: win,
+            lifecycle,
+            // The window's environment singleton (EnvironmentTracker): language/timezone events, and the private-mode
+            // heuristic (on by default, `captureEnvironmentHints: false` opts out).
+            ...(domDocument !== undefined ? { document: domDocument } : {}),
+            detectPrivateMode: resolved.options.get(BugseeOption.CaptureEnvironmentHints, true),
+            ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+            // from the INJECTED window (bound to it); never the host global
+            ...(matchMedia !== undefined ? { matchMedia } : {}),
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          }),
+          // WebGL / 2D canvas context loss and restore (own module: kept out of the WebView bundle).
+          createGraphicsContextSource({
+            window: win,
+            ...(options.onError !== undefined ? { onError: options.onError } : {}),
+          }),
+        ),
       ),
     );
     // Input capture: one carrier-shared DOM source (capture-phase, passive, observe-only) → the dedicated

@@ -1,0 +1,128 @@
+import type { SystemEvent, SystemEventSource } from '@bugsee/capture';
+import { type Interceptor, InterceptorBase } from '@bugsee/core';
+import { EventName } from '@bugsee/protocol';
+import { hostGlobal, hostRead } from './host-global';
+import { isMaskedTarget, targetLabel } from './interaction-source';
+
+// `graphics_context_lost` / `graphics_context_restored` (events.system): the "canvas went black" class of bug (GPU process
+// reset, driver crash, memory pressure, too many contexts), which the browser announces through events the page owns.
+// Kept in its OWN module so only the browser launch pulls it in; a WebView bundle ships fixed inside a native binary.
+//
+// The events do not bubble, but a CAPTURE listener on the window sees them for every canvas in the document. NOT covered:
+// an OffscreenCanvas and a canvas outside the document (the event never reaches the window).
+// WebGPU is deliberately NOT observed: `GPUDevice.lost` is a promise on a device the page creates, there is no global
+// event, and the only way to see it is to wrap `requestAdapter` / `requestDevice`, an invasive patch of a graphics entry
+// point that the application owns. No canvas content is ever read: only the event, and the canvas's PII-safe label
+// (`targetLabel`, absent for a masked / blocked / indescribable canvas).
+
+/** At most this many events per activation, so a context-loss storm cannot flood `events.system`. */
+export const GRAPHICS_EVENT_CAP = 50;
+const MAX_STATUS_MESSAGE = 128;
+
+/** The add/remove-listener surface (a window). */
+export interface GraphicsEventTarget {
+  addEventListener(type: string, listener: (event: Event) => void, capture?: boolean): void;
+  removeEventListener(type: string, listener: (event: Event) => void, capture?: boolean): void;
+}
+
+export interface GraphicsContextEnv {
+  /** The window to listen on; default the host `window`. Absent: the source does nothing. */
+  window?: GraphicsEventTarget;
+  onError?: (error: unknown) => void;
+}
+
+type Api = 'webgl' | '2d';
+const SIGNALS: ReadonlyArray<readonly [string, Api, boolean]> = [
+  ['webglcontextlost', 'webgl', true],
+  ['webglcontextrestored', 'webgl', false],
+  ['contextlost', '2d', true],
+  ['contextrestored', '2d', false],
+];
+
+class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
+  readonly name = 'browser-graphics-context';
+  readonly #win: GraphicsEventTarget | undefined;
+  #off: Array<() => void> = [];
+  #sent = 0;
+
+  constructor(win: GraphicsEventTarget | undefined, onError?: (error: unknown) => void) {
+    super(onError);
+    this.#win = win;
+  }
+
+  protected onActivate(): void {
+    const win = this.#win;
+    if (win === undefined) return;
+    this.#sent = 0;
+    for (const [type, api, lost] of SIGNALS) {
+      const listener = (event: Event): void => this.#handle(event, api, lost);
+      win.addEventListener(type, listener, true);
+      this.#off.push(() => win.removeEventListener(type, listener, true));
+    }
+  }
+
+  #handle(event: Event, api: Api, lost: boolean): void {
+    if (this.#sent >= GRAPHICS_EVENT_CAP) return;
+    this.#sent++;
+    const node = hostRead(() => event.target);
+    const target = isMaskedTarget(node) ? undefined : targetLabel(node);
+    const message = hostRead(() => (event as { statusMessage?: unknown }).statusMessage);
+    const statusMessage =
+      typeof message === 'string' && message !== ''
+        ? message.slice(0, MAX_STATUS_MESSAGE)
+        : undefined;
+    this.emit('event', {
+      name: lost ? EventName.GRAPHICS_CONTEXT_LOST : EventName.GRAPHICS_CONTEXT_RESTORED,
+      params: {
+        api,
+        ...(statusMessage !== undefined ? { statusMessage } : {}),
+        ...(target !== undefined ? { target } : {}),
+      },
+    });
+  }
+
+  protected override onDeactivate(): void {
+    const off = this.#off;
+    this.#off = [];
+    for (const f of off) f();
+  }
+}
+
+export function createGraphicsContextSource(
+  env: GraphicsContextEnv = {},
+): Interceptor<{ event: SystemEvent }> {
+  const win = env.window ?? hostGlobal<GraphicsEventTarget>('window', env.onError);
+  return new GraphicsContextSource(win, env.onError);
+}
+
+class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
+  readonly name = 'browser-system-events-merged';
+  readonly #sources: readonly SystemEventSource[];
+  #off: Array<() => void> = [];
+
+  constructor(sources: readonly SystemEventSource[]) {
+    super();
+    this.#sources = sources;
+  }
+
+  protected onActivate(): void {
+    this.#off = this.#sources.map((source) => source.on('event', (e) => this.emit('event', e)));
+  }
+
+  protected override onDeactivate(): void {
+    const off = this.#off;
+    this.#off = [];
+    for (const f of off) f();
+  }
+}
+
+/**
+ * ONE `events.system` source out of the launch's system-events source and the graphics one (a client takes one provider per
+ * name). Subscribing to it subscribes to both (activating them); dropping the last listener drops both.
+ */
+export function mergeSystemEventSources(
+  primary: SystemEventSource,
+  extra: SystemEventSource,
+): SystemEventSource {
+  return new MergedSystemEvents([primary, extra]);
+}
