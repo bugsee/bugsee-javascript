@@ -1,7 +1,14 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { BugseeClient } from '@bugsee/core';
-import { ArrayIsArray, ObjectEntries, ObjectHasOwn, ObjectKeys, ReflectApply } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  ObjectDefineProperty,
+  ObjectEntries,
+  ObjectHasOwn,
+  ObjectKeys,
+  ReflectApply,
+} from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -233,7 +240,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
         setProgressive(res, subset);
       }
     };
-    res.writeHead = function (this: unknown, ...args: unknown[]): unknown {
+    const wrapped = function (this: unknown, ...args: unknown[]): unknown {
       let finalArgs = args;
       if (!done) {
         done = true;
@@ -242,7 +249,13 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
             const index =
               asObject(args[2]) !== undefined ? 2 : asObject(args[1]) !== undefined ? 1 : -1; // node: `obj ??= reason`
             const progressive = (res.getHeaderNames?.().length ?? 0) > 0;
-            if (index === -1) {
+            if (index === -1 && !progressive) {
+              // No headers argument: ADD one (no `setHeader`, which would put node on its slow merge path for any
+              // later `writeHead(status, headers)` of the app, e.g. after a failed first attempt it retries).
+              const at = typeof args[1] === 'string' ? 2 : 1;
+              finalArgs = [...args];
+              finalArgs[at] = { ...headers };
+            } else if (index === -1) {
               writeOnce(headers);
             } else if (!progressive) {
               finalArgs = foldIntoHeadersArg(args, index, headers);
@@ -273,6 +286,13 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
         throw error;
       }
     };
+    // non-enumerable: the response object keeps its own-key shape (nothing iterating it sees our wrapper)
+    ObjectDefineProperty(res, 'writeHead', {
+      value: wrapped,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
   } catch {
     // best-effort
   }

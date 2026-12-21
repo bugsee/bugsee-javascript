@@ -418,6 +418,25 @@ describe('http-server-interceptor (real node:http)', () => {
       expect(head).toContain(`Server-Timing: traceparent;desc="${CTX}"`);
     });
 
+    it('a failed headerless writeHead the app retries WITH an array argument keeps node semantics (repeated Set-Cookie intact)', async () => {
+      const port = await serve((_req, res) => {
+        try {
+          res.writeHead(1000);
+        } catch {
+          // the app recovers
+        }
+        res.writeHead(200, [
+          ['Set-Cookie', 'a=1'],
+          ['Set-Cookie', 'b=2'],
+        ] as unknown as string[]);
+        res.end('ok');
+      });
+      const head = await rawHead(port, '/x');
+      expect(head).toContain('Set-Cookie: a=1');
+      expect(head).toContain('Set-Cookie: b=2');
+      expect(head).toContain(`traceresponse: ${CTX}`);
+    });
+
     it('writeHead with an array of pairs does not throw and carries ours', async () => {
       const port = await serve((_req, res) => {
         res.writeHead(200, [

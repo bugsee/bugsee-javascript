@@ -105,7 +105,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
    is written when the response head is written (a one-shot wrapper on the response's `writeHead`, which node also
    calls for the implicit head of `write`/`end`, so streaming and SSE carry it; skipped if headers were already sent).
    An app `Server-Timing` (set progressively, appended, or inside the `writeHead(status, headers)` argument) is kept
-   and ours is added next to it. When the app passes a `writeHead` headers argument and has set no progressive header,
+   and ours is added next to it. When the app passes NO headers argument and has set no progressive header, one is added (no `setHeader`, so a retried `writeHead` keeps node's fast path). When the app passes a `writeHead` headers argument and has set no progressive header,
    ours is folded into a COPY of that argument instead of calling `setHeader` first, so node's handling of the app's
    own argument (repeated `Set-Cookie` in a flat array on Node 18/20, array-of-pairs, two spellings of one name) is
    unchanged. When the app has set progressive headers AND passes a `writeHead` argument that names one of ours, ours is merged into the app's own entry of that name inside that argument as one comma-list value (node applies the argument with `setHeader`, which would replace a same-named entry of ours; node 18/20 do so per array entry). An app `traceresponse` (progressive or in the argument) is always left as the app set it. On the native fetch path it is **appended** to

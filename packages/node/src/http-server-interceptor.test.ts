@@ -463,6 +463,7 @@ describe('createHttpServerInterceptor', () => {
       const { res } = run(
         (r) => {
           r.getHeader = (n) => (n === 'traceresponse' ? 'app-upstream' : undefined);
+          r.getHeaderNames = () => ['traceresponse'];
         },
         (r) => {
           r.writeHead?.(200);
@@ -608,6 +609,43 @@ describe('createHttpServerInterceptor', () => {
       expect(writes.map(([n]) => n)).toEqual(['traceresponse', 'Timing-Allow-Origin']);
       // and the retry still carries our Server-Timing, folded into the app's argument
       expect(seen[1]?.[1]).toEqual({ 'Server-Timing': `app, traceparent;desc="${ctx}"` });
+    });
+
+    it('writeHead with NO headers argument gets one added (no setHeader), with or without a status message', () => {
+      const { seen, res, ctx } = run(
+        () => {},
+        (r) => {
+          r.writeHead?.(200);
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        { traceresponse: ctx, 'Server-Timing': `traceparent;desc="${ctx}"` },
+      ]);
+      expect(res.headers).toEqual({}); // nothing went through setHeader
+      const withMessage = run(
+        () => {},
+        (r) => {
+          r.writeHead?.(200, 'OK');
+        },
+      );
+      expect(withMessage.seen[0]).toEqual([
+        200,
+        'OK',
+        {
+          traceresponse: withMessage.ctx,
+          'Server-Timing': `traceparent;desc="${withMessage.ctx}"`,
+        },
+      ]);
+    });
+
+    it('the wrapper is a NON-enumerable own property (the response object keeps its own-key shape)', () => {
+      const { res } = run(
+        () => {},
+        () => {},
+      );
+      expect(Object.keys(res)).not.toContain('writeHead');
+      expect(typeof res.writeHead).toBe('function');
     });
 
     it('traceResponse:false leaves the response completely untouched (no writeHead wrapper installed)', () => {
