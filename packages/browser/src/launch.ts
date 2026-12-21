@@ -148,6 +148,7 @@ import {
   bufferEarlyResourceErrors,
   createResourceErrorSource,
   type EarlyResourceBuffer,
+  type FontFaceSetLike,
   type ResourceErrorEnv,
 } from './resource-error-source';
 import { respectingNetworkFilter } from './respecting-network-filter';
@@ -935,7 +936,7 @@ function startEarlyResourceBuffer(options: BugseeLaunchOptions): EarlyResourceBu
   );
 }
 
-/** The window as the resource-error source/buffer see it: its events, and its `performance` read guarded. */
+/** The window as the resource-error source/buffer see it: its events, its `performance` and `document.fonts` (both read guarded). */
 function resourceEnvOf(
   win: object | undefined,
   onError: BugseeLaunchOptions['onError'],
@@ -953,6 +954,10 @@ function resourceEnvOf(
         }
       : {}),
     performance: hostRead(() => target.performance, onError),
+    fonts: hostRead(
+      () => (target as { document?: { fonts?: FontFaceSetLike } }).document?.fonts,
+      onError,
+    ),
   };
 }
 
