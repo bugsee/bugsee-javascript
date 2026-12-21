@@ -163,6 +163,7 @@ import {
   BrowserProfilingOption,
   DEFAULT_BROWSER_PROFILING_INTERVAL_MICROS,
 } from './self-profiler-options';
+import { createServiceWorkerProvider, createServiceWorkerSource } from './service-worker-source';
 import {
   createBrowserReportErrorProvider,
   createCspViolationReportProvider,
@@ -1799,6 +1800,15 @@ async function buildLaunch(
           }),
           options.onError,
         ),
+      ),
+    );
+    // Service-worker lifecycle + `messageerror` → `events.system` (observe-only; own module, kept out of the WebView bundle).
+    client.addCaptureProvider(
+      createServiceWorkerProvider(
+        createServiceWorkerSource({
+          window: win,
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        }),
       ),
     );
     // Input capture: one carrier-shared DOM source (capture-phase, passive, observe-only) → the dedicated
