@@ -53,6 +53,9 @@ const MIN_DROPPED = 5;
 const MIN_RATIO = 0.1;
 const MAX_SRC = 2048;
 const MAX_MESSAGE = 200;
+/** Longer raw text is not reported at all: clipping BEFORE sanitizing could cut a secret into a shape the sanitizers miss. */
+const MAX_RAW_SRC = 8192;
+const MAX_RAW_MESSAGE = 2000;
 /** At most this many breadcrumbs per {@link WINDOW_MS}; the rest are counted and reported on the next one. */
 const MAX_PER_WINDOW = 20;
 const WINDOW_MS = 10_000;
@@ -174,8 +177,8 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     if (desc.id !== undefined) data['view.id'] = desc.id;
     if (desc.class !== undefined) data['view.class'] = desc.class;
     const src = address ?? hostRead(() => el.currentSrc || el.src);
-    if (typeof src === 'string' && src !== '') {
-      data['src'] = src.startsWith('blob:') ? 'blob:' : sanitizeUrl(src.slice(0, MAX_SRC));
+    if (typeof src === 'string' && src !== '' && src.length <= MAX_RAW_SRC) {
+      data.src = src.startsWith('blob:') ? 'blob:' : sanitizeUrl(src).slice(0, MAX_SRC);
     }
     const time = asNumber(el.currentTime);
     if (time !== undefined) data['currentTime'] = MathRound(time * 10) / 10;
@@ -249,7 +252,10 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     const error = el.error as { code?: unknown; message?: unknown } | null;
     const code = asNumber(error?.code);
     const codeName = code === undefined ? undefined : CODE_NAMES[code];
-    const message = typeof error?.message === 'string' ? error.message : undefined;
+    const message =
+      typeof error?.message === 'string' && error.message.length <= MAX_RAW_MESSAGE
+        ? error.message
+        : undefined;
     this.emit('breadcrumb', {
       type: 'system',
       category: 'media.error',
@@ -259,7 +265,7 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
         ...(code !== undefined ? { code } : {}),
         ...(codeName !== undefined ? { codeName } : {}),
         ...(message !== undefined && message !== ''
-          ? { errorMessage: sanitizeErrorMessage(message.slice(0, MAX_MESSAGE)) }
+          ? { errorMessage: sanitizeErrorMessage(message).slice(0, MAX_MESSAGE) }
           : {}),
         ...this.#describe(el, childSrc),
       },
@@ -478,7 +484,6 @@ class MediaHealthProvider extends CaptureProviderBase {
     this.#dropped = 0;
     this.#off = this.#source.on('breadcrumb', (original) => {
       if (this.#blackout?.isActive() === true) return;
-      const crumb = this.#filtered(original);
       const at = this.#now();
       if (this.#sent === 0 || at - this.#windowStart >= WINDOW_MS) {
         this.#windowStart = at;
@@ -488,6 +493,7 @@ class MediaHealthProvider extends CaptureProviderBase {
         this.#dropped += 1;
         return;
       }
+      const crumb = this.#filtered(original); // only what will be recorded is shown to the app's filter
       this.#sent += 1;
       const dropped = this.#dropped;
       this.#dropped = 0;

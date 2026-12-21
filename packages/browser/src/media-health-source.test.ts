@@ -344,6 +344,21 @@ describe('media health source', () => {
     expect(crumbs).toEqual([]);
   });
 
+  it('never lets a clip cut a secret into an unrecognised shape: oversized text is not reported', () => {
+    const { doc, crumbs } = setup();
+    const message = `${'x'.repeat(170)} https://bob:HUNTER2PASSWORD@cdn.example.com/x.mp4`;
+    doc.emit('error', ev(video({ error: { code: 3, message } }).el));
+    expect(JSON.stringify(crumbs)).not.toContain('HUNTER2PA');
+    const big = `https://cdn.example.com/${'a'.repeat(2030)}/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl`;
+    doc.emit('waiting', ev(video({ currentSrc: big }).el));
+    expect(JSON.stringify(crumbs)).not.toContain('eyJzdWIi');
+    const huge = `https://cdn.example.com/${'a'.repeat(9000)}`;
+    doc.emit('stalled', ev(video({ currentSrc: huge }).el));
+    expect(crumbs[2]?.data).not.toHaveProperty('src');
+    doc.emit('error', ev(video({ error: { code: 3, message: 'y'.repeat(2500) } }).el));
+    expect(crumbs[3]?.data).not.toHaveProperty('errorMessage');
+  });
+
   it('clips a long MediaError message', () => {
     const { doc, crumbs } = setup();
     doc.emit('error', ev(video({ error: { code: 3, message: 'x'.repeat(500) } }).el));
@@ -923,6 +938,25 @@ describe('media health provider', () => {
     expect(blob?.src).toBe('blob:');
     expect(none).not.toHaveProperty('src');
     expect(seen).toHaveLength(3);
+  });
+
+  it('shows the address filter only what will be recorded, not what the cap drops', () => {
+    const doc = fakeDoc();
+    const source = createMediaHealthSource({ document: doc, scheduler: fakeScheduler() });
+    const seen: string[] = [];
+    const provider = createMediaHealthProvider(
+      source,
+      () => {},
+      undefined,
+      () => 0,
+      (url) => {
+        seen.push(url);
+        return url;
+      },
+    );
+    provider.start({} as OptionsContainer);
+    for (let i = 0; i < 25; i++) doc.emit('waiting', ev(video().el));
+    expect(seen).toHaveLength(20);
   });
 
   it('forgets suppressed counts across a restart', () => {
