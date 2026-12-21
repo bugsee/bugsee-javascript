@@ -1799,6 +1799,29 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('one hostile buffered rejectionhandled does not cost the valid ones after it', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const caught = Promise.resolve();
+    w.emit('unhandledrejection', rejection(caught, new Error('caught early')));
+    w.emit('rejectionhandled', {
+      get promise(): never {
+        throw new Error('hostile');
+      },
+    });
+    w.emit('rejectionhandled', handledEvent(caught));
+    const requests = started(
+      createUnhandledRejectionProvider(
+        w.win,
+        undefined,
+        early,
+        undefined,
+        createLate(() => {}),
+      ),
+    );
+    expect(requests).toEqual([]);
+  });
+
   it('still reports a replayed rejection whose promise getter throws', () => {
     const w = fakeWindow();
     const early = bufferEarlyWindowErrors(w.win);
