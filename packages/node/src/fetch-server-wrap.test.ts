@@ -181,7 +181,7 @@ describe('wrapFetchHandler', () => {
     });
   });
 
-  it('writes NO return headers by default (traceResponse off)', async () => {
+  it('writes the return headers by default (traceResponse unset, #573)', async () => {
     const txn = fakeTxn();
     const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
     const setHeaders: Record<string, string> = {};
@@ -195,6 +195,28 @@ describe('wrapFetchHandler', () => {
         },
       }),
       { getClient: () => client },
+    );
+    await handler(makeReq('GET', '/x'));
+    expect(setHeaders).toEqual({
+      traceresponse: '00-trace-1-span-1-01',
+      'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"',
+    });
+  });
+
+  it('writes NO return headers when traceResponse is false', async () => {
+    const txn = fakeTxn();
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
+    const setHeaders: Record<string, string> = {};
+    const handler = wrapFetchHandler(
+      async () => ({
+        status: 200,
+        headers: {
+          set: (n: string, v: string) => {
+            setHeaders[n] = v;
+          },
+        },
+      }),
+      { getClient: () => client, traceResponse: false },
     );
     await handler(makeReq('GET', '/x'));
     expect(setHeaders).toEqual({});

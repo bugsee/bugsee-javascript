@@ -73,7 +73,8 @@ interface FakeRes {
   headersSent: boolean;
   /** Headers the patch set via setHeader (the BE→FE return-path assertion channel). */
   headers: Record<string, string>;
-  setHeader(name: string, value: string): void;
+  setHeader(name: string, value: string | string[]): void;
+  getHeader?(name: string): unknown;
   once(event: string, listener: () => void): void;
   fire(event: string): void;
 }
@@ -88,7 +89,7 @@ const makeRes = (
     headersSent: opts.headersSent ?? false,
     headers,
     setHeader(name, value) {
-      headers[name] = value;
+      headers[name] = value as string;
     },
     once(event, listener) {
       listeners.set(event, listener);
@@ -230,10 +231,69 @@ describe('createHttpServerInterceptor', () => {
     });
   });
 
-  it('writes NO return headers by default (traceResponse off)', () => {
+  it('writes both return headers by default (traceResponse unset, #573)', () => {
+    const { txn, client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = () => {};
+    const res = makeRes();
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+    ic.uninstall();
+    const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+    expect(res.headers).toEqual({
+      traceresponse: ctx,
+      'Server-Timing': `traceparent;desc="${ctx}"`,
+    });
+  });
+
+  it('APPENDS to an app Server-Timing already on the response (string, array, number), never overwrites it', () => {
+    for (const existing of ['db;dur=5', ['db;dur=5', 'cache;dur=1'], 7] as const) {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      server.requestHandler = () => {};
+      const res = makeRes();
+      res.getHeader = (name) => (name === 'Server-Timing' ? existing : undefined);
+      const written: Record<string, unknown> = {};
+      res.setHeader = (name, value) => {
+        written[name] = value;
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ours = `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`;
+      expect(written['Server-Timing']).toEqual([
+        ...(Array.isArray(existing) ? existing : [String(existing)]),
+        ours,
+      ]);
+    }
+  });
+
+  it('an empty/absent existing Server-Timing is simply set (no blank entry)', () => {
     const { client } = launchedClient();
     const target = makeTarget();
     const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = () => {};
+    const res = makeRes();
+    res.getHeader = () => '';
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+    ic.uninstall();
+    expect(typeof res.headers['Server-Timing']).toBe('string');
+  });
+
+  it('writes NO return headers when traceResponse is false', () => {
+    const { client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({
+      target: asTarget(target),
+      getClient: () => client,
+      traceResponse: false,
+    });
     ic.install();
     const server = new target.http.Server();
     server.requestHandler = () => {};

@@ -109,7 +109,7 @@ describe('createBunServeInterceptor', () => {
     });
   });
 
-  it('writes NO return headers by default (traceResponse off)', async () => {
+  it('writes the return headers by default (traceResponse unset, #573), none when false', async () => {
     const { client } = fakeClient(createNodeRequestContextStore());
     const { host, served } = fakeBunHost();
     const ic = createBunServeInterceptor({ target: host, getClient: () => client });
@@ -129,7 +129,31 @@ describe('createBunServeInterceptor', () => {
     const wrappedFetch = served[0]?.fetch as (req: FetchRequestLike) => Promise<unknown>;
     await wrappedFetch(makeReq('GET', '/x'));
     ic.uninstall();
-    expect(set).toEqual({});
+    expect(Object.keys(set).sort()).toEqual(['Server-Timing', 'traceresponse']);
+    const off = createBunServeInterceptor({
+      target: host,
+      getClient: () => client,
+      traceResponse: false,
+    });
+    off.install();
+    const setOff: Record<string, string> = {};
+    host.Bun.serve({
+      port: 0,
+      fetch: async (_req: FetchRequestLike) => ({
+        status: 200,
+        headers: {
+          set: (n: string, v: string) => {
+            setOff[n] = v;
+          },
+        },
+      }),
+    } as never);
+    const wrappedOff = served[served.length - 1]?.fetch as (
+      req: FetchRequestLike,
+    ) => Promise<unknown>;
+    await wrappedOff(makeReq('GET', '/x'));
+    off.uninstall();
+    expect(setOff).toEqual({});
   });
 
   it('self-skips when Bun is absent (install + uninstall are no-ops)', () => {

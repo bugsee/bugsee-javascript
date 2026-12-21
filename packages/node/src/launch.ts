@@ -310,11 +310,12 @@ export interface BugseeLaunchOptions {
   tracePropagationTargets?: ReadonlyArray<PropagationTarget>;
   /**
    * BE→FE return headers on instrumented incoming responses (return path), so a browser
-   * frontend can adopt the backend's span as a child. Both default OFF — there is no consumer until
-   * the frontend adapters read them. `traceresponse` = the W3C trace-context-L2 draft header;
+   * frontend can adopt the backend's span as a child. `serverTiming` and `traceresponse` default ON
+   * (same-origin linking out of the box); `false` per switch, or `traceResponse: false`, opts out. The
+   * cross-origin switches (`timingAllowOrigin`, `exposeTraceresponse`) stay opt-in. `traceresponse` = the W3C trace-context-L2 draft header;
    * `serverTiming` = a `Server-Timing` entry exposing the trace context to browser RUM (PerformanceObserver).
    */
-  traceResponse?: TraceResponseConfig;
+  traceResponse?: TraceResponseConfig | false;
   /**
    * Capture periodic system traces (memory/cpu/event-loop lag/utilization). Default true. They share ONE 1 s tracker
    * sampling timer with the `gc` system event, so `false` alone does not make a launch timer-free: also set

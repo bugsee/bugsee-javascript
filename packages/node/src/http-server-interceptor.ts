@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { BugseeClient } from '@bugsee/core';
-import { ObjectEntries, ObjectHasOwn } from '@bugsee/util';
+import { ArrayIsArray, ObjectEntries, ObjectHasOwn } from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -46,7 +46,9 @@ interface ServerResponseLike {
   writableFinished: boolean;
   /** True once the status line + headers have flushed — after this, setHeader is a no-op / throws. */
   headersSent: boolean;
-  setHeader(name: string, value: string): void;
+  setHeader(name: string, value: string | string[]): void;
+  /** Present on a real `ServerResponse`; read so an app-set list header is appended to, never replaced. */
+  getHeader?(name: string): unknown;
   once(event: string, listener: () => void): unknown;
 }
 
@@ -60,8 +62,31 @@ export interface HttpServerInterceptorOptions {
   /** Skip instrumenting a request (self-isolation). Default: the inbound `x-bugsee-internal` header. */
   isInternal?: (headers: IncomingHeaders) => boolean;
   /** BE→FE return headers (traceresponse / Server-Timing), default both off; forwarded to the core. */
-  traceResponse?: TraceResponseConfig;
+  traceResponse?: TraceResponseConfig | false;
 }
+
+/** Comma-list response headers: an entry the app already set must coexist with ours, never be replaced.
+ * (`traceresponse` is a singleton and is simply set.) */
+const LIST_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  'Server-Timing',
+  'Timing-Allow-Origin',
+  'Access-Control-Expose-Headers',
+]);
+
+/** `value` preceded by whatever the app already set under `name` (emitted as separate header lines). */
+const withExisting = (res: ServerResponseLike, name: string, value: string): string | string[] => {
+  const existing = res.getHeader?.(name);
+  if (typeof existing === 'string' && existing !== '') {
+    return [existing, value];
+  }
+  if (ArrayIsArray(existing) && existing.length > 0) {
+    return [...existing.map(String), value];
+  }
+  if (typeof existing === 'number') {
+    return [String(existing), value];
+  }
+  return value;
+};
 
 /** Write the span's configured return headers onto `res` at request-open. Guarded: a flushed response or a
  * hostile setHeader must never break the request (the headers are best-effort RUM correlation). */
@@ -71,7 +96,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
       return;
     }
     for (const [name, value] of ObjectEntries(span.responseHeaders())) {
-      res.setHeader(name, value);
+      res.setHeader(name, LIST_RESPONSE_HEADERS.has(name) ? withExisting(res, name, value) : value);
     }
   } catch {
     // best-effort: never break the response over a correlation header

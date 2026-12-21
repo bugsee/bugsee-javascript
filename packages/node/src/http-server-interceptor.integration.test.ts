@@ -325,6 +325,99 @@ describe('http-server-interceptor (real node:http)', () => {
     expect(headers['access-control-expose-headers']).toBe('traceresponse');
   });
 
+  describe('same-origin return headers are ON by default (#573)', () => {
+    const CTX = '00-trace-1-span-1-01';
+
+    it('a plain response carries traceresponse + Server-Timing with NO configuration, and no cross-origin headers', async () => {
+      const port = await serve((_req, res) => {
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers.traceresponse).toBe(CTX);
+      expect(headers['server-timing']).toBe(`traceparent;desc="${CTX}"`);
+      expect(headers['timing-allow-origin']).toBeUndefined();
+      expect(headers['access-control-expose-headers']).toBeUndefined();
+    });
+
+    it('traceResponse:false opts out of every header', async () => {
+      interceptor.uninstall();
+      interceptor = createHttpServerInterceptor({ getClient: () => client, traceResponse: false });
+      interceptor.install();
+      const port = await serve((_req, res) => {
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers.traceresponse).toBeUndefined();
+      expect(headers['server-timing']).toBeUndefined();
+    });
+
+    it('an app Server-Timing added with appendHeader coexists with ours (both entries are sent)', async () => {
+      const port = await serve((_req, res) => {
+        res.appendHeader('Server-Timing', 'db;dur=5');
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`traceparent;desc="${CTX}", db;dur=5`);
+    });
+
+    it('an app that REPLACES Server-Timing keeps its own value intact (the SDK never alters what the app set)', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('Server-Timing', 'db;dur=5');
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe('db;dur=5');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it('a response whose headers were flushed before the patch ran is left alone', async () => {
+      const port = await serve((_req, res) => {
+        res.end('ok');
+      });
+      // Pre-flush at the emit boundary: a listener registered BEFORE the patch cannot exist, so flush via a
+      // wrapping emit installed on top of the patched one.
+      const server = servers[servers.length - 1] as http.Server;
+      const patchedEmit = server.emit.bind(server);
+      server.emit = ((event: string | symbol, ...args: unknown[]) => {
+        if (event === 'request') {
+          (args[1] as http.ServerResponse).flushHeaders();
+        }
+        return patchedEmit(event as string, ...args);
+      }) as typeof server.emit;
+      const { headers, body } = await get(port, '/x');
+      expect(body).toBe('ok');
+      expect(headers.traceresponse).toBeUndefined();
+      expect(headers['server-timing']).toBeUndefined();
+    });
+
+    it('a chunked streaming response and an SSE stream are delivered intact with the headers', async () => {
+      const port = await serve((req, res) => {
+        if (req.url === '/sse') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.write('data: one\n\n');
+          setTimeout(() => {
+            res.write('data: two\n\n');
+            res.end();
+          }, 20);
+          return;
+        }
+        res.write('part1,');
+        setTimeout(() => {
+          res.write('part2');
+          res.end();
+        }, 20);
+      });
+      const stream = await get(port, '/stream');
+      expect(stream.body).toBe('part1,part2');
+      expect(stream.headers['transfer-encoding']).toBe('chunked');
+      expect(stream.headers.traceresponse).toBe(CTX);
+      const sse = await get(port, '/sse');
+      expect(sse.body).toBe('data: one\n\ndata: two\n\n');
+      expect(sse.headers['content-type']).toBe('text/event-stream');
+      expect(sse.headers['server-timing']).toBe(`traceparent;desc="${CTX}"`);
+    });
+  });
+
   it('uninstall restores the pristine http.Server.prototype (no own emit)', () => {
     expect(Object.hasOwn(http.Server.prototype, 'emit')).toBe(true); // patched in beforeEach
     interceptor.uninstall();

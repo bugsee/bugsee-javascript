@@ -51,7 +51,7 @@ and surface backend timing.
 | T6 | **Backend first.** Close the BE gaps (native wiring, per-request source, parent link, return path, report linkage) before the frontend, so the frontend just plugs into a finished protocol. | User direction. |
 | T7 | **Mint + propagate a client session-correlation id now** (resolves Q1). A per-launch id (via `@bugsee/util` `randomId`) sent at `/v2/sessions` + carried as `bugsee=s<id>`. | User Q1-answer. Gives FE-session↔BE-trace join on the wire; collector-side consumption is a coordination dependency (flagged). |
 | T8 | **Report envelope carries `traceId`** (resolves Q2). | The clean per-report cross-project join (entries already carry `trace_id`). |
-| T9 | **Return headers (`Server-Timing`/`traceresponse`) default OFF until the frontend consumes them** (resolves Q3); implicit `traceId` linkage is always on. | No consumer until the FE milestone; flip to on-by-default then. |
+| T9 | **Return headers (`Server-Timing`/`traceresponse`) default ON** (owner decision 2026-12-21, #573; was OFF until the frontend consumed them, resolves Q3); implicit `traceId` linkage is always on. The cross-origin switches `timingAllowOrigin` / `exposeTraceresponse` stay opt-in (no safe default: they widen what other origins can read). | The frontend now consumes both (`http-spans.ts`, `resource-server-timing.ts`), so same-origin browser→backend span linking works out of the box. The headers carry only the trace/span ids the browser already sent. An explicit `false` per switch, or `traceResponse: false`, opts out. |
 
 ## What already exists (the substrate — we extend, not rebuild)
 
@@ -99,13 +99,14 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
 
 ### Return path BE→FE (each independently configurable) — **BUILT (X4, see below)**
 1. **Implicit** (always): the shared `traceId` already links the BE span as a child of the FE span — no header.
-2. **`Server-Timing`** (`traceResponse.serverTiming`, default **OFF** per T9): a `Server-Timing` entry the
+2. **`Server-Timing`** (`traceResponse.serverTiming`, default **ON** per T9): a `Server-Timing` entry the
    browser exposes via PerformanceObserver — emitted as `traceparent;desc="00-<traceId>-<beSpanId>-<flags>"`
    carrying the BE span id (the `dur` is deferred to the FE-consumption milestone). On the node:http path it
-   is set at request-open (skipped if headers already sent); on the native fetch path it is **appended** to
+   is set at request-open (skipped if headers already sent; an entry the app already set is kept and ours is
+   appended as a second header line — an app that later REPLACES the header with `setHeader` wins, the SDK never alters what the app sets); on the native fetch path it is **appended** to
    the returned Response so an app's own `Server-Timing` survives (binding: interceptors must not alter app
    behavior).
-3. **`traceresponse`** (`traceResponse.traceresponse`, default **OFF** per T9): the W3C trace-context-L2
+3. **`traceresponse`** (`traceResponse.traceresponse`, default **ON** per T9): the W3C trace-context-L2
    *draft* header `00-<traceId>-<beSpanId>-<flags>` so the FE adopts the BE's exact span id as its
    network-span child. Set at request-open (span id known immediately), so it survives streaming responses;
    a singleton header → `set` (never appended).
@@ -118,7 +119,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
   bare `@bugsee/browser` package** (it needs the performance extension's active span; X3b).
 - `tracePropagationTargets?: Array<string | RegExp | URLPattern | URLPatternInit>` — cross-origin allowlist (same-origin always on; on Node,
   the ONLY way anything propagates — no same-origin there).
-- `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean }` — the BE→FE return headers (T3).
+- `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean; timingAllowOrigin?: string | string[]; exposeTraceresponse?: boolean } | false` — the BE→FE return headers (T3). `serverTiming` and `traceresponse` default **ON** (T9); `timingAllowOrigin` / `exposeTraceresponse` (cross-origin exposure) default OFF; `false` per switch, or `traceResponse: false`, opts out. Streaming/SSE responses are unaffected (headers are written before the handler runs, only when not yet flushed).
 - (Frontend, next milestone) the FE reads `Server-Timing`/`traceresponse` off responses to refine its network span.
 
 ## Data-model changes (backend slices)
@@ -201,7 +202,7 @@ gatekeeper.
 - **Q1 → T7:** mint + propagate the client session-correlation id now (slice X0). **Collector-side
   consumption of the `/v2/sessions` session-correlation id remains an external coordination item.**
 - **Q2 → T8:** elevate the active `traceId` into the report envelope (slice X5).
-- **Q3 → T9:** `Server-Timing`/`traceresponse` default OFF until the FE consumes them; implicit is always on.
+- **Q3 → T9:** `Server-Timing`/`traceresponse` were default OFF until the FE consumed them; since #573 they default ON; implicit is always on.
 
 ## Remaining external dependency
 - The collector/server must (a) accept + index the `/v2/sessions` session-correlation id and (b) join reports

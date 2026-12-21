@@ -112,6 +112,15 @@ interface RawEntry {
   check?: [pkg: string, pattern: RegExp];
 }
 const RAW_STRICT: Record<string, RawEntry> = {
+  'node:traceResponse': {
+    safe: 'n/a',
+    why: 'default ON (#573): `false` disables the whole return-header block; an object configures it (per-switch reads classified in NESTED)',
+    check: ['node', /config === false/],
+  },
+  'bugsee:traceResponse': { safe: 'n/a', why: 'forwarded to the node read' },
+  'electron:traceResponse': { safe: 'n/a', why: 'forwarded to the node read' },
+  'nextjs:traceResponse': { safe: 'n/a', why: 'forwarded to the node read' },
+  'nuxt:traceResponse': { safe: 'n/a', why: 'forwarded to the node read' },
   'browser:recover': { safe: 'n/a', why: 'durability of already-persisted data' },
   'browser:captureAsyncOrigins': {
     safe: 'n/a',
@@ -523,14 +532,14 @@ describe('every boolean launch option has an explicit, tested fail direction', {
       check: ['node', /readSwitch\('reportSite', true\)/],
     },
     'traceResponse.serverTiming': {
-      safe: 'off',
-      why: 'exposes trace ids: strictly `=== true`',
-      check: ['node', /config\.serverTiming === true/],
+      safe: 'on',
+      why: 'default ON (#573, same-origin span linking; only the trace context, not a privacy switch): only boolean `false` opts out',
+      check: ['node', /config\.serverTiming !== false/],
     },
     'traceResponse.traceresponse': {
-      safe: 'off',
-      why: 'exposes trace ids: strictly `=== true`',
-      check: ['node', /config\.traceresponse === true/],
+      safe: 'on',
+      why: 'default ON (#573, same-origin span linking; only the trace context, not a privacy switch): only boolean `false` opts out',
+      check: ['node', /config\.traceresponse !== false/],
     },
     'traceResponse.exposeTraceresponse': {
       safe: 'off',
