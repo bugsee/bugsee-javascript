@@ -12,3 +12,12 @@ export function inpSubParts(
   const timing = aggregateInteractionTiming(entries);
   return timing === undefined ? undefined : computeInteractionSubParts(timing);
 }
+
+/** The processing window (`processingStart`..`processingEnd`) of an INP interaction, for matching a LoAF frame. */
+export function inpProcessingWindow(
+  entries: readonly PerformanceEntryLike[],
+): { start: number; end: number } | undefined {
+  const t = aggregateInteractionTiming(entries);
+  if (t === undefined) return undefined;
+  return { start: t.processingStart as number, end: t.processingEnd as number }; // aggregate always carries all four
+}

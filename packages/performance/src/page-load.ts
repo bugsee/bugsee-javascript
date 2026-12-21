@@ -1,6 +1,7 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, NumberIsFinite, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
+import { createInpLoafLink } from './inp-loaf-link';
 import { collectLongAnimationFrames } from './long-animation-frames';
 import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
 import type { Span } from './span';
@@ -9,7 +10,7 @@ import { type ClsAttribution, onCLS } from './web-vitals/cls';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { onFCP } from './web-vitals/fcp';
 import { onINP } from './web-vitals/inp';
-import { inpSubParts } from './web-vitals/interaction-timing';
+import { inpProcessingWindow, inpSubParts } from './web-vitals/interaction-timing';
 import { type LcpAttribution, onLCP } from './web-vitals/lcp';
 import type { Metric } from './web-vitals/metric';
 import { getNavigationEntry, type NavigationTimingLike } from './web-vitals/navigation';
@@ -213,27 +214,50 @@ export function collectPageLoadVitals(
     stamp('cls')(metric);
     if (attribution !== undefined) stampClsAttribution(transaction, attribution);
   });
-  onINP(env, (metric) => {
-    stamp('inp')(metric);
-    // INP sub-parts across the interaction's entries. Stamped on EVERY report so they always match the
-    // current `.value`; `undefined` (engine gave no processing timestamps) clears a stale earlier split
-    // (undefined attributes are dropped at serialization) rather than leaving another interaction's.
-    const parts = inpSubParts(metric.entries);
+  // The LoAF scripts that blocked the INP interaction (matched by processing window; either side may arrive first).
+  const inpLoaf = createInpLoafLink((scripts) =>
+    transaction.setAttribute('web_vital.inp.loaf_scripts', scripts),
+  );
+  let inpEntries: readonly PerformanceEntryLike[] | undefined;
+  // Re-derived from the CURRENT entries (the array keeps growing after the value last changed) at every report and
+  // once more at finalize, so the split + match window never lag the entries.
+  const stampInpDerived = (): void => {
+    if (inpEntries === undefined) return;
+    // INP sub-parts across the interaction's entries; `undefined` (engine gave no processing timestamps) clears a
+    // stale earlier split (undefined attributes are dropped at serialization).
+    const parts = inpSubParts(inpEntries);
     transaction.setAttribute('web_vital.inp.input_delay', parts?.inputDelay);
     transaction.setAttribute('web_vital.inp.processing_duration', parts?.processingDuration);
     transaction.setAttribute('web_vital.inp.presentation_delay', parts?.presentationDelay);
-  });
+    inpLoaf.setInteraction(inpProcessingWindow(inpEntries));
+  };
+  onINP(
+    env,
+    (metric) => {
+      stamp('inp')(metric);
+      inpEntries = metric.entries;
+      stampInpDerived();
+    },
+    { reportAllChanges: true }, // live, so the link is made while the frames are still in the ring
+  );
   collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
-  collectLongAnimationFrames(env, transaction); // Chromium LoAF script attribution (self-skips elsewhere)
+  let finalized = false;
+  // Chromium LoAF script attribution (self-skips elsewhere); returns false once finalized, ending per-frame work.
+  const flushLoaf = collectLongAnimationFrames(env, transaction, (frame) => {
+    if (finalized) return false;
+    inpLoaf.addFrame(frame);
+    return true;
+  });
   const stopUserTiming =
     options.userTiming !== undefined && options.userTiming !== false
       ? collectUserTiming(env, transaction, options.userTiming)
       : undefined;
   // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
   // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
-  let finalized = false;
   onHidden(env, () => {
     if (finalized) return;
+    flushLoaf();
+    stampInpDerived();
     finalized = true;
     stopUserTiming?.();
     collectNavigationTiming(env, transaction);

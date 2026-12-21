@@ -2,7 +2,9 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   collectLongAnimationFrames,
+  type LoafSummary,
   MAX_LOAF_SCRIPTS,
+  MAX_LOAF_SPANS,
   MAX_LOAF_STRING_LENGTH,
 } from './long-animation-frames';
 import type { RecordChildSpanOptions } from './span';
@@ -12,6 +14,7 @@ type Cb = (list: { getEntries(): PerformanceEntryLike[] }) => void;
 
 function setup(supported: string[] = ['long-animation-frame']) {
   const emitters: ((e: unknown[]) => void)[] = [];
+  const queued: PerformanceEntryLike[] = [];
   const observed: unknown[] = [];
   class FakePO {
     static supportedEntryTypes = supported;
@@ -23,7 +26,7 @@ function setup(supported: string[] = ['long-animation-frame']) {
     }
     disconnect() {}
     takeRecords() {
-      return [];
+      return queued.splice(0);
     }
   }
   const calls: { op: string; opts: RecordChildSpanOptions }[] = [];
@@ -37,8 +40,23 @@ function setup(supported: string[] = ['long-animation-frame']) {
     performance: { now: () => 0, timeOrigin: 1000, getEntriesByType: () => [] } as never,
     queueMicrotask: (cb) => cb(),
   };
-  collectLongAnimationFrames(env, span as never);
-  return { emitters, calls, observed };
+  const frames: LoafSummary[] = [];
+  let wanted = true;
+  const flush = collectLongAnimationFrames(env, span as never, (f) => {
+    frames.push(f);
+    return wanted;
+  });
+  return {
+    emitters,
+    calls,
+    observed,
+    frames,
+    flush,
+    queued,
+    stopWanting: () => {
+      wanted = false;
+    },
+  };
 }
 
 const frame = (extra: Record<string, unknown> = {}) => ({
@@ -338,5 +356,76 @@ describe('collectLongAnimationFrames', () => {
       expect(all[i]?.source_url).toBe(clean(u));
     });
     expect(all[9]).toEqual({ invoker: 'window.onload', source_function_name: 'f', duration: 1 });
+  });
+
+  it('reports each frame to onFrame with the SAME sanitized, capped scripts as the span (and past the span cap)', () => {
+    const { emitters, calls, frames } = setup();
+    const scripts = Array.from({ length: MAX_LOAF_SCRIPTS + 2 }, (_, i) => ({
+      sourceURL: 'https://u:p@a.test/x.js?token=1#h',
+      duration: i,
+    }));
+    emitters[0]?.([frame({ startTime: 10, duration: 20, scripts })]);
+    expect(frames[0]).toEqual({
+      startTime: 10,
+      endTime: 30,
+      scripts: calls[0]?.opts.attributes?.['loaf.scripts'],
+    });
+    expect(frames[0]?.scripts).toHaveLength(MAX_LOAF_SCRIPTS);
+    expect(JSON.stringify(frames[0])).not.toMatch(/token|u:p/);
+    emitters[0]?.(Array.from({ length: MAX_LOAF_SPANS + 3 }, () => frame())); // ONE batch past the cap
+    expect(calls).toHaveLength(MAX_LOAF_SPANS);
+    expect(frames).toHaveLength(MAX_LOAF_SPANS + 4);
+    expect(frames[1]?.scripts).toEqual([]);
+  });
+
+  it('stops all per-frame work (and spans) once onFrame returns false', () => {
+    const { emitters, calls, frames, stopWanting } = setup();
+    emitters[0]?.([frame()]);
+    stopWanting();
+    emitters[0]?.([frame(), frame()]); // first of the batch returns false -> done
+    emitters[0]?.([frame()]);
+    expect(frames).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('the returned flush drains frames still queued in the observer', () => {
+    const { calls, frames, flush, queued } = setup();
+    queued.push(frame({ startTime: 7, duration: 3 }) as never);
+    flush();
+    expect(frames).toEqual([{ startTime: 7, endTime: 10, scripts: [] }]);
+    expect(calls).toHaveLength(1);
+    flush(); // nothing left
+    expect(frames).toHaveLength(1);
+  });
+
+  it('the flush is a no-op when long-animation-frame is unsupported', () => {
+    const { frames, flush } = setup([]);
+    flush();
+    expect(frames).toEqual([]);
+  });
+
+  it('records every frame as a span when no onFrame callback is given', () => {
+    const calls: string[] = [];
+    let emit: ((e: unknown[]) => void) | undefined;
+    class PO {
+      static supportedEntryTypes = ['long-animation-frame'];
+      constructor(cb: Cb) {
+        emit = (e) => cb({ getEntries: () => e as PerformanceEntryLike[] });
+      }
+      observe() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    collectLongAnimationFrames(
+      {
+        PerformanceObserver: PO as never,
+        performance: { now: () => 0, timeOrigin: 1000, getEntriesByType: () => [] } as never,
+        queueMicrotask: (cb) => cb(),
+      },
+      { recordChildSpan: (op: string) => calls.push(op) } as never,
+    );
+    emit?.([frame(), frame(), frame()]);
+    expect(calls).toEqual(Array(3).fill('ui.long-animation-frame'));
   });
 });

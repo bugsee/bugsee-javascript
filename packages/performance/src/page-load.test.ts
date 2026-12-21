@@ -43,8 +43,9 @@ function fakeObservers() {
     disconnect() {
       this.disconnected = true;
     }
+    pending: PerformanceEntryLike[] = [];
     takeRecords(): PerformanceEntryLike[] {
-      return [];
+      return this.pending.splice(0);
     }
     emit(entries: PerformanceEntryLike[]) {
       this.cb({ getEntries: () => entries });
@@ -58,7 +59,9 @@ function fakeObservers() {
           (threshold === undefined || i.observed?.durationThreshold === threshold),
       )
       ?.emit(entries);
-  return { Ctor: FakePO as never, emit, instances };
+  const queue = (type: string, entries: PerformanceEntryLike[]) =>
+    instances.find((i) => i.observed?.type === type)?.pending.push(...entries);
+  return { Ctor: FakePO as never, emit, instances, queue };
 }
 
 function fakeTarget(extra: Record<string, unknown> = {}) {
@@ -944,6 +947,312 @@ describe('collectPageLoadVitals', () => {
         expect(calls[0]?.endTimestampMs).toBe(2_000_060);
         vi.restoreAllMocks();
       }
+    });
+  });
+
+  describe('INP <-> LoAF linkage (#555)', () => {
+    const run = (frames: [number, number][], before: boolean) => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+      const realStart = api.startTransaction.bind(api);
+      let liveScripts: unknown;
+      collectPageLoadVitals(
+        env,
+        {
+          ...api,
+          startTransaction: (o: Parameters<typeof api.startTransaction>[0]) => {
+            const t = realStart(o);
+            const set = t.setAttribute.bind(t);
+            t.setAttribute = ((k: string, v: unknown) => {
+              if (k === 'web_vital.inp.loaf_scripts') liveScripts = v;
+              return set(k, v);
+            }) as typeof t.setAttribute;
+            return t;
+          },
+        } as typeof api,
+        { name: '/p' },
+      );
+      const sendFrames = () =>
+        emit(
+          'long-animation-frame',
+          frames.map(([startTime, end], i) =>
+            entry({
+              entryType: 'long-animation-frame',
+              startTime,
+              duration: end - startTime,
+              scripts: [{ invoker: `h${i}`, sourceURL: 'https://a.test/app.js?secret=1' }],
+            }),
+          ),
+        );
+      const sendInp = () =>
+        emit(
+          'event',
+          [
+            entry({
+              entryType: 'event',
+              startTime: 0,
+              duration: 90,
+              interactionId: 1,
+              processingStart: 10,
+              processingEnd: 70,
+            }),
+          ],
+          40,
+        );
+      if (before) {
+        sendFrames();
+        sendInp();
+      } else {
+        sendInp();
+        sendFrames();
+      }
+      // Linked LIVE (not only at hide): proves INP reports as it changes, so a late frame still links.
+      const live = liveScripts;
+      win.emit('pagehide');
+      const attrs = store.drain()[0]?.attributes ?? {};
+      expect(live).toEqual(attrs['web_vital.inp.loaf_scripts']);
+      return attrs;
+    };
+
+    for (const before of [true, false]) {
+      it(`one overlapping frame links its sanitized scripts (frame ${before ? 'before' : 'after'} INP)`, () => {
+        expect(run([[5, 95]], before)['web_vital.inp.loaf_scripts']).toEqual([
+          { invoker: 'h0', source_url: 'https://a.test/app.js' },
+        ]);
+      });
+      it(`two overlapping frames attach nothing (frame ${before ? 'before' : 'after'} INP)`, () => {
+        expect(
+          run(
+            [
+              [5, 40],
+              [50, 95],
+            ],
+            before,
+          )['web_vital.inp.loaf_scripts'],
+        ).toBeUndefined();
+      });
+      it(`no overlapping frame attaches nothing (frame ${before ? 'before' : 'after'} INP)`, () => {
+        expect(run([[200, 300]], before)['web_vital.inp.loaf_scripts']).toBeUndefined();
+      });
+    }
+  });
+
+  describe('derived INP attributes track the entries at finalize (#555 review)', () => {
+    it('re-derives sub-parts from a late same-interaction entry that did not change the value', () => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+      collectPageLoadVitals(env, api, { name: '/p' });
+      const ev = (duration: number, processingStart: number, processingEnd: number) =>
+        entry({
+          entryType: 'event',
+          startTime: 0,
+          duration,
+          interactionId: 1,
+          processingStart,
+          processingEnd,
+        });
+      emit('event', [ev(90, 10, 70)], 40);
+      emit('event', [ev(88, 5, 75)], 40); // lower latency: the value (90) does not change, the entries grow
+      emit('long-animation-frame', [
+        entry({
+          entryType: 'long-animation-frame',
+          startTime: 72,
+          duration: 10,
+          scripts: [{ invoker: 'late' }],
+        }),
+      ]);
+      win.emit('pagehide');
+      const attrs = store.drain()[0]?.attributes ?? {};
+      expect(attrs['web_vital.inp.processing_duration']).toBe(70); // 5..75, not the stale 10..70 = 60
+      // the frame 72..82 only overlaps the REFRESHED window (..75), not the stale one (..70)
+      expect(attrs['web_vital.inp.loaf_scripts']).toEqual([{ invoker: 'late' }]);
+    });
+
+    it('drains frames still queued in the LoAF observer at hidden, so a last-moment INP still links', () => {
+      const { Ctor, emit, queue } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+      collectPageLoadVitals(env, api, { name: '/p' });
+      emit(
+        'event',
+        [
+          entry({
+            entryType: 'event',
+            startTime: 0,
+            duration: 90,
+            interactionId: 1,
+            processingStart: 10,
+            processingEnd: 70,
+          }),
+        ],
+        40,
+      );
+      queue('long-animation-frame', [
+        entry({
+          entryType: 'long-animation-frame',
+          startTime: 5,
+          duration: 90,
+          scripts: [{ invoker: 'queued' }],
+        }),
+      ]);
+      win.emit('pagehide');
+      const attrs = store.drain()[0]?.attributes ?? {};
+      expect(attrs['web_vital.inp.loaf_scripts']).toEqual([{ invoker: 'queued' }]);
+    });
+
+    it('frames arriving after the page was hidden are ignored (the collector stops)', () => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+      const sets: string[] = [];
+      const realStart = api.startTransaction.bind(api);
+      collectPageLoadVitals(
+        env,
+        {
+          ...api,
+          startTransaction: (o: Parameters<typeof api.startTransaction>[0]) => {
+            const t = realStart(o);
+            const set = t.setAttribute.bind(t);
+            t.setAttribute = ((k: string, v: unknown) => {
+              sets.push(k);
+              return set(k, v);
+            }) as typeof t.setAttribute;
+            const rec = t.recordChildSpan.bind(t);
+            t.recordChildSpan = ((op: string, ro: RecordChildSpanOptions) => {
+              sets.push(`span:${op}`);
+              return rec(op, ro);
+            }) as typeof t.recordChildSpan;
+            return t;
+          },
+        } as typeof api,
+        { name: '/p' },
+      );
+      emit(
+        'event',
+        [
+          entry({
+            entryType: 'event',
+            startTime: 0,
+            duration: 90,
+            interactionId: 1,
+            processingStart: 10,
+            processingEnd: 70,
+          }),
+        ],
+        40,
+      );
+      win.emit('pagehide');
+      const before = sets.length;
+      emit('long-animation-frame', [
+        entry({
+          entryType: 'long-animation-frame',
+          startTime: 5,
+          duration: 90,
+          scripts: [{ invoker: 'x' }],
+        }),
+      ]);
+      expect(sets.length).toBe(before); // no attribute written and no span recorded on the finished transaction
+    });
+
+    it('keeps an established link at finalize after 32+ later long frames pushed its frame out of the ring', () => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+      collectPageLoadVitals(env, api, { name: '/p' });
+      emit(
+        'event',
+        [
+          entry({
+            entryType: 'event',
+            startTime: 0,
+            duration: 90,
+            interactionId: 1,
+            processingStart: 10,
+            processingEnd: 70,
+          }),
+        ],
+        40,
+      );
+      emit('long-animation-frame', [
+        entry({
+          entryType: 'long-animation-frame',
+          startTime: 5,
+          duration: 90,
+          scripts: [{ invoker: 'culprit' }],
+        }),
+      ]);
+      emit(
+        'long-animation-frame',
+        Array.from({ length: 40 }, (_, i) =>
+          entry({ entryType: 'long-animation-frame', startTime: 1000 + i * 10, duration: 5 }),
+        ),
+      );
+      win.emit('pagehide');
+      expect(store.drain()[0]?.attributes?.['web_vital.inp.loaf_scripts']).toEqual([
+        { invoker: 'culprit' },
+      ]);
     });
   });
 });
