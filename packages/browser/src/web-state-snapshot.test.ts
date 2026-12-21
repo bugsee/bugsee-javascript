@@ -81,6 +81,10 @@ describe('web_locks', () => {
     const out = await run(lockNav([{ name: '//u:pw@h.example/x', mode: 'exclusive' }], []));
     expect(JSON.stringify(out[0]?.data.value)).not.toContain('pw');
     expect(JSON.stringify(out[0]?.data.value)).toContain('h.example/x');
+    for (const name of [' //u:pw@h.example/x', 'sync //u:pw@h.example/x']) {
+      const spaced = await run(lockNav([{ name, mode: 'exclusive' }], []));
+      expect(JSON.stringify(spaced[0]?.data.value)).not.toContain('pw');
+    }
     const plain = await run(lockNav([{ name: '//not-a-url', mode: 'exclusive' }], []));
     expect(plain[0]?.data.value.held).toEqual([{ name: '//not-a-url', mode: 'exclusive' }]);
   });
@@ -156,6 +160,16 @@ describe('web_locks', () => {
       expect(out[0]?.data.value).not.toHaveProperty('truncated');
       expect((out[0]?.data.value.held as unknown[]).length).toBe(MAX_LOCKS_PER_LIST);
     }
+  });
+
+  it('keeps an application lock whose name merely starts like the SDK prefix', async () => {
+    const out = await run(
+      lockNav([{ name: 'bugsee-sync' }, { name: 'bugsee' }, { name: 'bugsee/real-sdk' }], []),
+    );
+    expect((out[0]?.data.value.held as Array<{ name: string }>).map((h) => h.name)).toEqual([
+      'bugsee-sync',
+      'bugsee',
+    ]);
   });
 
   it('SDK locks do not count toward the cap', async () => {
@@ -322,6 +336,16 @@ describe('suppression (hostOwnedTraces)', () => {
         isSuppressed: (n) => suppressed.includes(n),
       })(NOW)
     ).map((e) => (e.data as Raw).name);
+
+  it('does not even query the locks for a suppressed web_locks', async () => {
+    const query = vi.fn(async () => ({ held: [{ name: 'a' }], pending: [] }));
+    const out = await createWebStateSnapshotSource({
+      navigator: { locks: { query } },
+      isSuppressed: (n) => n === TraceName.WEB_LOCKS,
+    })(NOW);
+    expect(out).toEqual([]);
+    expect(query).not.toHaveBeenCalled();
+  });
 
   it('drops exactly the suppressed names, checked live on every report', async () => {
     expect(await names([])).toEqual([TraceName.USER_ACTIVATION, TraceName.WEB_LOCKS]);

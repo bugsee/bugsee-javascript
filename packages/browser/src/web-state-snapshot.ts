@@ -48,6 +48,20 @@ function readNavigator(): WebStateNavigator | undefined {
   }
 }
 
+/**
+ * A lock name is application data: URL secrets are redacted (an e-mail address in prose is not: the spec says so). A protocol-relative address
+ * (`//user:pw@host/x`), at the start or after whitespace, goes through the URL scrubber first: the message scrubber only
+ * recognises a scheme, a `?` or a fragment (it is shared and stays as it is).
+ */
+function scrubLockName(name: string): string {
+  return sanitizeErrorMessage(
+    name.replace(
+      /(^|\s)(\/\/\S+)/g,
+      (_m, lead: string, address: string) => lead + sanitizeUrl(address),
+    ),
+  );
+}
+
 /** The application's locks of one list, the SDK's own left out; `truncated` says the cap cut some. */
 function shape(list: unknown): { items: LockEntry[]; truncated: boolean } {
   const items: LockEntry[] = [];
@@ -65,11 +79,7 @@ function shape(list: unknown): { items: LockEntry[]; truncated: boolean } {
     }
     const item: LockEntry = {
       // scrub FIRST (a credential split by the cut would escape the scrubber), then clip the scrubbed text
-      // a name that IS a protocol-relative address (`//user:pw@host/x`) goes through the URL scrubber first: the message scrubber
-      // only recognises a scheme, a `?` or a fragment. (The message scrubber is shared and stays as it is.)
-      name: sanitizeErrorMessage(
-        raw.name.startsWith('//') ? sanitizeUrl(raw.name) : raw.name,
-      ).slice(0, MAX_LOCK_NAME_LENGTH),
+      name: scrubLockName(raw.name).slice(0, MAX_LOCK_NAME_LENGTH),
       mode: raw.mode === 'shared' ? 'shared' : 'exclusive',
     };
     if (typeof raw.clientId === 'string') {
@@ -129,15 +139,18 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
       return [];
     }
     const entries: CaptureDataEntryBase[] = [];
+    // A suppression that throws counts as suppressed: the name is the host's, so fail closed, and keep the other trace.
+    const suppressed = (name: TraceName): boolean => {
+      try {
+        return env.isSuppressed?.(name) === true;
+      } catch {
+        return true;
+      }
+    };
     // The trace writer. A method named `emit` taking a `TraceName` first, like every producer, so the spec-drift scan sees it.
     const sink = {
       emit(name: TraceName, value: Record<string, unknown>): void {
-        // A suppression that throws counts as suppressed: the name is the host's, so fail closed, and keep the other trace.
-        try {
-          if (env.isSuppressed?.(name) === true) return;
-        } catch {
-          return;
-        }
+        if (suppressed(name)) return;
         entries.push(
           new CaptureDataEntryBase('traces.system', now, { timestamp: now, name, value }),
         );
@@ -160,7 +173,10 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
     } catch {
       // a sandboxed / hostile navigator: not reported
     }
-    const locks = await queryLocks(nav, env.timeoutMs ?? WEB_LOCKS_QUERY_TIMEOUT_MS);
+    // No query (and no wait) for a name the host owns.
+    const locks = suppressed(TraceName.WEB_LOCKS)
+      ? undefined
+      : await queryLocks(nav, env.timeoutMs ?? WEB_LOCKS_QUERY_TIMEOUT_MS);
     if (locks !== undefined && (locks.held.length > 0 || locks.pending.length > 0)) {
       sink.emit(TraceName.WEB_LOCKS, {
         held: locks.held,
