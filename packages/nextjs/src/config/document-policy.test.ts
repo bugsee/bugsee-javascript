@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { withJsProfilingDocumentPolicy } from './document-policy';
 import { withBugsee } from './with-bugsee';
 
+// biome-ignore lint/suspicious/noExplicitAny: test bags of open-ended Next config
 type Obj = Record<string, any>;
 const headersOf = async (config: unknown): Promise<Obj[]> =>
   (config as { headers: () => Promise<Obj[]> }).headers();

@@ -41,8 +41,8 @@ export interface CreateHandleOptions extends TraceDataOptions {
    * (`profiling: true` in the client options) needs: without it the `Profiler` constructor throws and profiling
    * stays off. Default `false`: the header is never added unless you ask. It is APPENDED to a `Document-Policy` the
    * response already has, never overwriting it, and only HTML documents get it (not JSON endpoints, assets or
-   * redirects). Only boolean `true` turns it on; any other value stays OFF. A prerendered page served by a CDN or
-   * static host never runs this hook: set the header there (see the package README).
+   * redirects). Only boolean `true` turns it on; any other value stays OFF. A prerendered page never runs this hook,
+   * whatever the adapter: set the header at the host (see the package README).
    */
   jsProfilingDocumentPolicy?: boolean;
 }
