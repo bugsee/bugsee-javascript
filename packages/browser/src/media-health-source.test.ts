@@ -347,6 +347,28 @@ describe('media health source', () => {
     expect(crumbs).toHaveLength(2);
   });
 
+  it('looks 64 siblings ahead for a later source, and no further', () => {
+    const { doc, crumbs } = setup();
+    const parent = video({ currentSrc: '' }).el;
+    const make = (next: unknown) => ({
+      tagName: 'SOURCE',
+      src: 'https://cdn.example.com/a.webm',
+      parentElement: parent,
+      nextElementSibling: next,
+      getAttribute: (n: string) => (n === 'src' ? 'https://cdn.example.com/a.webm' : null),
+      closest: () => null,
+    });
+    const chainTo = (tracks: number) => {
+      let node: unknown = make(null);
+      for (let i = 0; i < tracks; i++) node = { tagName: 'TRACK', nextElementSibling: node };
+      return node;
+    };
+    doc.emit('error', ev(make(chainTo(63)))); // the later source is the 64th sibling: seen
+    expect(crumbs).toEqual([]);
+    doc.emit('error', ev(make(chainTo(64)))); // the 65th: out of reach, so reported
+    expect(crumbs).toHaveLength(1);
+  });
+
   it('reports nothing for a <source> without a src (its reflected src would be the page)', () => {
     const { doc, crumbs } = setup();
     const parent = video({ currentSrc: '' }).el;
@@ -378,6 +400,22 @@ describe('media health source', () => {
     expect(crumbs[2]?.data).not.toHaveProperty('src');
     doc.emit('error', ev(video({ error: { code: 3, message: 'y'.repeat(2500) } }).el));
     expect(crumbs[3]?.data).not.toHaveProperty('errorMessage');
+  });
+
+  it('pins the clip lengths: 2048 for the address, 200 for the message, 8192 raw for the address', () => {
+    const { doc, crumbs } = setup();
+    doc.emit(
+      'waiting',
+      ev(video({ currentSrc: `https://cdn.example.com/${'a'.repeat(3000)}` }).el),
+    );
+    expect((crumbs[0]?.data as { src: string }).src).toHaveLength(2048);
+    doc.emit('error', ev(video({ error: { code: 3, message: 'x'.repeat(500) } }).el));
+    expect((crumbs[1]?.data as { errorMessage: string }).errorMessage).toHaveLength(200);
+    const base = 'https://cdn.example.com/';
+    doc.emit('stalled', ev(video({ currentSrc: base + 'b'.repeat(8192 - base.length) }).el));
+    doc.emit('stalled', ev(video({ currentSrc: base + 'b'.repeat(8193 - base.length) }).el));
+    expect(crumbs[2]?.data).toHaveProperty('src');
+    expect(crumbs[3]?.data).not.toHaveProperty('src');
   });
 
   it('keeps a message of exactly the raw cap and drops one a character longer', () => {
@@ -976,7 +1014,12 @@ describe('media health provider', () => {
     expect(rewritten).not.toHaveProperty('errorMessage'); // the text may quote the original address
     expect(blob?.src).toBe('blob:');
     expect(none).not.toHaveProperty('src');
-    expect(seen).toHaveLength(3);
+    expect(seen).toEqual([
+      'https://secret-host.example/a.mp4',
+      'https://cdn.example/a.mp4',
+      'blob:',
+      'https://plain.example/a.mp4',
+    ]);
   });
 
   it('shows the address filter only what will be recorded, not what the cap drops', () => {
@@ -1029,7 +1072,7 @@ describe('media health provider', () => {
     for (const c of sink) expect(c.data).not.toHaveProperty('errorMessage');
   });
 
-  it('bounds: window, raw text and the sibling walk', () => {
+  it('keeps the rate window open for its full 10 s', () => {
     const { doc, sink, provider, setNow } = rig();
     provider.start({} as OptionsContainer);
     setNow(1);

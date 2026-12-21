@@ -468,7 +468,7 @@ class MediaHealthProvider extends CaptureProviderBase {
   #filtered(crumb: BreadcrumbInput): BreadcrumbInput {
     const data = crumb.data as Record<string, unknown> | undefined;
     const src = data?.src;
-    if (this.#srcFilter === undefined || src === 'blob:') return crumb;
+    if (this.#srcFilter === undefined) return crumb;
     if (typeof src !== 'string') {
       // No address to show the filter (none, or too long to report): the error text may still quote one, so it cannot be vetted.
       if (data === undefined || !('errorMessage' in data)) return crumb;
