@@ -2,11 +2,13 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { Span } from './span';
-import { onCLS } from './web-vitals/cls';
+import { collectUserTiming, type UserTimingOptions } from './user-timing';
+import { type ClsAttribution, onCLS } from './web-vitals/cls';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { onFCP } from './web-vitals/fcp';
 import { onINP } from './web-vitals/inp';
-import { onLCP } from './web-vitals/lcp';
+import { inpSubParts } from './web-vitals/interaction-timing';
+import { type LcpAttribution, onLCP } from './web-vitals/lcp';
 import type { Metric } from './web-vitals/metric';
 import { getNavigationEntry } from './web-vitals/navigation';
 import { observe, onHidden } from './web-vitals/observe';
@@ -124,12 +126,43 @@ export function collectResourceTiming(env: WebVitalsEnv, transaction: Span): voi
 // vital onHidden listeners are registered before this one, so they run first). The finished transaction
 // is buffered by the controller for delivery (bundle / continuous upload).
 
+// LCP / CLS attribution as `web_vital.*` attributes (scalars, ms rounded; the CLS sources a string list,
+// flattened at the wire). Stamped on EVERY report: a field the current candidate lacks is written as
+// `undefined` (dropped at serialization) so it clears an earlier candidate's value instead of leaving a
+// `url` / `element` / `sources` next to a `value` that belongs to another candidate.
+const ms = (value: number | undefined): number | undefined =>
+  value === undefined ? undefined : MathRound(value);
+
+/** @internal exported for tests. */
+export function stampLcpAttribution(transaction: Span, a: LcpAttribution): void {
+  transaction.setAttribute('web_vital.lcp.element', a.element);
+  transaction.setAttribute('web_vital.lcp.url', a.url);
+  transaction.setAttribute('web_vital.lcp.size', a.size);
+  transaction.setAttribute('web_vital.lcp.ttfb_ms', ms(a.timeToFirstByte));
+  transaction.setAttribute('web_vital.lcp.resource_load_delay_ms', ms(a.resourceLoadDelay));
+  transaction.setAttribute('web_vital.lcp.resource_load_time_ms', ms(a.resourceLoadDuration));
+  transaction.setAttribute('web_vital.lcp.render_delay_ms', ms(a.elementRenderDelay));
+}
+
+/** @internal exported for tests. */
+export function stampClsAttribution(transaction: Span, a: ClsAttribution): void {
+  transaction.setAttribute('web_vital.cls.largest_shift_value', a.largestShiftValue);
+  transaction.setAttribute('web_vital.cls.largest_shift_time_ms', ms(a.largestShiftTime));
+  // Chromium only (LayoutShiftAttribution) and only with a describer: otherwise there is nothing to name.
+  transaction.setAttribute(
+    'web_vital.cls.largest_shift_sources',
+    a.largestShiftSources.length > 0 ? a.largestShiftSources : undefined,
+  );
+}
+
 export interface PageLoadVitalsOptions {
   /** The page name (URL / route) used as the transaction name. */
   name: string;
   /** Continue a server-injected trace (the `<meta name="traceparent">` pageload continuation) — the
    *  pageload adopts this trace id + becomes a child of the server span, so SSR and the client are one trace. */
   continuation?: { traceId: string; parentSpanId?: string; sampled?: boolean };
+  /** App User Timing marks/measures as spans. Omitted/false → off. */
+  userTiming?: UserTimingOptions | false;
 }
 
 export function collectPageLoadVitals(
@@ -150,16 +183,36 @@ export function collectPageLoadVitals(
     };
   onTTFB(env, stamp('ttfb'));
   onFCP(env, stamp('fcp'));
-  onLCP(env, stamp('lcp'));
-  onCLS(env, stamp('cls'));
-  onINP(env, stamp('inp'));
+  onLCP(env, (metric, attribution) => {
+    stamp('lcp')(metric);
+    if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
+  });
+  onCLS(env, (metric, attribution) => {
+    stamp('cls')(metric);
+    if (attribution !== undefined) stampClsAttribution(transaction, attribution);
+  });
+  onINP(env, (metric) => {
+    stamp('inp')(metric);
+    // INP sub-parts across the interaction's entries. Stamped on EVERY report so they always match the
+    // current `.value`; `undefined` (engine gave no processing timestamps) clears a stale earlier split
+    // (undefined attributes are dropped at serialization) rather than leaving another interaction's.
+    const parts = inpSubParts(metric.entries);
+    transaction.setAttribute('web_vital.inp.input_delay', parts?.inputDelay);
+    transaction.setAttribute('web_vital.inp.processing_duration', parts?.processingDuration);
+    transaction.setAttribute('web_vital.inp.presentation_delay', parts?.presentationDelay);
+  });
   collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
+  const stopUserTiming =
+    options.userTiming !== undefined && options.userTiming !== false
+      ? collectUserTiming(env, transaction, options.userTiming)
+      : undefined;
   // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
   // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
   let finalized = false;
   onHidden(env, () => {
     if (finalized) return;
     finalized = true;
+    stopUserTiming?.();
     collectNavigationTiming(env, transaction);
     collectResourceTiming(env, transaction);
     transaction.finish();

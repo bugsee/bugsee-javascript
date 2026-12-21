@@ -75,6 +75,18 @@ export interface WebVitalsEnv {
   window?: EventTargetLike;
   /** Microtask scheduler (Safari fires observer callbacks sync; we defer). Default the global. */
   queueMicrotask?: (callback: () => void) => void;
+  /**
+   * A PII-safe label for a DOM node (selector-like, never text content or a value), injected by the browser
+   * umbrella (`@bugsee/browser`'s masked describer — the shared sensitive-field definition). Absent → no
+   * element attribution is reported: this package never describes a node on its own.
+   */
+  describeNode?: (node: unknown) => string | undefined;
+  /**
+   * Whether a node is masked by the shared sensitive-field definition (injected alongside `describeNode`).
+   * The LCP image URL is reported ONLY when this is injected and says the element is not masked: a masked
+   * element's URL (`/files/jane-doe/id-card.png`) carries what the mask hides.
+   */
+  isNodeMasked?: (node: unknown) => boolean;
 }
 
 export function realWebVitalsEnv(): WebVitalsEnv {

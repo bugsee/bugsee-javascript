@@ -6,6 +6,137 @@ A **runnable Node SDK** exists: capture (console + network + system traces/event
 
 Read this first; then `docs/design/sdk-design.md` (Draft v3) for the full architecture; then `docs/implementation-standards.md` (§2 mutator loop, §6 multi-agent review — both binding); then `docs/dev-environment.md` for tooling/commands; then `CLAUDE.md` for the per-session distilled rules.
 
+## 2026-12-21 — browser CPU pressure feeds `thermal_state` (#509)
+
+`PressureTracker` (`@bugsee/trackers/browser`, per-window singleton) wraps `new PressureObserver(cb).observe('cpu', {sampleInterval: 1000})` (Chromium 125+ desktop; no permission, no prompt; a rejected `observe()` is swallowed quietly; disconnects on the last unsubscribe) and `CpuPressureProducer` (`@bugsee/browser` `pressure-producer.ts`, wired by the browser launch only, so the WebView injectable bundle does not carry it: its size budget is a CI gate) writes the EXISTING `thermal_state` trace, unheld, with Electron's ints (`nominal` 0 .. `critical` 3). The state-to-wire table moved to `@bugsee/protocol` `thermal-state.ts` (the one definition, Electron delegates). `sampleNow` re-states the last record at report time only while the document is visible AND focused, the current observer has delivered, and no window `blur` happened since that record (`currentLive`); a window `focus` / document `visibilitychange` re-observes with a new observer (the API reports changes only, so that is what re-delivers a steady state). One writer per name: `thermal_state` is host-owned for WebViews (`WEBVIEW_HOST_OWNED_TRACES`) and never written by Electron renderers (`ELECTRON_RENDERER_NEVER_WRITES`), so Electron off macOS has no source by design. The value is the UA's CPU-load-plus-throttling summary, not a pure thermal reading (spec: bugsee/specs#100).
+
+## 2026-12-20 — browser deprecation / intervention reports become breadcrumbs (#493)
+
+`@bugsee/browser` observes `ReportingObserver` (`reporting-observer-source.ts`, carrier-shared source `browser-reporting-observer`, `types: ['deprecation','intervention']`, `buffered: true`, self-skips where absent, disconnects on stop) and records `browser.deprecation` / `browser.intervention` warning breadcrumbs (`id`, `message`, `sourceFile:line:col`, `anticipatedRemoval`), gated by `captureBreadcrumbs`. No wire name: a breadcrumb fits as well as `events.system` and needs no spec change. CSP: `csp-violation` reports are deliberately NOT observed; the DOM `securitypolicyviolation` source (#494) owns CSP (it carries `disposition`/`statusCode`/`isTrusted`, fires wherever the report exists), so there is nothing to dedupe. Privacy: `sourceFile` through `sanitizeLocationUrl`, `message` through `sanitizeErrorMessage` (clipped to 500), extension-URL reports dropped, repeat window 60 s + 20 per 10 s (reuses `createCspViolationDeduper`). E2E: `reporting-observer.browser.e2e.ts` (Chromium: a pre-launch deprecation proves the buffered delivery, plus a sync XHR).
+
+## 2026-12-20 — Navigation API failures and page activation become breadcrumbs (#500)
+
+`@bugsee/browser` `navigation-api-source.ts` (carrier-shared source `browser-navigation-api`, gated by `captureBreadcrumbs`, self-skips without `window.navigation`; additive, route detection in `navigation-source.ts` is untouched). `navigateerror` -> a `navigation.error` breadcrumb (`destination` via `sanitizeLocationUrl`, taken from a bounded list of unfinished intercepted navigations: the one whose signal aborted most recently, else unknown; an `AbortError` records nothing: routers abort a navigation on every back-to-back `pushState`/`replaceState`, in all three engines, so it is not a failure; `errorName`; `message` with quoted addresses through `sanitizeLocationUrl` then `sanitizeErrorMessage`, clipped; the class is sanitized too). `navigation.activation` (`navigationType`, `from`, `entry`, sanitized) -> a `navigation.activation` breadcrumb, read once at capture start and again on `pagereveal` (Firefox: a persisted `pageshow`), once per reveal (reset on `pagehide`, or when the values change, e.g. a prerendered page being opened; not by object identity, a browser may update the object in place). Not done: the failure is a breadcrumb only (it rides along with any later report); it is not separately attached as error context. Navigation `state` is never read; the error is read for its class (core `errorName`) and `message` only, never kept. E2E: `navigation-api.browser.e2e.ts` (a failing `intercept()` handler in Chromium/Firefox/WebKit).
+
+## 2026-12-20 — CSP violations become `csp.violation` breadcrumbs (#494)
+
+`@bugsee/browser` listens to `securitypolicyviolation` (`csp-violation-source.ts`, carrier-shared source `browser-csp-violations`, gated by `captureBreadcrumbs`). The breadcrumb carries `effectiveDirective`, `blockedURI`, `disposition`, `sourceFile:line:col`, `statusCode`; URLs go through `sanitizeLocationUrl` (Firefox/WebKit report the page address as `sourceFile` for inline scripts). The event's `sample` is never read. Dedupe seam for the future ReportingObserver source (#493): `cspViolationKey(detail)` + `CspViolationDeduper` (1 s per key on a monotonic clock, 20 violations per 10 s overall). Untrusted (page-dispatched) events and browser-extension violations are ignored. E2E: `csp-violation.browser.e2e.ts` (Chromium/Firefox/WebKit under a strict CSP).
+
+## 2026-12-20 — browser: failed web fonts are captured (#505)
+
+The #492 resource-error source also watches `document.fonts` `loadingerror` (and faces already `status === 'error'` at start): each failed face becomes a failed `network` entry (`customError: 'font load failed'`, `custom.error: FontFace "family" style=.. weight=..`) through the same provider/throttle. The URL is not on the event: it is taken from resource timing ONLY for a live event with exactly one failed face and exactly one unclaimed `css`-initiated font entry (status >= 400, ended within 5 s, clock available, and no other face still `loading`); faces already failed at start, ambiguous or stale cases report `font-face:<family>` (never a guess; CORS failures have status 0, indistinguishable from a successful cross-origin font, so they land on the placeholder). A resolved address is claimed by one failure and shares the throttle key with an element failure of the same URL (a preload whose face has no `css` entry is not correlated, so it may report twice). Each `FontFace` is reported once, also across a stop/start; script-dispatched (untrusted) events are ignored. Known limit: a face whose first `src` 404s but whose fallback `src` loads fires no event, and its leftover 404 entry could be credited to another face failing within 5 s (status 0 / undecodable). Playwright WebKit fires no `loadingerror` for a 404 face (nothing to report there).
+
+## 2026-12-20 — browser: failed resource loads are captured (#492)
+
+`@bugsee/browser` `resource-error-source.ts`: a capture-phase window `error` listener (element `error` does not bubble) turns a failed `<img>`/`<script>`/`<link rel=stylesheet|preload|modulepreload>`/media/`<iframe>` load into a `before`+`error` `network` pair (mechanism `fetch`, `customError: '<kind> load failed'`, `MediaError N: message` in `custom.error`, URL absolute and redacted by the shared network sanitizer, `data:` cut to its header and `javascript:` to its scheme (`blob:` kept whole), status from `PerformanceResourceTiming.responseStatus` when >= 400 and the engine has it, throttled per URL). It rides its OWN provider (`createNetworkSourceProvider('network-resource-errors', ...)` in `@bugsee/capture`), never the umbrella: the HTTP-error detector and APM spans treat a `fetch` entry as a real request. Gated by `captureNetwork`. Failures that fire while `launch()` is still starting are snapshotted as they fire (`bufferEarlyResourceErrors`: capture phase, one per URL, max 20, started synchronously in `launchCore`, off with `captureNetwork:false`) and replayed on start with their own time, so a later `onerror` fallback cannot change what is reported. Not seen by any engine: shadow-DOM images, detached `new Image()`, 404 iframes. Open: the upload contract has no resource-load mechanism, so entries use `fetch`.
+
+## 2026-12-20 — Replay recorder: fork P18 to P29, privacy, stability, leaks, Zone.js, correctness (#473)
+
+The vendored recorder rebuilt from fork `main` at `a7acd6c4` (P18 to P29, fork PRs #47, #48, #49, #50, #54, #53, #56, #58,
+#63, #62, #64, #66; the replayer-only RP1 to RP3 change nothing in the bundle). 192305 B raw / ~60.6 KB gzip (was 174430 B /
+~54.9 KB), sha256 `20c06b62...5eea`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
+`packages/types/src` (29 files), where P22 put the untainted timers and listeners. The public record options are unchanged.
+- Fork: input privacy (P18), shadow DOM and URL privacy (P19), a failed snapshot retried and tainted canvases handled
+  (P20), leaks (P21), Zone.js and `Proxy` (P22), recording correctness (P23), and P24: the fork fixes for CodeRabbit's
+  review of the P18-P23 vendoring (a URL made absolute no longer counts as a redaction in sliced revalidation, a
+  checkout refreshes a blocked placeholder's size, a held batch keeps typed form values out of the attribute rule),
+  and P25: the fixes for the next review round (sliced revalidation re-checks an iframe's `rr_src` and a captured
+  input value, and never emits more than the current rule allows; an earlier redaction it cannot reconcile becomes
+  stars; form `tagName` reads no longer trust a shadowing named control, also cross-realm), P26 (`record.lastSnapshotCost()`),
+  P27 (privacy: `srcdoc` never recorded, a select's revalidation fallback is the fixed token, blocked-canvas setters and
+  queued commands) and P28 (fidelity: an unblocked element re-added with its content, clicks during a sliced snapshot
+  keep their target, nested `all`) and P29 (a DOM change made in the same task as a checkout is no longer recorded twice);
+  see `vendor/rrweb-record/README.md`.
+- SDK: a cold-start report held for the replay's first FullSnapshot now has its own 3 s bound once the recorder starts,
+  separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
+  report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
+  cost.
+- With `main`'s adaptive checkout cadence (#485): a sliced pass emits its Meta at its END, with the FullSnapshot, so timing
+  from the Meta measured almost nothing and the cadence never stretched. A requested snapshot (the opening one, the
+  provider's own checkouts) is now timed from the request; a storm checkout rrweb starts itself still from its Meta. That
+  span is wall time across slices (it overstates on a busy page, never past `maxEveryNms`). With P26 the cost is the
+  recorder's own time (`record.lastSnapshotCost()`, without the gaps between slices) plus the provider's own work on the
+  FullSnapshot; the span since the request stays as the fallback for a bundle without it.
+- A report frozen while the recorder restarts after a byte-cap reset (a sliced snapshot, up to 2 s) now waits for the new
+  base on the 3 s snapshot bound and reads it back from that base on (the window already holds what came before), as at a
+  cold start. The provider calls `onRebase` before every restart (a checkout, the end of a blackout) and `onOpening(base)`
+  with the captured FullSnapshot's timestamp; the read-back starts at that very entry, so a base the store did not keep, or
+  a restart that ended without one, reads nothing back (an older base would be a duplicate). Each restart gets a fresh
+  bound.
+- A dropped opening snapshot settles the wait only if its session is still the current one (a host `onError` may have
+  restarted the recording; the new session's snapshot settles it then).
+- SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:
+  - Every attribute now reaches `maskAttributeFn`, URL and `style` attributes already absolute. `href`/`src`/`srcset`/
+    `xlink:href`/`style` were already on the allowlist; `background` (on `table`/`td`/`th`) and `data` (on `object`) pass
+    on those elements only, since elsewhere they are ordinary attributes. Without that they became `****` and the replayer
+    requested them from the viewer's origin. `url-attributes.ts` still scrubs their secrets after the recorder.
+  - `maskMarkedAttribute` (maskAllText off) answers an allowlisted attribute before its ancestor walk, now that every
+    URL and `style` attribute reaches it.
+  - `file: true` joins the `maskInputOptions` floor (the chosen file's name), and file inputs are kept out of the input
+    un-mask selector, so a `.bugsee-unmask` on the field does not lift it (rrweb reads that selector first).
+  - The integration test that asserted the old gap (URL attributes never reach the masker) now asserts the new
+    behaviour: they reach it, absolute.
+- Note for anyone wiring a custom `maskAttributeFn` onto the recorder directly (not a public SDK option): it now also
+  receives `src`/`href`/`srcset`/`style`/`background`/`data`, so a blanket `() => '***'` would break their replay.
+
+## 2026-12-20 — Replay recorder: fork P17, review fixes and a flush before each report (#473)
+
+The vendored recorder rebuilt from fork `main` at `8bfd0d3d` (P17, fork PR #35: the fixes from this PR's review of the
+P13-P16 vendoring). 174430 B raw / ~54.9 KB gzip, sha256 `52debb50...5a39`, reproduced by two clean builds; patch
+regenerated (21 files).
+- Fork fixes: visibility re-read per slice (P14), a fixed one-second deadline per held interaction (P15), the sink's
+  changes during the Meta revalidated and revalidation redactions kept (P11/P13), nothing dropped when recording stops
+  during a pass or with a batch declared a storm (P9), moves in place decided once per batch (P16).
+- `@bugsee/replay` implements `prepareSnapshot` (called right before a report's capture snapshot): it calls the
+  recorder's new `record.flush()`, so a batch waiting for the next frame (`afterFrameMinNodes`), a sliced or a coalesced
+  one is in the store before the window is frozen. Nothing outside a recording or during a blackout; a failing flush goes
+  to `onError`. What a sliced snapshot in progress holds stays held (completing it could be a long task).
+- Tests: provider unit tests for `prepareSnapshot`; a provider-level test with the real recorder (100 rows waiting for
+  the frame are in the store after `prepareSnapshot`, masked, and not again later).
+
+## 2026-12-20 — Replay recorder: fork P13 to P16, sorts and reorders recorded as moves (#473)
+
+The vendored recorder rebuilt from fork `bugsee/rrweb` `main` at `77d2d53a` (P13 to P16, fork PRs #22, #31, #32, #33).
+173341 B raw / ~54.6 KB gzip (was 162048 B / ~51.1 KB), sha256 `70544e67...a302`, reproduced by two clean builds (the
+fork's esbuild is 0.28.2 now); record-path `.patch` regenerated (21 files, + `scroll-tracker.ts`).
+- P13: the fixes from the review of the P8-P12 vendoring (this PR): coalesced batches re-masked at emission, an
+  attribute serialized in the clear and no longer shown by the live value re-redacted, no nested checkout, nothing
+  between a pass's Meta and FullSnapshot, no rescan of pending moves per part. P14: a checkout reads scroll offsets only
+  for elements that scrolled (the first snapshot and a hidden page still read all), so it no longer forces layout for
+  the whole page; an element added already scrolled gets its Scroll event after the add. Both always on.
+- `RECORDER_PERFORMANCE` turns on the two new opt-ins. `sliceMutations.afterFrameMinNodes: 50` (P15): a batch of 50 or
+  more added or moved nodes is serialized after the next frame, and a click or selection on its nodes waits for it.
+  `moveInPlace` (P16): a moved element is one add of itself as it was sent (no children), and the replayer keeps its
+  subtree; sorting 500 rows on the #472 page is 75 KB instead of a 5.9 MB checkout. It needs a replayer that reuses a
+  node for an add of a known, unchanged id: rrweb 2.x does (the fork checked 2.2.2, the viewer's, on 40 scripted
+  sessions, played through and seeked: identical to the same sessions recorded without it).
+- Tests: the default-options test, and a provider-level reorder test (`sliced-recording.integration.test.ts`): each
+  moved row is one add equal to its snapshot entry without children, masked and URL-scrubbed, no removes, no errors.
+  The replay e2e suites (78 tests, real Chromium) pass. #472 benchmark: checkouts about 10 % shorter without the
+  opt-ins (P14), no other change on that page (its batch is a storm); see `docs/testing/replay-capture-benchmark.md`.
+
+## 2026-12-19 — Replay recorder: fork P8 to P12, large pages no longer block on a snapshot or a big batch (#473, #481, #483, #484)
+
+One update of the vendored recorder (`vendor/rrweb-record/record.js`) from fork `bugsee/rrweb` `main` at `7a3eae44`,
+which brings P8 to P12 (the P8-only update was folded into this one). 162048 B raw / ~51 KB gzip (was 139909 B / ~44 KB),
+sha256 `42de66ee...5c57`, reproduced by two clean builds; record-path `.patch` regenerated (20 files).
+- P8 (#473): text-mask decisions cached per serialization pass; output unchanged.
+- P10 (#483, privacy): nothing added under a blocked element (a detached-container move into one was recorded), and
+  `unblockSelector` honoured by every recorder decision.
+- P9 (#481), P11 and P12 (#484) are opt-ins, all turned on by `@bugsee/replay` (`RECORDER_PERFORMANCE`; a
+  `performance: false` provider option turns them off, for the benchmark). Mutation storms: a batch that makes most of
+  the page new is a checkout, and a sustained burst is emitted once per 150 ms. Sliced snapshot: serialized in 30 ms
+  slices, the Meta + FullSnapshot emitted together at the end (masked as of then). Sliced mutation emit: a large batch
+  goes out in parts, each applying on its own, held values re-masked first. The stream keeps the shape the ring and the
+  iframe guard rely on (Meta then FullSnapshot, nothing before them; every part a complete mutation over nodes sent
+  before); a stopped or blacked-out session drops what the recorder emits at stop, as before.
+- #472 benchmark (`docs/testing/replay-capture-benchmark.md`, new `baseline` mode and longest-task column): start and
+  checkout have no long task (were one of 149 / 135 ms); the 500-row batch is a storm checkout, one 105 ms task (mostly
+  the layout the browser owes for the new rows) instead of 314 ms plus that layout, and 5.8 instead of 8.5 MB.
+- Tests: `sliced-recording.integration.test.ts` (real provider + real rrweb in jsdom, budget 0 so every pass and batch
+  is sliced: masking and the guard across parts, stream shape, stop and blackout mid-pass); the masking integration
+  harness records with `RECORDER_PERFORMANCE`; the replay e2e suites (80 tests, real Chromium) pass.
+
 ## 2026-12-18 — replay checkout cadence adapts to snapshot cost (#485)
 
 `@bugsee/replay` provider option `adaptiveCheckout: { maxEveryNms, costFactor = 300 }` (+ injectable `now`): the provider (not rrweb's static `checkoutEveryNms`, which is then not armed) times each snapshot (Meta to captured FullSnapshot) and calls `record.takeFullSnapshot(true)` once `clamp(cost x factor, base, max)` has passed on an incoming event; each recording session starts at the base; without `takeFullSnapshot` on the record fn it falls back to the static interval. Browser launch enables it unless the app pinned `replay.checkoutEveryNms`, with ceiling `max(derived, min(60 s, window))` (default 60 s recording window: 30 s base, 60 s ceiling). Measured (500-row page, 125 s): 5 -> 3 snapshots, 1,056 -> 642 ms of snapshot time; small page unchanged (`docs/testing/replay-capture-benchmark.md`, `bench:replay --cadence`).
@@ -724,7 +855,7 @@ BWD production reports showed every `<svg>` as an empty box: `MEDIA_SELECTOR` co
 - `createWindowErrorProvider` / `createUnhandledRejectionProvider` — window `error` → crash / `unhandledrejection` → error; `parseStack` dispatches V8 (`at fn (loc)`) vs SpiderMonkey/JSC (`fn@loc`) dialects (core's `parseLocation` reused).
 - `createBrowserSystemTraceProducers` (the browser `traces.system` set; the old `createBrowserSystemTracesSampler` is deleted — see the BT1 note in §7; traces: `ram_js_heap_*` (grouped, Android `ram_jvm_heap` parity) + `connection` (transport name from the viewer's CONNECTION_STATES vocabulary, `navigator.onLine` first) + `orientation` (the Android/iOS `Orientation` int, never the browser's `{type, angle}`), each degrading where its API is absent; `battery`/`charging` moved OUT of the sampler in ST0′ — they come from `BatteryProducer` over the domain `PowerTracker` (TR4), see `createBrowserSystemTraceProducers`) + `createBrowserSystemEventsSource` (events: `process_started`, `pagehide`→`process_exiting`, `visibilitychange`→`process_foreground`/`process_background`, `online`/`offline`, `orientationchange`→`orientation_changed`). See the capture-completeness milestone in §7.
 - `createBrowserInputSource` (input: capture-phase/passive DOM listeners → the dedicated **`input`** stream (`input.json`) via the runtime-agnostic `createInputProvider`) — **pointerdown/pointerup/pointercancel** (Pointer Events, so `pointerType` gives the wire `tool` for free and a touchpad correctly reports Mouse; `pointerId` keys the gesture; `button` covers secondary/middle) + **keydown**, emitting the viewer's `RecordingTouchEvent` shape. (`change`/`submit`/`focus` left this stream on 2026-08-31 — they are state-change signals, not device input; see `createUiBreadcrumbSource` below.) PII-safe `describeTarget` (tag/id/class/type/text/selector) masks anything matching the SHARED sensitive-input definition or `[data-bugsee-hidden]`; typed text never captured (AltGr/emoji/IME-robust); **every keystroke aimed at a sensitive/masked field is dropped outright**; throw-isolated. **It does NOT write to `events.user`** — see the `*.user` rule below. See the capture-completeness milestone in §7.
-- `createUiBreadcrumbSource` / `createUiBreadcrumbProvider` (**UI breadcrumbs**, 2026-08-31): the state-change half of the DOM interaction split — capture-phase/passive listeners for `change`/`submit`/`focusin` → `client.addBreadcrumb` (so the app's `breadcrumbFilter` runs) in Android `BreadcrumbInputGesture`'s shape: `{type:'user', category:'ui.change'|'ui.submit'|'ui.focus', level:'info', data:{'view.id','view.class','view.tag'}, timestamp: the DOM event's own moment (`performance.timeOrigin + Event.timeStamp`, clamped to now)}`. `type:'user'` is Android's literal for a user-ORIGINATED breadcrumb — **not** the `*.user` stream (these are `breadcrumbs` entries). Why not `input`: `InputEvent.type` is Android's `InputEventStage` (`unknown|begin|move|end|scroll|keydown|keyup`), which a DOM-only value cannot join, and Android already splits its input dispatcher (→ `input.json`) from its gesture dispatcher (→ breadcrumbs). Reuses `describeTarget`; a sensitive/app-masked target **drops the breadcrumb outright** (the focus/change rhythm on a masked field is itself a side channel). Gated by `captureInteractions` (the option means "do not watch what I click and type", whatever stream it lands on). Wired into `@bugsee/browser` **and** `@bugsee/webview` (which also now declares `breadcrumbs` in `hello.caps`).
+- `createUiBreadcrumbSource` / `createUiBreadcrumbProvider` (**UI breadcrumbs**, 2026-08-31): the state-change half of the DOM interaction split — capture-phase/passive listeners for `change`/`submit`/`focusin` (+ `invalid` → `ui.invalid` with the true ValidityState flag names, never value/validationMessage; feature-gated `close`/`cancel` on `<dialog>` → `ui.dialog`, `toggle` on `[popover]` → `ui.popover` with `state`; dialog crumbs carry `action`=close|cancel; repeated `ui.invalid` for one element is deduped within 1s, #503) → `client.addBreadcrumb` (so the app's `breadcrumbFilter` runs) in Android `BreadcrumbInputGesture`'s shape: `{type:'user', category:'ui.change'|'ui.submit'|'ui.focus'|'ui.invalid'|'ui.dialog'|'ui.popover', level:'info', data:{'view.id','view.class','view.tag'}, timestamp: the DOM event's own moment (`performance.timeOrigin + Event.timeStamp`, clamped to now)}`. `type:'user'` is Android's literal for a user-ORIGINATED breadcrumb — **not** the `*.user` stream (these are `breadcrumbs` entries). Why not `input`: `InputEvent.type` is Android's `InputEventStage` (`unknown|begin|move|end|scroll|keydown|keyup`), which a DOM-only value cannot join, and Android already splits its input dispatcher (→ `input.json`) from its gesture dispatcher (→ breadcrumbs). Reuses `describeTarget`; a sensitive/app-masked target **drops the breadcrumb outright** (the focus/change rhythm on a masked field is itself a side channel). Gated by `captureInteractions` (the option means "do not watch what I click and type", whatever stream it lands on). Wired into `@bugsee/browser` **and** `@bugsee/webview` (which also now declares `breadcrumbs` in `hello.caps`).
 - `createDomSnapshot` / `createViewtreeSnapshotSource` (view hierarchy: an at-report DOM-tree snapshot → `viewtree`, via the core `reportSnapshots` pull-seam) — reuses `describeTarget` per node + rounded `getBoundingClientRect`; masked subtrees collapse to `{tag, masked, rect}`; bounded (maxNodes/maxDepth) + per-node throw-isolated. Gated by `captureViewHierarchy`. See §7.
 - **`client.showReportDialog(options?)`** (2026-10-11 → `docs/design/report-dialog.md`): the web counterpart of the mobile `showReportDialog()` — a built-in bug-report form shown as a modal over a shaded page, sent as a `code_dialog` report through the new core **`client.upload(options)`** (Android `Bugsee.upload`: not deduped or rate-limited, still runs the report handler). Same fields/order/strings/colours/validation as mobile (summary, description, severity, labels, email, `v<sdk>` footer); the reporting-UI launch options are Android's canonical `com.bugsee.option.reporting.ui.*` keys with the same defaults (`reportSummaryRequired`, `reportDescriptionRequired`, `reportEmailRequired`, `reportLabelsEnabled`, `reportLabelsRequired`, `reportPrioritySelectorEnabled`, `reportDefaultBugPriority`). Built with DOM APIs only inside ONE shadow root on ONE host element (page CSS cannot reach it; user text is never parsed as HTML) and shown with `<dialog>.showModal()` so it sits in the TOP LAYER — above any z-index and above a modal the page already has open (verified in real Chromium); a fixed max-z-index overlay is the fallback. Esc / a click on the shading is a cancel with a discard prompt for an edited form; focus and scroll are restored on close; a changed email is remembered as the user identifier. **No screenshot in v1** (the report already carries the DOM snapshot). Resolves `null` on cancel / already open / not running / no DOM. Tested under jsdom (`report-dialog.test.ts`, mutation-checked) and end to end through a real `launch()` (`report-dialog.launch.test.ts`).
 - **User identifier persistence (T9, browser tier only, OPT-IN):** iOS and Android both persist `setUserIdentifier` across launches (Android: `BugseeEnvironment` stores it in the global preferences under `user_identifier`; corrected 2026-10-12, an earlier note here said Android does not); the browser can too, but ONLY when the app passes `persistUserIdentifier: true` (the identifier is often an email, i.e. PII, and a browser may be shared; product decision 2026-10-12). With it on, `setUserIdentifier` writes to `localStorage` (`bugsee.user_identifier.<appToken>`), `clearUserIdentifier` removes it, and launch restores it SYNCHRONOUSLY right after the client is created and before any provider, service manifest or report, so the first report already carries it and anything the app sets afterwards simply overwrites it (`user-identifier-store.ts`, wired in `launch.ts`; the report dialog uses the same persisting setters). Deliberately NOT the multi-store device-id machinery: an email is PII, so exactly one first-party store, never a cookie (sent to the server on every request), and "clear site data" forgets it. All storage access is try/catch: failures go to `onError` and the in-memory Environment stays authoritative. Cross-tab is last-writer-wins, picked up at next launch (no live `storage`-event sync). Option `persistUserIdentifier` (canonical `com.bugsee.option.user.persist-identifier`) defaults to **false**. While off nothing is written, a value left by an earlier opted-in launch is REMOVED at launch, and `clearUserIdentifier()` always removes it; `setUserIdentifier(null | undefined | non-string)` is a clear (never stores the text "null"). Apps that opt in should call `clearUserIdentifier()` on logout. Node/Bun/Deno/server tiers keep the identifier in memory by design (a server process's identifier tied to disk would be wrong). Tests: `user-identifier-store.test.ts`, `user-identifier.launch.test.ts`, real-Chromium `instrumentation-tests/test/user-identifier.e2e.ts` (opt-in set -> reload, clear -> reload; default off writes nothing; stale value removed). **What "nothing is written" covers (R2V-13):** the identifier STORE only. A pending incident marker (crash recovery, IndexedDB/disk) and an already-assembled queued report keep the `userIdentifier` they captured at incident time until upload; `clearUserIdentifier()` affects reports created afterwards and is not retroactive (scrubbing pending markers was judged not cheap: the marker store has no per-field rewrite, and the queued bundle holds the same value in its `request.json`). **Normalisation (R2V-5):** the core `Environment` treats a non-string `setUserIdentifier` argument as a clear on EVERY runtime (node/bun/deno/worker/edge/webview/Electron main included), so a stray `null`/number never ships as `request.json` `email`.
@@ -1342,6 +1473,20 @@ finished protocol**. All slices test-first → per-entity mutator → multi-agen
   node/bun/deno — which also covers OTel-interop (the inbound header is arbitrary W3C).
 - **Y1** `to-otlp` conforms to Profile v1 §4/§5/§6/§8/§10 (resource constants, `bugsee.*` namespace,
   http.server→SERVER kind, lossless status, root `parentSpanId`).
+- **X4b — DONE (#495):** cross-origin BE→FE span link via `PerformanceResourceTiming.serverTiming`
+  (`packages/performance/src/resource-server-timing.ts`, browser only). When a fetch/XHR `http.client` span got
+  no backend span id from response headers, the matching `resource` entry's `traceparent` Server-Timing metric
+  supplies it. Matching is on (normalized URL, initiator type, ±50 ms start window) on ONE clock
+  (`performance.now()` at the call vs `entry.startTime`; never Date.now); same-URL requests within
+  100 ms (inclusive), or >1 candidate entry, attach NOTHING (never mis-attribute). A fetch's entry is published after
+  the body, so the span is recorded at once and enriched later through the new `recordChildSpan` handle
+  (30 s grace, 50 pending; dropped once the owning transaction finishes, so a body that outlasts the
+  transaction loses the link — documented limit). KNOWN LIMITS: a same-URL request the SDK never saw within ~50 ms can lend its id; for fetch the start is read
+  in the `before` listener, right after the real call (a slow `before`, i.e. a large request body read, can
+  exceed the window: link lost, or — for two same-URL requests that close — a neighbour's id lent). Cache-served entries (`transferSize 0`: a stored copy carrying the FIRST request's Server-Timing)
+  are never trusted (a 304 without Server-Timing, or a CDN replaying an earlier response, is undetectable). MEASURED: WebKit (Playwright 27.2) exposes `serverTiming` same-origin only, so
+  there the link is simply absent. Real-browser e2e: `server-timing-cross-origin.browser.e2e.ts`. The
+  `traceResponse` defaults were NOT flipped (open question in the PR).
 - **X3b — DONE (2026-06-22):** retired the umbrella's OTel-gated propagation path (deleted `wireOpenTelemetry`);
   the umbrella now wires the native `createTraceparentDecorator` browser-only (node's launch owns it — no
   double-wire) + emits the `bugsee=` session, and the options use the native `propagateTrace`/

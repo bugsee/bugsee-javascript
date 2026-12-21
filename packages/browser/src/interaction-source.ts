@@ -1,4 +1,12 @@
-import { type BlackoutGate, type Interceptor, InterceptorBase } from '@bugsee/core';
+import {
+  type BlackoutGate,
+  BUGSEE_BLOCK_SELECTOR,
+  BUGSEE_MASK_SELECTOR,
+  type Interceptor,
+  InterceptorBase,
+  RRWEB_MARKER_SELECTOR,
+} from '@bugsee/core';
+import { aggregateInteractionTiming } from '@bugsee/util';
 import { componentNameFromElement } from './component-name';
 import { describeTarget } from './input-source';
 
@@ -25,6 +33,15 @@ export interface InteractionDetail {
   duration: number;
   /** The Event Timing `interactionId` (groups one interaction's events; used to dedupe). */
   interactionId: number;
+  /** The interaction's aggregate Event Timing window (ms) — inputs of the INP sub-part split computed in
+   *  @bugsee/performance: earliest `startTime`, latest `startTime + duration` (`endTime`), earliest
+   *  `processingStart`, latest `processingEnd`. Omitted when no entry carries usable timestamps. Describes the
+   *  interaction's LONGEST same-frame entries, whereas `interactionType`/`duration` are the first entry's
+   *  (pre-existing fields), so the parts need not sum to `duration`. */
+  startTime?: number;
+  endTime?: number;
+  processingStart?: number;
+  processingEnd?: number;
 }
 
 /** The interaction source: a listenable `interact` emitter (a framework adapter can subscribe to refine). */
@@ -34,6 +51,8 @@ interface EventTimingEntryLike {
   readonly name: string;
   readonly duration: number;
   readonly startTime?: number;
+  readonly processingStart?: number;
+  readonly processingEnd?: number;
   readonly interactionId?: number;
   readonly target?: unknown;
 }
@@ -82,12 +101,45 @@ const DEFAULT_MASK = '[data-bugsee-hidden]';
 /** A PII-safe label for the interaction target: the one-level selector, else the (masked) tag, else none.
  *  Observe-only: `describeTarget` reaches `Element.closest(maskSelector)`, which THROWS on an
  *  app-supplied invalid CSS selector — swallow it so the observer callback never surfaces an error. */
-const targetLabel = (node: unknown, mask: string): string | undefined => {
+export const targetLabel = (node: unknown, mask: string = DEFAULT_MASK): string | undefined => {
   try {
     const desc = describeTarget(node, mask);
     return desc.selector ?? desc.tag; // masked → tag only (no selector); non-element → both undefined
   } catch {
     return undefined; // a hostile getter / invalid maskSelector must never disrupt observation
+  }
+};
+
+const REPLAY_MASK_MARKERS = `${BUGSEE_BLOCK_SELECTOR},${BUGSEE_MASK_SELECTOR},${RRWEB_MARKER_SELECTOR}`;
+
+/** Whether the node is masked: a sensitive field (the shared definition), a `[data-bugsee-hidden]` subtree, or
+ *  under replay's `.bugsee-block` / `.bugsee-mask` markers or rrweb's `.rr-block` / `.rr-mask` classes.
+ *  FAILS CLOSED: a describer that throws (invalid mask selector, hostile getter) reads as masked. */
+export const isMaskedTarget = (node: unknown, mask: string = DEFAULT_MASK): boolean => {
+  try {
+    const desc = describeTarget(node, mask);
+    // Not an element at all (no tag) cannot be shown to be unmasked → fail closed too.
+    if (desc.masked === true || desc.tag === undefined) return true;
+    // Replay's namespaced opt-in markers: an element the app marked to be blocked / masked in the recording
+    // must not have its identifying data (an image URL) uploaded either.
+    const el = node as { closest?: (selector: string) => unknown } | null | undefined;
+    return typeof el?.closest === 'function' && el.closest(REPLAY_MASK_MARKERS) != null;
+  } catch {
+    return true;
+  }
+};
+
+/** A PII-safe label for ANY node-describing consumer (web-vitals attribution): the selector hint for an
+ *  unmasked element, the BARE TAG for a masked one (so an id / class of a hidden element never uploads). */
+export const describeNodeLabel = (
+  node: unknown,
+  mask: string = DEFAULT_MASK,
+): string | undefined => {
+  if (!isMaskedTarget(node, mask)) return targetLabel(node, mask);
+  try {
+    return describeTarget(node, mask).tag;
+  } catch {
+    return undefined;
   }
 };
 
@@ -164,12 +216,19 @@ class BrowserInteractionSource extends InterceptorBase<{ interact: InteractionDe
       if (this.#blackout?.isActive() === true || this.#inBlackoutSpan(entry)) continue;
       const target = targetLabel(entry.target, this.#mask);
       const component = componentNameFromElement(entry.target); // nearest data-bugsee-component
+      // The sub-part window merges the interaction's same-frame entries in THIS batch (pointerdown/up/click
+      // usually share a paint and a delivery): one entry alone would book later handlers as presentation.
+      // Best effort — an entry delivered in a later batch cannot revise the already-emitted interaction.
+      const timing = aggregateInteractionTiming(
+        entries.filter((e) => (e.interactionId ?? 0) === id && !this.#inBlackoutSpan(e)),
+      );
       this.emit('interact', {
         interactionType: entry.name,
         ...(target !== undefined ? { target } : {}),
         ...(component !== undefined ? { component } : {}),
         duration: entry.duration,
         interactionId: id,
+        ...timing,
       });
     }
   }

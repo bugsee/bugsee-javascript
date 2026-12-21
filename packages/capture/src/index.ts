@@ -54,6 +54,7 @@ export { createLogCaptureProvider } from './log-provider';
 export { createNetworkInterceptor } from './network-interceptor';
 export {
   createNetworkCaptureProvider,
+  createNetworkSourceProvider,
   type DefaultNetworkSanitizer,
   getDefaultNetworkSanitizer,
   type NetworkSource,

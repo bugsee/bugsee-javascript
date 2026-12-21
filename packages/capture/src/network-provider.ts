@@ -161,7 +161,7 @@ export function getDefaultNetworkSanitizer(): DefaultNetworkSanitizer {
 }
 
 class NetworkCaptureProvider extends CaptureProviderBase {
-  readonly name = 'network';
+  readonly name: string;
   readonly controllingOption = BugseeOption.CaptureNetwork;
   readonly #sources: readonly NetworkSource[];
   #offs: Array<() => void> = [];
@@ -170,8 +170,9 @@ class NetworkCaptureProvider extends CaptureProviderBase {
   #maxBodyBytes = 20480;
   #captureBodyWithoutType = false;
 
-  constructor(sources: readonly NetworkSource[]) {
+  constructor(name: string, sources: readonly NetworkSource[]) {
     super();
+    this.name = name;
     this.#sources = sources;
   }
 
@@ -268,5 +269,18 @@ class NetworkCaptureProvider extends CaptureProviderBase {
  *    needs the filter to veto each of them.
  */
 export function createNetworkCaptureProvider(...sources: NetworkSource[]): CaptureProvider {
-  return new NetworkCaptureProvider(sources);
+  return new NetworkCaptureProvider('network', sources);
+}
+
+/**
+ * A SECOND network capture provider over sources that must reach `network.json` through the same gate, redaction
+ * and filter as the umbrella's, but must NOT be seen by the umbrella's other subscribers (the HTTP-error detector, APM
+ * spans, which treat a `fetch` entry as a real request). Same behaviour as {@link createNetworkCaptureProvider}; only
+ * the registry `name` differs (a client refuses two providers of one name).
+ */
+export function createNetworkSourceProvider(
+  name: string,
+  ...sources: NetworkSource[]
+): CaptureProvider {
+  return new NetworkCaptureProvider(name, sources);
 }

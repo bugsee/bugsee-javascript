@@ -45,6 +45,18 @@ export {
   resetPowerTracker,
 } from './power-tracker';
 export {
+  PRESSURE_SAMPLE_INTERVAL_MS,
+  type PressureEnv,
+  type PressureEvents,
+  type PressureObserverCtor,
+  type PressureObserverLike,
+  type PressureRecordLike,
+  type PressureState,
+  PressureTracker,
+  pressureTrackerFor,
+  resetPressureTracker,
+} from './pressure-tracker';
+export {
   type HeapReading,
   type HeapState,
   type ProcessEnv,

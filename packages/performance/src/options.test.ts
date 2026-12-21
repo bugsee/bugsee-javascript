@@ -30,6 +30,8 @@ describe('PERFORMANCE_OPTION_DEFINITIONS', () => {
       'propagateTrace',
       'traceInteractions',
       'traceNavigations',
+      'traceUserTiming',
+      'userTimingDetail',
     ]);
     expect(byName.performanceMonitoring).toMatchObject({
       key: PerformanceOption.Monitoring,
@@ -61,6 +63,16 @@ describe('PERFORMANCE_OPTION_DEFINITIONS', () => {
       default: true,
       invalid: false,
     });
+    expect(byName.traceUserTiming).toMatchObject({
+      key: PerformanceOption.TraceUserTiming,
+      default: true,
+      invalid: false,
+    });
+    expect(byName.userTimingDetail).toMatchObject({
+      key: PerformanceOption.UserTimingDetail,
+      default: false,
+    });
+    expect('invalid' in (byName.userTimingDetail as object)).toBe(false);
     expect(byName.propagateTrace).toMatchObject({
       key: PerformanceOption.PropagateTrace,
       default: false,

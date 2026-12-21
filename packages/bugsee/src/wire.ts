@@ -80,6 +80,10 @@ export interface UmbrellaBrowserSources {
   readMetaTraceContinuation?: () => WirePerformanceOptions['pageloadContinuation'];
   /** The location of the window the SDK is bound to (the pageload name). Absent: the host global. */
   readLocation?: () => { pathname?: string; href?: string } | undefined;
+  /** The browser's masked node describer (shared sensitive-field definition) → LCP-element / CLS-node attribution. */
+  describeNode?: (node: unknown) => string | undefined;
+  /** The browser's mask check (same definition) — the LCP image URL is withheld for a masked element. */
+  isNodeMasked?: (node: unknown) => boolean;
 }
 
 // The runtime-agnostic umbrella wiring: given a launched client + its LaunchInternals (from EITHER the
@@ -108,6 +112,11 @@ export interface UmbrellaExtensionOptions {
    *  Browser only; default `true`. Requires performance on. Only interactions slower than the threshold
    *  (40ms) qualify, and one already owned by a navigation is skipped (no double-count). */
   traceInteractions?: boolean;
+  /** Capture the app's own `performance.mark()`/`measure()` entries as spans of the pageload transaction
+   *  (browser only; default `true`; names starting `bugsee:` are the SDK's and never captured). */
+  traceUserTiming?: boolean;
+  /** Also upload each User Timing entry's `detail` (arbitrary app data). Default `false`. */
+  userTimingDetail?: boolean;
 
   /**
    * Enable W3C `traceparent` + the `bugsee=` session tracestate propagation on outgoing requests (the
@@ -309,7 +318,20 @@ export function wireUmbrella<C extends BugseeClient>(
       perf.options.get<PerformanceUploadMode>(PerformanceOption.UploadMode, 'batched') ===
       'realtime',
     pageload: platform.pageload,
+    ...(browserSources.isNodeMasked !== undefined
+      ? { isNodeMasked: browserSources.isNodeMasked }
+      : {}),
+    ...(browserSources.describeNode !== undefined
+      ? { describeNode: browserSources.describeNode }
+      : {}),
     networkSource: internals.network.interceptor,
+    ...(platform.pageload && perf.options.get(PerformanceOption.TraceUserTiming, true)
+      ? {
+          userTiming: {
+            includeDetail: perf.options.get(PerformanceOption.UserTimingDetail, false),
+          },
+        }
+      : {}),
     ...(navigationSource !== undefined ? { navigationSource } : {}),
     ...(interactionSource !== undefined ? { interactionSource } : {}),
     ...(pageloadContinuation !== undefined ? { pageloadContinuation } : {}),

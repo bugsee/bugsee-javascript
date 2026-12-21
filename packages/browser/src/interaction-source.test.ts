@@ -2,8 +2,11 @@ import { createBlackoutState } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import {
   createBrowserInteractionSource,
+  describeNodeLabel,
   type InteractionDetail,
   type InteractionEnv,
+  isMaskedTarget,
+  targetLabel,
 } from './interaction-source';
 
 // A fake PerformanceObserver: records the observe() options and lets the test push Event Timing entries.
@@ -11,6 +14,8 @@ interface EntryLike {
   name: string;
   duration: number;
   startTime?: number;
+  processingStart?: number;
+  processingEnd?: number;
   interactionId?: number;
   target?: unknown;
 }
@@ -63,6 +68,98 @@ describe('createBrowserInteractionSource', () => {
     expect(seen).toEqual([
       { interactionType: 'click', target: 'button#submit', duration: 120, interactionId: 14 },
     ]);
+  });
+
+  it('forwards startTime / processingStart / processingEnd when they are finite numbers', () => {
+    const { Ctor, instances } = fakeObserver();
+    const { seen } = wire({ PerformanceObserver: Ctor });
+    instances[0]?.push([
+      {
+        name: 'click',
+        duration: 120,
+        interactionId: 14,
+        startTime: 100,
+        processingStart: 130,
+        processingEnd: 190,
+        target: { tagName: 'B' },
+      },
+    ]);
+    expect(seen[0]).toMatchObject({
+      startTime: 100,
+      endTime: 220,
+      processingStart: 130,
+      processingEnd: 190,
+    });
+  });
+
+  it('aggregates the timing window over all entries of the interaction in the batch', () => {
+    const { Ctor, instances } = fakeObserver();
+    const { seen } = wire({ PerformanceObserver: Ctor });
+    instances[0]?.push([
+      {
+        name: 'pointerdown',
+        duration: 150,
+        interactionId: 7,
+        startTime: 100,
+        processingStart: 110,
+        processingEnd: 120,
+        target: { tagName: 'B' },
+      },
+      {
+        name: 'click',
+        duration: 110,
+        interactionId: 7,
+        startTime: 140,
+        processingStart: 150,
+        processingEnd: 230,
+        target: { tagName: 'B' },
+      },
+      {
+        name: 'keydown',
+        duration: 500,
+        interactionId: 14,
+        startTime: 900,
+        processingStart: 905,
+        processingEnd: 906,
+        target: { tagName: 'B' },
+      },
+    ]);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({
+      interactionId: 7,
+      duration: 150,
+      startTime: 100,
+      endTime: 250,
+      processingStart: 110,
+      processingEnd: 230,
+    });
+    expect(seen[1]).toMatchObject({
+      interactionId: 14,
+      startTime: 900,
+      endTime: 1400,
+      processingStart: 905,
+      processingEnd: 906,
+    });
+  });
+
+  it('omits the timing fields when the entry has no usable (finite) timestamps', () => {
+    const { Ctor, instances } = fakeObserver();
+    const { seen } = wire({ PerformanceObserver: Ctor });
+    instances[0]?.push([
+      {
+        name: 'click',
+        duration: 120,
+        interactionId: 14,
+        startTime: Number.NaN,
+        processingStart: '5' as never,
+        processingEnd: Number.POSITIVE_INFINITY,
+        target: { tagName: 'B' },
+      },
+    ]);
+    expect(seen[0]).not.toHaveProperty('startTime');
+    expect(seen[0]).not.toHaveProperty('processingStart');
+    expect(seen[0]).not.toHaveProperty('processingEnd');
+    expect(seen[0]).not.toHaveProperty('endTime');
   });
 
   it('observes the `event` type buffered, with the default 40ms durationThreshold', () => {
@@ -295,6 +392,42 @@ describe('createBrowserInteractionSource', () => {
       expect(h.seen.map((d) => d.interactionId)).toEqual([2]);
     });
 
+    it('does not let a blacked-out sibling entry of the same interaction supply the timing', () => {
+      const h = setup();
+      h.at(1000);
+      h.blackout.start();
+      h.at(2000);
+      h.blackout.end();
+      h.at(3000);
+      const timed = (
+        name: string,
+        startTime: number,
+        duration: number,
+        ps: number,
+        pe: number,
+      ) => ({
+        name,
+        duration,
+        startTime,
+        processingStart: ps,
+        processingEnd: pe,
+        interactionId: 5,
+        target: { tagName: 'BUTTON', id: 'b' },
+      });
+      // pointerdown at 2500 (outside the blackout) + a LONGER same-id click at 1500 (inside it).
+      h.instances[0]?.push([
+        timed('pointerdown', 2500, 50, 2510, 2520),
+        timed('click', 1500, 400, 1510, 1800),
+      ]);
+      expect(h.seen).toHaveLength(1);
+      expect(h.seen[0]).toMatchObject({
+        startTime: 2500,
+        endTime: 2550,
+        processingStart: 2510,
+        processingEnd: 2520,
+      });
+    });
+
     it('drops an interaction that STARTED before the blackout but was still processing when it began', () => {
       const h = setup();
       h.at(1000);
@@ -417,5 +550,118 @@ describe('createBrowserInteractionSource', () => {
       h.blackout.end();
       expect(h.seen).toEqual([]);
     });
+  });
+});
+
+describe('targetLabel (exported for performance attribution)', () => {
+  it('labels an element by its selector, never its text or value', () => {
+    const el = { tagName: 'BUTTON', id: 'pay', textContent: 'Pay 4111 1111', closest: () => null };
+    expect(targetLabel(el)).toBe('button#pay');
+  });
+
+  it('masks a sensitive field and the DEFAULT [data-bugsee-hidden] subtree to the bare tag', () => {
+    expect(targetLabel({ tagName: 'INPUT', type: 'password', id: 'pw', value: 'hunter2' })).toBe(
+      'input',
+    );
+    const hidden = {
+      tagName: 'IMG',
+      id: 'avatar',
+      closest: (sel: string) => (sel === '[data-bugsee-hidden]' ? {} : null),
+    };
+    expect(targetLabel(hidden)).toBe('img');
+  });
+
+  it('is undefined for a non-element or when the describer throws (invalid mask selector)', () => {
+    expect(targetLabel(null)).toBeUndefined();
+    const throwing = {
+      tagName: 'DIV',
+      closest: () => {
+        throw new Error('bad selector');
+      },
+    };
+    expect(targetLabel(throwing)).toBeUndefined();
+  });
+});
+
+describe('isMaskedTarget', () => {
+  it('is true for a sensitive field and for the default hidden subtree, false for a plain element', () => {
+    expect(isMaskedTarget({ tagName: 'INPUT', type: 'password' })).toBe(true);
+    expect(
+      isMaskedTarget({
+        tagName: 'IMG',
+        closest: (s: string) => (s === '[data-bugsee-hidden]' ? {} : null),
+      }),
+    ).toBe(true);
+    expect(isMaskedTarget({ tagName: 'IMG', closest: () => null })).toBe(false);
+  });
+
+  it('also treats the replay block / mask markers as masked', () => {
+    const marked = (selector: string) => ({
+      tagName: 'IMG',
+      closest: (s: string) => (s.split(',').includes(selector) ? {} : null),
+    });
+    for (const m of [
+      '.bugsee-block',
+      '[data-bugsee-block]',
+      '.bugsee-mask',
+      '[data-bugsee-mask]',
+      '.rr-block',
+      '.rr-mask',
+    ]) {
+      expect(isMaskedTarget(marked(m)), m).toBe(true);
+    }
+    expect(isMaskedTarget({ tagName: 'IMG' })).toBe(false); // no closest at all
+  });
+
+  it('honours a custom mask selector', () => {
+    const el = { tagName: 'DIV', closest: (s: string) => (s === '.private' ? {} : null) };
+    expect(isMaskedTarget(el, '.private')).toBe(true);
+    expect(isMaskedTarget(el)).toBe(false);
+  });
+
+  it('fails CLOSED for a non-element (no tag): masking cannot be established', () => {
+    expect(isMaskedTarget(null)).toBe(true);
+    expect(isMaskedTarget({})).toBe(true);
+  });
+
+  it('fails CLOSED: a throwing describer (invalid mask selector) reads as masked', () => {
+    expect(
+      isMaskedTarget({
+        tagName: 'DIV',
+        closest: () => {
+          throw new Error('bad selector');
+        },
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('describeNodeLabel', () => {
+  it('gives the selector hint for an unmasked element', () => {
+    expect(describeNodeLabel({ tagName: 'IMG', id: 'hero', closest: () => null })).toBe('img#hero');
+  });
+
+  it('gives the BARE TAG (no id / class) for a masked element, incl. replay markers', () => {
+    const attrs = (n: string) => (n === 'class' ? 'user-4711 bugsee-block' : null);
+    const blocked = {
+      tagName: 'IMG',
+      id: 'user-4711-avatar',
+      getAttribute: attrs,
+      closest: (s: string) => (s.includes('.bugsee-block') ? {} : null),
+    };
+    expect(describeNodeLabel(blocked)).toBe('img');
+    expect(
+      describeNodeLabel({ tagName: 'INPUT', type: 'password', id: 'card', closest: () => null }),
+    ).toBe('input');
+  });
+
+  it('is undefined for a non-element, and never throws (hostile node)', () => {
+    expect(describeNodeLabel(null)).toBeUndefined();
+    const hostile = {
+      get tagName(): string {
+        throw new Error('boom');
+      },
+    };
+    expect(describeNodeLabel(hostile)).toBeUndefined();
   });
 });

@@ -108,14 +108,21 @@ describe('fmt', () => {
 });
 
 describe('invalidReasons', () => {
-  const phase = { ms: 1, longTaskMs: 0, longTasks: 0, bytes: 1, events: 2 };
+  const phase = { ms: 1, longTaskMs: 0, maxTaskMs: 0, longTasks: 0, bytes: 1, events: 2 };
   const valid = (): RunResult => ({
     mode: 'raw',
     nodes: 10,
     elements: 5,
     start: phase,
     checkout: phase,
-    mutation: { ...phase, events: 1, appendMs: 1, addedRows: 500, addedNodes: 68_000 },
+    mutation: {
+      ...phase,
+      events: 1,
+      appendMs: 1,
+      addedRows: 500,
+      addedNodes: 68_000,
+      stormed: false,
+    },
     errors: [],
     leaked: false,
     controlSeen: true,

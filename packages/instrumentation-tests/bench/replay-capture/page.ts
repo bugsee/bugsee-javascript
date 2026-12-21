@@ -1,26 +1,32 @@
 // The page script of the replay-capture benchmark (#472). It runs in the benchmark's headless Chromium, next to
 // a static page that already holds the synthetic table (`synthetic-dom.ts`), and drives the REAL rrweb record
 // bundle (`@bugsee/rrweb`) with the REAL masking options (`resolveReplayMaskingOptions`, the SDK defaults:
-// every text node masked, inputs masked, media blocked), in two modes:
-//   `raw`      `record()` called directly: the engine plus the masking selectors, nothing else.
-//   `provider` the SDK's replay capture provider: the same plus the blocked-iframe guard, the URL scrubbing walk
-//              over every event, and the entry plumbing.
+// every text node masked, inputs masked, media blocked), in three modes:
+//   `provider` the SDK's replay capture provider as it ships: the blocked-iframe guard, the URL scrubbing walk over
+//              every event, the entry plumbing, and the recorder's performance options (`RECORDER_PERFORMANCE`: mutation
+//              storms, sliced snapshot, sliced mutation emit), so a phase's work may span several tasks.
+//   `baseline` the same provider with `performance: false`: every phase is one synchronous piece of work.
+//   `raw`      `record()` called directly: the engine plus the masking selectors, nothing else (no performance options).
 //
-// It measures MAIN-THREAD time, in the page: wall time around the synchronous call that does the work
-// (`performance.now()`), plus the sum of the Long Tasks the browser reports for the window. Emitted bytes are
-// the JSON length (UTF-16 units, = bytes for the ASCII masked output) of the events produced. Nothing here gates on a number; `run.mts` reports them.
+// Per phase, in the page: the time from its start until it is DONE (`performance.now()`; the FullSnapshot of a snapshot
+// phase, the last mutation (or storm checkout) of the batch), the sum and the longest of the Long Tasks (50 ms or more)
+// the browser reports in that window, and the JSON length (UTF-16 units, = bytes for the ASCII masked output) of the
+// events produced. Unsliced, the time to done is the main-thread time; sliced, it is the latency, and the long tasks
+// say how long the page was blocked. Nothing here gates on a number; `run.mts` reports them.
 import { createReplayCaptureProvider, resolveReplayMaskingOptions } from '@bugsee/replay';
 import { type eventWithTime, record } from '@bugsee/rrweb';
 import { buildRows, CONTROL_TEXT, SECRET_MARKER } from './synthetic-dom';
 
-export type BenchMode = 'raw' | 'provider';
+export type BenchMode = 'provider' | 'baseline' | 'raw';
 
 /** Metrics of one phase. */
 export interface PhaseResult {
-  /** Main-thread wall time of the work, ms. */
+  /** From the start of the work until it is done (its last event), ms: main-thread time when unsliced, latency when sliced. */
   ms: number;
   /** Sum of the Long Task durations the browser reported inside the phase window, ms. */
   longTaskMs: number;
+  /** The longest of those Long Tasks, ms (0: none, every task was under 50 ms). */
+  maxTaskMs: number;
   /** Number of those Long Tasks. */
   longTasks: number;
   /** JSON size of the events the phase emitted, bytes. */
@@ -43,8 +49,11 @@ export interface RunResult {
   mutation: PhaseResult & {
     /** `tbody.appendChild(fragment)` itself, ms (the page's own cost, not the recorder's). */
     appendMs: number;
-    /** `tr.bs-table-data-row` nodes the mutation events report as added (a check that the batch was seen whole). */
+    /** `tr.bs-table-data-row` nodes the mutation events report as added, or the storm checkout holds (a check that
+     * the batch was seen whole). */
     addedRows: number;
+    /** The batch was recorded as a checkout (a mutation storm) instead of as mutations. */
+    stormed: boolean;
     /** All nodes those events add (about 68k for the default page). */
     addedNodes: number;
   };
@@ -81,11 +90,18 @@ observer.observe({ type: 'longtask', buffered: true });
 
 /** Long Tasks that OVERLAP [from, to]. The task holding the work usually began before it (the harness's own
  *  call), so "started inside" would miss exactly the task being measured. */
-async function longTasksIn(from: number, to: number): Promise<{ ms: number; count: number }> {
+async function longTasksIn(
+  from: number,
+  to: number,
+): Promise<{ ms: number; count: number; max: number }> {
   await settle(); // the observer delivers asynchronously
   longTasks.push(...observer.takeRecords());
   const inside = longTasks.filter((t) => t.startTime + t.duration >= from && t.startTime <= to);
-  return { ms: inside.reduce((sum, t) => sum + t.duration, 0), count: inside.length };
+  return {
+    ms: inside.reduce((sum, t) => sum + t.duration, 0),
+    count: inside.length,
+    max: inside.reduce((max, t) => Math.max(max, t.duration), 0),
+  };
 }
 
 const eventSource = (event: eventWithTime): number | undefined =>
@@ -104,13 +120,43 @@ function mutationAdds(event: eventWithTime): number {
   return data?.source === 0 ? (data.adds?.length ?? 0) : 0;
 }
 
+interface SerializedNode {
+  tagName?: string;
+  attributes?: { class?: unknown };
+  childNodes?: SerializedNode[];
+}
+
+const isRow = (node: SerializedNode | undefined): boolean =>
+  node?.tagName === 'tr' && node.attributes?.class === 'bs-table-data-row';
+
+/** `tr.bs-table-data-row` nodes in a FullSnapshot's tree (a storm checkout records the batch this way). */
+function snapshotRowCount(event: eventWithTime): number {
+  if ((event as { type: number }).type !== 2) return 0;
+  let n = 0;
+  const stack = [(event as { data: { node: SerializedNode } }).data.node];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (isRow(node)) n++;
+    if (node.childNodes) stack.push(...node.childNodes);
+  }
+  return n;
+}
+
 /** Added `tr.bs-table-data-row` nodes: the rows themselves (the nested layout table's plain `tr` is not one). */
 function addedRowCount(event: eventWithTime): number {
   const data = mutationData(event);
   if (data?.source !== 0) return 0;
-  return (data.adds ?? []).filter(
-    (a) => a.node?.tagName === 'tr' && a.node.attributes?.class === 'bs-table-data-row',
-  ).length;
+  return (data.adds ?? []).filter((a) => isRow(a.node)).length;
+}
+
+/** Wait (bounded) until `done` gives the time the phase completed. */
+async function completion(what: string, done: () => number | undefined): Promise<number> {
+  const deadline = performance.now() + 30_000;
+  for (;;) {
+    const at = done();
+    if (at !== undefined) return at;
+    if (performance.now() > deadline) throw new Error(`${what} never completed`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 async function runOnce(mode: BenchMode): Promise<RunResult> {
@@ -139,14 +185,20 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
     return {
       ms: t1 - t0,
       longTaskMs: lt.ms,
+      maxTaskMs: lt.max,
       longTasks: lt.count,
       bytes: JSON.stringify(events).length,
       events: events.length,
     };
   };
 
+  /** A snapshot phase is done when its FullSnapshot (emitted with its Meta) arrived; sliced, that is a later task. */
+  const snapshotDone = (from: number) => () =>
+    completion('the snapshot', () => stamped.slice(from).find((s) => s.event.type === 2)?.at);
+
   let stop: (() => void) | undefined;
   let provider: ReturnType<typeof createReplayCaptureProvider> | undefined;
+  const startFrom = stamped.length;
   const start = await phase(() => {
     if (mode === 'raw') {
       stop = record({
@@ -158,6 +210,7 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
       provider = createReplayCaptureProvider({
         record: record as never,
         masking,
+        ...(mode === 'baseline' ? { performance: false as const } : {}),
         onError: (error) => {
           errors.push(String(error));
         },
@@ -167,12 +220,13 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
       } as never);
       provider.start({} as never);
     }
-  });
+  }, snapshotDone(startFrom));
   await settle();
 
   const takeFullSnapshot = (record as unknown as { takeFullSnapshot(checkout?: boolean): void })
     .takeFullSnapshot;
-  const checkout = await phase(() => takeFullSnapshot(true));
+  const checkoutFrom = stamped.length;
+  const checkout = await phase(() => takeFullSnapshot(true), snapshotDone(checkoutFrom));
   await settle();
 
   // Empty the table first (not measured), so the measured batch is purely additions.
@@ -195,23 +249,35 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
       appendMs = appendEnd - a0;
     },
     async () => {
-      // The MutationObserver callback runs as a microtask after this task; the batch is done when its event
-      // has been emitted. Wait for it (bounded), then take the time it returned.
-      const deadline = performance.now() + 30_000;
-      while (!stamped.some((s) => s.at >= appendEnd && mutationAdds(s.event) > 0)) {
-        if (performance.now() > deadline) throw new Error('the mutation batch was never emitted');
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      // The MutationObserver callback runs as a microtask after this task; the batch is done when every row has been
+      // emitted: in one mutation, in sliced parts, or in the checkout that replaced a storm. Wait for it (bounded), then
+      // take the time of the last event that carried it.
+      const rows = (s: Stamped) => addedRowCount(s.event) + snapshotRowCount(s.event);
+      await completion('the mutation batch', () =>
+        stamped.filter((s) => s.at >= appendEnd).reduce((n, s) => n + rows(s), 0) >= rowCount
+          ? 0
+          : undefined,
+      );
       await settle();
       return Math.max(
-        ...stamped.filter((s) => s.at >= appendEnd && eventSource(s.event) === 0).map((s) => s.at),
+        ...stamped
+          .filter(
+            (s) =>
+              s.at >= appendEnd &&
+              (eventSource(s.event) === 0 || s.event.type === 2 || s.event.type === 4),
+          )
+          .map((s) => s.at),
       );
     },
   );
   // The phase window began just before the append; the recorder's work starts when the append returned.
   mutation.ms -= appendMs;
   const after = stamped.filter((s) => s.at >= appendEnd);
-  const addedRows = after.reduce((sum, s) => sum + addedRowCount(s.event), 0);
+  const addedRows = after.reduce(
+    (sum, s) => sum + addedRowCount(s.event) + snapshotRowCount(s.event),
+    0,
+  );
+  const stormed = after.some((s) => s.event.type === 2);
   const addedNodes = after.reduce((sum, s) => sum + mutationAdds(s.event), 0);
 
   if (mode === 'raw') stop?.();
@@ -224,7 +290,7 @@ async function runOnce(mode: BenchMode): Promise<RunResult> {
     elements,
     start,
     checkout,
-    mutation: { ...mutation, appendMs, addedRows, addedNodes },
+    mutation: { ...mutation, appendMs, addedRows, addedNodes, stormed },
     errors,
     leaked: all.includes(SECRET_MARKER),
     controlSeen: all.includes(CONTROL_TEXT),

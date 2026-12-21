@@ -1,7 +1,7 @@
 {
   "name": "@bugsee/rrweb-record",
   "version": "2.4.0",
-  "description": "Prebuilt, record-only rrweb bundle (Bugsee hardened) for @bugsee/rrweb. Built from bugsee-port-2.4.0 (upstream rrweb 2.4.0).",
+  "description": "Prebuilt, record-only rrweb bundle (Bugsee hardened) for @bugsee/rrweb. Built from bugsee/rrweb main (upstream rrweb 2.4.0 + the Bugsee line, P1-P29).",
   "license": "MIT",
   "type": "module",
   "main": "./record.js",

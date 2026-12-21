@@ -110,9 +110,46 @@ const detail = (over: Partial<InteractionDetailLike> = {}): InteractionDetailLik
   ...(over.component !== undefined ? { component: over.component } : {}),
   duration: over.duration ?? 50,
   interactionId: over.interactionId ?? 1,
+  ...(over.startTime !== undefined ? { startTime: over.startTime } : {}),
+  ...(over.endTime !== undefined ? { endTime: over.endTime } : {}),
+  ...(over.processingStart !== undefined ? { processingStart: over.processingStart } : {}),
+  ...(over.processingEnd !== undefined ? { processingEnd: over.processingEnd } : {}),
 });
 
 describe('collectInteractions', () => {
+  it('stamps the input delay / processing / presentation split when the timings are present', () => {
+    const source = intSource();
+    const { api, started } = fakeApi();
+    collectInteractions({ source, api, env: fakeEnv().env, timer: fakeTimer().timer });
+    source.emit(
+      'interact',
+      detail({
+        duration: 120,
+        startTime: 100,
+        processingStart: 110,
+        processingEnd: 190,
+        endTime: 220,
+      }),
+    );
+    const set = started[0]?.setAttribute;
+    expect(set).toHaveBeenCalledWith('ui.interaction_input_delay_ms', 10);
+    expect(set).toHaveBeenCalledWith('ui.interaction_processing_duration_ms', 80);
+    expect(set).toHaveBeenCalledWith('ui.interaction_presentation_delay_ms', 30);
+  });
+
+  it('stamps no split attributes when the timings are missing', () => {
+    const source = intSource();
+    const { api, started } = fakeApi();
+    collectInteractions({ source, api, env: fakeEnv().env, timer: fakeTimer().timer });
+    source.emit('interact', detail({ duration: 120 }));
+    const keys = (
+      started[0]?.setAttribute as unknown as { mock: { calls: unknown[][] } }
+    ).mock.calls.map((c) => c[0]);
+    for (const part of ['input_delay', 'processing_duration', 'presentation_delay']) {
+      expect(keys.some((k) => String(k).includes(part))).toBe(false);
+    }
+  });
+
   it('opens a `ui.interaction` transaction per interaction, named + stamped (type, target, duration)', () => {
     const source = intSource();
     const { api, started } = fakeApi();

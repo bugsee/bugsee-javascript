@@ -416,7 +416,10 @@ export {
 export { createRingBuffer, type RingBuffer } from './ring-buffer';
 export { screenTrackerFor } from './screen-state';
 export {
+  BUGSEE_BLOCK_SELECTOR,
+  BUGSEE_MASK_SELECTOR,
   isSensitiveInput,
+  RRWEB_MARKER_SELECTOR,
   SENSITIVE_INPUT_MATCHERS,
   SENSITIVE_INPUT_SELECTOR,
 } from './sensitive-input';

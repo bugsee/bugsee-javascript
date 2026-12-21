@@ -6,6 +6,8 @@ import {
   collectNavigationTiming,
   collectPageLoadVitals,
   collectResourceTiming,
+  stampClsAttribution,
+  stampLcpAttribution,
 } from './page-load';
 import type { RecordChildSpanOptions } from './span';
 import { createTransactionStore } from './transaction-store';
@@ -36,7 +38,10 @@ function fakeObservers() {
     observe(o: { type: string; durationThreshold?: number }) {
       this.observed = o;
     }
-    disconnect() {}
+    disconnected = false;
+    disconnect() {
+      this.disconnected = true;
+    }
     takeRecords(): PerformanceEntryLike[] {
       return [];
     }
@@ -52,7 +57,7 @@ function fakeObservers() {
           (threshold === undefined || i.observed?.durationThreshold === threshold),
       )
       ?.emit(entries);
-  return { Ctor: FakePO as never, emit };
+  return { Ctor: FakePO as never, emit, instances };
 }
 
 function fakeTarget(extra: Record<string, unknown> = {}) {
@@ -123,7 +128,16 @@ describe('collectPageLoadVitals', () => {
     ]);
     emit(
       'event',
-      [entry({ entryType: 'event', startTime: 0, duration: 90, interactionId: 1 })],
+      [
+        entry({
+          entryType: 'event',
+          startTime: 0,
+          duration: 90,
+          interactionId: 1,
+          processingStart: 10,
+          processingEnd: 70,
+        }),
+      ],
       40,
     );
     expect(store.size()).toBe(0); // nothing buffered until the page is hidden
@@ -141,6 +155,9 @@ describe('collectPageLoadVitals', () => {
       'web_vital.cls.value': 0.05,
       'web_vital.inp.value': 90,
       'web_vital.inp.rating': 'good',
+      'web_vital.inp.input_delay': 10,
+      'web_vital.inp.processing_duration': 60,
+      'web_vital.inp.presentation_delay': 20,
       // navigation-timing breakdown collected at finalize
       'nav.dns_ms': 20,
       'nav.connect_ms': 50,
@@ -150,6 +167,312 @@ describe('collectPageLoadVitals', () => {
       'nav.dom_interactive_ms': 500,
       'nav.load_ms': 800,
     });
+  });
+
+  describe('LCP / CLS attribution attributes', () => {
+    const pageload = (
+      lcp: Record<string, unknown> | undefined,
+      shiftEntry: Record<string, unknown> | undefined,
+      resources: PerformanceEntryLike[] = [],
+    ) => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: (type: string) =>
+            type === 'navigation'
+              ? [entry({ entryType: 'navigation', responseStart: 200.4 })]
+              : type === 'resource'
+                ? resources
+                : [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+        describeNode: (n) => (n as { l: string }).l,
+        isNodeMasked: () => false,
+      };
+      const store = createTransactionStore();
+      collectPageLoadVitals(env, createPerformanceController({ clock, store }), { name: '/' });
+      if (lcp)
+        emit('largest-contentful-paint', [
+          entry({ entryType: 'largest-contentful-paint', ...lcp }),
+        ]);
+      if (shiftEntry)
+        emit('layout-shift', [
+          entry({ entryType: 'layout-shift', hadRecentInput: false, ...shiftEntry }),
+        ]);
+      win.emit('pagehide');
+      return store.drain()[0]?.attributes;
+    };
+
+    it('stamps the LCP element, sanitized url, size and the four rounded sub-parts', () => {
+      const attrs = pageload(
+        {
+          startTime: 1000.6,
+          element: { l: 'img#hero' },
+          url: 'https://c.example/hero.jpg',
+          size: 5000,
+        },
+        undefined,
+        [entry({ name: 'https://c.example/hero.jpg', startTime: 350.2, responseEnd: 800.2 })],
+      );
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.element': 'img#hero',
+        'web_vital.lcp.url': 'https://c.example/hero.jpg',
+        'web_vital.lcp.size': 5000,
+        'web_vital.lcp.ttfb_ms': 200,
+        'web_vital.lcp.resource_load_delay_ms': 150,
+        'web_vital.lcp.resource_load_time_ms': 450,
+        'web_vital.lcp.render_delay_ms': 200,
+      });
+    });
+
+    it('a text LCP stamps only what exists (no element/url/size), but still the sub-parts', () => {
+      const attrs = pageload({ startTime: 900 }, undefined);
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.element'],
+      ).toBeUndefined();
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.url']).toBeUndefined();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.size'],
+      ).toBeUndefined();
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.ttfb_ms': 200,
+        'web_vital.lcp.resource_load_delay_ms': 0,
+        'web_vital.lcp.resource_load_time_ms': 0,
+        'web_vital.lcp.render_delay_ms': 700,
+      });
+    });
+
+    it('stamps the largest CLS shift (value, rounded time, shifted nodes) and omits empty sources', () => {
+      const withNodes = pageload(undefined, {
+        startTime: 12.6,
+        value: 0.3,
+        sources: [{ node: { l: 'div.ad' } }],
+      });
+      expect(withNodes).toMatchObject({
+        'web_vital.cls.largest_shift_value': 0.3,
+        'web_vital.cls.largest_shift_time_ms': 13,
+        'web_vital.cls.largest_shift_sources': ['div.ad'],
+      });
+      const noSources = pageload(undefined, { startTime: 1, value: 0.3 });
+      expect(noSources).toMatchObject({ 'web_vital.cls.largest_shift_value': 0.3 });
+      expect(
+        (noSources as Record<string, unknown> | undefined)?.['web_vital.cls.largest_shift_sources'],
+      ).toBeUndefined();
+    });
+
+    it('a later report clears what an earlier candidate stamped (LCP and CLS)', () => {
+      const attrs: Record<string, unknown> = {};
+      const span = {
+        setAttribute: (k: string, v: unknown) => {
+          attrs[k] = v;
+          return span;
+        },
+      };
+      stampLcpAttribution(span as never, {
+        element: 'img#hero',
+        url: 'https://x/hero.jpg',
+        size: 9,
+        timeToFirstByte: 1.4,
+        resourceLoadDelay: 2,
+        resourceLoadDuration: 3,
+        elementRenderDelay: 4,
+      });
+      expect(attrs['web_vital.lcp.url']).toBe('https://x/hero.jpg');
+      stampLcpAttribution(span as never, { size: 5 }); // a text candidate
+      expect(attrs['web_vital.lcp.size']).toBe(5);
+      for (const k of [
+        'element',
+        'url',
+        'ttfb_ms',
+        'resource_load_delay_ms',
+        'resource_load_time_ms',
+        'render_delay_ms',
+      ]) {
+        expect(attrs[`web_vital.lcp.${k}`], k).toBeUndefined();
+      }
+      stampClsAttribution(span as never, {
+        largestShiftValue: 0.3,
+        largestShiftTime: 1,
+        largestShiftSources: ['div.ad'],
+      });
+      expect(attrs['web_vital.cls.largest_shift_sources']).toEqual(['div.ad']);
+      stampClsAttribution(span as never, {
+        largestShiftValue: 0.4,
+        largestShiftTime: 2,
+        largestShiftSources: [],
+      });
+      expect(attrs['web_vital.cls.largest_shift_value']).toBe(0.4);
+      expect(attrs['web_vital.cls.largest_shift_sources']).toBeUndefined();
+    });
+
+    it('stamps no CLS attribution on a shift-free page', () => {
+      expect(pageload(undefined, undefined)).not.toHaveProperty(
+        'web_vital.cls.largest_shift_value',
+      );
+    });
+  });
+
+  it('records the app User Timing as pageload spans only when userTiming is set, and stops at finalize', () => {
+    const run = (userTiming?: { includeDetail?: boolean } | false) => {
+      const { Ctor, emit, instances } = fakeObservers();
+      (Ctor as unknown as { supportedEntryTypes: string[] }).supportedEntryTypes.push(
+        'mark',
+        'measure',
+      );
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          timeOrigin: 5000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store });
+      collectPageLoadVitals(env, api, {
+        name: '/p',
+        ...(userTiming !== undefined ? { userTiming } : {}),
+      });
+      emit('mark', [entry({ name: 'app-ready', entryType: 'mark', startTime: 10, detail: 'd' })]);
+      win.emit('pagehide');
+      const po = instances.filter((i) => i.observed?.type === 'mark');
+      if (userTiming) expect(po.every((i) => i.disconnected)).toBe(true); // stopped at finalize
+      return store.drain()[0]?.spans ?? [];
+    };
+    const on = run({ includeDetail: true });
+    expect(on.map((x) => [x.operation, x.description, x.attributes])).toEqual([
+      ['user_timing.mark', 'app-ready', { 'user_timing.detail': 'd' }],
+    ]);
+    expect(run()).toEqual([]);
+    expect(run(false)).toEqual([]);
+  });
+
+  it('omits the INP sub-part attributes when the entry has no processing timestamps', () => {
+    const { Ctor, emit } = fakeObservers();
+    const win = fakeTarget();
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: fakeTarget({ visibilityState: 'visible' }) as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+    collectPageLoadVitals(env, api, { name: '/p' });
+    emit(
+      'event',
+      [entry({ entryType: 'event', startTime: 0, duration: 90, interactionId: 1 })],
+      40,
+    );
+    win.emit('pagehide');
+    const attrs = store.drain()[0]?.attributes ?? {};
+    expect(attrs['web_vital.inp.value']).toBe(90);
+    for (const part of ['input_delay', 'processing_duration', 'presentation_delay']) {
+      expect(attrs[`web_vital.inp.${part}`]).toBeUndefined();
+    }
+  });
+
+  it('INP sub-parts aggregate ALL entries of the winning interaction (pointerdown + click)', () => {
+    const { Ctor, emit } = fakeObservers();
+    const win = fakeTarget();
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: fakeTarget({ visibilityState: 'visible' }) as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+    collectPageLoadVitals(env, api, { name: '/p' });
+    emit(
+      'event',
+      [
+        entry({
+          entryType: 'event',
+          startTime: 100,
+          duration: 150,
+          interactionId: 1,
+          processingStart: 110,
+          processingEnd: 120,
+        }),
+        entry({
+          entryType: 'event',
+          startTime: 140,
+          duration: 110,
+          interactionId: 1,
+          processingStart: 150,
+          processingEnd: 230,
+        }),
+      ],
+      40,
+    );
+    win.emit('pagehide');
+    const attrs = store.drain()[0]?.attributes ?? {};
+    expect(attrs['web_vital.inp.input_delay']).toBe(10);
+    expect(attrs['web_vital.inp.processing_duration']).toBe(120);
+    expect(attrs['web_vital.inp.presentation_delay']).toBe(20);
+  });
+
+  it('a later INP report without processing timestamps clears the earlier split (no stale attributes)', () => {
+    const { Ctor, emit } = fakeObservers();
+    const win = fakeTarget();
+    const env: WebVitalsEnv = {
+      PerformanceObserver: Ctor,
+      performance: { now: () => 100_000, interactionCount: 1, getEntriesByType: () => [] } as never,
+      queueMicrotask: (cb) => cb(),
+      document: fakeTarget({ visibilityState: 'visible' }) as never,
+      window: win as never,
+    };
+    const store = createTransactionStore();
+    const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+    let txn: { getAttributes(): Record<string, unknown> } | undefined;
+    const start = api.startTransaction.bind(api);
+    api.startTransaction = ((o: never) => {
+      const t = start(o);
+      txn = t;
+      return t;
+    }) as never;
+    collectPageLoadVitals(env, api, { name: '/p' });
+    emit(
+      'event',
+      [
+        entry({
+          entryType: 'event',
+          startTime: 0,
+          duration: 90,
+          interactionId: 1,
+          processingStart: 10,
+          processingEnd: 70,
+        }),
+      ],
+      40,
+    );
+    win.emit('pagehide'); // first report: INP 90 with its split
+    expect(txn?.getAttributes()['web_vital.inp.input_delay']).toBe(10);
+    emit(
+      'event',
+      [entry({ entryType: 'event', startTime: 500, duration: 300, interactionId: 2 })],
+      40,
+    );
+    win.emit('pagehide'); // second report: a worse interaction with NO timestamps
+    const attrs = txn?.getAttributes() ?? {};
+    expect(attrs['web_vital.inp.value']).toBe(300);
+    expect(attrs['web_vital.inp.input_delay']).toBeUndefined();
+    expect(attrs['web_vital.inp.processing_duration']).toBeUndefined();
+    expect(attrs['web_vital.inp.presentation_delay']).toBeUndefined();
   });
 
   it('navigation timing: emits nav.<phase>_ms durations + milestones, skipping zero/missing phases', () => {

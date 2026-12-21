@@ -16,7 +16,7 @@ import { bindAll, ElectronStageTracker, type EmitterSource } from './stage-track
 // the same for `getCurrentThermalState()` (a string Electron documents for macOS; elsewhere the method answers
 // 'unknown' or is absent). The tracker only NORMALISES: a thermal state that is not one of Electron's four named states is
 // 'unknown' (never passed through) and a speed limit that is not a finite 0-100 number is dropped. WHICH wire value a state
-// becomes is the producer's business (packages/electron/src/thermal-state-wire.ts), not this tracker's.
+// becomes is the producer's business (packages/protocol/src/thermal-state.ts, shared with the browser's Compute Pressure source), not this tracker's.
 // PLATFORM DEPENDENT: per Electron's typings `on-ac` is documented for macOS and Windows and `on-battery` for macOS
 // only, so on Linux (and `on-battery` on Windows) the event may simply never fire; `lock-screen`/`unlock-screen` are
 // macOS/Windows. Absence of an event is never evidence of a state: read `current('powerSource')` for the live value.

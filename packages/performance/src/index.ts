@@ -87,6 +87,7 @@ export {
   createTransaction,
   defaultSpanId,
   defaultTraceId,
+  type RecordedChildSpan,
   type Span,
   type SpanStatus,
   type SpanWire,
@@ -101,10 +102,17 @@ export {
   type TransactionStore,
   type TransactionStoreOptions,
 } from './transaction-store';
+export {
+  MAX_USER_TIMING_SPANS,
+  SDK_USER_TIMING_PREFIX,
+  type UserTimingOptions,
+} from './user-timing';
+export type { ClsAttribution } from './web-vitals/cls';
 export { onCLS } from './web-vitals/cls';
 export { realWebVitalsEnv, type WebVitalsEnv } from './web-vitals/env';
 export { onFCP } from './web-vitals/fcp';
 export { type INPReportOptions, onINP } from './web-vitals/inp';
+export type { LcpAttribution } from './web-vitals/lcp';
 export { onLCP } from './web-vitals/lcp';
 export type {
   Metric,

@@ -189,7 +189,7 @@ async function launchRendererOnce(
       restartReplay = restart;
     },
     // Main writes the `displays` trace (the full list), the `capture` trace (blackout is session-wide, and pixel video is
-    // main's) and its own V8 heap as `ram_js_heap_*`; a renderer must not write a second one into the same session.
+    // main's), `thermal_state` (macOS) and its own V8 heap as `ram_js_heap_*`; a renderer must not write a second one into the same session.
     // After the caller's options: it is not the caller's to switch back on.
     hostOwnedTraces: hostOwned,
     // AFTER the caller's options, deliberately — see above.
@@ -299,7 +299,7 @@ async function launchRendererOnce(
       // main's declaration of the trace names it owns (the session reply carries it): applied before the hold opens
       onHostOwned: (names: readonly string[]): void => {
         if (live()) {
-          // main's declaration REPLACES the heap part, but a renderer never writes displays/capture, whatever main declares
+          // main's declaration REPLACES the heap part, but a renderer never writes displays/capture/thermal_state, whatever main declares
           hostOwned.setLayer('host', [...ELECTRON_RENDERER_NEVER_WRITES, ...names]);
         }
       },

@@ -175,6 +175,115 @@ describe('bugsee umbrella launch', () => {
     expect(client.ext('performance').getActiveSpan()).toBeDefined(); // the pageload transaction is active
   });
 
+  it("names the LCP element on the pageload transaction through the browser's MASKED describer", async () => {
+    let deliver: ((list: { getEntries: () => unknown[] }) => void) | undefined;
+    class PO {
+      constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+        this.cb = cb;
+      }
+      cb: (list: { getEntries: () => unknown[] }) => void;
+      observe(o: { type: string }): void {
+        if (o.type === 'largest-contentful-paint') deliver = this.cb;
+      }
+      disconnect(): void {}
+      takeRecords(): unknown[] {
+        return [];
+      }
+    }
+    (PO as unknown as { supportedEntryTypes: string[] }).supportedEntryTypes = [
+      'largest-contentful-paint',
+    ];
+    vi.stubGlobal('PerformanceObserver', PO);
+    const hide: (() => void)[] = [];
+    vi.stubGlobal('window', {
+      addEventListener: (t: string, l: () => void) => {
+        if (t === 'pagehide') hide.push(l);
+      },
+    });
+    vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {} });
+    const client = await track(await launch('tok', base({ carrier: {} })));
+    const txn = client.ext('performance').getActiveSpan() as Transaction;
+    const password = {
+      tagName: 'IMG',
+      id: 'user-4711-avatar',
+      getAttribute: (n: string) => (n === 'class' ? 'bugsee-block' : null),
+      closest: (selector: string) => (selector.includes('.bugsee-block') ? {} : null),
+    };
+    deliver?.({
+      getEntries: () => [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 5,
+          duration: 0,
+          element: password,
+          size: 3,
+          url: 'https://x/files/jane-doe/id-card.png',
+        },
+      ],
+    });
+    await Promise.resolve(); // the observer defers its callback via queueMicrotask
+    for (const l of hide) l();
+    expect(txn.getAttributes()).toMatchObject({
+      'web_vital.lcp.element': 'img', // masked (replay block marker): the tag only, never id/class
+      'web_vital.lcp.size': 3,
+    });
+    expect(
+      (txn.getAttributes() as Record<string, unknown> | undefined)?.['web_vital.lcp.url'],
+    ).toBeUndefined(); // masked element: no url
+  });
+
+  it('reports the LCP image url for an UNMASKED element through the umbrella wiring', async () => {
+    let deliver: ((list: { getEntries: () => unknown[] }) => void) | undefined;
+    class PO {
+      constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+        this.cb = cb;
+      }
+      cb: (list: { getEntries: () => unknown[] }) => void;
+      observe(o: { type: string }): void {
+        if (o.type === 'largest-contentful-paint') deliver = this.cb;
+      }
+      disconnect(): void {}
+      takeRecords(): unknown[] {
+        return [];
+      }
+    }
+    (PO as unknown as { supportedEntryTypes: string[] }).supportedEntryTypes = [
+      'largest-contentful-paint',
+    ];
+    vi.stubGlobal('PerformanceObserver', PO);
+    const hide: (() => void)[] = [];
+    vi.stubGlobal('window', {
+      addEventListener: (t: string, l: () => void) => {
+        if (t === 'pagehide') hide.push(l);
+      },
+    });
+    vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {} });
+    const client = await track(await launch('tok', base({ carrier: {} })));
+    const txn = client.ext('performance').getActiveSpan() as Transaction;
+    const hero = { tagName: 'IMG', id: 'hero', closest: () => null };
+    deliver?.({
+      getEntries: () => [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 5,
+          duration: 0,
+          element: hero,
+          size: 3,
+          url: 'https://x/files/jane-doe/id-card.png',
+        },
+      ],
+    });
+    await Promise.resolve(); // the observer defers its callback via queueMicrotask
+    for (const l of hide) l();
+    expect(txn.getAttributes()).toMatchObject({
+      'web_vital.lcp.element': 'img#hero',
+      'web_vital.lcp.url': 'https://x/files/jane-doe/id-card.png',
+      'web_vital.lcp.size': 3,
+    });
+  });
+
   it('exposes startTransaction / startSpan / getActiveSpan straight on the launched client', async () => {
     const client = await track(await launch('tok', base({ carrier: {} })));
     const txn = client.startTransaction('Checkout', 'ui.load', { cart: 2 });
@@ -509,6 +618,49 @@ describe('bugsee umbrella launch', () => {
     expect((client.ext('performance').getActiveSpan() as Transaction).getOperation()).toBe(
       'ui.interaction',
     );
+  });
+
+  describe('User Timing spans', () => {
+    const run = async (opts: Record<string, unknown>) => {
+      const cbs: Array<(l: { getEntries: () => unknown[] }) => void> = [];
+      class PO {
+        static supportedEntryTypes = ['mark'];
+        constructor(readonly cb: (l: { getEntries: () => unknown[] }) => void) {}
+        observe(o: { type: string }) {
+          if (o.type === 'mark') cbs.push(this.cb);
+        }
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      }
+      vi.stubGlobal('PerformanceObserver', PO);
+      vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+      const client = await track(await launch('tok', base({ carrier: {}, ...opts })));
+      for (const cb of cbs) {
+        cb({
+          getEntries: () => [
+            { name: 'ready', entryType: 'mark', startTime: 1, duration: 0, detail: { a: 1 } },
+          ],
+        });
+      }
+      await Promise.resolve();
+      const wire = serializeTransaction(client.ext('performance').getActiveSpan() as Transaction);
+      return wire.spans.filter((x) => x.operation === 'user_timing.mark');
+    };
+
+    it('is on by default and strips detail', async () => {
+      const spans = await run({});
+      expect(spans.map((x) => x.description)).toEqual(['ready']);
+      expect(spans[0]?.attributes).not.toHaveProperty('user_timing.detail');
+    });
+    it('uploads detail only with userTimingDetail: true', async () => {
+      const spans = await run({ userTimingDetail: true });
+      expect(spans[0]?.attributes).toMatchObject({ 'user_timing.detail': { a: 1 } });
+    });
+    it('is off with traceUserTiming: false', async () => {
+      expect(await run({ traceUserTiming: false })).toEqual([]);
+    });
   });
 
   it('does NOT wire interactions when traceInteractions is false', async () => {

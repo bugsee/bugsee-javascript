@@ -31,6 +31,17 @@ export {
 } from '@bugsee/trackers/browser';
 export { COMPONENT_ATTRIBUTE, componentNameFromElement } from './component-name';
 export {
+  type CspViolationDeduper,
+  type CspViolationDetail,
+  type CspViolationEnv,
+  type CspViolationSource,
+  createCspViolationDeduper,
+  createCspViolationProvider,
+  createCspViolationSource,
+  cspViolationBreadcrumb,
+  cspViolationKey,
+} from './csp-violation-source';
+export {
   createUnhandledRejectionProvider,
   createWindowErrorProvider,
   type WindowEvents,
@@ -65,9 +76,11 @@ export {
 } from './input-source';
 export {
   createBrowserInteractionSource,
+  describeNodeLabel,
   type InteractionDetail,
   type InteractionEnv,
   type InteractionSource,
+  isMaskedTarget,
 } from './interaction-source';
 export {
   type Bugsee,
@@ -87,6 +100,17 @@ export {
   readMetaTraceContinuation,
 } from './meta-trace';
 export {
+  createNavigationApiProvider,
+  createNavigationApiSource,
+  type NavigationActivationDetail,
+  type NavigationApiEnv,
+  type NavigationApiSource,
+  type NavigationErrorDetail,
+  navigationActivationBreadcrumb,
+  navigationApiSourceFor,
+  navigationErrorBreadcrumb,
+} from './navigation-api-source';
+export {
   createBrowserNavigationSource,
   type NavigationDetail,
   type NavigationEnv,
@@ -99,6 +123,15 @@ export {
   type ReportDialogOptions,
   type ReportDialogStrings,
 } from './report-dialog';
+export {
+  type BrowserReportDetail,
+  type BrowserReportEnv,
+  type BrowserReportSource,
+  browserReportBreadcrumb,
+  browserReportKey,
+  createBrowserReportProvider,
+  createBrowserReportSource,
+} from './reporting-observer-source';
 export { respectingNetworkFilter } from './respecting-network-filter';
 export { parseStack } from './stack';
 export { createBrowserFrameEnricher } from './stackless-error-context';

@@ -6,6 +6,7 @@ import { collectInteractions, type InteractionSource } from './interactions';
 import { collectNavigations, type NavigationSource } from './navigations';
 import { collectPageLoadVitals } from './page-load';
 import { createPerformanceUploader } from './performance-uploader';
+import { createResourceServerTiming } from './resource-server-timing';
 import { createRateSampler } from './sampling';
 import type { TransactionWire } from './span';
 import { realWebVitalsEnv, type WebVitalsEnv } from './web-vitals/env';
@@ -34,6 +35,8 @@ export interface WirePerformanceOptions {
   pageload?: boolean;
   /** Continue a server-injected trace on the pageload (the `<meta name="traceparent">` continuation). */
   pageloadContinuation?: { traceId: string; parentSpanId?: string; sampled?: boolean };
+  /** Capture the app's User Timing marks/measures as pageload spans. Default off here (the umbrella opts in). */
+  userTiming?: { includeDetail?: boolean };
   appVersion?: string;
   appBuild?: string;
   /** Stamped as `device_id` on every transaction and span unless the caller already set one. */
@@ -49,6 +52,11 @@ export interface WirePerformanceOptions {
   interactionSource?: InteractionSource;
   /** Web-vitals env override (tests). Default the real globals. */
   env?: WebVitalsEnv;
+  /** Masked, selector-like label for a DOM node (the browser's shared sensitive-field describer). Enables
+   *  LCP-element / CLS-shifted-node attribution; omitted → those vitals carry no element names. */
+  describeNode?: (node: unknown) => string | undefined;
+  /** Whether a node is masked (same definition); the LCP image URL is reported only for an unmasked element. */
+  isNodeMasked?: (node: unknown) => boolean;
   onError?: (error: unknown) => void;
   /**
    * Where the controller's active transaction lives. Default the process-wide single slot. A server
@@ -94,19 +102,36 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
   // The browser pageload transaction + web-vitals (default). Node opts out (`pageload: false`) — it has
   // no pageload/hidden lifecycle and records a startup transaction of its own instead.
   if (options.pageload !== false) {
-    collectPageLoadVitals(options.env ?? realWebVitalsEnv(), api, {
-      name: options.pageName,
-      ...(options.pageloadContinuation !== undefined
-        ? { continuation: options.pageloadContinuation }
-        : {}),
-    });
+    const vitalsEnv = options.env ?? realWebVitalsEnv();
+    collectPageLoadVitals(
+      {
+        ...vitalsEnv,
+        ...(options.describeNode !== undefined ? { describeNode: options.describeNode } : {}),
+        ...(options.isNodeMasked !== undefined ? { isNodeMasked: options.isNodeMasked } : {}),
+      },
+      api,
+      {
+        name: options.pageName,
+        ...(options.pageloadContinuation !== undefined
+          ? { continuation: options.pageloadContinuation }
+          : {}),
+        ...(options.userTiming !== undefined ? { userTiming: options.userTiming } : {}),
+      },
+    );
   }
 
   let offHttp: (() => void) | undefined;
   if (options.networkSource !== undefined) {
+    // Cross-origin backend span id via Resource Timing serverTiming: browser only (the same `pageload`
+    // switch that gates the other Performance-API collectors; Node has no cross-origin header redaction).
+    const resourceServerTiming =
+      options.pageload !== false
+        ? createResourceServerTiming(options.env ?? realWebVitalsEnv(), {})
+        : undefined;
     offHttp = collectHttpSpans({
       source: options.networkSource,
       getActiveSpan: () => api.getActiveSpan(),
+      ...(resourceServerTiming !== undefined ? { resourceServerTiming } : {}),
     });
   }
 

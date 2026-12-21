@@ -276,6 +276,125 @@ describe('wirePerformance', () => {
     expect(httpSpan?.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
   });
 
+  describe('cross-origin serverTiming (Resource Timing)', () => {
+    const ORIGIN = 5_000_000;
+    function resourceEnv() {
+      const observers: Array<{
+        type?: string;
+        disconnected: boolean;
+        emit: (e: unknown[]) => void;
+      }> = [];
+      class PO {
+        static supportedEntryTypes = ['resource'];
+        o = {
+          type: undefined as string | undefined,
+          disconnected: false,
+          emit: (_e: unknown[]) => {},
+        };
+        constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+          this.o.emit = (e) => cb({ getEntries: () => e });
+          observers.push(this.o);
+        }
+        observe(opts: { type: string }) {
+          this.o.type = opts.type;
+        }
+        disconnect() {
+          this.o.disconnected = true;
+        }
+        takeRecords() {
+          return [];
+        }
+      }
+      const env = {
+        PerformanceObserver: PO,
+        performance: { now: () => 5, timeOrigin: ORIGIN, getEntriesByType: () => [] },
+        queueMicrotask: (cb: () => void) => cb(),
+      } as unknown as WebVitalsEnv;
+      return { env, resource: () => observers.find((o) => o.type === 'resource') };
+    }
+    const entry = {
+      name: 'https://api.other.example/items',
+      entryType: 'resource',
+      initiatorType: 'fetch',
+      startTime: 8, // performance.now() is 5 at the call
+      duration: 20,
+      serverTiming: [
+        {
+          name: 'traceparent',
+          description: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+        },
+      ],
+    };
+
+    it('stamps the backend span id from the later-published entry on a cross-origin fetch span', () => {
+      const { client, perf } = fakeClient();
+      const { source, emit } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      wirePerformance(base({ client, networkSource: source, env }));
+      const T = Date.now();
+      emit('before', netEvent({ id: 'r1', timestamp: T, url: 'https://api.other.example/items' }));
+      emit('complete', netEvent({ id: 'r1', timestamp: T + 40, status: 200 }));
+      const spans = () =>
+        serializeTransaction(perf()?.getActiveSpan() as Transaction).spans.filter(
+          (s) => s.operation === 'http.client',
+        );
+      expect(spans()[0]?.attributes).not.toHaveProperty('bugsee.server_span_id');
+      resource()?.emit([entry]); // the entry shows up after the body finished
+      expect(spans()[0]?.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
+    });
+
+    it('uses the real globals when no env is injected (production path)', () => {
+      const created: Array<{ type?: string; disconnected: boolean }> = [];
+      class PO {
+        static supportedEntryTypes = ['resource'];
+        o: { type?: string; disconnected: boolean } = { disconnected: false };
+        constructor() {
+          created.push(this.o);
+        }
+        observe(opts: { type: string }) {
+          this.o.type = opts.type;
+        }
+        disconnect() {
+          this.o.disconnected = true;
+        }
+        takeRecords() {
+          return [];
+        }
+      }
+      vi.stubGlobal('PerformanceObserver', PO);
+      try {
+        const { client } = fakeClient();
+        const { source } = fakeNetworkSource();
+        const { env: _unused, ...noEnv } = base({ client, networkSource: source });
+        const stop = wirePerformance(noEnv);
+        const resource = created.find((o) => o.type === 'resource');
+        expect(resource).toBeDefined();
+        stop?.stop();
+        expect(resource?.disconnected).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('does not install the resource observer for a non-browser launch (pageload:false)', () => {
+      const { client } = fakeClient();
+      const { source } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      wirePerformance(base({ client, networkSource: source, env, pageload: false }));
+      expect(resource()).toBeUndefined();
+    });
+
+    it('disconnects the resource observer on stop', () => {
+      const { client } = fakeClient();
+      const { source } = fakeNetworkSource();
+      const { env, resource } = resourceEnv();
+      const stop = wirePerformance(base({ client, networkSource: source, env }));
+      expect(resource()?.disconnected).toBe(false);
+      stop?.stop();
+      expect(resource()?.disconnected).toBe(true);
+    });
+  });
+
   it('opens a `navigation` transaction from the navigation source, stamped + idle-managed (F1c)', () => {
     vi.useFakeTimers();
     try {
@@ -379,6 +498,39 @@ describe('wirePerformance', () => {
     expect(serializeTransaction(active).parentSpanId).toBe('b7ad6b7169203331'); // pageload is a child of the server span
   });
 
+  it('threads userTiming to the pageload collector: spans only when set', () => {
+    const run = (userTiming?: { includeDetail?: boolean }) => {
+      const { client, perf } = fakeClient();
+      let cb: ((l: { getEntries(): unknown[] }) => void) | undefined;
+      class PO {
+        static supportedEntryTypes = ['mark'];
+        constructor(c: (l: { getEntries(): unknown[] }) => void) {
+          cb = c;
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      }
+      wirePerformance(
+        base({
+          client,
+          ...(userTiming !== undefined ? { userTiming } : {}),
+          env: {
+            PerformanceObserver: PO as never,
+            performance: { timeOrigin: 1000, now: () => 1, getEntriesByType: () => [] } as never,
+            queueMicrotask: (f: () => void) => f(),
+          } as WebVitalsEnv,
+        }),
+      );
+      cb?.({ getEntries: () => [{ name: 'ready', entryType: 'mark', startTime: 1, duration: 0 }] });
+      return serializeTransaction(perf()?.getActiveSpan() as Transaction).spans;
+    };
+    expect(run({}).map((x) => x.operation)).toEqual(['user_timing.mark']);
+    expect(run()).toEqual([]);
+  });
+
   it('threads appVersion/appBuild onto the pageload transaction wire', () => {
     const { client, perf } = fakeClient();
     wirePerformance(base({ client, appVersion: '1.2.3', appBuild: '456' }));
@@ -408,6 +560,152 @@ describe('wirePerformance', () => {
     options.env = undefined;
     expect(() => wirePerformance(options)).not.toThrow();
     expect(perf()?.getActiveSpan()).toBeDefined(); // pageload transaction still started
+  });
+
+  describe('describeNode (LCP element / CLS node attribution)', () => {
+    // A PerformanceObserver fake that records instances per observed entry type + a window whose pagehide
+    // we can fire; enough to drive LCP + CLS to finalization through the real wiring.
+    function vitalsEnv() {
+      const observers: { type?: string; cb: (l: { getEntries(): unknown[] }) => void }[] = [];
+      class PO {
+        static supportedEntryTypes = ['largest-contentful-paint', 'layout-shift'];
+        o: (typeof observers)[number];
+        constructor(cb: (l: { getEntries(): unknown[] }) => void) {
+          this.o = { cb };
+          observers.push(this.o);
+        }
+        observe(opts: { type: string }) {
+          this.o.type = opts.type;
+        }
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      }
+      const hidden: (() => void)[] = [];
+      const env = {
+        PerformanceObserver: PO as never,
+        performance: { now: () => 0, getEntriesByType: () => [] },
+        queueMicrotask: (cb: () => void) => cb(),
+        window: {
+          addEventListener: (t: string, l: () => void) => {
+            if (t === 'pagehide') hidden.push(l);
+          },
+        } as never,
+      } as WebVitalsEnv;
+      const emit = (type: string, entries: unknown[]) =>
+        observers.find((o) => o.type === type)?.cb({ getEntries: () => entries });
+      return {
+        env,
+        emit,
+        hide: () => {
+          for (const l of hidden) l();
+        },
+      };
+    }
+    const run = (
+      opts: {
+        describeNode?: (n: unknown) => string | undefined;
+        isNodeMasked?: (n: unknown) => boolean;
+        envMasked?: (n: unknown) => boolean;
+      } = {},
+    ) => {
+      const { client, perf } = fakeClient();
+      const v = vitalsEnv();
+      if (opts.envMasked) v.env.isNodeMasked = opts.envMasked;
+      wirePerformance(
+        base({
+          client,
+          env: v.env,
+          ...(opts.describeNode ? { describeNode: opts.describeNode } : {}),
+          ...(opts.isNodeMasked ? { isNodeMasked: opts.isNodeMasked } : {}),
+        }),
+      );
+      v.emit('largest-contentful-paint', [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 10,
+          duration: 0,
+          element: {},
+          size: 9,
+          url: 'https://x/hero.png',
+        },
+      ]);
+      v.emit('layout-shift', [
+        {
+          name: '',
+          entryType: 'layout-shift',
+          startTime: 5,
+          duration: 0,
+          value: 0.2,
+          hadRecentInput: false,
+          sources: [{ node: {} }],
+        },
+      ]);
+      const txn = perf()?.getActiveSpan() as Transaction;
+      v.hide();
+      return serializeTransaction(txn).attributes;
+    };
+
+    it('threads isNodeMasked: an unmasked element keeps its url, a masked one loses it', () => {
+      expect(run({ isNodeMasked: () => false })).toMatchObject({
+        'web_vital.lcp.url': 'https://x/hero.png',
+      });
+      const masked = run({ isNodeMasked: () => true }) as Record<string, unknown> | undefined;
+      expect(masked?.['web_vital.lcp.size']).toBe(9); // the LCP WAS stamped (anchor)
+      expect(masked?.['web_vital.lcp.url']).toBeUndefined();
+    });
+
+    it('the explicit isNodeMasked option wins over one already on the env', () => {
+      const attrs = run({ isNodeMasked: () => true, envMasked: () => false });
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.size']).toBe(9);
+      expect((attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.url']).toBeUndefined();
+    });
+
+    it('threads the injected describer into the vitals: element + shifted node are named', () => {
+      const attrs = run({ describeNode: () => 'img#hero' });
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.element': 'img#hero',
+        'web_vital.lcp.size': 9,
+        'web_vital.cls.largest_shift_sources': ['img#hero'],
+      });
+    });
+
+    it('the explicit describeNode option wins over one already on the env', () => {
+      const { client, perf } = fakeClient();
+      const v = vitalsEnv();
+      v.env.describeNode = () => 'from-env';
+      wirePerformance(base({ client, env: v.env, describeNode: () => 'from-option' }));
+      v.emit('largest-contentful-paint', [
+        {
+          name: '',
+          entryType: 'largest-contentful-paint',
+          startTime: 10,
+          duration: 0,
+          element: {},
+        },
+      ]);
+      const txn = perf()?.getActiveSpan() as Transaction;
+      v.hide();
+      expect(serializeTransaction(txn).attributes).toMatchObject({
+        'web_vital.lcp.element': 'from-option',
+      });
+    });
+
+    it('without a describer no element is ever named (the SDK never describes a node on its own)', () => {
+      const attrs = run();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.lcp.element'],
+      ).toBeUndefined();
+      expect(
+        (attrs as Record<string, unknown> | undefined)?.['web_vital.cls.largest_shift_sources'],
+      ).toBeUndefined();
+      expect(attrs).toMatchObject({
+        'web_vital.lcp.size': 9,
+        'web_vital.cls.largest_shift_value': 0.2,
+      });
+    });
   });
 
   it('stop() tears down the uploader interval and unsubscribes http spans', () => {

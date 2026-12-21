@@ -12,6 +12,8 @@ export {
   type AdaptiveCheckoutOptions,
   type CanvasRecordConfig,
   createReplayCaptureProvider,
+  RECORDER_PERFORMANCE,
+  type RecorderPerformance,
   type ReplayCaptureProviderOptions,
   type ReplayRecorder,
   type ReplayRecordFn,

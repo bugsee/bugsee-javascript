@@ -34,6 +34,7 @@ Pass these to `launch()` from `@bugsee/bugsee`:
 - `performanceUploadMode`: `'batched'` (default) or `'realtime'`.
 - `performanceFlushIntervalMs`: batched upload interval, default `30000`.
 - `traceNavigations` and `traceInteractions` (browser): a transaction per route change and per slow user interaction, both default `true`.
+- `traceUserTiming` (browser): your own `performance.mark()` / `measure()` entries become spans of the pageload transaction (up to 100; names starting `bugsee:` are reserved for the SDK). Default `true`. `userTimingDetail` (default `false`) additionally uploads each entry's `detail`.
 - `propagateTrace` and `tracePropagationTargets`: send W3C `traceparent` headers to your own backend services to link frontend and backend traces. Off by default.
 
 The bare platform packages (`@bugsee/browser`) do not wire this extension. Use the umbrella to get it.
