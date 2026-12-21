@@ -80,16 +80,35 @@ describe('ui state source', () => {
   it('records fullscreen enter/exit with the element, from the document state', () => {
     const { doc, seen } = setup();
     const d = doc as unknown as { fullscreenElement: unknown };
-    d.fullscreenElement = video();
-    doc.emit('fullscreenchange', { target: video() });
+    const el = video();
+    d.fullscreenElement = el;
+    doc.emit('fullscreenchange', { target: el });
     d.fullscreenElement = null;
-    doc.emit('fullscreenchange', { target: video() });
+    doc.emit('fullscreenchange', { target: el });
+    d.fullscreenElement = undefined; // an engine without the property reads as undefined
+    doc.emit('fullscreenchange', { target: el });
     expect(doc.opt('fullscreenchange')).toBe(true);
     expect(seen.map((c) => [c.category, c.message, (c.data as { state: string }).state])).toEqual([
       ['ui.fullscreen', 'Entered fullscreen', 'enter'],
       ['ui.fullscreen', 'Left fullscreen', 'exit'],
+      ['ui.fullscreen', 'Left fullscreen', 'exit'],
     ]);
     expect(seen[0]?.data).toMatchObject({ 'view.id': 'player', 'view.tag': 'video' });
+  });
+
+  it('treats an event with no target on a document with no fullscreen element as an exit', () => {
+    const { doc, seen } = setup();
+    doc.emit('fullscreenchange', {});
+    expect(seen[0]?.data).toMatchObject({ state: 'exit' });
+  });
+
+  it('records leaving a NESTED fullscreen element as an exit, not an enter', () => {
+    const { doc, seen } = setup();
+    const outer = video({ id: 'shell' });
+    const inner = video({ id: 'inner' });
+    (doc as unknown as { fullscreenElement: unknown }).fullscreenElement = outer; // inner left; outer remains
+    doc.emit('fullscreenchange', { target: inner });
+    expect(seen[0]?.data).toMatchObject({ state: 'exit', 'view.id': 'inner' });
   });
 
   it('drops a masked fullscreen element', () => {
@@ -216,11 +235,24 @@ describe('uiStateSourceFor', () => {
   });
 
   it('builds from a window with a screen and shares via the carrier', () => {
-    const win = Object.assign(fakeTarget(), { screen: fakeTarget() });
+    const screen = Object.assign(fakeTarget(), { isExtended: false });
+    const win = Object.assign(fakeTarget(), { screen });
     const carrier = {};
     const a = uiStateSourceFor(win, undefined, carrier);
     expect(a).toBeDefined();
+    a?.on('breadcrumb', () => {});
+    expect(screen.count('change')).toBe(1);
     expect(uiStateSourceFor(win, undefined, carrier)).toBe(a);
+  });
+
+  it('builds from a window that offers only a listenable screen', () => {
+    const screen = Object.assign(fakeTarget(), { isExtended: true });
+    const source = uiStateSourceFor({ screen }, undefined, {});
+    const seen: BreadcrumbInput[] = [];
+    source?.on('breadcrumb', (c) => seen.push(c));
+    screen.isExtended = false;
+    screen.emit('change');
+    expect(seen.map((c) => c.data)).toEqual([{ isExtended: false }]);
   });
 
   it('reports a hostile window and self-skips instead of throwing', () => {

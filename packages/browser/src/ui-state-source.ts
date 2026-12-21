@@ -25,6 +25,10 @@ import { describeTarget } from './input-source';
 //    (the Fullscreen API is independent of the manifest display mode behind `display_mode_changed`, so an element going
 //    fullscreen is recorded here with the element; the state is read from the event's document, never guessed)
 //
+// LIMITS: only the unprefixed `fullscreenchange` is observed (Safari before 16.4 fires `webkitfullscreenchange`; iPhone
+// Safari has no element fullscreen, only `webkitbeginfullscreen` on a <video>), and Firefox has no picture-in-picture events,
+// so `ui.pip` is Chromium/Safari only.
+//
 // WAKE LOCK IS DELIBERATELY NOT OBSERVED: a sentinel is only reachable by wrapping
 // `navigator.wakeLock.request`, which patches an app-visible API and sits in the app's call path (and the SDK must never
 // request a lock itself); there is no non-invasive way to see the app's sentinels.
@@ -112,7 +116,9 @@ class UiStateSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInput }>
   readonly #onFullscreen = this.#guard((event) => {
     // `fullscreenElement` on the event's own document: set while in fullscreen, null after leaving
     const doc = this.#env.document as { fullscreenElement?: unknown } | undefined;
-    const entered = doc?.fullscreenElement != null;
+    // the event targets the element that changed; with a NESTED stack (A, then B inside it) leaving B leaves A as
+    // `fullscreenElement`, so only the target being the current element means "entered"
+    const entered = doc?.fullscreenElement != null && doc.fullscreenElement === event.target;
     this.#elementCrumb(
       event,
       'ui.fullscreen',
