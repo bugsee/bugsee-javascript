@@ -115,9 +115,14 @@ describe('createBucketFactoryProvider', () => {
     const errors: Array<() => void> = [];
     const opened: string[] = [];
     const factory = {
-      open: (name: string) => {
-        opened.push(name);
-        return { addEventListener: (_type: string, run: () => void) => errors.push(run) };
+      open: (name: string, version?: number) => {
+        opened.push(`${name}@${version}`);
+        // only an 'error' listener heals the provider: record the event type so a test can pin it
+        return {
+          addEventListener: (type: string, run: () => void) => {
+            if (type === 'error') errors.push(run);
+          },
+        };
       },
     } as unknown as IDBFactory;
     return { factory, errors, opened };
@@ -130,7 +135,7 @@ describe('createBucketFactoryProvider', () => {
     const first = await provider();
     expect(await provider()).toBe(first);
     first.open('db', 3);
-    expect(fake.opened).toEqual(['db']);
+    expect(fake.opened).toEqual(['db@3']);
     expect(open).toHaveBeenCalledTimes(1);
   });
 
@@ -147,7 +152,7 @@ describe('createBucketFactoryProvider', () => {
     const next = await provider();
     next.open('db');
     expect(open).toHaveBeenCalledTimes(2);
-    expect(second.opened).toEqual(['db']);
+    expect(second.opened).toEqual(['db@undefined']);
   });
 
   it('keeps a failed bucket open (asked once, not on every call)', async () => {

@@ -1238,7 +1238,9 @@ describe('createCoexistence - bucket edge cases', () => {
         const request = {
           error: new DOMException('gone', 'UnknownError'),
           onerror: null as null | (() => void),
-          addEventListener: (_type: string, run: () => void) => listeners.push(run),
+          addEventListener: (type: string, run: () => void) => {
+            if (type === 'error') listeners.push(run);
+          },
         };
         queueMicrotask(() => {
           request.onerror?.();
