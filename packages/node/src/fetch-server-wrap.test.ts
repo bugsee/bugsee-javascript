@@ -494,6 +494,38 @@ describe('wrapFetchHandler', () => {
       expect(store.traceresponse).toBe('app');
     });
 
+    it('without get(): a singleton that is ABSENT is written (has() false), and with neither get nor has it is refreshed', async () => {
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const store: Record<string, string> = {};
+      const withHas = {
+        set: (n: string, v: string) => {
+          store[n] = v;
+        },
+        has: (n: string) => n in store,
+      };
+      const handler = wrapFetchHandler(async () => ({ status: 200, headers: withHas }), {
+        getClient: () => client,
+        traceResponse: { serverTiming: false },
+      });
+      await handler(makeReq('GET', '/a'));
+      delete store.traceresponse; // the app removed ours
+      await handler(makeReq('GET', '/b'));
+      expect(store.traceresponse).toBe('00-trace-1-span-1-01');
+      const writes: string[] = [];
+      const bare = {
+        set: (_n: string, v: string) => {
+          writes.push(v);
+        },
+      };
+      const h2 = wrapFetchHandler(async () => ({ status: 200, headers: bare }), {
+        getClient: () => client,
+        traceResponse: { serverTiming: false },
+      });
+      await h2(makeReq('GET', '/a'));
+      await h2(makeReq('GET', '/b'));
+      expect(writes).toHaveLength(2);
+    });
+
     it('an app that changed traceresponse since we wrote it keeps its value', async () => {
       const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
       const shared = new Response(null, { status: 404 });

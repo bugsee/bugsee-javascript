@@ -1146,6 +1146,14 @@ describe('responseHeaders — BE→FE return path', () => {
     );
   });
 
+  it('the latin-1 edge bytes 0x80 and 0xff are valid header characters node accepts', () => {
+    const tao = (v: Parameters<typeof ownerSpan>[0]) =>
+      ownerSpan(v).responseHeaders()['Timing-Allow-Origin'];
+    expect(tao({ timingAllowOrigin: 'a\u0080b' })).toBe('a\u0080b');
+    expect(tao({ timingAllowOrigin: 'a\u00ffb' })).toBe('a\u00ffb');
+    expect(tao({ timingAllowOrigin: 'a\u0100b' })).toBeUndefined();
+  });
+
   it('timingAllowOrigin is IGNORED when serverTiming is off (only expose what we emit)', () => {
     expect(
       ownerSpan({
