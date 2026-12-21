@@ -38,6 +38,8 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -61,6 +63,16 @@ jobs:
 
       - name: Release gate (metadata + one version)
         run: pnpm check:publishable
+
+      # The released version, for the update-sdk-metadata job. Read the way the gate above reads it: the
+      # version the SDK reports about itself (BUGSEE_SDK_VERSION in core/src/carrier.ts), which the gate has
+      # just proven equal to every package's version.
+      - name: Read the SDK version
+        id: version
+        run: |
+          version=$(sed -nE "s/.*BUGSEE_SDK_VERSION = '([^']+)'.*/\1/p" packages/core/src/carrier.ts)
+          [ -n "$version" ] || { echo "BUGSEE_SDK_VERSION not found" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: pnpm exec turbo run build
@@ -104,3 +116,22 @@ jobs:
           else
             node scripts/dist-tag-all.mjs --tag latest
           fi
+
+  # Keeps `latest` in https://download.bugsee.com/sdk/meta/javascript/versions.json current. Its own job
+  # so the only credential the shared action can see is its AWS OIDC token: no npm or signing access.
+  # Skipped on a dry run, which publishes nothing. Does nothing (warns) until SDK_METADATA_ROLE_ARN is set
+  # on the `sdk-metadata` environment. `allow-prerelease` while the SDK only ships pre-releases (until 1.0).
+  update-sdk-metadata:
+    needs: publish
+    if: ${{ needs.publish.result == 'success' && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    environment: sdk-metadata
+    permissions:
+      id-token: write
+    steps:
+      - uses: bugsee/.github/actions/update-sdk-metadata@20b088fb7771a07dea93f15a3be4657eea3c0d56 # bugsee/.github#14
+        with:
+          sdk: javascript
+          version: ${{ needs.publish.outputs.version }}
+          role-to-assume: ${{ vars.SDK_METADATA_ROLE_ARN }}
+          allow-prerelease: 'true'
