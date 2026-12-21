@@ -735,6 +735,65 @@ describe('trace-id verification (#579)', () => {
     po().emit([entry(URL_, 5001, A)]);
     expect(r.match(req('r1', 5000), TRACE)).toEqual({ status: 'found', spanId: A });
     expect(r.match(req('r1', 5000), OTHER)).toEqual({ status: 'none' });
-    expect(r.match(req('r1', 5000), undefined)).toEqual({ status: 'none' });
+  });
+});
+
+describe('matchNetwork: network-delivery evidence when no traceparent was propagated (#579)', () => {
+  const net = (over: Partial<ResourceEntryLike> = {}, span: string | null = A) =>
+    entry(URL_, 5001, span ?? undefined, { transferSize: 800, ...over });
+  const ask = (e: ResourceEntryLike, e2?: ResourceEntryLike) => {
+    const { r, po } = setup();
+    r.noteStart('r1', URL_, 5000);
+    po().emit(e2 === undefined ? [e] : [e, e2]);
+    return r.matchNetwork(req('r1', 5000));
+  };
+
+  it('is found with the entry span id when transferSize > 0 and no deliveryType is provided', () => {
+    expect(ask(net())).toEqual({ status: 'found', spanId: A });
+  });
+
+  it('is found without a span id when the entry advertises none (the header may supply it)', () => {
+    expect(ask(net({}, null))).toEqual({ status: 'found', spanId: undefined });
+  });
+
+  it('treats a cache delivery, a zero or missing transferSize, and an unreadable entry as no proof', () => {
+    expect(ask(net({ deliveryType: 'cache' }))).toEqual({ status: 'none' });
+    expect(ask(net({ transferSize: 0 }))).toEqual({ status: 'none' });
+    const missing = net();
+    delete (missing as { transferSize?: number }).transferSize;
+    expect(ask(missing)).toEqual({ status: 'none' });
+    expect(ask(net({ transferSize: Number.NaN }))).toEqual({ status: 'none' });
+    expect(ask(net({ transferSize: '800' as never }))).toEqual({ status: 'none' });
+    const throwing = net();
+    Object.defineProperty(throwing, 'transferSize', {
+      get() {
+        throw new Error('boom');
+      },
+    });
+    expect(ask(throwing)).toEqual({ status: 'none' });
+  });
+
+  it('accepts other deliveryType values (Chromium reports "" for the network)', () => {
+    expect(ask(net({ deliveryType: '' }))).toEqual({ status: 'found', spanId: A });
+    expect(ask(net({ deliveryType: 'navigational-prefetch' }))).toEqual({
+      status: 'found',
+      spanId: A,
+    });
+  });
+
+  it('waits for an entry that is not published yet, and refuses an ambiguous one', () => {
+    const { r, po } = setup();
+    r.noteStart('r1', URL_, 5000);
+    expect(r.matchNetwork(req('r1', 5000))).toEqual({ status: 'wait' });
+    po().emit([net(), net()]); // two candidates in the window
+    expect(r.matchNetwork(req('r1', 5000))).toEqual({ status: 'none' });
+  });
+
+  it('refuses when a same-URL request competes for the entry', () => {
+    const { r, po } = setup();
+    r.noteStart('r1', URL_, 5000);
+    r.noteStart('r2', URL_, 5010);
+    po().emit([net()]);
+    expect(r.matchNetwork(req('r1', 5000))).toEqual({ status: 'none' });
   });
 });

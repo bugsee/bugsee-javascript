@@ -7,6 +7,8 @@ import { serializeTransaction, type Transaction } from '@bugsee/performance';
 interface Win extends Window {
   __E2E_COLLECTOR__?: string;
   __E2E_BACKEND__?: string;
+  /** `false` = no outgoing `traceparent` (the default browser config, #579). Default `true`. */
+  __E2E_PROPAGATE__?: boolean;
   __sdkErrors: string[];
   __ready?: boolean;
   __traceId?: string;
@@ -30,7 +32,7 @@ w.__sdkErrors = [];
     persist: false,
     recover: false,
     performanceUploadMode: 'realtime',
-    propagateTrace: true,
+    propagateTrace: w.__E2E_PROPAGATE__ !== false,
     tracePropagationTargets: [backend],
     onError: (error: unknown) => w.__sdkErrors.push(String(error)),
   } as Parameters<typeof launch>[1]);

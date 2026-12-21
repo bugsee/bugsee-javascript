@@ -311,7 +311,7 @@ export interface BugseeLaunchOptions {
   /**
    * BE→FE return headers on instrumented incoming responses (return path), so a browser
    * frontend can adopt the backend's span as a child. `serverTiming` and `traceresponse` default ON
-   * (no backend configuration needed; the browser must propagate a `traceparent`, since the frontend adopts the span id only for a request whose trace id matches, #579); `false` per switch, or `traceResponse: false`, opts out. The
+   * (no backend configuration needed; the frontend adopts the span id only after verifying it, #579: strictly by trace id when the browser propagates a `traceparent` (`propagateTrace`), otherwise, as a weaker guarantee, only when Resource Timing proves a network delivery, so a CDN/shared-cache replay, a 304 or a service-worker response can still be adopted); `false` per switch, or `traceResponse: false`, opts out. The
    * cross-origin switches (`timingAllowOrigin`, `exposeTraceresponse`) stay opt-in. `traceresponse` = the W3C trace-context-L2 draft header;
    * `serverTiming` = a `Server-Timing` entry exposing the trace context to browser RUM (PerformanceObserver).
    */

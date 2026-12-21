@@ -508,6 +508,7 @@ describe('trace-id verification of the return headers (#579)', () => {
           asked.push(t);
           return answer();
         },
+        matchNetwork: () => ({ status: 'none' }),
         matchResource: () => ({ status: 'none' }),
         onEntries: () => () => {},
         dispose: () => {},
@@ -536,12 +537,16 @@ describe('trace-id verification of the return headers (#579)', () => {
 describe('Resource Timing matcher: cross-origin backend span id and diagnostic fields', () => {
   type Match = ReturnType<ResourceServerTiming['match']>;
   type ResMatch = ReturnType<ResourceServerTiming['matchResource']>;
+  type NetMatch = ReturnType<ResourceServerTiming['matchNetwork']>;
   // `resource` defaults to the span-id answer's status (same matcher: found/wait/none coincide) with no attributes.
+  let networkAnswer: () => NetMatch = () => ({ status: 'none' });
   function fakeTiming(answer: () => Match, resource?: () => ResMatch) {
     const listeners = new Set<() => void>();
     const starts: Array<[string, string]> = [];
     const matched: Array<Record<string, unknown>> = [];
     const matchedTrace: Array<string | undefined> = [];
+    const matchedNetwork: Array<Record<string, unknown>> = [];
+    const network = (): NetMatch => networkAnswer();
     const matchedResource: Array<Record<string, unknown>> = [];
     const timing = {
       noteStart: (id: string, url: string) => {
@@ -551,6 +556,10 @@ describe('Resource Timing matcher: cross-origin backend span id and diagnostic f
         matched.push(r);
         matchedTrace.push(expectedTraceId);
         return answer();
+      },
+      matchNetwork: (r: Record<string, unknown>) => {
+        matchedNetwork.push(r);
+        return network();
       },
       matchResource: (r: Record<string, unknown>) => {
         matchedResource.push(r);
@@ -571,6 +580,7 @@ describe('Resource Timing matcher: cross-origin backend span id and diagnostic f
       starts,
       matched,
       matchedTrace,
+      matchedNetwork,
       matchedResource,
       fire: () => {
         for (const l of [...listeners]) l();
@@ -984,5 +994,112 @@ describe('Resource Timing matcher: cross-origin backend span id and diagnostic f
     emit('before', netEvent({ id: 'r1', timestamp: 1, url: 'https://api.x/a' }));
     emit('complete', netEvent({ id: 'r1', timestamp: 2 }));
     expect(calls).toHaveLength(1);
+  });
+  describe('no outgoing traceparent: Resource Timing as network-delivery proof (#579)', () => {
+    const SPAN = 'b7ad6b7169203331';
+    const ENTRY_SPAN = 'c1c1c1c1c1c1c1c1';
+    const TR = `00-0af7651916cd43dd8448eb211c80319c-${SPAN}-01`;
+    const noTp = (response?: Record<string, string>) => {
+      const { source, emit } = fakeNetworkSource();
+      const a = activeWithHandle();
+      const t = fakeTiming(
+        () => ({ status: 'none' }),
+        () => {
+          const n = networkAnswer(); // the same matcher answers both, as the real one does
+          return n.status === 'found' ? { status: 'found', attributes: {} } : n;
+        },
+      );
+      collectHttpSpans({
+        source,
+        getActiveSpan: () => a.span as never,
+        resourceServerTiming: t.timing,
+        now: () => 1100,
+      });
+      emit('before', netEvent({ id: 'r1', timestamp: 1000, custom: {} }));
+      emit(
+        'complete',
+        netEvent({
+          id: 'r1',
+          timestamp: 1040,
+          ...(response !== undefined ? { custom: { headers: response } } : {}),
+        }),
+      );
+      return { ...a, ...t };
+    };
+    const attr = (r: { calls: Array<{ opts: RecordChildSpanOptions }> }) =>
+      r.calls[0]?.opts.attributes?.['bugsee.server_span_id'];
+
+    it('adopts the response-header span id once the entry proves a network delivery', () => {
+      networkAnswer = () => ({ status: 'found', spanId: undefined });
+      const r = noTp({ traceresponse: TR });
+      expect(attr(r)).toBe(SPAN);
+      expect(r.matchedNetwork).toEqual([{ id: 'r1', mechanism: 'fetch' }]);
+      expect(r.matched).toEqual([]); // the strict matcher is never asked without a trace id
+    });
+
+    it('also reads a same-origin Server-Timing header as the candidate', () => {
+      networkAnswer = () => ({ status: 'found', spanId: undefined });
+      expect(attr(noTp({ 'server-timing': `traceparent;desc="${TR}"` }))).toBe(SPAN);
+    });
+
+    it('prefers the header span id over the entry span id; falls back to the entry (cross-origin)', () => {
+      networkAnswer = () => ({ status: 'found', spanId: ENTRY_SPAN });
+      expect(attr(noTp({ traceresponse: TR }))).toBe(SPAN);
+      expect(attr(noTp())).toBe(ENTRY_SPAN);
+    });
+
+    it('adopts nothing without proof, however good the header looks (cache, ambiguous, unproven)', () => {
+      networkAnswer = () => ({ status: 'none' });
+      expect(attr(noTp({ traceresponse: TR }))).toBeUndefined();
+    });
+
+    it('adopts nothing when the proof holds but there is no span id anywhere', () => {
+      networkAnswer = () => ({ status: 'found', spanId: undefined });
+      expect(attr(noTp())).toBeUndefined();
+      expect(attr(noTp({ traceresponse: 'garbage' }))).toBeUndefined();
+    });
+
+    it('waits for the entry, then stamps the header candidate (late, bounded waiter)', () => {
+      networkAnswer = () => ({ status: 'wait' });
+      const r = noTp({ traceresponse: TR });
+      expect(attr(r)).toBeUndefined();
+      expect(r.handles[0]?.setAttribute).not.toHaveBeenCalled();
+      networkAnswer = () => ({ status: 'found', spanId: undefined });
+      r.fire();
+      expect(r.handles[0]?.setAttribute).toHaveBeenCalledWith('bugsee.server_span_id', SPAN);
+      r.fire();
+      expect(r.handles[0]?.setAttribute).toHaveBeenCalledTimes(1); // resolved: no longer tracked
+    });
+
+    it('a late entry that turns out not to be a network delivery stamps nothing', () => {
+      networkAnswer = () => ({ status: 'wait' });
+      const r = noTp({ traceresponse: TR });
+      networkAnswer = () => ({ status: 'none' });
+      r.fire();
+      expect(r.handles[0]?.setAttribute).not.toHaveBeenCalled();
+    });
+
+    it('without a matcher (Node, no Resource Timing) nothing is adopted', () => {
+      const { source, emit } = fakeNetworkSource();
+      const { span, calls } = fakeActive();
+      collectHttpSpans({ source, getActiveSpan: () => span as never });
+      emit('before', netEvent({ id: 'r1', timestamp: 1, custom: {} }));
+      emit(
+        'complete',
+        netEvent({ id: 'r1', timestamp: 2, custom: { headers: { traceresponse: TR } } }),
+      );
+      expect(calls[0]?.opts.attributes).not.toHaveProperty('bugsee.server_span_id');
+    });
+
+    it('a propagated trace id keeps the strict check: a foreign header is not rescued by network proof', () => {
+      networkAnswer = () => ({ status: 'found', spanId: ENTRY_SPAN });
+      const r = run(
+        () => ({ status: 'none' }),
+        {},
+        { traceresponse: '00-1bf7651916cd43dd8448eb211c80319d-b7ad6b7169203331-01' },
+      );
+      expect(r.calls[0]?.opts.attributes).not.toHaveProperty('bugsee.server_span_id');
+      expect(r.matchedNetwork).toEqual([]);
+    });
   });
 });

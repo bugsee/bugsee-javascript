@@ -43,7 +43,7 @@ const END_STAGES = ['complete', 'error', 'abort'] as const;
  */
 function backendSpanIdFromHeaders(
   headers: Record<string, string> | undefined,
-  expectedTraceId: string,
+  expectedTraceId: string | undefined,
 ): string | undefined {
   if (headers === undefined) return undefined;
   let traceResponse: string | undefined;
@@ -53,12 +53,15 @@ function backendSpanIdFromHeaders(
     if (lower === 'traceresponse') traceResponse = value;
     else if (lower === 'server-timing') serverTiming = value;
   }
-  // Only a header from THIS request's trace counts: a cached/replayed response, a CDN or an unrelated server
+  // With a propagated trace id, only a header from THIS request's trace counts: a cached/replayed response, a CDN or an unrelated server
   // answers with another trace's ids (#579). A malformed header is ignored; a valid-but-foreign `traceresponse`
   // falls through to the Server-Timing one, which has to pass the same check.
   const fromTrace = (value: string | undefined): string | undefined => {
     const ctx = parseTraceContext(value);
-    return ctx !== undefined && ctx.traceId === expectedTraceId ? ctx.spanId : undefined;
+    // `expectedTraceId` undefined = the request propagated none: the caller then requires other evidence (below).
+    return ctx !== undefined && (expectedTraceId === undefined || ctx.traceId === expectedTraceId)
+      ? ctx.spanId
+      : undefined;
   };
   return fromTrace(traceResponse) ?? fromTrace(serverTimingTraceContext(serverTiming));
 }
@@ -132,8 +135,10 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     handle: RecordedChildSpan;
     /** The span id is still wanted (headers gave none); false when only the diagnostic fields are awaited. */
     needSpan: boolean;
-    /** The propagated trace id the awaited span id must belong to (read only while `needSpan`). */
+    /** The propagated trace id the awaited span id must belong to (read only while `needSpan`); undefined = the request propagated none. */
     traceId: string | undefined;
+    /** The unverified response-header candidate, adopted only once Resource Timing proves a network delivery. */
+    headerSpanId: string | undefined;
   }> = [];
   // Expired, or the transaction already finished (its spans were serialized: a late stamp would land on a wire
   // that is never sent again, so stop waiting and release the references).
@@ -159,6 +164,22 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     }),
   ];
 
+  // The span id for one request, or why not yet / never. With a propagated trace id: the entry's `traceparent`
+  // must carry it (`match`). Without one (#579): the entry must prove a network delivery (`matchNetwork`), then the
+  // id is the response header's, else the entry's own.
+  const lookupSpan = (
+    t: ResourceServerTiming,
+    request: { id: string; mechanism: string },
+    traceId: string | undefined,
+    headerSpanId: string | undefined,
+  ): { status: 'found'; spanId: string } | { status: 'none' } | { status: 'wait' } => {
+    if (traceId !== undefined) return t.match(request, traceId);
+    const m = t.matchNetwork(request);
+    if (m.status !== 'found') return m;
+    const spanId = headerSpanId ?? m.spanId;
+    return spanId === undefined ? { status: 'none' } : { status: 'found', spanId };
+  };
+
   const finish = (e: NetworkEvent): void => {
     const start = pending.get(e.id);
     if (start === undefined) return; // no matching start (e.g. started before we subscribed)
@@ -169,19 +190,21 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     recordedByTxn.set(active, recorded + 1);
     // read the backend's http.server span from the response's return headers and stamp it on the
     // FE client span — the FE↔BE link completed on the frontend side.
-    // Verified against the trace id the request propagated (#579); with none propagated nothing can be verified.
+    // Verified against the trace id the request propagated (#579). With none propagated the header value is only
+    // a CANDIDATE: it is adopted once Resource Timing proves a network delivery (`lookupSpan`).
     const traceId = start.traceId;
-    let backendSpanId =
-      traceId === undefined ? undefined : backendSpanIdFromHeaders(e.custom?.headers, traceId);
+    const headerSpanId = backendSpanIdFromHeaders(e.custom?.headers, traceId);
+    let backendSpanId = traceId === undefined ? undefined : headerSpanId;
     // Ask Resource Timing: for the span id when the headers gave none (usual cross-origin), and always for the
     // entry's diagnostic fields. `wait` = entry not published yet.
     const request = { id: e.id, mechanism: e.mechanism };
-    const needSpan = backendSpanId === undefined && traceId !== undefined;
+    // (with no propagated trace id `backendSpanId` is still undefined here, so the proof is always sought)
+    const needSpan = backendSpanId === undefined;
     let awaiting = false;
     let resourceAttributes: Record<string, string | number> = {};
     if (timing !== undefined) {
       if (needSpan) {
-        const m = timing.match(request, traceId);
+        const m = lookupSpan(timing, request, traceId, headerSpanId);
         if (m.status === 'found') backendSpanId = m.spanId;
       }
       // The entry's free diagnostic fields (#496): same matcher, so a wrong entry is never guessed.
@@ -207,7 +230,15 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     if (awaiting && typeof handle?.setAttribute === 'function') {
       const t = now();
       waiting = waiting.filter((w) => !isStale(t, w.endMs, w.owner)); // bounded; stale ones are dropped whenever a new one queues
-      waiting.push({ request, endMs: e.timestamp, owner: active, handle, needSpan, traceId });
+      waiting.push({
+        request,
+        endMs: e.timestamp,
+        owner: active,
+        handle,
+        needSpan,
+        traceId,
+        headerSpanId,
+      });
       if (waiting.length > MAX_WAITING) {
         // Prefer dropping a fields-only waiter: a span-id waiter carries the FE<->BE link.
         const fieldsOnly = waiting.findIndex((w) => !w.needSpan);
@@ -221,18 +252,21 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     offs.push(
       timing.onEntries(() => {
         const t = now();
-        waiting = waiting.filter(({ request, endMs, owner, handle, needSpan, traceId }) => {
-          if (isStale(t, endMs, owner)) return false;
-          const r = timing.matchResource(request);
-          if (r.status === 'found') {
-            for (const [key, value] of ObjectEntries(r.attributes)) handle.setAttribute(key, value);
-            if (needSpan) {
-              const m = timing.match(request, traceId);
-              if (m.status === 'found') handle.setAttribute('bugsee.server_span_id', m.spanId);
+        waiting = waiting.filter(
+          ({ request, endMs, owner, handle, needSpan, traceId, headerSpanId }) => {
+            if (isStale(t, endMs, owner)) return false;
+            const r = timing.matchResource(request);
+            if (r.status === 'found') {
+              for (const [key, value] of ObjectEntries(r.attributes))
+                handle.setAttribute(key, value);
+              if (needSpan) {
+                const m = lookupSpan(timing, request, traceId, headerSpanId);
+                if (m.status === 'found') handle.setAttribute('bugsee.server_span_id', m.spanId);
+              }
             }
-          }
-          return r.status === 'wait';
-        });
+            return r.status === 'wait';
+          },
+        );
       }),
     );
   }

@@ -89,15 +89,20 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
   let traceId: string;
 
   // Load the page and start the SDK on it; every call is a fresh pageload, so a fresh trace.
-  async function boot(): Promise<void> {
+  async function boot(propagate = true): Promise<void> {
     await page.goto(backend.url);
     await page.evaluate(
-      ([c, b]) => {
-        const win = window as unknown as { __E2E_COLLECTOR__: string; __E2E_BACKEND__: string };
+      ([c, b, p]) => {
+        const win = window as unknown as {
+          __E2E_COLLECTOR__: string;
+          __E2E_BACKEND__: string;
+          __E2E_PROPAGATE__: boolean;
+        };
         win.__E2E_COLLECTOR__ = c as string;
         win.__E2E_BACKEND__ = b as string;
+        win.__E2E_PROPAGATE__ = p as boolean;
       },
-      [collector.url, backend.url],
+      [collector.url, backend.url, propagate],
     );
     await page.addScriptTag({ url: `${backend.url}/scenario.js` });
     await page.waitForFunction(
@@ -202,5 +207,60 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
     // Chromium reliably serves max-age responses from its cache, so the replay branch must really run there
     // (otherwise this test would pass without exercising #579).
     if (name === 'Chromium') expect(adopted).toBeUndefined();
+  });
+  // The default browser config sends NO traceparent, so there is no trace id to verify a header against (#579).
+  // The link is then adopted only when the matching Resource Timing entry proves a network delivery.
+  describe('without an outgoing traceparent (propagateTrace: false)', () => {
+    const fetchIt = (u: string) =>
+      page.evaluate(
+        (x) => (window as unknown as { __fetch: (y: string) => Promise<string> }).__fetch(x),
+        u,
+      );
+    const served = (needle: string) =>
+      (collector.transactions as Array<Record<string, unknown>>).filter(
+        (t) => t.operation === 'http.server' && String(t.name).includes(needle),
+      );
+    const spanFor = async (needle: string) =>
+      (await httpSpans(page)).find((s) => s.description?.endsWith(needle));
+    const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 15_000) => {
+      const until = Date.now() + ms;
+      while (!(await cond()) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    };
+
+    it('a fresh network response is adopted', async () => {
+      await boot(false);
+      await fetchIt(`${backend.url}/api/nop-fresh`);
+      await waitFor(() => served('/api/nop-fresh').length === 1);
+      const serverSpanId = String(served('/api/nop-fresh')[0]?.spanId);
+      expect(serverSpanId).toMatch(/^[0-9a-f]{16}$/);
+      await waitFor(
+        async () => (await spanFor('/api/nop-fresh'))?.attributes?.[SERVER_SPAN_ATTR] !== undefined,
+      );
+      expect((await spanFor('/api/nop-fresh'))?.attributes?.[SERVER_SPAN_ATTR]).toBe(serverSpanId);
+    });
+
+    it('a response replayed from the HTTP cache is not adopted', async () => {
+      await boot(false);
+      await fetchIt(`${backend.url}/api/cached-np`); // populates the cache with ITS ids
+      await waitFor(() => served('/api/cached-np').length === 1);
+      expect(served('/api/cached-np')).toHaveLength(1);
+      const firstSpanId = String(served('/api/cached-np')[0]?.spanId);
+
+      await boot(false); // a new page load asks again
+      await fetchIt(`${backend.url}/api/cached-np`);
+      await waitFor(async () => (await spanFor('/api/cached-np')) !== undefined);
+      expect(await spanFor('/api/cached-np')).toBeDefined();
+      await new Promise((r) => setTimeout(r, 1500));
+      const adopted = (await spanFor('/api/cached-np'))?.attributes?.[SERVER_SPAN_ATTR];
+      expect(adopted).not.toBe(firstSpanId);
+      if (adopted !== undefined) {
+        // the engine refetched: the id must be the SECOND request's own
+        await waitFor(() => served('/api/cached-np').some((t) => t.spanId === adopted));
+        expect(served('/api/cached-np').some((t) => t.spanId === adopted)).toBe(true);
+      } else {
+        expect(served('/api/cached-np')).toHaveLength(1);
+      }
+      if (name === 'Chromium') expect(adopted).toBeUndefined();
+    });
   });
 });

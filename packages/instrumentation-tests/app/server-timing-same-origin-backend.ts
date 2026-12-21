@@ -43,7 +43,7 @@ async function main(): Promise<void> {
     }
     // A cacheable response (#579): its `traceresponse` / `Server-Timing` ride along in the HTTP cache, so a later
     // page load that is served from it sees the ids of the request that populated the cache.
-    if (path === '/api/cached') {
+    if (path?.startsWith('/api/cached')) {
       res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'public, max-age=300' });
       res.end('ok');
       return;

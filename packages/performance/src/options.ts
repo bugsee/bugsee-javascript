@@ -84,6 +84,8 @@ export const PERFORMANCE_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     ...BOOLEAN_OPTION,
   },
   // Off by default: only boolean `true` turns it on (an invalid value keeps the default OFF and is reported).
+  // Without it a backend span id is adopted only on Resource Timing network-delivery proof (weaker than the
+  // trace-id check that propagation enables, #579).
   {
     friendly: 'propagateTrace',
     key: PerformanceOption.PropagateTrace,
