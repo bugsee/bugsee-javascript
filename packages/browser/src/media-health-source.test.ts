@@ -326,6 +326,27 @@ describe('media health source', () => {
     expect(crumbs).toHaveLength(3);
   });
 
+  it('walks a long sibling chain to find a later source, and ignores a later source with no src', () => {
+    const { doc, crumbs } = setup();
+    const parent = video({ currentSrc: '' }).el;
+    const source = (src: string | null, next: unknown) => ({
+      tagName: 'SOURCE',
+      src: src ?? '',
+      parentElement: parent,
+      nextElementSibling: next,
+      getAttribute: (n: string) => (n === 'src' ? src : null),
+      closest: () => null,
+    });
+    let chain: unknown = source('https://cdn.example.com/b.webm', null);
+    for (let i = 0; i < 10; i++) chain = { tagName: 'TRACK', nextElementSibling: chain };
+    doc.emit('error', ev(source('https://cdn.example.com/a.webm', chain)));
+    expect(crumbs).toEqual([]);
+    // a later <source> with an empty or absent src loads nothing: the first one's failure is the final one
+    doc.emit('error', ev(source('https://cdn.example.com/a.webm', source('', null))));
+    doc.emit('error', ev(source('https://cdn.example.com/a.webm', source(null, null))));
+    expect(crumbs).toHaveLength(2);
+  });
+
   it('reports nothing for a <source> without a src (its reflected src would be the page)', () => {
     const { doc, crumbs } = setup();
     const parent = video({ currentSrc: '' }).el;
@@ -357,6 +378,24 @@ describe('media health source', () => {
     expect(crumbs[2]?.data).not.toHaveProperty('src');
     doc.emit('error', ev(video({ error: { code: 3, message: 'y'.repeat(2500) } }).el));
     expect(crumbs[3]?.data).not.toHaveProperty('errorMessage');
+  });
+
+  it('keeps a message of exactly the raw cap and drops one a character longer', () => {
+    const { doc, crumbs } = setup();
+    doc.emit('error', ev(video({ error: { code: 3, message: 'z'.repeat(2000) } }).el));
+    doc.emit('error', ev(video({ error: { code: 3, message: 'z'.repeat(2001) } }).el));
+    expect(crumbs[0]?.data).toHaveProperty('errorMessage');
+    expect(crumbs[1]?.data).not.toHaveProperty('errorMessage');
+  });
+
+  it('throttles a repeated stall for the whole 5 s, not a shorter spell', () => {
+    let t = 0;
+    const { doc, crumbs } = setup({ now: () => t });
+    const el = video().el;
+    doc.emit('waiting', ev(el));
+    t = 4999;
+    doc.emit('waiting', ev(el));
+    expect(crumbs).toHaveLength(1);
   });
 
   it('clips a long MediaError message', () => {
@@ -957,6 +996,47 @@ describe('media health provider', () => {
     provider.start({} as OptionsContainer);
     for (let i = 0; i < 25; i++) doc.emit('waiting', ev(video().el));
     expect(seen).toHaveLength(20);
+  });
+
+  it('drops the error text when the address cannot be vetted (none, or too long to report)', () => {
+    const doc = fakeDoc();
+    const source = createMediaHealthSource({ document: doc, scheduler: fakeScheduler() });
+    const sink: BreadcrumbInput[] = [];
+    const filter = vi.fn((url: string) => url);
+    createMediaHealthProvider(
+      source,
+      (c) => sink.push(c),
+      undefined,
+      () => 0,
+      filter,
+    ).start({} as OptionsContainer);
+    doc.emit(
+      'error',
+      ev(
+        video({
+          currentSrc: `https://cdn.example/${'a'.repeat(9000)}`,
+          error: { code: 3, message: 'quotes https://payroll.corp.internal/x' },
+        }).el,
+      ),
+    );
+    doc.emit(
+      'error',
+      ev(video({ currentSrc: '', src: '', error: { code: 3, message: 'no address' } }).el),
+    );
+    doc.emit('waiting', ev(video({ currentSrc: '', src: '' }).el)); // no message at all: unchanged
+    expect(filter).not.toHaveBeenCalled();
+    expect(sink).toHaveLength(3);
+    for (const c of sink) expect(c.data).not.toHaveProperty('errorMessage');
+  });
+
+  it('bounds: window, raw text and the sibling walk', () => {
+    const { doc, sink, provider, setNow } = rig();
+    provider.start({} as OptionsContainer);
+    setNow(1);
+    for (let i = 0; i < 20; i++) doc.emit('waiting', ev(video().el));
+    setNow(9_999); // 9998 ms into the window: still full
+    doc.emit('waiting', ev(video().el));
+    expect(sink).toHaveLength(20);
   });
 
   it('forgets suppressed counts across a restart', () => {

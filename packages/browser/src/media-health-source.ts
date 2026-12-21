@@ -228,7 +228,12 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   #hasLaterSource(child: MediaLike): boolean {
     let next = hostRead(() => child.nextElementSibling) as MediaLike | null | undefined;
     for (let i = 0; next != null && i < 64; i++) {
-      if (upper(next.tagName) === 'SOURCE') return true;
+      if (
+        upper(next.tagName) === 'SOURCE' &&
+        hostRead(() => next?.getAttribute?.('src')) !== '' &&
+        hostRead(() => next?.getAttribute?.('src')) != null
+      )
+        return true;
       next = hostRead(() => next?.nextElementSibling) as MediaLike | null | undefined;
     }
     return false;
@@ -463,7 +468,13 @@ class MediaHealthProvider extends CaptureProviderBase {
   #filtered(crumb: BreadcrumbInput): BreadcrumbInput {
     const data = crumb.data as Record<string, unknown> | undefined;
     const src = data?.src;
-    if (this.#srcFilter === undefined || typeof src !== 'string' || src === 'blob:') return crumb;
+    if (this.#srcFilter === undefined || src === 'blob:') return crumb;
+    if (typeof src !== 'string') {
+      // No address to show the filter (none, or too long to report): the error text may still quote one, so it cannot be vetted.
+      if (data === undefined || !('errorMessage' in data)) return crumb;
+      const { errorMessage: _dropped, ...rest } = data;
+      return { ...crumb, data: rest };
+    }
     const next = this.#srcFilter(src);
     const { src: _src, errorMessage: _message, ...rest } = data as Record<string, unknown>;
     if (next === undefined) return { ...crumb, data: rest };
