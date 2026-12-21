@@ -57,9 +57,11 @@ export interface LaunchRecoveryOptions {
   whenReady?: Promise<void>;
   /**
    * The platform's dead-sibling scan (node `recoverInstances`, browser/worker `recoverDeadSiblings`).
-   * It is handed the per-sibling reconciler when — and only when — there is a shared queue to reconcile.
+   * It is handed the per-sibling reconciler when — and only when — there is a shared queue to reconcile, and with it a
+   * `scanIncomplete` signal: the scan could not look at every sibling (a listing timed out), so the release pass holds back every
+   * blob that names an incident, exactly as after a sibling whose markers could not all be read.
    */
-  scan: (reconcileOwnQueue?: ReconcileOwnQueue) => Promise<void>;
+  scan: (reconcileOwnQueue?: ReconcileOwnQueue, scanIncomplete?: () => void) => Promise<void>;
   /** Best-effort failure sink. Recovery must never throw into `launch()`. Default no-op. */
   onError?: (error: unknown) => void;
 }
@@ -126,6 +128,9 @@ export async function runLaunchRecovery(options: LaunchRecoveryOptions): Promise
   // reconcile, so the scan is told so explicitly.
   /** A sibling's markers could not all be read: the release pass must not hand over a blob that names an incident. */
   let partial = false;
+  const scanIncomplete = (): void => {
+    partial = true;
+  };
   const reconcileOwnQueue: ReconcileOwnQueue | undefined =
     sharedQueue === undefined
       ? undefined
@@ -143,7 +148,7 @@ export async function runLaunchRecovery(options: LaunchRecoveryOptions): Promise
           return replay.skipReportIds;
         };
   try {
-    await scan(reconcileOwnQueue);
+    await scan(reconcileOwnQueue, sharedQueue === undefined ? undefined : scanIncomplete);
   } catch (error) {
     onError(error);
   }

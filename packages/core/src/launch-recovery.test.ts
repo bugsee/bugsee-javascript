@@ -128,7 +128,7 @@ describe('runLaunchRecovery', () => {
     await runLaunchRecovery({ queue, shared: false, pipeline, scan });
     await settle();
 
-    expect(scan).toHaveBeenCalledWith(undefined); // nothing outside the layout to reconcile
+    expect(scan).toHaveBeenCalledWith(undefined, undefined); // nothing outside the layout to reconcile
     expect(seen).toEqual(['own']); // …and exactly one hand-over
   });
 
@@ -185,6 +185,38 @@ describe('runLaunchRecovery', () => {
 
     expect(seen.sort()).toEqual(['anonymous-blob', 'listed-blob']);
     expect([...store.map.keys()]).toEqual(['unlisted']); // still staged, for the next launch
+  });
+
+  it('the scan-incomplete signal holds back every blob that names an incident, without a reconciler call; a per-instance queue gets none', async () => {
+    const store = memStore();
+    store.put('named', serializeBundle(bundle('named-blob', 'inc9')));
+    store.put('anonymous', serializeBundle(bundle('anonymous-blob')));
+    const { seen, pipeline } = recorder();
+    const queue = createDurableUploadPipeline({ store, pipeline });
+    await runLaunchRecovery({
+      queue,
+      shared: true,
+      pipeline,
+      scan: (_reconcile, incomplete) => {
+        expect(incomplete).toBeTypeOf('function');
+        incomplete?.();
+        return Promise.resolve();
+      },
+    });
+    await settle();
+    expect(seen).toEqual(['anonymous-blob']);
+    expect([...store.map.keys()]).toEqual(['named']);
+
+    let given: unknown = 'unset';
+    await runLaunchRecovery({
+      shared: false,
+      pipeline,
+      scan: (_reconcile, incomplete) => {
+        given = incomplete;
+        return Promise.resolve();
+      },
+    });
+    expect(given).toBeUndefined();
   });
 
   it('a reconciler told nothing about completeness takes the list as complete', async () => {
@@ -400,7 +432,7 @@ describe('runLaunchRecovery', () => {
     const { pipeline } = recorder();
     const scan = vi.fn(() => Promise.resolve());
     await runLaunchRecovery({ shared: true, pipeline, scan });
-    expect(scan).toHaveBeenCalledWith(undefined); // `shared` is meaningless without a queue
+    expect(scan).toHaveBeenCalledWith(undefined, undefined); // `shared` is meaningless without a queue
   });
 
   it('routes a throwing store to onError instead of out of the reconciler', async () => {
