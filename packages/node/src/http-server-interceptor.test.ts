@@ -507,6 +507,74 @@ describe('createHttpServerInterceptor', () => {
       expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toEqual(['a', undefined]);
     });
 
+    it('a numeric app Server-Timing in the argument is merged; a header VALUE named like ours does not suppress ours', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': 5 });
+          res.writeHead?.(200, ['Access-Control-Expose-Headers', 'traceresponse']);
+        },
+      );
+      expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toBe(
+        `5, traceparent;desc="${ctx}"`,
+      );
+      // the second call is the spent one-shot: nothing injected; covered below with a fresh response
+      expect(seen[1]?.[1]).toEqual(['Access-Control-Expose-Headers', 'traceresponse']);
+    });
+
+    it('a flat array whose VALUE is the text "traceresponse" still gets our traceresponse name entry', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['Access-Control-Expose-Headers', 'traceresponse']);
+        },
+      );
+      expect(seen[0]?.[1]).toEqual([
+        'Access-Control-Expose-Headers',
+        'traceresponse',
+        'traceresponse',
+        ctx,
+        'Server-Timing',
+        `traceparent;desc="${ctx}"`,
+      ]);
+    });
+
+    it('merging into a flat array looks at NAME slots only (a value spelled like the header is not an entry)', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['Server-Timing', 'a', 'x-k', 'Server-Timing']);
+        },
+      );
+      expect(seen[0]?.[1]).toEqual([
+        'Server-Timing',
+        `a, traceparent;desc="${ctx}"`,
+        'x-k',
+        'Server-Timing',
+        'traceresponse',
+        ctx,
+      ]);
+    });
+
+    it('traceResponse:false leaves the response completely untouched (no writeHead wrapper installed)', () => {
+      const { client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({
+        target: asTarget(target),
+        getClient: () => client,
+        traceResponse: false,
+      });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      const original = (): void => {};
+      res.writeHead = original;
+      server.requestHandler = () => {};
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      expect(res.writeHead).toBe(original);
+    });
+
     it('a first writeHead that throws before the head is written (retried by the app) still gets our headers on the retry', () => {
       const { txn, client } = launchedClient();
       const target = makeTarget();

@@ -215,9 +215,13 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
     if (res.headersSent) {
       return;
     }
+    const headers = span.responseHeaders();
+    if (ObjectKeys(headers).length === 0) {
+      return; // nothing to write (traceResponse off, or no transaction): the response is left completely untouched
+    }
     const original = res.writeHead;
     if (typeof original !== 'function') {
-      setProgressive(res, span.responseHeaders());
+      setProgressive(res, headers);
       return;
     }
     let done = false;
@@ -228,7 +232,6 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
         done = true;
         try {
           if (!res.headersSent) {
-            const headers = span.responseHeaders();
             const index =
               asObject(args[1]) !== undefined ? 1 : asObject(args[2]) !== undefined ? 2 : -1;
             const progressive = (res.getHeaderNames?.().length ?? 0) > 0;

@@ -223,23 +223,54 @@ describe('wrapFetchHandler', () => {
     expect(set).toEqual({ 'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"' });
   });
 
-  it('a REUSED Response does not accumulate Server-Timing entries across requests', async () => {
-    const txn = fakeTxn();
-    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
-    const entries: string[] = [];
-    const shared = {
-      status: 404,
-      headers: {
-        get: () => (entries.length > 0 ? entries.join(', ') : null),
-        set: () => {},
-        append: (n: string, v: string) => {
-          if (n === 'Server-Timing') entries.push(v);
-        },
+  it('a REUSED Response gets the CURRENT trace context each request, never accumulating entries (real Headers)', async () => {
+    let n = 0;
+    const client = fakeClient({
+      perf: {
+        startTransaction: vi.fn(() => {
+          n += 1;
+          return { ...fakeTxn(), getSpanId: () => `span-${n}` };
+        }),
       },
-    };
+    });
+    const shared = new Response(null, { status: 404, headers: { 'Server-Timing': 'app;dur=1' } });
+    shared.headers.set('traceresponse', 'app-upstream');
     const handler = wrapFetchHandler(async () => shared, { getClient: () => client });
-    for (let i = 0; i < 5; i++) await handler(makeReq('GET', '/x'));
-    expect(entries).toEqual(['traceparent;desc="00-trace-1-span-1-01"']);
+    for (let i = 0; i < 3; i++) await handler(makeReq('GET', '/x'));
+    expect(shared.headers.get('Server-Timing')).toBe(
+      'app;dur=1, traceparent;desc="00-trace-1-span-3-01"',
+    );
+    // the app's own upstream traceresponse is never replaced
+    expect(shared.headers.get('traceresponse')).toBe('app-upstream');
+  });
+
+  it('a REUSED Response with no app traceresponse refreshes ours each request', async () => {
+    let n = 0;
+    const client = fakeClient({
+      perf: {
+        startTransaction: vi.fn(() => {
+          n += 1;
+          return { ...fakeTxn(), getSpanId: () => `span-${n}` };
+        }),
+      },
+    });
+    const shared = new Response(null, { status: 404 });
+    const handler = wrapFetchHandler(async () => shared, { getClient: () => client });
+    for (let i = 0; i < 3; i++) await handler(makeReq('GET', '/x'));
+    expect(shared.headers.get('traceresponse')).toBe('00-trace-1-span-3-01');
+    expect(shared.headers.get('Server-Timing')).toBe('traceparent;desc="00-trace-1-span-3-01"');
+  });
+
+  it('an app Server-Timing on a real Response is kept with ours added', async () => {
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+    const handler = wrapFetchHandler(
+      async () => new Response('x', { headers: { 'Server-Timing': 'db;dur=5' } }),
+      { getClient: () => client },
+    );
+    const res = (await handler(makeReq('GET', '/x'))) as Response;
+    expect(res.headers.get('Server-Timing')).toBe(
+      'db;dur=5, traceparent;desc="00-trace-1-span-1-01"',
+    );
   });
 
   it('writes NO return headers when traceResponse is false', async () => {
@@ -279,7 +310,7 @@ describe('wrapFetchHandler', () => {
     const handler = wrapFetchHandler(
       async () => {
         headers.set('Server-Timing', 'app;dur=5'); // the app's own timing, set before we decorate
-        headers.set('traceresponse', 'stale'); // a pre-existing singleton value our set must REPLACE
+        headers.set('traceresponse', 'stale'); // a pre-existing singleton (this fake has no has(), so it is replaced)
         return { status: 200, headers };
       },
       { getClient: () => client, traceResponse: { traceresponse: true, serverTiming: true } },
@@ -290,7 +321,7 @@ describe('wrapFetchHandler', () => {
       'app;dur=5',
       'traceparent;desc="00-trace-1-span-1-01"',
     ]);
-    // traceresponse is a singleton header → SET (replaces), never appended: exactly one value, ours.
+    // traceresponse is a singleton header → set, never appended: exactly one value.
     expect(store.traceresponse).toEqual(['00-trace-1-span-1-01']);
   });
 

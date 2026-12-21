@@ -36,9 +36,6 @@ export interface FetchResponseLike {
  * binding: interceptors must not alter app behavior) rather than `set` (replace). `traceresponse` is a
  * singleton → set. `Server-Timing` + the CORS-exposure headers (`Timing-Allow-Origin`,
  * `Access-Control-Expose-Headers`) are comma-lists. */
-/** The `Server-Timing` metric that carries the trace context (ours, or one the app/upstream already set). */
-const TRACE_ENTRY = 'traceparent;desc=';
-
 const LIST_RESPONSE_HEADERS = new Set([
   'Server-Timing',
   'Timing-Allow-Origin',
@@ -49,25 +46,37 @@ const LIST_RESPONSE_HEADERS = new Set([
  * Response with no/immutable headers, or a hostile `set`/`append`, must never break the response — the
  * headers are best-effort RUM correlation. Set just before the runtime sends the Response, so streaming is
  * unaffected. List headers are appended (coexist with the app's); singletons are set. */
+/** What we last wrote onto a given Response headers object, so an app that REUSES one Response across requests
+ * gets our entry REPLACED (current trace context, no unbounded growth) instead of appended or left stale. */
+const writtenByUs = new WeakMap<object, Record<string, string>>();
+
 const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | undefined): void => {
   try {
     const target = res?.headers;
     if (target === undefined) {
       return;
     }
+    const mine = writtenByUs.get(target) ?? {};
     for (const [name, value] of ObjectEntries(span.responseHeaders())) {
+      const previous = mine[name];
       if (LIST_RESPONSE_HEADERS.has(name) && typeof target.append === 'function') {
-        // A Response the app REUSES across requests (a shared `new Response(null, { status: 404 })`) already
-        // carries a trace-context entry from an earlier request: appending again would grow it without bound.
-        if (name === 'Server-Timing' && target.get?.(name)?.includes(TRACE_ENTRY) === true) {
-          continue;
+        if (previous !== undefined && typeof target.get === 'function') {
+          // a REUSED Response: swap our earlier entry for the current one, keeping the app's own entries
+          const kept = (target.get(name) ?? '').split(', ').filter((part) => part !== previous);
+          target.set(name, [...kept, value].join(', '));
+        } else {
+          target.append(name, value);
         }
-        target.append(name, value);
-      } else if (target.has?.(name) !== true) {
-        // a singleton (`traceresponse`) the app already set (e.g. forwarded from upstream) is left as the app set it
+      } else if (previous !== undefined || target.has?.(name) !== true) {
+        // a singleton (`traceresponse`) the app already set (e.g. forwarded from upstream) is left as the app
+        // set it; one WE set on an earlier request of a reused Response is refreshed
         target.set(name, value);
+      } else {
+        continue;
       }
+      mine[name] = value;
     }
+    writtenByUs.set(target, mine);
   } catch {
     // best-effort: never break the response over a correlation header
   }
