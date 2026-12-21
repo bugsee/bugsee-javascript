@@ -1052,6 +1052,99 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('a default database listing that never answers is bounded for an integrator-owned queue too (5 deadlines), and a bounded launch (1)', async () => {
+    const hanging = { databases: () => new Promise<never>(() => {}), open: () => ({}) };
+    vi.stubGlobal('indexedDB', hanging);
+    try {
+      for (const [owned, expectedMs] of [
+        [true, 5000],
+        [false, 1000],
+      ] as const) {
+        const armed: number[] = [];
+        const coex = createCoexistence({
+          appToken: TOK,
+          persist: true,
+          storageBuckets: fakeBuckets().manager,
+          locks: fakeLocks().manager,
+          // fires the deadline at once, recording the delay it was armed with
+          journal: {
+            loadTimeoutMs: 1000,
+            setTimer: (run, ms) => (armed.push(ms), queueMicrotask(run), 0),
+            clearTimer: () => {},
+          },
+        });
+        const reconcile = vi.fn((_markers: unknown, _complete?: boolean) =>
+          Promise.resolve(new Set<string>()),
+        );
+        await coex.recoverDeadSiblings({
+          uploadPipeline: okPipeline(),
+          ...(owned ? { reconcileOwnQueue: reconcile } : {}),
+        });
+        expect(armed).toContain(expectedMs);
+        // an owned queue is told the legacy markers are UNKNOWN (partial), so core holds back bundles naming an incident
+        expect(reconcile.mock.calls.map((c) => c[1])).toEqual(owned ? [false] : []);
+        for (const [markers] of reconcile.mock.calls) {
+          const store = markers as { list: () => unknown[]; remove: (id: string) => void };
+          expect(store.list()).toEqual([]);
+          expect(store.remove('x')).toBeUndefined();
+        }
+        await coex.lateRecovery();
+        coex.release();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an integrator-owned queue is NOT told the legacy markers are partial when the listing answered (nothing there)', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const reconcile = vi.fn((_markers: unknown, _complete?: boolean) =>
+        Promise.resolve(new Set<string>()),
+      );
+      const coex = legacyLaunch();
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        reconcileOwnQueue: reconcile,
+      });
+      await coex.lateRecovery();
+      expect(reconcile).not.toHaveBeenCalled();
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a timed-out listing opens nothing on the default database even when the journal holds an entry', async () => {
+    const opened: string[] = [];
+    vi.stubGlobal('indexedDB', {
+      databases: () => new Promise<never>(() => {}),
+      open: (name: string) => (opened.push(name), {}),
+    });
+    try {
+      const storage = memoryStorage();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: storage.storage,
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      storage.storage.setItem(`${markerDatabaseName(TOK)}:p:k1`, `${Date.now()}|{}`);
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        reconcileOwnQueue: () => Promise.resolve(new Set<string>()),
+      });
+      expect(opened).toEqual([]);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a launch without capture recovery leaves the default capture and marker databases alone', async () => {
     const legacy = new IDBFactory();
     vi.stubGlobal('indexedDB', legacy);
