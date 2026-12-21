@@ -70,6 +70,26 @@ describe('createSoftNavigationTracker', () => {
     expect(createSoftNavigationTracker(env)).toBeUndefined();
   });
 
+  it('self-skips when the clock does not read a number', () => {
+    const env = {
+      PerformanceObserver: Object.assign(() => {}, {
+        supportedEntryTypes: ['soft-navigation'],
+      }),
+      performance: { now: () => Number.NaN },
+    } as unknown as WebVitalsEnv;
+    expect(createSoftNavigationTracker(env)).toBeUndefined();
+  });
+
+  it('does not let unreadable addresses take up navigation slots', () => {
+    const s = setup();
+    const first = txn();
+    s.setNow(1000);
+    s.tracker?.noteNavigation(first, NEXT);
+    for (let i = 0; i < 40; i += 1) s.tracker?.noteNavigation(txn(), 'not a url');
+    s.deliver(entry({ startTime: 990 }));
+    expect(first.attrs['nav.soft_start_ms']).toBe(990);
+  });
+
   it('enriches the matching navigation with the browser start, lead, paint and type', () => {
     const s = setup();
     const t = txn();

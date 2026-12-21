@@ -395,7 +395,7 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     });
   });
 
-  it('stamps the missed total on the open transaction and on the next one, after the grace period', () => {
+  it('stamps the missed total on the open transaction and on the next one', () => {
     const source = navSource();
     const { api, started } = fakeApi();
     const soft = softEnv();
