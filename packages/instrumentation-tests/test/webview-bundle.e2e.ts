@@ -174,7 +174,11 @@ const GZIP_BUDGET = 96 * KB;
 // `notRestoredReasons` allow-list sanitizer, and the guarded navigation-entry / `wasDiscarded` reads in the browser system-events
 // source, all of which the WebView launch bundles. 277 KiB would leave 168 B, so 278 KiB (1.1 KiB headroom) keeps a parallel
 // audit PR from tripping it; no structural fix exists (the code is the feature, not browser-only tooling).
-const RAW_BUDGET = 278 * KB;
+// Raised again, on purpose, to 279 KiB raw (285,696 B) / gzip unchanged (96 KiB) under the owner's standing approval for the Web API
+// audit series (2026-12-21, #519): 284,372 B raw on main (after #584 / #586) to 284,820 B with the scheduler seam (+448 raw): the two
+// optional `Scheduler` members' use in core (the deferred, queue-once, generation-checked capture tick and the time-sliced read loop
+// of the streaming assembler with its failure-proof `yieldOf`). The browser scheduler itself is in @bugsee/browser, not the WebView.
+const RAW_BUDGET = 279 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
