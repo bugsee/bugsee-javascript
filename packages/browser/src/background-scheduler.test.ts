@@ -363,6 +363,20 @@ describe('createBackgroundScheduler: a page that is leaving', () => {
     expect(y).toHaveBeenCalledTimes(1);
   });
 
+  it('markLeaving releases a yield that is already waiting (its task may never come on an unloading page)', async () => {
+    const s = createBackgroundScheduler({
+      scheduler: { yield: () => new Promise<void>(() => undefined) },
+      document: { visibilityState: 'visible' },
+    });
+    const done = vi.fn();
+    const pending = s.yield?.()?.then(done);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    s.markLeaving();
+    await pending;
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
   it('an injected document decides visibility (not the global one)', () => {
     const postTask = vi.fn(() => Promise.resolve());
     const s = createBackgroundScheduler(

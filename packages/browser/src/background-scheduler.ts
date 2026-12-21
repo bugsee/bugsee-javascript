@@ -85,6 +85,7 @@ export function createBackgroundScheduler(
     }
     callback(); // no way to defer at all: run it, as without this scheduler
   };
+  const waiting = new Set<() => void>();
   const timers =
     typeof globals.setInterval === 'function' && typeof globals.clearInterval === 'function'
       ? {
@@ -97,6 +98,10 @@ export function createBackgroundScheduler(
   return {
     markLeaving() {
       leavingUntil = now() + LEAVING_MS;
+      // A yield already waiting is released NOW: its continuation may never get a task on an unloading page.
+      for (const release of [...waiting]) {
+        release();
+      }
     },
     setInterval: timers.setInterval,
     clearInterval: timers.clearInterval,
@@ -161,15 +166,25 @@ export function createBackgroundScheduler(
       if (hidden()) {
         return Promise.resolve();
       }
-      const sched = globals.scheduler;
-      if (typeof sched?.yield === 'function') {
-        try {
-          return sched.yield().catch(() => nextTask(globals));
-        } catch {
-          // scheduler.yield refused synchronously: the next task
+      const turn = ((): Promise<void> => {
+        const sched = globals.scheduler;
+        if (typeof sched?.yield === 'function') {
+          try {
+            return sched.yield().catch(() => nextTask(globals));
+          } catch {
+            // scheduler.yield refused synchronously: the next task
+          }
         }
-      }
-      return nextTask(globals);
+        return nextTask(globals);
+      })();
+      return new Promise<void>((resolve) => {
+        const release = (): void => {
+          waiting.delete(release);
+          resolve();
+        };
+        waiting.add(release);
+        turn.then(release, release);
+      });
     },
   };
 }
