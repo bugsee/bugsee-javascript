@@ -199,6 +199,36 @@ describe('detected signals as error reports', () => {
     expect(sent[0]?.severity).toBe(1); // low
   });
 
+  it('graphics context loss: a lost context files a report at once, a restore does not', async () => {
+    const { client, http } = await start({ detectGraphicsContextLoss: true });
+    const canvas = document.createElement('canvas');
+    canvas.id = 'game';
+    document.body.append(canvas);
+    const other = document.createElement('canvas');
+    other.id = 'other';
+    document.body.append(other);
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    other.dispatchEvent(new Event('webglcontextrestored'));
+    const sent = await summaries(client, http);
+    canvas.remove();
+    other.remove();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.summary).toBe('Graphics context lost: webgl on canvas#game');
+    expect(sent[0]?.severity).toBe(2); // medium
+  });
+
+  it('graphics context loss: off unless boolean true', async () => {
+    const { client, http } = await start({
+      detectGraphicsContextLoss: 'yes' as unknown as boolean,
+    });
+    const canvas = document.createElement('canvas');
+    document.body.append(canvas);
+    canvas.dispatchEvent(new Event('webglcontextlost'));
+    canvas.remove();
+    expect(await summaries(client, http)).toHaveLength(0);
+  });
+
   it('navigation errors: a failed navigation files a report (AbortError does not)', async () => {
     (window as unknown as { navigation?: unknown }).navigation = new EventTarget();
     const { client, http } = await start({ detectNavigationErrors: true });

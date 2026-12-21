@@ -1,4 +1,9 @@
-import { type NetworkSource, sanitizeDetectorUrl, sanitizeServerText } from '@bugsee/capture';
+import {
+  type NetworkSource,
+  type SystemEvent,
+  sanitizeDetectorUrl,
+  sanitizeServerText,
+} from '@bugsee/capture';
 import {
   BOOLEAN_OPTION,
   type Clock,
@@ -13,14 +18,14 @@ import {
   type RateLimiter,
   type RateLimiterOptions,
 } from '@bugsee/core';
-import { type NetworkEvent, sanitizeUrl } from '@bugsee/protocol';
+import { EventName, type NetworkEvent, sanitizeUrl } from '@bugsee/protocol';
 import { ObjectCreate, ObjectEntries } from '@bugsee/util';
 import type { CspViolationDetail, CspViolationSource } from './csp-violation-source';
 import type { NavigationErrorDetail } from './navigation-api-source';
 import type { BrowserReportDetail, BrowserReportSource } from './reporting-observer-source';
 
 // DETECTED SIGNALS AS ERROR REPORTS (#572). The browser records several signals as breadcrumbs only: a failed Navigation-API
-// navigation, a failed resource load, a CSP violation, a deprecation / intervention report. Each can be switched on to ALSO
+// navigation, a failed resource load, a CSP violation, a deprecation / intervention report, a lost graphics context. Each can be switched on to ALSO
 // file an `error` report through the normal pipeline (`beforeSend`, bundle, upload).
 //
 // Shape, as `detectHttpErrors` (Android `DetectAndReportHttpErrors`): one boolean launch option per signal, ALL OFF by default,
@@ -33,11 +38,12 @@ import type { BrowserReportDetail, BrowserReportSource } from './reporting-obser
 // the `uncaught` / `unhandledrejection` / `http-error` mechanisms, and a new mechanism is a backend contract change), so these two
 // limits are the whole budget (at most 10 per minute and 200 per session, per signal). The client's answer is never read.
 //
-// NOT YET: Reporting API `crash` reports (the source observes deprecation and intervention only) and lost graphics contexts (#502, no
-// source on `main` yet) are follow-ups on this hook. Late-caught rejections (#499) are intentionally out of scope: the rejection was
+// Lost graphics contexts (#582) plug in the same way. Reporting API `crash` reports are NOT observable client-side (#582): the
+// WICG Crash Reporting spec §3 says "Crash reports are not observable to JavaScript" and §3.1 delivers them only to a
+// `crash-reporting` / `default` endpoint (https://wicg.github.io/crash-reporting/#crash-report). Late-caught rejections (#499) are intentionally out of scope: the rejection was
 // already filed as an error report when it was reported unhandled, so a late catch is not a NEW failure.
 //
-// PLUGGING IN ANOTHER SIGNAL (lost graphics contexts, #502): build a `SignalReportSpec` (`subscribe` to the source, `describe`
+// PLUGGING IN ANOTHER SIGNAL: build a `SignalReportSpec` (`subscribe` to the source, `describe`
 // one detail) and hand it to `createSignalReportProvider`; nothing else changes.
 
 export const DetectSignalOption = {
@@ -45,6 +51,7 @@ export const DetectSignalOption = {
   ResourceErrors: 'com.bugsee.option.browser.detect-resource-errors',
   CspViolations: 'com.bugsee.option.browser.detect-csp-violations',
   BrowserReports: 'com.bugsee.option.browser.detect-browser-reports',
+  GraphicsContextLoss: 'com.bugsee.option.browser.detect-graphics-context-loss',
 } as const;
 
 declare module '@bugsee/protocol' {
@@ -53,6 +60,7 @@ declare module '@bugsee/protocol' {
     'com.bugsee.option.browser.detect-resource-errors': boolean;
     'com.bugsee.option.browser.detect-csp-violations': boolean;
     'com.bugsee.option.browser.detect-browser-reports': boolean;
+    'com.bugsee.option.browser.detect-graphics-context-loss': boolean;
   }
 }
 
@@ -79,6 +87,12 @@ export const SIGNAL_REPORT_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
   {
     friendly: 'detectBrowserReports',
     key: DetectSignalOption.BrowserReports,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
+  {
+    friendly: 'detectGraphicsContextLoss',
+    key: DetectSignalOption.GraphicsContextLoss,
     default: false,
     ...BOOLEAN_OPTION,
   },
@@ -342,6 +356,45 @@ export function createBrowserReportErrorProvider(
           report_type: detail.type,
           ...(detail.id === '' ? {} : { report_id: detail.id }),
           ...(file === '' ? {} : { report_source_file: file }),
+        },
+      };
+    },
+  });
+}
+
+/**
+ * A lost WebGL / 2D canvas context → `GraphicsContextLoss::<api>`. FILED AT ONCE on the loss, not after a window without a restore.
+ * WebGL: the browser fires `webglcontextrestored` only when the page cancelled the loss event, so for a page that did not, the loss
+ * is permanent and no restore ever comes (a window would only delay the report). 2D: the browser restores by default, so a 2D loss
+ * often heals by itself; it is still a real GPU incident, so it is filed too, at `low` severity (WebGL: `medium`). An immediate
+ * report also needs no timer, which a page unload would lose. The restore events are ignored here.
+ */
+export function createGraphicsContextLossReportProvider(
+  source: Pick<EventSubscribable<{ event: SystemEvent }>, 'on'>,
+  options: SignalReportOptions = {},
+): DetectionProvider {
+  return createSignalReportProvider<SystemEvent>({
+    ...options,
+    name: 'graphics-context-loss-report',
+    controllingOption: DetectSignalOption.GraphicsContextLoss,
+    subscribe: (listener) => source.on('event', listener),
+    describe: (event) => {
+      if (event.name !== EventName.GRAPHICS_CONTEXT_LOST) return undefined;
+      const params = event.params as { api?: unknown; target?: unknown; statusMessage?: unknown };
+      const api = typeof params.api === 'string' ? params.api : 'unknown';
+      const target = typeof params.target === 'string' ? text(params.target) : '';
+      const status = typeof params.statusMessage === 'string' ? text(params.statusMessage) : '';
+      return {
+        key: `${api}\u0000${target}`,
+        name: 'GraphicsContextLoss',
+        domain: `GraphicsContextLoss::${api}`,
+        summary: `Graphics context lost: ${api}${target === '' ? '' : ` on ${target}`}${status === '' ? '' : ` (${status})`}`,
+        label: `${api}${target === '' ? '' : ` ${target}`}`,
+        severity: api === 'webgl' ? 'medium' : 'low',
+        attributes: {
+          graphics_api: api,
+          ...(target === '' ? {} : { graphics_target: target }),
+          ...(status === '' ? {} : { graphics_status: status }),
         },
       };
     },

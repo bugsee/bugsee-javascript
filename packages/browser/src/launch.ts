@@ -166,6 +166,7 @@ import {
 import {
   createBrowserReportErrorProvider,
   createCspViolationReportProvider,
+  createGraphicsContextLossReportProvider,
   createNavigationErrorReportProvider,
   createResourceErrorReportProvider,
   SIGNAL_REPORT_OPTION_DEFINITIONS,
@@ -674,6 +675,13 @@ export interface BugseeLaunchOptions {
    * at `medium`). Once per session per report, at most 10 per minute. Default false: it stays a `browser.*` breadcrumb. Only boolean `true` enables it.
    */
   detectBrowserReports?: boolean;
+  /**
+   * Also file an `error` report when a WebGL or 2D canvas context is LOST (`webglcontextlost` / `contextlost`), at once and not after
+   * a wait for a restore (a WebGL context is restored only if the page cancelled the loss event, so for a page that did not the loss is
+   * permanent; a 2D context is restored by default, so its report is `low` severity, WebGL's `medium`). Once per session per (api, canvas label), at most 10 per minute (canvases that share a label, such as all masked ones or several bare `canvas` elements, are one report). At most 50 losses per launch are seen at all (the source's cap). Not seen: an OffscreenCanvas, a canvas outside the document, in a shadow root or in an iframe. A restore files nothing. Default false: a loss stays
+   * a `graphics_context_lost` system event. Only boolean `true` enables it.
+   */
+  detectGraphicsContextLoss?: boolean;
   /** Severity a crash report starts with. Default `blocker`. */
   reportDefaultCrashPriority?: SeverityName;
   /** Severity an error report starts with. Default `high`. */
@@ -1777,6 +1785,11 @@ async function buildLaunch(
       }),
     );
     const matchMedia = boundMatchMedia(win, options.onError);
+    // Shared with the `detectGraphicsContextLoss` report provider below (one listener set, one set of caps).
+    const graphicsContextSource = createGraphicsContextSource({
+      window: win,
+      ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    });
     client.addCaptureProvider(
       createSystemEventsProvider(
         mergeSystemEventSources(
@@ -1793,10 +1806,7 @@ async function buildLaunch(
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
           }),
           // WebGL / 2D canvas context loss and restore (own module: kept out of the WebView bundle).
-          createGraphicsContextSource({
-            window: win,
-            ...(options.onError !== undefined ? { onError: options.onError } : {}),
-          }),
+          graphicsContextSource,
           options.onError,
         ),
       ),
@@ -2138,6 +2148,7 @@ async function buildLaunch(
     }
     client.addDetectionProvider(createCspViolationReportProvider(cspViolationSource));
     client.addDetectionProvider(createBrowserReportErrorProvider(browserReportSource));
+    client.addDetectionProvider(createGraphicsContextLossReportProvider(graphicsContextSource));
     if (navigationApiSource !== undefined) {
       client.addDetectionProvider(createNavigationErrorReportProvider(navigationApiSource));
     }

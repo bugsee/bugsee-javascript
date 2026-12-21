@@ -1,7 +1,8 @@
-import type { NetworkSource } from '@bugsee/capture';
+import type { NetworkSource, SystemEvent } from '@bugsee/capture';
 import type { Client, Clock, ReportingRequest } from '@bugsee/core';
 import { createMultiKeyEmitter } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
+import { EventName } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import type { CspViolationDetail } from './csp-violation-source';
 import type { NavigationErrorDetail } from './navigation-api-source';
@@ -9,6 +10,7 @@ import type { BrowserReportDetail } from './reporting-observer-source';
 import {
   createBrowserReportErrorProvider,
   createCspViolationReportProvider,
+  createGraphicsContextLossReportProvider,
   createNavigationErrorReportProvider,
   createResourceErrorReportProvider,
   createSignalReportProvider,
@@ -41,12 +43,13 @@ const nav = (over: Partial<NavigationErrorDetail> = {}): NavigationErrorDetail =
 });
 
 describe('options', () => {
-  it('declares four boolean options, all OFF by default, under their friendly names', () => {
+  it('declares five boolean options, all OFF by default, under their friendly names', () => {
     expect(SIGNAL_REPORT_OPTION_DEFINITIONS.map((d) => [d.friendly, d.key, d.default])).toEqual([
       ['detectNavigationErrors', DetectSignalOption.NavigationErrors, false],
       ['detectResourceErrors', DetectSignalOption.ResourceErrors, false],
       ['detectCspViolations', DetectSignalOption.CspViolations, false],
       ['detectBrowserReports', DetectSignalOption.BrowserReports, false],
+      ['detectGraphicsContextLoss', DetectSignalOption.GraphicsContextLoss, false],
     ]);
   });
 });
@@ -544,5 +547,98 @@ describe('browser reports', () => {
     expect(crashOf(r)).toMatchObject({
       exception: { frames: [{ trace: 'BrowserReport.intervention blocked' }] },
     });
+  });
+});
+
+describe('graphics context loss', () => {
+  const src = () => createMultiKeyEmitter<{ event: SystemEvent }>();
+  const lost = (params: Record<string, unknown> = {}): SystemEvent => ({
+    name: EventName.GRAPHICS_CONTEXT_LOST,
+    params: { api: 'webgl', ...params },
+  });
+
+  it('is named and gated by detectGraphicsContextLoss', () => {
+    const p = createGraphicsContextLossReportProvider(src());
+    expect(p.name).toBe('graphics-context-loss-report');
+    expect(p.controllingOption).toBe(DetectSignalOption.GraphicsContextLoss);
+  });
+
+  it('files a report at once on a loss, without waiting for a restore', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    source.emit('event', lost({ target: 'canvas#game.hero', statusMessage: 'GPU reset' }));
+    const r = req(report);
+    expect(r.report.summary).toBe('Graphics context lost: webgl on canvas#game.hero (GPU reset)');
+    expect(r.report.severity).toBe('medium');
+    expect(r.report.attributes).toEqual({
+      graphics_api: 'webgl',
+      graphics_target: 'canvas#game.hero',
+      graphics_status: 'GPU reset',
+    });
+    expect(crashOf(r)).toMatchObject({
+      exception: {
+        name: 'GraphicsContextLoss',
+        domain: 'GraphicsContextLoss::webgl',
+        frames: [{ trace: 'GraphicsContextLoss.webgl canvas#game.hero' }],
+      },
+    });
+  });
+
+  it('a restore is not a failure: it files nothing', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    source.emit('event', { name: EventName.GRAPHICS_CONTEXT_RESTORED, params: { api: 'webgl' } });
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('with no target or status: the api alone names it; other events are ignored', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    source.emit('event', { name: EventName.PRIVATE_MODE_DETECTED, params: {} });
+    source.emit('event', lost({ api: '2d' }));
+    const r = req(report);
+    expect(r.report.summary).toBe('Graphics context lost: 2d');
+    expect(r.report.severity).toBe('low'); // a 2D context is restored by default
+    expect(r.report.attributes).toEqual({ graphics_api: '2d' });
+    expect(crashOf(r)).toMatchObject({
+      exception: { frames: [{ trace: 'GraphicsContextLoss.2d' }] },
+    });
+  });
+
+  it('a malformed api or free text degrades to "unknown" and no target', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    source.emit('event', { name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: 3, target: 4 } });
+    const r = req(report);
+    expect(r.report.summary).toBe('Graphics context lost: unknown');
+    expect(r.report.attributes).toEqual({ graphics_api: 'unknown' });
+    expect(r.report.severity).toBe('low');
+  });
+
+  it('is de-duplicated per (api, target); another canvas or api is another report', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    source.emit('event', lost({ target: 'canvas#a' }));
+    source.emit('event', lost({ target: 'canvas#a', statusMessage: 'again' }));
+    source.emit('event', lost({ target: 'canvas#b' }));
+    source.emit('event', lost({ target: 'canvas#a', api: '2d' }));
+    expect(report).toHaveBeenCalledTimes(3);
+  });
+
+  it('is rate-limited like the other signals', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    for (let i = 0; i < 30; i++) source.emit('event', lost({ target: `canvas#c${i}` }));
+    expect(report).toHaveBeenCalledTimes(10);
+  });
+
+  it('sanitizes the free text', () => {
+    const source = src();
+    const report = run(createGraphicsContextLossReportProvider(source));
+    source.emit(
+      'event',
+      lost({ target: 'canvas#bob@example.com', statusMessage: 'reset for bob@example.com' }),
+    );
+    expect(JSON.stringify(req(report))).not.toContain('bob@');
   });
 });

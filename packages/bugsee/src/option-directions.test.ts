@@ -52,6 +52,7 @@ const DIRECTIONS: Record<string, Direction> = {
   detectResourceErrors: 'default', // default OFF (#572)
   detectCspViolations: 'default', // default OFF (#572)
   detectBrowserReports: 'default', // default OFF (#572)
+  detectGraphicsContextLoss: 'default', // default OFF (#582)
   detectCrashes: 'default', // default ON, a non-privacy safety net
   captureNetworkDefaultSanitizer: 'default', // default ON: the redaction stays on
   limitDetectedReports: 'default', // default ON (flood control, protective): an invalid scalar keeps it ON; only boolean false turns it off
