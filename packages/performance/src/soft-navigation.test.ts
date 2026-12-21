@@ -65,19 +65,78 @@ describe('createSoftNavigationTracker', () => {
     expect(setup({ supported: false }).tracker).toBeUndefined();
   });
 
-  it('self-skips without a usable clock', () => {
-    const env = { PerformanceObserver: class {} } as unknown as WebVitalsEnv;
-    expect(createSoftNavigationTracker(env)).toBeUndefined();
+  it('self-skips without a usable clock (missing, NaN or throwing), with a supporting observer', () => {
+    class Obs {
+      static supportedEntryTypes = ['soft-navigation'];
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    for (const performance of [
+      undefined,
+      { now: () => Number.NaN },
+      {
+        now: () => {
+          throw new Error('swapped');
+        },
+      },
+    ]) {
+      const env = { PerformanceObserver: Obs, performance } as unknown as WebVitalsEnv;
+      expect(createSoftNavigationTracker(env)).toBeUndefined();
+    }
   });
 
-  it('self-skips when the clock does not read a number', () => {
+  it('a clock that starts throwing later does not break noteNavigation or matching', () => {
+    let broken = false;
+    let cb: ((l: { getEntries(): PerformanceEntryLike[] }) => void) | undefined;
+    class Obs {
+      static supportedEntryTypes = ['soft-navigation'];
+      constructor(c: typeof cb) {
+        cb = c;
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
     const env = {
-      PerformanceObserver: Object.assign(() => {}, {
-        supportedEntryTypes: ['soft-navigation'],
-      }),
-      performance: { now: () => Number.NaN },
+      PerformanceObserver: Obs,
+      performance: {
+        now: () => {
+          if (broken) throw new Error('swapped');
+          return 0;
+        },
+      },
     } as unknown as WebVitalsEnv;
-    expect(createSoftNavigationTracker(env)).toBeUndefined();
+    const tracker = createSoftNavigationTracker(env);
+    broken = true;
+    const t = txn();
+    expect(() => tracker?.noteNavigation(t, NEXT)).not.toThrow();
+    cb?.({ getEntries: () => [entry()] });
+    expect(t.attrs).toEqual({});
+  });
+
+  it('a non-numeric presentationTime falls back to a numeric paintTime', () => {
+    const s = setup();
+    const t = txn();
+    s.setNow(1010);
+    s.tracker?.noteNavigation(t, NEXT);
+    s.deliver(entry({ presentationTime: '1090', paintTime: 1080 }));
+    expect(t.attrs['nav.soft_paint_ms']).toBe(80);
+  });
+
+  it('ignores non-numeric paint times', () => {
+    for (const bad of ['1090', Number.POSITIVE_INFINITY, null]) {
+      const s = setup();
+      const t = txn();
+      s.setNow(1010);
+      s.tracker?.noteNavigation(t, NEXT);
+      s.deliver(entry({ presentationTime: bad, paintTime: bad }));
+      expect('nav.soft_paint_ms' in t.attrs).toBe(false);
+    }
   });
 
   it('does not let unreadable addresses take up navigation slots', () => {

@@ -88,6 +88,15 @@ interface Nav {
   claimed: boolean;
 }
 
+/** `performance.now()`, or NaN when it is missing or throws: observing must never break the navigation wiring. */
+function readClock(env: WebVitalsEnv): number {
+  try {
+    return (env.performance as { now(): number }).now();
+  } catch {
+    return Number.NaN;
+  }
+}
+
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && NumberIsFinite(value);
 
@@ -95,11 +104,11 @@ export function createSoftNavigationTracker(
   env: WebVitalsEnv,
   options: SoftNavigationOptions = {},
 ): SoftNavigationTracker | undefined {
-  const startedAt = env.performance?.now();
-  if (startedAt === undefined || !NumberIsFinite(startedAt)) return undefined;
+  const startedAt = readClock(env);
+  if (!NumberIsFinite(startedAt)) return undefined;
 
   // `startedAt` proved the clock exists; later reads can only fail if the host swapped it out, which `NaN` surfaces as no match.
-  const clock = (): number => (env.performance as { now(): number }).now();
+  const clock = (): number => readClock(env);
   const navs: Nav[] = [];
   let missed = 0;
   let disposed = false;
