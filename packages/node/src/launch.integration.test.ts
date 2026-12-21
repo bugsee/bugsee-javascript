@@ -8,10 +8,17 @@ import { createNodeBundleStore } from '@bugsee/node-utils';
 import { type RequestJson, Severity } from '@bugsee/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launch, type NodeRuntime } from './launch';
+import * as livenessHeartbeat from './liveness-heartbeat';
 
 // Every buffer node:crypto SHA-256-hashes, recorded by passing through to the real implementation. The
 // upload checksum is not sent on the wire, so this is the only way to see node's injected digest run.
 const nodeSha256Inputs = vi.hoisted((): Buffer[] => []);
+// Pass-through spy on the heartbeat so a test can observe its stop handle (the real worker still runs).
+vi.mock('./liveness-heartbeat', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./liveness-heartbeat')>();
+  return { ...actual, startLivenessHeartbeat: vi.fn(actual.startLivenessHeartbeat) };
+});
+
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>();
   return {
@@ -383,6 +390,72 @@ describe('launch — loopback end-to-end', () => {
       expect(cpuProfiler.start).toHaveBeenCalledTimes(1);
       expect(cpuProfiler.collect).toHaveBeenCalledTimes(collectedByTheReport); // no profile assembled afterwards
     } finally {
+      await server.close();
+    }
+  });
+
+  // Same verdict, the node-side timers: the disk-pressure poll, the capture-flush timer and the `.live`
+  // heartbeat all kept running until a stop() that a killed app never makes.
+  it('a KILL_SDK verdict stops the disk-pressure feed, the flush timer and the liveness heartbeat', async () => {
+    const server = await controlPlane((url) =>
+      url.endsWith('/v2/sessions')
+        ? {
+            status: 200,
+            body: { ok: false, error: { type: 'KillSdkError', message: 'off', code: 99099 } },
+          }
+        : { status: 200 },
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'bugsee-kill-timers-'));
+    try {
+      const live = new Map<string, number>(); // handle -> interval ms, while armed
+      let n = 0;
+      const scheduler = {
+        setInterval: (_cb: () => void, ms: number) => {
+          const h = `h${n++}`;
+          live.set(h, ms);
+          return h;
+        },
+        clearInterval: (h: unknown) => {
+          live.delete(h as string);
+        },
+      };
+      const armed = (ms: number): number => [...live.values()].filter((v) => v === ms).length;
+      const beatStops: ReturnType<typeof vi.fn>[] = [];
+      vi.mocked(livenessHeartbeat.startLivenessHeartbeat).mockImplementationOnce(() => {
+        const stop = vi.fn();
+        beatStops.push(stop);
+        return { stop };
+      });
+      const client = launch('killed-token', {
+        endpoint: server.origin,
+        process: fakeProcess(),
+        dataDir: dir,
+        scheduler,
+        diskStatfs: async () => ({ bsize: 1, bavail: 500_000_000, blocks: 10_000_000_000 }),
+        captureNetwork: false,
+        captureSystemTraces: false,
+        captureSystemEvents: false,
+        detectHangs: false,
+        systemMetricsSampler: () => [],
+        instanceIdentity: { pid: 9, threadId: 0, nonce: () => 'kill' },
+      });
+      expect(armed(5000)).toBeGreaterThan(0); // the disk-pressure poll
+      // The flush timer is the LAST 1000 ms interval registered (the capture-store tick is registered first).
+      const flushHandle = [...live.entries()].filter(([, ms]) => ms === 1000).at(-1)?.[0] as string;
+      expect(live.has(flushHandle)).toBe(true);
+      expect(beatStops).toHaveLength(1);
+      expect(beatStops[0]).not.toHaveBeenCalled();
+
+      await client.logException(new Error('boom')); // -> kill verdict
+      expect(client.isLaunched()).toBe(false);
+      expect(armed(5000)).toBe(0); // poll released
+      expect(live.has(flushHandle)).toBe(false); // the flush timer cleared
+      expect(beatStops[0]).toHaveBeenCalledTimes(1); // heartbeat stopped
+
+      await client.stop(0); // later stop(): no throw, nothing re-armed
+      expect(armed(5000)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
       await server.close();
     }
   });
