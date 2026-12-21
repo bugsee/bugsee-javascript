@@ -56,7 +56,7 @@ const withFactory = <T>(
   source: IDBFactory | PromiseLike<IDBFactory> | (() => PromiseLike<IDBFactory>),
   use: (factory: IDBFactory) => Promise<T>,
 ): Promise<T> =>
-  false
+  typeof source === 'function'
     ? Promise.resolve(source()).then(use)
     : typeof (source as PromiseLike<IDBFactory> | undefined)?.then === 'function'
       ? Promise.resolve(source as PromiseLike<IDBFactory>).then(use)

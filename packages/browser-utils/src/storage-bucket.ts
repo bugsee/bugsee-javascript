@@ -108,7 +108,7 @@ export async function defaultIndexedDbNames(names: readonly string[]): Promise<s
     const present = await factory.databases();
     return names.filter((name) => present.some((db) => db.name === name));
   } catch {
-    return [...names];
+    return [];
   }
 }
 
@@ -130,7 +130,7 @@ export function createBucketFactoryProvider(
           open: (name: string, version?: number) => {
             const request = real.open(name, version);
             request.addEventListener('error', () => {
-              void 0;
+              current = undefined;
             });
             return request;
           },
