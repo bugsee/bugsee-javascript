@@ -75,6 +75,8 @@ interface FakeRes {
   headers: Record<string, string>;
   setHeader(name: string, value: string | string[]): void;
   getHeader?(name: string): unknown;
+  getHeaderNames?(): string[];
+  writeHead?: (...args: unknown[]) => unknown;
   once(event: string, listener: () => void): void;
   fire(event: string): void;
 }
@@ -318,6 +320,107 @@ describe('createHttpServerInterceptor', () => {
     expect(written['Access-Control-Expose-Headers']).toEqual(['x-app', 'traceresponse']);
     // the singleton is SET (not appended): an array here would be a malformed duplicate
     expect(written.traceresponse).toBe(`00-${txn.getTraceId()}-${txn.getSpanId()}-01`);
+  });
+
+  describe('writeHead wrapping (fake response with a writeHead)', () => {
+    const run = (setup: (res: FakeRes) => void, call: (res: FakeRes) => void) => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      const seen: unknown[][] = [];
+      res.writeHead = (...args: unknown[]) => {
+        seen.push(args);
+        return res;
+      };
+      setup(res);
+      server.requestHandler = () => {
+        call(res);
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      return { seen, ctx: `00-${txn.getTraceId()}-${txn.getSpanId()}-01`, res };
+    };
+
+    it('a flat-array headers argument that already has traceresponse keeps the app value; list headers still get ours', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['TraceResponse', 'app', 'Server-Timing', 'db']);
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        [
+          'TraceResponse',
+          'app',
+          'Server-Timing',
+          'db',
+          'Server-Timing',
+          `traceparent;desc="${ctx}"`,
+        ],
+      ]);
+    });
+
+    it('an array-of-pairs argument gets pairs appended', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, [['x-a', '1']]);
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        [
+          ['x-a', '1'],
+          ['traceresponse', ctx],
+          ['Server-Timing', `traceparent;desc="${ctx}"`],
+        ],
+      ]);
+    });
+
+    it('a progressive header already set routes through setHeader (the argument is passed untouched)', () => {
+      const { seen, res, ctx } = run(
+        (r) => {
+          r.getHeaderNames = () => ['x-set'];
+        },
+        (r) => {
+          r.writeHead?.(200, { 'x-a': '1' });
+        },
+      );
+      expect(seen[0]).toEqual([200, { 'x-a': '1' }]);
+      expect(res.headers.traceresponse).toBe(ctx);
+    });
+
+    it('the app array argument is copied, not mutated; a second writeHead call is passed through untouched', () => {
+      const mine = ['x-a', '1'];
+      const { seen } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, mine);
+          res.writeHead?.(200, mine);
+        },
+      );
+      expect(mine).toEqual(['x-a', '1']);
+      expect((seen[0]?.[1] as unknown[]).length).toBeGreaterThan(2);
+      expect(seen[1]).toEqual([200, ['x-a', '1']]);
+    });
+
+    it("a throwing getHeaderNames never breaks writeHead: the original runs with the app's own arguments", () => {
+      const { seen } = run(
+        (r) => {
+          r.getHeaderNames = () => {
+            throw new Error('hostile');
+          };
+        },
+        (r) => {
+          r.writeHead?.(200, { 'x-a': '1' });
+        },
+      );
+      expect(seen[0]).toEqual([200, { 'x-a': '1' }]);
+    });
   });
 
   it('writes NO return headers when traceResponse is false', () => {

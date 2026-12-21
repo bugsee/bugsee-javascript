@@ -102,8 +102,13 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
 2. **`Server-Timing`** (`traceResponse.serverTiming`, default **ON** per T9): a `Server-Timing` entry the
    browser exposes via PerformanceObserver — emitted as `traceparent;desc="00-<traceId>-<beSpanId>-<flags>"`
    carrying the BE span id (the `dur` is deferred to the FE-consumption milestone). On the node:http path it
-   is set at request-open (skipped if headers already sent; an entry the app already set is kept and ours is
-   appended as a second header line — an app that later REPLACES the header with `setHeader` wins, the SDK never alters what the app sets); on the native fetch path it is **appended** to
+   is written when the response head is written (a one-shot wrapper on the response's `writeHead`, which node also
+   calls for the implicit head of `write`/`end`, so streaming and SSE carry it; skipped if headers were already sent).
+   An app `Server-Timing` (set progressively, appended, or inside the `writeHead(status, headers)` argument) is kept
+   and ours is added next to it. When the app passes a `writeHead` headers argument and has set no progressive header,
+   ours is folded into a COPY of that argument instead of calling `setHeader` first, so node's handling of the app's
+   own argument (repeated `Set-Cookie` in a flat array on Node 18/20, array-of-pairs, two spellings of one name) is
+   unchanged. An app `traceresponse` in the `writeHead` argument is left as the app set it. On the native fetch path it is **appended** to
    the returned Response so an app's own `Server-Timing` survives (binding: interceptors must not alter app
    behavior).
 3. **`traceresponse`** (`traceResponse.traceresponse`, default **ON** per T9): the W3C trace-context-L2
@@ -119,7 +124,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
   bare `@bugsee/browser` package** (it needs the performance extension's active span; X3b).
 - `tracePropagationTargets?: Array<string | RegExp | URLPattern | URLPatternInit>` — cross-origin allowlist (same-origin always on; on Node,
   the ONLY way anything propagates — no same-origin there).
-- `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean; timingAllowOrigin?: string | string[]; exposeTraceresponse?: boolean } | false` — the BE→FE return headers (T3). `serverTiming` and `traceresponse` default **ON** (T9); `timingAllowOrigin` / `exposeTraceresponse` (cross-origin exposure) default OFF; `false` per switch, or `traceResponse: false`, opts out. Streaming/SSE responses are unaffected (on node:http they are written before the handler runs, only when not yet flushed; on the Bun/fetch path they are added to the returned Response). They are emitted only for requests the incoming-server auto-instrumentation covers: not with `instrumentIncomingRequests: false`, not on the edge SDKs, not on un-wrapped Bun.serve `routes` handlers. Known node:http edge case: because the SDK calls `res.setHeader` before the handler, Node's `res.writeHead(status, headers)` takes its merge path, which differs from the headers-only path for exotic inputs (an array-of-pairs `headers` argument can throw on current Node; two spellings of one name in the object, e.g. `{'X-A':..,'x-a':..}`, collapse to the last). Apps hit by this opt out with `traceResponse: false`. A hand-wrapped `wrapFetchHandler(handler, options)` reads only ITS options (it does not inherit the launch `traceResponse`), so pass `traceResponse` there to opt out.
+- `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean; timingAllowOrigin?: string | string[]; exposeTraceresponse?: boolean } | false` — the BE→FE return headers (T3). `serverTiming` and `traceresponse` default **ON** (T9); `timingAllowOrigin` / `exposeTraceresponse` (cross-origin exposure) default OFF; `false` per switch, or `traceResponse: false`, opts out. Streaming/SSE responses are unaffected (on node:http they are written as the head is written, only when not yet flushed; on the Bun/fetch path they are added to the returned Response). They are emitted only for requests the incoming-server auto-instrumentation covers: not with `instrumentIncomingRequests: false`, not on the edge SDKs, not on un-wrapped Bun.serve `routes` handlers. A hand-wrapped `wrapFetchHandler(handler, options)` reads only ITS options (it does not inherit the launch `traceResponse`), so pass `traceResponse` there to opt out.
 - (Frontend, next milestone) the FE reads `Server-Timing`/`traceresponse` off responses to refine its network span.
 
 ## Data-model changes (backend slices)

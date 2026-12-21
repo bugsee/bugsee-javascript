@@ -203,6 +203,26 @@ describe('wrapFetchHandler', () => {
     });
   });
 
+  it('leaves a traceresponse the app already set on the returned Response (singleton, has())', async () => {
+    const txn = fakeTxn();
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
+    const set: Record<string, string> = {};
+    const handler = wrapFetchHandler(
+      async () => ({
+        status: 200,
+        headers: {
+          has: (n: string) => n === 'traceresponse',
+          set: (n: string, v: string) => {
+            set[n] = v;
+          },
+        },
+      }),
+      { getClient: () => client },
+    );
+    await handler(makeReq('GET', '/x'));
+    expect(set).toEqual({ 'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"' });
+  });
+
   it('writes NO return headers when traceResponse is false', async () => {
     const txn = fakeTxn();
     const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });

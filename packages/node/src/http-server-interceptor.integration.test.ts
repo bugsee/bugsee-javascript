@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import type { BugseeClient } from '@bugsee/core';
 import type { Transaction } from '@bugsee/performance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -357,17 +357,103 @@ describe('http-server-interceptor (real node:http)', () => {
         res.end('ok');
       });
       const { headers } = await get(port, '/x');
-      expect(headers['server-timing']).toBe(`traceparent;desc="${CTX}", db;dur=5`);
+      expect(headers['server-timing']).toBe(`db;dur=5, traceparent;desc="${CTX}"`);
     });
 
-    it('an app that REPLACES Server-Timing keeps its own value intact (the SDK never alters what the app set)', async () => {
+    it('an app that REPLACES Server-Timing keeps its own entry; ours is added next to it (written at head time)', async () => {
       const port = await serve((_req, res) => {
         res.setHeader('Server-Timing', 'db;dur=5');
         res.end('ok');
       });
       const { headers } = await get(port, '/x');
-      expect(headers['server-timing']).toBe('db;dur=5');
+      expect(headers['server-timing']).toBe(`db;dur=5, traceparent;desc="${CTX}"`);
       expect(headers.traceresponse).toBe(CTX);
+    });
+
+    // The SDK must not change how node handles the app's own `writeHead(status, headers)` argument.
+    const rawHead = (port: number, path: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = net.connect(port, '127.0.0.1', () => {
+          sock.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
+        });
+        let data = '';
+        sock.on('data', (c) => {
+          data += c;
+        });
+        sock.on('end', () => resolve(data.split('\r\n\r\n')[0] ?? ''));
+        sock.on('error', reject);
+      });
+
+    it('writeHead with a flat array keeps EVERY repeated header (Set-Cookie) and adds ours', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, ['Set-Cookie', 'a=1', 'Set-Cookie', 'b=2', 'x-app', 'y']);
+        res.end('ok');
+      });
+      const head = await rawHead(port, '/x');
+      expect(head).toContain('Set-Cookie: a=1');
+      expect(head).toContain('Set-Cookie: b=2');
+      expect(head).toContain('x-app: y');
+      expect(head).toContain(`traceresponse: ${CTX}`);
+      expect(head).toContain(`Server-Timing: traceparent;desc="${CTX}"`);
+    });
+
+    it('writeHead with an array of pairs does not throw and carries ours', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, [
+          ['x-a', '1'],
+          ['x-b', '2'],
+        ] as unknown as string[]);
+        res.end('ok');
+      });
+      const head = await rawHead(port, '/x');
+      expect(head).toContain('x-a: 1');
+      expect(head).toContain('x-b: 2');
+      expect(head).toContain(`traceresponse: ${CTX}`);
+    });
+
+    it('writeHead with two spellings of one name sends both values, as without the SDK', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, { 'X-A': '1', 'x-a': '2' });
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['x-a']).toBe('1, 2');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it("an app Server-Timing / traceresponse inside the writeHead argument: Server-Timing gets ours too, the singleton stays the app's", async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, 'OK', { 'server-timing': 'db;dur=5', TraceResponse: 'app-own' });
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`db;dur=5, traceparent;desc="${CTX}"`);
+      expect(headers.traceresponse).toBe('app-own');
+    });
+
+    it("the app's writeHead headers object is not mutated", async () => {
+      const mine = { 'x-a': '1' };
+      const port = await serve((_req, res) => {
+        res.writeHead(200, mine);
+        res.end('ok');
+      });
+      await get(port, '/x');
+      expect(mine).toEqual({ 'x-a': '1' });
+    });
+
+    it("a response that calls writeHead twice behaves as before (second call is node's own error)", async () => {
+      let second: unknown;
+      const port = await serve((_req, res) => {
+        res.writeHead(200);
+        try {
+          res.writeHead(200);
+        } catch (e) {
+          second = e;
+        }
+        res.end('ok');
+      });
+      await get(port, '/x');
+      expect(String((second as Error)?.message ?? second)).toMatch(/headers|sent/i);
     });
 
     it('a response whose headers were flushed before the patch ran is left alone', async () => {

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { BugseeClient } from '@bugsee/core';
-import { ArrayIsArray, ObjectEntries, ObjectHasOwn } from '@bugsee/util';
+import { ArrayIsArray, ObjectEntries, ObjectHasOwn, ObjectKeys, ReflectApply } from '@bugsee/util';
 import {
   runServerRequest,
   type ServerInstrumentOptions,
@@ -49,6 +49,9 @@ interface ServerResponseLike {
   setHeader(name: string, value: string | string[]): void;
   /** Present on a real `ServerResponse`; read so an app-set list header is appended to, never replaced. */
   getHeader?(name: string): unknown;
+  getHeaderNames?(): string[];
+  /** Present on a real `ServerResponse`; wrapped once so the return headers join the head as it is written. */
+  writeHead?: (...args: unknown[]) => unknown;
   once(event: string, listener: () => void): unknown;
 }
 
@@ -88,18 +91,107 @@ const withExisting = (res: ServerResponseLike, name: string, value: string): str
   return value;
 };
 
-/** Write the span's configured return headers onto `res` at request-open. Guarded: a flushed response or a
- * hostile setHeader must never break the request (the headers are best-effort RUM correlation). */
+/** Set the return headers through node's progressive-header API (`setHeader`), keeping an app list header. */
+const setProgressive = (res: ServerResponseLike, headers: Record<string, string>): void => {
+  for (const [name, value] of ObjectEntries(headers)) {
+    res.setHeader(name, LIST_RESPONSE_HEADERS.has(name) ? withExisting(res, name, value) : value);
+  }
+};
+
+const asObject = (v: unknown): object | undefined =>
+  typeof v === 'object' && v !== null ? v : undefined;
+
+/**
+ * The `writeHead(status, [statusMessage], headers)` arguments with the return headers folded into the
+ * HEADERS ARGUMENT, for a response the app has set no progressive header on. Calling `setHeader` first would
+ * make node take its slow merge path for the app's `headers` argument, which is not equivalent: a repeated
+ * name in a flat array keeps only the last value on Node 18/20 (cookies lost), an array-of-pairs throws, and
+ * two spellings of one name collapse. The app's argument is copied, never mutated; an app entry of the same
+ * name (case-insensitive) is kept: a list header gets ours as an extra value, the `traceresponse` singleton
+ * is left as the app set it.
+ */
+const foldIntoHeadersArg = (
+  args: unknown[],
+  index: number,
+  headers: Record<string, string>,
+): unknown[] => {
+  const given = args[index] as object;
+  const next = [...args];
+  if (ArrayIsArray(given)) {
+    const copy: unknown[] = [...given];
+    const pairs = given.length > 0 && ArrayIsArray(given[0]);
+    const present = new Set(
+      pairs
+        ? given.map((pair) => String((pair as unknown[])[0]).toLowerCase())
+        : given.filter((_, i) => i % 2 === 0).map((n) => String(n).toLowerCase()),
+    );
+    for (const [name, value] of ObjectEntries(headers)) {
+      if (present.has(name.toLowerCase()) && !LIST_RESPONSE_HEADERS.has(name)) {
+        continue;
+      }
+      if (pairs) {
+        copy.push([name, value]);
+      } else {
+        copy.push(name, value);
+      }
+    }
+    next[index] = copy;
+    return next;
+  }
+  const copy: Record<string, unknown> = { ...(given as Record<string, unknown>) };
+  const keys = new Map(ObjectKeys(copy).map((key) => [key.toLowerCase(), key] as const));
+  for (const [name, value] of ObjectEntries(headers)) {
+    const key = keys.get(name.toLowerCase());
+    if (key === undefined) {
+      copy[name] = value;
+    } else if (LIST_RESPONSE_HEADERS.has(name)) {
+      const existing = copy[key];
+      copy[key] = [...(ArrayIsArray(existing) ? existing.map(String) : [String(existing)]), value];
+    }
+  }
+  next[index] = copy;
+  return next;
+};
+
+/** Write the span's return headers when the response's head is about to be written (`writeHead`, which node
+ * also calls for an implicit head from `write`/`end`, so streaming + SSE responses carry them). Guarded: a
+ * flushed response or a hostile response must never break the request (the headers are best-effort RUM
+ * correlation). A response without `writeHead` (a structural double) gets them eagerly via `setHeader`. */
 const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): void => {
   try {
     if (res.headersSent) {
       return;
     }
-    for (const [name, value] of ObjectEntries(span.responseHeaders())) {
-      res.setHeader(name, LIST_RESPONSE_HEADERS.has(name) ? withExisting(res, name, value) : value);
+    const original = res.writeHead;
+    if (typeof original !== 'function') {
+      setProgressive(res, span.responseHeaders());
+      return;
     }
+    let done = false;
+    res.writeHead = function (this: unknown, ...args: unknown[]): unknown {
+      let finalArgs = args;
+      if (!done) {
+        done = true;
+        try {
+          if (!res.headersSent) {
+            const headers = span.responseHeaders();
+            const index =
+              asObject(args[1]) !== undefined ? 1 : asObject(args[2]) !== undefined ? 2 : -1;
+            const progressive = (res.getHeaderNames?.().length ?? 0) > 0;
+            if (index === -1 || progressive) {
+              setProgressive(res, headers);
+            } else {
+              finalArgs = foldIntoHeadersArg(args, index, headers);
+            }
+          }
+        } catch {
+          finalArgs = args; // best-effort: never break the response over a correlation header
+        }
+      }
+      return ReflectApply(original, this, finalArgs);
+    };
   } catch {
-    // best-effort: never break the response over a correlation header
+    // best-effort
   }
 };
 

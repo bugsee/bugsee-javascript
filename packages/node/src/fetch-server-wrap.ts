@@ -24,7 +24,11 @@ export interface FetchRequestLike {
  * exposing both `set` (replace) and `append` (add to the list). */
 export interface FetchResponseLike {
   status: number;
-  headers?: { set(name: string, value: string): void; append?(name: string, value: string): void };
+  headers?: {
+    set(name: string, value: string): void;
+    append?(name: string, value: string): void;
+    has?(name: string): boolean;
+  };
 }
 
 /** The multi-valued list response headers we APPEND (coexisting with any entry the app already set —
@@ -50,7 +54,8 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
     for (const [name, value] of ObjectEntries(span.responseHeaders())) {
       if (LIST_RESPONSE_HEADERS.has(name) && typeof target.append === 'function') {
         target.append(name, value);
-      } else {
+      } else if (target.has?.(name) !== true) {
+        // a singleton (`traceresponse`) the app already set (e.g. forwarded from upstream) is left as the app set it
         target.set(name, value);
       }
     }
