@@ -853,6 +853,14 @@ describe('resource error source: web fonts (#505)', () => {
     expect(run(false)).toHaveLength(1);
   });
 
+  it('the realistic set at event time (the failed face itself in error, unused faces unloaded) still resolves the address', () => {
+    const faces: Array<Record<string, unknown>> = [];
+    const { events, fire } = fontSetup({ entries: [entry('https://f.test/a.woff2')], faces });
+    faces.push({ family: 'Inter', status: 'error' }, { family: 'Unused', status: 'unloaded' });
+    fire([face]);
+    expect(events[1]?.[1].url).toBe('https://f.test/a.woff2');
+  });
+
   it('treats 400 as a failure and 399 as not', () => {
     const at = (status: number) => {
       const { events, fire } = fontSetup({
