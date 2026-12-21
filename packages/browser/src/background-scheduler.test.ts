@@ -377,6 +377,18 @@ describe('createBackgroundScheduler: a page that is leaving', () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 
+  it('a yield that completed is no longer held (a long sliced assembly must not grow the waiting set)', async () => {
+    const del = vi.spyOn(Set.prototype, 'delete');
+    try {
+      const s = createBackgroundScheduler({ scheduler: { yield: () => Promise.resolve() } });
+      await s.yield?.();
+      await s.yield?.();
+      expect(del).toHaveBeenCalledTimes(2);
+    } finally {
+      del.mockRestore();
+    }
+  });
+
   it('an injected document decides visibility (not the global one)', () => {
     const postTask = vi.fn(() => Promise.resolve());
     const s = createBackgroundScheduler(
