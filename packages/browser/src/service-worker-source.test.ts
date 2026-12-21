@@ -310,6 +310,23 @@ describe('service-worker-source', () => {
     expect(events).toEqual([]);
   });
 
+  it('the three sw_* events share one cap', async () => {
+    const c = new FakeContainer();
+    const reg = new FakeRegistration();
+    const w = new FakeWorker('https://a.test/sw.js');
+    reg.installing = w;
+    c.registrations = [reg];
+    const { events } = setup({ container: c });
+    await flush();
+    for (let i = 0; i < SERVICE_WORKER_EVENT_CAP; i++) c.fire('controllerchange');
+    events.length = 0;
+    reg.fire('updatefound');
+    w.state = 'activated';
+    w.fire('statechange');
+    c.fire('controllerchange');
+    expect(events).toEqual([]);
+  });
+
   it('untrusted messageerror events do not use up the cap', () => {
     const { win, events } = setup();
     for (let i = 0; i < MESSAGE_ERROR_CAP; i++) win.fire('messageerror', { isTrusted: false });

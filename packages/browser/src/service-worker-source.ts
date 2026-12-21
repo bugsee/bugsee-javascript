@@ -18,8 +18,8 @@ import { hostGlobal, hostRead } from './host-global';
 // OBSERVE ONLY. This module never calls `register`, `unregister`, `update`, `postMessage` or `skipWaiting`, and never wraps
 // an application object. It listens on what the page already has: `navigator.serviceWorker` (`controllerchange`,
 // `messageerror`), the registrations `getRegistrations()` returns (`updatefound`), their workers (`statechange`), and `window`
-// (`messageerror`). Registrations the application creates AFTER start are picked up when `ready` resolves or the controller
-// changes; their `installing` phase can be missed. A `MessagePort`, `BroadcastChannel` or `Worker` has no global event and
+// (`messageerror`). Registrations the application creates AFTER start are picked up when `ready` resolves (to the one
+// registration covering the page) or the controller changes; their `installing` phase can be missed. A `MessagePort`, `BroadcastChannel` or `Worker` has no global event and
 // is the application's own object: not observed.
 //
 // PRIVACY. Script addresses go through `sanitizeLocationUrl`. A `messageerror` event's data, source and ports are NEVER read;
