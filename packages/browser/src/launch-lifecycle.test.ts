@@ -1176,6 +1176,32 @@ describe('scheduler (#519)', () => {
     expect(typeof scheduler.yield).toBe('function');
   });
 
+  it("the default scheduler reads the document the launch watches: an injected document, else the injected window's", async () => {
+    const hiddenDoc = { visibilityState: 'hidden' } as unknown as Document;
+    const viaDocument = await track('tok', opts({ document: hiddenDoc }));
+    const ran = vi.fn();
+    (viaDocument.getService(SchedulerToken).postBackground as (cb: () => void) => void)(ran);
+    expect(ran).toHaveBeenCalledTimes(1); // hidden: run at once
+    await viaDocument.stop();
+
+    const win = { ...fakeTarget().target, document: hiddenDoc } as unknown as Window;
+    const viaWindow = await track('tok', opts({ window: win }));
+    const ran2 = vi.fn();
+    (viaWindow.getService(SchedulerToken).postBackground as (cb: () => void) => void)(ran2);
+    expect(ran2).toHaveBeenCalledTimes(1);
+
+    // A window whose `document` throws reads as no document (visible): the launch is not failed by it.
+    await viaWindow.stop();
+    const broken = {
+      ...fakeTarget().target,
+      get document(): never {
+        throw new Error('torn down');
+      },
+    } as unknown as Window;
+    const viaBroken = await track('tok', opts({ window: broken }));
+    expect(typeof viaBroken.getService(SchedulerToken).postBackground).toBe('function');
+  });
+
   it('an injected scheduler is used as it is (the application owns its timers)', async () => {
     const injected = { setInterval: () => 'h', clearInterval: () => undefined };
     const client = await track('tok', opts({ scheduler: injected }));

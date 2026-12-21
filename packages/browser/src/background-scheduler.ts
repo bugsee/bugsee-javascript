@@ -16,9 +16,13 @@ import { type NextTaskGlobals, nextTask } from './next-task';
 /** The globals this reads; the real ones by default. Every member is optional: a missing one is skipped, never thrown on. */
 export interface BackgroundSchedulerGlobals extends NextTaskGlobals {
   scheduler?: {
-    postTask?: (callback: () => void, options: { priority: 'background' }) => Promise<unknown>;
+    postTask?: (
+      callback: () => void,
+      options: { priority: 'background' } | { signal: unknown },
+    ) => Promise<unknown>;
     yield?: () => Promise<void>;
   };
+  TaskController?: new (init: { priority: 'background' }) => { signal: unknown; abort(): void };
   requestIdleCallback?: (callback: () => void, options: { timeout: number }) => unknown;
   clearTimeout?: (handle: unknown) => void;
   setInterval?: (callback: () => void, ms: number) => unknown;
@@ -103,11 +107,19 @@ export function createBackgroundScheduler(
       }
       let started = false;
       let deadline: unknown;
+      let controller: { abort(): void } | undefined;
+      let signal: unknown;
       const once = (): void => {
         if (!started) {
           started = true;
-          if (deadline !== undefined) {
-            globals.clearTimeout?.(deadline);
+          try {
+            if (deadline !== undefined) {
+              globals.clearTimeout?.(deadline);
+            }
+            // The deadline ran it first: the queued task is dead weight (a page that never goes quiet would stack one per tick).
+            controller?.abort();
+          } catch {
+            // cleanup only: the callback below must run whatever the host does here
           }
           callback();
         }
@@ -124,12 +136,20 @@ export function createBackgroundScheduler(
           // no deadline then: the task (or the idle path) still runs it
         }
         try {
-          sched.postTask(once, { priority: 'background' }).catch(() => {
-            // The task never ran (aborted, refused): the idle path takes over. A callback that ran and threw is its owner's to guard.
-            if (!started) {
-              byIdle(once);
-            }
-          });
+          // Cancellable where the platform has TaskController (the same priority); otherwise the plain call.
+          if (typeof globals.TaskController === 'function') {
+            const own = new globals.TaskController({ priority: 'background' });
+            controller = own;
+            signal = own.signal;
+          }
+          sched
+            .postTask(once, controller === undefined ? { priority: 'background' } : { signal })
+            .catch(() => {
+              // The task never ran (aborted, refused): the idle path takes over. A callback that ran and threw is its owner's to guard.
+              if (!started) {
+                byIdle(once);
+              }
+            });
           return;
         } catch {
           // postTask refused synchronously: the idle path

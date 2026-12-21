@@ -259,6 +259,63 @@ describe('createBackgroundScheduler: a postponed background task has a deadline'
     expect(t.pending.size).toBe(0);
   });
 
+  it('with TaskController the task is posted on its signal at background priority, and aborted when the deadline ran it first', () => {
+    const t = fakeTimers();
+    const aborts: string[] = [];
+    const inits: unknown[] = [];
+    class FakeController {
+      signal = { name: 'signal' };
+      constructor(init: unknown) {
+        inits.push(init);
+      }
+      abort() {
+        aborts.push('abort');
+      }
+    }
+    const options: unknown[] = [];
+    const s = createBackgroundScheduler({
+      scheduler: {
+        postTask: (_cb: () => void, o: unknown) => {
+          options.push(o);
+          return new Promise(() => undefined);
+        },
+      },
+      TaskController: FakeController as never,
+      setTimeout: t.setTimeout,
+      clearTimeout: t.clearTimeout,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(inits).toEqual([{ priority: 'background' }]);
+    expect(options).toEqual([{ signal: { name: 'signal' } }]);
+    expect(aborts).toEqual([]);
+    [...t.pending.values()][0]?.cb(); // the deadline
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(aborts).toEqual(['abort']);
+  });
+
+  it('a clearTimeout / abort that throws never costs the callback', () => {
+    const t = fakeTimers();
+    class Throwing {
+      signal = {};
+      abort() {
+        throw new Error('abort refused');
+      }
+    }
+    const s = createBackgroundScheduler({
+      scheduler: { postTask: () => new Promise(() => undefined) },
+      TaskController: Throwing as never,
+      setTimeout: t.setTimeout,
+      clearTimeout: (() => {
+        throw new Error('clear refused');
+      }) as never,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    [...t.pending.values()][0]?.cb();
+    expect(ran).toHaveBeenCalledTimes(1);
+  });
+
   it('a task that runs in time cancels its deadline', () => {
     const t = fakeTimers();
     const s = createBackgroundScheduler({

@@ -921,6 +921,15 @@ function producerOwnedNames(withUrl: boolean, withCapture: boolean): ReadonlySet
   ]);
 }
 
+/** The injected window's document, read guarded (a revoked or throwing host object reads as none). */
+function safeWindowDocument(win: object | undefined): Document | undefined {
+  try {
+    return (win as { document?: Document } | undefined)?.document;
+  } catch {
+    return undefined;
+  }
+}
+
 // The public composition root's lifecycle shell: publishes Launching while the (async) composition is in
 // flight, Launched once it has built a client, and falls back to Stopped if it throws. A repeat launch
 // (a client already owns the slot) leaves the state alone.
@@ -936,7 +945,8 @@ export async function launchCore(
   // The browser's scheduler (#519) unless the application injected one: deferrable SDK work yields to the page's interactions.
   options.scheduler ??= createBackgroundScheduler(
     undefined,
-    options.document !== undefined ? { document: options.document } : {},
+    // The same document the page-hide flush and the rest of the launch watch.
+    { document: options.document ?? safeWindowDocument(options.window) },
   );
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options, {
