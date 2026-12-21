@@ -5,7 +5,9 @@ import { ArrayFrom } from '@bugsee/util';
 // Resolution is cached per page; launch awaits the async stores before returning.
 
 const LOCAL_STORAGE_KEY = 'bugsee.device_id';
-const COOKIE_NAME = 'bugsee_device_id';
+/** The SDK's own cookie: the cookie-change breadcrumbs never record it. */
+export const DEVICE_ID_COOKIE_NAME = 'bugsee_device_id';
+const COOKIE_NAME = DEVICE_ID_COOKIE_NAME;
 const IDB_DATABASE = 'bugsee-device-id';
 const IDB_STORE = 'meta';
 const IDB_KEY = 'device_id';
