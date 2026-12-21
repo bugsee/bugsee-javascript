@@ -1,5 +1,6 @@
 ---
 '@bugsee/browser': minor
+'@bugsee/capture': patch
 '@bugsee/electron': patch
 '@bugsee/protocol': minor
 ---
