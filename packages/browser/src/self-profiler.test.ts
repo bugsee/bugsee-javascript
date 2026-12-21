@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   convertProfilerTraces,
   createSelfProfiler,
+  MAX_ROTATION_WINDOW_MS,
   type ProfilerLike,
   type ProfilerTrace,
   SELF_PROFILING_POLICY_HINT,
@@ -118,10 +119,13 @@ describe('convertProfilerTraces', () => {
 
 function fakeScheduler() {
   const ticks: Array<() => void> = [];
+  const delays: Array<number | undefined> = [];
   return {
     ticks,
+    delays,
     scheduler: {
-      setInterval: (cb: () => void) => {
+      setInterval: (cb: () => void, ms?: number) => {
+        delays.push(ms);
         ticks.push(cb);
         return ticks.length;
       },
@@ -253,6 +257,45 @@ describe('createSelfProfiler', () => {
     }).start();
     expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 7500 });
     expect(made[1]?.init).toEqual({ sampleInterval: 16, maxBufferSize: 79 }); // ceil(62.5 * 1.25)
+  });
+
+  it('clamps the rotation timer and the buffer to 10 minutes, at the boundary and above it', () => {
+    const { P, made } = fakeProfilers([]);
+    const { scheduler, delays } = fakeScheduler();
+    for (const windowMs of [MAX_ROTATION_WINDOW_MS, MAX_ROTATION_WINDOW_MS + 1, 2 ** 31, 2 ** 40]) {
+      createSelfProfiler({
+        profilerCtor: P as never,
+        scheduler,
+        windowMs,
+        sampleIntervalMs: 10,
+      }).start();
+    }
+    expect(MAX_ROTATION_WINDOW_MS).toBe(600_000);
+    expect(delays).toEqual([600_000, 600_000, 600_000, 600_000]);
+    for (const m of made) expect(m.init).toEqual({ sampleInterval: 10, maxBufferSize: 75_000 });
+  });
+
+  it('keeps the report-time cutoff at the requested window even when rotation is clamped', async () => {
+    const hour = 3_600_000;
+    const old = trace({ samples: [{ timestamp: 1_000, stackId: 0 }] });
+    const { P } = fakeProfilers([old]);
+    const { scheduler, ticks, delays } = fakeScheduler();
+    let now = 1_000;
+    const sp = createSelfProfiler({
+      profilerCtor: P as never,
+      scheduler,
+      windowMs: hour,
+      sampleIntervalMs: 10,
+      perfNow: () => now,
+    });
+    sp.start();
+    expect(delays[0]).toBe(600_000);
+    now = 1_000 + 600_000;
+    ticks[0]?.();
+    await flush();
+    now = 1_000 + 1_800_000; // 30 min later: still within the requested 1 h window
+    const entries = await sp.snapshot(1);
+    expect((entries[0]?.data as { samples: number[] }).samples).toHaveLength(1);
   });
 
   it('a start() after the first is a no-op', () => {
