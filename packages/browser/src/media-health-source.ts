@@ -36,7 +36,7 @@ import { DEFAULT_MASK, isMaskedTarget } from './interaction-source';
 //
 // PRIVACY: the element goes through `describeTarget` (tag/id/class, never text), and an element that is masked (the mask
 // selector, a sensitive field, replay's block/mask markers: `isMaskedTarget`, fail-closed) is dropped ENTIRELY, events and
-// sampling both. The source URL goes through `sanitizeUrl` (a `blob:` URL is reduced to `blob:`, a `data:` URL is dropped by the
+// sampling both. The source URL goes through `sanitizeUrl` (a `blob:` URL is reduced to `blob:`, a `data:` URL's payload is replaced by the
 // sanitizer) and is clipped; the MediaError message is sanitized and clipped. No element is retained: the sample set holds
 // `WeakRef`s (no WeakRef = no sampling, events still work), per-element state lives in a `WeakMap`. Volume is bounded: at most
 // MAX_TRACKED sampled videos, one stall breadcrumb per element and event per STALL_THROTTLE_MS, and the provider caps the rest.
@@ -83,6 +83,7 @@ interface MediaLike {
   src?: unknown;
   currentTime?: unknown;
   readyState?: unknown;
+  seeking?: unknown;
   networkState?: unknown;
   error?: unknown;
   parentElement?: unknown;
@@ -174,6 +175,8 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     }
     const time = asNumber(el.currentTime);
     if (time !== undefined) data['currentTime'] = MathRound(time * 10) / 10;
+    // `waiting` also fires on a cold start and on a seek into unbuffered data: tell those from a mid-playback rebuffer.
+    if (typeof el.seeking === 'boolean') data.seeking = el.seeking;
     const readyState = asNumber(el.readyState);
     if (readyState !== undefined) data['readyState'] = readyState;
     const networkState = asNumber(el.networkState);
@@ -217,10 +220,10 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
 
   readonly #onError = this.#guard((el, event) => {
     this.#untrack(el);
-    // A blank `src` attribute is the app clearing the source on purpose (`el.src = ''` fires `error`), and `currentSrc` still
+    // An EMPTY `src` attribute is the app clearing the source on purpose (`el.src = ''` fires `error`), and `currentSrc` still
     // names the old, working URL: nothing failed.
     const attr = hostRead(() => el.getAttribute?.('src'));
-    if (typeof attr === 'string' && attr.trim() === '') return;
+    if (attr === '') return;
     const failed = (event as { target?: MediaLike | null }).target;
     const child = failed !== undefined && failed !== null && failed !== el ? failed : undefined;
     const childSrc =
@@ -438,9 +441,17 @@ class MediaHealthProvider extends CaptureProviderBase {
     const src = data?.src;
     if (this.#srcFilter === undefined || typeof src !== 'string' || src === 'blob:') return crumb;
     const next = this.#srcFilter(src);
-    if (next !== undefined) return { ...crumb, data: { ...data, src: next } };
     const { src: _src, errorMessage: _message, ...rest } = data as Record<string, unknown>;
-    return { ...crumb, data: rest };
+    if (next === undefined) return { ...crumb, data: rest };
+    // The error text can quote the address as the app first saw it: kept only when the filter left the address alone.
+    return {
+      ...crumb,
+      data: {
+        ...rest,
+        src: next,
+        ...(next === src && _message !== undefined ? { errorMessage: _message } : {}),
+      },
+    };
   }
 
   protected onStart(): void {

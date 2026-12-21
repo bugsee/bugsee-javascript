@@ -129,6 +129,29 @@ describe('media health source', () => {
     expect((crumbs[0]?.data as { currentTime: number }).currentTime).toBe(12.4);
   });
 
+  it('describes a stall with its message, level and whether the element was seeking', () => {
+    let t = 0;
+    const { doc, crumbs } = setup({ now: () => (t += 10_000) });
+    doc.emit('waiting', ev(video({ seeking: true }).el));
+    doc.emit('stalled', ev(video({ seeking: false }).el));
+    doc.emit('waiting', ev(video({ seeking: 'x' }).el));
+    expect(crumbs.map((c) => [c.level, c.message])).toEqual([
+      ['info', 'Media is waiting for data'],
+      ['info', 'Media loading stalled'],
+      ['info', 'Media is waiting for data'],
+    ]);
+    expect(crumbs[0]?.data).toMatchObject({ seeking: true });
+    expect(crumbs[1]?.data).toMatchObject({ seeking: false });
+    expect(crumbs[2]?.data).not.toHaveProperty('seeking');
+  });
+
+  it('words the error without a code name, and omits an empty message', () => {
+    const { doc, crumbs } = setup();
+    doc.emit('error', ev(video({ error: { code: 99, message: '' } }).el));
+    expect(crumbs[0]?.message).toBe('Media error');
+    expect(crumbs[0]?.data).not.toHaveProperty('errorMessage');
+  });
+
   it('works in an XHTML document, whose tag names are lower-case', () => {
     const { doc, crumbs } = setup();
     doc.emit('waiting', ev(video({ tagName: 'video' }).el));
@@ -215,7 +238,7 @@ describe('media health source', () => {
 
   it('ignores the error an app causes by clearing the source on purpose', () => {
     const { doc, crumbs } = setup();
-    for (const blank of ['', '  ']) {
+    for (const blank of ['']) {
       doc.emit(
         'error',
         ev(
@@ -225,7 +248,10 @@ describe('media health source', () => {
       );
     }
     expect(crumbs).toEqual([]);
-    // an ABSENT attribute (a <source>-fed element) is a real error
+    // a whitespace-only attribute is a real (failed) load, and an ABSENT attribute (a <source>-fed element) is too
+    doc.emit('error', ev(video({ error: { code: 4 }, getAttribute: () => '  ' }).el));
+    expect(crumbs).toHaveLength(1);
+    crumbs.length = 0;
     doc.emit('error', ev(video({ error: { code: 3 } }).el));
     expect(crumbs).toHaveLength(1);
   });
@@ -335,6 +361,7 @@ describe('media health source', () => {
       expect(crumbs).toHaveLength(1);
       const c = crumbs[0] as BreadcrumbInput;
       expect(c.category).toBe('media.dropped-frames');
+      expect(c.message).toBe('Video dropped 30 of 150 frames');
       expect(c.level).toBe('warning');
       expect(c.data).toMatchObject({
         dropped: 30,
@@ -684,6 +711,15 @@ describe('mediaHealthSourceFor', () => {
     expect(mediaHealthSourceFor(doc, { carrier })).toBe(a);
   });
 
+  it('hands the injected scheduler to the source', () => {
+    const doc = fakeDoc();
+    const scheduler = fakeScheduler();
+    const source = mediaHealthSourceFor(doc, { carrier: {}, scheduler });
+    source?.on('breadcrumb', () => {});
+    doc.emit('playing', ev(video().el));
+    expect(scheduler.setInterval).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a hostile document and returns undefined', () => {
     const onError = vi.fn();
     const hostile = new Proxy(
@@ -806,17 +842,28 @@ describe('media health provider', () => {
     );
     doc.emit('waiting', ev(video({ currentSrc: 'blob:https://a.example/id' }).el));
     doc.emit('waiting', ev(video({ currentSrc: '', src: '' }).el)); // no address: nothing to filter
+    doc.emit(
+      'error',
+      ev(
+        video({
+          currentSrc: 'https://plain.example/a.mp4',
+          error: { code: 3, message: 'Fail plain' },
+        }).el,
+      ),
+    );
+    expect(sink[4]?.data).toMatchObject({
+      src: expect.stringContaining('plain.example'),
+      errorMessage: 'Fail plain',
+    });
     const [hidden, rewritten, blob, none] = sink.map((c) => c.data as Record<string, unknown>);
     expect(hidden).not.toHaveProperty('src');
     expect(hidden).not.toHaveProperty('errorMessage');
     expect(hidden).toMatchObject({ code: 3, 'view.tag': 'video' });
-    expect(rewritten).toMatchObject({
-      src: expect.stringContaining('edge.example'),
-      errorMessage: 'Fail',
-    });
+    expect(rewritten).toMatchObject({ src: expect.stringContaining('edge.example') });
+    expect(rewritten).not.toHaveProperty('errorMessage'); // the text may quote the original address
     expect(blob?.src).toBe('blob:');
     expect(none).not.toHaveProperty('src');
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(3);
   });
 
   it('forgets suppressed counts across a restart', () => {

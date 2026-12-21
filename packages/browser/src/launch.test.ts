@@ -1345,9 +1345,9 @@ describe('launch', () => {
       const rewritten = await launchWith({ captureNetwork: true });
       rewritten.client.setNetworkEventFilter((e) => ({ ...e, url: 'https://redacted.example/x' }));
       fire(rewritten.w);
-      expect(JSON.stringify(await drain(rewritten.store, 'breadcrumbs'))).toContain(
-        'redacted.example',
-      );
+      const rewrittenText = JSON.stringify(await drain(rewritten.store, 'breadcrumbs'));
+      expect(rewrittenText).toContain('redacted.example');
+      expect(rewrittenText).not.toContain('payroll.corp.internal'); // not even in the quoted error text
       rewritten.client.setNetworkEventFilter(null as never);
     });
 

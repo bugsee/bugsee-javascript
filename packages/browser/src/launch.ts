@@ -1985,6 +1985,9 @@ async function buildLaunch(
                   url,
                   method: 'GET',
                   type: 'error',
+                  // Marked as what it is, like the resource-load source's entries: a media address, not a request.
+                  customError: 'media playback',
+                  custom: { error: 'media' },
                 },
                 store.onError,
               );
