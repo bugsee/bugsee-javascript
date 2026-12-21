@@ -553,6 +553,15 @@ describe('createCoexistence - migration with the marker journal', () => {
       });
       await coex.lateRecovery();
       expect(recover).toHaveBeenCalledTimes(2); // the partial pass, then the full one
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const name of [captureDatabaseName(TOK), markerDatabaseName(TOK)]) {
+        await new Promise<void>((resolve, reject) => {
+          const request = legacy.deleteDatabase(name);
+          request.onsuccess = () => resolve();
+          request.onerror = () => reject(request.error);
+          request.onblocked = () => reject(new Error(`${name} stayed open after the late pass`));
+        });
+      }
       coex.release();
     } finally {
       vi.unstubAllGlobals();
@@ -874,6 +883,59 @@ describe('createCoexistence - bucket edge cases', () => {
         recoverReportsForSibling: () => Promise.resolve(),
       });
       expect(reconcile).toHaveBeenCalled(); // reconciled BEFORE the scan returned
+      await coex.lateRecovery();
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a default IndexedDB that never even lists its databases does not hold the bucket’s recovery', async () => {
+    const { manager, bucketIdb } = fakeBuckets();
+    await bundleStore(bucketIdb).put('newdead/b1', serializeBundle(aBundle('from the bucket')));
+    vi.stubGlobal('indexedDB', { databases: () => new Promise(() => {}), open: () => ({}) });
+    try {
+      const pipeline = okPipeline();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        storageBuckets: manager,
+        locks: fakeLocks().manager,
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a quick default-database pass returns the scan at once (the deadline is only a bound) and clears its timer', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const seed = bundleStore(legacy);
+      await seed.put('olddead/b1', serializeBundle(aBundle('x')));
+      seed.close?.();
+      const armed: number[] = [];
+      const cleared: unknown[] = [];
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        // a deadline that never fires: only the pass itself can end the wait
+        journal: {
+          setTimer: (_run, ms) => (armed.push(ms), armed.length),
+          clearTimer: (handle) => cleared.push(handle),
+        },
+      });
+      const pipeline = okPipeline();
+      await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      expect(armed.length).toBeGreaterThan(0);
+      expect(cleared.length).toBe(armed.length);
       await coex.lateRecovery();
       coex.release();
     } finally {

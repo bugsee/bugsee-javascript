@@ -267,7 +267,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
   // ones the default IndexedDB actually holds, so a fresh install creates none. The capture and marker databases are one leg
   // (a sibling's chunks are recovered against its markers), so either one present brings both.
   let legacyStores: Promise<StoreSet | undefined> | undefined;
-  const legacySet = (): Promise<StoreSet | undefined> => {
+  const legacySet = (bounded: boolean): Promise<StoreSet | undefined> => {
     legacyStores ??= (async () => {
       if (bucketFactory === undefined || released) {
         return undefined;
@@ -276,7 +276,9 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (bundleShared !== undefined) wanted.push(coexistenceDatabaseName(appToken));
       if (captureShared !== undefined)
         wanted.push(captureDatabaseName(appToken), markerDatabaseName(appToken));
-      const present = await defaultIndexedDbNames(wanted);
+      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass, and then every name is looked at.
+      const listing = defaultIndexedDbNames(wanted);
+      const present = bounded ? await withDeadline(listing, wanted) : await listing;
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
       const hasCapture =
         present.includes(captureDatabaseName(appToken)) ||
@@ -315,6 +317,22 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
   const clearTimer =
     options.journal?.clearTimer ??
     ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+
+  /** `work`, or `fallback` once the journal's deadline passes first (the timer is armed per call and always cleared). */
+  const withDeadline = async <T>(work: Promise<T>, fallback: T): Promise<T> => {
+    let handle: unknown;
+    const deadline = new Promise<T>((resolve) => {
+      handle = setTimer(
+        () => resolve(fallback),
+        options.journal?.loadTimeoutMs ?? JOURNAL_LOAD_TIMEOUT_MS,
+      );
+    });
+    try {
+      return await Promise.race([work, deadline]);
+    } finally {
+      clearTimer(handle);
+    }
+  };
 
   const closeLegacy = (): void => {
     void legacyStores?.then((legacy) => {
@@ -500,7 +518,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       // the markers that pass settles), but only up to the journal's deadline: a default database that never answers must not hold
       // the healthy bucket's recovery (except for an integrator-owned queue, below). Its late second pass is covered by `lateRecovery()` (a test, never a `stop()`).
       let legacyTail: Promise<void> = Promise.resolve();
-      const legacyBounded = legacySet()
+      const legacyBounded = legacySet(recoverOptions.reconcileOwnQueue === undefined)
         .then(async (legacy) => {
           if (legacy === undefined) return;
           const first = withLate(legacy);
@@ -511,15 +529,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
             await first;
             return;
           }
-          let handle: unknown;
-          const deadline = new Promise<void>((resolve) => {
-            handle = setTimer(resolve, options.journal?.loadTimeoutMs ?? JOURNAL_LOAD_TIMEOUT_MS);
-          });
-          try {
-            await Promise.race([first, deadline]);
-          } finally {
-            clearTimer(handle);
-          }
+          await withDeadline(first, undefined);
         })
         /* v8 ignore start -- defensive: recoverPass isolates every failure itself; this only keeps a surprise off `unhandledrejection` */
         .catch((error: unknown) => onError?.(error));
