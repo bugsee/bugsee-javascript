@@ -101,9 +101,10 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
 
   // The browser pageload transaction + web-vitals (default). Node opts out (`pageload: false`) — it has
   // no pageload/hidden lifecycle and records a startup transaction of its own instead.
+  let offPageload: (() => void) | undefined;
   if (options.pageload !== false) {
     const vitalsEnv = options.env ?? realWebVitalsEnv();
-    collectPageLoadVitals(
+    offPageload = collectPageLoadVitals(
       {
         ...vitalsEnv,
         ...(options.describeNode !== undefined ? { describeNode: options.describeNode } : {}),
@@ -171,6 +172,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
 
   return {
     stop() {
+      offPageload?.();
       offInteractions?.();
       offNav?.();
       offHttp?.();

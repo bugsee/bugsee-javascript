@@ -75,13 +75,16 @@ export interface LoafSummary {
   readonly scripts: readonly Record<string, unknown>[];
 }
 
+/** Draining the queued frames (`()`), plus `dispose()` to disconnect the observer on client.stop() (#535). */
+export type LoafCollector = (() => void) & { dispose(): void };
+
 export function collectLongAnimationFrames(
   env: WebVitalsEnv,
   transaction: Span,
   /** Called for EVERY frame (even past the span cap) with the same sanitized script fields the span carries.
    *  Returning `false` means "no more frames wanted": the collector then stops doing any per-frame work. */
   onFrame?: (frame: LoafSummary) => boolean,
-): () => void {
+): LoafCollector {
   // Same `resolveTimeOrigin` reasoning as `collectLongTasks` (children nest under an epoch-stamped transaction).
   const timeOrigin = resolveTimeOrigin(env.performance);
   let count = 0;
@@ -136,5 +139,11 @@ export function collectLongAnimationFrames(
   };
   const observer = observe(env, 'long-animation-frame', (entries) => handle(entries));
   // Drain frames still queued (behind the observer's microtask defer) so a last-moment INP change still links.
-  return () => handle(observer?.takeRecords() ?? []);
+  const flush = (): void => handle(observer?.takeRecords() ?? []);
+  return Object.assign(flush, {
+    dispose: (): void => {
+      done = true;
+      observer?.disconnect();
+    },
+  });
 }

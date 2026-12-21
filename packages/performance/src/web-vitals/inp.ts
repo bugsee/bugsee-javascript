@@ -40,7 +40,7 @@ export function onINP(
   env: WebVitalsEnv,
   callback: (metric: Metric) => void,
   opts: INPReportOptions = {},
-): void {
+): () => void {
   const durationThreshold = opts.durationThreshold ?? DEFAULT_DURATION_THRESHOLD;
   const metric = initMetric('INP', getNavigationType(env));
   const report = bindReporter(callback, metric, THRESHOLDS.INP, opts.reportAllChanges);
@@ -89,29 +89,35 @@ export function onINP(
   };
 
   const observer = observe(env, 'event', handleEntries, { durationThreshold });
-  if (observer === undefined) return;
-  observe(env, 'first-input', handleEntries); // fallback (no threshold)
+  if (observer === undefined) return () => {};
+  const observers = [observer, observe(env, 'first-input', handleEntries)]; // fallback (no threshold)
 
   // interactionCount polyfill: when there is no native counter, count ALL interactions (durationThreshold
   // 0) by tracking the interactionId range.
   if (nativeInteractionCount(env) === undefined) {
-    observe(
-      env,
-      'event',
-      (entries) => {
-        for (const e of entries as EventTimingLike[]) {
-          if (e.interactionId) {
-            minId = MathMin(minId, e.interactionId);
-            maxId = MathMax(maxId, e.interactionId);
+    observers.push(
+      observe(
+        env,
+        'event',
+        (entries) => {
+          for (const e of entries as EventTimingLike[]) {
+            if (e.interactionId) {
+              minId = MathMin(minId, e.interactionId);
+              maxId = MathMax(maxId, e.interactionId);
+            }
           }
-        }
-      },
-      { durationThreshold: 0 },
+        },
+        { durationThreshold: 0 },
+      ),
     );
   }
 
-  onHidden(env, () => {
+  const offHidden = onHidden(env, () => {
     handleEntries(observer.takeRecords());
     report(true);
   });
+  return () => {
+    offHidden();
+    for (const o of observers) o?.disconnect();
+  };
 }

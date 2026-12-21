@@ -740,6 +740,43 @@ describe('wirePerformance', () => {
     });
   });
 
+  it('stop() disposes the pageload collectors: observers disconnect and a later hide finishes nothing (#535)', () => {
+    const disconnected: string[] = [];
+    const hide: Array<() => void> = [];
+    class PO {
+      static supportedEntryTypes = ['longtask'];
+      type = '';
+      observe(o: { type: string }) {
+        this.type = o.type;
+      }
+      disconnect() {
+        disconnected.push(this.type);
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+    const env = {
+      PerformanceObserver: PO,
+      document: {
+        visibilityState: 'hidden',
+        addEventListener: (_t: string, l: () => void) => hide.push(l),
+        removeEventListener: (_t: string, l: () => void) => {
+          const i = hide.indexOf(l);
+          if (i >= 0) hide.splice(i, 1);
+        },
+      },
+    } as unknown as WebVitalsEnv;
+    const { client, perf } = fakeClient();
+    const wired = wirePerformance(base({ client, env }));
+    const txn = perf()?.getActiveSpan() as Transaction;
+    expect(hide.length).toBeGreaterThan(0);
+    wired?.stop();
+    expect(disconnected).toEqual(['longtask']);
+    expect(hide).toHaveLength(0);
+    expect(serializeTransaction(txn).endTimestampMs).toBeUndefined();
+  });
+
   it('stop() tears down the uploader interval and unsubscribes http spans', () => {
     const { scheduler, cleared } = fakeScheduler();
     const unsubscribed: string[] = [];
