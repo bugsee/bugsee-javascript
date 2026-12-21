@@ -62,6 +62,11 @@ export abstract class InterceptorBase<StageMap>
     this.#updateActive();
   }
 
+  protected override onSubscribeFailed(hasListeners: boolean): void {
+    // Only re-sync the presence flag: no activation attempt here (a second one inside the rollback would lose the first error).
+    this.#listenersActive = hasListeners;
+  }
+
   #updateActive(propagate = true): void {
     const next = this.#started || this.#listenersActive;
     if (next === this.#active) {

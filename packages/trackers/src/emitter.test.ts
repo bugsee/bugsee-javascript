@@ -418,12 +418,16 @@ describe('MultiKeyEmitterBase — hook order and a failed 0→1 activation', () 
     expect(order).toEqual(['mutated', 'changed']);
   });
 
-  it('removes the just-added listener and re-signals inactive when onActiveChange(true) throws', () => {
+  it('removes the just-added listener and reports the presence left behind when onActiveChange(true) throws', () => {
     const calls: boolean[] = [];
+    const failed: boolean[] = [];
     class Boom extends MultiKeyEmitterBase<M> {
       protected override onActiveChange(active: boolean): void {
         calls.push(active);
         if (active) throw new Error('boom');
+      }
+      protected override onSubscribeFailed(has: boolean): void {
+        failed.push(has);
       }
       count(): number {
         return this.listenerCount('before');
@@ -434,6 +438,7 @@ describe('MultiKeyEmitterBase — hook order and a failed 0→1 activation', () 
     expect(() => e.once('before', () => {})).toThrow('boom');
     expect(() => e.onAny(() => {})).toThrow('boom');
     expect(e.count()).toBe(0);
-    expect(calls).toEqual([true, false, true, false, true, false]);
+    expect(calls).toEqual([true, true, true]);
+    expect(failed).toEqual([false, false, false]);
   });
 });

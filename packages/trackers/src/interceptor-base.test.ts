@@ -314,6 +314,54 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
     }
   });
 
+  it('without a seam, a failed start() then a failing subscribe makes exactly one attempt and surfaces its error', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    expect(() => ic.start()).toThrow('second addEventListener failed');
+    ic.failures = 1;
+    expect(() => ic.on('tick', () => {})).toThrow('second addEventListener failed');
+    expect(ic.attempts).toBe(2);
+    expect(ic.installed).toEqual([]);
+  });
+
+  it('without a seam, a background retry (a non-crossing mutation) stays quiet even when it fails', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    expect(() => ic.start()).toThrow();
+    ic.failures = 1;
+    expect(() => ic.off('tick', () => {})).not.toThrow(); // retries quietly and fails again
+    expect(ic.attempts).toBe(2);
+    ic.off('tick', () => {}); // and this one succeeds
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('a throwing onDeactivate on the last unsubscribe propagates and does not re-install the hook', () => {
+    const ic = new Flaky(() => {});
+    const off = ic.on('tick', () => {});
+    ic.teardownThrows = true;
+    expect(() => off()).toThrow('teardown failed');
+    expect(ic.attempts).toBe(1);
+  });
+
+  it('a listener added while the failing onActivate runs survives, and keeps the interceptor retryable', () => {
+    class Reactive extends InterceptorBase<Stages> {
+      readonly name = 'reactive';
+      attempts = 0;
+      protected onActivate(): void {
+        this.attempts += 1;
+        if (this.attempts === 1) {
+          this.on('tick', () => {});
+          throw new Error('first fails');
+        }
+      }
+    }
+    const ic = new Reactive();
+    expect(() => ic.on('tick', () => {})).toThrow('first fails');
+    expect(ic.attempts).toBe(1);
+    ic.on('tick', () => {}); // a listener is present and nothing is active: this retries and succeeds
+    expect(ic.attempts).toBe(2);
+  });
+
   it('a throwing seam does not escape', () => {
     const b = new Flaky(() => {
       throw new Error('seam');

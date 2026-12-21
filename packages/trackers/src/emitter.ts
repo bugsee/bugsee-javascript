@@ -85,8 +85,10 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
       try {
         this.onActiveChange(!before);
       } catch (err) {
-        undo?.();
-        this.onActiveChange(before);
+        if (undo !== undefined) {
+          undo();
+          this.onSubscribeFailed(this.#hasListeners());
+        }
         throw err;
       }
     } else {
@@ -111,6 +113,9 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
     }
     return true;
   }
+
+  /** Internal base hook: a 0→1 {@link onActiveChange} threw and the failed subscription was undone; `hasListeners` is the presence left behind. Must not throw or activate. */
+  protected onSubscribeFailed(_hasListeners: boolean): void {}
 
   /** Internal base hook fired after every mutation that did NOT cross the 0↔≥1 boundary, before {@link onListenersChanged} (which subclasses override freely). */
   protected onListenerSetMutated(): void {}
