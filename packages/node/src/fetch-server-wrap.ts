@@ -62,8 +62,17 @@ const withoutParts = (value: string | null, ours: string): string[] => {
 };
 
 /** The current header value is still what we wrote, or the app removed it (so it may be restored). */
-const ourValueOrGone = (current: string | null | undefined, ours: string): boolean =>
-  current === ours || current === null || current === undefined;
+const ourValueOrGone = (
+  target: NonNullable<FetchResponseLike['headers']>,
+  name: string,
+  ours: string,
+): boolean => {
+  const current = target.get?.(name);
+  if (current === undefined) {
+    return target.has?.(name) !== true; // unreadable: only a header that is absent is (re)written
+  }
+  return current === ours || current === null;
+};
 
 /** Take our earlier entry for `name` off a reused Response (a list header keeps the app's own parts). */
 const removeOurs = (
@@ -118,7 +127,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
         }
       } else if (
         previous !== undefined
-          ? ourValueOrGone(target.get?.(name), previous)
+          ? ourValueOrGone(target, name, previous)
           : target.has?.(name) !== true
       ) {
         // a singleton (`traceresponse`) the app set (e.g. forwarded from upstream, or changed since we wrote it)

@@ -1137,6 +1137,15 @@ describe('responseHeaders — BE→FE return path', () => {
     expect(tao({ timingAllowOrigin: '   ' })).toBeUndefined();
   });
 
+  it('DEL (0x7f) is rejected by node, so a timingAllowOrigin holding it is dropped; a comma string is one entry', () => {
+    const tao = (v: Parameters<typeof ownerSpan>[0]) =>
+      ownerSpan(v).responseHeaders()['Timing-Allow-Origin'];
+    expect(tao({ timingAllowOrigin: 'a\u007fb' })).toBeUndefined();
+    expect(tao({ timingAllowOrigin: 'https://a.test,https://b.test' })).toBe(
+      'https://a.test,https://b.test',
+    );
+  });
+
   it('timingAllowOrigin is IGNORED when serverTiming is off (only expose what we emit)', () => {
     expect(
       ownerSpan({
