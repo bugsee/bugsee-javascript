@@ -441,4 +441,18 @@ describe('MultiKeyEmitterBase — hook order and a failed 0→1 activation', () 
     expect(calls).toEqual([true, true, true]);
     expect(failed).toEqual([false, false, false]);
   });
+
+  it('without a subclass override of onSubscribeFailed the failed subscription is still undone and rethrown', () => {
+    class Plain extends MultiKeyEmitterBase<M> {
+      protected override onActiveChange(): void {
+        throw new Error('nope');
+      }
+      count(): number {
+        return this.listenerCount('before');
+      }
+    }
+    const e = new Plain();
+    expect(() => e.on('before', () => {})).toThrow('nope');
+    expect(e.count()).toBe(0);
+  });
 });
