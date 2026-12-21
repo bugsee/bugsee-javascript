@@ -66,8 +66,12 @@ export function createLateRejections(
       caughtEarly = undefined; // only the replay reads it
     },
     shouldReplay(event) {
-      const promise = (event as PromiseRejectionEvent).promise;
-      return !(typeof promise === 'object' && promise !== null && caughtEarly?.has(promise));
+      try {
+        const promise = (event as PromiseRejectionEvent).promise;
+        return !(typeof promise === 'object' && promise !== null && caughtEarly?.has(promise));
+      } catch {
+        return true; // a hostile `promise` getter must not cost the report
+      }
     },
     reported(promise) {
       registry.register(promise);

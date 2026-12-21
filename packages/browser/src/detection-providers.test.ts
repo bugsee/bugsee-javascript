@@ -1781,13 +1781,43 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
     const early = bufferEarlyWindowErrors(w.win);
     w.emit('unhandledrejection', rejection(Promise.resolve()));
     w.emit('rejectionhandled', { promise: undefined });
+    w.emit('rejectionhandled', { promise: null });
     w.emit('rejectionhandled', {
       get promise() {
         throw new Error('hostile');
       },
     });
-    const requests = started(createUnhandledRejectionProvider(w.win, undefined, early));
+    const requests = started(
+      createUnhandledRejectionProvider(
+        w.win,
+        undefined,
+        early,
+        undefined,
+        createLate(() => {}),
+      ),
+    );
     expect(requests).toHaveLength(1);
+  });
+
+  it('still reports a replayed rejection whose promise getter throws', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    w.emit('unhandledrejection', {
+      reason: new Error('hostile promise'),
+      get promise(): never {
+        throw new Error('hostile');
+      },
+    });
+    const requests = started(
+      createUnhandledRejectionProvider(
+        w.win,
+        undefined,
+        early,
+        undefined,
+        createLate(() => {}),
+      ),
+    );
+    expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
   });
 
   it('steps aside on a zone.js page: no rejectionhandled listener, no breadcrumb', () => {
