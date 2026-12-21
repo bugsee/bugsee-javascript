@@ -1375,12 +1375,15 @@ function buildLaunch(
       : undefined;
 
     // A collector kill verdict switches the SDK off WITHOUT stop(): release the disk-pressure poll, the flush timer
-    // and the `.live` heartbeat then too (all idempotent, so a later stop() is harmless). Stopping the heartbeat
-    // lets a killed WORKER-thread instance's subtree age into recoverable; a killed main-thread instance stays
-    // protected by its live pid, exactly as Android keeps its process-lifetime `.live` lock after a kill verdict.
+    // and (worker threads only) the `.live` heartbeat then too (all idempotent, so a later stop() is harmless).
+    // Android keeps its process-lifetime `.live` lock after a kill verdict, so a killed MAIN-thread instance keeps
+    // beating too: its subtree stays fresh for as long as its process lives (also against the 7-day age sweep).
+    // A killed WORKER-thread instance stops beating, so its subtree ages into recoverable by a peer.
     asInternalClient(client).onKill(() => {
       stopDiskFeed?.();
-      heartbeat?.stop();
+      if (instanceLayout?.threadId !== 0) {
+        heartbeat?.stop();
+      }
       if (captureFlushTimer !== undefined) {
         client.getService(SchedulerToken).clearInterval(captureFlushTimer);
       }
