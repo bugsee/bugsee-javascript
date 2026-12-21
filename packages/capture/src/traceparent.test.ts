@@ -438,7 +438,7 @@ describe('createTraceparentDecorator', () => {
         ...over,
       };
       const fit = (pat: string, v: string): boolean =>
-        pat === '*' || pat === v || (pat.endsWith('*') && v.startsWith(pat.slice(0, -1)));
+        new RegExp(`^${pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`).test(v);
       return {
         ...c,
         exec: () => null,
@@ -461,6 +461,8 @@ describe('createTraceparentDecorator', () => {
 
     it('an instance that accepts an arbitrary scheme+host+path (any spelling) is rejected; one naming a destination is kept', () => {
       const wild = [
+        { pathname: '/*/*' },
+        { hostname: '*.*.*' },
         { protocol: 'https' },
         { protocol: 'http' },
         { protocol: 'wss' },
@@ -542,6 +544,9 @@ describe('createTraceparentDecorator', () => {
           { protocol: 'https' },
           { protocol: 'http{s}?' },
           { protocol: '(https?|wss?)' },
+          { pathname: '/*/*' },
+          { pathname: '/:p/*' },
+          { hostname: '*.*.*' },
           { protocol: '*?', hostname: '*?', pathname: '/*?' },
         ];
         const scoped = [

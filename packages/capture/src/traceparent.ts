@@ -194,20 +194,22 @@ const isMatchEverything = (p: UrlPatternLike): boolean => {
     return false;
   }
   try {
-    // an arbitrary scheme, and the real-world ones: a scheme-only pattern (`{protocol: 'https'}`, `https://*/*`) names no
-    // destination either
-    return PROBE_SCHEMES.some(
-      (protocol) =>
-        (p.test as (input: unknown) => unknown)({
-          protocol,
-          hostname: 'zzq.invalid',
-          pathname: '/zzq',
-        }) === true,
+    // an arbitrary scheme and the real-world ones (a scheme-only `{protocol: 'https'}` names no destination), over a shallow
+    // and a deep host/path (`/*/*`, `*.*.*` need several segments / labels)
+    return PROBE_SCHEMES.some((protocol) =>
+      PROBE_TARGETS.some(
+        (target) => (p.test as (input: unknown) => unknown)({ protocol, ...target }) === true,
+      ),
     );
   } catch {
     return false;
   }
 };
+
+const PROBE_TARGETS = [
+  { hostname: 'zzq.invalid', pathname: '/zzq' },
+  { hostname: 'zzq.zzq.zzq.invalid', pathname: '/zzq/zzq/zzq' },
+];
 
 const PROBE_SCHEMES = ['zzq', 'https', 'http', 'wss', 'ws'];
 
