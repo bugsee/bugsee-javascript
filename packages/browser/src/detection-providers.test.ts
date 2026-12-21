@@ -1843,6 +1843,85 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
     expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
   });
 
+  describe('with async-origin reporting on (the default launch) and a throwing promise getter', () => {
+    const stubOrigins = (
+      adoptPromise: (reason: unknown, promise: unknown) => void = () => undefined,
+    ) =>
+      createAsyncOriginReporting(
+        {
+          originOf: () => undefined,
+          originOfPromise: () => undefined,
+          adoptPromise,
+          arm: () => undefined,
+          installed: [],
+          stop: () => undefined,
+        },
+        parseStack,
+      );
+    const hostile = (reason: unknown, reads: { n: number } = { n: 0 }) => ({
+      reason,
+      get promise(): never {
+        reads.n += 1;
+        throw new Error('hostile');
+      },
+    });
+
+    it('still reports a replayed rejection', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      const reads = { n: 0 };
+      w.emit('unhandledrejection', hostile(new Error('hostile promise'), reads));
+      const requests = started(
+        createUnhandledRejectionProvider(
+          w.win,
+          stubOrigins(),
+          early,
+          undefined,
+          createLate(() => {}),
+        ),
+      );
+      expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
+      // The replay filter (shouldReplay, shared base class) reads once and onDetected once more: pinned so a third read is noticed.
+      expect(reads.n).toBe(2);
+    });
+
+    it('still reports a live rejection, and reads the getter once', () => {
+      const w = fakeWindow();
+      const reads = { n: 0 };
+      const requests = started(
+        createUnhandledRejectionProvider(
+          w.win,
+          stubOrigins(),
+          undefined,
+          undefined,
+          createLate(() => {}),
+        ),
+      );
+      w.emit('unhandledrejection', hostile(new Error('live hostile'), reads));
+      expect(requests.map((r) => r.report.summary)).toEqual(['live hostile']);
+      expect(reads.n).toBe(1);
+    });
+
+    it('hands the origin recorder the promise it read (undefined when the getter threw)', () => {
+      const w = fakeWindow();
+      const adopted: unknown[][] = [];
+      started(
+        createUnhandledRejectionProvider(
+          w.win,
+          stubOrigins((r, p) => adopted.push([r, p])),
+        ),
+      );
+      const reason = new Error('adopt');
+      const promise = Promise.resolve();
+      w.emit('unhandledrejection', { reason, promise });
+      w.emit('unhandledrejection', hostile(reason));
+      expect(adopted).toEqual([
+        [reason, promise],
+        [reason, undefined],
+      ]);
+    });
+  });
+
   it('steps aside on a zone.js page: no rejectionhandled listener, no breadcrumb', () => {
     const w = fakeWindow();
     (w.win as unknown as { Zone: object }).Zone = function Zone() {};
