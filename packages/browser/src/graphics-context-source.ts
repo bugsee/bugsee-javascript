@@ -9,7 +9,9 @@ import { isMaskedTarget, targetLabel } from './interaction-source';
 // Kept in its OWN module so only the browser launch pulls it in; a WebView bundle ships fixed inside a native binary.
 //
 // The events do not bubble, but a CAPTURE listener on the window sees them for every canvas in the document. NOT covered:
-// an OffscreenCanvas and a canvas outside the document (the event never reaches the window).
+// an OffscreenCanvas, a canvas outside the document, a canvas inside a shadow root (these events are
+// not composed, so their path stops at the root) and a canvas in an iframe (its events go to the iframe's own window): the
+// event never reaches this window.
 // WebGPU is deliberately NOT observed: `GPUDevice.lost` is a promise on a device the page creates, there is no global
 // event, and the only way to see it is to wrap `requestAdapter` / `requestDevice`, an invasive patch of a graphics entry
 // point that the application owns. No canvas content is ever read: only the event, and the canvas's PII-safe label
