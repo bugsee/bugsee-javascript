@@ -30,6 +30,113 @@ The #492 resource-error source also watches `document.fonts` `loadingerror` (and
 
 `@bugsee/browser` `resource-error-source.ts`: a capture-phase window `error` listener (element `error` does not bubble) turns a failed `<img>`/`<script>`/`<link rel=stylesheet|preload|modulepreload>`/media/`<iframe>` load into a `before`+`error` `network` pair (mechanism `fetch`, `customError: '<kind> load failed'`, `MediaError N: message` in `custom.error`, URL absolute and redacted by the shared network sanitizer, `data:` cut to its header and `javascript:` to its scheme (`blob:` kept whole), status from `PerformanceResourceTiming.responseStatus` when >= 400 and the engine has it, throttled per URL). It rides its OWN provider (`createNetworkSourceProvider('network-resource-errors', ...)` in `@bugsee/capture`), never the umbrella: the HTTP-error detector and APM spans treat a `fetch` entry as a real request. Gated by `captureNetwork`. Failures that fire while `launch()` is still starting are snapshotted as they fire (`bufferEarlyResourceErrors`: capture phase, one per URL, max 20, started synchronously in `launchCore`, off with `captureNetwork:false`) and replayed on start with their own time, so a later `onerror` fallback cannot change what is reported. Not seen by any engine: shadow-DOM images, detached `new Image()`, 404 iframes. Open: the upload contract has no resource-load mechanism, so entries use `fetch`.
 
+## 2026-12-20 — Replay recorder: fork P18 to P29, privacy, stability, leaks, Zone.js, correctness (#473)
+
+The vendored recorder rebuilt from fork `main` at `a7acd6c4` (P18 to P29, fork PRs #47, #48, #49, #50, #54, #53, #56, #58,
+#63, #62, #64, #66; the replayer-only RP1 to RP3 change nothing in the bundle). 192305 B raw / ~60.6 KB gzip (was 174430 B /
+~54.9 KB), sha256 `20c06b62...5eea`, reproduced by two clean builds; record-path patch regenerated, now also over `packages/utils/src` and
+`packages/types/src` (29 files), where P22 put the untainted timers and listeners. The public record options are unchanged.
+- Fork: input privacy (P18), shadow DOM and URL privacy (P19), a failed snapshot retried and tainted canvases handled
+  (P20), leaks (P21), Zone.js and `Proxy` (P22), recording correctness (P23), and P24: the fork fixes for CodeRabbit's
+  review of the P18-P23 vendoring (a URL made absolute no longer counts as a redaction in sliced revalidation, a
+  checkout refreshes a blocked placeholder's size, a held batch keeps typed form values out of the attribute rule),
+  and P25: the fixes for the next review round (sliced revalidation re-checks an iframe's `rr_src` and a captured
+  input value, and never emits more than the current rule allows; an earlier redaction it cannot reconcile becomes
+  stars; form `tagName` reads no longer trust a shadowing named control, also cross-realm), P26 (`record.lastSnapshotCost()`),
+  P27 (privacy: `srcdoc` never recorded, a select's revalidation fallback is the fixed token, blocked-canvas setters and
+  queued commands) and P28 (fidelity: an unblocked element re-added with its content, clicks during a sliced snapshot
+  keep their target, nested `all`) and P29 (a DOM change made in the same task as a checkout is no longer recorded twice);
+  see `vendor/rrweb-record/README.md`.
+- SDK: a cold-start report held for the replay's first FullSnapshot now has its own 3 s bound once the recorder starts,
+  separate from the chunk-load bound, and a FullSnapshot dropped by the guard or the scrub still settles the wait, so a
+  report is never held for a base that will not come. `prepareSnapshot`'s unsliced flush is documented as a deliberate
+  cost.
+- With `main`'s adaptive checkout cadence (#485): a sliced pass emits its Meta at its END, with the FullSnapshot, so timing
+  from the Meta measured almost nothing and the cadence never stretched. A requested snapshot (the opening one, the
+  provider's own checkouts) is now timed from the request; a storm checkout rrweb starts itself still from its Meta. That
+  span is wall time across slices (it overstates on a busy page, never past `maxEveryNms`). With P26 the cost is the
+  recorder's own time (`record.lastSnapshotCost()`, without the gaps between slices) plus the provider's own work on the
+  FullSnapshot; the span since the request stays as the fallback for a bundle without it.
+- A report frozen while the recorder restarts after a byte-cap reset (a sliced snapshot, up to 2 s) now waits for the new
+  base on the 3 s snapshot bound and reads it back from that base on (the window already holds what came before), as at a
+  cold start. The provider calls `onRebase` before every restart (a checkout, the end of a blackout) and `onOpening(base)`
+  with the captured FullSnapshot's timestamp; the read-back starts at that very entry, so a base the store did not keep, or
+  a restart that ended without one, reads nothing back (an older base would be a duplicate). Each restart gets a fresh
+  bound.
+- A dropped opening snapshot settles the wait only if its session is still the current one (a host `onError` may have
+  restarted the recording; the new session's snapshot settles it then).
+- SDK follow-ups to P18/P19 in `packages/replay/src/masking.ts`:
+  - Every attribute now reaches `maskAttributeFn`, URL and `style` attributes already absolute. `href`/`src`/`srcset`/
+    `xlink:href`/`style` were already on the allowlist; `background` (on `table`/`td`/`th`) and `data` (on `object`) pass
+    on those elements only, since elsewhere they are ordinary attributes. Without that they became `****` and the replayer
+    requested them from the viewer's origin. `url-attributes.ts` still scrubs their secrets after the recorder.
+  - `maskMarkedAttribute` (maskAllText off) answers an allowlisted attribute before its ancestor walk, now that every
+    URL and `style` attribute reaches it.
+  - `file: true` joins the `maskInputOptions` floor (the chosen file's name), and file inputs are kept out of the input
+    un-mask selector, so a `.bugsee-unmask` on the field does not lift it (rrweb reads that selector first).
+  - The integration test that asserted the old gap (URL attributes never reach the masker) now asserts the new
+    behaviour: they reach it, absolute.
+- Note for anyone wiring a custom `maskAttributeFn` onto the recorder directly (not a public SDK option): it now also
+  receives `src`/`href`/`srcset`/`style`/`background`/`data`, so a blanket `() => '***'` would break their replay.
+
+## 2026-12-20 — Replay recorder: fork P17, review fixes and a flush before each report (#473)
+
+The vendored recorder rebuilt from fork `main` at `8bfd0d3d` (P17, fork PR #35: the fixes from this PR's review of the
+P13-P16 vendoring). 174430 B raw / ~54.9 KB gzip, sha256 `52debb50...5a39`, reproduced by two clean builds; patch
+regenerated (21 files).
+- Fork fixes: visibility re-read per slice (P14), a fixed one-second deadline per held interaction (P15), the sink's
+  changes during the Meta revalidated and revalidation redactions kept (P11/P13), nothing dropped when recording stops
+  during a pass or with a batch declared a storm (P9), moves in place decided once per batch (P16).
+- `@bugsee/replay` implements `prepareSnapshot` (called right before a report's capture snapshot): it calls the
+  recorder's new `record.flush()`, so a batch waiting for the next frame (`afterFrameMinNodes`), a sliced or a coalesced
+  one is in the store before the window is frozen. Nothing outside a recording or during a blackout; a failing flush goes
+  to `onError`. What a sliced snapshot in progress holds stays held (completing it could be a long task).
+- Tests: provider unit tests for `prepareSnapshot`; a provider-level test with the real recorder (100 rows waiting for
+  the frame are in the store after `prepareSnapshot`, masked, and not again later).
+
+## 2026-12-20 — Replay recorder: fork P13 to P16, sorts and reorders recorded as moves (#473)
+
+The vendored recorder rebuilt from fork `bugsee/rrweb` `main` at `77d2d53a` (P13 to P16, fork PRs #22, #31, #32, #33).
+173341 B raw / ~54.6 KB gzip (was 162048 B / ~51.1 KB), sha256 `70544e67...a302`, reproduced by two clean builds (the
+fork's esbuild is 0.28.2 now); record-path `.patch` regenerated (21 files, + `scroll-tracker.ts`).
+- P13: the fixes from the review of the P8-P12 vendoring (this PR): coalesced batches re-masked at emission, an
+  attribute serialized in the clear and no longer shown by the live value re-redacted, no nested checkout, nothing
+  between a pass's Meta and FullSnapshot, no rescan of pending moves per part. P14: a checkout reads scroll offsets only
+  for elements that scrolled (the first snapshot and a hidden page still read all), so it no longer forces layout for
+  the whole page; an element added already scrolled gets its Scroll event after the add. Both always on.
+- `RECORDER_PERFORMANCE` turns on the two new opt-ins. `sliceMutations.afterFrameMinNodes: 50` (P15): a batch of 50 or
+  more added or moved nodes is serialized after the next frame, and a click or selection on its nodes waits for it.
+  `moveInPlace` (P16): a moved element is one add of itself as it was sent (no children), and the replayer keeps its
+  subtree; sorting 500 rows on the #472 page is 75 KB instead of a 5.9 MB checkout. It needs a replayer that reuses a
+  node for an add of a known, unchanged id: rrweb 2.x does (the fork checked 2.2.2, the viewer's, on 40 scripted
+  sessions, played through and seeked: identical to the same sessions recorded without it).
+- Tests: the default-options test, and a provider-level reorder test (`sliced-recording.integration.test.ts`): each
+  moved row is one add equal to its snapshot entry without children, masked and URL-scrubbed, no removes, no errors.
+  The replay e2e suites (78 tests, real Chromium) pass. #472 benchmark: checkouts about 10 % shorter without the
+  opt-ins (P14), no other change on that page (its batch is a storm); see `docs/testing/replay-capture-benchmark.md`.
+
+## 2026-12-19 — Replay recorder: fork P8 to P12, large pages no longer block on a snapshot or a big batch (#473, #481, #483, #484)
+
+One update of the vendored recorder (`vendor/rrweb-record/record.js`) from fork `bugsee/rrweb` `main` at `7a3eae44`,
+which brings P8 to P12 (the P8-only update was folded into this one). 162048 B raw / ~51 KB gzip (was 139909 B / ~44 KB),
+sha256 `42de66ee...5c57`, reproduced by two clean builds; record-path `.patch` regenerated (20 files).
+- P8 (#473): text-mask decisions cached per serialization pass; output unchanged.
+- P10 (#483, privacy): nothing added under a blocked element (a detached-container move into one was recorded), and
+  `unblockSelector` honoured by every recorder decision.
+- P9 (#481), P11 and P12 (#484) are opt-ins, all turned on by `@bugsee/replay` (`RECORDER_PERFORMANCE`; a
+  `performance: false` provider option turns them off, for the benchmark). Mutation storms: a batch that makes most of
+  the page new is a checkout, and a sustained burst is emitted once per 150 ms. Sliced snapshot: serialized in 30 ms
+  slices, the Meta + FullSnapshot emitted together at the end (masked as of then). Sliced mutation emit: a large batch
+  goes out in parts, each applying on its own, held values re-masked first. The stream keeps the shape the ring and the
+  iframe guard rely on (Meta then FullSnapshot, nothing before them; every part a complete mutation over nodes sent
+  before); a stopped or blacked-out session drops what the recorder emits at stop, as before.
+- #472 benchmark (`docs/testing/replay-capture-benchmark.md`, new `baseline` mode and longest-task column): start and
+  checkout have no long task (were one of 149 / 135 ms); the 500-row batch is a storm checkout, one 105 ms task (mostly
+  the layout the browser owes for the new rows) instead of 314 ms plus that layout, and 5.8 instead of 8.5 MB.
+- Tests: `sliced-recording.integration.test.ts` (real provider + real rrweb in jsdom, budget 0 so every pass and batch
+  is sliced: masking and the guard across parts, stream shape, stop and blackout mid-pass); the masking integration
+  harness records with `RECORDER_PERFORMANCE`; the replay e2e suites (80 tests, real Chromium) pass.
+
 ## 2026-12-18 — replay checkout cadence adapts to snapshot cost (#485)
 
 `@bugsee/replay` provider option `adaptiveCheckout: { maxEveryNms, costFactor = 300 }` (+ injectable `now`): the provider (not rrweb's static `checkoutEveryNms`, which is then not armed) times each snapshot (Meta to captured FullSnapshot) and calls `record.takeFullSnapshot(true)` once `clamp(cost x factor, base, max)` has passed on an incoming event; each recording session starts at the base; without `takeFullSnapshot` on the record fn it falls back to the static interval. Browser launch enables it unless the app pinned `replay.checkoutEveryNms`, with ceiling `max(derived, min(60 s, window))` (default 60 s recording window: 30 s base, 60 s ceiling). Measured (500-row page, 125 s): 5 -> 3 snapshots, 1,056 -> 642 ms of snapshot time; small page unchanged (`docs/testing/replay-capture-benchmark.md`, `bench:replay --cadence`).

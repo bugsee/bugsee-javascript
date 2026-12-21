@@ -4,6 +4,7 @@ import type { CaptureProvider } from '@bugsee/core';
 import { record } from '@bugsee/rrweb';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type ReplayMaskingOptions, resolveReplayMaskingOptions } from './masking';
+import { RECORDER_PERFORMANCE } from './recorder';
 import { type ReplayClientLike, type ReplayFileEncoders, registerReplay } from './register';
 
 // The masking guarantees asserted against REAL rrweb over a REAL DOM.
@@ -36,6 +37,7 @@ async function drive(
   const events: Array<{ type: number }> = [];
   const stop = record({
     ...resolveReplayMaskingOptions(options),
+    ...RECORDER_PERFORMANCE, // as the SDK records (sliced-recording.integration.test.ts drives the slicing itself)
     emit: (event: unknown) => events.push(event as { type: number }),
   } as never);
   act?.();
@@ -354,25 +356,41 @@ describe('attribute masking is fail-CLOSED — an allowlist, not an 11-entry den
     }
   });
 
-  it('documents the residual: URL attributes never reach the masker at all', async () => {
-    // Measured, not assumed. Instrumenting `maskAttributeFn` over a page carrying `href`/`src` shows only
-    // `data-x` arriving — rrweb resolves URL attributes on its own path. So a secret inside a URL is NOT
-    // maskable from this seam, and claiming otherwise would be worse than the leak. Closing it needs a
-    // change in the rrweb fork; this test fails loudly if that ever lands, prompting the real fix here.
-    const seen: string[] = [];
-    document.body.innerHTML = '<a href="/reset?token=URLTOKENSECRET" data-x="Y">go</a>';
+  it('URL attributes reach the masker absolute (fork P19), and replay keeps them', async () => {
+    // Before P19 the recorder resolved `href`/`src`/… on its own path and never called `maskAttributeFn` for them
+    // (this test asserted that gap). Now every attribute reaches it, after the URL is made absolute, so the
+    // allowlist must pass them or replay would request `****` from the viewer's origin.
+    const seen: Array<[string, string]> = [];
+    document.body.innerHTML =
+      '<a href="/reset?x=1" data-x="Y">go</a><table background="bg.png"><tr><td background="/td.png">c</td></tr></table>' +
+      '<object data="doc.pdf"></object>';
     const stop = record({
       ...resolveReplayMaskingOptions(),
-      maskAttributeFn: (key: string) => {
-        seen.push(key);
-        return '';
+      maskAttributeFn: (key: string, value: string) => {
+        seen.push([key, value]);
+        return value;
       },
       emit: () => {},
     } as never);
     await new Promise((resolve) => setTimeout(resolve, 30));
     stop?.();
-    expect(seen).toContain('data-x');
-    expect(seen).not.toContain('href');
+    const keys = seen.map(([key]) => key);
+    expect(keys).toContain('data-x');
+    expect(keys).toEqual(expect.arrayContaining(['href', 'background', 'data']));
+    const origin = window.location.origin;
+    expect(seen).toContainEqual(['href', `${origin}/reset?x=1`]);
+    expect(seen).toContainEqual(['background', `${origin}/td.png`]);
+  });
+
+  it('keeps `background` on a table cell and `data` on an `<object>`, masks `data` elsewhere', async () => {
+    const { json } = await drive(
+      '<table><tr><td background="/cell-bg.png">c</td></tr></table><object data="/doc.pdf"></object>' +
+        '<x-card data="CARDSECRET">x</x-card>',
+      { blockAllMedia: false },
+    );
+    expect(json).toContain('/cell-bg.png');
+    expect(json).toContain('/doc.pdf');
+    expect(json).not.toContain('CARDSECRET');
   });
 
   it('leaves rendering-critical attributes untouched, so replay still renders', async () => {

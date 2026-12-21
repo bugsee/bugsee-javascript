@@ -1,8 +1,9 @@
-// @bugsee/replay — the URL values rrweb records OUTSIDE `maskAttributeFn`.
+// @bugsee/replay — the secrets inside the URL values rrweb records.
 //
-// rrweb resolves and absolutizes `href`/`src`/`srcset`/`style` itself and never consults the masking function for them
-// (see `masking.ts`, "KNOWN RESIDUAL"), so `<img src=".../staticmap?...&key=AIza…">`, `<iframe src=".../embed?key=…">`,
-// `<script src=".../maps/api/js?key=…">` and `<a href="/cb?code=…">` reached the recording verbatim. This pass runs on
+// rrweb resolves and absolutizes `href`/`src`/`srcset`/`style` itself. Before fork P19 it never consulted the masking
+// function for them; now it does, with the absolute value, and `masking.ts` passes them through because replay needs the
+// URL. Either way, without this pass `<img src=".../staticmap?...&key=AIza…">`, `<iframe src=".../embed?key=…">`,
+// `<script src=".../maps/api/js?key=…">` and `<a href="/cb?code=…">` would reach the recording verbatim. This pass runs on
 // each event AFTER the recorder, without touching the rrweb fork: it walks the serialized nodes of a FullSnapshot and the
 // attribute and added-node lists of a Mutation, and runs the SHARED URL sanitizer (`@bugsee/protocol` `sanitizeUrl`: the
 // `code`/`key`/token rule, userinfo, matrix, fragment and nested URLs) over the URL-carrying attributes.

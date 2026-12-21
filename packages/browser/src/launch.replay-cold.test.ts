@@ -115,11 +115,17 @@ async function boot(extra: Partial<BugseeLaunchOptions> = {}): Promise<Harness> 
   const core = await import('@bugsee/core');
   const { CaptureDataEntryBase } = core;
   let launched: Bugsee | undefined;
-  // The recorder opens with a snapshot the moment the chunk is wired in (rrweb emits it before record() returns).
+  // The recorder opens with a snapshot the moment the chunk is wired in (an unsliced snapshot: before record() returns), and
+  // says so through `onOpening`.
   registerReplay.mockImplementation(
-    (_c: unknown, files: { replay?: (p: unknown[]) => Uint8Array }) => {
+    (
+      _c: unknown,
+      files: { replay?: (p: unknown[]) => Uint8Array },
+      opts?: { onOpening?: (base: number | undefined) => void },
+    ) => {
       files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
       launched?.captureAggregator.addEntry(new CaptureDataEntryBase('replay', NOW, { type: 2 }));
+      opts?.onOpening?.(NOW);
       return { checkout: vi.fn() };
     },
   );
@@ -486,11 +492,16 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     const sources = created.at(-1)?.reportSnapshots ?? [];
     let probe: unknown;
     registerReplay.mockImplementation(
-      (_c: unknown, files: { replay?: (p: unknown[]) => Uint8Array }) => {
+      (
+        _c: unknown,
+        files: { replay?: (p: unknown[]) => Uint8Array },
+        opts?: { onOpening?: (base: number | undefined) => void },
+      ) => {
         files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
         client.captureAggregator.addEntry(
           new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
         );
+        opts?.onOpening?.(NOW);
         // The first job after this handler's synchronous part: a freeze here already holds the snapshot.
         queueMicrotask(() => {
           probe = sources[0]?.(NOW);
@@ -501,6 +512,320 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     gate.release();
     await vi.waitFor(() => expect(probe).toBeDefined());
     expect(await probe).toEqual([]);
+  });
+
+  it('a sliced opening snapshot: a held report waits for it, past registration, and carries it', async () => {
+    pendingGate();
+    const { client, puts, core } = await boot();
+    let open: (() => void) | undefined;
+    registerReplay.mockImplementation(
+      (
+        _c: unknown,
+        files: { replay?: (p: unknown[]) => Uint8Array },
+        opts?: { onOpening?: (base: number | undefined) => void },
+      ) => {
+        files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
+        // The snapshot is still being serialized in slices when registerReplay returns.
+        open = () => {
+          client.captureAggregator.addEntry(
+            new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
+          );
+          opts?.onOpening?.(NOW);
+        };
+        return { checkout: vi.fn() };
+      },
+    );
+    let done = false;
+    const reported = client.logException(new Error('early')).then(() => {
+      done = true;
+    });
+    gate.release();
+    await vi.waitFor(() => expect(open).toBeDefined());
+    for (let i = 0; i < 5; i++) await flush();
+    expect(done, 'released before the opening snapshot was stored').toBe(false);
+    open?.();
+    await reported;
+    expect(puts).toHaveLength(1);
+    expect(replayOf(puts[0])).toBe('R:1');
+  });
+
+  describe('a slow chunk and a slow sliced snapshot do not share one bound', () => {
+    const slicedRecorder = (client: Bugsee, core: typeof import('@bugsee/core')) => {
+      const state: { open?: () => void } = {};
+      registerReplay.mockImplementation(
+        (
+          _c: unknown,
+          files: { replay?: (p: unknown[]) => Uint8Array },
+          opts?: { onOpening?: (base: number | undefined) => void },
+        ) => {
+          files.replay = (payloads) => new TextEncoder().encode(`R:${payloads.length}`);
+          state.open = () => {
+            client.captureAggregator.addEntry(
+              new core.CaptureDataEntryBase('replay', NOW, { type: 2 }),
+            );
+            opts?.onOpening?.(NOW);
+          };
+          return { checkout: vi.fn() };
+        },
+      );
+      return state;
+    };
+
+    it('the wait is re-armed when the recorder is created, and the report carries the snapshot', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        pendingGate();
+        const { client, puts, core } = await boot();
+        const state = slicedRecorder(client, core);
+        let done = false;
+        const reported = client.logException(new Error('early')).then(() => {
+          done = true;
+        });
+        await vi.advanceTimersByTimeAsync(2500); // the chunk takes 2.5 s
+        gate.release();
+        // not vi.waitFor: under fake timers it advances them while it polls
+        for (let i = 0; i < 50 && state.open === undefined; i++)
+          await vi.advanceTimersByTimeAsync(0);
+        expect(state.open).toBeDefined();
+        await vi.advanceTimersByTimeAsync(2000); // the sliced snapshot takes 2 s more: 4.5 s in all
+        await flush();
+        expect(done, 'gave up on the old bound').toBe(false);
+        state.open?.();
+        await reported;
+        expect(puts).toHaveLength(1);
+        expect(replayOf(puts[0])).toBe('R:1');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a snapshot that never comes still ends the wait, on the snapshot bound', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        pendingGate();
+        const { client, puts, core } = await boot();
+        const state = slicedRecorder(client, core);
+        let done = false;
+        const reported = client.logException(new Error('early')).then(() => {
+          done = true;
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        gate.release();
+        // not vi.waitFor: under fake timers it advances them while it polls
+        for (let i = 0; i < 50 && state.open === undefined; i++)
+          await vi.advanceTimersByTimeAsync(0);
+        expect(state.open).toBeDefined();
+        await vi.advanceTimersByTimeAsync(2999);
+        await flush();
+        expect(done).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await reported;
+        expect(puts).toHaveLength(1);
+        expect(replayOf(puts[0])).toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('a restart (a byte-cap reset) holds a report until its new base lands', () => {
+    const restartable = (client: Bugsee, core: typeof import('@bugsee/core')) => {
+      const state: {
+        land?: (kept?: boolean) => void;
+        rebase?: () => void;
+        checkouts: number;
+      } = { checkouts: 0 };
+      registerReplay.mockImplementation(
+        (
+          _c: unknown,
+          files: { replay?: (p: unknown[]) => Uint8Array },
+          opts?: { onOpening?: (base: number | undefined) => void; onRebase?: () => void },
+        ) => {
+          files.replay = (payloads) =>
+            new TextEncoder().encode(
+              `R:${payloads.map((p) => (p as { type: number; n?: number }).n ?? (p as { type: number }).type).join(',')}`,
+            );
+          const add = (data: object, at = NOW): void =>
+            client.captureAggregator.addEntry(new core.CaptureDataEntryBase('replay', at, data));
+          add({ type: 4, n: 40 });
+          add({ type: 2, n: 20 });
+          opts?.onOpening?.(NOW);
+          add({ type: 3, n: 30 }); // a mutation after the opening base
+          // A restart, as the provider does it: onRebase now; its sliced Meta + FullSnapshot land in a later task (`land`),
+          // then what the page did meanwhile. `kept: false` = the store refused the FullSnapshot (onOpening still names it).
+          state.rebase = () => {
+            opts?.onRebase?.();
+            state.land = (kept = true) => {
+              add({ type: 4, n: 41 }, NOW + 10);
+              if (kept) add({ type: 2, n: 21 }, NOW + 10);
+              opts?.onOpening?.(NOW + 10);
+              add({ type: 3, n: 31 }, NOW + 11);
+            };
+          };
+          return {
+            checkout: () => {
+              state.checkouts += 1;
+              state.rebase?.();
+            },
+          };
+        },
+      );
+      return state;
+    };
+
+    it('waits for the new base and reads back only from it (the window already has what came before)', async () => {
+      let restart: (() => void) | undefined;
+      gate.promise = Promise.resolve();
+      const { client, puts, core } = await boot({
+        onReplayRestart: (fn: () => void) => {
+          restart = fn;
+        },
+      } as Partial<BugseeLaunchOptions>);
+      const state = restartable(client, core);
+      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      expect(registerReplay).toHaveBeenCalledTimes(1);
+      restart?.();
+      expect(state.checkouts).toBe(1);
+      let done = false;
+      const reported = client.logException(new Error('during the restart')).then(() => {
+        done = true;
+      });
+      for (let i = 0; i < 5; i++) await flush();
+      expect(done, 'shipped without the new base').toBe(false);
+      state.land?.();
+      await reported;
+      expect(puts).toHaveLength(1);
+      // The window (opening base + mutation), then the read-back from the new base on: nothing twice.
+      expect(replayOf(puts[0])).toBe('R:40,20,30,41,21,31');
+    });
+
+    it('a restart that settles without a new base (a blackout, a dropped snapshot) reads nothing back: no duplicate', async () => {
+      let restart: (() => void) | undefined;
+      gate.promise = Promise.resolve();
+      let settle: ((base: number | undefined) => void) | undefined;
+      const { client, puts, core } = await boot({
+        onReplayRestart: (fn: () => void) => {
+          restart = fn;
+        },
+      } as Partial<BugseeLaunchOptions>);
+      const state = restartable(client, core);
+      registerReplay.mockImplementation(
+        (
+          _c: unknown,
+          files: { replay?: (p: unknown[]) => Uint8Array },
+          opts?: { onOpening?: (base: number | undefined) => void; onRebase?: () => void },
+        ) => {
+          files.replay = (payloads) =>
+            new TextEncoder().encode(
+              `R:${payloads.map((p) => (p as { n?: number }).n ?? (p as { type: number }).type).join(',')}`,
+            );
+          const add = (data: object): void =>
+            client.captureAggregator.addEntry(new core.CaptureDataEntryBase('replay', NOW, data));
+          add({ type: 4, n: 40 });
+          add({ type: 2, n: 20 });
+          opts?.onOpening?.(NOW);
+          add({ type: 3, n: 30 });
+          settle = (base) => opts?.onOpening?.(base);
+          return { checkout: () => opts?.onRebase?.() };
+        },
+      );
+      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      expect(state.checkouts).toBe(0);
+      restart?.();
+      const reported = client.logException(new Error('during the restart'));
+      for (let i = 0; i < 5; i++) await flush();
+      settle?.(undefined); // e.g. a blackout began: no snapshot comes from this restart
+      await reported;
+      // The window only: the store's old base is already in it.
+      expect(replayOf(puts[0])).toBe('R:40,20,30');
+    });
+
+    it('a base the store did not keep is not read back, nor an older one in its place', async () => {
+      let restart: (() => void) | undefined;
+      gate.promise = Promise.resolve();
+      const { client, puts, core } = await boot({
+        onReplayRestart: (fn: () => void) => {
+          restart = fn;
+        },
+      } as Partial<BugseeLaunchOptions>);
+      const state = restartable(client, core);
+      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      restart?.();
+      const reported = client.logException(new Error('during the restart'));
+      for (let i = 0; i < 5; i++) await flush();
+      state.land?.(false);
+      await reported;
+      expect(replayOf(puts[0])).toBe('R:40,20,30'); // the window only: no second copy of the old base
+    });
+
+    it('a restart the recorder starts itself (a blackout ended) holds a report the same way', async () => {
+      gate.promise = Promise.resolve();
+      const { client, puts, core } = await boot();
+      const state = restartable(client, core);
+      for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++) await flush();
+      state.rebase?.(); // the provider's onRebase, as at the end of a blackout
+      let done = false;
+      const reported = client.logException(new Error('right after the blackout')).then(() => {
+        done = true;
+      });
+      for (let i = 0; i < 5; i++) await flush();
+      expect(done).toBe(false);
+      state.land?.();
+      await reported;
+      expect(replayOf(puts[0])).toBe('R:40,20,30,41,21,31');
+    });
+
+    it('a base that never comes ends the wait on the snapshot bound; the next restart gets a fresh one', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        let restart: (() => void) | undefined;
+        gate.promise = Promise.resolve();
+        const { client, puts, core } = await boot({
+          onReplayRestart: (fn: () => void) => {
+            restart = fn;
+          },
+        } as Partial<BugseeLaunchOptions>);
+        const state = restartable(client, core);
+        for (let i = 0; i < 50 && registerReplay.mock.calls.length === 0; i++)
+          await vi.advanceTimersByTimeAsync(0);
+        restart?.();
+        let done = false;
+        const first = client.logException(new Error('a')).then(() => {
+          done = true;
+        });
+        await vi.advanceTimersByTimeAsync(2999);
+        await flush();
+        expect(done).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await first;
+        expect(replayOf(puts[0])).toBe('R:40,20,30'); // the window only
+        restart?.(); // a later restart waits again (the give-up was for the previous one)
+        let done2 = false;
+        const second = client.logException(new Error('b')).then(() => {
+          done2 = true;
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        await flush();
+        expect(done2).toBe(false);
+        state.land?.();
+        await second;
+        expect(replayOf(puts[1])).toBe('R:40,20,30,41,21,31');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('a recorder that will record nothing (no handle) does not hold a report', async () => {
+    pendingGate();
+    const { client, puts } = await boot();
+    registerReplay.mockImplementation(() => undefined);
+    const reported = client.logException(new Error('early'));
+    gate.release();
+    await reported;
+    expect(puts).toHaveLength(1);
+    expect(replayOf(puts[0])).toBeUndefined();
   });
 
   it('adds no source and no wait when replay is off', async () => {
@@ -629,7 +954,14 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     });
     const real = await vi.importActual<typeof import('@bugsee/replay')>('@bugsee/replay');
     registerReplay.mockImplementation(
-      (_c: unknown, _files: unknown, o: { streamEncoders?: { replay?: unknown } }) => {
+      (
+        _c: unknown,
+        _files: unknown,
+        o: {
+          streamEncoders?: { replay?: unknown };
+          onOpening?: (base: number | undefined) => void;
+        },
+      ) => {
         (o.streamEncoders as { replay: unknown }).replay = real.createReplayStreamEncoder();
         now = NOW + 500; // the chunk arrives half a second after the report froze its window
         const emit = (type: number, at: number) =>
@@ -643,6 +975,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
           );
         emit(4, NOW + 500);
         emit(2, NOW + 501);
+        o.onOpening?.(NOW + 501);
         return { checkout: vi.fn() };
       },
     );
