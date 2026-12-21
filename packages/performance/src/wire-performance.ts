@@ -35,6 +35,8 @@ export interface WirePerformanceOptions {
   pageload?: boolean;
   /** Continue a server-injected trace on the pageload (the `<meta name="traceparent">` continuation). */
   pageloadContinuation?: { traceId: string; parentSpanId?: string; sampled?: boolean };
+  /** Capture the app's User Timing marks/measures as pageload spans. Default off here (the umbrella opts in). */
+  userTiming?: { includeDetail?: boolean };
   appVersion?: string;
   appBuild?: string;
   /** Stamped as `device_id` on every transaction and span unless the caller already set one. */
@@ -113,6 +115,7 @@ export function wirePerformance(options: WirePerformanceOptions): WiredPerforman
         ...(options.pageloadContinuation !== undefined
           ? { continuation: options.pageloadContinuation }
           : {}),
+        ...(options.userTiming !== undefined ? { userTiming: options.userTiming } : {}),
       },
     );
   }

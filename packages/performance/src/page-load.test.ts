@@ -38,7 +38,10 @@ function fakeObservers() {
     observe(o: { type: string; durationThreshold?: number }) {
       this.observed = o;
     }
-    disconnect() {}
+    disconnected = false;
+    disconnect() {
+      this.disconnected = true;
+    }
     takeRecords(): PerformanceEntryLike[] {
       return [];
     }
@@ -54,7 +57,7 @@ function fakeObservers() {
           (threshold === undefined || i.observed?.durationThreshold === threshold),
       )
       ?.emit(entries);
-  return { Ctor: FakePO as never, emit };
+  return { Ctor: FakePO as never, emit, instances };
 }
 
 function fakeTarget(extra: Record<string, unknown> = {}) {
@@ -313,6 +316,46 @@ describe('collectPageLoadVitals', () => {
         'web_vital.cls.largest_shift_value',
       );
     });
+  });
+
+  it('records the app User Timing as pageload spans only when userTiming is set, and stops at finalize', () => {
+    const run = (userTiming?: { includeDetail?: boolean } | false) => {
+      const { Ctor, emit, instances } = fakeObservers();
+      (Ctor as unknown as { supportedEntryTypes: string[] }).supportedEntryTypes.push(
+        'mark',
+        'measure',
+      );
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          timeOrigin: 5000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store });
+      collectPageLoadVitals(env, api, {
+        name: '/p',
+        ...(userTiming !== undefined ? { userTiming } : {}),
+      });
+      emit('mark', [entry({ name: 'app-ready', entryType: 'mark', startTime: 10, detail: 'd' })]);
+      win.emit('pagehide');
+      const po = instances.filter((i) => i.observed?.type === 'mark');
+      if (userTiming) expect(po.every((i) => i.disconnected)).toBe(true); // stopped at finalize
+      return store.drain()[0]?.spans ?? [];
+    };
+    const on = run({ includeDetail: true });
+    expect(on.map((x) => [x.operation, x.description, x.attributes])).toEqual([
+      ['user_timing.mark', 'app-ready', { 'user_timing.detail': 'd' }],
+    ]);
+    expect(run()).toEqual([]);
+    expect(run(false)).toEqual([]);
   });
 
   it('omits the INP sub-part attributes when the entry has no processing timestamps', () => {

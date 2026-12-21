@@ -235,7 +235,9 @@ const RESET_OPTIONS: readonly string[] = [
   'tracePropagationOrigin',
   'tracePropagationTargets',
   'traceResponse',
+  'traceUserTiming',
   'unhandledRejections',
+  'userTimingDetail',
   'video',
   'wrapSystemEventsSource',
 ];

@@ -620,6 +620,49 @@ describe('bugsee umbrella launch', () => {
     );
   });
 
+  describe('User Timing spans', () => {
+    const run = async (opts: Record<string, unknown>) => {
+      const cbs: Array<(l: { getEntries: () => unknown[] }) => void> = [];
+      class PO {
+        static supportedEntryTypes = ['mark'];
+        constructor(readonly cb: (l: { getEntries: () => unknown[] }) => void) {}
+        observe(o: { type: string }) {
+          if (o.type === 'mark') cbs.push(this.cb);
+        }
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      }
+      vi.stubGlobal('PerformanceObserver', PO);
+      vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+      const client = await track(await launch('tok', base({ carrier: {}, ...opts })));
+      for (const cb of cbs) {
+        cb({
+          getEntries: () => [
+            { name: 'ready', entryType: 'mark', startTime: 1, duration: 0, detail: { a: 1 } },
+          ],
+        });
+      }
+      await Promise.resolve();
+      const wire = serializeTransaction(client.ext('performance').getActiveSpan() as Transaction);
+      return wire.spans.filter((x) => x.operation === 'user_timing.mark');
+    };
+
+    it('is on by default and strips detail', async () => {
+      const spans = await run({});
+      expect(spans.map((x) => x.description)).toEqual(['ready']);
+      expect(spans[0]?.attributes).not.toHaveProperty('user_timing.detail');
+    });
+    it('uploads detail only with userTimingDetail: true', async () => {
+      const spans = await run({ userTimingDetail: true });
+      expect(spans[0]?.attributes).toMatchObject({ 'user_timing.detail': { a: 1 } });
+    });
+    it('is off with traceUserTiming: false', async () => {
+      expect(await run({ traceUserTiming: false })).toEqual([]);
+    });
+  });
+
   it('does NOT wire interactions when traceInteractions is false', async () => {
     const { pushEvent } = stubPerformanceObserver();
     vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });

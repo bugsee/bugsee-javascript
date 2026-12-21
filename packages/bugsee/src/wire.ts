@@ -112,6 +112,11 @@ export interface UmbrellaExtensionOptions {
    *  Browser only; default `true`. Requires performance on. Only interactions slower than the threshold
    *  (40ms) qualify, and one already owned by a navigation is skipped (no double-count). */
   traceInteractions?: boolean;
+  /** Capture the app's own `performance.mark()`/`measure()` entries as spans of the pageload transaction
+   *  (browser only; default `true`; names starting `bugsee:` are the SDK's and never captured). */
+  traceUserTiming?: boolean;
+  /** Also upload each User Timing entry's `detail` (arbitrary app data). Default `false`. */
+  userTimingDetail?: boolean;
 
   /**
    * Enable W3C `traceparent` + the `bugsee=` session tracestate propagation on outgoing requests (the
@@ -320,6 +325,13 @@ export function wireUmbrella<C extends BugseeClient>(
       ? { describeNode: browserSources.describeNode }
       : {}),
     networkSource: internals.network.interceptor,
+    ...(platform.pageload && perf.options.get(PerformanceOption.TraceUserTiming, true)
+      ? {
+          userTiming: {
+            includeDetail: perf.options.get(PerformanceOption.UserTimingDetail, false),
+          },
+        }
+      : {}),
     ...(navigationSource !== undefined ? { navigationSource } : {}),
     ...(interactionSource !== undefined ? { interactionSource } : {}),
     ...(pageloadContinuation !== undefined ? { pageloadContinuation } : {}),

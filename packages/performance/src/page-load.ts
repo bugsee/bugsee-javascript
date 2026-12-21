@@ -2,6 +2,7 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import type { Span } from './span';
+import { collectUserTiming, type UserTimingOptions } from './user-timing';
 import { type ClsAttribution, onCLS } from './web-vitals/cls';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { onFCP } from './web-vitals/fcp';
@@ -160,6 +161,8 @@ export interface PageLoadVitalsOptions {
   /** Continue a server-injected trace (the `<meta name="traceparent">` pageload continuation) — the
    *  pageload adopts this trace id + becomes a child of the server span, so SSR and the client are one trace. */
   continuation?: { traceId: string; parentSpanId?: string; sampled?: boolean };
+  /** App User Timing marks/measures as spans. Omitted/false → off. */
+  userTiming?: UserTimingOptions | false;
 }
 
 export function collectPageLoadVitals(
@@ -199,12 +202,17 @@ export function collectPageLoadVitals(
     transaction.setAttribute('web_vital.inp.presentation_delay', parts?.presentationDelay);
   });
   collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
+  const stopUserTiming =
+    options.userTiming !== undefined && options.userTiming !== false
+      ? collectUserTiming(env, transaction, options.userTiming)
+      : undefined;
   // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
   // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
   let finalized = false;
   onHidden(env, () => {
     if (finalized) return;
     finalized = true;
+    stopUserTiming?.();
     collectNavigationTiming(env, transaction);
     collectResourceTiming(env, transaction);
     transaction.finish();
