@@ -362,6 +362,23 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
     expect(ic.attempts).toBe(2);
   });
 
+  it('after a failed seamless subscribe the presence flag is re-synced: start()/stop() and a no-op mutation behave', () => {
+    const a = new Flaky();
+    a.failures = 1;
+    expect(() => a.on('tick', () => {})).toThrow();
+    a.start();
+    expect(a.installed).toEqual(['a', 'b']);
+    a.stop(); // nobody is subscribed any more: it must really deactivate
+    expect(a.installed).toEqual([]);
+
+    const b = new Flaky();
+    b.failures = 1;
+    expect(() => b.on('tick', () => {})).toThrow();
+    b.off('tick', () => {}); // a no-op mutation must not retry on behalf of a listener that is gone
+    expect(b.attempts).toBe(1);
+    expect(b.installed).toEqual([]);
+  });
+
   it('a throwing seam does not escape', () => {
     const b = new Flaky(() => {
       throw new Error('seam');
