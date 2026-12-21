@@ -1,8 +1,8 @@
 // REAL-BROWSER Trusted Types e2e (#522). The page is served with `Content-Security-Policy: require-trusted-types-for 'script'`, so
 // the engine THROWS a TypeError (and raises `securitypolicyviolation`) when a string reaches an HTML / script sink
 // (`innerHTML`, `insertAdjacentHTML`, `document.write`, `srcdoc`, `new Function`, `eval`, a string `setTimeout`, `new Worker(url)`, ...).
-// The full browser SDK is launched with session replay (and the canvas add-on, in both its draw-call and snapshot modes: the snapshot
-// mode's image-bitmap worker is a known sink, #545), the report dialog is opened and sent, and nothing the SDK does may trip a sink: no `securitypolicyviolation`, no TypeError
+// The full browser SDK is launched with session replay (and the canvas add-on in its draw-call mode; the snapshot
+// mode's image-bitmap worker is a Trusted Types sink the SDK steers around, see replay-canvas-trusted-types.browser.e2e.ts, #545), the report dialog is opened and sent, and nothing the SDK does may trip a sink: no `securitypolicyviolation`, no TypeError
 // out of the page, no console error naming Trusted Types, no SDK `onError`, and no `csp.violation` breadcrumb in the uploaded bundle.
 //
 // The lint rule (scripts/lint/no-trusted-types-sinks.grit) keeps source from growing a sink; this proves the BUNDLED SDK, the vendored
@@ -92,41 +92,17 @@ describe.each(ENGINES)('SDK under require-trusted-types-for - real $name (#522)'
     await browser?.close();
   });
 
-  // The three replay shapes. The snapshot-mode canvas (the add-on's default fps) builds its image-bitmap worker in the vendored rrweb
-  // record bundle with `new Worker(<blob: or data: string>)`, a Trusted Types sink (TrustedScriptURL): the recorder fails to start and
-  // the replay is lost (#545, a fix needed in the bugsee/rrweb fork). It is held here as an EXPECTED failure of the very
-  // same scenario, so it flips, and must be switched to a plain `it`, the day the fork is fixed. Draw-call canvas builds no worker.
+  // The replay shapes. The canvas SNAPSHOT shape (`canvas: true`) is NOT here: its image-bitmap worker is a Trusted Types sink, so the SDK
+  // probes it once on purpose (two expected, named Worker violations: the blob: attempt and the data: fallback) and records DOM-only (#545). That shape, and its exact
+  // expectations, live in replay-canvas-trusted-types.browser.e2e.ts; this suite asserts the SDK is violation-free end to end.
+  // Draw-call canvas builds no worker, so it stays here.
   const SHAPES = [
-    { label: 'replay', replay: true, known: false },
-    { label: "replay + canvas fps 'all'", replay: { canvas: { fps: 'all' } }, known: false },
-    { label: 'replay + canvas snapshots (#545)', replay: { canvas: true }, known: true },
+    { label: 'replay', replay: true },
+    { label: "replay + canvas fps 'all'", replay: { canvas: { fps: 'all' } } },
   ];
   for (const shape of SHAPES) {
-    const title = shape.known
-      ? `launches with ${shape.label}: trips ONLY the known Worker sink (expected failure, flips when fixed)`
-      : `launches with ${shape.label}, opens and sends the report dialog without touching a sink`;
-    it(title, async (ctx) => {
-      if (!shape.known) {
-        if ((await scenario(shape.replay)) === 'unsupported') ctx.skip();
-        return;
-      }
-      // The expected failure must be the Trusted Types refusal itself, not any unrelated breakage (a timeout, a selector).
-      // When #545 is fixed this block throws "expected a rejection", which is the cue to make the shape a plain one.
-      const failure = await scenario(shape.replay).then(
-        (ran) => {
-          if (ran === 'unsupported') ctx.skip();
-          return undefined;
-        },
-        (error: unknown) => String(error),
-      );
-      expect(failure, 'the shape now passes: #545 is fixed, drop the known flag').toBeDefined();
-      // The violation is the Worker construction (its sample/target names it), not just any Trusted Types one.
-      const PREFIX = 'Error: Trusted Types violations before the control: ';
-      expect(failure).toMatch(new RegExp(`^${PREFIX}`));
-      // EVERY violation is a Worker construction (the blob: one and its data: fallback); nothing else rides along.
-      for (const violation of (failure as string).slice(PREFIX.length).split(' | ')) {
-        expect(violation).toContain('Worker constructor|');
-      }
+    it(`launches with ${shape.label}, opens and sends the report dialog without touching a sink`, async (ctx) => {
+      if ((await scenario(shape.replay)) === 'unsupported') ctx.skip();
     }, 120_000);
   }
 
@@ -163,24 +139,13 @@ describe.each(ENGINES)('SDK under require-trusted-types-for - real $name (#522)'
       );
 
       // Launch (and the recorder's lazy start) must already be clean BEFORE the control adds a violation of its own.
-      // The canvas-snapshot shape is EXPECTED to violate at recorder start: wait for it (up to 10 s) so a slow runner cannot let it
-      // land after the control. The settle below still covers the other shapes, whose assertion is an absence.
-      if (typeof replay === 'object' && replay.canvas === true) {
-        await page
-          .waitForFunction(
-            () => (window as unknown as { __violations: string[] }).__violations.length > 0,
-            undefined,
-            { timeout: 10_000 },
-          )
-          .catch(() => undefined); // none arrived: the assertions below say so
-      }
-      await page.waitForTimeout(2500); // generous: the lazy replay import and the recorder's start (and a canvas worker) land in it
+      // The settle below covers the lazy replay import and the recorder's start (an absence is asserted).
+      await page.waitForTimeout(2500); // generous: the lazy replay import and the recorder's start land in it
       const TT_TEXT = /trusted[ -]?types|TrustedHTML|TrustedScript|injection sink/i;
       const preViolations = await page.evaluate(
         () => (window as unknown as { __violations: string[] }).__violations,
       );
       if (preViolations.length > 0) {
-        // Thrown as text: the known-failure shape below pins its reason on it (the assertion's diff is cut short).
         throw new Error(
           `Trusted Types violations before the control: ${preViolations.join(' | ')}`,
         );

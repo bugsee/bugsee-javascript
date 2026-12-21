@@ -166,6 +166,7 @@ import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
 import { browserTraceEnvFrom, createBrowserSystemTraceProducers } from './trace-producers';
+import { scriptUrlStringsBlocked } from './trusted-types-worker';
 import { createUiBreadcrumbProvider, createUiBreadcrumbSource } from './ui-breadcrumb-source';
 import { createUiStateProvider, uiStateSourceFor } from './ui-state-source';
 import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
@@ -1911,13 +1912,29 @@ async function buildLaunch(
           // Canvas is an opt-in add-on: lazy-`import()` @bugsee/replay-canvas ONLY when replay.canvas is set,
           // resolve the rrweb canvas options, and thread them into the recorder. A no-canvas
           // replay never loads it.
-          const canvas = canvasEnabled
-            ? (await import('@bugsee/replay-canvas')).createCanvasRecordConfig(
-                canvasIsBag
-                  ? (canvasOption as Exclude<typeof canvasOption, boolean | undefined>)
-                  : {},
-              )
-            : undefined;
+          // Snapshot mode builds an image-bitmap worker from a string URL (a Trusted Types sink); where the page refuses that,
+          // the recorder would fail to start and take the WHOLE replay with it (#545). Record DOM-only instead and say so once.
+          // (`fps: 'all'` builds no worker.) Probed on the GLOBAL, not `options.window`: the recorder's `new Worker` is a bare global.
+          const canvasNeedsWorker =
+            canvasEnabled && !(canvasIsBag && (canvasOption as { fps?: unknown }).fps === 'all');
+          const canvasBlocked =
+            canvasNeedsWorker && scriptUrlStringsBlocked(globalThis, options.onError);
+          if (canvasBlocked) {
+            reportGuarded(
+              options.onError,
+              new Error(
+                "Bugsee: this page refuses a string script URL for a Worker (Trusted Types, require-trusted-types-for 'script'), which blocks the canvas snapshot worker; canvas replay stays OFF and the DOM replay is unaffected. Use replay.canvas.fps 'all' (no worker) to keep canvas on this page",
+              ),
+            );
+          }
+          const canvas =
+            canvasEnabled && !canvasBlocked
+              ? (await import('@bugsee/replay-canvas')).createCanvasRecordConfig(
+                  canvasIsBag
+                    ? (canvasOption as Exclude<typeof canvasOption, boolean | undefined>)
+                    : {},
+                )
+              : undefined;
           const recorder = m.registerReplay(client, fileEncoders, {
             ...(streamEncoders !== undefined ? { streamEncoders } : {}),
             // A base (FullSnapshot) must exist at the start of the window or the replay opens on orphans: snapshot at
