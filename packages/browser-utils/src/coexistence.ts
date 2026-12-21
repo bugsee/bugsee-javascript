@@ -121,6 +121,12 @@ export interface RecoverDeadSiblingsOptions {
     markers: Pick<ReportMarkerStore, 'list' | 'remove'>,
     complete: boolean,
   ) => Promise<ReadonlySet<string>>;
+  /**
+   * Called (at most once per scan, only with {@link reconcileOwnQueue}) when the scan could not look at every sibling: the default
+   * database listing timed out, so which siblings and markers it holds is UNKNOWN. A dedicated signal, not a call of
+   * `reconcileOwnQueue` (whose contract is one call per sibling that has markers).
+   */
+  scanIncomplete?: () => void;
   /** Launch-provided capture/marker recovery for ONE dead sibling. The launch builds the chunk backend over
    *  {@link DeadSiblingRecovery.captureView} and calls core `recoverReports` with its own context, passing
    *  the supplied `markers` + `skipReportIds` through unchanged.
@@ -193,12 +199,39 @@ function pageLocks(): LockManagerLike | undefined {
 /** How many journal deadlines an integrator-owned queue waits for the default database listing (it must see the pass, so longer than a bounded launch, but never unbounded). */
 const OWNED_QUEUE_LISTING_FACTOR = 5;
 
-/** No markers known (the listing that would have found them timed out). */
-const NO_MARKERS = { list: () => [], remove: () => undefined };
+/** What stands in for a default-IndexedDB database that was never opened (its listing timed out): it holds nothing, answers nothing. */
+const UNOPENED = new Error(
+  'the default IndexedDB did not answer its listing; the database is not opened',
+);
+/** A write that is never confirmed (so a tombstone is kept: the database may still hold the marker). */
+const refuse = (): Promise<never> => Promise.reject(UNOPENED);
+const unopenedBlobs: AsyncBlobStore = {
+  loadAll: refuse, // a FAILED load: the journal alone is replayed, as a partial one
+  put: refuse,
+  remove: refuse,
+};
+const unopenedChunks: AsyncKeyedStore = {
+  put: refuse, // never written: a journal-only pass is partial, so its capture view is read-only
+  readPrefix: () => Promise.resolve([]),
+  keys: () => Promise.resolve([]),
+  deletePrefix: refuse,
+};
 
 /** Build the multi-instance-safe coexistence root for a launch (bundle queue + optional capture/markers). */
 export function createCoexistence(options: CoexistenceOptions): Coexistence {
-  const { appToken, persist, captureRecovery, bundleOverride, onError } = options;
+  const { appToken, persist, captureRecovery, bundleOverride } = options;
+  // The stand-in for a default database that was never opened rejects on every touch: that is told ONCE, not per load/tombstone/retire.
+  let toldUnopened = false;
+  const onError =
+    options.onError === undefined
+      ? undefined
+      : (error: unknown): void => {
+          if (error === UNOPENED) {
+            if (toldUnopened) return;
+            toldUnopened = true;
+          }
+          options.onError?.(error);
+        };
   // Every instance of the origin opens the SAME bucket (a constant name), else siblings could not find each other's leftovers. A
   // bucket that will not open fails this launch's stores (told to onError), never the launch itself.
   // Opened only when some store will use it: a launch with no durable data must not create a bucket.
@@ -312,7 +345,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (bundleShared !== undefined) wanted.push(coexistenceDatabaseName(appToken));
       if (captureShared !== undefined)
         wanted.push(captureDatabaseName(appToken), markerDatabaseName(appToken));
-      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass; a listing that fails finds none, and a late one is UNKNOWN (nothing is opened; an owned queue is told its reconcile is partial).
+      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass; a listing that fails finds none, and a late one is UNKNOWN (nothing is opened; a journal-held marker is still recovered, and an owned queue is told the scan is incomplete).
       const listing = defaultIndexedDbNames(wanted);
       // An integrator-owned queue must see this pass, so it gets a longer bound, never none: a listing that hangs would hold the launch forever.
       const listed = await withDeadline(
@@ -322,7 +355,18 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       );
       if (listed === undefined) {
         legacyListingTimedOut = true;
-        return undefined; // unknown, not absent: nothing is opened on a default IndexedDB that just hung
+        // Unknown, not absent: nothing is opened on a default IndexedDB that just hung. But a marker an older launch left in the page's
+        // localStorage journal is readable without it: recovered from the journal alone (a PARTIAL load, so nothing is swept and every
+        // tombstone stays). Known limit, accepted (the merge base had it too): the incident is delivered from the marker without the capture
+        // chunks and any staged bundle the default database holds, which that database was never opened to match.
+        return captureShared !== undefined &&
+          journalHasEntries(journalStorage, markerDatabaseName(appToken))
+          ? {
+              bundleShared: undefined,
+              captureShared: unopenedChunks,
+              markerShared: journaled(unopenedBlobs, markerDatabaseName(appToken)),
+            }
+          : undefined;
       }
       const present = listed;
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
@@ -583,14 +627,12 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       let legacyTail: Promise<void> = Promise.resolve();
       const legacyBounded = legacySet(recoverOptions.reconcileOwnQueue === undefined)
         .then(async (legacy) => {
-          if (legacy === undefined) {
-            // An owned queue whose legacy listing timed out cannot know which incidents the default markers still claim: report the
-            // reconcile as PARTIAL so the release pass holds back every bundle that names an incident (no double upload next launch).
-            if (legacyListingTimedOut) {
-              await recoverOptions.reconcileOwnQueue?.(NO_MARKERS, false);
-            }
-            return;
+          // A listing that timed out is an INCOMPLETE scan (whatever the journal gave): an owned queue cannot know which incidents the
+          // default markers still claim, so it is told, and holds back every bundle that names an incident (no double upload next launch).
+          if (legacyListingTimedOut && recoverOptions.reconcileOwnQueue !== undefined) {
+            recoverOptions.scanIncomplete?.();
           }
+          if (legacy === undefined) return;
           const first = withLate(legacy);
           legacyTail = first.then((settled) => settled.done);
           // An integrator-owned queue is reconciled right after the scan returns and must see what this pass settles (core would

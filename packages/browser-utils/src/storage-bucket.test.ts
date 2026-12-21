@@ -168,7 +168,8 @@ describe('createBucketFactoryProvider', () => {
       .mockResolvedValueOnce({ indexedDB: dead })
       .mockResolvedValueOnce({ indexedDB: fresh.factory });
     const provider = createBucketFactoryProvider({ open });
-    await expect(provider().then((f) => f.open('db'))).rejects.toBe(boom);
+    const factory = await provider();
+    expect(() => factory.open('db')).toThrow(boom);
     (await provider()).open('db');
     expect(open).toHaveBeenCalledTimes(2);
     expect(fresh.opened).toEqual(['db@undefined']);

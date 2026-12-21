@@ -26,6 +26,25 @@ vi.mock('@bugsee/core', async (importOriginal) => {
   };
 });
 
+// The coexistence root's `recoverDeadSiblings` is spied, to pin what the scan forwards to it.
+const recoverCalls: Array<{ scanIncomplete?: () => void; reconcileOwnQueue?: unknown }> = [];
+vi.mock('@bugsee/browser-utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@bugsee/browser-utils')>();
+  return {
+    ...actual,
+    createCoexistence: (...args: Parameters<typeof actual.createCoexistence>) => {
+      const real = actual.createCoexistence(...args);
+      return {
+        ...real,
+        recoverDeadSiblings: (o: Parameters<typeof real.recoverDeadSiblings>[0]) => {
+          recoverCalls.push(o);
+          return real.recoverDeadSiblings(o);
+        },
+      };
+    },
+  };
+});
+
 const inertScheduler: Scheduler = {
   setInterval: () => 0 as unknown as ReturnType<Scheduler['setInterval']>,
   clearInterval: () => {},
@@ -129,5 +148,18 @@ describe('launch — the recovery wiring handed to core', () => {
         bundle as unknown as Parameters<NonNullable<typeof call>['uploadPipeline']['enqueue']>[0],
       ),
     ).toEqual({ ok: false });
+  });
+
+  it('forwards the scan-incomplete signal (and the reconciler) to the coexistence scan', async () => {
+    const args = recoveryArgs({ bundleStore: memBundleStore(), persist: true });
+    const reconcile = vi.fn(() => Promise.resolve(new Set<string>()));
+    const incomplete = vi.fn();
+    recoverCalls.length = 0;
+    await args.scan(reconcile, incomplete);
+    expect(recoverCalls[0]?.scanIncomplete).toBe(incomplete);
+    expect(recoverCalls[0]?.reconcileOwnQueue).toBe(reconcile);
+    recoverCalls.length = 0;
+    await args.scan();
+    expect(recoverCalls[0]).not.toHaveProperty('scanIncomplete');
   });
 });

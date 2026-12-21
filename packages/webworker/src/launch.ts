@@ -562,10 +562,11 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
       pipeline: baseUploadPipeline,
       ...(queueReady !== undefined ? { whenReady: queueReady } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
-      scan: (reconcileOwnQueue) =>
+      scan: (reconcileOwnQueue, scanIncomplete) =>
         coexistence.recoverDeadSiblings({
           uploadPipeline: baseUploadPipeline,
           ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
+          ...(scanIncomplete !== undefined ? { scanIncomplete } : {}),
           ...(recoverEnabled
             ? {
                 recoverReportsForSibling: async ({

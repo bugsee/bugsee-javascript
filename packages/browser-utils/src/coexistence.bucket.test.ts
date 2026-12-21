@@ -1076,18 +1076,16 @@ describe('createCoexistence - bucket edge cases', () => {
         const reconcile = vi.fn((_markers: unknown, _complete?: boolean) =>
           Promise.resolve(new Set<string>()),
         );
+        const incomplete = vi.fn();
         await coex.recoverDeadSiblings({
           uploadPipeline: okPipeline(),
+          scanIncomplete: incomplete,
           ...(owned ? { reconcileOwnQueue: reconcile } : {}),
         });
         expect(armed).toContain(expectedMs);
-        // an owned queue is told the legacy markers are UNKNOWN (partial), so core holds back bundles naming an incident
-        expect(reconcile.mock.calls.map((c) => c[1])).toEqual(owned ? [false] : []);
-        for (const [markers] of reconcile.mock.calls) {
-          const store = markers as { list: () => unknown[]; remove: (id: string) => void };
-          expect(store.list()).toEqual([]);
-          expect(store.remove('x')).toBeUndefined();
-        }
+        // an owned queue is told the scan is INCOMPLETE (a dedicated signal, never a per-sibling reconcile call)
+        expect(incomplete).toHaveBeenCalledTimes(owned ? 1 : 0);
+        expect(reconcile).not.toHaveBeenCalled();
         await coex.lateRecovery();
         coex.release();
       }
@@ -1103,13 +1101,16 @@ describe('createCoexistence - bucket edge cases', () => {
       const reconcile = vi.fn((_markers: unknown, _complete?: boolean) =>
         Promise.resolve(new Set<string>()),
       );
+      const incomplete = vi.fn();
       const coex = legacyLaunch();
       await coex.recoverDeadSiblings({
         uploadPipeline: okPipeline(),
         reconcileOwnQueue: reconcile,
+        scanIncomplete: incomplete,
       });
       await coex.lateRecovery();
       expect(reconcile).not.toHaveBeenCalled();
+      expect(incomplete).not.toHaveBeenCalled(); // the listing answered: the scan is complete
       coex.release();
     } finally {
       vi.unstubAllGlobals();
@@ -1139,6 +1140,109 @@ describe('createCoexistence - bucket edge cases', () => {
         reconcileOwnQueue: () => Promise.resolve(new Set<string>()),
       });
       expect(opened).toEqual([]);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['an integrator-owned queue', true],
+    ['a bounded launch', false],
+  ])('a timed-out listing still recovers a marker only the localStorage journal holds (%s; a late listing answer changes nothing)', async (_label, owned) => {
+    const opened: string[] = [];
+    let answer: (names: Array<{ name: string }>) => void = () => {};
+    vi.stubGlobal('indexedDB', {
+      databases: () => new Promise((resolve) => (answer = resolve)),
+      open: (name: string) => (opened.push(name), {}),
+    });
+    try {
+      const storage = memoryStorage();
+      const journalKey = `${markerDatabaseName(TOK)}:p:olddead/mk1`;
+      const text = new TextDecoder().decode(marker('mk1'));
+      // a tombstone of a marker the unopened database may still hold: a PARTIAL load must leave it hiding that marker
+      const oldTombstone = `${markerDatabaseName(TOK)}:t:olddead/zz`;
+      storage.storage.setItem(oldTombstone, String(Date.now()));
+      storage.storage.setItem(journalKey, `${Date.now()}|${text}`);
+      const told: unknown[] = [];
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: storage.storage,
+        onError: (error) => told.push(error),
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      const offered: string[] = [];
+      const incomplete = vi.fn();
+      const completes: boolean[] = [];
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        scanIncomplete: incomplete,
+        ...(owned
+          ? {
+              reconcileOwnQueue: (_markers: unknown, complete: boolean) => (
+                completes.push(complete), Promise.resolve(new Set<string>())
+              ),
+            }
+          : {}),
+        recoverReportsForSibling: async ({ markers: seen, captureView }) => {
+          for (const m of seen.list()) {
+            offered.push(String(m.request.id));
+          }
+          expect(await captureView.keys('')).toEqual([]);
+          expect(await captureView.readPrefix('')).toEqual([]);
+          seen.remove('mk1'); // retired (delivered): the database that may still hold it was never reached
+          await new Promise((resolve) => setTimeout(resolve, 2)); // its refused delete is told (once), then another error follows
+          throw new Error('boom');
+        },
+      });
+      // the listing answers late, naming every database: nothing may be opened for it now
+      answer([
+        { name: coexistenceDatabaseName(TOK) },
+        { name: captureDatabaseName(TOK) },
+        { name: markerDatabaseName(TOK) },
+      ]);
+      await coex.lateRecovery();
+      expect(offered).toEqual(['mk1']);
+      expect(incomplete).toHaveBeenCalledTimes(owned ? 1 : 0);
+      expect(told.map(String)).toContain('Error: boom'); // an error after the stand-in's is still passed on
+      expect(told.filter((e) => String(e).includes('is not opened')).length).toBe(1); // the unopened stand-in is told once, however many loads and retires touched it
+      expect(completes).toEqual(owned ? [false] : []); // the journal-only sibling's list is partial
+      expect(opened).toEqual([]); // the hung database was never opened
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(storage.map.has(oldTombstone)).toBe(true);
+      // the retire left a tombstone that is NOT cleared (its delete was never confirmed), so the marker the database may hold stays hidden
+      expect(storage.map.has(`${markerDatabaseName(TOK)}:t:olddead/mk1`)).toBe(true);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a timed-out listing with an empty journal recovers nothing', async () => {
+    vi.stubGlobal('indexedDB', { databases: () => new Promise<never>(() => {}), open: () => ({}) });
+    try {
+      const told: unknown[] = [];
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+        onError: (error) => told.push(error),
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      const recover = vi.fn(() => Promise.resolve());
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: recover,
+      });
+      expect(recover).not.toHaveBeenCalled();
+      expect(told.map(String).join()).not.toContain('is not opened'); // no stand-in was built
       coex.release();
     } finally {
       vi.unstubAllGlobals();
