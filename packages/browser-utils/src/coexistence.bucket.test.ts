@@ -639,6 +639,34 @@ describe('createCoexistence - migration with the marker journal', () => {
     }
   });
 
+  it('an older launch whose IndexedDB never opened left only a journaled marker: it is still offered', async () => {
+    const legacy = new IDBFactory(); // no SDK database at all
+    try {
+      const journal = memoryStorage();
+      const mk = JSON.stringify({
+        request: { id: 'mk1', source: { type: 'crash' }, report: { type: 'crash' } },
+      });
+      journal.map.set(`${markerDatabaseName(TOK)}:p:olddead/mk1`, `${Date.now()}|${mk}`);
+      const offered = await run(legacy, journal);
+      expect(offered).toEqual([{ markers: ['mk1'], chunks: 0 }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a journal holding only the bucket namespace, or other keys, does not bring the legacy stores', async () => {
+    const legacy = new IDBFactory();
+    try {
+      const journal = memoryStorage();
+      journal.map.set('unrelated', 'x');
+      journal.map.set(`${markerDatabaseName(TOK)}:bucket:p:newdead/mk1`, `${Date.now()}|{}`);
+      await run(legacy, journal);
+      expect(await dbNames(legacy)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('an id only the journal knows (its marker is in the bucket) is left to the bucket pass', async () => {
     const legacy = new IDBFactory();
     try {

@@ -153,6 +153,17 @@ export interface Coexistence {
   release(): void;
 }
 
+/** Whether `storage` holds a pending journaled PUT in `namespace` (a tombstone only matters beside a marker in a database that exists). */
+const journalHasEntries = (storage: JournalStorage | undefined, namespace: string): boolean => {
+  for (let index = 0; index < (storage?.length ?? 0); index += 1) {
+    const key = storage?.key(index) ?? '';
+    if (key.startsWith(`${namespace}:p:`)) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** The page's `navigator.locks`, or undefined when absent; a throwing getter (sandboxed frames) counts as absent. */
 function pageLocks(): LockManagerLike | undefined {
   try {
@@ -280,9 +291,12 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       const listing = defaultIndexedDbNames(wanted);
       const present = bounded ? await withDeadline(listing, wanted) : await listing;
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
+      // An older launch whose IndexedDB would not open can leave a marker in the page's localStorage journal alone.
       const hasCapture =
         present.includes(captureDatabaseName(appToken)) ||
-        present.includes(markerDatabaseName(appToken));
+        present.includes(markerDatabaseName(appToken)) ||
+        (captureShared !== undefined &&
+          journalHasEntries(journalStorage, markerDatabaseName(appToken)));
       if (!hasBundles && !hasCapture) {
         return undefined;
       }
