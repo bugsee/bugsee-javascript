@@ -1976,11 +1976,12 @@ async function buildLaunch(
               if (!resolved.options.get(BugseeOption.CaptureNetwork, true)) return undefined;
               const store = getFilters(carrier);
               if (store?.network == null) return url;
+              mediaProbe += 1;
               const out = runFilter(
                 store.network,
                 {
                   timestamp: 0,
-                  id: `media${(mediaProbe += 1)}`,
+                  id: `media${mediaProbe}`,
                   sequence: `media${mediaProbe}`,
                   mechanism: 'fetch',
                   url,
