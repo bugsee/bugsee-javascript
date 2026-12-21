@@ -432,8 +432,13 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
 
   protected onDetected(event: Event): void {
     const reason = (event as PromiseRejectionEvent).reason;
+    // Read once: a hostile (synthetic, page-dispatched) event can throw from, or have side effects in, the getter; that must not cost the report.
+    let promise: unknown;
+    try {
+      promise = (event as PromiseRejectionEvent).promise;
+    } catch {}
     // With no pristine `then` the recorder could only key the origin by the PROMISE (the event carries it too): link it to the reason.
-    this.origins?.adoptPromise(reason, (event as PromiseRejectionEvent).promise);
+    this.origins?.adoptPromise(reason, promise);
     const { value, errorEvent: found, reason: carried } = rejectionOf(reason);
     let errorEvent = found as ErrorEvent | undefined;
     let described: ReturnType<typeof describeError> | undefined;
@@ -477,7 +482,7 @@ class WindowUnhandledRejectionProvider extends BrowserWindowDetectionProvider {
     // A report the client dropped is not one a late handler contradicts. The report itself cannot be withdrawn (it is submitted
     // synchronously), so a late handler is told as a breadcrumb (see late-rejection-registry).
     if (taken) {
-      this.#late?.reported((event as PromiseRejectionEvent).promise);
+      this.#late?.reported(promise);
     }
   }
 }
