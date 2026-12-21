@@ -216,7 +216,7 @@ export interface Scheduler {
   postBackground?(callback: () => void): void;
   /**
    * OPTIONAL (the browser provides it, #519): resolves once the page has had its turn (`scheduler.yield()`). The report assembler
-   * awaits it between slices of a long read. It must settle; the report goes on if it does not resolve in time.
+   * awaits it between slices of a long read. It MUST settle (a rejection or a throw is ignored; one that never settles would stall that report and those queued behind it).
    */
   yield?(): Promise<void>;
 }
@@ -242,14 +242,10 @@ export const defaultScheduler: Scheduler = {
   clearInterval: (handle) => globalTimers.clearInterval(handle),
 };
 
-// The scheduler's yield, made total: one that throws (a custom scheduler) or rejects must not fail the report it paces.
-const yieldOf = (scheduler: Scheduler) => async (): Promise<void> => {
-  try {
-    await (scheduler.yield as NonNullable<Scheduler['yield']>)();
-  } catch {
-    // the report goes on without the page's turn
-  }
-};
+// The scheduler's yield as the assembler's `yieldToMain`: `async`, so a synchronous throw of a custom scheduler becomes a rejection the
+// assembler ignores (a yield that fails must not fail the report it paces).
+const yieldOf = (scheduler: Scheduler) => async (): Promise<void> =>
+  (scheduler.yield as NonNullable<Scheduler['yield']>)();
 
 const globalTimeout = globalThis as unknown as {
   setTimeout(cb: () => void, ms: number): unknown;

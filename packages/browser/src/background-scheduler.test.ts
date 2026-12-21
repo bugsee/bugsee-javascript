@@ -188,14 +188,21 @@ describe('createBackgroundScheduler: yield', () => {
   });
 
   it('a scheduler.yield that throws synchronously also falls back', async () => {
+    const delays: number[] = [];
     const s = createBackgroundScheduler({
       scheduler: {
         yield: () => {
           throw new Error('blocked');
         },
       },
+      setTimeout: ((cb: () => void, ms: number) => {
+        delays.push(ms);
+        cb();
+        return 1;
+      }) as never,
     });
     await expect(s.yield?.()).resolves.toBeUndefined();
+    expect(delays).toEqual([0]);
   });
 
   it('without scheduler.yield: a MessageChannel task, not a clamped timer', async () => {
