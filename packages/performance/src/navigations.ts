@@ -61,7 +61,6 @@ export function collectNavigations(deps: CollectNavigationsDeps): () => void {
   // Additive cross-check against Chrome's own soft-navigation entries (Chrome 151+; absent elsewhere -> undefined).
   // It only ADDS attributes to a transaction the detector below opened; it never opens, names or finishes one.
   const softNav = createSoftNavigationTracker(env, {
-    ...(deps.timer !== undefined ? { timer: deps.timer } : {}),
     // A soft navigation the browser saw and our detector did not: stamp the running total on the open transaction
     // (when there still is one), and on every later navigation.
     onMissed: (total) => {

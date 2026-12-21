@@ -1,5 +1,4 @@
 import { MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
-import type { IdleTimer } from './idle-transaction';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { observe } from './web-vitals/observe';
 
@@ -15,13 +14,12 @@ import { observe } from './web-vitals/observe';
 // Matching is on (normalized URL, time window); anything but exactly ONE unclaimed candidate attaches NOTHING
 // (the discipline of resource-server-timing.ts: a wrong attribute is worse than a missing one):
 //   * the detector fires at the history change, i.e. AFTER the interaction started and BEFORE the entry is delivered
-//     (after the new route's paint). So a candidate navigation was noted no earlier than the entry's `startTime`
-//     (minus a 50 ms slack) and no later than its delivery; both are read off `performance.now()` (one monotonic
-//     clock). A navigation announced AFTER delivery (an adapter) may still claim a waiting entry for the grace period.
+//     (after the new route's paint; the observer callback is deferred a microtask). So a candidate navigation was
+//     noted no earlier than the entry's `startTime` (minus a 50 ms clock slack) and, on the one monotonic
+//     `performance.now()` clock, necessarily before the delivery: there is no upper bound to apply.
 //   * entries that started before this observer did (the buffered backlog, one in flight at launch) are not ours to
 //     judge.
-//   * an entry with no match is held for its own grace period and only then counted as MISSED (a soft navigation our
-//     detector did not see). An entry pushed out of the bounded waiting list is counted missed too.
+//   * an entry with no matching navigation is a disagreement: a soft navigation our detector did not see (MISSED).
 //   * only `url`-source navigations are registered: an adapter's `route`/`custom` navigation never switched the
 //     browser address, so it has no address to match on.
 //   * a FINISHED transaction was already serialized (a later write is lost): it vouches that the detector saw the
@@ -51,30 +49,13 @@ export interface SoftNavigationTracker {
 }
 
 export interface SoftNavigationOptions {
-  /** One-shot timer for the grace period. Default the global setTimeout/clearTimeout. */
-  timer?: IdleTimer;
   /** Called with the new cumulative total each time one is counted as missed. */
   onMissed?: (total: number) => void;
-  /** Grace before an unmatched entry is counted missed (ms). Default 1000. */
-  graceMs?: number;
 }
 
 const SLACK_MS = 50;
-const DEFAULT_GRACE_MS = 1000;
 const MAX_NAVIGATIONS = 32;
-/** A timer may fire this much before its nominal time. */
-const TIMER_EARLY_MS = 5;
-const MAX_PENDING = 32;
 const NAVIGATION_TYPE = /^[a-z_-]{1,16}$/;
-
-const globalTimers = globalThis as typeof globalThis & {
-  setTimeout(callback: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
-};
-const DEFAULT_TIMER: IdleTimer = {
-  setTimeout: (callback, ms) => globalTimers.setTimeout(callback, ms),
-  clearTimeout: (handle) => globalTimers.clearTimeout(handle),
-};
 
 /** Absolute, fragment-free address, or undefined when it cannot be parsed. */
 function normalizeUrl(url: unknown): string | undefined {
@@ -107,13 +88,6 @@ interface Nav {
   claimed: boolean;
 }
 
-interface Pending {
-  entry: SoftNavigationEntryLike;
-  url: string;
-  /** `performance.now()` when the entry was delivered. */
-  seenAt: number;
-}
-
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && NumberIsFinite(value);
 
@@ -121,29 +95,14 @@ export function createSoftNavigationTracker(
   env: WebVitalsEnv,
   options: SoftNavigationOptions = {},
 ): SoftNavigationTracker | undefined {
-  const timer = options.timer ?? DEFAULT_TIMER;
-  const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
   const startedAt = env.performance?.now();
   if (startedAt === undefined || !NumberIsFinite(startedAt)) return undefined;
 
   // `startedAt` proved the clock exists; later reads can only fail if the host swapped it out, which `NaN` surfaces as no match.
   const clock = (): number => (env.performance as { now(): number }).now();
   const navs: Nav[] = [];
-  let pending: Pending[] = [];
-  let graceHandle: unknown;
   let missed = 0;
   let disposed = false;
-
-  // A navigation can be reported by the detector up to the moment the entry is DELIVERED (after the paint), so the
-  // window ends at the later of the entry's own end and its delivery; while the entry waits out the grace period
-  // (`late`), a navigation announced late (an adapter) may still claim it.
-  const candidatesFor = (p: Pending, late: boolean): Nav[] => {
-    const from = p.entry.startTime - SLACK_MS;
-    // Before the entry waits, every navigation known so far was noted at or before its delivery (one monotonic
-    // clock), so there is no upper bound to apply; while it waits, a navigation may still arrive for `graceMs`.
-    const to = late ? p.seenAt + graceMs : Infinity;
-    return navs.filter((n) => !n.claimed && n.url === p.url && n.at >= from && n.at <= to);
-  };
 
   const enrich = (nav: Nav, entry: SoftNavigationEntryLike): void => {
     nav.claimed = true;
@@ -160,46 +119,25 @@ export function createSoftNavigationTracker(
     }
   };
 
-  /** Try to settle one pending entry. Returns true when it is resolved (matched, or ambiguous -> dropped). */
-  const settle = (p: Pending, late: boolean): boolean => {
-    const candidates = candidatesFor(p, late);
-    if (candidates.length === 0) return false;
+  /** Settle one entry: matched (enriched), ambiguous (nothing attached) or missed (no navigation of ours). */
+  const settle = (entry: SoftNavigationEntryLike, url: string): void => {
+    const from = entry.startTime - SLACK_MS;
+    const candidates = navs.filter((n) => !n.claimed && n.url === url && n.at >= from);
+    if (candidates.length === 0) {
+      missed += 1;
+      options.onMissed?.(missed);
+      return;
+    }
     // A FINISHED transaction was already serialized (a write is lost) so it is never enriched nor a rival, but it
     // proves the detector SAW this navigation: the entry is resolved (not counted missed) without any write.
     const live = candidates.filter((n) => n.transaction.isFinished?.() !== true);
     if (live.length === 0) {
       for (const n of candidates) n.claimed = true;
-      return true;
+      return;
     }
     // Exactly one candidate in all, and live: matched. A finished rival (an earlier navigation to the same address
     // inside the window) or several live ones make the owner unknowable: nothing is attached.
-    if (candidates.length === 1) enrich(live[0] as Nav, p.entry);
-    return true;
-  };
-
-  const countMissed = (): void => {
-    missed += 1;
-    options.onMissed?.(missed);
-  };
-
-  const armGrace = (): void => {
-    if (graceHandle !== undefined || pending.length === 0) return;
-    const first = pending[0] as Pending;
-    const wait = MathMax(0, first.seenAt + graceMs - clock());
-    graceHandle = timer.setTimeout(() => {
-      graceHandle = undefined;
-      if (disposed) return;
-      // Every nav noted since an entry arrived already retried it (`retryPending`), so a due entry is unmatched.
-      const now = clock();
-      const due = pending.filter((p) => p.seenAt + graceMs <= now + TIMER_EARLY_MS);
-      pending = pending.filter((p) => !due.includes(p));
-      for (let i = 0; i < due.length; i += 1) countMissed();
-      armGrace(); // entries delivered later keep their own full grace period
-    }, wait);
-  };
-
-  const retryPending = (): void => {
-    pending = pending.filter((p) => !settle(p, true));
+    if (candidates.length === 1) enrich(live[0] as Nav, entry);
   };
 
   const observer = observe(env, 'soft-navigation', (entries) => {
@@ -209,16 +147,8 @@ export function createSoftNavigationTracker(
       // Started before we were watching (its navigation predates the detector): not ours to judge.
       if (raw.startTime < (startedAt as number)) continue;
       const url = normalizeUrl(raw.name);
-      if (url === undefined) continue;
-      const p: Pending = { entry: raw, url, seenAt: clock() };
-      if (settle(p, false)) continue;
-      pending.push(p);
-      if (pending.length > MAX_PENDING) {
-        pending.shift(); // pushed out unjudged: counted missed rather than silently forgotten
-        countMissed();
-      }
+      if (url !== undefined) settle(raw, url);
     }
-    armGrace();
   });
   if (observer === undefined) return undefined;
 
@@ -229,15 +159,11 @@ export function createSoftNavigationTracker(
       if (url === undefined) return; // (a non-finite clock reading never falls inside a window)
       navs.push({ transaction, url, at, claimed: false });
       if (navs.length > MAX_NAVIGATIONS) navs.shift();
-      retryPending();
     },
     missedTotal: () => missed,
     dispose() {
       disposed = true;
       observer.disconnect();
-      if (graceHandle !== undefined) timer.clearTimeout(graceHandle);
-      graceHandle = undefined;
-      pending = [];
       navs.length = 0;
     },
   };

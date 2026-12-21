@@ -83,6 +83,7 @@ describe.each(ENGINES)('soft-navigation cross-check - $name (#510)', ({ name, la
     expect(txn.attributes?.['nav.soft_lead_ms']).toEqual(expect.any(Number));
     expect(txn.attributes?.['nav.soft_type']).toBe('push');
     expect(txn.attributes?.['nav.soft_paint_ms']).toEqual(expect.any(Number));
+    expect(txn.attributes?.['nav.soft_missed_total']).toBeUndefined(); // the detector saw it too
     // no URL leaves through the enrichment (the transaction name is the path only; secrets stay out)
     expect(JSON.stringify(txn)).not.toContain('secret1');
   }, 60_000);

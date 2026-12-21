@@ -404,8 +404,6 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     soft.setNow(5000);
     source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
     soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
-    soft.setNow(6000); // the grace period elapses
-    t.fire(1000); // fires the LAST timer scheduled with this delay: the soft-navigation grace period (set after the idle timer)
     expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(1);
     source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
     expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
@@ -421,8 +419,6 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
     (started[0]?.isFinished as ReturnType<typeof vi.fn>).mockReturnValue(true);
     soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
-    soft.setNow(6000);
-    t.fire(1000);
     expect('nav.soft_missed_total' in attrsOf(started[0])).toBe(false);
     source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
     expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
