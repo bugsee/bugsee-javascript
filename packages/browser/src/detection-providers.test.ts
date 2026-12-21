@@ -1843,6 +1843,116 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
     expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
   });
 
+  describe('a hostile promise getter with async-origin reporting on', () => {
+    const originsSpy = () => {
+      const adopted: unknown[] = [];
+      const origins = createAsyncOriginReporting(
+        {
+          originOf: () => undefined,
+          originOfPromise: () => undefined,
+          adoptPromise: (_reason: unknown, promise: unknown) => {
+            adopted.push(promise);
+          },
+          arm: () => undefined,
+          installed: [],
+          stop: () => undefined,
+        },
+        parseStack,
+      );
+      return { origins, adopted };
+    };
+    const hostile = (reads: { n: number }) => ({
+      reason: new Error('hostile promise'),
+      get promise(): never {
+        reads.n += 1;
+        throw new Error('hostile');
+      },
+    });
+
+    it('still reports the live rejection, reading the getter once', () => {
+      const w = fakeWindow();
+      const { origins, adopted } = originsSpy();
+      const reads = { n: 0 };
+      const requests = started(
+        createUnhandledRejectionProvider(
+          w.win,
+          origins,
+          undefined,
+          undefined,
+          createLate(() => {}),
+        ),
+      );
+      w.emit('unhandledrejection', hostile(reads));
+      expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
+      expect(adopted).toEqual([undefined]);
+      expect(reads.n).toBe(1);
+    });
+
+    it('still reports the replayed rejection', () => {
+      const w = fakeWindow();
+      const early = bufferEarlyWindowErrors(w.win);
+      const { origins } = originsSpy();
+      w.emit('unhandledrejection', hostile({ n: 0 }));
+      const requests = started(
+        createUnhandledRejectionProvider(
+          w.win,
+          origins,
+          early,
+          undefined,
+          createLate(() => {}),
+        ),
+      );
+      expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
+    });
+
+    it('hands the promise it read to the origins and to the late registry', () => {
+      const w = fakeWindow();
+      const { origins, adopted } = originsSpy();
+      const crumbs: unknown[] = [];
+      createUnhandledRejectionProvider(
+        w.win,
+        origins,
+        undefined,
+        undefined,
+        createLate((c) => crumbs.push(c)),
+      ).start(dummyClient, () => true);
+      const promise = Promise.resolve();
+      w.emit('unhandledrejection', rejection(promise));
+      expect(adopted).toEqual([promise]);
+      w.emit('rejectionhandled', handledEvent(promise));
+      expect(crumbs).toHaveLength(1);
+    });
+  });
+
+  it('forgets what it caught early once the replay is done', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const promise = Promise.resolve();
+    w.emit('rejectionhandled', handledEvent(promise));
+    const late = createLate(() => {})(w.win, early) as NonNullable<
+      ReturnType<ReturnType<typeof createLate>>
+    >;
+    const event = rejection(promise) as unknown as Event;
+    late.start();
+    expect(late.shouldReplay(event)).toBe(false);
+    late.replayDone();
+    expect(late.shouldReplay(event)).toBe(true);
+    late.stop();
+  });
+
+  it('forgets the early catches on stop even without a replayDone', () => {
+    const w = fakeWindow();
+    const early = bufferEarlyWindowErrors(w.win);
+    const promise = Promise.resolve();
+    w.emit('rejectionhandled', handledEvent(promise));
+    const late = createLate(() => {})(w.win, early) as NonNullable<
+      ReturnType<ReturnType<typeof createLate>>
+    >;
+    late.start();
+    late.stop();
+    expect(late.shouldReplay(rejection(promise) as unknown as Event)).toBe(true);
+  });
+
   it('steps aside on a zone.js page: no rejectionhandled listener, no breadcrumb', () => {
     const w = fakeWindow();
     (w.win as unknown as { Zone: object }).Zone = function Zone() {};
