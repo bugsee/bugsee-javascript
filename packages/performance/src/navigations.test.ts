@@ -332,3 +332,90 @@ describe('collectNavigations', () => {
     }
   });
 });
+
+describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () => {
+  type Deliver = (list: { getEntries(): unknown[] }) => void;
+  function softEnv() {
+    let deliver: Deliver | undefined;
+    const disconnect = vi.fn();
+    class FakeObserver {
+      static supportedEntryTypes = ['soft-navigation'];
+      constructor(cb: Deliver) {
+        deliver = cb;
+      }
+      observe() {}
+      disconnect = disconnect;
+      takeRecords = () => [];
+    }
+    let now = 100;
+    const base = fakeEnv();
+    const env = {
+      ...(base.env as object),
+      PerformanceObserver: FakeObserver,
+      performance: { now: () => now, getEntriesByType: () => [] },
+    } as unknown as WebVitalsEnv;
+    return {
+      env,
+      disconnect,
+      setNow: (n: number) => {
+        now = n;
+      },
+      emitEntry: (e: object) =>
+        deliver?.({
+          getEntries: () => [{ entryType: 'soft-navigation', duration: 50, ...e }],
+        }),
+    };
+  }
+  const attrsOf = (txn: Transaction | undefined) =>
+    Object.fromEntries(
+      (txn?.setAttribute as ReturnType<typeof vi.fn>).mock.calls.map((c) => [c[0], c[1]]),
+    );
+
+  it('adds the browser start/paint to the navigation the detector opened, without renaming or re-opening it', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    soft.setNow(1020);
+    source.emit('navigate', detail({ href: 'https://app.test/users/42?x=1', to: '/users/42' }));
+    soft.emitEntry({
+      name: 'https://app.test/users/42?x=1',
+      startTime: 1000,
+      presentationTime: 1040,
+      navigationType: 'push',
+    });
+    expect(started).toHaveLength(1);
+    expect(api.startTransaction).toHaveBeenCalledTimes(1);
+    expect(attrsOf(started[0])).toMatchObject({
+      'nav.soft_start_ms': 1000,
+      'nav.soft_lead_ms': 20,
+      'nav.soft_paint_ms': 40,
+      'nav.soft_type': 'push',
+      'nav.source': 'url',
+    });
+  });
+
+  it('stamps the missed total on the open transaction and on the next one, after the grace period', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    const t = fakeTimer();
+    collectNavigations({ source, api, env: soft.env, timer: t.timer });
+    soft.setNow(5000);
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
+    t.fire(1000); // fires the LAST timer scheduled with this delay: the soft-navigation grace period (set after the idle timer)
+    expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(1);
+    source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
+    expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
+  });
+
+  it('teardown disconnects the soft-navigation observer', () => {
+    const source = navSource();
+    const { api } = fakeApi();
+    const soft = softEnv();
+    const off = collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    off();
+    expect(soft.disconnect).toHaveBeenCalled();
+  });
+});

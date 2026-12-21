@@ -1,0 +1,215 @@
+import { MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
+import type { IdleTimer } from './idle-transaction';
+import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
+import { observe } from './web-vitals/observe';
+
+// Chrome's own view of an SPA navigation (`PerformanceSoftNavigation`, Chrome 151+, still experimental), used to
+// CROSS-CHECK the navigation detector (`@bugsee/browser` navigation-source, which stays the primary detector on
+// every engine) and to enrich the navigation transaction it opened. It never opens, names or finishes a
+// transaction. Verified against Chromium 159 (headless, Playwright): an entry carries `name` (the new URL),
+// `startTime` (the triggering interaction's start), `duration` (interaction -> the first paint of the new route),
+// `navigationType` (`push`/`replace`/`traverse`), `interactionId`, `navigationId`, `paintTime` and `presentationTime`.
+// NOTE the paint fields are the soft navigation's FIRST contentful paint after the interaction; its LCP is a
+// separate, later-final `interaction-contentful-paint` entry that this module does not read.
+//
+// Matching is on (normalized URL, time window); anything but exactly ONE unclaimed candidate attaches NOTHING
+// (the discipline of resource-server-timing.ts: a wrong attribute is worse than a missing one):
+//   * the detector fires at the history change, i.e. AFTER the interaction started and BEFORE the next paint, so
+//     the entry's [startTime, startTime + duration] window (+ slack) must contain our navigation's start. Both are
+//     read off `performance.now()` (one monotonic clock).
+//   * entries that finished before this observer started (the buffered backlog) are not ours to judge.
+//   * an entry with no matching navigation is held for a short grace period (an adapter may announce a route a
+//     little after the paint) and only then counted as MISSED (a soft navigation our detector did not see).
+//   * KNOWN LIMIT: two navigations to the same URL inside one entry's window cannot be told apart: ambiguous, so
+//     nothing is attached to either.
+
+/** The slice of a `soft-navigation` entry this module reads (every field but the base ones is optional). */
+export interface SoftNavigationEntryLike extends PerformanceEntryLike {
+  readonly navigationType?: unknown;
+  readonly presentationTime?: unknown;
+  readonly paintTime?: unknown;
+}
+
+/** Cumulative count of soft navigations the browser reported that no navigation transaction of ours matched. */
+export const SOFT_NAV_MISSED_ATTRIBUTE = 'nav.soft_missed_total';
+
+export interface SoftNavigationTracker {
+  /** Register a navigation transaction the moment it opens (`href`: its absolute address, else the page's). */
+  noteNavigation(
+    transaction: { setAttribute(key: string, value: unknown): unknown },
+    href: string | undefined,
+  ): void;
+  /** Soft navigations reported by the browser that our detector missed, so far. */
+  missedTotal(): number;
+  dispose(): void;
+}
+
+export interface SoftNavigationOptions {
+  /** One-shot timer for the grace period. Default the global setTimeout/clearTimeout. */
+  timer?: IdleTimer;
+  /** Called with the new cumulative total each time one is counted as missed. */
+  onMissed?: (total: number) => void;
+  /** Grace before an unmatched entry is counted missed (ms). Default 1000. */
+  graceMs?: number;
+}
+
+const SLACK_MS = 50;
+const DEFAULT_GRACE_MS = 1000;
+const MAX_NAVIGATIONS = 32;
+const MAX_PENDING = 32;
+const NAVIGATION_TYPE = /^[a-z_-]{1,16}$/;
+
+const globalTimers = globalThis as typeof globalThis & {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+};
+const DEFAULT_TIMER: IdleTimer = {
+  setTimeout: (callback, ms) => globalTimers.setTimeout(callback, ms),
+  clearTimeout: (handle) => globalTimers.clearTimeout(handle),
+};
+
+/** Absolute, fragment-free address, or undefined when it cannot be parsed. */
+function normalizeUrl(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  try {
+    const URLCtor = (
+      globalThis as unknown as { URL: new (u: string) => { hash: string; href: string } }
+    ).URL;
+    const parsed = new URLCtor(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function pageHref(): string | undefined {
+  try {
+    return (globalThis as unknown as { location?: { href?: string } }).location?.href;
+  } catch {
+    return undefined;
+  }
+}
+
+interface Nav {
+  transaction: { setAttribute(key: string, value: unknown): unknown };
+  url: string;
+  /** `performance.now()` when the detector reported it. */
+  at: number;
+  claimed: boolean;
+}
+
+interface Pending {
+  entry: SoftNavigationEntryLike;
+  url: string;
+}
+
+const isNumber = (value: unknown): value is number =>
+  typeof value === 'number' && NumberIsFinite(value);
+
+export function createSoftNavigationTracker(
+  env: WebVitalsEnv,
+  options: SoftNavigationOptions = {},
+): SoftNavigationTracker | undefined {
+  const timer = options.timer ?? DEFAULT_TIMER;
+  const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
+  const startedAt = env.performance?.now();
+  if (startedAt === undefined || !NumberIsFinite(startedAt)) return undefined;
+
+  const navs: Nav[] = [];
+  let pending: Pending[] = [];
+  let graceHandle: unknown;
+  let missed = 0;
+  let disposed = false;
+
+  const windowOf = (entry: SoftNavigationEntryLike): [number, number] => [
+    entry.startTime - SLACK_MS,
+    entry.startTime + MathMax(0, isNumber(entry.duration) ? entry.duration : 0) + SLACK_MS,
+  ];
+
+  const candidatesFor = (p: Pending): Nav[] => {
+    const [from, to] = windowOf(p.entry);
+    return navs.filter((n) => !n.claimed && n.url === p.url && n.at >= from && n.at <= to);
+  };
+
+  const enrich = (nav: Nav, entry: SoftNavigationEntryLike): void => {
+    nav.claimed = true;
+    const lead = nav.at - entry.startTime;
+    nav.transaction.setAttribute('nav.soft_start_ms', MathRound(entry.startTime));
+    nav.transaction.setAttribute('nav.soft_lead_ms', MathRound(MathMax(0, lead)));
+    const paint = isNumber(entry.presentationTime) ? entry.presentationTime : entry.paintTime;
+    if (isNumber(paint) && paint >= entry.startTime) {
+      nav.transaction.setAttribute('nav.soft_paint_ms', MathRound(paint - entry.startTime));
+    }
+    const type = entry.navigationType;
+    if (typeof type === 'string' && NAVIGATION_TYPE.test(type)) {
+      nav.transaction.setAttribute('nav.soft_type', type);
+    }
+  };
+
+  /** Try to settle one pending entry. Returns true when it is resolved (matched, or ambiguous -> dropped). */
+  const settle = (p: Pending): boolean => {
+    const candidates = candidatesFor(p);
+    if (candidates.length === 0) return false;
+    const only = candidates[0] as Nav;
+    if (candidates.length === 1) enrich(only, p.entry);
+    return true; // exactly one: matched; several: ambiguous, nothing attached
+  };
+
+  const armGrace = (): void => {
+    if (graceHandle !== undefined || pending.length === 0) return;
+    graceHandle = timer.setTimeout(() => {
+      graceHandle = undefined;
+      if (disposed) return;
+      // Every nav noted since an entry arrived already retried it (`retryPending`), so what is left is unmatched.
+      const leftover = pending;
+      pending = [];
+      for (let i = 0; i < leftover.length; i += 1) {
+        missed += 1;
+        options.onMissed?.(missed);
+      }
+    }, graceMs);
+  };
+
+  const retryPending = (): void => {
+    pending = pending.filter((p) => !settle(p));
+  };
+
+  const observer = observe(env, 'soft-navigation', (entries) => {
+    if (disposed) return;
+    for (const raw of entries as SoftNavigationEntryLike[]) {
+      if (!isNumber(raw.startTime)) continue;
+      const end = raw.startTime + (isNumber(raw.duration) ? raw.duration : 0);
+      if (end < (startedAt as number)) continue; // finished before we started watching: not ours to judge
+      const url = normalizeUrl(raw.name);
+      if (url === undefined) continue;
+      const p: Pending = { entry: raw, url };
+      if (settle(p)) continue;
+      pending.push(p);
+      if (pending.length > MAX_PENDING) pending.shift();
+    }
+    armGrace();
+  });
+  if (observer === undefined) return undefined;
+
+  return {
+    noteNavigation(transaction, href) {
+      if (disposed) return;
+      const at = env.performance?.now();
+      const url = normalizeUrl(href ?? pageHref());
+      if (url === undefined || at === undefined || !NumberIsFinite(at)) return;
+      navs.push({ transaction, url, at, claimed: false });
+      if (navs.length > MAX_NAVIGATIONS) navs.shift();
+      retryPending();
+    },
+    missedTotal: () => missed,
+    dispose() {
+      disposed = true;
+      observer.disconnect();
+      if (graceHandle !== undefined) timer.clearTimeout(graceHandle);
+      graceHandle = undefined;
+      pending = [];
+      navs.length = 0;
+    },
+  };
+}
