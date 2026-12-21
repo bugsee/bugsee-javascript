@@ -102,7 +102,10 @@ describe.each(ENGINES)('SDK under require-trusted-types-for - real $name (#522)'
     { label: 'replay + canvas snapshots (#545)', replay: { canvas: true }, known: true },
   ];
   for (const shape of SHAPES) {
-    it(`launches with ${shape.label}, opens and sends the report dialog without touching a sink`, async (ctx) => {
+    const title = shape.known
+      ? `launches with ${shape.label}: trips ONLY the known Worker sink (expected failure, flips when fixed)`
+      : `launches with ${shape.label}, opens and sends the report dialog without touching a sink`;
+    it(title, async (ctx) => {
       if (!shape.known) {
         if ((await scenario(shape.replay)) === 'unsupported') ctx.skip();
         return;
