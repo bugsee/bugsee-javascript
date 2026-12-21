@@ -533,7 +533,7 @@ describe('every boolean launch option has an explicit, tested fail direction', {
     },
     'traceResponse.serverTiming': {
       safe: 'on',
-      why: 'default ON (#573, same-origin span linking; only the trace context, not a privacy switch): only boolean `false` opts out',
+      why: 'default ON (#573, same-origin span linking; exposes only trace/span ids, an explicit owner decision): only boolean `false` opts out',
       check: ['node', /config\.serverTiming !== false/],
     },
     'traceResponse.traceresponse': {
