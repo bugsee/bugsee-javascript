@@ -438,7 +438,12 @@ describe('createTraceparentDecorator', () => {
         ...over,
       };
       const fit = (pat: string, v: string): boolean =>
-        new RegExp(`^${pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`).test(v);
+        new RegExp(
+          `^${pat
+            .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+            .replace(/:[a-z]+/g, '[^/.]+')
+            .replace(/\*/g, '.*')}$`,
+        ).test(v);
       return {
         ...c,
         exec: () => null,
@@ -461,6 +466,8 @@ describe('createTraceparentDecorator', () => {
 
     it('an instance that accepts an arbitrary scheme+host+path (any spelling) is rejected; one naming a destination is kept', () => {
       const wild = [
+        { pathname: '/:p' }, // shallow-only catch-alls: only the shallow probe sees them
+        { hostname: ':a.:b' },
         { pathname: '/*/*' },
         { hostname: '*.*.*' },
         { protocol: 'https' },
@@ -546,6 +553,8 @@ describe('createTraceparentDecorator', () => {
           { protocol: '(https?|wss?)' },
           { pathname: '/*/*' },
           { pathname: '/:p/*' },
+          { pathname: '/:p' },
+          { hostname: ':a.:b' },
           { hostname: '*.*.*' },
           { protocol: '*?', hostname: '*?', pathname: '/*?' },
         ];
