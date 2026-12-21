@@ -79,6 +79,10 @@ export enum TraceName {
   USER_ACTIVATION = 'user_activation',
   VIEW = 'view',
   WEB_LOCKS = 'web_locks',
+  WEBRTC_JITTER_MS = 'webrtc_jitter_ms',
+  WEBRTC_OUTGOING_BITRATE_BPS = 'webrtc_outgoing_bitrate_bps',
+  WEBRTC_PACKET_LOSS_PCT = 'webrtc_packet_loss_pct',
+  WEBRTC_RTT_MS = 'webrtc_rtt_ms',
 }
 
 /** The spec metadata of every registered trace (compared against the vendored spec snapshot). */
@@ -131,6 +135,10 @@ export const TRACE_SPEC: { readonly [N in TraceName]: TraceSpec } = {
   [TraceName.USER_ACTIVATION]: { valueType: 'object', unit: null, held: false },
   [TraceName.VIEW]: { valueType: 'object', unit: null, held: true },
   [TraceName.WEB_LOCKS]: { valueType: 'object', unit: null, held: false },
+  [TraceName.WEBRTC_JITTER_MS]: { valueType: 'float', unit: 'ms', held: false },
+  [TraceName.WEBRTC_OUTGOING_BITRATE_BPS]: { valueType: 'int', unit: null, held: false },
+  [TraceName.WEBRTC_PACKET_LOSS_PCT]: { valueType: 'float', unit: 'percent', held: false },
+  [TraceName.WEBRTC_RTT_MS]: { valueType: 'float', unit: 'ms', held: false },
 };
 
 /** System event wire names (`events.system`). Mobile-shared names keep their mobile spelling; the rest are snake_case. */

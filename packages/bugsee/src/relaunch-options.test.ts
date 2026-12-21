@@ -173,6 +173,7 @@ const RESET_OPTIONS: readonly string[] = [
   'captureUserIdle',
   'capturePermissions',
   'captureGpu',
+  'captureWebRtc',
   'captureCookieChanges',
   'captureMediaHealth',
   'captureCpuPressure',

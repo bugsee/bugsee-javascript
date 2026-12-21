@@ -190,6 +190,8 @@ import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
 import { createViewtreeSnapshotSource } from './viewtree';
 import { createWebStateSnapshotSource, type WebStateNavigator } from './web-state-snapshot';
+import { createWebRtcBreadcrumbProvider, createWebRtcStatsProducer } from './webrtc-health';
+import { webRtcSourceFor } from './webrtc-source';
 
 // @bugsee/browser launch() — the browser composition root, the fetch/DOM analog of node's
 // launch(). It assembles the runtime-agnostic kernel (createClient) with the browser's platform pieces
@@ -256,6 +258,7 @@ export const CAPTURE_URL_OPTION_KEY = 'com.bugsee.option.browser.capture-url';
 const CAPTURE_PERMISSIONS_OPTION_KEY = 'com.bugsee.option.browser.capture-permissions';
 const CAPTURE_GPU_OPTION_KEY = 'com.bugsee.option.browser.capture-gpu';
 const CAPTURE_MEDIA_HEALTH_OPTION_KEY = 'com.bugsee.option.browser.capture-media-health';
+const CAPTURE_WEBRTC_OPTION_KEY = 'com.bugsee.option.browser.capture-webrtc';
 const CAPTURE_COOKIE_CHANGES_OPTION_KEY = 'com.bugsee.option.browser.capture-cookie-changes';
 /** Canonical identifier of the (browser-local) `captureCpuPressure` switch (no cross-SDK identity). */
 const CAPTURE_CPU_PRESSURE_OPTION_KEY = 'com.bugsee.option.browser.capture-cpu-pressure';
@@ -434,6 +437,13 @@ const BROWSER_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     default: false,
     ...BOOLEAN_OPTION,
   },
+  // WebRTC connection health wraps the page's `RTCPeerConnection`, so it is OPT-IN (only boolean `true` enables it).
+  {
+    friendly: 'captureWebRtc',
+    key: CAPTURE_WEBRTC_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
   // `cpu_pressure` (Compute Pressure API) is OPT-IN: only boolean `true` enables it, anything else stays OFF (reported).
   {
     friendly: 'captureCpuPressure',
@@ -603,6 +613,16 @@ export interface BugseeLaunchOptions {
    * boolean `true` enables it. Needs `captureBreadcrumbs`.
    */
   captureCookieChanges?: boolean;
+  /**
+   * Observe the page's WebRTC connections (wraps the `RTCPeerConnection` constructor; only connections built through it
+   * after launch are seen, not ones made from a constructor reference or subclass saved earlier):
+   * `webrtc.connection` / `webrtc.ice` breadcrumbs on state changes, a `webrtc.ice_error` breadcrumb per `icecandidateerror`
+   * (`errorCode`, `errorText` scrubbed of IP addresses, the ICE server as `scheme:host[:port]`, never an IP address), and the
+   * `webrtc_rtt_ms`, `webrtc_packet_loss_pct`, `webrtc_jitter_ms` and `webrtc_outgoing_bitrate_bps` traces from `getStats()`
+   * every 5 s. ICE candidates, addresses and SDP are never read. Default FALSE. Only boolean `true` enables it. Breadcrumbs
+   * need `captureBreadcrumbs`, traces need `captureSystemTraces` (and are ignored with a `systemMetricsSampler`).
+   */
+  captureWebRtc?: boolean;
   /**
    * Record media playback health as breadcrumbs: `media.stall` (`waiting` / `stalled` on a `<video>` / `<audio>`), `media.error`
    * (with the element's `MediaError` code) and `media.dropped-frames` (a burst of dropped frames, from
@@ -1778,6 +1798,13 @@ async function buildLaunch(
       captureState?.bindPressure(diskPressure); // the disk STATES are telemetry: behind the opt-in, the protection is not
     }
     const captureUrl = resolved.options.get<boolean>(CAPTURE_URL_OPTION_KEY, true);
+    // Opt-in WebRTC connection health: one carrier-shared source feeds the breadcrumbs and the traces. Self-skips without `RTCPeerConnection`.
+    const webRtcSource = resolved.options.get<boolean>(CAPTURE_WEBRTC_OPTION_KEY, false)
+      ? webRtcSourceFor(win, {
+          ...(carrier !== undefined ? { carrier } : {}),
+          ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        })
+      : undefined;
     client.addCaptureProvider(
       createSystemTracesProvider({
         // A `systemMetricsSampler` REPLACES the sensor traces (heap, connection, orientation, app_state, fps), as on Node; battery still
@@ -1820,6 +1847,9 @@ async function buildLaunch(
           ...(options.systemMetricsSampler === undefined &&
           resolved.options.get<boolean>(CAPTURE_CPU_PRESSURE_OPTION_KEY, false)
             ? createCpuPressureProducers(win, domDocument, options.onError)
+            : []),
+          ...(options.systemMetricsSampler === undefined && webRtcSource !== undefined
+            ? [createWebRtcStatsProducer(webRtcSource, options.scheduler)]
             : []),
           ...(captureState !== undefined ? [captureState] : []),
         ],
@@ -2021,6 +2051,14 @@ async function buildLaunch(
           ),
         );
       }
+    }
+
+    if (webRtcSource !== undefined) {
+      client.addCaptureProvider(
+        createWebRtcBreadcrumbProvider(webRtcSource, (crumb) => {
+          client.addBreadcrumb(crumb);
+        }),
+      );
     }
 
     // Session replay: lazy-`import()` @bugsee/replay unless it was opted OUT (`replay: false`) or this host

@@ -2,8 +2,8 @@
   "source": {
     "repo": "bugsee/specs",
     "path": "sdk/reporting/platforms/javascript.md",
-    "commit": "f4b7b9b53ea401afec4b77ae349f96f5e9955613",
-    "committed": "2026-12-21T19:32:18+05:00"
+    "commit": "f4283fe1cc322240a481c164ef12c12750ffc8dd",
+    "committed": "2026-12-21T23:40:17+05:00"
   },
   "traces": [
     {
@@ -505,6 +505,46 @@
       "pending": [],
       "valueType": "object",
       "unit": null,
+      "held": false
+    },
+    {
+      "name": "webrtc_jitter_ms",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "valueType": "float",
+      "unit": "ms",
+      "held": false
+    },
+    {
+      "name": "webrtc_outgoing_bitrate_bps",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "valueType": "int",
+      "unit": null,
+      "held": false
+    },
+    {
+      "name": "webrtc_packet_loss_pct",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "valueType": "float",
+      "unit": "percent",
+      "held": false
+    },
+    {
+      "name": "webrtc_rtt_ms",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "valueType": "float",
+      "unit": "ms",
       "held": false
     }
   ],
