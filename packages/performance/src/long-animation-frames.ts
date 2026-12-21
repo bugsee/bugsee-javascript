@@ -1,5 +1,11 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
-import { ArrayIsArray, MathRound, NumberIsFinite, resolveTimeOrigin } from '@bugsee/util';
+import {
+  ArrayIsArray,
+  MathRound,
+  NumberIsFinite,
+  ObjectAssign,
+  resolveTimeOrigin,
+} from '@bugsee/util';
 import type { Span } from './span';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { observe } from './web-vitals/observe';
@@ -140,7 +146,7 @@ export function collectLongAnimationFrames(
   const observer = observe(env, 'long-animation-frame', (entries) => handle(entries));
   // Drain frames still queued (behind the observer's microtask defer) so a last-moment INP change still links.
   const flush = (): void => handle(observer?.takeRecords() ?? []);
-  return Object.assign(flush, {
+  return ObjectAssign(flush, {
     dispose: (): void => {
       done = true;
       observer?.disconnect();
