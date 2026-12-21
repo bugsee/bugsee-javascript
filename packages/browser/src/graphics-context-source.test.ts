@@ -52,6 +52,10 @@ function setup(onError?: (e: unknown) => void) {
 }
 
 describe('graphics context source', () => {
+  it('caps at the 50 events the spec states', () => {
+    expect(GRAPHICS_EVENT_CAP).toBe(50);
+  });
+
   it('listens in the CAPTURE phase for all four events, and only while subscribed', () => {
     const { count, listeners, off } = setup();
     for (const t of [
