@@ -1,6 +1,7 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
+import { collectLongAnimationFrames } from './long-animation-frames';
 import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
 import type { Span } from './span';
 import { collectUserTiming, type UserTimingOptions } from './user-timing';
@@ -204,6 +205,7 @@ export function collectPageLoadVitals(
     transaction.setAttribute('web_vital.inp.presentation_delay', parts?.presentationDelay);
   });
   collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
+  collectLongAnimationFrames(env, transaction); // Chromium LoAF script attribution (self-skips elsewhere)
   const stopUserTiming =
     options.userTiming !== undefined && options.userTiming !== false
       ? collectUserTiming(env, transaction, options.userTiming)

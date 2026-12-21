@@ -280,7 +280,7 @@ Compute Pressure, battery events); sampler tick cost with P1 enabled through the
 ## 10. Open questions (need a product/owner decision)
 
 - **Q1.** Do long tasks / LoAF / web vitals / navigation+resource timing belong in `@bugsee/performance`
-  (already owns `longtask` + web-vitals; it does NOT own `long-animation-frame`, which is research-only in `docs/research/capture-apis/browser.md` — LoAF is the open item) rather than `traces.system`? Recommendation: yes — keep them out of this doc's
+  (already owns `longtask` + web-vitals; it now also owns `long-animation-frame` as `ui.long-animation-frame` spans with per-script attribution, #506) rather than `traces.system`? Recommendation: yes — keep them out of this doc's
   scope and confirm `@bugsee/performance` covers long tasks/LoAF; check for overlap before any build.
 - **Q2.** **DECIDED YES (owner, 2026-10-14).** Should Node/Deno emit `ram_js_heap_*` *in addition to* `process_memory_heap_*`? Recommendation: yes,
   as a DIFFERENT quantity (ceiling-based total/free, per §4 P1), not a duplicate; only `used` repeats. Subsumes
