@@ -399,3 +399,41 @@ describe('MultiKeyEmitterBase — onListenersChanged runs AFTER onActiveChange',
     expect(p.order).toEqual(['active:true', 'changed', 'active:false', 'changed']);
   });
 });
+
+describe('MultiKeyEmitterBase — hook order and a failed 0→1 activation', () => {
+  it('fires the internal mutation hook before onListenersChanged, on a mutation that does not cross 0↔1', () => {
+    const order: string[] = [];
+    class Spy extends MultiKeyEmitterBase<M> {
+      protected override onListenerSetMutated(): void {
+        order.push('mutated');
+      }
+      protected override onListenersChanged(): void {
+        order.push('changed');
+      }
+    }
+    const e = new Spy();
+    e.on('before', () => {});
+    order.length = 0;
+    e.on('after' as keyof M, () => {});
+    expect(order).toEqual(['mutated', 'changed']);
+  });
+
+  it('removes the just-added listener and re-signals inactive when onActiveChange(true) throws', () => {
+    const calls: boolean[] = [];
+    class Boom extends MultiKeyEmitterBase<M> {
+      protected override onActiveChange(active: boolean): void {
+        calls.push(active);
+        if (active) throw new Error('boom');
+      }
+      count(): number {
+        return this.listenerCount('before');
+      }
+    }
+    const e = new Boom();
+    expect(() => e.on('before', () => {})).toThrow('boom');
+    expect(() => e.once('before', () => {})).toThrow('boom');
+    expect(() => e.onAny(() => {})).toThrow('boom');
+    expect(e.count()).toBe(0);
+    expect(calls).toEqual([true, false, true, false, true, false]);
+  });
+});

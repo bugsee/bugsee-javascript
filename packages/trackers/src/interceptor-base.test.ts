@@ -263,7 +263,7 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
     expect(() => a.on('tick', () => {})).toThrow('second addEventListener failed');
     expect(a.installed).toEqual([]);
     a.failures = 1;
-    expect(() => a.on('tick', () => {})).not.toThrow(); // a background retry has no caller to tell
+    expect(() => a.on('tick', () => {})).toThrow(); // transition again: the failed subscription left nothing behind
     expect(a.installed).toEqual([]);
     a.on('tick', () => {});
     expect(a.installed).toEqual(['a', 'b']);
@@ -296,6 +296,22 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
     const ic = new Reentrant();
     ic.on('tick', () => {});
     expect(ic.attempts).toBe(1);
+  });
+
+  it('a throwing subscribe leaves no orphan listener that a later retry would wake (on, once, onAny)', () => {
+    for (const subscribe of [
+      (ic: Flaky, fn: () => void) => ic.on('tick', fn),
+      (ic: Flaky, fn: () => void) => ic.once('tick', fn),
+      (ic: Flaky, fn: () => void) => ic.onAny(fn),
+    ]) {
+      const ic = new Flaky();
+      ic.failures = 1;
+      const seen: number[] = [];
+      expect(() => subscribe(ic, () => seen.push(1))).toThrow();
+      ic.start(); // activates for real; the failed subscription must not be registered
+      ic.emit('tick', 1);
+      expect(seen).toEqual([]);
+    }
   });
 
   it('a throwing seam does not escape', () => {

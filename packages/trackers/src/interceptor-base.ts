@@ -77,7 +77,7 @@ export abstract class InterceptorBase<StageMap>
 
   // A throwing onActivate must not leave the interceptor wedged "active" with a half-installed hook: undo whatever it
   // installed (onDeactivate, best effort) and stay inactive. The failure goes to the error seam once per attempt. Without
-  // a seam it is not swallowed: the attempt made by the subscribe/start itself rethrows (as before, so a provider's start
+  // a seam it is not swallowed: the attempt made by the subscribe/start itself rethrows (the subscription is then undone) (as before, so a provider's start
   // fails visibly); a background retry (any later listener change) has no caller to tell and stays quiet.
   // The next listener change or start() retries; attempts only follow such calls, so reports are bounded.
   #activate(propagate: boolean): void {

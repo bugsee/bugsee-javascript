@@ -76,11 +76,19 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
   }
 
   // Run a listener-set mutation and notify onActiveChange when it crosses the 0↔≥1 boundary.
-  #mutate<T>(fn: () => T): T {
+  // `undo` (adds only) removes what `fn` added: if the 0→1 onActiveChange throws, the subscriber never receives an
+  // unsubscribe handle, so the listener must not stay registered (an orphan a later retry would bring to life).
+  #mutate<T>(fn: () => T, undo?: () => void): T {
     const before = this.#hasListeners();
     const result = fn();
     if (before !== this.#hasListeners()) {
-      this.onActiveChange(!before);
+      try {
+        this.onActiveChange(!before);
+      } catch (err) {
+        undo?.();
+        this.onActiveChange(before);
+        throw err;
+      }
     } else {
       this.onListenerSetMutated();
     }
@@ -126,10 +134,13 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
 
   on<K extends keyof M>(name: K, listener: EventListener<M[K]>): () => void {
     const fn = listener as unknown as AnyFn;
-    return this.#mutate(() => {
-      this.#channel(name).set(fn, fn);
-      return () => this.off(name, listener);
-    });
+    return this.#mutate(
+      () => {
+        this.#channel(name).set(fn, fn);
+        return () => this.off(name, listener);
+      },
+      () => this.#channels.get(name)?.delete(fn),
+    );
   }
 
   addEventListener<K extends keyof M>(name: K, listener: EventListener<M[K]>): () => void {
@@ -142,18 +153,24 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
       this.off(name, listener);
       fn(payload);
     };
-    return this.#mutate(() => {
-      this.#channel(name).set(fn, wrapper);
-      return () => this.off(name, listener);
-    });
+    return this.#mutate(
+      () => {
+        this.#channel(name).set(fn, wrapper);
+        return () => this.off(name, listener);
+      },
+      () => this.#channels.get(name)?.delete(fn),
+    );
   }
 
   onAny(listener: <K extends keyof M>(name: K, payload: M[K]) => void): () => void {
     const any = listener as unknown as AnyChannelFn;
-    return this.#mutate(() => {
-      this.#anyListeners.add(any);
-      return () => this.#mutate(() => this.#anyListeners.delete(any));
-    });
+    return this.#mutate(
+      () => {
+        this.#anyListeners.add(any);
+        return () => this.#mutate(() => this.#anyListeners.delete(any));
+      },
+      () => this.#anyListeners.delete(any),
+    );
   }
 
   off<K extends keyof M>(name: K, listener: EventListener<M[K]>): void {
