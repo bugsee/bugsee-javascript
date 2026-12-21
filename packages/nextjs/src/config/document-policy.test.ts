@@ -6,7 +6,7 @@ type Obj = Record<string, any>;
 const headersOf = async (config: unknown): Promise<Obj[]> =>
   (config as { headers: () => Promise<Obj[]> }).headers();
 
-const OWN = {
+const OWN: Obj = {
   source: '/:path*',
   has: [{ type: 'header', key: 'accept', value: '.*text/html.*' }],
   headers: [{ key: 'Document-Policy', value: 'js-profiling' }],
@@ -95,6 +95,16 @@ describe('withJsProfilingDocumentPolicy', () => {
     const once = withJsProfilingDocumentPolicy({}) as Obj;
     expect(withJsProfilingDocumentPolicy(once)).toBe(once);
     expect(await headersOf(once)).toHaveLength(1);
+  });
+});
+
+describe('own rule freshness', () => {
+  it('returns a new rule object per headers() call, so Next editing one in place cannot leak into the next', async () => {
+    const config = withJsProfilingDocumentPolicy({}) as Obj;
+    const [first] = await headersOf(config);
+    (first as Obj).source = '/docs/:path*'; // what Next does with a base path
+    (first as Obj).has.push('x');
+    expect(await headersOf(config)).toEqual([OWN]);
   });
 });
 

@@ -86,6 +86,14 @@ describe.each([
     expect(await nothing).toBeNull();
   });
 
+  it('createHandle returns a synchronous Response itself, not a promise', () => {
+    if (_name !== 'createHandle') return;
+    const response = html();
+    const out = make({ jsProfilingDocumentPolicy: true })({ event: {}, resolve: () => response });
+    expect(out).toBe(response);
+    expect((out as Response).headers.get('document-policy')).toBe('js-profiling');
+  });
+
   it('applies to a synchronous Response result', async () => {
     const response = html();
     const out = make({ jsProfilingDocumentPolicy: true })({ event: {}, resolve: () => response });

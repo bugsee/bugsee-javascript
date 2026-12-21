@@ -222,7 +222,7 @@ const RAW_STRICT: Record<string, RawEntry> = {
   'nuxt:jsProfilingDocumentPolicy': {
     safe: 'off',
     why: 'default OFF, adds a Document-Policy header to every rendered page: invalid is OFF + onError',
-    check: ['nuxt', /resolveFailClosedBoolean\(\s*jsProfilingDocumentPolicy/],
+    check: ['nuxt', /resolveJsProfilingDocumentPolicy\(\s*jsProfilingDocumentPolicy/],
   },
 };
 

@@ -1,8 +1,8 @@
 // `Document-Policy: js-profiling` for a Next app, the response header the browser CPU profiler (`profiling: true` in
 // the client options) needs: without it the `Profiler` constructor throws and profiling stays off.
 //
-// Done in the Next config's `headers()` (the one place that also covers prerendered / static pages, which never
-// run middleware or a request hook), as ONE extra rule that matches document requests only (`Accept` names
+// Done in the Next config's `headers()` (applied by Next's server itself, with no page or request code of ours
+// involved, so it also reaches prerendered pages; it does NOT apply to `output: 'export'`, which ignores `headers()`), as ONE extra rule that matches document requests only (`Accept` names
 // `text/html`), so JSON, RSC payloads, assets and `/_next/*` fetches never carry it.
 //
 // Merging, not overwriting: Next applies the LAST matching rule when two rules set the same header, so our rule is
@@ -33,12 +33,15 @@ interface HeaderRule {
 /** `Accept` carries `text/html`: what a browser sends for a page navigation. */
 const DOCUMENT_REQUEST = '.*text/html.*';
 
-/** The rule that adds the header to every document request. */
-const OWN_RULE: HeaderRule = {
+/**
+ * The rule that adds the header to every document request. A FRESH object per call: Next rewrites a rule's `source`
+ * in place (base path, i18n prefix), so one shared object would stack the prefix on every `headers()` call.
+ */
+const ownRule = (): HeaderRule => ({
   source: '/:path*',
   has: [{ type: 'header', key: 'accept', value: DOCUMENT_REQUEST }],
   headers: [{ key: DOCUMENT_POLICY_HEADER, value: mergeDocumentPolicy(undefined) }],
-};
+});
 
 /** The app's own rule with `js-profiling` appended to any `Document-Policy` it sets; anything else as it was. */
 function mergeRule(rule: unknown): unknown {
@@ -69,7 +72,7 @@ function extend<C extends NextConfigObject>(config: C): C {
     ...config,
     headers: async () => {
       const rules = typeof userHeaders === 'function' ? await userHeaders.call(config) : [];
-      return [OWN_RULE, ...(ArrayIsArray(rules) ? rules.map(mergeRule) : [])];
+      return [ownRule(), ...(ArrayIsArray(rules) ? rules.map(mergeRule) : [])];
     },
   };
   EXTENDED.add(next);
