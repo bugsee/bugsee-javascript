@@ -461,6 +461,11 @@ describe('createTraceparentDecorator', () => {
 
     it('an instance that accepts an arbitrary scheme+host+path (any spelling) is rejected; one naming a destination is kept', () => {
       const wild = [
+        { protocol: 'https' },
+        { protocol: 'http' },
+        { protocol: 'wss' },
+        { protocol: 'ws' },
+        { protocol: 'https', port: '' },
         {},
         { port: '' },
         { hash: '' },
@@ -471,7 +476,6 @@ describe('createTraceparentDecorator', () => {
       const scoped = [
         { hostname: 'a.test' },
         { pathname: '/api/*' },
-        { protocol: 'https', port: '' },
         { hostname: 'a.test', port: '' },
         { pathname: '/*', hostname: 'a.test' },
       ];
@@ -535,12 +539,13 @@ describe('createTraceparentDecorator', () => {
           { pathname: '/:x(.*)' },
           { search: '**' },
           { hash: '*?' },
+          { protocol: 'https' },
+          { protocol: 'http{s}?' },
+          { protocol: '(https?|wss?)' },
           { protocol: '*?', hostname: '*?', pathname: '/*?' },
         ];
         const scoped = [
           { pathname: '/api/*' },
-          { protocol: 'https' },
-          { protocol: 'http{s}?' },
           { hostname: 'a.test' },
           { hostname: '{*.}?internal.test', pathname: '/api/*' },
           { baseURL: 'https://a.test' },

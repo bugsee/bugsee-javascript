@@ -194,17 +194,22 @@ const isMatchEverything = (p: UrlPatternLike): boolean => {
     return false;
   }
   try {
-    return (
-      (p.test as (input: unknown) => unknown)({
-        protocol: 'zzq',
-        hostname: 'zzq.invalid',
-        pathname: '/zzq',
-      }) === true
+    // an arbitrary scheme, and the real-world ones: a scheme-only pattern (`{protocol: 'https'}`, `https://*/*`) names no
+    // destination either
+    return PROBE_SCHEMES.some(
+      (protocol) =>
+        (p.test as (input: unknown) => unknown)({
+          protocol,
+          hostname: 'zzq.invalid',
+          pathname: '/zzq',
+        }) === true,
     );
   } catch {
     return false;
   }
 };
+
+const PROBE_SCHEMES = ['zzq', 'https', 'http', 'wss', 'ws'];
 
 const WILDCARD_MESSAGE =
   'tracePropagationTargets URLPattern would match (nearly) every URL (it names no destination, e.g. an unset env var); the entry is ignored';
