@@ -383,7 +383,7 @@ describe('createBackgroundScheduler: a page that is leaving', () => {
       const s = createBackgroundScheduler({ scheduler: { yield: () => Promise.resolve() } });
       await s.yield?.();
       await s.yield?.();
-      expect(del).toHaveBeenCalledTimes(2);
+      expect(del.mock.results.map((r) => r.value)).toEqual([true, true]); // each removed ITS entry
     } finally {
       del.mockRestore();
     }
