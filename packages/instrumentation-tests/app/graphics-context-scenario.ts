@@ -7,7 +7,6 @@ interface E2EWindow extends Window {
     state: 'running' | 'done' | 'failed';
     error?: string;
     sdkErrors: string[];
-    lost?: boolean;
   };
   __E2E_COLLECTOR__?: string;
 }
@@ -48,7 +47,8 @@ async function main(): Promise<void> {
   await sleep(200);
   lose.restoreContext();
   await sleep(300);
-  bridge.lost = seen.join(',') === 'lost,restored';
+  // The browser itself must have lost and restored the context, or the run proves nothing (the harness fails on `failed`).
+  if (seen.join(',') !== 'lost,restored') throw new Error(`browser events: ${seen.join(',')}`);
   await client.logException(new Error('E2E after the context loss'));
   await client.flush();
 }

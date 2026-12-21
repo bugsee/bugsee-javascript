@@ -43,9 +43,9 @@ function canvas(over: Record<string, unknown> = {}) {
   };
 }
 
-function setup() {
+function setup(onError?: (e: unknown) => void) {
   const w = fakeWindow();
-  const src = createGraphicsContextSource({ window: w.win });
+  const src = createGraphicsContextSource({ window: w.win, ...(onError ? { onError } : {}) });
   const events: SystemEvent[] = [];
   const off = src.on('event', (e) => events.push(e));
   return { ...w, src, events, off };
@@ -160,14 +160,16 @@ describe('graphics context source', () => {
     expect(events).toEqual([{ name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: '2d' } }]);
   });
 
-  it('a throwing event-target read never throws into the dispatch', () => {
-    const { fire, events } = setup();
+  it('a throwing event-target read never throws into the dispatch, and is reported', () => {
+    const onError = vi.fn();
+    const { fire, events } = setup(onError);
     const hostile = {
       get target(): never {
         throw new Error('boom');
       },
     };
     expect(() => fire('contextlost', hostile)).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
     expect(events).toEqual([{ name: EventName.GRAPHICS_CONTEXT_LOST, params: { api: '2d' } }]);
   });
 
@@ -197,5 +199,21 @@ describe('graphics context source', () => {
     off();
     expect(a.count('contextlost')).toBe(0);
     expect(b.count('contextlost')).toBe(0);
+  });
+
+  it('falls back to the host window when none is injected', () => {
+    const w = fakeWindow();
+    vi.stubGlobal('window', w.win);
+    try {
+      const src = createGraphicsContextSource();
+      const events: SystemEvent[] = [];
+      const off = src.on('event', (e) => events.push(e));
+      w.fire('contextlost', { target: canvas() });
+      off();
+      expect(events).toHaveLength(1);
+      expect(w.count('contextlost')).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

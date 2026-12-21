@@ -45,9 +45,12 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   #off: Array<() => void> = [];
   #sent = 0;
 
+  readonly #onError: ((error: unknown) => void) | undefined;
+
   constructor(win: GraphicsEventTarget | undefined, onError?: (error: unknown) => void) {
     super(onError);
     this.#win = win;
+    this.#onError = onError;
   }
 
   protected onActivate(): void {
@@ -64,9 +67,12 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
   #handle(event: Event, api: Api, lost: boolean): void {
     if (this.#sent >= GRAPHICS_EVENT_CAP) return;
     this.#sent++;
-    const node = hostRead(() => event.target);
+    const node = hostRead(() => event.target, this.#onError);
     const target = isMaskedTarget(node) ? undefined : targetLabel(node);
-    const message = hostRead(() => (event as { statusMessage?: unknown }).statusMessage);
+    const message = hostRead(
+      () => (event as { statusMessage?: unknown }).statusMessage,
+      this.#onError,
+    );
     const statusMessage =
       typeof message === 'string' && message !== ''
         ? message.slice(0, MAX_STATUS_MESSAGE)

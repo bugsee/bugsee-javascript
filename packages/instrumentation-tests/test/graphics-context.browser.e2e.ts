@@ -70,8 +70,7 @@ describe.each(ENGINES)('WebGL context loss - real $name', (engine) => {
       'graphics_context_restored',
     ]);
     for (const e of graphics) {
-      expect(e.params?.api).toBe('webgl');
-      expect(e.params?.target).toBe('canvas#scene');
+      expect(e.params).toEqual({ api: 'webgl', target: 'canvas#scene' });
     }
   });
 });
