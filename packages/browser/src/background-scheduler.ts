@@ -24,7 +24,6 @@ export interface BackgroundSchedulerGlobals extends NextTaskGlobals {
   setInterval?: (callback: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   document?: { visibilityState?: string };
-  addEventListener?: (type: string, listener: () => void) => void;
 }
 
 /** How long an idle callback may be postponed by a busy page before it is forced to run. */
@@ -32,41 +31,55 @@ const IDLE_TIMEOUT_MS = 2000;
 /** How long a background task may be postponed before the callback runs anyway (same bound as the idle path). */
 const TASK_DEADLINE_MS = IDLE_TIMEOUT_MS;
 
+/** What the scheduler also tells the launch apart from its globals: the document the application injected (else the global one). */
+export interface BackgroundSchedulerView {
+  document?: { visibilityState?: string };
+}
+
+/** The browser scheduler: a `Scheduler` plus the page-hide signal the launch gives it. */
+export interface BackgroundScheduler extends Scheduler {
+  /**
+   * The SDK's page-hide flush calls this FIRST: `pagehide` fires BEFORE the document's visibility becomes `hidden` on a navigation
+   * away, so visibility alone would still read "visible" while the flush assembles a report. For a short while the page counts as
+   * hidden (nothing is deferred); a page that was only frozen into the bfcache is deferred from again once that has passed. No
+   * listeners are involved, so there is nothing to remove.
+   */
+  markLeaving(): void;
+}
+
+/** How long a page that has begun to hide stays "hidden" for the scheduler. */
+const LEAVING_MS = 1000;
+
 export function createBackgroundScheduler(
   globals: BackgroundSchedulerGlobals = globalThis as unknown as BackgroundSchedulerGlobals,
-): Scheduler {
-  // `pagehide` fires BEFORE the document's visibility becomes `hidden` on a navigation away, and the SDK's page-hide flush runs on it:
-  // a page that is leaving counts as hidden from that event on (until a `pageshow`, the bfcache restore). Registered here, at launch,
-  // so this runs ahead of the flush's own listener.
-  let leaving = false;
-  try {
-    globals.addEventListener?.('pagehide', () => {
-      leaving = true;
-    });
-    globals.addEventListener?.('pageshow', () => {
-      leaving = false;
-    });
-  } catch {
-    // a host that refuses listeners: visibility alone decides
-  }
+  view: BackgroundSchedulerView = {},
+  now: () => number = () => Date.now(),
+): BackgroundScheduler {
+  let leavingUntil = Number.NEGATIVE_INFINITY;
   const hidden = (): boolean => {
-    if (leaving) {
+    if (now() < leavingUntil) {
       return true;
     }
     try {
-      return globals.document?.visibilityState === 'hidden';
+      return (view.document ?? globals.document)?.visibilityState === 'hidden';
     } catch {
       return false; // an unreadable document is a visible one: defer, as ever
     }
   };
   const byIdle = (callback: () => void): void => {
-    if (typeof globals.requestIdleCallback === 'function') {
-      globals.requestIdleCallback(callback, { timeout: IDLE_TIMEOUT_MS });
-    } else if (typeof globals.setTimeout === 'function') {
-      globals.setTimeout(callback, 0);
-    } else {
-      callback(); // no way to defer at all: run it, as without this scheduler
+    try {
+      if (typeof globals.requestIdleCallback === 'function') {
+        globals.requestIdleCallback(callback, { timeout: IDLE_TIMEOUT_MS });
+        return;
+      }
+      if (typeof globals.setTimeout === 'function') {
+        globals.setTimeout(callback, 0);
+        return;
+      }
+    } catch {
+      // the host refused to defer
     }
+    callback(); // no way to defer at all: run it, as without this scheduler
   };
   const timers =
     typeof globals.setInterval === 'function' && typeof globals.clearInterval === 'function'
@@ -78,6 +91,9 @@ export function createBackgroundScheduler(
         }
       : defaultScheduler;
   return {
+    markLeaving() {
+      leavingUntil = now() + LEAVING_MS;
+    },
     setInterval: timers.setInterval,
     clearInterval: timers.clearInterval,
     postBackground(callback) {
@@ -100,8 +116,12 @@ export function createBackgroundScheduler(
       if (typeof sched?.postTask === 'function') {
         // Background priority has no deadline of its own: a page that never goes quiet would hold the task for good. The callback
         // is not lost to that, it is bounded the way the idle path is (whichever comes first runs it, once).
-        if (typeof globals.setTimeout === 'function') {
-          deadline = globals.setTimeout(once, TASK_DEADLINE_MS);
+        try {
+          if (typeof globals.setTimeout === 'function') {
+            deadline = globals.setTimeout(once, TASK_DEADLINE_MS);
+          }
+        } catch {
+          // no deadline then: the task (or the idle path) still runs it
         }
         try {
           sched.postTask(once, { priority: 'background' }).catch(() => {

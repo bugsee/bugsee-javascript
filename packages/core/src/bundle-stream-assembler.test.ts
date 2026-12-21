@@ -1724,6 +1724,31 @@ describe('assembleBundleStream — time-sliced reading (#519)', () => {
     );
   });
 
+  it('the slice is exactly 16 ms: a reading of 16 ends it, one of 15 does not', async () => {
+    const firstYield = async (step: number): Promise<number | undefined> => {
+      let read = 0;
+      let at: number | undefined;
+      await assembleBundleStream(
+        request,
+        (async function* () {
+          for (const e of entries(6)) {
+            read += 1;
+            yield e;
+          }
+        })(),
+        context({
+          clock: ticking(step),
+          yieldToMain: async () => {
+            at ??= read;
+          },
+        }),
+      );
+      return at;
+    };
+    expect(await firstYield(16)).toBe(1); // 16 >= 16 after the first entry
+    expect(await firstYield(15)).toBe(2); // 15 < 16, 30 >= 16 after the second
+  });
+
   it('never yields while the slice is within its budget (a fast report pays nothing)', async () => {
     const yieldToMain = vi.fn(async () => undefined);
     await assembleBundleStream(request, from(entries(40)), context({ yieldToMain }));

@@ -19,6 +19,39 @@ describe('createBackgroundScheduler: timers', () => {
   });
 });
 
+describe('createBackgroundScheduler: defaults', () => {
+  it('without its own interval functions: the core scheduler on the live global timers', () => {
+    const spy = vi.spyOn(globalThis, 'setInterval');
+    const cleared = vi.spyOn(globalThis, 'clearInterval');
+    const s = createBackgroundScheduler({});
+    const handle = s.setInterval(() => undefined, 12_345);
+    expect(spy).toHaveBeenCalledWith(expect.any(Function), 12_345);
+    s.clearInterval(handle);
+    expect(cleared).toHaveBeenCalledWith(handle);
+    spy.mockRestore();
+    cleared.mockRestore();
+  });
+});
+
+describe('createBackgroundScheduler: a host that refuses to defer', () => {
+  it('requestIdleCallback / setTimeout / the deadline timer throwing: the callback runs at once, nothing escapes', () => {
+    const ran = vi.fn();
+    const boom = (): never => {
+      throw new Error('refused');
+    };
+    createBackgroundScheduler({ requestIdleCallback: boom, setTimeout: boom }).postBackground?.(
+      ran,
+    );
+    expect(ran).toHaveBeenCalledTimes(1);
+    const ran2 = vi.fn();
+    createBackgroundScheduler({
+      scheduler: { postTask: () => Promise.resolve() },
+      setTimeout: boom,
+    }).postBackground?.(ran2);
+    expect(ran2).not.toHaveBeenCalled(); // no deadline, but the task still owns it
+  });
+});
+
 describe('createBackgroundScheduler: postBackground', () => {
   it('uses scheduler.postTask at background priority when it exists', () => {
     const posted: unknown[] = [];
@@ -242,54 +275,57 @@ describe('createBackgroundScheduler: a postponed background task has a deadline'
 });
 
 describe('createBackgroundScheduler: a page that is leaving', () => {
-  const target = () => {
-    const handlers = new Map<string, () => void>();
-    return {
-      handlers,
-      addEventListener: (type: string, fn: () => void) => {
-        handlers.set(type, fn);
-      },
-    };
-  };
-
-  it('pagehide (which fires BEFORE visibility turns hidden) stops all deferral until a pageshow', async () => {
-    const t = target();
+  it('markLeaving (the page-hide flush, which runs BEFORE visibility turns hidden) stops all deferral for a second', async () => {
+    let now = 1000;
     const postTask = vi.fn(() => Promise.resolve());
     const y = vi.fn(() => Promise.resolve());
-    const s = createBackgroundScheduler({
-      scheduler: { postTask, yield: y },
-      document: { visibilityState: 'visible' },
-      addEventListener: t.addEventListener,
-    });
+    const s = createBackgroundScheduler(
+      { scheduler: { postTask, yield: y }, document: { visibilityState: 'visible' } },
+      {},
+      () => now,
+    );
     const ran = vi.fn();
     s.postBackground?.(ran);
     expect(postTask).toHaveBeenCalledTimes(1); // still visible: deferred
     expect(ran).not.toHaveBeenCalled();
 
-    t.handlers.get('pagehide')?.();
+    s.markLeaving();
     s.postBackground?.(ran);
     expect(ran).toHaveBeenCalledTimes(1); // at once
     expect(postTask).toHaveBeenCalledTimes(1);
     await s.yield?.();
     expect(y).not.toHaveBeenCalled();
 
-    t.handlers.get('pageshow')?.(); // restored from the bfcache
+    now += 999; // still leaving
+    s.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(2);
+    now += 1; // a page that was only frozen into the bfcache is deferred from again
     s.postBackground?.(ran);
     expect(postTask).toHaveBeenCalledTimes(2);
     await s.yield?.();
     expect(y).toHaveBeenCalledTimes(1);
   });
 
-  it('a host that refuses listeners does not break the scheduler', () => {
+  it('an injected document decides visibility (not the global one)', () => {
     const postTask = vi.fn(() => Promise.resolve());
-    const s = createBackgroundScheduler({
-      scheduler: { postTask },
-      addEventListener: () => {
-        throw new Error('refused');
-      },
-    });
-    s.postBackground?.(() => undefined);
-    expect(postTask).toHaveBeenCalledTimes(1);
+    const s = createBackgroundScheduler(
+      { scheduler: { postTask }, document: { visibilityState: 'visible' } },
+      { document: { visibilityState: 'hidden' } },
+    );
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(postTask).not.toHaveBeenCalled();
+  });
+
+  it('the clock defaults to Date.now', () => {
+    const postTask = vi.fn(() => Promise.resolve());
+    const s = createBackgroundScheduler({ scheduler: { postTask } });
+    s.markLeaving();
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(postTask).not.toHaveBeenCalled();
   });
 });
 

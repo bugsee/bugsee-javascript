@@ -113,7 +113,7 @@ import {
   withGuardedOnError,
 } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
-import { createBackgroundScheduler } from './background-scheduler';
+import { type BackgroundScheduler, createBackgroundScheduler } from './background-scheduler';
 import { cookieChangeSourceFor, createCookieChangeProvider } from './cookie-change-source';
 import { createCspViolationProvider, createCspViolationSource } from './csp-violation-source';
 import type { WindowEvents } from './detection-providers';
@@ -934,7 +934,10 @@ export async function launchCore(
   // cannot be read is told to `onError`), never a rejection of the application's startup.
   const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
   // The browser's scheduler (#519) unless the application injected one: deferrable SDK work yields to the page's interactions.
-  options.scheduler ??= createBackgroundScheduler();
+  options.scheduler ??= createBackgroundScheduler(
+    undefined,
+    options.document !== undefined ? { document: options.document } : {},
+  );
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options, {
     waitsForRelaunch: true,
@@ -2300,6 +2303,8 @@ async function buildLaunch(
     // uploads it. A page-hide window is far too short to rely on the network.
     const uninstallPageHideFlush = installPageHideFlush(
       () => {
+        // First: the flush below may assemble a report, and `pagehide` fires before visibility reads hidden (#519).
+        (options.scheduler as Partial<BackgroundScheduler> | undefined)?.markLeaving?.();
         void captureStore.flush?.();
         void publicClient.flush(PAGE_HIDE_FLUSH_MS);
       },

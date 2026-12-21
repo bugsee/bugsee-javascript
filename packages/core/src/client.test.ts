@@ -4206,6 +4206,26 @@ describe('createClient — capture-store tick timer', () => {
       expect(tick).toHaveBeenCalledTimes(1);
     });
 
+    it('a postBackground that throws is told to onError and the tick still runs, now and at every later interval', () => {
+      const { store, tick } = tickStore();
+      const sched = fakeScheduler();
+      const onError = vi.fn();
+      createClient({
+        captureStore: store,
+        scheduler: {
+          ...sched.scheduler,
+          postBackground: () => {
+            throw new Error('cannot defer');
+          },
+        },
+        onError,
+      }).launch();
+      expect(() => sched.calls[0]?.cb()).not.toThrow();
+      sched.calls[0]?.cb();
+      expect(tick).toHaveBeenCalledTimes(2);
+      expect(onError).toHaveBeenCalledTimes(2);
+    });
+
     it('a deferred tick that throws goes to onError, never out of the queue', () => {
       const { store, tick } = tickStore();
       tick.mockImplementation(() => {

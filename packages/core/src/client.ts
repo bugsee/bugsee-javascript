@@ -3721,12 +3721,19 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
           runTick();
         } else if (!tickQueued) {
           tickQueued = true;
-          scheduler.postBackground(() => {
+          try {
+            scheduler.postBackground(() => {
+              tickQueued = false;
+              if (mine === generation) {
+                runTick();
+              }
+            });
+          } catch (error) {
+            // A custom scheduler that cannot defer: tell the host, run the tick here (it must never throw out of the timer, nor stop).
             tickQueued = false;
-            if (mine === generation) {
-              runTick();
-            }
-          });
+            onError(error);
+            runTick();
+          }
         }
       }, tickIntervalMs);
       launching = false;
