@@ -1,8 +1,9 @@
 import {
-  applyJsProfilingPolicy,
   applyJsProfilingPolicyToRecord,
   type HeaderRecord,
   isDocumentStatus,
+  isHtmlContentType,
+  mergeDocumentPolicy,
   resolveJsProfilingDocumentPolicy,
 } from '@bugsee/adapter-kit';
 import { getCarrierClient } from '@bugsee/core';
@@ -174,16 +175,42 @@ const NOT_DOCUMENT_STATUS_NAMES: ReadonlySet<string> = new Set([
 const isResponseLike = (value: unknown): value is Response =>
   typeof (value as { headers?: { get?: unknown } } | null | undefined)?.headers?.get === 'function';
 
+/** A value `status(code, value)` returned: Elysia hands the hook this wrapper, not the value. */
+const unwrapCustomStatus = (
+  response: unknown,
+): { status: number | undefined; response: unknown } => {
+  const wrapped = response as { code?: unknown; response?: unknown } | null | undefined;
+  return typeof wrapped?.code === 'number' && wrapped.response !== undefined
+    ? { status: wrapped.code, response: wrapped.response }
+    : { status: undefined, response };
+};
+
+/** The string value of a `set.headers` entry whose name matches ignoring case, or `undefined`. */
+const setHeader = (headers: HeaderRecord | undefined, name: string): string | undefined => {
+  const key = headers && ObjectKeys(headers).find((k) => k.toLowerCase() === name);
+  const value = key === undefined ? undefined : headers?.[key];
+  return typeof value === 'string' ? value : undefined;
+};
+
 /**
- * Add `js-profiling` to an HTML document. A handler that returns a `Response` owns its headers (Elysia keeps them over
- * `set.headers` for a name the Response already has, so a policy it set could not be extended there): the header is
- * written on that Response. A Response with immutable headers (a proxied `fetch()` result) is left exactly as it is:
- * Elysia cannot merge `set.headers` into it (it fails while streaming the body), and a `mapResponse` hook that returns a
- * replacement stops the later ones (the SDK's own finish, the app's). Any other result is typed through `set.headers`.
+ * Add `js-profiling` to an HTML document, judged the way Elysia will send it: a `status(code, value)` result is
+ * unwrapped, a `set.status` the route moved off its default of 200 overrides a returned Response's own status, and a Response without a Content-Type or
+ * `Document-Policy` inherits them from `set.headers` (a name the Response has wins over `set.headers`, so a policy
+ * is extended on the Response itself). A Response with immutable headers (a proxied `fetch()` result) is left exactly
+ * as it is: Elysia cannot merge `set.headers` into it (it fails while streaming the body), and a `mapResponse` hook
+ * that returns a replacement stops the later ones (the SDK's own finish, the app's). Any other result is typed
+ * through `set.headers`.
  */
 function addDocumentPolicy(c: ElysiaContextLike): void {
-  const { response } = c;
-  const status = isResponseLike(response) ? response.status : c.set.status;
+  const unwrapped = unwrapCustomStatus(c.response);
+  const { response } = unwrapped;
+  // `set.status` starts as 200 on every request, so only a value that moved off 200 was set by the route.
+  const routeStatus = c.set.status === 200 ? undefined : c.set.status;
+  const status =
+    unwrapped.status ??
+    routeStatus ??
+    (isResponseLike(response) ? response.status : undefined) ??
+    c.set.status;
   if (
     !isDocumentStatus(status) ||
     (typeof status === 'string' && NOT_DOCUMENT_STATUS_NAMES.has(status))
@@ -194,19 +221,15 @@ function addDocumentPolicy(c: ElysiaContextLike): void {
     if (c.set.headers !== undefined) applyJsProfilingPolicyToRecord(c.set.headers);
     return;
   }
-  // The route may have set its own policy through `set.headers` (merged into the Response only when the Response has
-  // none): carry it over first, so the merge below extends it instead of replacing it.
-  const own =
-    c.set.headers &&
-    ObjectKeys(c.set.headers).find((key) => key.toLowerCase() === 'document-policy');
-  if (own !== undefined && response.headers.get('document-policy') === null) {
-    try {
-      response.headers.set('document-policy', String(c.set.headers?.[own]));
-    } catch {
-      // immutable headers: nothing is added to this response (see above)
-    }
+  const type = response.headers.get('content-type') ?? setHeader(c.set.headers, 'content-type');
+  if (!isHtmlContentType(type)) return;
+  const existing =
+    response.headers.get('document-policy') ?? setHeader(c.set.headers, 'document-policy');
+  try {
+    response.headers.set('document-policy', mergeDocumentPolicy(existing));
+  } catch {
+    // immutable headers: nothing is added to this response (see above)
   }
-  applyJsProfilingPolicy(response.headers);
 }
 
 /** Register the Bugsee Elysia hooks. Call on the instance that owns your routes. */

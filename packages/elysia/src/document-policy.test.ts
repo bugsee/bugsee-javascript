@@ -55,6 +55,27 @@ function build(options: Record<string, unknown> | undefined, plugin?: (app: Elys
     set.headers['content-type'] = 'text/html';
     return '<a>moved</a>';
   });
+  app.get('/status-override', ({ set }) => {
+    set.status = 302;
+    set.headers.location = '/typed';
+    return new Response('<a>moved</a>', { headers: { 'content-type': 'text/html' } });
+  });
+  app.get('/custom-status', ({ status }) =>
+    status(201, new Response('<p>made</p>', { headers: { 'content-type': 'text/html' } })),
+  );
+  app.get('/custom-redirect', ({ status, set }) => {
+    set.headers['content-type'] = 'text/html';
+    return status(302, '<a>moved</a>');
+  });
+  app.get('/inherited-type', ({ set }) => {
+    set.headers['content-type'] = 'text/html';
+    return new Response(new TextEncoder().encode('<p>inherited</p>'));
+  });
+  app.get('/inherited-both', ({ set }) => {
+    set.headers['Content-Type'] = 'text/html';
+    set.headers['Document-Policy'] = 'force-load-at-top';
+    return new Response(new TextEncoder().encode('<p>inherited</p>'));
+  });
   app.get('/boom', () => {
     throw new Error('route failed');
   });
@@ -86,6 +107,11 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy on real elysia', () => {
     for (const path of ['/string', '/json', '/boom', '/missing']) {
       expect((await request(path)).headers.has('document-policy')).toBe(false);
     }
+    for (const path of ['/status-override', '/custom-redirect']) {
+      const res = await request(path);
+      expect(res.status, path).toBe(302);
+      expect(res.headers.has('document-policy'), path).toBe(false);
+    }
     const named = await request('/named-redirect');
     expect(named.status).toBe(302);
     expect(named.headers.has('document-policy')).toBe(false);
@@ -100,6 +126,13 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy on real elysia', () => {
       'force-load-at-top, js-profiling',
     );
     expect((await request('/own-set-response')).headers.get('document-policy')).toBe(
+      'force-load-at-top, js-profiling',
+    );
+    const custom = await request('/custom-status');
+    expect(custom.status).toBe(201);
+    expect(custom.headers.get('document-policy')).toBe('js-profiling');
+    expect((await request('/inherited-type')).headers.get('document-policy')).toBe('js-profiling');
+    expect((await request('/inherited-both')).headers.get('document-policy')).toBe(
       'force-load-at-top, js-profiling',
     );
     expect((await request('/own-set')).headers.get('document-policy')).toBe(

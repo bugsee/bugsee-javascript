@@ -371,6 +371,27 @@ describe('applyJsProfilingPolicyOnWriteHead', () => {
     expect(sent[1]?.policy).toBe('js-profiling');
   });
 
+  it('the LAST case variant of a header in the writeHead object wins, as in Node', () => {
+    const html = fakeRes({ 'x-a': '1' });
+    applyJsProfilingPolicyOnWriteHead(html.res as never);
+    html.res.writeHead(200, { 'Content-Type': 'application/json', 'content-type': 'text/html' });
+    expect(html.sent[0]?.policy).toBe('js-profiling');
+    const json = fakeRes();
+    applyJsProfilingPolicyOnWriteHead(json.res as never);
+    json.res.writeHead(200, { 'content-type': 'text/html', 'Content-Type': 'application/json' });
+    expect(json.sent[0]?.policy).toBeUndefined();
+    const policy = fakeRes();
+    applyJsProfilingPolicyOnWriteHead(policy.res as never);
+    policy.res.writeHead(200, {
+      'content-type': 'text/html',
+      'Document-Policy': 'a',
+      'document-policy': 'b',
+    });
+    expect((policy.sent[0]?.args[1] as Record<string, string>)['document-policy']).toBe(
+      'b, js-profiling',
+    );
+  });
+
   it('uses a Content-Type set with setHeader when the writeHead headers have none', () => {
     const { res, sent } = fakeRes({ 'content-type': 'text/html' });
     applyJsProfilingPolicyOnWriteHead(res as never);

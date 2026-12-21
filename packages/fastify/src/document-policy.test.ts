@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setupFastify } from './index';
@@ -8,7 +9,20 @@ afterEach(async () => {
   await Promise.all(closers.splice(0).map((close) => close()));
 });
 
+/** A real HTTP upstream: a `fetch()` of it yields a Response whose headers are immutable. */
+async function upstream(): Promise<string> {
+  const server = createServer((req, res) => {
+    const headers: Record<string, string> = { 'content-type': 'text/html' };
+    if (req.url === '/own') headers['document-policy'] = 'force-load-at-top';
+    res.writeHead(200, headers).end('<p>up</p>');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', () => r(undefined)));
+  closers.push(() => new Promise((r) => server.close(() => r(undefined))));
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
 async function serve(options: Record<string, unknown> | undefined) {
+  const upstreamUrl = await upstream();
   const app = Fastify();
   const onError = vi.fn();
   setupFastify(app as never, { getClient: () => undefined, onError, ...options } as never);
@@ -21,6 +35,31 @@ async function serve(options: Record<string, unknown> | undefined) {
   app.get('/own-list', (_req, reply) =>
     reply.header('Document-Policy', ['force-load-at-top']).type('text/html').send('<p>own</p>'),
   );
+  app.get(
+    '/native',
+    () => new Response('<html>native</html>', { headers: { 'content-type': 'text/html' } }),
+  );
+  app.get(
+    '/native-own',
+    () =>
+      new Response('<p>n</p>', {
+        headers: { 'content-type': 'text/html', 'document-policy': 'force-load-at-top' },
+      }),
+  );
+  app.get(
+    '/native-json',
+    () => new Response('{}', { headers: { 'content-type': 'application/json' } }),
+  );
+  app.get(
+    '/native-redirect',
+    () =>
+      new Response('<a>m</a>', {
+        status: 302,
+        headers: { 'content-type': 'text/html', location: '/html' },
+      }),
+  );
+  app.get('/native-immutable', async () => fetch(`${upstreamUrl}/`));
+  app.get('/native-immutable-own', async () => fetch(`${upstreamUrl}/own`));
   app.get('/own-off', (_req, reply) =>
     reply.header('Document-Policy', 'js-profiling=?0').type('text/html').send('<p>own</p>'),
   );
@@ -72,5 +111,30 @@ describe('@bugsee/fastify: jsProfilingDocumentPolicy on real fastify', () => {
       'force-load-at-top, js-profiling',
     );
     expect((await get('/own-off')).headers.get('document-policy')).toBe('js-profiling=?0');
+  });
+
+  it('handles a route that returns a native Response (status and headers are copied after onSend)', async () => {
+    const { get } = await serve({ jsProfilingDocumentPolicy: true });
+    const native = await get('/native');
+    expect(native.headers.get('document-policy')).toBe('js-profiling');
+    expect(await native.text()).toBe('<html>native</html>');
+    expect((await get('/native-own')).headers.get('document-policy')).toBe(
+      'force-load-at-top, js-profiling',
+    );
+    expect((await get('/native-json')).headers.has('document-policy')).toBe(false);
+    const redirect = await get('/native-redirect');
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.has('document-policy')).toBe(false);
+  });
+
+  it('handles a returned fetch() Response with immutable headers', async () => {
+    const { get } = await serve({ jsProfilingDocumentPolicy: true });
+    const proxied = await get('/native-immutable');
+    expect(proxied.headers.get('document-policy')).toBe('js-profiling');
+    expect(await proxied.text()).toBe('<p>up</p>');
+    // its own policy wins over the reply's and cannot be extended: left as the upstream sent it
+    expect((await get('/native-immutable-own')).headers.get('document-policy')).toBe(
+      'force-load-at-top',
+    );
   });
 });

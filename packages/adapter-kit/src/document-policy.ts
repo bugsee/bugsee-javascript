@@ -167,6 +167,14 @@ function headersArgIndex(args: unknown[]): number {
   return [1, 2].find((i) => typeof args[i] === 'object' && args[i] !== null) ?? -1;
 }
 
+/** The LAST key of `record` equal to `name` ignoring case: Node applies a `writeHead` object's keys in order, so the last variant wins. */
+function findLastKey(record: HeaderRecord, name: string): string | undefined {
+  const wanted = name.toLowerCase();
+  return ObjectKeys(record)
+    .reverse()
+    .find((key) => key.toLowerCase() === wanted);
+}
+
 /** `writeHead` arguments with `js-profiling` added when the response about to be sent is HTML. Never mutates the caller's headers object. */
 function withDocumentPolicy(res: NodeResponseLike, args: unknown[]): unknown[] {
   // A redirect or a bodyless status is not a document, whatever body or Content-Type the framework gave it.
@@ -180,12 +188,12 @@ function withDocumentPolicy(res: NodeResponseLike, args: unknown[]): unknown[] {
     return args;
   }
   const record = given === undefined ? undefined : { ...(given as HeaderRecord) };
-  const typeKey = record === undefined ? undefined : findKey(record, 'content-type');
+  const typeKey = record === undefined ? undefined : findLastKey(record, 'content-type');
   const type = typeKey === undefined ? res.getHeader('content-type') : record?.[typeKey];
   if (!isHtmlContentType(ArrayIsArray(type) ? type[0] : type)) {
     return args;
   }
-  const policyKey = record === undefined ? undefined : findKey(record, DOCUMENT_POLICY_HEADER);
+  const policyKey = record === undefined ? undefined : findLastKey(record, DOCUMENT_POLICY_HEADER);
   if (record !== undefined && policyKey !== undefined) {
     // The headers passed to `writeHead` win over `setHeader` ones, so that is the value being extended.
     record[policyKey] = mergeDocumentPolicy(record[policyKey]);

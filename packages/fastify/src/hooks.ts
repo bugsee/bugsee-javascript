@@ -2,6 +2,8 @@ import {
   applyJsProfilingPolicy,
   type HeadersLike,
   isDocumentStatus,
+  isHtmlContentType,
+  mergeDocumentPolicy,
   resolveJsProfilingDocumentPolicy,
 } from '@bugsee/adapter-kit';
 import { getCarrierClient, readCallerOptions } from '@bugsee/core';
@@ -93,6 +95,10 @@ const headerValue = (
   const value = headers[lowercaseName];
   return ArrayIsArray(value) ? value[0] : value;
 };
+
+const isFetchResponse = (value: unknown): value is Response =>
+  typeof (value as { status?: unknown } | null | undefined)?.status === 'number' &&
+  typeof (value as { headers?: { get?: unknown } }).headers?.get === 'function';
 
 const routeOf = (req: FastifyRequest): string | undefined => req.routeOptions?.url;
 const urlOf = (req: FastifyRequest): string => req.url ?? '';
@@ -231,8 +237,11 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
     done: (err: unknown, payload: unknown) => void,
   ): void => {
     neverThrow(() => {
-      if (!isDocumentStatus(reply.statusCode)) return;
-      const headers: HeadersLike = {
+      // A route that returns a native `Response`: Fastify copies its status and headers onto the reply only AFTER this
+      // hook, so the reply still holds stale metadata and the Response is what describes the page.
+      const native = isFetchResponse(payload) ? payload : undefined;
+      if (!isDocumentStatus(native?.status ?? reply.statusCode)) return;
+      const replyHeaders: HeadersLike = {
         get(name) {
           const value = reply.getHeader?.(name);
           return ArrayIsArray(value) ? value.join(', ') : typeof value === 'string' ? value : null;
@@ -241,7 +250,23 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
           reply.header?.(name, value);
         },
       };
-      applyJsProfilingPolicy(headers);
+      if (native === undefined) {
+        applyJsProfilingPolicy(replyHeaders);
+        return;
+      }
+      // What Fastify will send: the Response's own headers, over the reply's.
+      const type = native.headers.get('content-type') ?? replyHeaders.get('content-type');
+      if (!isHtmlContentType(type)) return;
+      const merged = mergeDocumentPolicy(
+        native.headers.get('document-policy') ?? replyHeaders.get('document-policy'),
+      );
+      try {
+        native.headers.set('document-policy', merged);
+      } catch {
+        // immutable headers: the Response's own value wins over the reply's, so only a Response without one can take it
+        if (native.headers.get('document-policy') === null)
+          replyHeaders.set('document-policy', merged);
+      }
     }, options.onError);
     done(null, payload);
   };
