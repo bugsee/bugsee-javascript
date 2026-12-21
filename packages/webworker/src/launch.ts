@@ -15,6 +15,7 @@ import {
   createPersistentReportMarkerStore,
   fetchTransport,
   type LockManagerLike,
+  type StorageBucketManagerLike,
 } from '@bugsee/browser-utils';
 import {
   createAsyncOriginReporting,
@@ -250,8 +251,13 @@ export interface BugseeWorkerLaunchOptions {
   lifecycleEventsListener?: LifecycleEventsListener;
   /** Web Locks manager for multi-instance liveness. Default `navigator.locks` (degrades when absent). */
   locks?: LockManagerLike;
-  /** IDBFactory for the durable queue; injectable for tests. Default `globalThis.indexedDB`. */
+  /**
+   * IDBFactory for the durable queue; injectable for tests. Default: the SDK's own Storage Bucket (`bugsee`) where the browser has
+   * `navigator.storageBuckets` (Chromium 122+), else `globalThis.indexedDB`. Given, it is used as is and no bucket is opened.
+   */
   indexedDB?: IDBFactory;
+  /** The Storage Bucket manager the durable stores open their bucket from. Default `navigator.storageBuckets`; `null` opts out. */
+  storageBuckets?: StorageBucketManagerLike | null;
 }
 
 /** The launched worker client — the public worker SDK surface. */
@@ -344,6 +350,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
     ...(options.locks !== undefined ? { locks: options.locks } : {}),
     ...(options.indexedDB !== undefined ? { indexedDB: options.indexedDB } : {}),
+    ...(options.storageBuckets !== undefined ? { storageBuckets: options.storageBuckets } : {}),
   });
   const bundleStore = coexistence.bundleStore;
   if (bundleStore !== undefined) {

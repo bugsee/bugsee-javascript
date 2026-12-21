@@ -98,6 +98,21 @@ const marker = (id: string) =>
       userIdentifier: null,
     }),
   );
+const memoryStorage = () => {
+  const map = new Map<string, string>();
+  return {
+    map,
+    storage: {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    },
+  };
+};
 const dbNames = async (idb: IDBFactory) => (await idb.databases()).map((d) => d.name).sort();
 
 describe('createCoexistence - Storage Bucket', () => {
@@ -374,5 +389,146 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('createCoexistence - migration with the marker journal', () => {
+  const sync = { setTimer: (run: () => void) => (queueMicrotask(run), 0), clearTimer: () => {} };
+  const run = async (
+    legacy: IDBFactory,
+    journal: ReturnType<typeof memoryStorage>,
+    buckets = fakeBuckets(),
+  ) => {
+    vi.stubGlobal('indexedDB', legacy);
+    const offered: Array<{ markers: string[]; chunks: number }> = [];
+    const coex = createCoexistence({
+      appToken: TOK,
+      persist: false,
+      captureRecovery: true,
+      storageBuckets: buckets.manager,
+      locks: fakeLocks().manager,
+      journalStorage: journal.storage,
+      journal: sync,
+    });
+    await coex.recoverDeadSiblings({
+      uploadPipeline: okPipeline(),
+      recoverReportsForSibling: async ({ markers, captureView }: DeadSiblingRecovery) => {
+        const ids = markers.list().map((m) => String(m.request.id));
+        offered.push({ markers: ids, chunks: (await captureView.keys('')).length });
+        for (const id of ids) markers.remove(id); // what core's recoverReports does once the incident is delivered
+      },
+    });
+    coex.release();
+    return offered;
+  };
+
+  it('an older tab’s journaled marker is recovered against the capture data it left in the DEFAULT database, once', async () => {
+    const legacy = new IDBFactory();
+    try {
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const journal = memoryStorage();
+      const mk = JSON.stringify({
+        request: { id: 'mk1', source: { type: 'crash' }, report: { type: 'crash' } },
+      });
+      journal.map.set(`${markerDatabaseName(TOK)}:p:olddead/mk1`, `${Date.now()}|${mk}`);
+      const offered = await run(legacy, journal);
+      expect(offered).toEqual([{ markers: ['mk1'], chunks: 1 }]); // not rebuilt from an empty bucket
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a marker the older tab delivered (committed, tombstone still journaled) is not rebuilt from the default database', async () => {
+    const legacy = new IDBFactory();
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const journal = memoryStorage();
+      journal.map.set(`${markerDatabaseName(TOK)}:t:olddead/mk1`, String(Date.now()));
+      const offered = await run(legacy, journal);
+      expect(offered.flatMap((o) => o.markers)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an id only the journal knows (its marker is in the bucket) is left to the bucket pass', async () => {
+    const legacy = new IDBFactory();
+    try {
+      const chunks = captureStore(legacy);
+      await chunks.put('other/m/9/0', new Uint8Array([1])); // makes the legacy database exist
+      chunks.close?.();
+      const journal = memoryStorage();
+      const mk = JSON.stringify({
+        request: { id: 'mk1', source: { type: 'crash' }, report: { type: 'crash' } },
+      });
+      journal.map.set(`${markerDatabaseName(TOK)}:p:newdead/mk1`, `${Date.now()}|${mk}`);
+      const buckets = fakeBuckets();
+      const inBucket = captureStore(buckets.bucketIdb);
+      await inBucket.put('newdead/m/9/0', new Uint8Array([1]));
+      inBucket.close?.();
+      const offered = await run(legacy, journal, buckets);
+      // `other` (capture only, in the default database) and `newdead` (journal only): each recovered exactly once
+      expect(offered.map((o) => o.markers.join()).sort()).toEqual(['', 'mk1']);
+      expect(offered.find((o) => o.markers.length > 0)?.chunks).toBe(1); // against the bucket's own capture data
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('createCoexistence - bucket edge cases', () => {
+  it('recovers a dead sibling once when the bucket would not open (the fallback IS the default database)', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const recover = vi.fn(() => Promise.resolve()); // leaves the marker pending, so a second pass would offer it again
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        storageBuckets: { open: () => Promise.reject(new Error('denied')) },
+        onError: () => {},
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: recover,
+      });
+      expect(recover).toHaveBeenCalledTimes(1);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens no bucket for a launch with no durable stores', async () => {
+    const { manager, open } = fakeBuckets();
+    const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
+    const overridden = createCoexistence({
+      appToken: TOK,
+      persist: true,
+      bundleOverride: {
+        put: () => Promise.resolve(),
+        list: () => [],
+        read: () => undefined,
+        remove: () => {},
+      },
+      storageBuckets: manager,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the open starts a microtask after construction
+    expect(open).not.toHaveBeenCalled();
+    none.release();
+    overridden.release();
   });
 });

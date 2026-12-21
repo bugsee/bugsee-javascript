@@ -7,6 +7,7 @@ import {
   type LockManagerLike,
   observeWorkerSessions,
   type PageEvents,
+  type StorageBucketManagerLike,
 } from '@bugsee/browser-utils';
 import {
   CaptureStateProducer,
@@ -847,8 +848,13 @@ export interface BugseeLaunchOptions {
   carrier?: object;
   /** Web Locks manager for multi-instance liveness. Default `navigator.locks` (degrades when absent). */
   locks?: LockManagerLike;
-  /** IDBFactory for the durable bundle queue; injectable for tests. Default `globalThis.indexedDB`. */
+  /**
+   * IDBFactory for the durable bundle queue; injectable for tests. Default: the SDK's own Storage Bucket (`bugsee`) where the browser has
+   * `navigator.storageBuckets` (Chromium 122+), else `globalThis.indexedDB`. Given, it is used as is and no bucket is opened.
+   */
   indexedDB?: IDBFactory;
+  /** The Storage Bucket manager the durable stores open their bucket from. Default `navigator.storageBuckets`; `null` opts out. */
+  storageBuckets?: StorageBucketManagerLike | null;
   /** Injectable device-id storage seams (tests). Default real browser stores. */
   deviceIdEnv?: DeviceIdEnv;
 }
@@ -1201,6 +1207,7 @@ async function buildLaunch(
     ...(options.onError !== undefined ? { onError: options.onError } : {}),
     ...(options.locks !== undefined ? { locks: options.locks } : {}),
     ...(options.indexedDB !== undefined ? { indexedDB: options.indexedDB } : {}),
+    ...(options.storageBuckets !== undefined ? { storageBuckets: options.storageBuckets } : {}),
   });
   const bundleStore = coexistence.bundleStore;
   if (bundleStore !== undefined) {

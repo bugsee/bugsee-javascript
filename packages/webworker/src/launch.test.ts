@@ -432,6 +432,36 @@ describe('launch — capture recovery (persist the rolling buffer)', () => {
     });
   });
 
+  it('persists the rolling capture buffer in the bugsee Storage Bucket when the worker has one', async () => {
+    const bucketIdb = new IDBFactory();
+    const open = vi.fn(() => Promise.resolve({ indexedDB: bucketIdb }));
+    const tick: Array<() => void> = [];
+    const scheduler: Scheduler = {
+      setInterval: (cb: () => void) => {
+        tick.push(cb);
+        return 'h';
+      },
+      clearInterval: () => {},
+    };
+    track(
+      'tok',
+      baseOptions({
+        platformType: 'service-worker',
+        scheduler,
+        storageBuckets: { open },
+        clock: recoveryClock,
+        transport: uploadTransport(),
+      }),
+    );
+    console.log('persist-me-in-the-bucket');
+    await new Promise((r) => setTimeout(r, 0));
+    for (const cb of tick) cb();
+    await vi.waitFor(async () => {
+      expect((await captureStoreFor(bucketIdb).keys('')).length).toBeGreaterThan(0);
+    });
+    expect(open).toHaveBeenCalledWith('bugsee', expect.anything());
+  });
+
   it('writes a recovery marker for a live incident through the launch wiring', async () => {
     vi.stubGlobal('indexedDB', new IDBFactory());
     const client = track(

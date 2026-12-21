@@ -7,6 +7,7 @@ import {
 import {
   type AsyncBlobStore,
   type AsyncKeyedStore,
+  ambientIndexedDb,
   type BlobLoad,
   createIdbBlobStore,
   createIdbKeyedStore,
@@ -125,6 +126,8 @@ interface StoreSet {
   bundleShared: AsyncBlobStore | undefined;
   captureShared: AsyncKeyedStore | undefined;
   markerShared: AsyncBlobStore | undefined;
+  /** Where sibling ids are discovered in the marker store, when that must differ from `markerShared` (see the legacy set). */
+  markerDiscovery?: AsyncBlobStore | undefined;
 }
 
 export interface Coexistence {
@@ -166,17 +169,19 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
   const { appToken, persist, captureRecovery, bundleOverride, onError } = options;
   // Every instance of the origin opens the SAME bucket (a constant name), else siblings could not find each other's leftovers. A
   // bucket that will not open resolves to the default factory, so this never fails launch.
+  // Opened only when some store will use it: a launch with no durable data must not create a bucket.
+  const usesStores = (bundleOverride === undefined && persist) || captureRecovery === true;
   const bucketManager =
-    options.indexedDB !== undefined
+    options.indexedDB !== undefined || options.storageBuckets === null || !usesStores
       ? undefined
-      : options.storageBuckets === null
-        ? undefined
-        : (options.storageBuckets ?? ambientStorageBuckets());
+      : (options.storageBuckets ?? ambientStorageBuckets());
+  const bucketFactory =
+    bucketManager !== undefined ? openStorageBucketFactory(bucketManager, onError) : undefined;
   const idbOption =
     options.indexedDB !== undefined
       ? { indexedDB: options.indexedDB }
-      : bucketManager !== undefined
-        ? { indexedDB: openStorageBucketFactory(bucketManager, onError) }
+      : bucketFactory !== undefined
+        ? { indexedDB: bucketFactory }
         : {};
   const instanceId = makeInstanceId();
 
@@ -197,6 +202,20 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     );
   }
 
+  // The marker journal lives in the page's localStorage, shared by namespace across SDK versions and across the bucket and the
+  // default database, so the legacy marker view is journaled through the SAME storage as the primary one.
+  const journalStorage =
+    captureRecovery === true
+      ? (options.journalStorage ?? pageLocalStorage(undefined, onError)) // blocked: told
+      : undefined;
+  const journaled = (raw: AsyncBlobStore): AsyncBlobStore =>
+    createJournaledBlobStore(raw, {
+      storage: journalStorage as JournalStorage,
+      namespace: markerDatabaseName(appToken),
+      ...options.journal,
+      ...(onError !== undefined ? { onError } : {}),
+    });
+
   // The capture-chunk + report-marker stores: per-token databases, per-instance prefixed VIEWS the launch
   // wraps. Only built when capture recovery is enabled.
   let captureView: AsyncKeyedStore | undefined;
@@ -210,18 +229,12 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       ...idbOption,
     });
     // Journaled UNDER the instance prefix (it wraps the shared store), so a dead sibling's journal is read by its recovery too.
-    markerShared = createJournaledBlobStore(
+    markerShared = journaled(
       createIdbBlobStore({
         databaseName: markerDatabaseName(appToken),
         storeName: 'markers',
         ...idbOption,
       }),
-      {
-        storage: options.journalStorage ?? pageLocalStorage(undefined, onError), // blocked: told
-        namespace: markerDatabaseName(appToken),
-        ...options.journal,
-        ...(onError !== undefined ? { onError } : {}),
-      },
     );
     captureView = createPrefixedKeyedStore(captureShared, instanceId);
     markerView = createPrefixedBlobStore(markerShared, instanceId);
@@ -248,7 +261,11 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
   let legacyStores: Promise<StoreSet | undefined> | undefined;
   const legacySet = (): Promise<StoreSet | undefined> => {
     legacyStores ??= (async () => {
-      if (bucketManager === undefined || released) {
+      if (bucketFactory === undefined || released) {
+        return undefined;
+      }
+      // A bucket that would not open fell back to the default databases: they are the PRIMARY stores, already recovered.
+      if ((await bucketFactory) === ambientIndexedDb()) {
         return undefined;
       }
       const names: string[] = [];
@@ -258,6 +275,10 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (names.length === 0 || !(await defaultIndexedDbHasAny(names))) {
         return undefined;
       }
+      const legacyMarkers =
+        markerShared !== undefined
+          ? createIdbBlobStore({ databaseName: markerDatabaseName(appToken), storeName: 'markers' })
+          : undefined;
       return {
         bundleShared:
           bundleShared !== undefined
@@ -270,14 +291,11 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                 storeName: 'capture',
               })
             : undefined,
-        // Not journaled: the journal (localStorage) is shared by namespace and is already folded into the PRIMARY marker view.
-        markerShared:
-          markerShared !== undefined
-            ? createIdbBlobStore({
-                databaseName: markerDatabaseName(appToken),
-                storeName: 'markers',
-              })
-            : undefined,
+        // Journaled like the primary view, so a marker an older tab journaled but never committed (or a tombstone it left for one
+        // it delivered) is read against the database that holds its capture data. Sibling ids are discovered from the RAW
+        // database only: an id known to the journal alone belongs to the primary pass, which has its capture data.
+        markerShared: legacyMarkers !== undefined ? journaled(legacyMarkers) : undefined,
+        markerDiscovery: legacyMarkers,
       };
     })();
     return legacyStores;
@@ -288,7 +306,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
    * journal's deadline during this pass (some marker load was partial, and IndexedDB may yet answer in full).
    */
   const recoverPass = async (
-    { bundleShared, captureShared, markerShared }: StoreSet,
+    { bundleShared, captureShared, markerShared, markerDiscovery }: StoreSet,
     { uploadPipeline, recoverReportsForSibling, reconcileOwnQueue }: RecoverDeadSiblingsOptions,
   ): Promise<{ late?: Promise<void> }> => {
     let late = undefined as Promise<void> | undefined;
@@ -314,7 +332,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       sources.push(collect(() => blob.loadAll().then((es) => es.map(([k]) => k))));
     }
     if (markerShared !== undefined) {
-      const blob = markerShared;
+      const blob = markerDiscovery ?? markerShared;
       // A partial marker load can hide a sibling whose only trace is a marker IndexedDB holds: it is found by the pass the late
       // answer runs.
       const load = (): Promise<BlobLoad> =>
@@ -443,12 +461,13 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (!coexisting) {
         return;
       }
-      const { late } = await recoverPass(primary, recoverOptions);
-      // Then what the default IndexedDB still holds (an earlier SDK's leftovers, or a launch whose bucket would not open).
+      // FIRST what the default IndexedDB still holds (an earlier SDK's leftovers): a journaled marker of an older tab then retires
+      // against the capture data it names, before the bucket pass could rebuild it from nothing.
       const legacy = await legacySet();
       if (legacy !== undefined) {
         await recoverPass(legacy, recoverOptions);
       }
+      const { late } = await recoverPass(primary, recoverOptions);
       if (late !== undefined) {
         // The marker database answers at last: recover again, in full, ONCE (what this pass deferred, and a sibling it could not see).
         // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.

@@ -5,7 +5,7 @@
 import { launch } from '@bugsee/browser';
 
 interface StorageBucketManagerLike {
-  open(name: string): Promise<{ indexedDB: IDBFactory }>;
+  open(name: string): Promise<{ indexedDB: IDBFactory; estimate(): Promise<{ quota?: number }> }>;
   keys(): Promise<string[]>;
 }
 
@@ -78,6 +78,7 @@ async function probe(): Promise<unknown> {
   const bucket = await buckets.open('bugsee');
   return {
     bucketNames: await buckets.keys(),
+    bucketQuota: (await bucket.estimate()).quota,
     bucketDatabases: await names(bucket.indexedDB),
     defaultDatabases: await names(indexedDB),
     bucketQueued: await countKeys(bucket.indexedDB, coexistenceDatabaseName(TOKEN), 'bundles'),
@@ -95,9 +96,7 @@ async function main(): Promise<void> {
     appVersion: '1.0.0',
     appBuild: '1',
     persist: true,
-    onError: (e: unknown) => {
-      if (mode !== 'offline') bridge.sdkErrors.push(String(e));
-    },
+    onError: (e: unknown) => bridge.sdkErrors.push(String(e)),
   });
   if (mode === 'offline') {
     void client.logException(new Error('stays queued'));

@@ -5180,6 +5180,45 @@ describe('launch', () => {
     expect(issueSummary(transport)).toBe('prior crash'); // the SEEDED dead-sibling bundle was delivered
   });
 
+  it('persist:true with storageBuckets stores the bundle queue in the bugsee bucket, and recovers a leftover from it', async () => {
+    const bucketIdb = new IDBFactory();
+    const open = vi.fn(() => Promise.resolve({ indexedDB: bucketIdb }));
+    const shared = createIdbBlobStore({
+      databaseName: coexistenceDatabaseName('tok'),
+      indexedDB: bucketIdb,
+    });
+    await shared.put('priorinst/left-1', pendingBundle('prior crash in the bucket'));
+    const transport = uploadTransport();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        transport,
+        persist: true,
+        captureStore: memStore(),
+        storageBuckets: { open },
+        locks: fakeWebLocks(),
+      }),
+    );
+    await vi.waitFor(() => expect(issueSummary(transport)).toBe('prior crash in the bucket'));
+    expect(open).toHaveBeenCalledWith('bugsee', expect.objectContaining({ durability: 'relaxed' }));
+  });
+
+  it('storageBuckets: null keeps the default IndexedDB', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('navigator', { storageBuckets: { open } });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        persist: true,
+        captureStore: memStore(),
+        storageBuckets: null,
+        locks: fakeWebLocks(),
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it('SKIPS a LIVE sibling (lock held) while recovering a DEAD one — end to end', async () => {
     const idb = new IDBFactory();
     const locks = fakeWebLocks();

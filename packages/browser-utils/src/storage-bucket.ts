@@ -27,8 +27,12 @@ import { ambientIndexedDb } from './idb';
 // bucket AND from the legacy default databases, so a queued report is uploaded whichever store holds it.
 
 export const STORAGE_BUCKET_NAME = 'bugsee';
-/** The bucket's hard quota in bytes (256 MiB: well above the durable capture window and the bundle queue). */
-export const STORAGE_BUCKET_QUOTA_BYTES = 256 * 1024 * 1024;
+/**
+ * The bucket's hard quota in bytes (1 GiB). ONE bucket is shared by every tab and worker of the origin plus dead siblings'
+ * leftovers (each instance's durable window defaults to 30 MB and `maxDataSize` is the host's), so this is a runaway guard, not a
+ * tight budget. The disk-pressure monitor reads origin-wide headroom, which this cap never undercuts by much.
+ */
+export const STORAGE_BUCKET_QUOTA_BYTES = 1024 * 1024 * 1024;
 
 /** The slice of `StorageBucket` the stores use. */
 export interface StorageBucketLike {
@@ -93,6 +97,6 @@ export async function defaultIndexedDbHasAny(names: readonly string[]): Promise<
     const present = await factory.databases();
     return present.some((db) => db.name !== undefined && names.includes(db.name));
   } catch {
-    return false;
+    return true; // cannot tell: look (an absent IndexedDB then fails the open, which recovery already isolates)
   }
 }

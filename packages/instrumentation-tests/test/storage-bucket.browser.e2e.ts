@@ -12,6 +12,7 @@ const scenarioPath = fileURLToPath(
 
 interface Probe {
   bucketNames: string[];
+  bucketQuota?: number;
   bucketDatabases: string[];
   defaultDatabases: string[];
   bucketQueued: number;
@@ -40,6 +41,7 @@ describe('Storage Bucket - real Chromium', () => {
       );
       expect(sdkErrors).toEqual([]);
       expect(seen?.bucketNames).toContain('bugsee');
+      expect(seen?.bucketQuota).toBe(1024 * 1024 * 1024); // the bucket's own cap, apart from the app's allowance
       expect(seen?.bucketQueued).toBeGreaterThan(0); // the queued bundle is in the bucket
       expect(seen?.bucketDatabases.length).toBeGreaterThan(0);
       // nothing of the queue or capture buffer in the app's own storage (the device id database is deliberately the page's own)

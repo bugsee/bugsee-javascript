@@ -45,10 +45,10 @@ describe('openStorageBucketFactory', () => {
     expect(open).toHaveBeenCalledWith('bugsee', {
       durability: 'relaxed',
       persisted: false,
-      quota: 256 * 1024 * 1024,
+      quota: 1024 * 1024 * 1024,
     });
     expect(STORAGE_BUCKET_NAME).toBe('bugsee');
-    expect(STORAGE_BUCKET_QUOTA_BYTES).toBe(256 * 1024 * 1024);
+    expect(STORAGE_BUCKET_QUOTA_BYTES).toBe(1024 * 1024 * 1024);
   });
 
   it('falls back to the default factory, telling onError, when the bucket will not open (rejection or sync throw)', async () => {
@@ -94,12 +94,12 @@ describe('defaultIndexedDbHasAny', () => {
     expect(await defaultIndexedDbHasAny(['bugsee-probe-b'])).toBe(false);
   });
 
-  it('looks (true) when the host cannot list databases, and says false when it throws', async () => {
+  it('looks (true) when the host cannot list databases, and also when it throws (it then looks)', async () => {
     vi.stubGlobal('indexedDB', {});
     expect(await defaultIndexedDbHasAny(['x'])).toBe(true);
     vi.stubGlobal('indexedDB', { databases: () => Promise.reject(new Error('no')) });
-    expect(await defaultIndexedDbHasAny(['x'])).toBe(false);
+    expect(await defaultIndexedDbHasAny(['x'])).toBe(true);
     vi.stubGlobal('indexedDB', undefined);
-    expect(await defaultIndexedDbHasAny(['x'])).toBe(false);
+    expect(await defaultIndexedDbHasAny(['x'])).toBe(true);
   });
 });
