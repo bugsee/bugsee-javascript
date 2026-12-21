@@ -360,10 +360,14 @@ describe('summarizeStats', () => {
   });
 
   it('treats a zero bandwidth estimate (the value before the first estimate) as not reported', () => {
-    const out = summarizeStats(reportOf(pair({ currentRoundTripTime: 0.01, availableOutgoingBitrate: 0 })), new Map());
+    const out = summarizeStats(
+      reportOf(pair({ currentRoundTripTime: 0.01, availableOutgoingBitrate: 0 })),
+      new Map(),
+    );
     expect(out).toStrictEqual({ rttMs: 10 });
     expect(
-      summarizeStats(reportOf(pair({ availableOutgoingBitrate: 0.4 })), new Map())?.outgoingBitrateBps,
+      summarizeStats(reportOf(pair({ availableOutgoingBitrate: 0.4 })), new Map())
+        ?.outgoingBitrateBps,
     ).toBeUndefined();
   });
 
