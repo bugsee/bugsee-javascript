@@ -1,5 +1,5 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
-import { MathMax } from '@bugsee/util';
+import { MathMax, MathMin, NumberIsFinite } from '@bugsee/util';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
 
 // The rolling CPU-profiling controller (node diagnostics). It runs the V8 sampling profiler
@@ -30,6 +30,14 @@ const HOLD_MS = 3000; // any report in that window shares the held segment, not 
 
 /** A rolling tick this much later than its interval ran behind a block: its segment may hold a stall. */
 const LATE_TICK_MS = 250;
+
+/**
+ * The longest timer delay: above 2^31-1 ms (~24.8 days) Node fires the timer every 1 ms (TimeoutOverflowWarning), so a
+ * huge `maxRecordingTime` would restart the profiler continuously. Node's segment IS the report's window (there is no
+ * separate report-time cutoff), so the interval is clamped only at the overflow limit, not shortened further.
+ */
+export const MAX_ROLLING_INTERVAL_MS = 2_147_483_647;
+const DEFAULT_ROLLING_INTERVAL_MS = 60_000;
 
 /** A collected profile segment: when it began (the previous collect, or the start) and ended (wall clock). */
 interface Segment {
@@ -65,7 +73,14 @@ export interface ProfilingController {
 }
 
 export function createProfilingController(deps: ProfilingControllerDeps): ProfilingController {
-  const { profiler, scheduler, rollingIntervalMs } = deps;
+  const { profiler, scheduler } = deps;
+  // A non-positive or non-finite interval would also fire every 1 ms: fall back to the default window.
+  const rollingIntervalMs = MathMin(
+    NumberIsFinite(deps.rollingIntervalMs) && deps.rollingIntervalMs > 0
+      ? deps.rollingIntervalMs
+      : DEFAULT_ROLLING_INTERVAL_MS,
+    MAX_ROLLING_INTERVAL_MS,
+  );
   const now = deps.now ?? Date.now;
   let handle: unknown;
   let held: Segment | undefined;

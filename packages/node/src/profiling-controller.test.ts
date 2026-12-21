@@ -1,7 +1,7 @@
 import type { Scheduler } from '@bugsee/core';
 import { describe, expect, it } from 'vitest';
 import type { CpuProfile, CpuProfiler } from './cpu-profiler';
-import { createProfilingController } from './profiling-controller';
+import { createProfilingController, MAX_ROLLING_INTERVAL_MS } from './profiling-controller';
 
 // Drain microtasks (the serialization chain settles across several `.then` hops + promise adoption).
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -67,6 +67,45 @@ function fakeScheduler() {
 }
 
 describe('createProfilingController', () => {
+  it.each([
+    [2 ** 31 - 1, 2 ** 31 - 1],
+    [2 ** 31, 2 ** 31 - 1],
+    [2 ** 40, 2 ** 31 - 1],
+    [3_600_000, 3_600_000],
+    [1000, 1000],
+    [0, 60_000],
+    [-5, 60_000],
+    [Number.NaN, 60_000],
+    [Number.POSITIVE_INFINITY, 60_000],
+  ])('a rolling interval of %f ms schedules the timer at %i (never a delay Node runs as 1 ms)', (given, expected) => {
+    const s = fakeScheduler();
+    createProfilingController({
+      profiler: fakeProfiler().profiler,
+      scheduler: s.scheduler,
+      rollingIntervalMs: given,
+    }).start();
+    expect(s.intervalMs()).toBe(expected);
+  });
+
+  it('measures a late tick against the clamped interval', async () => {
+    const now = { t: 0 };
+    const p = fakeProfiler();
+    const s = fakeScheduler();
+    const c = createProfilingController({
+      profiler: p.profiler,
+      scheduler: s.scheduler,
+      rollingIntervalMs: 2 ** 40,
+      now: () => now.t,
+    });
+    c.start();
+    now.t = MAX_ROLLING_INTERVAL_MS + 10_000; // 10 s behind the clamped interval
+    s.fire();
+    await flush();
+    now.t += 100;
+    await c.snapshot(now.t);
+    expect(p.calls.collect).toBe(1); // the late tick's segment was retained and reused
+  });
+
   it('start() starts the profiler and schedules the rolling-restart timer at the window interval', () => {
     const p = fakeProfiler();
     const s = fakeScheduler();

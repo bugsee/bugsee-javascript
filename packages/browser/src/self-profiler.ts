@@ -1,6 +1,6 @@
 import { type CaptureDataEntry, CaptureDataEntryBase, type Scheduler } from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
-import { MathCeil, MathMax, MathRound, NumberIsFinite } from '@bugsee/util';
+import { MathCeil, MathMax, MathMin, MathRound, NumberIsFinite } from '@bugsee/util';
 
 // Opt-in sampled CPU profiling in the browser, over the JS Self-Profiling API (`new Profiler({ sampleInterval,
 // maxBufferSize })`, Chromium 94+). It produces the SAME `profile` FileType node does: `profile.json`, a bare V8
@@ -180,6 +180,12 @@ export interface SelfProfiler {
 /** Headroom over the samples a window should hold, so the buffer is not full before the window ends. */
 const BUFFER_HEADROOM = 1.25;
 const DEFAULT_WINDOW_MS = 60_000;
+/**
+ * The longest rotation period (and the window the buffer is sized for): 10 minutes. A timer delay above 2^31-1 ms
+ * (~24.8 days) overflows and the timer then fires at once, continuously; and a buffer sized from a huge window is
+ * itself unbounded. The report-time cutoff still honours the requested window.
+ */
+export const MAX_ROTATION_WINDOW_MS = 600_000;
 const DEFAULT_SAMPLE_INTERVAL_MS = 10;
 const MIN_SAMPLE_INTERVAL_MS = 10;
 /** How long ONE `Profiler.stop()` is waited for (a report may queue behind a rotation's): a profile is never worth losing the report for. */
@@ -217,7 +223,8 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
     MIN_SAMPLE_INTERVAL_MS,
   );
   const perfNow = deps.perfNow ?? ((): number => performance.now());
-  const maxBufferSize = MathCeil((windowMs / sampleIntervalMs) * BUFFER_HEADROOM);
+  const rotationMs = MathMin(windowMs, MAX_ROTATION_WINDOW_MS);
+  const maxBufferSize = MathCeil((rotationMs / sampleIntervalMs) * BUFFER_HEADROOM);
 
   let active: ProfilerLike | undefined;
   let handle: unknown;
@@ -286,7 +293,7 @@ export function createSelfProfiler(deps: SelfProfilerDeps): SelfProfiler {
       if (stopped || active !== undefined) return;
       active = open();
       if (active !== undefined) {
-        handle = scheduler.setInterval(() => void enqueue(rotate), windowMs);
+        handle = scheduler.setInterval(() => void enqueue(rotate), rotationMs);
       }
     },
     snapshot(now) {
