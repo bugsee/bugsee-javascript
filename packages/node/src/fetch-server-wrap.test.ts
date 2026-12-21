@@ -223,6 +223,25 @@ describe('wrapFetchHandler', () => {
     expect(set).toEqual({ 'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"' });
   });
 
+  it('a REUSED Response does not accumulate Server-Timing entries across requests', async () => {
+    const txn = fakeTxn();
+    const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });
+    const entries: string[] = [];
+    const shared = {
+      status: 404,
+      headers: {
+        get: () => (entries.length > 0 ? entries.join(', ') : null),
+        set: () => {},
+        append: (n: string, v: string) => {
+          if (n === 'Server-Timing') entries.push(v);
+        },
+      },
+    };
+    const handler = wrapFetchHandler(async () => shared, { getClient: () => client });
+    for (let i = 0; i < 5; i++) await handler(makeReq('GET', '/x'));
+    expect(entries).toEqual(['traceparent;desc="00-trace-1-span-1-01"']);
+  });
+
   it('writes NO return headers when traceResponse is false', async () => {
     const txn = fakeTxn();
     const client = fakeClient({ perf: { startTransaction: vi.fn(() => txn) } });

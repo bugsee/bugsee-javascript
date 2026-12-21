@@ -120,8 +120,17 @@ const asObject = (v: unknown): object | undefined =>
   typeof v === 'object' && v !== null ? v : undefined;
 
 /** An app list-header value with ours added: a comma list, so one joined value (an array stays an array). */
-const combineListValue = (existing: unknown, ours: string): unknown =>
-  ArrayIsArray(existing) ? [...existing.map(String), ours] : `${String(existing)}, ${ours}`;
+const combineListValue = (existing: unknown, ours: string): unknown => {
+  const plain = (v: unknown): v is string | number =>
+    typeof v === 'string' || typeof v === 'number';
+  if (plain(existing)) {
+    return `${existing}, ${ours}`;
+  }
+  if (ArrayIsArray(existing) && existing.every(plain)) {
+    return [...existing.map(String), ours];
+  }
+  return existing; // a value node itself rejects (undefined, an object): left for node to throw on, as without the SDK
+};
 
 /** Index of the LAST entry named `name` (case-insensitive) in a flat array (the name slot) or an array of pairs. */
 const lastEntryOf = (entries: unknown[], name: string, pairs: boolean): number => {
@@ -212,6 +221,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
       return;
     }
     let done = false;
+    let usedFold = false;
     res.writeHead = function (this: unknown, ...args: unknown[]): unknown {
       let finalArgs = args;
       if (!done) {
@@ -226,6 +236,7 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
               setProgressive(res, headers);
             } else if (!progressive) {
               finalArgs = foldIntoHeadersArg(args, index, headers);
+              usedFold = true;
             } else {
               // The app set progressive headers AND passes a headers argument: node applies that argument with
               // `setHeader`, replacing same-named entries. A header the argument names is folded INTO it (so
@@ -244,7 +255,16 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
           finalArgs = args; // best-effort: never break the response over a correlation header
         }
       }
-      return ReflectApply(original, this, finalArgs);
+      try {
+        return ReflectApply(original, this, finalArgs);
+      } catch (error) {
+        // a head that failed before it was written (an invalid status the app catches and retries): nothing was
+        // set on the response by the fold, so the retry carries our headers too
+        if (usedFold) {
+          done = false;
+        }
+        throw error;
+      }
     };
   } catch {
     // best-effort

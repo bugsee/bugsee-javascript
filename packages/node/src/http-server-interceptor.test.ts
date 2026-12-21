@@ -472,6 +472,68 @@ describe('createHttpServerInterceptor', () => {
       expect(res.headers['Server-Timing']).toMatch(/^traceparent/);
     });
 
+    it('an app value node itself rejects (undefined / non-string entries) is left untouched so node throws as before', () => {
+      const { seen } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': undefined });
+          res.writeHead?.(200, ['Server-Timing', undefined]);
+        },
+      );
+      expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toBeUndefined();
+      expect((seen[1]?.[1] as unknown[])[1]).toBeUndefined();
+    });
+
+    it('an array of app Server-Timing strings keeps them as an array with ours added', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': ['a', 'b'] });
+        },
+      );
+      expect(seen[0]?.[1]).toEqual({
+        'Server-Timing': ['a', 'b', `traceparent;desc="${ctx}"`],
+        traceresponse: ctx,
+      });
+    });
+
+    it('an app array holding a non-string entry is left untouched (node rejects it itself)', () => {
+      const { seen } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': ['a', undefined] });
+        },
+      );
+      expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toEqual(['a', undefined]);
+    });
+
+    it('a first writeHead that throws before the head is written (retried by the app) still gets our headers on the retry', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      const seen: unknown[][] = [];
+      let first = true;
+      res.writeHead = (...args: unknown[]) => {
+        seen.push(args);
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(1000, { 'x-e': '1' })).toThrow('invalid status');
+        res.writeHead?.(500, { 'x-e': '1' });
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+      expect((seen[1]?.[1] as Record<string, unknown>).traceresponse).toBe(ctx);
+    });
+
     it("a throwing getHeaderNames never breaks writeHead: the original runs with the app's own arguments", () => {
       const { seen } = run(
         (r) => {

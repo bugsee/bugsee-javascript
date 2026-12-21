@@ -28,6 +28,7 @@ export interface FetchResponseLike {
     set(name: string, value: string): void;
     append?(name: string, value: string): void;
     has?(name: string): boolean;
+    get?(name: string): string | null;
   };
 }
 
@@ -35,6 +36,9 @@ export interface FetchResponseLike {
  * binding: interceptors must not alter app behavior) rather than `set` (replace). `traceresponse` is a
  * singleton → set. `Server-Timing` + the CORS-exposure headers (`Timing-Allow-Origin`,
  * `Access-Control-Expose-Headers`) are comma-lists. */
+/** The `Server-Timing` metric that carries the trace context (ours, or one the app/upstream already set). */
+const TRACE_ENTRY = 'traceparent;desc=';
+
 const LIST_RESPONSE_HEADERS = new Set([
   'Server-Timing',
   'Timing-Allow-Origin',
@@ -53,6 +57,11 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
     }
     for (const [name, value] of ObjectEntries(span.responseHeaders())) {
       if (LIST_RESPONSE_HEADERS.has(name) && typeof target.append === 'function') {
+        // A Response the app REUSES across requests (a shared `new Response(null, { status: 404 })`) already
+        // carries a trace-context entry from an earlier request: appending again would grow it without bound.
+        if (name === 'Server-Timing' && target.get?.(name)?.includes(TRACE_ENTRY) === true) {
+          continue;
+        }
         target.append(name, value);
       } else if (target.has?.(name) !== true) {
         // a singleton (`traceresponse`) the app already set (e.g. forwarded from upstream) is left as the app set it

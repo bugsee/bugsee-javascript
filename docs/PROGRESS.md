@@ -1495,7 +1495,7 @@ finished protocol**. All slices test-first → per-entity mutator → multi-agen
   sourced from the per-request context. De-gated from OTel (OTel keeps working, adds OTLP only).
 - **X4** **BE→FE return path** (`traceResponse: { traceresponse?, serverTiming? }`, both default ON since #573, was OFF/T9):
   `traceresponse` (W3C L2 draft) written with the response head; `Server-Timing` (`traceparent;desc=…`) appended on
-  the native-fetch path (coexists with an app's own) / written with the head on node:http (via a one-shot `writeHead` wrapper). Wired on node/bun/deno.
+  the native-fetch path (coexists with an app's own) / written with the head on node:http (via a one-shot `writeHead` wrapper). Wired on node/bun.
 - **X5 / T8** report envelope (`request.json`) carries `trace_id`/`span_id` (the cross-project join key);
   proven by a real **two-hop e2e** (external inbound W3C traceparent → continued → report trace_id →
   outbound injected traceparent: one shared traceId, BE-own child span, `bugsee=` riding along) green on
