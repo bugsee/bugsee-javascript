@@ -174,7 +174,7 @@ describe('service-worker-source', () => {
     const w = new FakeWorker('https://a.test/sw.js?v=1');
     reg.installing = w;
     reg.fire('updatefound');
-    for (const state of ['installing', 'installed', 'activating', 'activated', 'redundant']) {
+    for (const state of ['installed', 'activating', 'activated', 'redundant']) {
       w.state = state;
       w.fire('statechange');
     }
@@ -184,10 +184,8 @@ describe('service-worker-source', () => {
       EventName.SW_STATE_CHANGED,
       EventName.SW_STATE_CHANGED,
       EventName.SW_STATE_CHANGED,
-      EventName.SW_STATE_CHANGED,
     ]);
     expect(events.slice(1).map((e) => (e.params as { state: string }).state)).toEqual([
-      'installing',
       'installed',
       'activating',
       'activated',
@@ -221,6 +219,8 @@ describe('service-worker-source', () => {
     const { events } = setup({ container: c });
     await flush();
     waiting.state = 'activating';
+    waiting.fire('statechange');
+    waiting.state = 'installing'; // not an observable change: never reported
     waiting.fire('statechange');
     waiting.state = 'parsed';
     waiting.fire('statechange');
@@ -274,9 +274,11 @@ describe('service-worker-source', () => {
     });
     container?.fire('messageerror', { origin: 'https://a.test/path?q=SECRET' });
     container?.fire('messageerror', { origin: '' });
+    container?.fire('messageerror', { origin: 'null' });
     expect(events.map((e) => e.params)).toEqual([
       { target: 'window', origin: 'https://other.test' },
       { target: 'service_worker', origin: expect.stringContaining('https://a.test') },
+      { target: 'service_worker' },
       { target: 'service_worker' },
     ]);
     expect(JSON.stringify(events)).not.toContain('SECRET');

@@ -56,7 +56,8 @@ export interface ServiceWorkerSourceEnv {
   onError?: (error: unknown) => void;
 }
 
-const STATES = new Set(['installing', 'installed', 'activating', 'activated', 'redundant']);
+// `installing` is not observable as a change (the worker is already installing when `updatefound` fires): `sw_update_found` carries it.
+const STATES = new Set(['installed', 'activating', 'activated', 'redundant']);
 
 /** The reporter wrapped so a throwing reporter can never escape into the browser's event dispatch. */
 function guarded(
@@ -231,7 +232,9 @@ class ServiceWorkerSource extends InterceptorBase<{ event: SystemEvent }> {
     this.#sentMessageErrors++;
     // `data`, `source` and `ports` are deliberately never read.
     const raw = hostRead(() => (event as { origin?: unknown }).origin, this.#onError);
-    const origin = typeof raw === 'string' && raw !== '' ? withoutQuery(raw) : undefined;
+    // An empty or opaque (`null`) origin says nothing.
+    const origin =
+      typeof raw === 'string' && raw !== '' && raw !== 'null' ? withoutQuery(raw) : undefined;
     this.emit('event', {
       name: EventName.MESSAGE_DESERIALIZE_FAILED,
       params: { target, ...(origin !== undefined ? { origin } : {}) },
