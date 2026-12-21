@@ -113,6 +113,7 @@ import {
   withGuardedOnError,
 } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
+import { cookieChangeSourceFor, createCookieChangeProvider } from './cookie-change-source';
 import { createCspViolationProvider, createCspViolationSource } from './csp-violation-source';
 import type { WindowEvents } from './detection-providers';
 import { createUnhandledRejectionProvider, createWindowErrorProvider } from './detection-providers';
@@ -237,6 +238,7 @@ export const CAPTURE_URL_OPTION_KEY = 'com.bugsee.option.browser.capture-url';
 /** Canonical identifiers of the (browser-local) `capturePermissions` / `captureGpu` switches: no cross-SDK identity. */
 const CAPTURE_PERMISSIONS_OPTION_KEY = 'com.bugsee.option.browser.capture-permissions';
 const CAPTURE_GPU_OPTION_KEY = 'com.bugsee.option.browser.capture-gpu';
+const CAPTURE_COOKIE_CHANGES_OPTION_KEY = 'com.bugsee.option.browser.capture-cookie-changes';
 /** How long launch waits for UA-CH, so the very first report and the session carry the real OS and browser versions. */
 const UA_CH_LAUNCH_WAIT_MS = 500;
 
@@ -398,6 +400,13 @@ const BROWSER_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     default: false,
     ...BOOLEAN_OPTION,
   },
+  // Cookie NAMES can reveal the vendor stack, so the `cookie.change` breadcrumbs are OPT-IN (only boolean `true` enables).
+  {
+    friendly: 'captureCookieChanges',
+    key: CAPTURE_COOKIE_CHANGES_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
 ];
 
 /** Session-replay options (a structural subset of `@bugsee/replay`'s options — no runtime dep here; replay
@@ -552,6 +561,14 @@ export interface BugseeLaunchOptions {
    * requesting an adapter can start the browser's GPU process. Deferred to idle time when on. Only boolean `true` enables it.
    */
   captureGpu?: boolean;
+  /**
+   * Record a `cookie.change` breadcrumb when a cookie is set, changed or deleted (the Cookie Store API's `change` event:
+   * Chromium 87+, Firefox 140+, Safari 18.4+; absent elsewhere, then nothing happens). NAMES, and scope (`domain`/`path`) and
+   * session-ness where the engine reports them (Chromium; Firefox/WebKit give neither), only: a cookie VALUE is never read, a name the key denylist flags is `<redacted>`, and
+   * the SDK's own cookie is skipped. Capped per event and per 10 s. Default FALSE: names can reveal the vendor stack. Only
+   * boolean `true` enables it. Needs `captureBreadcrumbs`.
+   */
+  captureCookieChanges?: boolean;
   /**
    * Record the `user_idle_state` system trace (`active` / `idle` / `locked`, from the Idle Detection API). Default
    * FALSE: it is behavioural data, and a page's own `idle-detection` grant is not consent to upload it. Even when
@@ -1815,6 +1832,21 @@ async function buildLaunch(
       client.addCaptureProvider(
         createUiStateProvider(uiStateSource, sink, blackout, 'interaction'),
       );
+    }
+
+    // Cookie changes (opt-in): names only, via the Cookie Store API's `change` event. Self-skips without `cookieStore`.
+    if (resolved.options.get<boolean>(CAPTURE_COOKIE_CHANGES_OPTION_KEY, false)) {
+      const cookieSource = cookieChangeSourceFor(win, {
+        ...(carrier !== undefined ? { carrier } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      });
+      if (cookieSource !== undefined) {
+        client.addCaptureProvider(
+          createCookieChangeProvider(cookieSource, (crumb) => {
+            client.addBreadcrumb(crumb);
+          }),
+        );
+      }
     }
 
     // Session replay: lazy-`import()` @bugsee/replay unless it was opted OUT (`replay: false`) or this host

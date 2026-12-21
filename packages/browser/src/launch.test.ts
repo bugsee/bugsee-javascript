@@ -1055,6 +1055,114 @@ describe('launch', () => {
     ).toBe(3); // the UI-state source's own report is one of them (other readers of window.screen report too)
   });
 
+  describe('captureCookieChanges (opt-in)', () => {
+    const cookieStoreOn = () => {
+      const listeners = new Set<(event: unknown) => void>();
+      return {
+        store: {
+          addEventListener: (_t: string, l: (event: unknown) => void) => listeners.add(l),
+          removeEventListener: (_t: string, l: (event: unknown) => void) => listeners.delete(l),
+        },
+        fire: (event: unknown) => {
+          for (const l of [...listeners]) l(event);
+        },
+        count: () => listeners.size,
+      };
+    };
+    const change = {
+      changed: [{ name: 'theme', value: 'LEAKY-VALUE', path: '/', expires: null }],
+      deleted: [],
+    };
+
+    it('records cookie names (never values) when on', async () => {
+      const store = memStore();
+      const w = fakeWindow();
+      const cs = cookieStoreOn();
+      Object.assign(w.win, { cookieStore: cs.store });
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: store,
+          carrier: {},
+          window: w.win as never,
+          captureCookieChanges: true,
+        }),
+      );
+      cs.fire(change);
+      const crumbs = await drain(store, 'breadcrumbs');
+      expect(crumbs?.map((e) => (e.data as { category: string }).category)).toContain(
+        'cookie.change',
+      );
+      expect(JSON.stringify(crumbs)).toContain('theme');
+      expect(JSON.stringify(crumbs)).not.toContain('LEAKY-VALUE');
+    });
+
+    it('shares the source on the launch carrier and reports a throwing cookieStore through onError', async () => {
+      const carrier = {};
+      const w = fakeWindow();
+      const cs = cookieStoreOn();
+      Object.assign(w.win, { cookieStore: cs.store });
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: memStore(),
+          carrier,
+          window: w.win as never,
+          captureCookieChanges: true,
+        }),
+      );
+      expect(getCarrier(carrier).interceptors.get('browser-cookie-changes')).toBeDefined();
+      const onError = vi.fn();
+      const hostile = fakeWindow();
+      Object.defineProperty(hostile.win, 'cookieStore', {
+        get() {
+          throw new Error('blocked');
+        },
+      });
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: memStore(),
+          carrier: {},
+          window: hostile.win as never,
+          captureCookieChanges: true,
+          onError,
+        }),
+      );
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'blocked' }));
+    });
+
+    it('is off by default, and for a non-boolean value', async () => {
+      for (const extra of [{}, { captureCookieChanges: 'yes' as unknown as boolean }]) {
+        const w = fakeWindow();
+        const cs = cookieStoreOn();
+        Object.assign(w.win, { cookieStore: cs.store });
+        await launchTracked(
+          'tok',
+          baseOptions({ captureStore: memStore(), window: w.win as never, ...extra }),
+        );
+        expect(cs.count()).toBe(0);
+      }
+    });
+
+    it('self-skips on a window without cookieStore', async () => {
+      const w = fakeWindow();
+      const onError = vi.fn();
+      await expect(
+        launchTracked(
+          'tok',
+          baseOptions({
+            captureStore: memStore(),
+            window: w.win as never,
+            captureCookieChanges: true,
+            onError,
+          }),
+        ),
+      ).resolves.toBeDefined();
+      expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {
