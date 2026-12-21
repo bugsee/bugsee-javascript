@@ -185,33 +185,29 @@ const isPlainInit = (v: unknown): v is UrlPatternInitLike => {
   );
 };
 
-/** A native instance exposes its components. It is rejected when it names NO host, NO scheme and NO path (`hostname`, `protocol` and `pathname` are `*`) and either every
- *  component is `*` (`new URLPattern()`, `{hostname: undefined}`) or some component is `''` (`{port: ''}`, `{hash: ''}`:
- *  an unset env var; `''` matches only the default/absent part, so the host stays a wildcard): the trace would go to every
- *  third party. A stand-in without the getters is not judged. */
+/** A native instance exposes its components (a stand-in without a string `hostname` is not judged). Rather than compare
+ *  component text (`*`, `/*`, `**`, `(.*)?`, `*.*`, `''` for an unset variable ... all spell "anything"), ask the pattern itself: one
+ *  that accepts an arbitrary unrelated scheme + host + path (an unspecified component is `''`, so `{port: ''}` and `{}` accept it
+ *  too) names no destination and would send the trace to every third party. A throwing probe is not a wildcard. */
 const isMatchEverything = (p: UrlPatternLike): boolean => {
-  const part = (k: string): unknown => (p as unknown as Record<string, unknown>)[k];
-  return (
-    part('hostname') === '*' &&
-    part('protocol') === '*' &&
-    part('pathname') === '*' &&
-    (MATCH_COMPONENTS.every((k) => part(k) === '*') || MATCH_COMPONENTS.some((k) => part(k) === ''))
-  );
+  if (typeof (p as unknown as { hostname?: unknown }).hostname !== 'string') {
+    return false;
+  }
+  try {
+    return (
+      (p.test as (input: unknown) => unknown)({
+        protocol: 'zzq',
+        hostname: 'zzq.invalid',
+        pathname: '/zzq',
+      }) === true
+    );
+  } catch {
+    return false;
+  }
 };
 
 const WILDCARD_MESSAGE =
-  'tracePropagationTargets URLPattern would match (nearly) every URL (wildcard host and scheme, e.g. an unset env var); the entry is ignored';
-
-const MATCH_COMPONENTS = [
-  'protocol',
-  'username',
-  'password',
-  'hostname',
-  'port',
-  'pathname',
-  'search',
-  'hash',
-];
+  'tracePropagationTargets URLPattern would match (nearly) every URL (it names no destination, e.g. an unset env var); the entry is ignored';
 
 const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 

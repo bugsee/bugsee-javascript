@@ -421,115 +421,140 @@ describe('createTraceparentDecorator', () => {
       expect(d(req('/r?u=https://a.test/'))).toBeUndefined();
     });
 
-    it('an instance whose every component is * (new URLPattern(), unset env var) is rejected; a partial one is kept', () => {
-      const comps = [
-        'protocol',
-        'username',
-        'password',
-        'hostname',
-        'port',
-        'pathname',
-        'search',
-        'hash',
-      ];
-      const make = (over: Record<string, string>): PropagationTarget =>
-        ({
-          test: () => true,
-          exec: () => null,
-          ...Object.fromEntries(comps.map((c) => [c, '*'])),
-          ...over,
-        }) as unknown as PropagationTarget;
+    // a stand-in with native-like component getters and a matcher honouring `*` prefixes, `''` and literals
+    const COMPS = [
+      'protocol',
+      'username',
+      'password',
+      'hostname',
+      'port',
+      'pathname',
+      'search',
+      'hash',
+    ];
+    const fake = (over: Record<string, string>): Record<string, unknown> => {
+      const c: Record<string, string> = {
+        ...Object.fromEntries(COMPS.map((k) => [k, '*'])),
+        ...over,
+      };
+      const fit = (pat: string, v: string): boolean =>
+        pat === '*' || pat === v || (pat.endsWith('*') && v.startsWith(pat.slice(0, -1)));
+      return {
+        ...c,
+        exec: () => null,
+        test: (input: unknown): boolean =>
+          typeof input === 'string' ||
+          COMPS.every((k) =>
+            fit(c[k] as string, ((input as Record<string, string>)[k] ?? '') as string),
+          ),
+      };
+    };
+    const errorsFor = (entries: unknown[]): unknown[] => {
       const errors: unknown[] = [];
-      const d = createTraceparentDecorator({
+      createTraceparentDecorator({
         getActiveSpan: () => span(),
-        origin: 'https://app.test',
-        resolveOrigin: () => undefined,
-        allowlist: [make({}), make({ hostname: 'a.test' })],
+        allowlist: entries as PropagationTarget[],
         onError: (e) => errors.push(e),
       });
-      expect(errors).toHaveLength(1);
-      expect(String(errors[0])).toContain('would match');
-      expect(d(req('https://a.test/x'))).toBeDefined();
-      // each single component narrows it, so none is judged a wildcard on its own
-      for (const c of comps) {
-        const e2: unknown[] = [];
-        createTraceparentDecorator({
-          getActiveSpan: () => span(),
-          allowlist: [make({ [c]: 'x' })],
-          onError: (e) => e2.push(e),
-        });
-        expect(e2, c).toEqual([]);
-      }
+      return errors;
+    };
+
+    it('an instance that accepts an arbitrary scheme+host+path (any spelling) is rejected; one naming a destination is kept', () => {
+      const wild = [
+        {},
+        { port: '' },
+        { hash: '' },
+        { search: '' },
+        { pathname: '/*' },
+        { pathname: '/*', port: '' },
+      ];
+      const scoped = [
+        { hostname: 'a.test' },
+        { pathname: '/api/*' },
+        { protocol: 'https', port: '' },
+        { hostname: 'a.test', port: '' },
+        { pathname: '/*', hostname: 'a.test' },
+      ];
+      const errors = errorsFor([...wild, ...scoped].map((o) => fake(o as Record<string, string>)));
+      expect(errors).toHaveLength(wild.length);
+      expect(String(errors[0])).toContain('names no destination');
+    });
+
+    it('a throwing probe is not a wildcard; a stand-in without a string hostname is not judged', () => {
+      const throwing = {
+        ...fake({}),
+        test: () => {
+          throw new Error('boom');
+        },
+      };
+      expect(
+        errorsFor([throwing, { test: () => true, exec: () => null, pathname: '/', hostname: 5 }]),
+      ).toEqual([]);
     });
 
     it('an init dictionary that COMPILES to a match-everything pattern is rejected like the instance', () => {
-      const comps = [
-        'protocol',
-        'username',
-        'password',
-        'hostname',
-        'port',
-        'pathname',
-        'search',
-        'hash',
-      ];
       vi.stubGlobal(
         'URLPattern',
         class {
-          test = (): boolean => true;
-          exec = (): unknown => null;
           constructor(i: Record<string, string>) {
-            for (const c of comps) {
-              (this as Record<string, unknown>)[c] = i[c] ?? '*';
-            }
+            Object.assign(this, fake(i));
           }
         },
       );
-      const errors: unknown[] = [];
-      createTraceparentDecorator({
-        getActiveSpan: () => span(),
-        allowlist: [{ pathname: '*' }, { hostname: '*' }, { pathname: '/api/*' }],
-        onError: (e) => errors.push(e),
-      });
-      // {pathname:'/api/*'} also names no host: it is an explicit wildcard host and stays
-      expect(errors).toHaveLength(2);
+      expect(
+        errorsFor([
+          { pathname: '*' },
+          { hostname: '*' },
+          { pathname: '/*' },
+          { pathname: '/api/*' },
+        ]),
+      ).toHaveLength(3);
     });
 
-    it('an instance with a wildcard host and an empty component is rejected; with a named host it is kept', () => {
-      const comps = [
-        'protocol',
-        'username',
-        'password',
-        'hostname',
-        'port',
-        'pathname',
-        'search',
-        'hash',
-      ];
-      const make = (over: Record<string, string>): PropagationTarget =>
-        ({
-          test: () => true,
-          exec: () => null,
-          ...Object.fromEntries(comps.map((c) => [c, '*'])),
-          ...over,
-        }) as unknown as PropagationTarget;
-      const errors: unknown[] = [];
-      createTraceparentDecorator({
-        getActiveSpan: () => span(),
-        allowlist: [
-          make({ port: '' }),
-          make({ hash: '' }),
-          make({ search: '' }),
-          make({ hostname: 'a.test', port: '' }), // a named host with the default port is fine
-          make({ hostname: 'a.test', hash: '' }),
-          make({ protocol: 'https', port: '' }), // new URLPattern('https://*/api/*'): scheme-scoped
-          make({ pathname: '/api/*', port: '' }), // new URLPattern('*://*/api/*'): path-scoped
-        ],
-        onError: (e) => errors.push(e),
-      });
-      expect(errors).toHaveLength(3);
-      expect(String(errors[0])).toContain('would match');
-    });
+    it.runIf(nativeHas)(
+      'native: every catch-all spelling is rejected, destination-naming patterns are kept',
+      () => {
+        const Ctor = (globalThis as unknown as { URLPattern: new (i?: unknown) => unknown })
+          .URLPattern;
+        const wild: Array<Record<string, string> | undefined> = [
+          undefined,
+          { hostname: undefined as never },
+          { port: '' },
+          { hash: '' },
+          { hostname: '*?' },
+          { hostname: '{*}?' },
+          { hostname: '(.*)?' },
+          { hostname: '**' },
+          { hostname: '(.+)' },
+          { hostname: ':x(.*)' },
+          { hostname: '*.*' },
+          { pathname: '/*' },
+          { pathname: '/**' },
+          { pathname: '/*?' },
+          { pathname: '*/*' },
+          { pathname: '/:x(.*)' },
+          { search: '**' },
+          { hash: '*?' },
+          { protocol: '*?', hostname: '*?', pathname: '/*?' },
+        ];
+        const scoped = [
+          { pathname: '/api/*' },
+          { protocol: 'https' },
+          { protocol: 'http{s}?' },
+          { hostname: 'a.test' },
+          { hostname: '{*.}?internal.test', pathname: '/api/*' },
+          { baseURL: 'https://a.test' },
+        ];
+        const errors = errorsFor([...wild, ...scoped].map((i) => new Ctor(i)));
+        expect(errors).toHaveLength(wild.length);
+        // the same entries as init dictionaries behave identically
+        const initWild = wild.filter(
+          (i): i is Record<string, string> =>
+            i !== undefined && !Object.values(i).includes(undefined as never),
+        );
+        expect(errorsFor([...initWild, ...scoped])).toHaveLength(initWild.length);
+      },
+    );
 
     it.runIf(nativeHas)(
       'native: new URLPattern() and {hostname: undefined} instances are rejected',
