@@ -14,12 +14,10 @@ import {
   type RateLimiterOptions,
 } from '@bugsee/core';
 import { type NetworkEvent, sanitizeUrl } from '@bugsee/protocol';
-import { ObjectEntries } from '@bugsee/util';
+import { ObjectCreate, ObjectEntries } from '@bugsee/util';
 import type { CspViolationDetail, CspViolationSource } from './csp-violation-source';
-import { cspViolationKey } from './csp-violation-source';
 import type { NavigationErrorDetail } from './navigation-api-source';
 import type { BrowserReportDetail, BrowserReportSource } from './reporting-observer-source';
-import { browserReportKey } from './reporting-observer-source';
 
 // DETECTED SIGNALS AS ERROR REPORTS (#572). The browser records several signals as breadcrumbs only: a failed Navigation-API
 // navigation, a failed resource load, a CSP violation, a deprecation / intervention report. Each can be switched on to ALSO
@@ -33,6 +31,9 @@ import { browserReportKey } from './reporting-observer-source';
 // VOLUME. A per-session de-duplication set keyed by the signal's identity (urls templated, so a list of broken images is
 // one issue), a per-signal rate limiter as a backstop behind it, and the client's own flood control behind that: a report the client DROPPED is held for a
 // minute before the same signal is submitted again, and does not spend a limiter slot.
+//
+// NOT YET: late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as a crash when it was
+// reported unhandled), and lost graphics contexts (#502) have no source on `main` yet; both are follow-ups on this hook.
 //
 // PLUGGING IN ANOTHER SIGNAL (lost graphics contexts, #502): build a `SignalReportSpec` (`subscribe` to the source, `describe`
 // one detail) and hand it to `createSignalReportProvider`; nothing else changes.
@@ -240,6 +241,24 @@ export function createNavigationErrorReportProvider(
   });
 }
 
+/**
+ * A network source whose subscribers also get what its activation already replayed. A resource-error source replays the failures
+ * from before `launch()` once, to the subscribers present when it activates, and capture providers start before detection
+ * providers: without this the report provider would miss every failure of the initial page load.
+ */
+export function withActivationReplay(
+  source: NetworkSource,
+  replay: () => readonly NetworkEvent[],
+): NetworkSource {
+  const wrapped = ObjectCreate(source) as NetworkSource;
+  wrapped.onAny = (listener) => {
+    const off = source.onAny(listener);
+    for (const event of replay()) listener('error', event);
+    return off;
+  };
+  return wrapped;
+}
+
 /** Failed resource load (img / script / link / media / font) → `ResourceError::<kind>`. */
 export function createResourceErrorReportProvider(
   source: NetworkSource,
@@ -291,7 +310,7 @@ export function createCspViolationReportProvider(
         : detail.blockedURI;
       const file = detail.sourceFile === '' ? '' : reportableUrl(detail.sourceFile);
       return {
-        key: cspViolationKey(detail),
+        key: `${detail.effectiveDirective}\u0000${detail.disposition}\u0000${blocked}\u0000${file}`,
         name: 'CspViolation',
         domain: `CspViolation::${detail.effectiveDirective}`,
         summary: `Content Security Policy blocked ${detail.effectiveDirective}${blocked === '' ? '' : `: ${blocked}`}`,
@@ -321,7 +340,7 @@ export function createBrowserReportErrorProvider(
       const message = text(detail.message);
       const file = detail.sourceFile === '' ? '' : reportableUrl(detail.sourceFile);
       return {
-        key: browserReportKey(detail),
+        key: `${detail.type}\u0000${detail.id}\u0000${message}\u0000${file}`,
         name: 'BrowserReport',
         domain: `BrowserReport::${detail.type}`,
         summary: `${detail.type === 'deprecation' ? 'Deprecation' : 'Intervention'}: ${message}`,

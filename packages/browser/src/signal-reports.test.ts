@@ -1,3 +1,4 @@
+import type { NetworkSource } from '@bugsee/capture';
 import type { Client, Clock, ReportingRequest } from '@bugsee/core';
 import { createMultiKeyEmitter } from '@bugsee/core';
 import type { NetworkEvent, NetworkStage } from '@bugsee/protocol';
@@ -13,6 +14,7 @@ import {
   createSignalReportProvider,
   DetectSignalOption,
   SIGNAL_REPORT_OPTION_DEFINITIONS,
+  withActivationReplay,
 } from './signal-reports';
 
 const clockAt = (t = { now: 0 }): Clock => ({ wallNow: () => 0, monotonicNow: () => t.now });
@@ -163,9 +165,15 @@ describe('createSignalReportProvider (the generic hook)', () => {
     t.now = 59_000;
     source.emit('s', 'a');
     expect(report).toHaveBeenCalledTimes(2);
-    t.now = 61_000;
-    source.emit('s', 'a'); // hold over
+    t.now = 60_000;
+    source.emit('s', 'a'); // the hold lasts a full minute from the drop at 0
     expect(report).toHaveBeenCalledTimes(3);
+    t.now = 61_000;
+    source.emit('s', 'a'); // hold renewed at 60 000, so held again
+    expect(report).toHaveBeenCalledTimes(3);
+    t.now = 121_000;
+    source.emit('s', 'a'); // hold over
+    expect(report).toHaveBeenCalledTimes(4);
   });
 
   it('bounds the hold map: the oldest hold goes first', () => {
@@ -290,6 +298,9 @@ describe('resource errors', () => {
       exception: { name: 'ResourceError', domain: 'ResourceError::img' },
     });
     expect(JSON.stringify(r)).not.toMatch(/SECRET|12345/);
+    expect(crashOf(r)).toMatchObject({
+      exception: { frames: [{ trace: 'ResourceError.img https://cdn.example.com/img/{id}.png' }] },
+    });
   });
 
   it('one broken image in a list is one issue; a different kind of the same url is another', () => {
@@ -311,6 +322,26 @@ describe('resource errors', () => {
     const { customError: _drop, url: _u, ...bare } = ev();
     source.emit('error', bare as NetworkEvent);
     expect(req(report, 1).report.summary).toBe('resource load failed');
+  });
+});
+
+describe('withActivationReplay', () => {
+  it('gives a subscriber the live events AND what activation already replayed (as error events)', () => {
+    const live = createMultiKeyEmitter<Record<NetworkStage, NetworkEvent>>();
+    const old = {
+      id: 'old',
+      url: 'https://x.test/a.png',
+      customError: 'img load failed',
+    } as NetworkEvent;
+    const wrapped = withActivationReplay(live as NetworkSource, () => [old]);
+    const seen: Array<[string, string]> = [];
+    const off = wrapped.onAny((stage, e) => seen.push([stage, e.id]));
+    expect(seen).toEqual([['error', 'old']]);
+    live.emit('error', { id: 'new' } as NetworkEvent);
+    expect(seen.at(-1)).toEqual(['error', 'new']);
+    off();
+    live.emit('error', { id: 'later' } as NetworkEvent);
+    expect(seen).toHaveLength(2);
   });
 });
 
@@ -350,6 +381,28 @@ describe('CSP violations', () => {
       exception: { name: 'CspViolation', domain: 'CspViolation::script-src-elem' },
     });
     expect(JSON.stringify(r)).not.toMatch(/SECRET|12345/);
+    expect(r.report.severity).toBe('medium');
+    expect(crashOf(r)).toMatchObject({
+      exception: {
+        frames: [{ trace: 'CspViolation.script-src-elem https://evil.example.com/x/{id}.js' }],
+      },
+    });
+  });
+
+  it('templates the source file and one blocked url with different cache-busters is one issue', () => {
+    const source = src();
+    const report = run(createCspViolationReportProvider(source));
+    source.emit('violation', csp({ sourceFile: 'https://app.example.com/a/12345.js?v=1' }));
+    source.emit(
+      'violation',
+      csp({
+        blockedURI: 'https://evil.example.com/x/12345.js?k=OTHER',
+        sourceFile: 'https://app.example.com/a/12345.js?v=2',
+        lineNumber: 99,
+      }),
+    );
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(req(report).report.attributes.csp_source_file).toBe('https://app.example.com/a/{id}.js');
   });
 
   it('keeps a keyword as is, omits an unknown file, and does not report a report-only policy', () => {

@@ -168,6 +168,7 @@ import {
   createNavigationErrorReportProvider,
   createResourceErrorReportProvider,
   SIGNAL_REPORT_OPTION_DEFINITIONS,
+  withActivationReplay,
 } from './signal-reports';
 import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
@@ -2117,7 +2118,11 @@ async function buildLaunch(
     // sources above; the resource source goes through the user's network filter, as its network entries do.
     if (resourceErrorSource !== undefined) {
       client.addDetectionProvider(
-        createResourceErrorReportProvider(respectingNetworkFilter(resourceErrorSource)),
+        createResourceErrorReportProvider(
+          respectingNetworkFilter(
+            withActivationReplay(resourceErrorSource, () => resourceErrorSource.activationReplay()),
+          ),
+        ),
       );
     }
     client.addDetectionProvider(createCspViolationReportProvider(cspViolationSource));

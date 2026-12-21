@@ -37,6 +37,30 @@ const el = (tagName: string, props: Record<string, unknown> = {}) => ({
   ...props,
 });
 
+describe('resource error source: activationReplay (for a subscriber that joins after activation)', () => {
+  it('holds the error events the activation replayed, not later ones, and clears on deactivate', () => {
+    const early = {
+      take: () => [{ kind: 'img', url: 'https://x.test/1.png', key: 'k1', at: 11 }],
+    };
+    const added: Listener[] = [];
+    const source = createResourceErrorSource(
+      { addEventListener: (_t, l) => added.push(l), removeEventListener: () => undefined },
+      { now: () => 999, early },
+    );
+    expect(source.activationReplay()).toEqual([]); // not active yet
+    const off = source.onAny(() => undefined);
+    expect(source.activationReplay().map((e) => [e.type, e.url, e.customError])).toEqual([
+      ['error', 'https://x.test/1.png', 'img load failed'],
+    ]);
+    added[0]?.({
+      target: { nodeType: 1, tagName: 'IMG', src: 'https://x.test/live.png' },
+    } as unknown as Event);
+    expect(source.activationReplay()).toHaveLength(1); // a live failure is not part of the activation
+    off();
+    expect(source.activationReplay()).toEqual([]);
+  });
+});
+
 describe('resource error source: failures from before the listener existed', () => {
   it('replays the held snapshots, in order, once, on activation, with their own time and detail', () => {
     const early = {

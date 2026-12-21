@@ -388,6 +388,17 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
   readonly #early: ResourceErrorSourceOptions['early'];
   readonly #seen = new Map<string, number>();
   #counter = 0;
+  /** The `error` events emitted while the source activated (the replay of failures from before `launch()`, and of fonts that had already failed). */
+  #activationEvents: NetworkEvent[] = [];
+  #activating = false;
+
+  /**
+   * What activation replayed. The replay reaches only the subscribers present at that moment; a subscriber that joins later
+   * (a detection provider starts after the capture providers) reads it here, so it misses none of the failures from before launch.
+   */
+  activationReplay(): readonly NetworkEvent[] {
+    return this.#activationEvents;
+  }
 
   /** Font addresses already credited to a failure, and faces already reported (across a stop/start). */
   readonly #claimedFonts = new Set<string>();
@@ -427,17 +438,21 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
 
   protected onActivate(): void {
     this.#env.addEventListener('error', this.#handler, true);
+    this.#activationEvents = [];
+    this.#activating = true;
     for (const failure of this.#early?.take() ?? []) {
       neverThrow(() => this.#report(failure));
     }
     // After the early replay: those carry their own (earlier) times, these are stamped now.
     this.#watchFonts();
+    this.#activating = false;
   }
 
   protected override onDeactivate(): void {
     this.#env.removeEventListener('error', this.#handler, true);
     neverThrow(() => this.#env.fonts?.removeEventListener('loadingerror', this.#fontHandler));
     this.#seen.clear();
+    this.#activationEvents = [];
   }
 
   #anyFaceLoading(): boolean {
@@ -523,19 +538,23 @@ class ResourceErrorSource extends InterceptorBase<Record<NetworkStage, NetworkEv
       type: 'before',
     };
     this.emit('before', base);
-    this.emit('error', {
+    const failed: NetworkEvent = {
       ...base,
       type: 'error',
       ...(status !== undefined ? { status } : {}),
       customError: `${kind} load failed`,
       ...(media !== undefined || font !== undefined ? { custom: { error: media ?? font } } : {}),
-    });
+    };
+    if (this.#activating) this.#activationEvents.push(failed);
+    this.emit('error', failed);
   }
 }
 
 export function createResourceErrorSource(
   env: ResourceErrorEnv,
   options: ResourceErrorSourceOptions = {},
-): Interceptor<Record<NetworkStage, NetworkEvent>> {
+): Interceptor<Record<NetworkStage, NetworkEvent>> & {
+  activationReplay(): readonly NetworkEvent[];
+} {
   return new ResourceErrorSource(env, options);
 }

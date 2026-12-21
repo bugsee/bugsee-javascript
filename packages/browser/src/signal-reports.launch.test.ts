@@ -118,6 +118,29 @@ describe('detected signals as error reports', () => {
     }
   });
 
+  it('resource errors: a failure BEFORE launch finished is reported too, with network capture on', async () => {
+    const img = document.createElement('img');
+    img.setAttribute('src', 'https://cdn.example.com/early.png');
+    document.body.append(img);
+    const pending = start({ detectResourceErrors: true, captureNetwork: true });
+    img.dispatchEvent(new Event('error')); // launch() has begun (its early buffer listens) but not finished
+    const { client, http } = await pending;
+    const sent = await summaries(client, http);
+    img.remove();
+    expect(sent.map((r) => r.summary)).toEqual(['img load failed']);
+  });
+
+  it('resource errors: a URL the network filter drops is not reported', async () => {
+    const { client, http } = await start({ detectResourceErrors: true });
+    client.setNetworkEventFilter(() => null);
+    const img = document.createElement('img');
+    img.setAttribute('src', 'https://cdn.example.com/vetoed.png');
+    document.body.append(img);
+    img.dispatchEvent(new Event('error'));
+    expect(await summaries(client, http)).toHaveLength(0);
+    img.remove();
+  });
+
   it('CSP violations: an enforced violation files a report; a repeat does not', async () => {
     // The source ignores a page-dispatched event (only the browser's own, trusted ones count), and jsdom cannot make one:
     // take the listener the source registered on the document and hand it a trusted-looking event.
