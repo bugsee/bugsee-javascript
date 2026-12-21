@@ -37,10 +37,11 @@ const END_STAGES = ['complete', 'error', 'abort'] as const;
  * request the response headers are already captured on the `complete` event (`custom.headers`); read the
  * backend span id from them so the FE `http.client` span records which server span handled it — completing
  * the FE↔BE link on the frontend side. The header-NAME match is case-insensitive; prefers `traceresponse`,
- * falls back to `Server-Timing`. Cross-origin this active (header-read) path works for `traceresponse` once
- * the backend's ACEH exposes it; `Server-Timing` off `response.headers` is same-origin-only (cross-origin its value
- * is readable only via `PerformanceResourceTiming.serverTiming` + TAO — read by `resource-server-timing.ts`,
- * which `finish` consults when the headers gave nothing). No competitor reads this.
+ * falls back to `Server-Timing`. The value is VERIFIED before it is adopted (#579): with a propagated `traceparent`
+ * its trace id must equal ours (here); with none it is only a CANDIDATE, adopted by `lookupSpan` once Resource
+ * Timing proves a network delivery. `Server-Timing` off `response.headers` is same-origin-only (cross-origin its
+ * value is readable only via `PerformanceResourceTiming.serverTiming` + TAO — read by `resource-server-timing.ts`,
+ * which `finish` consults when the headers gave nothing to verify). No competitor reads this.
  */
 function backendSpanIdFromHeaders(
   headers: Record<string, string> | undefined,
