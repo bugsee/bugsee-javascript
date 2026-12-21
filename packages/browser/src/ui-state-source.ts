@@ -27,7 +27,8 @@ import { describeTarget } from './input-source';
 //
 // LIMITS: only the unprefixed `fullscreenchange` is observed (Safari before 16.4 fires `webkitfullscreenchange`; iPhone
 // Safari has no element fullscreen, only `webkitbeginfullscreen` on a <video>), and Firefox has no picture-in-picture events,
-// so `ui.pip` is Chromium/Safari only.
+// so `ui.pip` is Chromium/Safari only. Chromium's Document Picture-in-Picture (`window.documentPictureInPicture`) fires its
+// own events and is not observed.
 //
 // WAKE LOCK IS DELIBERATELY NOT OBSERVED: a sentinel is only reachable by wrapping
 // `navigator.wakeLock.request`, which patches an app-visible API and sits in the app's call path (and the SDK must never

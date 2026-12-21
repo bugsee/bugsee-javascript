@@ -232,6 +232,8 @@ describe('uiStateSourceFor', () => {
   it('self-skips when the window offers nothing to listen to', () => {
     expect(uiStateSourceFor(undefined, undefined)).toBeUndefined();
     expect(uiStateSourceFor({}, {})).toBeUndefined();
+    // an object that can add but not remove listeners cannot be detached cleanly: not listened to
+    expect(uiStateSourceFor({ addEventListener() {} }, undefined)).toBeUndefined();
   });
 
   it('builds from a window with a screen and shares via the carrier', () => {

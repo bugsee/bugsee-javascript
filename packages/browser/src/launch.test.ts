@@ -971,21 +971,40 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
   });
 
-  it('records print and picture-in-picture state as breadcrumbs through the launch wiring', async () => {
+  it('records print, picture-in-picture, fullscreen and screen state as breadcrumbs, and none during a blackout', async () => {
     const store = memStore();
     const doc = fakeWindow();
-    await launchTracked(
+    const win = fakeWindow();
+    const screenFake = fakeWindow();
+    const screen = Object.assign(screenFake.win, { isExtended: false });
+    Object.defineProperty(win.win, 'screen', { get: () => screen });
+    const client = await launchTracked(
       'tok',
-      baseOptions({ captureStore: store, document: doc.win as unknown as Document }),
-    );
-    doc.emit('enterpictureinpicture', { target: { tagName: 'VIDEO', id: 'player' } });
-    const crumbs = await drain(store, 'breadcrumbs');
-    expect(crumbs?.map((e) => e.data)).toStrictEqual([
-      expect.objectContaining({
-        category: 'ui.pip',
-        data: { state: 'enter', 'view.id': 'player', 'view.tag': 'video' },
+      baseOptions({
+        captureStore: store,
+        document: doc.win as unknown as Document,
+        window: win.win as unknown as Window,
       }),
-    ]);
+    );
+    win.emit('beforeprint', {});
+    const el = { tagName: 'VIDEO', id: 'player' };
+    doc.emit('enterpictureinpicture', { target: el });
+    (doc.win as unknown as { fullscreenElement: unknown }).fullscreenElement = el;
+    doc.emit('fullscreenchange', { target: el });
+    screen.isExtended = true;
+    screenFake.emit('change', {});
+    client.startBlackout();
+    win.emit('afterprint', {});
+    doc.emit('leavepictureinpicture', { target: el });
+    client.endBlackout();
+    const crumbs = await drain(store, 'breadcrumbs');
+    const cats = crumbs?.map((e) => (e.data as { category: string }).category);
+    expect(cats).toEqual(
+      expect.arrayContaining(['ui.print', 'ui.pip', 'ui.fullscreen', 'display.extended']),
+    );
+    expect(cats?.filter((c) => c === 'ui.print')).toHaveLength(1); // the blackout one is dropped
+    expect(cats?.filter((c) => c === 'ui.pip')).toHaveLength(1);
+    expect(JSON.stringify(crumbs)).toContain('"view.id":"player"');
   });
 
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
