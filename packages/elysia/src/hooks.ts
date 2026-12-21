@@ -17,7 +17,7 @@ import {
   type ServerRequestSpan,
 } from '@bugsee/node';
 import { sanitizeUrlPath } from '@bugsee/protocol';
-import { randomId, readCallerOptions } from '@bugsee/util';
+import { ObjectKeys, randomId, readCallerOptions } from '@bugsee/util';
 
 // The Elysia adapter.
 // Elysia is a PEER (structural types only). setupElysia adds three hooks over the shared
@@ -158,6 +158,19 @@ interface RequestState {
   status?: number;
 }
 
+/** Elysia lets `set.status` be a status NAME (it maps it to the number later): the redirect / bodyless ones. */
+const NOT_DOCUMENT_STATUS_NAMES: ReadonlySet<string> = new Set([
+  'Multiple Choices',
+  'Moved Permanently',
+  'Found',
+  'See Other',
+  'Not Modified',
+  'Temporary Redirect',
+  'Permanent Redirect',
+  'No Content',
+  'Reset Content',
+]);
+
 const isResponseLike = (value: unknown): value is Response =>
   typeof (value as { headers?: { get?: unknown } } | null | undefined)?.headers?.get === 'function';
 
@@ -170,12 +183,30 @@ const isResponseLike = (value: unknown): value is Response =>
  */
 function addDocumentPolicy(c: ElysiaContextLike): void {
   const { response } = c;
-  if (!isDocumentStatus(isResponseLike(response) ? response.status : c.set.status)) return;
-  if (isResponseLike(response)) {
-    applyJsProfilingPolicy(response.headers);
-  } else if (c.set.headers !== undefined) {
-    applyJsProfilingPolicyToRecord(c.set.headers);
+  const status = isResponseLike(response) ? response.status : c.set.status;
+  if (
+    !isDocumentStatus(status) ||
+    (typeof status === 'string' && NOT_DOCUMENT_STATUS_NAMES.has(status))
+  ) {
+    return;
   }
+  if (!isResponseLike(response)) {
+    if (c.set.headers !== undefined) applyJsProfilingPolicyToRecord(c.set.headers);
+    return;
+  }
+  // The route may have set its own policy through `set.headers` (merged into the Response only when the Response has
+  // none): carry it over first, so the merge below extends it instead of replacing it.
+  const own =
+    c.set.headers &&
+    ObjectKeys(c.set.headers).find((key) => key.toLowerCase() === 'document-policy');
+  if (own !== undefined && response.headers.get('document-policy') === null) {
+    try {
+      response.headers.set('document-policy', String(c.set.headers?.[own]));
+    } catch {
+      // immutable headers: nothing is added to this response (see above)
+    }
+  }
+  applyJsProfilingPolicy(response.headers);
 }
 
 /** Register the Bugsee Elysia hooks. Call on the instance that owns your routes. */

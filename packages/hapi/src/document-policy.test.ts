@@ -98,4 +98,30 @@ describe('@bugsee/hapi: jsProfilingDocumentPolicy on real hapi', () => {
     );
     expect((await inject('/own-off')).headers['document-policy']).toBe('js-profiling=?0');
   });
+
+  it('covers a page built by an onPreResponse extension registered BEFORE setupHapi, not after it (hapi runs extensions in registration order)', async () => {
+    const make = (setupFirst: boolean) => {
+      const server = Hapi.server();
+      const ext = () =>
+        server.ext('onPreResponse', (request, h) =>
+          (request.response as { isBoom?: boolean }).isBoom
+            ? h.response('<h1>not found</h1>').type('text/html').code(404)
+            : h.continue,
+        );
+      if (setupFirst)
+        setupHapi(
+          server as never,
+          { getClient: () => undefined, jsProfilingDocumentPolicy: true } as never,
+        );
+      ext();
+      if (!setupFirst)
+        setupHapi(
+          server as never,
+          { getClient: () => undefined, jsProfilingDocumentPolicy: true } as never,
+        );
+      return server.inject('/missing');
+    };
+    expect((await make(false)).headers['document-policy']).toBe('js-profiling');
+    expect((await make(true)).headers['document-policy']).toBeUndefined();
+  });
 });

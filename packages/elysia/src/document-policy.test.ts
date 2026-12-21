@@ -45,6 +45,16 @@ function build(options: Record<string, unknown> | undefined, plugin?: (app: Elys
         headers: { location: '/typed', 'content-type': 'text/html' },
       }),
   );
+  app.get('/own-set-response', ({ set }) => {
+    set.headers['document-policy'] = 'force-load-at-top';
+    return new Response('<p>own</p>', { headers: { 'content-type': 'text/html' } });
+  });
+  app.get('/named-redirect', ({ set }) => {
+    set.status = 'Found';
+    set.headers.location = '/typed';
+    set.headers['content-type'] = 'text/html';
+    return '<a>moved</a>';
+  });
   app.get('/boom', () => {
     throw new Error('route failed');
   });
@@ -76,6 +86,9 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy on real elysia', () => {
     for (const path of ['/string', '/json', '/boom', '/missing']) {
       expect((await request(path)).headers.has('document-policy')).toBe(false);
     }
+    const named = await request('/named-redirect');
+    expect(named.status).toBe(302);
+    expect(named.headers.has('document-policy')).toBe(false);
     const redirect = await request('/redirect');
     expect(redirect.status).toBe(302);
     expect(redirect.headers.has('document-policy')).toBe(false);
@@ -84,6 +97,9 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy on real elysia', () => {
   it('appends to the route own Document-Policy (on a Response and in set.headers) and keeps js-profiling=?0', async () => {
     const { request } = build({ jsProfilingDocumentPolicy: true });
     expect((await request('/own-response')).headers.get('document-policy')).toBe(
+      'force-load-at-top, js-profiling',
+    );
+    expect((await request('/own-set-response')).headers.get('document-policy')).toBe(
       'force-load-at-top, js-profiling',
     );
     expect((await request('/own-set')).headers.get('document-policy')).toBe(
