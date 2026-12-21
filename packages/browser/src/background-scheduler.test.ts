@@ -165,6 +165,64 @@ it('with no way to defer at all: runs the callback at once', () => {
   expect(ran).toHaveBeenCalledTimes(1);
 });
 
+describe('createBackgroundScheduler: a postponed background task has a deadline', () => {
+  const fakeTimers = () => {
+    const pending = new Map<number, { cb: () => void; ms: number }>();
+    const cleared: number[] = [];
+    let next = 1;
+    return {
+      pending,
+      cleared,
+      setTimeout: ((cb: () => void, ms: number) => {
+        pending.set(next, { cb, ms });
+        return next++;
+      }) as never,
+      clearTimeout: ((h: number) => {
+        cleared.push(h);
+        pending.delete(h);
+      }) as never,
+    };
+  };
+
+  it('a task the page never lets run is run by its 2 s deadline, once', () => {
+    const t = fakeTimers();
+    let queued: (() => void) | undefined;
+    const s = createBackgroundScheduler({
+      scheduler: {
+        postTask: (cb: () => void) => {
+          queued = cb;
+          return new Promise(() => undefined);
+        },
+      },
+      setTimeout: t.setTimeout,
+      clearTimeout: t.clearTimeout,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(ran).not.toHaveBeenCalled();
+    const timer = [...t.pending.values()][0];
+    expect(timer?.ms).toBe(2000);
+    timer?.cb();
+    expect(ran).toHaveBeenCalledTimes(1);
+    queued?.(); // the starved task finally runs: nothing happens twice
+    expect(ran).toHaveBeenCalledTimes(1);
+  });
+
+  it('a task that runs in time cancels its deadline', () => {
+    const t = fakeTimers();
+    const s = createBackgroundScheduler({
+      scheduler: { postTask: (cb: () => void) => Promise.resolve(cb()) },
+      setTimeout: t.setTimeout,
+      clearTimeout: t.clearTimeout,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(t.cleared).toEqual([1]);
+    expect(t.pending.size).toBe(0);
+  });
+});
+
 describe('createBackgroundScheduler: yield', () => {
   it('uses scheduler.yield when it exists', async () => {
     const y = vi.fn(() => Promise.resolve());

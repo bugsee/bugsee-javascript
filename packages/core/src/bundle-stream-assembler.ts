@@ -89,7 +89,7 @@ interface StreamMember {
   count: number;
 }
 
-/** The main-thread time one slice of reading may take before the page is given its turn (a frame is about 16 ms). */
+/** The elapsed time one slice of reading may take before the page is given its turn (a frame is about 16 ms). */
 const SLICE_MS = 16;
 /** A yield that failed costs nothing: the report goes on without it. */
 const ignoreFailure = (): void => undefined;
@@ -394,7 +394,7 @@ async function buildInto(
     member.count += 1;
     return undefined;
   };
-  // A slice of reading ends after SLICE_MS of main-thread time: then the page gets its turn (when a yield is injected).
+  // A slice of reading ends after SLICE_MS of elapsed time (a coarse proxy for main-thread time): then the page gets its turn (when a yield is injected).
   let sliceStart = context.clock.monotonicNow();
   for await (const entry of { [Symbol.asyncIterator]: () => iterator }) {
     const pending = take(entry, true);

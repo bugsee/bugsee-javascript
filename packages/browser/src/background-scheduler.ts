@@ -20,6 +20,7 @@ export interface BackgroundSchedulerGlobals extends NextTaskGlobals {
     yield?: () => Promise<void>;
   };
   requestIdleCallback?: (callback: () => void, options: { timeout: number }) => unknown;
+  clearTimeout?: (handle: unknown) => void;
   setInterval?: (callback: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   document?: { visibilityState?: string };
@@ -27,6 +28,8 @@ export interface BackgroundSchedulerGlobals extends NextTaskGlobals {
 
 /** How long an idle callback may be postponed by a busy page before it is forced to run. */
 const IDLE_TIMEOUT_MS = 2000;
+/** How long a background task may be postponed before the callback runs anyway (same bound as the idle path). */
+const TASK_DEADLINE_MS = IDLE_TIMEOUT_MS;
 
 export function createBackgroundScheduler(
   globals: BackgroundSchedulerGlobals = globalThis as unknown as BackgroundSchedulerGlobals,
@@ -65,14 +68,23 @@ export function createBackgroundScheduler(
         return;
       }
       let started = false;
+      let deadline: unknown;
       const once = (): void => {
         if (!started) {
           started = true;
+          if (deadline !== undefined) {
+            globals.clearTimeout?.(deadline);
+          }
           callback();
         }
       };
       const sched = globals.scheduler;
       if (typeof sched?.postTask === 'function') {
+        // Background priority has no deadline of its own: a page that never goes quiet would hold the task for good. The callback
+        // is not lost to that, it is bounded the way the idle path is (whichever comes first runs it, once).
+        if (typeof globals.setTimeout === 'function') {
+          deadline = globals.setTimeout(once, TASK_DEADLINE_MS);
+        }
         try {
           sched.postTask(once, { priority: 'background' }).catch(() => {
             // The task never ran (aborted, refused): the idle path takes over. A callback that ran and threw is its owner's to guard.

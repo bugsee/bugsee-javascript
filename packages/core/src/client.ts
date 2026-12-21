@@ -1746,8 +1746,8 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         ...(options.fileEncoders !== undefined ? { fileEncoders: options.fileEncoders } : {}),
         ...(options.streamEncoders !== undefined ? { streamEncoders: options.streamEncoders } : {}),
         ...(options.bundleSink !== undefined ? { sink: options.bundleSink } : {}),
-        // Page-friendly assembly (#519), for everything but a crash: a crash's report is the one the page may not outlive, and
-        // its assembly is never made to wait. The read yields only between entries, and the capture it reads is already frozen.
+        // Page-friendly assembly (#519), for everything but a crash: a crash's report is the one the page may not outlive, so
+        // its OWN assembly is never sliced (it still queues behind a report already assembling). The read yields only between entries, and the capture it reads is already frozen.
         ...(scheduler.yield !== undefined && sent.report.type !== 'crash'
           ? { yieldToMain: yieldOf(scheduler) }
           : {}),

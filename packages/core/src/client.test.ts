@@ -4191,6 +4191,21 @@ describe('createClient — capture-store tick timer', () => {
       expect(tick).not.toHaveBeenCalled();
     });
 
+    it('a tick queued by a PREVIOUS launch is dropped after a relaunch (the new launch queues its own)', async () => {
+      const { store, tick } = tickStore();
+      const sched = backgroundScheduler();
+      const client = createClient({ captureStore: store, scheduler: sched.scheduler });
+      client.launch();
+      sched.calls[0]?.cb();
+      await client.stop();
+      client.launch();
+      sched.posted[0]?.(); // the old launch's tick
+      expect(tick).not.toHaveBeenCalled();
+      sched.calls[1]?.cb();
+      sched.posted[1]?.();
+      expect(tick).toHaveBeenCalledTimes(1);
+    });
+
     it('a deferred tick that throws goes to onError, never out of the queue', () => {
       const { store, tick } = tickStore();
       tick.mockImplementation(() => {
