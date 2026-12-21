@@ -28,6 +28,7 @@ export type BrowserTypes = [
   Browser.LifecycleEventsListener,
   Browser.LifecycleEventType,
   Browser.ReportAttachmentInput,
+  Browser.PropagationTarget,
 ];
 export type NodeTypes = [
   Node.DefaultNetworkSanitizer,
@@ -38,6 +39,7 @@ export type NodeTypes = [
   Node.LifecycleEventsListener,
   Node.LifecycleEventType,
   Node.ReportAttachmentInput,
+  Node.PropagationTarget,
 ];
 export type BunTypes = [
   Bun.DefaultNetworkSanitizer,
@@ -48,6 +50,7 @@ export type BunTypes = [
   Bun.LifecycleEventsListener,
   Bun.LifecycleEventType,
   Bun.ReportAttachmentInput,
+  Bun.PropagationTarget,
 ];
 export type EdgeLightTypes = [
   EdgeLight.DefaultNetworkSanitizer,

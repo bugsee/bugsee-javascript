@@ -41,15 +41,15 @@ export interface UrlPatternLike {
 
 /** A `URLPatternInit`-like dictionary (`{ hostname: '*.example.com', pathname: '/api/*' }`). Needs the platform `URLPattern`. */
 export interface UrlPatternInitLike {
-  readonly protocol?: string | undefined;
-  readonly username?: string | undefined;
-  readonly password?: string | undefined;
-  readonly hostname?: string | undefined;
-  readonly port?: string | undefined;
-  readonly pathname?: string | undefined;
-  readonly search?: string | undefined;
-  readonly hash?: string | undefined;
-  readonly baseURL?: string | undefined;
+  readonly protocol?: string;
+  readonly username?: string;
+  readonly password?: string;
+  readonly hostname?: string;
+  readonly port?: string;
+  readonly pathname?: string;
+  readonly search?: string;
+  readonly hash?: string;
+  readonly baseURL?: string;
 }
 
 /** One `tracePropagationTargets` / `allowlist` entry: string = substring, RegExp = test, URLPattern or init = native pattern match. */
@@ -62,7 +62,7 @@ export interface TraceparentDecoratorOptions {
   origin?: string;
   /** Cross-origin URLs allowed to receive `traceparent` (same-origin always is). string = substring match;
    *  RegExp = test; a `URLPattern` (or its init object, where the platform has `URLPattern`; never polyfilled) =
-   *  native match against the full URL. Without it, `traceparent` is NEVER sent cross-origin. */
+   *  native match against the absolute URL (a protocol-relative `//host/x` request never matches a pattern: use a string or RegExp for those). Without it, `traceparent` is NEVER sent cross-origin. */
   allowlist?: ReadonlyArray<PropagationTarget>;
   /** Resolve a URL (against `base`) to its origin; injectable for tests. Default the global `URL`. */
   resolveOrigin?: (url: string, base: string) => string | undefined;
@@ -171,7 +171,7 @@ const INIT_KEYS = [
   'baseURL',
 ];
 
-/** A dictionary of ONLY `URLPatternInit` members (string, or undefined = absent) with at least one string: a stray key would be ignored by the native
+/** A dictionary of ONLY `URLPatternInit` members (non-empty strings only; an `undefined` or `''` member, e.g. an unset env var, can be a wildcard): a stray key would be ignored by the native
  *  constructor and the pattern would match every URL, so anything else is rejected (fail closed). */
 const isPlainInit = (v: unknown): v is UrlPatternInitLike => {
   if (typeof v !== 'object' || v === null) {
@@ -180,16 +180,46 @@ const isPlainInit = (v: unknown): v is UrlPatternInitLike => {
   const record = v as Record<string, unknown>;
   const keys = ObjectKeys(v);
   return (
-    keys.every(
-      (k) => INIT_KEYS.includes(k) && (record[k] === undefined || typeof record[k] === 'string'),
-    ) && keys.some((k) => record[k] !== undefined)
+    keys.every((k) => INIT_KEYS.includes(k) && typeof record[k] === 'string' && record[k] !== '') &&
+    keys.length > 0
   );
 };
+
+/** A native instance exposes its components. It is rejected when it names NO host, NO scheme and NO path (`hostname`, `protocol` and `pathname` are `*`) and either every
+ *  component is `*` (`new URLPattern()`, `{hostname: undefined}`) or some component is `''` (`{port: ''}`, `{hash: ''}`:
+ *  an unset env var; `''` matches only the default/absent part, so the host stays a wildcard): the trace would go to every
+ *  third party. A stand-in without the getters is not judged. */
+const isMatchEverything = (p: UrlPatternLike): boolean => {
+  const part = (k: string): unknown => (p as unknown as Record<string, unknown>)[k];
+  return (
+    part('hostname') === '*' &&
+    part('protocol') === '*' &&
+    part('pathname') === '*' &&
+    (MATCH_COMPONENTS.every((k) => part(k) === '*') || MATCH_COMPONENTS.some((k) => part(k) === ''))
+  );
+};
+
+const WILDCARD_MESSAGE =
+  'tracePropagationTargets URLPattern would match (nearly) every URL (wildcard host and scheme, e.g. an unset env var); the entry is ignored';
+
+const MATCH_COMPONENTS = [
+  'protocol',
+  'username',
+  'password',
+  'hostname',
+  'port',
+  'pathname',
+  'search',
+  'hash',
+];
+
+const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /** A throwing matcher (a cross-realm or third-party pattern) is simply "no match" (fail closed). */
 function safeTest(pattern: UrlPatternLike, url: string): boolean {
   try {
-    return pattern.test(url) === true;
+    // a pattern without a hostname would match a relative / unparseable string: only an absolute URL can match
+    return ABSOLUTE_URL.test(url) && pattern.test(url) === true;
   } catch {
     return false;
   }
@@ -231,7 +261,11 @@ function compileTargets(
         const pattern = new RegExp(entry.source, entry.flags.replace(/[gy]/g, ''));
         targets.push((url) => pattern.test(url));
       } else if (isUrlPatternLike(entry)) {
-        targets.push((url) => safeTest(entry, url));
+        if (isMatchEverything(entry)) {
+          report(WILDCARD_MESSAGE);
+        } else {
+          targets.push((url) => safeTest(entry, url));
+        }
       } else if (isPlainInit(entry)) {
         const Ctor = (
           globalThis as unknown as { URLPattern?: new (init: unknown) => UrlPatternLike }
@@ -246,6 +280,8 @@ function compileTargets(
           report(
             `tracePropagationTargets URLPattern init is unsupported here (no URLPattern or invalid init); the entry is ignored`,
           );
+        } else if (isMatchEverything(pattern)) {
+          report(WILDCARD_MESSAGE);
         } else {
           const compiled = pattern;
           targets.push((url) => safeTest(compiled, url));
