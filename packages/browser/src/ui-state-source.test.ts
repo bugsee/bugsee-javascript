@@ -14,7 +14,9 @@ function fakeTarget() {
       listeners.set(type, set);
       opts.set(type, o);
     },
-    removeEventListener(type: string, l: (event: Event) => void) {
+    removeEventListener(type: string, l: (event: Event) => void, o?: unknown) {
+      // a capture listener is only removed by a capture removal (as in a real browser)
+      if (opts.get(type) === true && o !== true) return;
       listeners.get(type)?.delete(l);
     },
     emit(type: string, event: unknown = {}) {
@@ -49,6 +51,7 @@ describe('ui state source', () => {
     const { win, seen } = setup();
     win.emit('beforeprint');
     win.emit('afterprint');
+    expect(seen.every((c) => c.type === 'user' && c.level === 'info')).toBe(true);
     expect(seen.map((c) => [c.category, c.data, c.message])).toEqual([
       ['ui.print', { phase: 'before' }, 'Print dialog opened'],
       ['ui.print', { phase: 'after' }, 'Print dialog closed'],
@@ -58,6 +61,7 @@ describe('ui state source', () => {
   it('records picture-in-picture with a described target, in the capture phase', () => {
     const { doc, seen } = setup();
     expect(doc.opt('enterpictureinpicture')).toBe(true);
+    expect(doc.opt('leavepictureinpicture')).toBe(true);
     doc.emit('enterpictureinpicture', { target: video() });
     doc.emit('leavepictureinpicture', { target: video() });
     expect(seen.map((c) => c.message)).toEqual([
@@ -65,10 +69,33 @@ describe('ui state source', () => {
       'Left picture-in-picture',
     ]);
     expect(seen[0]).toMatchObject({
+      type: 'user',
+      level: 'info',
       category: 'ui.pip',
       data: { state: 'enter', 'view.id': 'player', 'view.class': 'hero', 'view.tag': 'video' },
     });
     expect(seen[1]?.data).toMatchObject({ state: 'leave' });
+  });
+
+  it('records fullscreen enter/exit with the element, from the document state', () => {
+    const { doc, seen } = setup();
+    const d = doc as unknown as { fullscreenElement: unknown };
+    d.fullscreenElement = video();
+    doc.emit('fullscreenchange', { target: video() });
+    d.fullscreenElement = null;
+    doc.emit('fullscreenchange', { target: video() });
+    expect(doc.opt('fullscreenchange')).toBe(true);
+    expect(seen.map((c) => [c.category, c.message, (c.data as { state: string }).state])).toEqual([
+      ['ui.fullscreen', 'Entered fullscreen', 'enter'],
+      ['ui.fullscreen', 'Left fullscreen', 'exit'],
+    ]);
+    expect(seen[0]?.data).toMatchObject({ 'view.id': 'player', 'view.tag': 'video' });
+  });
+
+  it('drops a masked fullscreen element', () => {
+    const { doc, seen } = setup();
+    doc.emit('fullscreenchange', { target: video({ closest: () => ({}) }) });
+    expect(seen).toEqual([]);
   });
 
   it('drops a masked picture-in-picture target entirely', () => {
@@ -99,6 +126,7 @@ describe('ui state source', () => {
     screen.emit('change'); // same value again
     screen.isExtended = false;
     screen.emit('change');
+    expect(seen.every((c) => c.type === 'system' && c.level === 'info')).toBe(true);
     expect(seen.map((c) => [c.category, c.data, c.message])).toEqual([
       ['display.extended', { isExtended: true }, 'Multiple displays in use'],
       ['display.extended', { isExtended: false }, 'Single display in use'],
@@ -146,11 +174,19 @@ describe('ui state source', () => {
   it('detaches every listener when the last subscriber leaves', () => {
     const { win, doc, screen, off } = setup(false);
     expect(win.count('beforeprint') + win.count('afterprint')).toBe(2);
-    expect(doc.count('enterpictureinpicture') + doc.count('leavepictureinpicture')).toBe(2);
+    expect(
+      doc.count('enterpictureinpicture') +
+        doc.count('leavepictureinpicture') +
+        doc.count('fullscreenchange'),
+    ).toBe(3);
     expect(screen.count('change')).toBe(1);
     off();
     expect(win.count('beforeprint') + win.count('afterprint')).toBe(0);
-    expect(doc.count('enterpictureinpicture') + doc.count('leavepictureinpicture')).toBe(0);
+    expect(
+      doc.count('enterpictureinpicture') +
+        doc.count('leavepictureinpicture') +
+        doc.count('fullscreenchange'),
+    ).toBe(0);
     expect(screen.count('change')).toBe(0);
   });
 
@@ -198,7 +234,7 @@ describe('uiStateSourceFor', () => {
     expect(onError).toHaveBeenCalledOnce();
   });
 
-  it('reports a throwing screen read and self-skips', () => {
+  it('reports a throwing screen read and still builds from the other surfaces', () => {
     const win = fakeTarget();
     Object.defineProperty(win, 'screen', {
       get() {
@@ -206,8 +242,11 @@ describe('uiStateSourceFor', () => {
       },
     });
     const onError = vi.fn();
-    expect(uiStateSourceFor(win, undefined, {}, onError)).toBeUndefined();
+    const source = uiStateSourceFor(win, undefined, {}, onError);
+    expect(source).toBeDefined();
     expect(onError).toHaveBeenCalledOnce();
+    source?.on('breadcrumb', () => {});
+    expect(win.count('beforeprint')).toBe(1);
   });
 });
 
@@ -223,6 +262,19 @@ describe('createUiStateProvider', () => {
     expect(sink).toHaveBeenCalledTimes(1);
     expect(sink.mock.calls[0]?.[0]).toMatchObject({ category: 'ui.print' });
     provider.stop();
+    win.emit('afterprint');
+    expect(sink).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops crumbs during a blackout', () => {
+    const { win, source } = setup();
+    const sink = vi.fn();
+    let active = true;
+    const provider = createUiStateProvider(source, sink, { isActive: () => active } as never);
+    provider.start({} as OptionsContainer);
+    win.emit('beforeprint');
+    expect(sink).not.toHaveBeenCalled();
+    active = false;
     win.emit('afterprint');
     expect(sink).toHaveBeenCalledTimes(1);
   });

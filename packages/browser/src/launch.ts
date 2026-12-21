@@ -1803,13 +1803,17 @@ async function buildLaunch(
       );
     }
 
-    // Print / picture-in-picture / multi-monitor state as breadcrumbs (fullscreen is already `display_mode_changed`).
+    // Print / picture-in-picture / fullscreen-element / multi-monitor state as breadcrumbs (dropped during a blackout).
     const uiStateSource = uiStateSourceFor(win, domDocument, carrier, options.onError);
     if (uiStateSource !== undefined) {
       client.addCaptureProvider(
-        createUiStateProvider(uiStateSource, (crumb) => {
-          client.addBreadcrumb(crumb);
-        }),
+        createUiStateProvider(
+          uiStateSource,
+          (crumb) => {
+            client.addBreadcrumb(crumb);
+          },
+          blackout,
+        ),
       );
     }
 

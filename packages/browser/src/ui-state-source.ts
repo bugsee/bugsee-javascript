@@ -1,4 +1,5 @@
 import {
+  type BlackoutGate,
   type BreadcrumbInput,
   type CaptureProvider,
   CaptureProviderBase,
@@ -17,11 +18,14 @@ import { describeTarget } from './input-source';
 //
 //  - `beforeprint` / `afterprint` (on the window)      -> `ui.print`   { phase: 'before' | 'after' }
 //  - `enterpictureinpicture` / `leavepictureinpicture` -> `ui.pip`     { state: 'enter' | 'leave', view.* }
-//    (document, capture phase: the event fires on the <video> and does not bubble to the window)
+//    (document, capture phase: the event fires on the <video>, so a document-level capture listener sees it first)
 //  - `screen` `change` + `screen.isExtended` (Chromium) -> `display.extended` { isExtended } (only on a change of the value)
 //
-// ALREADY COVERED ELSEWHERE, so not repeated here: fullscreen is `display_mode_changed` (`(display-mode: fullscreen)`, the
-// UiTracker `displayMode` stage). WAKE LOCK IS DELIBERATELY NOT OBSERVED: a sentinel is only reachable by wrapping
+//  - `fullscreenchange` (document, capture)           -> `ui.fullscreen` { state: 'enter' | 'exit', view.* }
+//    (the Fullscreen API is independent of the manifest display mode behind `display_mode_changed`, so an element going
+//    fullscreen is recorded here with the element; the state is read from the event's document, never guessed)
+//
+// WAKE LOCK IS DELIBERATELY NOT OBSERVED: a sentinel is only reachable by wrapping
 // `navigator.wakeLock.request`, which patches an app-visible API and sits in the app's call path (and the SDK must never
 // request a lock itself); there is no non-invasive way to see the app's sentinels.
 //
@@ -83,23 +87,39 @@ class UiStateSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInput }>
     );
   }
 
-  #pip(state: 'enter' | 'leave'): (event: Event) => void {
-    return this.#guard((event) => {
-      const desc = describeTarget(event.target, this.#mask);
-      if (desc.masked === true) return; // a masked element's participation is withheld
-      const data: Record<string, unknown> = { state };
-      if (desc.id !== undefined) data['view.id'] = desc.id;
-      if (desc.class !== undefined) data['view.class'] = desc.class;
-      if (desc.tag !== undefined) data['view.tag'] = desc.tag;
-      this.emit('breadcrumb', {
-        type: 'user',
-        category: 'ui.pip',
-        level: 'info',
-        message: state === 'enter' ? 'Entered picture-in-picture' : 'Left picture-in-picture',
-        data,
-      });
-    });
+  /** One element-bearing crumb: the target through `describeTarget`; a masked element drops the crumb entirely. */
+  #elementCrumb(event: Event, category: string, state: string, message: string): void {
+    const desc = describeTarget(event.target, this.#mask);
+    if (desc.masked === true) return; // a masked element's participation is withheld
+    const data: Record<string, unknown> = { state };
+    if (desc.id !== undefined) data['view.id'] = desc.id;
+    if (desc.class !== undefined) data['view.class'] = desc.class;
+    if (desc.tag !== undefined) data['view.tag'] = desc.tag;
+    this.emit('breadcrumb', { type: 'user', category, level: 'info', message, data });
   }
+
+  #pip(state: 'enter' | 'leave'): (event: Event) => void {
+    return this.#guard((event) =>
+      this.#elementCrumb(
+        event,
+        'ui.pip',
+        state,
+        state === 'enter' ? 'Entered picture-in-picture' : 'Left picture-in-picture',
+      ),
+    );
+  }
+
+  readonly #onFullscreen = this.#guard((event) => {
+    // `fullscreenElement` on the event's own document: set while in fullscreen, null after leaving
+    const doc = this.#env.document as { fullscreenElement?: unknown } | undefined;
+    const entered = doc?.fullscreenElement != null;
+    this.#elementCrumb(
+      event,
+      'ui.fullscreen',
+      entered ? 'enter' : 'exit',
+      entered ? 'Entered fullscreen' : 'Left fullscreen',
+    );
+  });
 
   #readExtended(): boolean | undefined {
     const value = hostRead(() => this.#env.screen?.isExtended);
@@ -129,6 +149,7 @@ class UiStateSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInput }>
     win?.addEventListener('afterprint', this.#onAfterPrint);
     doc?.addEventListener('enterpictureinpicture', this.#onEnterPip, true);
     doc?.addEventListener('leavepictureinpicture', this.#onLeavePip, true);
+    doc?.addEventListener('fullscreenchange', this.#onFullscreen, true);
     this.#extended = this.#readExtended(); // the baseline is silent: only a change is a breadcrumb
     if (this.#extended !== undefined) screen?.addEventListener('change', this.#onScreen);
   }
@@ -139,6 +160,7 @@ class UiStateSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInput }>
     win?.removeEventListener('afterprint', this.#onAfterPrint);
     doc?.removeEventListener('enterpictureinpicture', this.#onEnterPip, true);
     doc?.removeEventListener('leavepictureinpicture', this.#onLeavePip, true);
+    doc?.removeEventListener('fullscreenchange', this.#onFullscreen, true);
     screen?.removeEventListener('change', this.#onScreen);
   }
 }
@@ -163,7 +185,7 @@ export function uiStateSourceFor(
   onError?: (error: unknown) => void,
 ): (Interceptor<{ breadcrumb: BreadcrumbInput }> & UiStateSource) | undefined {
   try {
-    const screen = (win as { screen?: unknown } | undefined)?.screen;
+    const screen = hostRead(() => (win as { screen?: unknown } | undefined)?.screen, onError);
     const env: UiStateEnv = {
       ...(listenable(win) ? { window: win } : {}),
       ...(listenable(doc) ? { document: doc } : {}),
@@ -185,16 +207,25 @@ class UiStateProvider extends CaptureProviderBase {
   readonly controllingOption = BugseeOption.CaptureBreadcrumbs;
   readonly #source: UiStateSource;
   readonly #sink: (breadcrumb: BreadcrumbInput) => void;
+  readonly #blackout: BlackoutGate | undefined;
   #off: (() => void) | null = null;
 
-  constructor(source: UiStateSource, sink: (breadcrumb: BreadcrumbInput) => void) {
+  constructor(
+    source: UiStateSource,
+    sink: (breadcrumb: BreadcrumbInput) => void,
+    blackout?: BlackoutGate,
+  ) {
     super();
     this.#source = source;
     this.#sink = sink;
+    this.#blackout = blackout;
   }
 
   protected onStart(): void {
-    this.#off = this.#source.on('breadcrumb', (crumb) => this.#sink(crumb));
+    this.#off = this.#source.on('breadcrumb', (crumb) => {
+      // Blackout: these name the element the user was on, so they are visual capture like the `ui.*` crumbs
+      if (this.#blackout?.isActive() !== true) this.#sink(crumb);
+    });
   }
 
   protected override onStop(): void {
@@ -206,6 +237,7 @@ class UiStateProvider extends CaptureProviderBase {
 export function createUiStateProvider(
   source: UiStateSource,
   sink: (breadcrumb: BreadcrumbInput) => void,
+  blackout?: BlackoutGate,
 ): CaptureProvider {
-  return new UiStateProvider(source, sink);
+  return new UiStateProvider(source, sink, blackout);
 }
