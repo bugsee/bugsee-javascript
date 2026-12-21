@@ -83,17 +83,18 @@ const LIST_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
   'Access-Control-Expose-Headers',
 ]);
 
-/** `value` preceded by whatever the app already set under `name` (emitted as separate header lines). */
+/** `value` added to whatever the app already set under `name`: a string/number becomes ONE joined comma-list
+ * string (so `res.getHeader()` keeps returning a string, as without the SDK), an array stays an array. */
 const withExisting = (res: ServerResponseLike, name: string, value: string): string | string[] => {
   const existing = res.getHeader?.(name);
   if (typeof existing === 'string' && existing !== '') {
-    return [existing, value];
+    return `${existing}, ${value}`;
   }
   if (ArrayIsArray(existing) && existing.length > 0) {
     return [...existing.map(String), value];
   }
   if (typeof existing === 'number') {
-    return [String(existing), value];
+    return `${existing}, ${value}`;
   }
   return value;
 };

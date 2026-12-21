@@ -201,7 +201,7 @@ The backend (`@bugsee/node` server-instrument + the http/native serve wraps) cur
 - **`Timing-Allow-Origin`** (so `Server-Timing` is exposed to `PerformanceResourceTiming.serverTiming`
   cross-origin) — value from a configured allowlist or `*`.
 - **`Access-Control-Expose-Headers: traceresponse`** (so the FE can `response.headers.get('traceresponse')`).
-Same write sites as X4 (node:http `setHeader` at open; native-serve append/set). Default off (these only
+Same write sites as X4 (node:http: written with the response head since #573; native-serve append/set). Default off (these only
 matter once a cross-origin FE consumes them); on when the FE return-path is in use. Test-first + the same
 mutator/review discipline.
 
@@ -209,7 +209,7 @@ mutator/review discipline.
 > string | readonly string[]` (emits `Timing-Allow-Origin` alongside `Server-Timing`, list-joined) and
 > `exposeTraceresponse?: boolean` (appends `traceresponse` to `Access-Control-Expose-Headers`). Each is gated
 > on its trace header being on (only expose what we emit). The native-fetch path APPENDS the CORS list headers
-> (coexist with the app's own); node:http sets at open. Flows through all three launches via the existing
+> (coexist with the app's own); node:http writes with the head (#573). Flows through all three launches via the existing
 > `traceResponse` forwarding (no launch change). Mutation-verified; node 100%/98.6%, repo green.
 
 ---

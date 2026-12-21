@@ -267,10 +267,10 @@ describe('createHttpServerInterceptor', () => {
       server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
       ic.uninstall();
       const ours = `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`;
-      expect(written['Server-Timing']).toEqual([
-        ...(Array.isArray(existing) ? existing : [String(existing)]),
-        ours,
-      ]);
+      // a string/number becomes ONE joined comma-list string (getHeader keeps returning a string); an array stays an array
+      expect(written['Server-Timing']).toEqual(
+        Array.isArray(existing) ? [...existing, ours] : `${existing}, ${ours}`,
+      );
     }
   });
 
@@ -316,8 +316,8 @@ describe('createHttpServerInterceptor', () => {
     expect(written['Server-Timing']).toBe(
       `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`,
     );
-    expect(written['Timing-Allow-Origin']).toEqual(['https://b.test', 'https://a.test']);
-    expect(written['Access-Control-Expose-Headers']).toEqual(['x-app', 'traceresponse']);
+    expect(written['Timing-Allow-Origin']).toBe('https://b.test, https://a.test');
+    expect(written['Access-Control-Expose-Headers']).toBe('x-app, traceresponse');
     // the singleton the app already set is kept (never replaced, never turned into a duplicate list)
     expect(written).not.toHaveProperty('traceresponse');
   });
