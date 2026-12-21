@@ -439,6 +439,9 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       [...ids].map((deadId) =>
         liveness
           .recoverIfDead(instanceLockName(appToken, deadId), async () => {
+            // A pass that outlived its launch (the default-database pass is only bounded by a deadline) must not start uploads after
+            // `release()`: the launch has stopped and drained.
+            if (released) return;
             // The sibling's markers, read ONCE and shared by both legs. Built only when the launch has a
             // marker leg at all — with none, the queue is the only path and there is nothing to dedup.
             let markers: ReportMarkerStore | undefined;

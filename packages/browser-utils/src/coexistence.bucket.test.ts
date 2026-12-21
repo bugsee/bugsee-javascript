@@ -1076,6 +1076,31 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('a default-database pass that outlives its launch starts no upload after release()', async () => {
+    const legacy = new IDBFactory();
+    const seed = bundleStore(legacy);
+    await seed.put('olddead/b1', serializeBundle(aBundle('too late')));
+    seed.close?.();
+    // the default bundle database answers 100 ms late: past the (immediate) deadline, and past the release below
+    vi.stubGlobal('indexedDB', delayOpen(legacy, coexistenceDatabaseName(TOK), 100));
+    try {
+      const pipeline = okPipeline();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: pipeline }); // returns at the deadline
+      coex.release();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(pipeline.enqueue).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
