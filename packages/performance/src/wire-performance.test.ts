@@ -782,10 +782,10 @@ describe('wirePerformance', () => {
     expect(pagehide.length).toBeGreaterThan(0);
     wired?.stop();
     expect(disconnected).toEqual(['longtask']);
-    expect(hide).toHaveLength(0);
-    expect(pagehide).toHaveLength(0);
     for (const l of [...hide, ...pagehide]) l(); // a hide after stop(): only still-registered listeners hear it
     expect(serializeTransaction(txn).endTimestampMs).toBeUndefined();
+    expect(hide).toHaveLength(0);
+    expect(pagehide).toHaveLength(0);
   });
 
   it('stop() tears down the uploader interval and unsubscribes http spans', () => {
