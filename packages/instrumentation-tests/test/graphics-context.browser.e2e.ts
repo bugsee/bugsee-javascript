@@ -65,7 +65,6 @@ describe.each(ENGINES)('WebGL context loss - real $name', (engine) => {
     assertNoContractViolations(collector);
   });
 
-  // A headless engine on a GPU-less CI VM may expose no WebGL at all; there is then nothing to lose (the scenario says so).
   it('records one loss and one restore, naming the canvas and nothing else', (ctx) => {
     // Only headless Firefox on a GPU-less CI VM may lack WebGL; Chromium and WebKit have (software) WebGL, so there a
     // missing one is a failure, never a skip.

@@ -36,8 +36,8 @@ async function main(): Promise<void> {
   const gl = canvas.getContext('webgl');
   const lose = gl?.getExtension('WEBGL_lose_context');
   if (gl === null || gl === undefined || lose === null || lose === undefined) {
-    // This engine has no WebGL here (headless Firefox on a CI VM without a GPU; the test only tolerates it there): nothing to lose. Tell the test, and still
-    // file a report so the run completes.
+    // This engine has no WebGL here (headless Firefox on a CI VM without a GPU; the test tolerates that only there): there
+    // is nothing to lose. Tell the test, and still file a report so the run completes.
     bridge.noWebgl = true;
     await client.logException(new Error('E2E no WebGL in this browser'));
     await client.flush();
