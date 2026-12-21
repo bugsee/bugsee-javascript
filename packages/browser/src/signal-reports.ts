@@ -29,7 +29,9 @@ import type { BrowserReportDetail, BrowserReportSource } from './reporting-obser
 // new one is a backend change), the signal named by the exception `domain` + a synthetic grouping frame + attributes.
 //
 // VOLUME. A per-session de-duplication set keyed by the signal's identity (urls templated, so a list of broken images is
-// one issue), a per-signal rate limiter as a backstop behind it, and the client's own flood control behind that: a report the client DROPPED is held for a
+// one issue), a per-signal rate limiter as a backstop behind it. The client's `limitDetectedReports` flood control does NOT cover these (it limits only
+// the `uncaught` / `unhandledrejection` / `http-error` mechanisms, and a new mechanism is a backend contract change), so these two
+// limits are the whole budget (at most 10 per minute and 200 per session, per signal). A report the client DROPPED (a full queue) is held for a
 // minute before the same signal is submitted again, and does not spend a limiter slot.
 //
 // NOT YET: late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as a crash when it was

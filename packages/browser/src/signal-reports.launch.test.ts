@@ -130,6 +130,18 @@ describe('detected signals as error reports', () => {
     expect(sent.map((r) => r.summary)).toEqual(['img load failed']);
   });
 
+  it('resource errors: a failure before launch finished is reported with network capture OFF too', async () => {
+    const img = document.createElement('img');
+    img.setAttribute('src', 'https://cdn.example.com/early2.png');
+    document.body.append(img);
+    const pending = start({ detectResourceErrors: true, captureNetwork: false });
+    img.dispatchEvent(new Event('error'));
+    const { client, http } = await pending;
+    const sent = await summaries(client, http);
+    img.remove();
+    expect(sent.map((r) => r.summary)).toEqual(['img load failed']);
+  });
+
   it('resource errors: a URL the network filter drops is not reported', async () => {
     const { client, http } = await start({ detectResourceErrors: true });
     client.setNetworkEventFilter(() => null);

@@ -937,7 +937,9 @@ export async function launchCore(
   const early = options.detectCrashes === false ? undefined : startEarlyErrorBuffer(options);
   // Same reason for element load failures (#492), which the window `error` buffer cannot hold (they do not bubble).
   const earlyResources =
-    options.captureNetwork === false ? undefined : startEarlyResourceBuffer(options);
+    options.captureNetwork === false && options.detectResourceErrors !== true
+      ? undefined
+      : startEarlyResourceBuffer(options);
   // The default transport is this launch's own (round 22), and it is built HERE, before the first await (round 23): its check of the
   // page having left is decided when it is built, from the realm's document, and a page that has begun to leave answers that document's
   // `defaultView === null` (the check is then off for good). Built after the wait below or the device id's IndexedDB open, a page that

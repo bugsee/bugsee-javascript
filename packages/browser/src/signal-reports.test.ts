@@ -192,6 +192,28 @@ describe('createSignalReportProvider (the generic hook)', () => {
     expect(report).toHaveBeenCalledTimes(4);
   });
 
+  it('a renewed hold moves to the END of the eviction order', () => {
+    const t = { now: 0 };
+    const { source, spec: s } = spec({
+      clock: clockAt(t),
+      maxKeys: 4,
+      rateLimit: { limit: 100, windowMs: 1000 },
+    });
+    const report = run(createSignalReportProvider(s), false);
+    source.emit('s', 'a'); // held until 60 000
+    t.now = 1000;
+    source.emit('s', 'b');
+    source.emit('s', 'c');
+    t.now = 60_500;
+    source.emit('s', 'a'); // hold over: dropped again, renewed (now the newest hold)
+    expect(report).toHaveBeenCalledTimes(4);
+    source.emit('s', 'd'); // holds: b, c, a, d (full)
+    source.emit('s', 'e'); // the oldest hold goes: b, not the renewed a
+    expect(report).toHaveBeenCalledTimes(6);
+    source.emit('s', 'a');
+    expect(report).toHaveBeenCalledTimes(6); // still held
+  });
+
   it('stop() unsubscribes and forgets the keys; a throwing describe never escapes the source', () => {
     const { source, spec: s } = spec();
     const provider = createSignalReportProvider(s);
