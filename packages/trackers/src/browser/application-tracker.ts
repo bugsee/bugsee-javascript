@@ -13,7 +13,7 @@ import { hostRead } from './host-read';
 // `current()` answers at once, with no wait for an event. Stopping therefore loses nothing a later subscriber needs.
 //
 // SINGLETON PER KEY. `applicationTrackerFor` returns one instance per KEY OBJECT: the document when one is given
-// (it owns visibility/freeze/resume), else the window (pagehide), else a shared module key for an env with neither.
+// (it owns visibility/freeze/resume), else the window (pagehide/pageshow), else a shared module key for an env with neither.
 // LATEST request wins (see `rebind`): a defined onError replaces the reporter; while idle the window/document are
 // re-bound, while active the binding is kept and a differing window/document (only a target the request supplies counts) is reported once.
 //
@@ -26,6 +26,8 @@ export type ApplicationState = 'foreground' | 'background';
 export interface ApplicationEvents {
   /** `pagehide`; `persisted` is true when the page enters the bfcache rather than unloading. */
   pagehide: { persisted: boolean };
+  /** `pageshow`; `persisted` is true when the page was restored from the bfcache (false on a plain load, which also fires it). */
+  pageshow: { persisted: boolean };
   /** `visibilitychange`, reduced to whether the document is now visible. */
   visibility: { visible: boolean };
   /** The aggregated app state; emitted when a visibility change CHANGES it (de-duplicated). */
@@ -90,6 +92,17 @@ export class ApplicationTracker extends InterceptorBase<ApplicationEvents> {
       for (const type of ['freeze', 'resume'] as const) {
         this.#listen(doc, type, () => this.#guard(() => this.emit(type, undefined)));
       }
+    } catch (error) {
+      this.#onError(error);
+    }
+    // Its OWN guard, and LAST: neither a window that refuses `pageshow` nor a document that refuses `freeze`/`resume`
+    // (both optional signals) may cost the other, or the pagehide / visibility signals above.
+    try {
+      this.#listen(win, 'pageshow', (e) =>
+        this.#guard(() =>
+          this.emit('pageshow', { persisted: (e as { persisted?: boolean }).persisted === true }),
+        ),
+      );
     } catch (error) {
       this.#onError(error);
     }

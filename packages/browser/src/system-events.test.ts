@@ -20,6 +20,8 @@ const EXPECTED_EVENTS: readonly string[] = [
   EventName.APPLICATION_DID_ENTER_BACKGROUND,
   EventName.FREEZE,
   EventName.RESUME,
+  EventName.PAGE_RESTORED,
+  EventName.PAGE_DISCARDED,
   EventName.ORIENTATION_CHANGED,
   EventName.DARK_MODE_CHANGED,
   EventName.DISPLAY_MODE_CHANGED,
@@ -432,6 +434,177 @@ describe('createBrowserSystemEventsSource: dark mode, freeze and resume', () => 
     doc.emit('freeze', {});
     doc.emit('resume', {});
     expect(events.map((e) => e.name)).toEqual(['process_started', 'freeze', 'resume']);
+  });
+});
+
+describe('createBrowserSystemEventsSource: page_restored and page_discarded', () => {
+  const RAW_TREE = {
+    src: 'https://secret.example/a?t=1',
+    url: 'https://secret.example/a?t=1',
+    id: 'i',
+    name: 'n',
+    reasons: [{ reason: 'unload-listener' }],
+    children: [{ src: 'https://x.example/f', url: 'https://x.example/f', reasons: [] }],
+  };
+  const SANITIZED = {
+    reasons: ['unload-listener'],
+    children: [{ reasons: [] }],
+  };
+  /** An env whose window answers `performance.getEntriesByType('navigation')` with `entries`. */
+  function envWith(opts: { entries?: unknown[] | (() => never); wasDiscarded?: boolean } = {}) {
+    const f = fakeEnv();
+    const perf = {
+      getEntriesByType: (type: string) => {
+        if (type !== 'navigation') return [];
+        if (typeof opts.entries === 'function') return opts.entries();
+        return opts.entries ?? [];
+      },
+    };
+    Object.assign(f.env.window as object, { performance: perf });
+    if (opts.wasDiscarded !== undefined) {
+      Object.defineProperty(f.env.document, 'wasDiscarded', { value: opts.wasDiscarded });
+    }
+    return f;
+  }
+  const names = (events: SystemEvent[]) => events.map((e) => e.name);
+
+  it('a bfcache restore (pageshow persisted=true) is page_restored {persisted: true}, with NO reasons even when the entry still carries a refused restore', () => {
+    const { env, win } = envWith({
+      entries: [{ type: 'back_forward', notRestoredReasons: RAW_TREE }],
+    });
+    const { events } = activate(env);
+    win.emit('pageshow', { persisted: true });
+    expect(events).toHaveLength(3); // process_started, the launch-time refused restore, the live restore
+    expect(events[2]).toStrictEqual({ name: 'page_restored', params: { persisted: true } });
+    const live = envWith({ entries: [{ type: 'back_forward', notRestoredReasons: null }] });
+    const only = activate(live.env);
+    live.win.emit('pageshow', { persisted: true });
+    expect(only.events).toStrictEqual([
+      { name: 'process_started' },
+      { name: 'page_restored', params: { persisted: true } },
+    ]);
+  });
+
+  it('a plain load (pageshow persisted=false, navigate entry) emits nothing', () => {
+    const { env, win } = envWith({ entries: [{ type: 'navigate', notRestoredReasons: RAW_TREE }] });
+    const { events } = activate(env);
+    win.emit('pageshow', { persisted: false });
+    expect(names(events)).toEqual(['process_started']);
+  });
+
+  it('a back/forward navigation the cache refused reports the SANITIZED reasons at launch (no addresses)', () => {
+    const { env } = envWith({ entries: [{ type: 'back_forward', notRestoredReasons: RAW_TREE }] });
+    const { events } = activate(env);
+    expect(events[1]).toEqual({
+      name: 'page_restored',
+      params: { persisted: false, notRestoredReasons: SANITIZED },
+    });
+    expect(JSON.stringify(events)).not.toContain('example');
+  });
+
+  it('a refused restore is reported ONCE per activation: the launch read and a later persisted=false pageshow dedupe', () => {
+    const { env, win } = envWith({
+      entries: [{ type: 'back_forward', notRestoredReasons: RAW_TREE }],
+    });
+    const { events } = activate(env);
+    win.emit('pageshow', { persisted: false });
+    expect(names(events).filter((n) => n === 'page_restored')).toHaveLength(1);
+  });
+
+  it("a launch BEFORE the page's own pageshow still reports a refused restore from that pageshow", () => {
+    const f = envWith({ entries: [] });
+    const { events } = activate(f.env);
+    expect(names(events)).toEqual(['process_started']);
+    // the entry becomes readable (navigation timing settles) by the time pageshow fires
+    (
+      f.env.window as unknown as { performance: { getEntriesByType: unknown } }
+    ).performance.getEntriesByType = () => [{ type: 'back_forward', notRestoredReasons: RAW_TREE }];
+    f.win.emit('pageshow', { persisted: false });
+    expect(events[1]).toEqual({
+      name: 'page_restored',
+      params: { persisted: false, notRestoredReasons: SANITIZED },
+    });
+  });
+
+  it.each([
+    ['no performance', undefined],
+    ['no getEntriesByType', {}],
+  ])('degrades silently with %s', (_label, perf) => {
+    const f = fakeEnv();
+    Object.assign(f.env.window as object, { performance: perf });
+    const { events } = activate(f.env);
+    f.win.emit('pageshow', { persisted: false });
+    expect(names(events)).toEqual(['process_started']);
+  });
+
+  it('a back/forward entry without notRestoredReasons (non-Chromium / restored) or with a non-object value emits nothing', () => {
+    for (const reasons of [undefined, null, 'x']) {
+      const { env } = envWith({ entries: [{ type: 'back_forward', notRestoredReasons: reasons }] });
+      expect(names(activate(env).events)).toEqual(['process_started']);
+    }
+  });
+
+  it('a throwing performance read is reported and costs only that event', () => {
+    const onError = vi.fn();
+    const { env, win } = envWith({
+      entries: () => {
+        throw new Error('hostile');
+      },
+    });
+    const { events } = activate({ ...env, onError });
+    win.emit('pageshow', { persisted: true });
+    expect(onError).toHaveBeenCalled();
+    expect(names(events)).toEqual(['process_started', 'page_restored']);
+  });
+
+  it('document.wasDiscarded === true at launch is ONE page_discarded (right after process_started)', () => {
+    const { env } = envWith({ wasDiscarded: true });
+    const { events } = activate(env);
+    expect(events).toEqual([{ name: 'process_started' }, { name: 'page_discarded' }]);
+  });
+
+  it.each([false, undefined])('wasDiscarded %s emits nothing', (wasDiscarded) => {
+    const { env } = envWith(wasDiscarded === undefined ? {} : { wasDiscarded });
+    expect(names(activate(env).events)).toEqual(['process_started']);
+  });
+
+  it('a throwing wasDiscarded getter is reported, never thrown', () => {
+    const onError = vi.fn();
+    const { env } = envWith();
+    Object.defineProperty(env.document, 'wasDiscarded', {
+      get() {
+        throw new Error('blocked');
+      },
+    });
+    expect(() => activate({ ...env, onError })).not.toThrow();
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it('a re-activation (a new session on the same page) reports the refused restore and the discard again', () => {
+    const { env } = envWith({
+      entries: [{ type: 'back_forward', notRestoredReasons: RAW_TREE }],
+      wasDiscarded: true,
+    });
+    const source = createBrowserSystemEventsSource(env);
+    const events: SystemEvent[] = [];
+    source.onAny((_s, e) => events.push(e))();
+    source.onAny((_s, e) => events.push(e));
+    expect(names(events)).toEqual([
+      'process_started',
+      'page_discarded',
+      'page_restored',
+      'process_started',
+      'page_discarded',
+      'page_restored',
+    ]);
+  });
+
+  it('removes the pageshow listener on deactivate', () => {
+    const { env, win } = envWith();
+    const { off } = activate(env);
+    expect(win.count('pageshow')).toBe(1);
+    off();
+    expect(win.count('pageshow')).toBe(0);
   });
 });
 
