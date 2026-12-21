@@ -143,7 +143,7 @@ describe('graphics context source', () => {
   });
 
   it('caps the events per activation, and re-arms on a new activation', () => {
-    const { fire, events, off, src, count } = setup();
+    const { fire, events, off, src, count, win } = setup();
     for (let i = 0; i < GRAPHICS_EVENT_CAP + 10; i++) fire('contextlost', { target: canvas() });
     expect(events).toHaveLength(GRAPHICS_EVENT_CAP);
     off();
@@ -151,9 +151,10 @@ describe('graphics context source', () => {
     const offAgain = src.on('event', (e) => again.push(e));
     fire('contextlost', { target: canvas() });
     expect(again).toHaveLength(1);
-    // each cycle's teardown removes exactly the listeners it added (no stale remove-callbacks carried over)
-    expect(count('contextlost')).toBe(1);
+    // each cycle's teardown removes exactly the four listeners it added (no stale remove-callbacks carried over)
+    const removed = vi.spyOn(win, 'removeEventListener');
     offAgain();
+    expect(removed).toHaveBeenCalledTimes(4);
     expect(count('contextlost')).toBe(0);
   });
 
@@ -280,6 +281,26 @@ describe('graphics context source', () => {
       throw new Error('downstream');
     });
     expect(() => fire('contextlost', { target: canvas() })).not.toThrow();
+  });
+
+  it('only reads statusMessage for WebGL events (a 2D event has none)', () => {
+    const { fire, events } = setup();
+    fire('contextlost', { target: canvas(), statusMessage: 'synthetic' });
+    expect(events[0]?.params).toEqual({ api: '2d', target: 'canvas#game.hero' });
+  });
+
+  it('an injected window wins over the host window', () => {
+    const host = fakeWindow();
+    const injected = fakeWindow();
+    vi.stubGlobal('window', host.win);
+    try {
+      const off = createGraphicsContextSource({ window: injected.win }).on('event', () => {});
+      expect(injected.count('contextlost')).toBe(1);
+      expect(host.count('contextlost')).toBe(0);
+      off();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('falls back to the host window when none is injected', () => {

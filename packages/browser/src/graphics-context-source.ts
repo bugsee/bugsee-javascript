@@ -84,10 +84,10 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
     this.#sent++;
     const node = hostRead(() => event.target, this.#onError);
     const target = isMaskedTarget(node) ? undefined : targetLabel(node);
-    const message = hostRead(
-      () => (event as { statusMessage?: unknown }).statusMessage,
-      this.#onError,
-    );
+    const message =
+      api === 'webgl'
+        ? hostRead(() => (event as { statusMessage?: unknown }).statusMessage, this.#onError)
+        : undefined;
     const statusMessage =
       typeof message === 'string' && message !== ''
         ? message.slice(0, MAX_STATUS_MESSAGE)
