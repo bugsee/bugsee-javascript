@@ -46,7 +46,7 @@ function build(options: Record<string, unknown> | undefined, plugin?: (app: Elys
       }),
   );
   app.get('/own-set-response', ({ set }) => {
-    set.headers['document-policy'] = 'force-load-at-top';
+    set.headers['Document-Policy'] = 'force-load-at-top';
     return new Response('<p>own</p>', { headers: { 'content-type': 'text/html' } });
   });
   app.get('/named-redirect', ({ set }) => {
