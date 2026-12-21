@@ -20,6 +20,8 @@ import { isMaskedTarget, targetLabel } from './interaction-source';
 /** At most this many `lost` (and, separately, this many `restored`) events per activation, so a storm cannot flood `events.system`. */
 export const GRAPHICS_EVENT_CAP = 50;
 const MAX_STATUS_MESSAGE = 128;
+/** The canvas label is the page's own id and classes: bounded like the status message. */
+const MAX_TARGET = 128;
 
 /** The add/remove-listener surface (a window). */
 export interface GraphicsEventTarget {
@@ -99,7 +101,8 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
       this.#sentRestored++;
     }
     const node = hostRead(() => event.target, this.#onError);
-    const target = isMaskedTarget(node) ? undefined : targetLabel(node);
+    const label = isMaskedTarget(node) ? undefined : targetLabel(node);
+    const target = label?.slice(0, MAX_TARGET);
     const message =
       api === 'webgl'
         ? hostRead(() => (event as { statusMessage?: unknown }).statusMessage, this.#onError)

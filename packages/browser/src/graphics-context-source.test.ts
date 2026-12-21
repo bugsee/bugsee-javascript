@@ -109,6 +109,15 @@ describe('graphics context source', () => {
     ]);
   });
 
+  it('truncates a long canvas label to 128 characters', () => {
+    const { fire, events } = setup();
+    fire('contextlost', {
+      target: canvas({ id: 'a'.repeat(300), getAttribute: () => null }),
+    });
+    expect(events[0]?.params?.target).toBe(`canvas#${'a'.repeat(121)}`);
+    expect((events[0]?.params?.target as string).length).toBe(128);
+  });
+
   it('truncates a long status message and drops a non-string one', () => {
     const { fire, events } = setup();
     fire('webglcontextlost', { target: canvas(), statusMessage: 'x'.repeat(500) });
