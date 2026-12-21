@@ -170,6 +170,19 @@ describe('graphics context source', () => {
     expect(count('contextlost')).toBe(0);
   });
 
+  it('a flapping WebGL + 2D GPU is capped at 50 lost and 50 restored in total, across both APIs', () => {
+    const { fire, events } = setup();
+    for (let i = 0; i < GRAPHICS_EVENT_CAP + 10; i++) {
+      fire(i % 2 === 0 ? 'webglcontextlost' : 'contextlost', { target: canvas() });
+      fire(i % 2 === 0 ? 'webglcontextrestored' : 'contextrestored', { target: canvas() });
+    }
+    const lost = events.filter((e) => e.name === EventName.GRAPHICS_CONTEXT_LOST);
+    const restored = events.filter((e) => e.name === EventName.GRAPHICS_CONTEXT_RESTORED);
+    expect(lost).toHaveLength(GRAPHICS_EVENT_CAP);
+    expect(restored).toHaveLength(GRAPHICS_EVENT_CAP);
+    expect(new Set(lost.map((e) => e.params?.api))).toEqual(new Set(['webgl', '2d']));
+  });
+
   it('a throwing target description fails closed: the event is still emitted without a target', () => {
     const { fire, events } = setup();
     const hostile = {
