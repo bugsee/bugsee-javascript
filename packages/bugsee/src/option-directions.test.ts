@@ -66,6 +66,7 @@ const DIRECTIONS: Record<string, Direction> = {
   captureUserIdle: 'default', // default OFF (opt-in behavioural trace): only boolean true enables
   capturePermissions: 'default', // default OFF (opt-in user state): only boolean true enables
   captureCookieChanges: 'default', // default OFF (opt-in; cookie names can reveal the vendor stack): only boolean true enables
+  captureWebRtc: 'default', // default OFF (opt-in; wraps RTCPeerConnection): only boolean true enables it
   captureGpu: 'default', // default OFF (opt-in; a WebGPU adapter request can start the GPU process): only boolean true enables
   captureMediaHealth: 'default', // default OFF (opt-in; media element identity and URLs): only boolean true enables
   captureCpuPressure: 'default', // default OFF (opt-in; the Compute Pressure API): only boolean true enables

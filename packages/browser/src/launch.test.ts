@@ -1388,6 +1388,171 @@ describe('launch', () => {
     });
   });
 
+  describe('captureWebRtc (opt-in, #515)', () => {
+    class FakePc {
+      connectionState = 'new';
+      iceConnectionState = 'new';
+      readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+      addEventListener(type: string, l: (event: unknown) => void) {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), l]);
+      }
+      removeEventListener() {}
+      fire(type: string, event: unknown = {}) {
+        for (const l of this.listeners.get(type) ?? []) l(event);
+      }
+      getStats() {
+        return Promise.resolve(
+          new Map<string, unknown>([
+            [
+              'p',
+              {
+                type: 'candidate-pair',
+                state: 'succeeded',
+                nominated: true,
+                currentRoundTripTime: 0.05,
+                availableOutgoingBitrate: 2000,
+                localCandidateId: '192.168.1.9',
+              },
+            ],
+          ]),
+        );
+      }
+    }
+    const withPc = () => {
+      const w = fakeWindow();
+      Object.assign(w.win, { RTCPeerConnection: FakePc });
+      return w;
+    };
+    const makePc = (win: object) =>
+      new (win as { RTCPeerConnection: typeof FakePc }).RTCPeerConnection();
+
+    it('records breadcrumbs without addresses and the webrtc_* traces when on', async () => {
+      const store = memStore();
+      const w = withPc();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: store,
+          systemMetricsSampler: undefined,
+          carrier: {},
+          window: w.win as never,
+          captureWebRtc: true,
+        }),
+      );
+      const pc = makePc(w.win);
+      pc.fire('icecandidateerror', {
+        errorCode: 701,
+        url: 'turn:203.0.113.9:3478',
+        address: '192.168.1.9',
+        port: 5000,
+      });
+      pc.connectionState = 'connected';
+      pc.fire('connectionstatechange');
+      await new Promise((r) => setTimeout(r, 0));
+      const crumbs = await drain(store, 'breadcrumbs');
+      const categories = crumbs?.map((e) => (e.data as { category: string }).category);
+      expect(categories).toContain('webrtc.ice_error');
+      expect(categories).toContain('webrtc.connection');
+      expect(JSON.stringify(crumbs)).not.toMatch(/192\.168|203\.0\.113|5000/);
+      const traces = (await drain(store, 'traces.system'))?.map(
+        (e) => e.data as { name: string; value: unknown },
+      );
+      expect(traces).toContainEqual(expect.objectContaining({ name: 'webrtc_rtt_ms', value: 50 }));
+      expect(traces).toContainEqual(
+        expect.objectContaining({ name: 'webrtc_outgoing_bitrate_bps', value: 2000 }),
+      );
+    });
+
+    it('is off by default and for a non-boolean value: the constructor is untouched', async () => {
+      for (const extra of [{}, { captureWebRtc: 'yes' as unknown as boolean }]) {
+        const w = withPc();
+        await launchTracked(
+          'tok',
+          baseOptions({ captureStore: memStore(), window: w.win as never, ...extra }),
+        );
+        expect((w.win as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection).toBe(FakePc);
+      }
+    });
+
+    it('breadcrumbs alone (no system traces) still observe the connections', async () => {
+      const store = memStore();
+      const w = withPc();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: store,
+          window: w.win as never,
+          captureWebRtc: true,
+          captureSystemTraces: false,
+        }),
+      );
+      expect((w.win as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection).not.toBe(
+        FakePc,
+      );
+      const pc = makePc(w.win);
+      pc.connectionState = 'failed';
+      pc.fire('connectionstatechange');
+      const crumbs = await drain(store, 'breadcrumbs');
+      expect(crumbs?.map((e) => (e.data as { category: string }).category)).toContain(
+        'webrtc.connection',
+      );
+    });
+
+    it('does not wrap the constructor when neither breadcrumbs nor system traces are captured', async () => {
+      const w = withPc();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: memStore(),
+          window: w.win as never,
+          captureWebRtc: true,
+          captureBreadcrumbs: false,
+          captureSystemTraces: false,
+        }),
+      );
+      expect((w.win as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection).toBe(FakePc);
+    });
+
+    it('shares the source on the carrier, skips the traces under a systemMetricsSampler, and self-skips without RTCPeerConnection', async () => {
+      const carrier = {};
+      const w = withPc();
+      const store = memStore();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: store,
+          carrier,
+          window: w.win as never,
+          systemMetricsSampler: () => [{ name: 'ram_js_heap_used', value: 1 }],
+          captureWebRtc: true,
+        }),
+      );
+      expect(getCarrier(carrier).interceptors.get('browser-webrtc')).toBeDefined();
+      const pc = makePc(w.win);
+      pc.connectionState = 'connected';
+      pc.fire('connectionstatechange');
+      await new Promise((r) => setTimeout(r, 0));
+      const names = ((await drain(store, 'traces.system')) ?? []).map(
+        (e) => (e.data as { name: string }).name,
+      );
+      expect(names.length).toBeGreaterThan(0); // the sampler's own trace is there
+      expect(names.filter((n) => n.startsWith('webrtc_'))).toEqual([]);
+      const bare = fakeWindow();
+      const onError = vi.fn();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: memStore(),
+          carrier: {},
+          window: bare.win as never,
+          captureWebRtc: true,
+          onError,
+        }),
+      );
+      expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {
