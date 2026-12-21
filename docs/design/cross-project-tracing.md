@@ -113,7 +113,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
    behavior).
 3. **`traceresponse`** (`traceResponse.traceresponse`, default **ON** per T9): the W3C trace-context-L2
    *draft* header `00-<traceId>-<beSpanId>-<flags>` so the FE adopts the BE's exact span id as its
-   network-span child. Set at request-open (span id known immediately), so it survives streaming responses;
+   network-span child. Written with the head (the span id is known from request-open), so it survives streaming responses;
    a singleton header → `set` (never appended).
 
 ### Config surface (launch options)
