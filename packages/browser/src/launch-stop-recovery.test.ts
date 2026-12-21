@@ -1,6 +1,10 @@
 import 'fake-indexeddb/auto';
-import type { LockManagerLike } from '@bugsee/browser-utils';
-import { runLaunchRecovery } from '@bugsee/core';
+import {
+  captureDatabaseName,
+  createIdbKeyedStore,
+  type LockManagerLike,
+} from '@bugsee/browser-utils';
+import { createUploadPipeline, recoverReports, runLaunchRecovery } from '@bugsee/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetBrowserDeviceIdCache } from './device-id';
@@ -12,7 +16,12 @@ import { type BugseeLaunchOptions, launch } from './launch';
 vi.mock('@bugsee/replay', () => ({ registerReplay: vi.fn() }));
 vi.mock('@bugsee/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bugsee/core')>();
-  return { ...actual, runLaunchRecovery: vi.fn(actual.runLaunchRecovery) };
+  return {
+    ...actual,
+    runLaunchRecovery: vi.fn(actual.runLaunchRecovery),
+    recoverReports: vi.fn(actual.recoverReports),
+    createUploadPipeline: vi.fn(actual.createUploadPipeline),
+  };
 });
 
 const probe: BrowserProbe = {
@@ -138,5 +147,42 @@ describe('browser stop() and the launch-time recovery', () => {
     finish();
     expect(await stopping).toBe(true);
     await vi.waitFor(() => expect(locks.held.size).toBe(0));
+  });
+});
+
+describe('the marker leg of a dead sibling uploads through a pipeline that stops with the launch', () => {
+  it('hands recoverReports a pipeline that refuses everything once the launch is released', async () => {
+    const idb = new IDBFactory();
+    const chunks = createIdbKeyedStore({
+      databaseName: captureDatabaseName('tok'),
+      storeName: 'capture',
+      indexedDB: idb,
+    });
+    await chunks.put('deadsib/m/9/0', new Uint8Array([1])); // a dead sibling's trace: its recovery runs
+    chunks.close?.();
+    const transport = vi.fn(async () => ({
+      status: 200,
+      headers: {},
+      body: new TextEncoder().encode(JSON.stringify({ access_token: 'a' })),
+    }));
+    const locks = realLocks();
+    const client = await launch('tok', opts({ locks: locks.manager, indexedDB: idb, transport }));
+    await vi.waitFor(() => expect(vi.mocked(recoverReports)).toHaveBeenCalled());
+    const pipeline = vi.mocked(recoverReports).mock.calls[0]?.[0].uploadPipeline;
+    expect(await client.stop(5_000)).toBe(true);
+    await vi.waitFor(() => expect(locks.held.size).toBe(0)); // released
+    const before = transport.mock.calls.length;
+    const bundle = {
+      request: { type: 'crash', summary: 'late' },
+      body: new Uint8Array([1]),
+      fileName: 'b.zip',
+    } as unknown as Parameters<NonNullable<typeof pipeline>['enqueue']>[0];
+    // the launch's own pipelines are wrapped, not handed over as they are
+    const own = vi
+      .mocked(createUploadPipeline)
+      .mock.results.map((r) => (r.value as { enqueue: unknown }).enqueue);
+    expect(own).not.toContain(pipeline?.enqueue);
+    expect(await pipeline?.enqueue(bundle)).toEqual({ ok: false });
+    expect(transport.mock.calls.length).toBe(before); // nothing was sent
   });
 });

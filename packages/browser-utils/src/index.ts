@@ -48,6 +48,12 @@ export {
 } from './instance-coexistence';
 export { recoverSiblingBundleQueue } from './recover-dead-instances';
 export {
+  STORAGE_BUCKET_NAME,
+  STORAGE_BUCKET_QUOTA_BYTES,
+  type StorageBucketLike,
+  type StorageBucketManagerLike,
+} from './storage-bucket';
+export {
   createWebLockLiveness,
   type LockManagerLike,
   WEB_LOCKS_UNAVAILABLE_WARNING,
