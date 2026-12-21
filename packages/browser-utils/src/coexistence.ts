@@ -194,9 +194,7 @@ function pageLocks(): LockManagerLike | undefined {
 const OWNED_QUEUE_LISTING_FACTOR = 5;
 
 /** No markers known (the listing that would have found them timed out). */
-/* v8 ignore start -- inert empty-marker stand-in (trivial one-liners; the test asserts the `complete: false` hand-off, which is what matters) */
 const NO_MARKERS = { list: () => [], remove: () => undefined };
-/* v8 ignore stop */
 
 /** Build the multi-instance-safe coexistence root for a launch (bundle queue + optional capture/markers). */
 export function createCoexistence(options: CoexistenceOptions): Coexistence {
@@ -323,6 +321,9 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         bounded ? 1 : OWNED_QUEUE_LISTING_FACTOR,
       );
       legacyListingTimedOut = listed === undefined;
+      if (legacyListingTimedOut) {
+        return undefined; // unknown, not absent: nothing is opened on a default IndexedDB that just hung
+      }
       const present = listed ?? [];
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
       // An older launch whose IndexedDB would not open can leave a marker in the page's localStorage journal alone.
