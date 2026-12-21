@@ -76,11 +76,23 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
   }
 
   // Run a listener-set mutation and notify onActiveChange when it crosses the 0↔≥1 boundary.
-  #mutate<T>(fn: () => T): T {
+  // `undo` (adds only) removes what `fn` added: if the 0→1 onActiveChange throws, the subscriber never receives an
+  // unsubscribe handle, so the listener must not stay registered (an orphan a later retry would bring to life).
+  #mutate<T>(fn: () => T, undo?: () => void): T {
     const before = this.#hasListeners();
     const result = fn();
     if (before !== this.#hasListeners()) {
-      this.onActiveChange(!before);
+      try {
+        this.onActiveChange(!before);
+      } catch (err) {
+        if (undo !== undefined) {
+          undo();
+          this.onSubscribeFailed(this.#hasListeners());
+        }
+        throw err;
+      }
+    } else {
+      this.onListenerSetMutated();
     }
     this.onListenersChanged();
     return result;
@@ -90,6 +102,23 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
   protected listenerCount(name: keyof M): number {
     return (this.#channels.get(name)?.size ?? 0) + this.#anyListeners.size;
   }
+
+  /** Report an error through the `onListenerError` seam; never throws. Returns whether a seam exists (false = nobody was told). */
+  protected reportError(err: unknown): boolean {
+    if (this.#onListenerError === undefined) return false;
+    try {
+      this.#onListenerError(err);
+    } catch {
+      // the seam must not throw; if it does it must not break the caller either
+    }
+    return true;
+  }
+
+  /** Internal base hook: a 0→1 {@link onActiveChange} threw and the failed subscription was undone; `hasListeners` is the presence left behind. Must not throw or activate. */
+  protected onSubscribeFailed(_hasListeners: boolean): void {}
+
+  /** Internal base hook fired after every mutation that did NOT cross the 0↔≥1 boundary, before {@link onListenersChanged} (which subclasses override freely). */
+  protected onListenerSetMutated(): void {}
 
   /**
    * Fired after EVERY listener-set mutation (even one that changed nothing), once any {@link onActiveChange} has run.
@@ -110,10 +139,13 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
 
   on<K extends keyof M>(name: K, listener: EventListener<M[K]>): () => void {
     const fn = listener as unknown as AnyFn;
-    return this.#mutate(() => {
-      this.#channel(name).set(fn, fn);
-      return () => this.off(name, listener);
-    });
+    return this.#mutate(
+      () => {
+        this.#channel(name).set(fn, fn);
+        return () => this.off(name, listener);
+      },
+      () => this.#channels.get(name)?.delete(fn),
+    );
   }
 
   addEventListener<K extends keyof M>(name: K, listener: EventListener<M[K]>): () => void {
@@ -126,18 +158,24 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
       this.off(name, listener);
       fn(payload);
     };
-    return this.#mutate(() => {
-      this.#channel(name).set(fn, wrapper);
-      return () => this.off(name, listener);
-    });
+    return this.#mutate(
+      () => {
+        this.#channel(name).set(fn, wrapper);
+        return () => this.off(name, listener);
+      },
+      () => this.#channels.get(name)?.delete(fn),
+    );
   }
 
   onAny(listener: <K extends keyof M>(name: K, payload: M[K]) => void): () => void {
     const any = listener as unknown as AnyChannelFn;
-    return this.#mutate(() => {
-      this.#anyListeners.add(any);
-      return () => this.#mutate(() => this.#anyListeners.delete(any));
-    });
+    return this.#mutate(
+      () => {
+        this.#anyListeners.add(any);
+        return () => this.#mutate(() => this.#anyListeners.delete(any));
+      },
+      () => this.#anyListeners.delete(any),
+    );
   }
 
   off<K extends keyof M>(name: K, listener: EventListener<M[K]>): void {

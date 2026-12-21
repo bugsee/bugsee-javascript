@@ -399,3 +399,60 @@ describe('MultiKeyEmitterBase — onListenersChanged runs AFTER onActiveChange',
     expect(p.order).toEqual(['active:true', 'changed', 'active:false', 'changed']);
   });
 });
+
+describe('MultiKeyEmitterBase — hook order and a failed 0→1 activation', () => {
+  it('fires the internal mutation hook before onListenersChanged, on a mutation that does not cross 0↔1', () => {
+    const order: string[] = [];
+    class Spy extends MultiKeyEmitterBase<M> {
+      protected override onListenerSetMutated(): void {
+        order.push('mutated');
+      }
+      protected override onListenersChanged(): void {
+        order.push('changed');
+      }
+    }
+    const e = new Spy();
+    e.on('before', () => {});
+    order.length = 0;
+    e.on('after' as keyof M, () => {});
+    expect(order).toEqual(['mutated', 'changed']);
+  });
+
+  it('removes the just-added listener and reports the presence left behind when onActiveChange(true) throws', () => {
+    const calls: boolean[] = [];
+    const failed: boolean[] = [];
+    class Boom extends MultiKeyEmitterBase<M> {
+      protected override onActiveChange(active: boolean): void {
+        calls.push(active);
+        if (active) throw new Error('boom');
+      }
+      protected override onSubscribeFailed(has: boolean): void {
+        failed.push(has);
+      }
+      count(): number {
+        return this.listenerCount('before');
+      }
+    }
+    const e = new Boom();
+    expect(() => e.on('before', () => {})).toThrow('boom');
+    expect(() => e.once('before', () => {})).toThrow('boom');
+    expect(() => e.onAny(() => {})).toThrow('boom');
+    expect(e.count()).toBe(0);
+    expect(calls).toEqual([true, true, true]);
+    expect(failed).toEqual([false, false, false]);
+  });
+
+  it('without a subclass override of onSubscribeFailed the failed subscription is still undone and rethrown', () => {
+    class Plain extends MultiKeyEmitterBase<M> {
+      protected override onActiveChange(): void {
+        throw new Error('nope');
+      }
+      count(): number {
+        return this.listenerCount('before');
+      }
+    }
+    const e = new Plain();
+    expect(() => e.on('before', () => {})).toThrow('nope');
+    expect(e.count()).toBe(0);
+  });
+});

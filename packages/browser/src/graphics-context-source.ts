@@ -86,7 +86,7 @@ class GraphicsContextSource extends InterceptorBase<{ event: SystemEvent }> {
         this.#off.push(() => win.removeEventListener(type, listener, true));
       }
     } catch (error) {
-      // `on()` throws, so the caller never receives an unsubscribe handle: unwind what was attached before rethrowing.
+      // Without an error seam `on()` throws (with one the base reports it and rolls back too), so the caller never receives an unsubscribe handle: unwind what was attached before rethrowing.
       this.onDeactivate();
       throw error;
     }
@@ -152,7 +152,7 @@ class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
       for (const source of this.#sources)
         this.#off.push(source.on('event', (e) => this.emit('event', e)));
     } catch (error) {
-      // `on()` throws, so the caller never receives an unsubscribe handle: unwind before rethrowing.
+      // Without an error seam `on()` throws (with one the base reports it and rolls back too), so the caller never receives an unsubscribe handle: unwind before rethrowing.
       this.onDeactivate();
       throw error;
     }
