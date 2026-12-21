@@ -187,6 +187,7 @@ const RESET_OPTIONS: readonly string[] = [
   'detectResourceErrors',
   'detectCspViolations',
   'detectBrowserReports',
+  'detectGraphicsContextLoss',
   'diskStatfs',
   'exitOnUncaught',
   'hangFairMs',
