@@ -518,8 +518,11 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         /* v8 ignore start -- defensive: recoverPass isolates every failure itself; this only keeps a surprise off `unhandledrejection` */
         .catch((error: unknown) => onError?.(error));
       /* v8 ignore stop */
+      /* v8 ignore start -- defensive, as above */
+      const tell = (error: unknown): void => onError?.(error);
+      /* v8 ignore stop */
       const legacyDone = legacyBounded.then(() =>
-        legacyTail.catch((error: unknown) => onError?.(error)).finally(() => closeLegacy()),
+        legacyTail.catch(tell).finally(() => closeLegacy()),
       );
       const [primaryFirst] = await Promise.all([withLate(primary), legacyBounded]);
       // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.
