@@ -204,6 +204,9 @@ export function createIdbBlobStore(options: IdbBlobStoreOptions = {}): AsyncBlob
             };
             transaction.onerror = () =>
               reject(transaction.error ?? new Error('indexedDB loadAll failed'));
+            // an ABORTED read (the connection closing under it) fires onabort, not onerror: without this it never settled
+            transaction.onabort = () =>
+              reject(transaction.error ?? new Error('indexedDB loadAll aborted'));
           }),
       ),
     put: (id, bytes) => run('readwrite', (store) => store.put(bytes, id)).then(() => undefined),

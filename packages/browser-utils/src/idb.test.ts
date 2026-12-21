@@ -709,4 +709,32 @@ describe('createIdbBlobStore — heals like the keyed store (the bundle queue an
     await store.put('c', bytes(3));
     expect(r.opens()).toBe(2);
   });
+
+  it('a loadAll whose transaction ABORTS with no request error rejects instead of hanging', async () => {
+    const tx: Record<string, unknown> = {
+      objectStore: () => ({ getAllKeys: () => ({}), getAll: () => ({}) }),
+      error: null,
+    };
+    const db = { transaction: () => tx, close() {} };
+    const idb = {
+      open: () => {
+        const request: Record<string, unknown> = {};
+        queueMicrotask(() => {
+          request.result = db;
+          (request.onsuccess as (() => void) | undefined)?.();
+        });
+        return request;
+      },
+    } as unknown as IDBFactory;
+    const store = createIdbBlobStore({ indexedDB: idb });
+    const read = store.loadAll();
+    await new Promise((r) => setTimeout(r, 0));
+    (tx.onabort as (() => void) | undefined)?.();
+    await expect(read).rejects.toThrow(/aborted/);
+    tx.error = new DOMException('nope', 'AbortError');
+    const again = store.loadAll();
+    await new Promise((r) => setTimeout(r, 0));
+    (tx.onabort as (() => void) | undefined)?.();
+    await expect(again).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

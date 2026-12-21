@@ -121,5 +121,13 @@ describe('launch — the recovery wiring handed to core', () => {
     const call = vi.mocked(recoverReports).mock.calls[0]?.[0];
     expect(call).toBeDefined();
     expect(call?.uploadPipeline).not.toBe(args.pipeline);
+    // and it stops with the launch: once released it refuses, so nothing is handed to the transport
+    await clients[0]?.stop(5_000);
+    const bundle = { request: { type: 'crash' }, body: new Uint8Array([1]), fileName: 'b.zip' };
+    expect(
+      await call?.uploadPipeline.enqueue(
+        bundle as unknown as Parameters<NonNullable<typeof call>['uploadPipeline']['enqueue']>[0],
+      ),
+    ).toEqual({ ok: false });
   });
 });
