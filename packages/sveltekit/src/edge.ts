@@ -24,7 +24,7 @@ import {
 } from '@bugsee/vercel-edge';
 import { relaunchEdge, rememberEdgeLaunch } from '@bugsee/vercel-edge/relaunch-edge';
 import type { SvelteKitHandle, SvelteKitHandleInput, SvelteKitResolveOptions } from './handle';
-import { injectTraceMeta } from './handle';
+import { injectTraceMeta, resolveDocumentPolicy, withDocumentPolicy } from './handle';
 
 export interface SvelteKitEdgeOptions extends BugseeEdgeLaunchOptions {
   /** Test/advanced seam: the edge launch. Default `@bugsee/vercel-edge` `launchEdge`. */
@@ -51,6 +51,8 @@ type WaitUntilFn = (promise: Promise<unknown>) => void;
 export interface CreateEdgeHandleOptions {
   /** Resolve the Bugsee client. Default: the isolate carrier singleton. */
   getClient?: () => Bugsee | undefined;
+  /** Serve HTML pages with `Document-Policy: js-profiling` (browser CPU profiling). Default `false`; see `createHandle`. */
+  jsProfilingDocumentPolicy?: boolean;
   /**
    * Test/advanced seam: load the platform-global `waitUntil` used when `event.platform.context` is absent
    * (adapter-cloudflare 9 / SvelteKit 3). Default: `import('cloudflare:workers')` on workerd, nothing elsewhere.
@@ -148,7 +150,11 @@ export function createEdgeHandle(givenOptions: CreateEdgeHandleOptions = {}): Sv
     const waitUntil = await platformWaitUntil;
     return typeof waitUntil === 'function' ? { waitUntil } : undefined;
   };
-  return <E, R>({ event, resolve }: SvelteKitHandleInput<E, R>): R | Promise<Awaited<R>> => {
+  const documentPolicy = resolveDocumentPolicy(options.jsProfilingDocumentPolicy);
+  const handle = <E, R>({
+    event,
+    resolve,
+  }: SvelteKitHandleInput<E, R>): R | Promise<Awaited<R>> => {
     const resolveOptions: SvelteKitResolveOptions = {
       transformPageChunk: ({ html }) => injectTraceMeta(html, { getClient: resolveClient }),
     };
@@ -166,6 +172,9 @@ export function createEdgeHandle(givenOptions: CreateEdgeHandleOptions = {}): Sv
     if (typeof eventCtx?.waitUntil === 'function') return run(eventCtx);
     return resolvePlatformCtx().then(run);
   };
+  return documentPolicy
+    ? <E, R>(input: SvelteKitHandleInput<E, R>) => withDocumentPolicy(handle(input))
+    : handle;
 }
 
 // API parity with the umbrella entries: the same VALUE surface, thin re-exports of the same functions.

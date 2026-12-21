@@ -9,6 +9,13 @@
 // (on `event.context.cloudflare.context`) or Vercel Edge's global request-context symbol. This delivers the
 // moat's edge value (server errors reported from Nuxt-on-edge — a differentiator Sentry lacks). Full
 // per-request context/trace correlation on edge needs Nitro fetch-entry wrapping — a documented v2.
+
+import {
+  applyNitroDocumentPolicy,
+  type NitroEventLike,
+  type NitroResponseLike,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import {
   asInternalClient,
   captureCallSiteStack,
@@ -41,6 +48,10 @@ export interface EdgeNitroErrorContext {
 export interface EdgeNitroAppLike {
   hooks: {
     hook(event: 'error', handler: (error: unknown, context?: EdgeNitroErrorContext) => void): void;
+    hook(
+      event: 'render:response',
+      handler: (response: NitroResponseLike, context?: { event?: NitroEventLike }) => void,
+    ): void;
   };
 }
 
@@ -56,6 +67,8 @@ export interface InstallBugseeNitroEdgeOptions extends BugseeEdgeLaunchOptions {
    * to stay alive ~140 s — past any platform's extend-lifetime budget, so it is killed mid-flight anyway.
    */
   flushTimeoutMs?: number;
+  /** Serve rendered HTML pages with `Document-Policy: js-profiling` (browser CPU profiling). Default `false`; the same option and rules as `installBugseeNitro`. */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 /** An H3Error carries a numeric `statusCode`; a <500 status is an expected client error (404/422/…), not a
@@ -96,8 +109,13 @@ export function installBugseeNitroEdge(
     appToken,
     launch = launchEdge,
     flushTimeoutMs = DEFERRED_FLUSH_TIMEOUT_MS,
+    jsProfilingDocumentPolicy,
     ...launchOptions
   } = readCallerOptions<InstallBugseeNitroEdgeOptions>('installBugseeNitroEdge', givenOptions);
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    jsProfilingDocumentPolicy,
+    launchOptions.onError,
+  );
   const client = launch(appToken as string, launchOptions);
   rememberEdgeLaunch(launch, launchOptions.carrier); // the default for a plain relaunch()
   // The hook outlives this client: `relaunch()` stops it and starts another. Resolve the CURRENT client per
@@ -147,6 +165,12 @@ export function installBugseeNitroEdge(
       })(),
     );
   });
+
+  if (documentPolicy) {
+    nitroApp.hooks.hook('render:response', (response, context) => {
+      applyNitroDocumentPolicy(response, context);
+    });
+  }
 
   return client;
 }

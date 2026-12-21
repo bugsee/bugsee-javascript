@@ -1,4 +1,4 @@
-import { renderAttribution } from '@bugsee/adapter-kit';
+import { type NitroEventLike, renderAttribution } from '@bugsee/adapter-kit';
 import { setCarrierClient } from '@bugsee/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,17 +12,26 @@ vi.mock('@bugsee/adapter-kit', async (importOriginal) => ({
   traceMetaTag,
 }));
 
-import { installBugseeNitro, type NitroAppLike, type NitroRenderHtmlContext } from './nitro';
+import {
+  installBugseeNitro,
+  type NitroAppLike,
+  type NitroRenderHtmlContext,
+  type NitroRenderResponse,
+} from './nitro';
 
 /** A fake Nitro app that captures the registered `error` + `render:html` hook handlers. */
 function fakeNitro() {
   let errorHandler: ((error: unknown, context?: unknown) => void) | undefined;
   let renderHandler: ((html: NitroRenderHtmlContext) => void) | undefined;
+  let responseHandler:
+    | ((response: NitroRenderResponse, context?: { event?: NitroEventLike }) => void)
+    | undefined;
   const nitroApp: NitroAppLike = {
     hooks: {
       hook(event, handler) {
         if (event === 'error') errorHandler = handler as typeof errorHandler;
         if (event === 'render:html') renderHandler = handler as typeof renderHandler;
+        if (event === 'render:response') responseHandler = handler as typeof responseHandler;
       },
     },
   };
@@ -31,6 +40,9 @@ function fakeNitro() {
     fireError: (e: unknown, ctx?: unknown) => errorHandler?.(e, ctx),
     hasRenderHook: () => renderHandler !== undefined,
     fireRender: (html: NitroRenderHtmlContext) => renderHandler?.(html),
+    hasResponseHook: () => responseHandler !== undefined,
+    fireResponse: (response: NitroRenderResponse, context?: { event?: NitroEventLike }) =>
+      responseHandler?.(response, context),
   };
 }
 
@@ -368,5 +380,90 @@ describe('installBugseeNitro', () => {
         launch: () => fakeClient() as never,
       }),
     ).not.toThrow();
+  });
+});
+
+describe('installBugseeNitro: jsProfilingDocumentPolicy (Document-Policy: js-profiling)', () => {
+  const install = (value: unknown, onError = vi.fn()) => {
+    const nitro = fakeNitro();
+    installBugseeNitro(nitro.nitroApp, {
+      appToken: 'tok',
+      ...(value === undefined ? {} : { jsProfilingDocumentPolicy: value as never }),
+      onError,
+      launch: () => fakeClient() as never,
+    });
+    return { ...nitro, onError };
+  };
+
+  it('is OFF by default: no render:response hook', () => {
+    const { hasResponseHook, onError } = install(undefined);
+    expect(hasResponseHook()).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('false registers no hook and reports nothing', () => {
+    const { hasResponseHook, onError } = install(false);
+    expect(hasResponseHook()).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('adds the header to an HTML response', () => {
+    const { fireResponse, onError } = install(true);
+    const response = {
+      headers: { 'content-type': 'text/html;charset=utf-8' } as Record<string, string>,
+    };
+    fireResponse(response);
+    expect(response.headers['Document-Policy']).toBe('js-profiling');
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('appends to an existing Document-Policy instead of overwriting it', () => {
+    const { fireResponse } = install(true);
+    const response = {
+      headers: { 'content-type': 'text/html', 'document-policy': 'force-load-at-top' } as Record<
+        string,
+        string
+      >,
+    };
+    fireResponse(response);
+    expect(response.headers['document-policy']).toBe('force-load-at-top, js-profiling');
+    expect(Object.keys(response.headers)).toHaveLength(2);
+  });
+
+  it('keeps a Document-Policy set earlier on the event (route rules / middleware) when the record lacks it', () => {
+    const { fireResponse } = install(true);
+    const response = { headers: { 'content-type': 'text/html' } as Record<string, string> };
+    fireResponse(response, {
+      event: { node: { res: { getHeader: () => 'force-load-at-top' } } },
+    });
+    expect(response.headers['Document-Policy']).toBe('force-load-at-top, js-profiling');
+  });
+
+  it('leaves a non-HTML response alone', () => {
+    const { fireResponse } = install(true);
+    const response = { headers: { 'content-type': 'application/json' } as Record<string, string> };
+    fireResponse(response);
+    expect(response.headers).toEqual({ 'content-type': 'application/json' });
+  });
+
+  it('survives a response without headers', () => {
+    const { fireResponse } = install(true);
+    expect(() => fireResponse(undefined as never)).not.toThrow();
+  });
+
+  it.each([
+    ['true', '"true"'],
+    [1, '1'],
+    [0, '0'],
+    [null, 'null'],
+    ['', '""'],
+  ])('an invalid value %j stays OFF and is reported', (value, text) => {
+    const { hasResponseHook, onError } = install(value);
+    expect(hasResponseHook()).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
+    const message = (onError.mock.calls[0]?.[0] as Error).message;
+    expect(message).toContain('jsProfilingDocumentPolicy');
+    expect(message).toContain('OFF');
+    expect(message).toContain(`got ${text}`);
   });
 });

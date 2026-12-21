@@ -133,6 +133,8 @@ The page MUST be served with this response header, or the browser refuses the `P
 Document-Policy: js-profiling
 ```
 
+Serving it is the job of whoever serves your HTML: the meta-framework adapters can add it for you, opt-in (`@bugsee/nextjs/config` `jsProfilingDocumentPolicy`, `@bugsee/nuxt` `server.jsProfilingDocumentPolicy`, `@bugsee/sveltekit` `createHandle({ jsProfilingDocumentPolicy })`). On a static host or CDN, set the response header there (e.g. Netlify/Cloudflare `_headers`, a Vercel `headers` entry, an nginx `add_header`), and keep any `Document-Policy` you already send, adding `js-profiling` to it with a comma.
+
 Without the header (or in Firefox and Safari) the SDK reports one error to `onError`, once, and profiling stays off; nothing else changes. `profilingSamplingIntervalMicros` sets the sampling interval (default 10000, i.e. 10 ms; Chromium may raise it to its own minimum, 10 ms in current builds). Script URLs in the profile go through the same sanitizer as every other URL in a report. Measured overhead at 10 ms on a CPU-bound page: within measurement noise (under 1%).
 
 ## License

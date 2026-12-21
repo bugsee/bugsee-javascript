@@ -115,7 +115,7 @@ function optionKeys(pkg: string, file: string, name: string): string[] {
  *  - `onSpanProcessor` and `setupOtelProvider` (Next.js server) wire the Bugsee span processor into an OTel
  *    provider: the callback receives the NEW client's processor, and the provider is first-wins, so a relaunch
  *    re-supplies them with the new options instead of pinning the old callback (and the old processor) alive;
- *  - `injectTraceMeta` (Nuxt) and `flushTimeoutMs` (Nuxt edge) are adapter behaviour options consumed by the
+ *  - `injectTraceMeta` and `jsProfilingDocumentPolicy` (Nuxt) and `flushTimeoutMs` (Nuxt edge) are adapter behaviour options consumed by the
  *    adapter's own installer, never by the platform launch a relaunch re-runs;
  *  - `instanceIdentity` (node) is a per-instance identity: a pinned one must never be shared by two instances,
  *    so a relaunch builds a fresh one;
@@ -145,6 +145,7 @@ const RESET_OPTIONS: readonly string[] = [
   'gpuInfoType',
   'injectTraceMeta',
   'instanceIdentity',
+  'jsProfilingDocumentPolicy',
   'rejectionGlobal', // a test seam (the realm whose Promise the rejection hook wraps); never part of a deployment
   'onReplayRestart', // wired by the host (the Electron renderer) to its own client; a relaunch's host re-passes it
   'onSpanProcessor',

@@ -34,6 +34,15 @@ export interface WithBugseeOptions extends BugseePluginOptions {
    * capture). Failures are still reported through `onError` / the console. Default `false`.
    */
   silent?: boolean;
+  /**
+   * Serve every HTML page with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true`
+   * in the client options) needs. Default `false`: never added unless you ask, and only boolean `true` asks.
+   * Done through the config's `headers()` with one rule that matches document requests (`Accept: text/html`), so
+   * prerendered pages get it too. A `Document-Policy` your own `headers()` sets gets `js-profiling` appended, never
+   * overwritten; one set by middleware or a CDN must add the token itself. Also exported alone as
+   * `withJsProfilingDocumentPolicy`. Applies in every phase, with or without an app token.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 /** What every part of the integration reads. */

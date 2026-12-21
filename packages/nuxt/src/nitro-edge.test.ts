@@ -25,16 +25,20 @@ import {
 
 function fakeNitro() {
   let errorHandler: ((error: unknown, context?: EdgeNitroErrorContext) => void) | undefined;
+  let responseHandler: ((response: never, context?: never) => void) | undefined;
   const nitroApp: EdgeNitroAppLike = {
     hooks: {
       hook(event, handler) {
-        if (event === 'error') errorHandler = handler;
+        if (event === 'error') errorHandler = handler as typeof errorHandler;
+        if (event === 'render:response') responseHandler = handler as typeof responseHandler;
       },
     },
   };
   return {
     nitroApp,
     fireError: (e: unknown, ctx?: EdgeNitroErrorContext) => errorHandler?.(e, ctx),
+    hasResponseHook: () => responseHandler !== undefined,
+    fireResponse: (r: unknown, ctx?: unknown) => responseHandler?.(r as never, ctx as never),
   };
 }
 
@@ -336,5 +340,41 @@ describe('installBugseeNitroEdge — a thrown string', () => {
     expect(options.mechanism).toBe('http-error');
     expect(options.callSiteStack).toContain('nitroRequestHandler');
     expect(options.callSiteStack).not.toContain('onNitroError');
+  });
+});
+
+describe('installBugseeNitroEdge: jsProfilingDocumentPolicy', () => {
+  const install = (value: unknown, onError = vi.fn()) => {
+    launchEdge.mockReturnValue(fakeClient());
+    const nitro = fakeNitro();
+    installBugseeNitroEdge(nitro.nitroApp, {
+      appToken: 'tok',
+      onError,
+      ...(value === undefined ? {} : { jsProfilingDocumentPolicy: value as never }),
+    });
+    return { ...nitro, onError };
+  };
+
+  it('is OFF by default and is not passed on to the edge launch', () => {
+    const { hasResponseHook } = install(undefined);
+    expect(hasResponseHook()).toBe(false);
+    install(true);
+    expect(launchEdge.mock.lastCall?.[1]).not.toHaveProperty('jsProfilingDocumentPolicy');
+  });
+
+  it('adds the header to an HTML response, merging a policy set on the event', () => {
+    const { fireResponse } = install(true);
+    const response = { headers: { 'content-type': 'text/html' } as Record<string, string> };
+    fireResponse(response, { event: { res: { headers: { get: () => 'a' } } } });
+    expect(response.headers['Document-Policy']).toBe('a, js-profiling');
+    const json = { headers: { 'content-type': 'application/json' } as Record<string, string> };
+    fireResponse(json);
+    expect(json.headers).toEqual({ 'content-type': 'application/json' });
+  });
+
+  it('an invalid value stays OFF and is reported', () => {
+    const { hasResponseHook, onError } = install('yes');
+    expect(hasResponseHook()).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });

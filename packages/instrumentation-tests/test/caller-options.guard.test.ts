@@ -107,6 +107,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     '@bugsee/nextjs:withBugsee#deps',
     '@bugsee/nextjs:withBugsee#nextConfig',
     '@bugsee/nextjs:withBugsee#options',
+    '@bugsee/nextjs:withJsProfilingDocumentPolicy#nextConfig',
     '@bugsee/nuxt:setupBugseeModule#nuxt',
     '@bugsee/nuxt:setupBugseeModule#options',
   ]),
