@@ -179,7 +179,7 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
   });
 
   it('retries on the next subscriber and then stays active (no re-activation afterwards)', () => {
-    const ic = new Flaky();
+    const ic = new Flaky(() => {});
     ic.failures = 1;
     ic.on('tick', () => {});
     expect(ic.attempts).toBe(1);
@@ -205,7 +205,7 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
   });
 
   it('leaks no listeners when the last subscriber leaves after a failure, and a later subscriber activates', () => {
-    const ic = new Flaky();
+    const ic = new Flaky(() => {});
     ic.failures = 1;
     const off = ic.on('tick', () => {});
     off();
@@ -217,7 +217,7 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
   });
 
   it('retries a failed explicit start() on the next start() and is not wedged active', () => {
-    const ic = new Flaky();
+    const ic = new Flaky(() => {});
     ic.failures = 1;
     expect(() => ic.start()).not.toThrow();
     expect(ic.installed).toEqual([]);
@@ -227,7 +227,7 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
   });
 
   it('retries a failed explicit start() when a subscriber arrives', () => {
-    const ic = new Flaky();
+    const ic = new Flaky(() => {});
     ic.failures = 1;
     ic.start();
     ic.on('tick', () => {});
@@ -236,7 +236,7 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
   });
 
   it('does not retry after stop() once nothing wants it active', () => {
-    const ic = new Flaky();
+    const ic = new Flaky(() => {});
     ic.failures = 1;
     ic.start();
     ic.stop();
@@ -257,10 +257,48 @@ describe('InterceptorBase — a failed activation is rolled back and retried', (
     expect(ic.installed).toEqual(['a', 'b']);
   });
 
-  it('works without an error seam, and a throwing seam does not escape', () => {
+  it('without an error seam the subscribe/start that triggered the failed attempt rethrows (still rolled back, retryable)', () => {
     const a = new Flaky();
     a.failures = 1;
-    expect(() => a.on('tick', () => {})).not.toThrow();
+    expect(() => a.on('tick', () => {})).toThrow('second addEventListener failed');
+    expect(a.installed).toEqual([]);
+    a.failures = 1;
+    expect(() => a.on('tick', () => {})).not.toThrow(); // a background retry has no caller to tell
+    expect(a.installed).toEqual([]);
+    a.on('tick', () => {});
+    expect(a.installed).toEqual(['a', 'b']);
+    const s = new Flaky();
+    s.failures = 1;
+    expect(() => s.start()).toThrow('second addEventListener failed');
+    expect(s.installed).toEqual([]);
+  });
+
+  it('retries when a listener leaves while others remain', () => {
+    const ic = new Flaky(() => {});
+    ic.failures = 2;
+    ic.on('tick', () => {});
+    const off = ic.on('tick', () => {}); // second attempt also fails
+    expect(ic.installed).toEqual([]);
+    off(); // one listener remains: this unsubscribe retries, and now succeeds
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('a subscribe made from inside onActivate does not start a nested activation', () => {
+    class Reentrant extends InterceptorBase<Stages> {
+      readonly name = 're';
+      attempts = 0;
+      protected onActivate(): void {
+        this.attempts += 1;
+        const off = this.on('tick', () => {});
+        off();
+      }
+    }
+    const ic = new Reentrant();
+    ic.on('tick', () => {});
+    expect(ic.attempts).toBe(1);
+  });
+
+  it('a throwing seam does not escape', () => {
     const b = new Flaky(() => {
       throw new Error('seam');
     });

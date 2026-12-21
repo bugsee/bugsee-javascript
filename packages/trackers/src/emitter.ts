@@ -93,13 +93,15 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
     return (this.#channels.get(name)?.size ?? 0) + this.#anyListeners.size;
   }
 
-  /** Report an error through the `onListenerError` seam (a no-op without one); never throws. */
-  protected reportError(err: unknown): void {
+  /** Report an error through the `onListenerError` seam; never throws. Returns whether a seam exists (false = nobody was told). */
+  protected reportError(err: unknown): boolean {
+    if (this.#onListenerError === undefined) return false;
     try {
-      this.#onListenerError?.(err);
+      this.#onListenerError(err);
     } catch {
       // the seam must not throw; if it does it must not break the caller either
     }
+    return true;
   }
 
   /** Internal base hook fired after every mutation that did NOT cross the 0↔≥1 boundary, before {@link onListenersChanged} (which subclasses override freely). */

@@ -62,13 +62,13 @@ export abstract class InterceptorBase<StageMap>
     this.#updateActive();
   }
 
-  #updateActive(): void {
+  #updateActive(propagate = true): void {
     const next = this.#started || this.#listenersActive;
     if (next === this.#active) {
       return;
     }
     if (next) {
-      this.#activate();
+      this.#activate(propagate);
     } else {
       this.#active = false;
       this.onDeactivate();
@@ -76,26 +76,29 @@ export abstract class InterceptorBase<StageMap>
   }
 
   // A throwing onActivate must not leave the interceptor wedged "active" with a half-installed hook: undo whatever it
-  // installed (onDeactivate, best effort), stay inactive and report through the error seam. The next listener mutation
-  // or start() retries (a failure is reported once per attempt; attempts only happen on a subscribe/start, so it is bounded).
-  #activate(): void {
+  // installed (onDeactivate, best effort) and stay inactive. The failure goes to the error seam once per attempt. Without
+  // a seam it is not swallowed: the attempt made by the subscribe/start itself rethrows (as before, so a provider's start
+  // fails visibly); a background retry (any later listener change) has no caller to tell and stays quiet.
+  // The next listener change or start() retries; attempts only follow such calls, so reports are bounded.
+  #activate(propagate: boolean): void {
     this.#active = true;
     try {
       this.onActivate();
     } catch (err) {
       this.#active = false;
-      this.reportError(err);
+      const reported = this.reportError(err);
       try {
         this.onDeactivate();
       } catch (rollbackErr) {
         this.reportError(rollbackErr);
       }
+      if (!reported && propagate) throw err;
     }
   }
 
   protected override onListenerSetMutated(): void {
     // A no-op unless something still wants it active (started or subscribed) while it is not: then it retries.
-    this.#updateActive();
+    this.#updateActive(false);
   }
 
   /** Subclasses install the runtime hook here and wire it to fire `this.emit(stage, payload)`. */
