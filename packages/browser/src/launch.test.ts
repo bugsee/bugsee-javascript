@@ -1568,6 +1568,100 @@ describe('launch', () => {
     );
   });
 
+  const pressureObserver = () => {
+    const instances: Array<(r: unknown[]) => void> = [];
+    class FakePressureObserver {
+      constructor(cb: (r: unknown[]) => void) {
+        instances.push(cb);
+      }
+      observe(): Promise<void> {
+        return Promise.resolve();
+      }
+      disconnect(): void {}
+    }
+    return { FakePressureObserver, instances };
+  };
+
+  it('writes thermal_state from the window PressureObserver through the real provider (#509)', async () => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const store = memStore();
+    const { win } = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        systemMetricsSampler: undefined, // the default sensor producers, not a caller sampler
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+      }),
+    );
+    expect(instances).toHaveLength(1);
+    instances[0]?.([{ source: 'cpu', state: 'serious', time: 1 }]);
+    const traces = (await drain(store, 'traces.system'))?.map(
+      (e) => e.data as { name: string; value: unknown },
+    );
+    expect(traces).toContainEqual(expect.objectContaining({ name: 'thermal_state', value: 2 }));
+  });
+
+  it('hands the launch document to the pressure tracker: a report re-states the pressure only while visible and focused (#509)', async () => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const { win } = fakeWindow();
+    const document = {
+      visibilityState: 'visible',
+      hasFocus: (): boolean => true,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const store = memStore();
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        systemMetricsSampler: undefined,
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+        document: document as never,
+      }),
+    );
+    instances[0]?.([{ source: 'cpu', state: 'serious', time: 1 }]);
+    await client.logException(new Error('boom')); // the report-time sample
+    const traces = ((await drain(store, 'traces.system')) ?? []).map(
+      (e) => e.data as { name: string; value: unknown },
+    );
+    expect(traces.filter((t) => t.name === 'thermal_state').map((t) => t.value)).toEqual([2, 2]);
+  });
+
+  it('hands the launch error reporter to the pressure tracker (#509)', async () => {
+    const onError = vi.fn();
+    const hostile = Object.defineProperty(fakeWindow().win, 'PressureObserver', {
+      get() {
+        throw new Error('torn down');
+      },
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: memStore(),
+        systemMetricsSampler: undefined,
+        window: hostile,
+        onError,
+      }),
+    );
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'torn down' }));
+  });
+
+  it('a caller sampler replaces the sensor traces, so no PressureObserver is started (#509)', async () => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const { win } = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+        captureStore: memStore(),
+        systemMetricsSampler: () => [{ name: 'ram_js_heap_used', value: 42 }],
+      }),
+    );
+    expect(instances).toHaveLength(0);
+  });
+
   it('a caller sampler returning battery/charging does not duplicate the battery producer (one writer per name)', async () => {
     vi.stubGlobal('navigator', { getBattery: () => Promise.resolve(batteryManager()) });
     const store = memStore();

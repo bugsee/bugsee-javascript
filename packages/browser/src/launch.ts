@@ -134,6 +134,7 @@ import { bindInputBlackout, createBrowserInputSource } from './input-source';
 import { createNavigationApiProvider, navigationApiSourceFor } from './navigation-api-source';
 import { nextTask } from './next-task';
 import { installPageHideFlush } from './page-lifecycle';
+import { createCpuPressureProducers } from './pressure-producer';
 import {
   createReportDialogLauncher,
   type ReportDialogOptions,
@@ -1595,6 +1596,10 @@ async function buildLaunch(
             },
             options.onError,
           ),
+          // `thermal_state` from the Compute Pressure API; a caller sampler replaces the sensor traces, so it skips this one too.
+          ...(options.systemMetricsSampler === undefined
+            ? createCpuPressureProducers(win, domDocument, options.onError)
+            : []),
           ...(captureState !== undefined ? [captureState] : []),
         ],
         refreshMs: deriveRefreshMs(resolved.options.get(BugseeOption.Duration, 60) * 1000),
