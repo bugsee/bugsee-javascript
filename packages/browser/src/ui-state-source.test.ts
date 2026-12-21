@@ -215,6 +215,14 @@ describe('ui state source', () => {
     off();
   });
 
+  it('masks by the [data-bugsee-hidden] selector by default', () => {
+    const { doc, seen } = setup();
+    const closest = vi.fn(() => null);
+    doc.emit('enterpictureinpicture', { target: video({ closest }) });
+    expect(closest).toHaveBeenCalledWith('[data-bugsee-hidden]');
+    expect(seen).toHaveLength(1);
+  });
+
   it('honours the app mask selector', () => {
     const win = fakeTarget();
     const doc = fakeTarget();

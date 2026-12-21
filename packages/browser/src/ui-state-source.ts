@@ -46,7 +46,7 @@ interface Listenable {
 export interface UiStateEnv {
   /** Where `beforeprint` / `afterprint` fire (the window). */
   window?: Listenable;
-  /** Where the capture-phase picture-in-picture events are observed (the document). */
+  /** Where the capture-phase picture-in-picture and fullscreen events are observed (the document). */
   document?: Listenable;
   /** The `screen` object (`change` event + `isExtended`). */
   screen?: Listenable & { isExtended?: unknown };
@@ -243,7 +243,7 @@ class UiStateProvider extends CaptureProviderBase {
 
   protected onStart(): void {
     this.#off = this.#source.on('breadcrumb', (crumb) => {
-      // Blackout: these name the element the user was on, so they are visual capture like the `ui.*` crumbs
+      // each provider forwards only its own kind; blackout (visual capture, like the `ui.*` crumbs) drops both
       if (INTERACTION_CATEGORIES.has(crumb.category ?? '') !== (this.#kind === 'interaction'))
         return;
       if (this.#blackout?.isActive() !== true) this.#sink(crumb);
