@@ -39,15 +39,17 @@ export interface ServerRequestInfo {
 }
 
 /**
- * The BE→FE return headers (return path), each independently toggleable. BOTH default OFF
- * — there is no consumer until the frontend adapters read them, at which point they flip on. Built
+ * The BE→FE return headers (return path), each independently toggleable. `serverTiming` and `traceresponse`
+ * default ON (same-origin browser→backend span linking works out of the box, #573); an explicit `false`
+ * opts a switch out, and `traceResponse: false` opts out of all of them. The cross-origin switches
+ * (`timingAllowOrigin`, `exposeTraceresponse`) widen what OTHER origins can read and stay opt-in. Built
  * by {@link buildTraceResponseHeaders} and applied to the response by the CALLER (the node:http patch / the
  * native serve wrap), which owns the response object — the core has no response handle.
  */
 export interface TraceResponseConfig {
-  /** Append a `Server-Timing` entry carrying the trace context (browser-readable via PerformanceObserver). */
+  /** Append a `Server-Timing` entry carrying the trace context (browser-readable via PerformanceObserver). Default `true`. */
   serverTiming?: boolean;
-  /** Emit the W3C trace-context-L2 draft `traceresponse` header so the FE adopts the BE's exact span id. */
+  /** Emit the W3C trace-context-L2 draft `traceresponse` header so the FE adopts the BE's exact span id. Default `true`. */
   traceresponse?: boolean;
   /**
    * (cross-origin) The `Timing-Allow-Origin` value to emit alongside `Server-Timing`, so a cross-origin
@@ -69,8 +71,8 @@ export interface ServerInstrumentOptions {
   newContextId?: () => string;
   /** Decide whether a thrown error is reported. Default {@link defaultShouldReport} (status-based). */
   shouldReport?: (err: unknown) => boolean;
-  /** BE→FE return headers (default both off). The caller writes {@link ServerRequestSpan.responseHeaders}. */
-  traceResponse?: TraceResponseConfig;
+  /** BE→FE return headers (`serverTiming` + `traceresponse` default ON; `false` disables all). The caller writes {@link ServerRequestSpan.responseHeaders}. */
+  traceResponse?: TraceResponseConfig | false;
   /** Where an SDK-internal failure in the request path is reported. It is never thrown into the request. */
   onError?: (error: unknown) => void;
 }
@@ -189,34 +191,50 @@ const urlPath = sanitizeUrlPath;
 const spanName = (info: ServerRequestInfo, route: string | undefined): string =>
   `${info.method} ${route || urlPath(info.url)}`;
 
+/** Characters node refuses in a header value (anything but tab, printable ASCII and latin-1 high bytes). */
+const INVALID_HEADER_VALUE_CHAR = /[^\t\x20-\x7e\x80-\xff]/;
+
 /**
  * Pure: the BE→FE return headers from the active trace, per the configured policy. `traceresponse` is the
  * W3C trace-context-L2 draft format `00-<traceId>-<beSpanId>-<flags>` (flags = the sampling bit). The
  * `Server-Timing` entry carries that same trace context as a `traceparent` metric `desc`, the de-facto
- * browser-RUM channel for surfacing it via PerformanceObserver. Returns `{}` when both flags are off.
+ * browser-RUM channel for surfacing it via PerformanceObserver. Both default ON; returns `{}` when both are off (or the whole config is `false`).
  */
 function buildTraceResponseHeaders(
   trace: { traceId: string; spanId: string; sampled: boolean },
-  config: TraceResponseConfig,
+  config: TraceResponseConfig | false,
 ): Record<string, string> {
   const headers: Record<string, string> = {};
+  if (config === false) {
+    return headers;
+  }
   const traceContext = `00-${trace.traceId}-${trace.spanId}-${trace.sampled ? '01' : '00'}`;
-  if (config.traceresponse === true) {
+  if (config.traceresponse !== false) {
     headers.traceresponse = traceContext;
     // expose `traceresponse` to a cross-origin FE (it reads it off the fetch Response).
     if (config.exposeTraceresponse === true) {
       headers['Access-Control-Expose-Headers'] = 'traceresponse';
     }
   }
-  if (config.serverTiming === true) {
+  if (config.serverTiming !== false) {
     headers['Server-Timing'] = `traceparent;desc="${traceContext}"`;
     // expose Server-Timing to a cross-origin FE (it reads it via PerformanceResourceTiming.serverTiming;
     // without `Timing-Allow-Origin` the entry is opaque). Only meaningful alongside the Server-Timing header.
     if (config.timingAllowOrigin !== undefined) {
-      headers['Timing-Allow-Origin'] =
+      // trimmed, no blank entries: `Headers` stores values trimmed, so an untrimmed value could never be matched again
+      const origins = (
         typeof config.timingAllowOrigin === 'string'
-          ? config.timingAllowOrigin
-          : config.timingAllowOrigin.join(', ');
+          ? [config.timingAllowOrigin]
+          : config.timingAllowOrigin
+      )
+        .map((origin) => origin.trim())
+        .filter((origin) => origin !== '')
+        .join(', ');
+      // A value node would reject (CR/LF, control chars) is dropped here: it would otherwise make `writeHead` throw
+      // for EVERY response (the headers now ride the head), instead of failing quietly as a `setHeader` did.
+      if (origins !== '' && !INVALID_HEADER_VALUE_CHAR.test(origins)) {
+        headers['Timing-Allow-Origin'] = origins;
+      }
     }
   }
   return headers;

@@ -73,7 +73,10 @@ interface FakeRes {
   headersSent: boolean;
   /** Headers the patch set via setHeader (the BE→FE return-path assertion channel). */
   headers: Record<string, string>;
-  setHeader(name: string, value: string): void;
+  setHeader(name: string, value: string | string[]): void;
+  getHeader?(name: string): unknown;
+  getHeaderNames?(): string[];
+  writeHead?: (...args: unknown[]) => unknown;
   once(event: string, listener: () => void): void;
   fire(event: string): void;
 }
@@ -88,7 +91,7 @@ const makeRes = (
     headersSent: opts.headersSent ?? false,
     headers,
     setHeader(name, value) {
-      headers[name] = value;
+      headers[name] = value as string;
     },
     once(event, listener) {
       listeners.set(event, listener);
@@ -230,10 +233,556 @@ describe('createHttpServerInterceptor', () => {
     });
   });
 
-  it('writes NO return headers by default (traceResponse off)', () => {
+  it('writes both return headers by default (traceResponse unset, #573)', () => {
+    const { txn, client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = () => {};
+    const res = makeRes();
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+    ic.uninstall();
+    const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+    expect(res.headers).toEqual({
+      traceresponse: ctx,
+      'Server-Timing': `traceparent;desc="${ctx}"`,
+    });
+  });
+
+  it('APPENDS to an app Server-Timing already on the response (string, array, number), never overwrites it', () => {
+    for (const existing of ['db;dur=5', ['db;dur=5', 'cache;dur=1'], 7] as const) {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      server.requestHandler = () => {};
+      const res = makeRes();
+      res.getHeader = (name) => (name === 'Server-Timing' ? existing : undefined);
+      const written: Record<string, unknown> = {};
+      res.setHeader = (name, value) => {
+        written[name] = value;
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ours = `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`;
+      // a string/number becomes ONE joined comma-list string (getHeader keeps returning a string); an array stays an array
+      expect(written['Server-Timing']).toEqual(
+        Array.isArray(existing) ? [...existing, ours] : `${existing}, ${ours}`,
+      );
+    }
+  });
+
+  it('an empty/absent existing Server-Timing is simply set (no blank entry)', () => {
     const { client } = launchedClient();
     const target = makeTarget();
     const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = () => {};
+    const res = makeRes();
+    res.getHeader = () => '';
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+    ic.uninstall();
+    expect(res.headers['Server-Timing']).toMatch(/^traceparent;desc="00-/);
+  });
+
+  it('an EMPTY existing array, and existing cross-origin list headers, are handled (no blank entry; coexist)', () => {
+    const { txn, client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({
+      target: asTarget(target),
+      getClient: () => client,
+      traceResponse: { timingAllowOrigin: 'https://a.test', exposeTraceresponse: true },
+    });
+    ic.install();
+    const server = new target.http.Server();
+    server.requestHandler = () => {};
+    const res = makeRes();
+    const existing: Record<string, unknown> = {
+      'Server-Timing': [],
+      'Timing-Allow-Origin': 'https://b.test',
+      'Access-Control-Expose-Headers': 'x-app',
+      traceresponse: 'app-value',
+    };
+    res.getHeader = (name) => existing[name];
+    const written: Record<string, unknown> = {};
+    res.setHeader = (name, value) => {
+      written[name] = value;
+    };
+    server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+    ic.uninstall();
+    expect(written['Server-Timing']).toBe(
+      `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`,
+    );
+    expect(written['Timing-Allow-Origin']).toBe('https://b.test, https://a.test');
+    expect(written['Access-Control-Expose-Headers']).toBe('x-app, traceresponse');
+    // the singleton the app already set is kept (never replaced, never turned into a duplicate list)
+    expect(written).not.toHaveProperty('traceresponse');
+  });
+
+  describe('writeHead wrapping (fake response with a writeHead)', () => {
+    const run = (setup: (res: FakeRes) => void, call: (res: FakeRes) => void) => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      const seen: unknown[][] = [];
+      res.writeHead = (...args: unknown[]) => {
+        seen.push(args);
+        return res;
+      };
+      setup(res);
+      server.requestHandler = () => {
+        call(res);
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      return { seen, ctx: `00-${txn.getTraceId()}-${txn.getSpanId()}-01`, res };
+    };
+
+    it('a flat-array headers argument that already has traceresponse keeps the app value; list headers still get ours', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['TraceResponse', 'app', 'Server-Timing', 'db']);
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        ['TraceResponse', 'app', 'Server-Timing', `db, traceparent;desc="${ctx}"`],
+      ]);
+      // (merged into the app's entry, not appended as a same-named one: node 18/20 would replace the app's)
+    });
+
+    it('a repeated list header in a flat array / pairs: ours is merged into the LAST entry only', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['Server-Timing', 'a', 'x-k', 'v', 'server-timing', 'b']);
+          res.writeHead?.(200, [
+            ['Server-Timing', 'a'],
+            ['server-timing', 'b'],
+          ]);
+        },
+      );
+      expect(seen[0]?.[1]).toEqual([
+        'Server-Timing',
+        'a',
+        'x-k',
+        'v',
+        'server-timing',
+        `b, traceparent;desc="${ctx}"`,
+        'traceresponse',
+        ctx,
+      ]);
+      // second call is the one-shot wrapper passing through untouched
+      expect(seen[1]?.[1]).toEqual([
+        ['Server-Timing', 'a'],
+        ['server-timing', 'b'],
+      ]);
+    });
+
+    it('pairs: ours is merged into the app pair (a copy; the app pair is not mutated)', () => {
+      const pair = ['Server-Timing', 'a'];
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, [pair]);
+        },
+      );
+      expect(pair).toEqual(['Server-Timing', 'a']);
+      expect(seen[0]?.[1]).toEqual([
+        ['Server-Timing', `a, traceparent;desc="${ctx}"`],
+        ['traceresponse', ctx],
+      ]);
+    });
+
+    it('an array-of-pairs argument gets pairs appended', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, [['x-a', '1']]);
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        [
+          ['x-a', '1'],
+          ['traceresponse', ctx],
+          ['Server-Timing', `traceparent;desc="${ctx}"`],
+        ],
+      ]);
+    });
+
+    it('a progressive header already set routes through setHeader (the argument is passed untouched)', () => {
+      const { seen, res, ctx } = run(
+        (r) => {
+          r.getHeaderNames = () => ['x-set'];
+        },
+        (r) => {
+          r.writeHead?.(200, { 'x-a': '1' });
+        },
+      );
+      expect(seen[0]).toEqual([200, { 'x-a': '1' }]);
+      expect(res.headers.traceresponse).toBe(ctx);
+    });
+
+    it('the app array argument is copied, not mutated; a second writeHead call is passed through untouched', () => {
+      const mine = ['x-a', '1'];
+      const { seen } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, mine);
+          res.writeHead?.(200, mine);
+        },
+      );
+      expect(mine).toEqual(['x-a', '1']);
+      expect((seen[0]?.[1] as unknown[]).length).toBeGreaterThan(2);
+      expect(seen[1]).toEqual([200, ['x-a', '1']]);
+    });
+
+    it('progressive headers set AND a headers argument naming Server-Timing: ours is folded into the argument, the rest via setHeader', () => {
+      const { seen, res, ctx } = run(
+        (r) => {
+          r.getHeaderNames = () => ['x-powered-by'];
+        },
+        (r) => {
+          r.writeHead?.(200, { 'Server-Timing': 'app;dur=2' });
+        },
+      );
+      expect(seen[0]).toEqual([200, { 'Server-Timing': `app;dur=2, traceparent;desc="${ctx}"` }]);
+      expect(res.headers.traceresponse).toBe(ctx);
+      expect(res.headers['Server-Timing']).toBeUndefined();
+    });
+
+    it('an app traceresponse already set progressively is kept (singleton)', () => {
+      const { res } = run(
+        (r) => {
+          r.getHeader = (n) => (n === 'traceresponse' ? 'app-upstream' : undefined);
+          r.getHeaderNames = () => ['traceresponse'];
+        },
+        (r) => {
+          r.writeHead?.(200);
+        },
+      );
+      expect(res.headers.traceresponse).toBeUndefined();
+      expect(res.headers['Server-Timing']).toMatch(/^traceparent/);
+    });
+
+    it('an app value node itself rejects (undefined / non-string entries) is left untouched so node throws as before', () => {
+      const { seen } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': undefined });
+          res.writeHead?.(200, ['Server-Timing', undefined]);
+        },
+      );
+      expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toBeUndefined();
+      expect((seen[1]?.[1] as unknown[])[1]).toBeUndefined();
+    });
+
+    it('an array of app Server-Timing strings keeps them as an array with ours added', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': ['a', 'b'] });
+        },
+      );
+      expect(seen[0]?.[1]).toEqual({
+        'Server-Timing': ['a', 'b', `traceparent;desc="${ctx}"`],
+        traceresponse: ctx,
+      });
+    });
+
+    it('an app array holding a non-string entry is left untouched (node rejects it itself)', () => {
+      const { seen } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': ['a', undefined] });
+        },
+      );
+      expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toEqual(['a', undefined]);
+    });
+
+    it('a numeric app Server-Timing in the argument is merged; a header VALUE named like ours does not suppress ours', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'Server-Timing': 5 });
+          res.writeHead?.(200, ['Access-Control-Expose-Headers', 'traceresponse']);
+        },
+      );
+      expect((seen[0]?.[1] as Record<string, unknown>)['Server-Timing']).toBe(
+        `5, traceparent;desc="${ctx}"`,
+      );
+      // the second call is the spent one-shot: nothing injected; covered below with a fresh response
+      expect(seen[1]?.[1]).toEqual(['Access-Control-Expose-Headers', 'traceresponse']);
+    });
+
+    it('a flat array whose VALUE is the text "traceresponse" still gets our traceresponse name entry', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['Access-Control-Expose-Headers', 'traceresponse']);
+        },
+      );
+      expect(seen[0]?.[1]).toEqual([
+        'Access-Control-Expose-Headers',
+        'traceresponse',
+        'traceresponse',
+        ctx,
+        'Server-Timing',
+        `traceparent;desc="${ctx}"`,
+      ]);
+    });
+
+    it('merging into a flat array looks at NAME slots only (a value spelled like the header is not an entry)', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['Server-Timing', 'a', 'x-k', 'Server-Timing']);
+        },
+      );
+      expect(seen[0]?.[1]).toEqual([
+        'Server-Timing',
+        `a, traceparent;desc="${ctx}"`,
+        'x-k',
+        'Server-Timing',
+        'traceresponse',
+        ctx,
+      ]);
+    });
+
+    it('writeHead(status, objA, objB): node uses the LAST object, so ours is folded into it', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, { 'x-a': '1' }, { 'x-b': '2' });
+        },
+      );
+      expect(seen[0]?.[1]).toEqual({ 'x-a': '1' });
+      expect(seen[0]?.[2]).toEqual({
+        'x-b': '2',
+        traceresponse: ctx,
+        'Server-Timing': `traceparent;desc="${ctx}"`,
+      });
+    });
+
+    it('a retried writeHead (first call throws) after the MIXED path does not write setHeader entries twice', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({
+        target: asTarget(target),
+        getClient: () => client,
+        traceResponse: { timingAllowOrigin: '*' },
+      });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      res.getHeaderNames = () => ['x-set'];
+      const writes: Array<[string, unknown]> = [];
+      res.setHeader = (name, value) => {
+        writes.push([name, value]);
+      };
+      const seen: unknown[][] = [];
+      let first = true;
+      res.writeHead = (...args: unknown[]) => {
+        seen.push(args);
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(99, { 'Server-Timing': 'app' })).toThrow();
+        res.writeHead?.(200, { 'Server-Timing': 'app' });
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+      // the setHeader-written entries (traceresponse, Timing-Allow-Origin) were written exactly once
+      expect(writes.map(([n]) => n)).toEqual(['traceresponse', 'Timing-Allow-Origin']);
+      // and the retry still carries our Server-Timing, folded into the app's argument
+      expect(seen[1]?.[1]).toEqual({ 'Server-Timing': `app, traceparent;desc="${ctx}"` });
+    });
+
+    it('writeHead with NO headers argument gets one added (no setHeader), with or without a status message', () => {
+      const { seen, res, ctx } = run(
+        () => {},
+        (r) => {
+          r.writeHead?.(200);
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        { traceresponse: ctx, 'Server-Timing': `traceparent;desc="${ctx}"` },
+      ]);
+      expect(res.headers).toEqual({}); // nothing went through setHeader
+      const withMessage = run(
+        () => {},
+        (r) => {
+          r.writeHead?.(200, 'OK');
+        },
+      );
+      expect(withMessage.seen[0]).toEqual([
+        200,
+        'OK',
+        {
+          traceresponse: withMessage.ctx,
+          'Server-Timing': `traceparent;desc="${withMessage.ctx}"`,
+        },
+      ]);
+    });
+
+    it('the wrapper is a NON-enumerable own property (the response object keeps its own-key shape)', () => {
+      const { res } = run(
+        () => {},
+        () => {},
+      );
+      expect(Object.keys(res)).not.toContain('writeHead');
+      expect(typeof res.writeHead).toBe('function');
+    });
+
+    it('per-header tracking: a retry after a head that carried only SOME of our headers still writes the missing one', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({
+        target: asTarget(target),
+        getClient: () => client,
+        traceResponse: { traceresponse: false },
+      });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      res.getHeaderNames = () => ['x-app'];
+      let first = true;
+      res.writeHead = () => {
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(99, { 'Server-Timing': 'app' })).toThrow();
+        res.writeHead?.(200);
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      expect(res.headers['Server-Timing']).toBe(
+        `traceparent;desc="00-${txn.getTraceId()}-${txn.getSpanId()}-01"`,
+      );
+    });
+
+    it('a header whose setHeader threw is written on the app retry (recorded only after it succeeded)', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      res.getHeaderNames = () => ['x-app'];
+      let failServerTiming = true;
+      res.setHeader = (name, value) => {
+        if (name === 'Server-Timing' && failServerTiming) {
+          failServerTiming = false;
+          throw new Error('transient');
+        }
+        res.headers[name] = value as string;
+      };
+      let first = true;
+      res.writeHead = () => {
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(99)).toThrow();
+        res.writeHead?.(200);
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+      expect(res.headers.traceresponse).toBe(ctx);
+      expect(res.headers['Server-Timing']).toBe(`traceparent;desc="${ctx}"`);
+    });
+
+    it('traceResponse:false leaves the response completely untouched (no writeHead wrapper installed)', () => {
+      const { client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({
+        target: asTarget(target),
+        getClient: () => client,
+        traceResponse: false,
+      });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      const original = (): void => {};
+      res.writeHead = original;
+      server.requestHandler = () => {};
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      expect(res.writeHead).toBe(original);
+    });
+
+    it('a first writeHead that throws before the head is written (retried by the app) still gets our headers on the retry', () => {
+      const { txn, client } = launchedClient();
+      const target = makeTarget();
+      const ic = createHttpServerInterceptor({ target: asTarget(target), getClient: () => client });
+      ic.install();
+      const server = new target.http.Server();
+      const res = makeRes();
+      const seen: unknown[][] = [];
+      let first = true;
+      res.writeHead = (...args: unknown[]) => {
+        seen.push(args);
+        if (first) {
+          first = false;
+          throw new RangeError('invalid status');
+        }
+        return res;
+      };
+      server.requestHandler = () => {
+        expect(() => res.writeHead?.(1000, { 'x-e': '1' })).toThrow('invalid status');
+        res.writeHead?.(500, { 'x-e': '1' });
+      };
+      server.emit('request', { method: 'GET', url: '/x', headers: {} }, res);
+      ic.uninstall();
+      const ctx = `00-${txn.getTraceId()}-${txn.getSpanId()}-01`;
+      expect((seen[1]?.[1] as Record<string, unknown>).traceresponse).toBe(ctx);
+    });
+
+    it("a throwing getHeaderNames never breaks writeHead: the original runs with the app's own arguments", () => {
+      const { seen } = run(
+        (r) => {
+          r.getHeaderNames = () => {
+            throw new Error('hostile');
+          };
+        },
+        (r) => {
+          r.writeHead?.(200, { 'x-a': '1' });
+        },
+      );
+      expect(seen[0]).toEqual([200, { 'x-a': '1' }]);
+    });
+  });
+
+  it('writes NO return headers when traceResponse is false', () => {
+    const { client } = launchedClient();
+    const target = makeTarget();
+    const ic = createHttpServerInterceptor({
+      target: asTarget(target),
+      getClient: () => client,
+      traceResponse: false,
+    });
     ic.install();
     const server = new target.http.Server();
     server.requestHandler = () => {};

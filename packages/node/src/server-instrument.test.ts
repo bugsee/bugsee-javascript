@@ -1031,8 +1031,32 @@ describe('responseHeaders — BE→FE return path', () => {
     return startServerSpan(info({ url: '/o/7' }), { getClient: () => client, traceResponse });
   };
 
-  it('emits NOTHING when traceResponse is absent (default off)', () => {
-    expect(ownerSpan().responseHeaders()).toEqual({});
+  it('emits BOTH headers when traceResponse is absent (default ON, #573)', () => {
+    expect(ownerSpan().responseHeaders()).toEqual({
+      traceresponse: '00-trace-1-span-1-01',
+      'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"',
+    });
+  });
+
+  it('an empty bag keeps both defaults ON; the cross-origin switches stay OFF by default', () => {
+    const headers = ownerSpan({}).responseHeaders();
+    expect(Object.keys(headers).sort()).toEqual(['Server-Timing', 'traceresponse']);
+  });
+
+  it('traceResponse:false opts out of every return header', () => {
+    expect(ownerSpan(false).responseHeaders()).toEqual({});
+  });
+
+  it('serverTiming:false opts only Server-Timing out; traceresponse stays', () => {
+    expect(ownerSpan({ serverTiming: false }).responseHeaders()).toEqual({
+      traceresponse: '00-trace-1-span-1-01',
+    });
+  });
+
+  it('traceresponse:false opts only traceresponse out; Server-Timing stays', () => {
+    expect(ownerSpan({ traceresponse: false }).responseHeaders()).toEqual({
+      'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"',
+    });
   });
 
   it('emits NOTHING when both flags are explicitly false', () => {
@@ -1040,7 +1064,7 @@ describe('responseHeaders — BE→FE return path', () => {
   });
 
   it('traceresponse:true → the W3C trace-context Level 2 header (00-traceId-beSpanId-flags), sampled → 01', () => {
-    expect(ownerSpan({ traceresponse: true }).responseHeaders()).toEqual({
+    expect(ownerSpan({ traceresponse: true, serverTiming: false }).responseHeaders()).toEqual({
       traceresponse: '00-trace-1-span-1-01',
     });
   });
@@ -1051,7 +1075,7 @@ describe('responseHeaders — BE→FE return path', () => {
   });
 
   it('serverTiming:true → a Server-Timing entry carrying the trace context as desc', () => {
-    expect(ownerSpan({ serverTiming: true }).responseHeaders()).toEqual({
+    expect(ownerSpan({ serverTiming: true, traceresponse: false }).responseHeaders()).toEqual({
       'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"',
     });
   });
@@ -1065,7 +1089,13 @@ describe('responseHeaders — BE→FE return path', () => {
 
   // --- Cross-origin exposure (so a cross-origin FE can READ the return headers) ---
   it('timingAllowOrigin + serverTiming → Timing-Allow-Origin alongside Server-Timing', () => {
-    expect(ownerSpan({ serverTiming: true, timingAllowOrigin: '*' }).responseHeaders()).toEqual({
+    expect(
+      ownerSpan({
+        serverTiming: true,
+        traceresponse: false,
+        timingAllowOrigin: '*',
+      }).responseHeaders(),
+    ).toEqual({
       'Server-Timing': 'traceparent;desc="00-trace-1-span-1-01"',
       'Timing-Allow-Origin': '*',
     });
@@ -1079,21 +1109,82 @@ describe('responseHeaders — BE→FE return path', () => {
     expect(headers['Timing-Allow-Origin']).toBe('https://a.test, https://b.test');
   });
 
-  it('timingAllowOrigin is IGNORED when serverTiming is off (only expose what we emit)', () => {
-    expect(ownerSpan({ timingAllowOrigin: '*' }).responseHeaders()).toEqual({});
+  it('a timingAllowOrigin node would reject (CR/LF, control chars) is dropped so it cannot break the response head', () => {
+    for (const bad of [
+      'https://a.test\r\nX: y',
+      ['https://a.test', 'b\nc'],
+      'a\u0000b',
+      'ünï\u2603',
+    ]) {
+      const headers = ownerSpan({ timingAllowOrigin: bad }).responseHeaders();
+      expect(headers).not.toHaveProperty('Timing-Allow-Origin');
+      expect(headers['Server-Timing']).toBeDefined(); // the rest is unaffected
+    }
+    expect(
+      ownerSpan({ timingAllowOrigin: 'https://a.test' }).responseHeaders()['Timing-Allow-Origin'],
+    ).toBe('https://a.test');
   });
 
-  it('exposeTraceresponse + traceresponse → Access-Control-Expose-Headers: traceresponse', () => {
-    expect(ownerSpan({ traceresponse: true, exposeTraceresponse: true }).responseHeaders()).toEqual(
-      {
-        traceresponse: '00-trace-1-span-1-01',
-        'Access-Control-Expose-Headers': 'traceresponse',
-      },
+  it('timingAllowOrigin is trimmed, blanks are dropped, tab and latin-1 are kept; all-blank is dropped', () => {
+    const tao = (v: Parameters<typeof ownerSpan>[0]) =>
+      ownerSpan(v).responseHeaders()['Timing-Allow-Origin'];
+    expect(tao({ timingAllowOrigin: ' https://a.test ' })).toBe('https://a.test');
+    expect(tao({ timingAllowOrigin: ['https://a.test ', '', '  ', 'https://b.test'] })).toBe(
+      'https://a.test, https://b.test',
+    );
+    expect(tao({ timingAllowOrigin: 'a\tb\u00fc' })).toBe('a\tb\u00fc');
+    expect(tao({ timingAllowOrigin: ['', ' '] })).toBeUndefined();
+    expect(tao({ timingAllowOrigin: '   ' })).toBeUndefined();
+  });
+
+  it('DEL (0x7f) is rejected by node, so a timingAllowOrigin holding it is dropped; a comma string is one entry', () => {
+    const tao = (v: Parameters<typeof ownerSpan>[0]) =>
+      ownerSpan(v).responseHeaders()['Timing-Allow-Origin'];
+    expect(tao({ timingAllowOrigin: 'a\u007fb' })).toBeUndefined();
+    expect(tao({ timingAllowOrigin: 'https://a.test,https://b.test' })).toBe(
+      'https://a.test,https://b.test',
     );
   });
 
+  it('the latin-1 edge bytes 0x80 and 0xff are valid header characters node accepts', () => {
+    const tao = (v: Parameters<typeof ownerSpan>[0]) =>
+      ownerSpan(v).responseHeaders()['Timing-Allow-Origin'];
+    expect(tao({ timingAllowOrigin: 'a\u0080b' })).toBe('a\u0080b');
+    expect(tao({ timingAllowOrigin: 'a\u00ffb' })).toBe('a\u00ffb');
+    expect(tao({ timingAllowOrigin: 'a\u0100b' })).toBeUndefined();
+  });
+
+  it('timingAllowOrigin is IGNORED when serverTiming is off (only expose what we emit)', () => {
+    expect(
+      ownerSpan({
+        timingAllowOrigin: '*',
+        serverTiming: false,
+        traceresponse: false,
+      }).responseHeaders(),
+    ).toEqual({});
+  });
+
+  it('exposeTraceresponse + traceresponse → Access-Control-Expose-Headers: traceresponse', () => {
+    expect(
+      ownerSpan({
+        traceresponse: true,
+        serverTiming: false,
+        exposeTraceresponse: true,
+      }).responseHeaders(),
+    ).toEqual({
+      traceresponse: '00-trace-1-span-1-01',
+      'Access-Control-Expose-Headers': 'traceresponse',
+    });
+  });
+
   it('exposeTraceresponse is IGNORED when traceresponse is off', () => {
-    expect(ownerSpan({ exposeTraceresponse: true }).responseHeaders()).toEqual({});
+    expect(
+      ownerSpan({
+        exposeTraceresponse: true,
+        traceresponse: false,
+        serverTiming: false,
+      }).responseHeaders(),
+    ).toEqual({});
   });
 
   it('full cross-origin: both trace headers + both CORS-exposure headers', () => {
@@ -1149,7 +1240,7 @@ describe('responseHeaders — BE→FE return path', () => {
     // The run-scoped owner sets traceResponse; a later opener in the same request refines.
     runServerRequest(
       info({ url: '/o/7' }),
-      { getClient: () => client, traceResponse: { traceresponse: true } },
+      { getClient: () => client, traceResponse: { traceresponse: true, serverTiming: false } },
       () => {
         // The refiner passes NO traceResponse, yet still returns the owner's configured headers.
         const refiner = openServerRequest(info({ url: '/o/7' }), { getClient: () => client });

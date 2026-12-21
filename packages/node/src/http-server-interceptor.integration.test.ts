@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import type { BugseeClient } from '@bugsee/core';
 import type { Transaction } from '@bugsee/performance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -323,6 +323,264 @@ describe('http-server-interceptor (real node:http)', () => {
     // cross-origin exposure on a REAL response.
     expect(headers['timing-allow-origin']).toBe('*');
     expect(headers['access-control-expose-headers']).toBe('traceresponse');
+  });
+
+  describe('same-origin return headers are ON by default (#573)', () => {
+    const CTX = '00-trace-1-span-1-01';
+
+    it('a plain response carries traceresponse + Server-Timing with NO configuration, and no cross-origin headers', async () => {
+      const port = await serve((_req, res) => {
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers.traceresponse).toBe(CTX);
+      expect(headers['server-timing']).toBe(`traceparent;desc="${CTX}"`);
+      expect(headers['timing-allow-origin']).toBeUndefined();
+      expect(headers['access-control-expose-headers']).toBeUndefined();
+    });
+
+    it('traceResponse:false opts out of every header', async () => {
+      interceptor.uninstall();
+      interceptor = createHttpServerInterceptor({ getClient: () => client, traceResponse: false });
+      interceptor.install();
+      const port = await serve((_req, res) => {
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers.traceresponse).toBeUndefined();
+      expect(headers['server-timing']).toBeUndefined();
+    });
+
+    it('an app Server-Timing added with appendHeader coexists with ours (both entries are sent)', async () => {
+      const port = await serve((_req, res) => {
+        res.appendHeader('Server-Timing', 'db;dur=5');
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`db;dur=5, traceparent;desc="${CTX}"`);
+    });
+
+    it('an app that REPLACES Server-Timing keeps its own entry; ours is added next to it (written at head time)', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('Server-Timing', 'db;dur=5');
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`db;dur=5, traceparent;desc="${CTX}"`);
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    // The SDK must not change how node handles the app's own `writeHead(status, headers)` argument.
+    const rawHead = (port: number, path: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = net.connect(port, '127.0.0.1', () => {
+          sock.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
+        });
+        let data = '';
+        sock.on('data', (c) => {
+          data += c;
+        });
+        sock.on('end', () => resolve(data.split('\r\n\r\n')[0] ?? ''));
+        sock.on('error', reject);
+      });
+
+    it('an app traceresponse set with setHeader (e.g. forwarded from upstream) is kept', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('traceresponse', 'APP-UPSTREAM');
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers.traceresponse).toBe('APP-UPSTREAM');
+    });
+
+    it('setHeader + a writeHead argument that names Server-Timing: both entries reach the client', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('X-Powered-By', 'Express');
+        res.writeHead(200, { 'Server-Timing': 'app;dur=2' });
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`app;dur=2, traceparent;desc="${CTX}"`);
+      expect(headers['x-powered-by']).toBe('Express');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it('writeHead with a flat array keeps EVERY repeated header (Set-Cookie) and adds ours', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, ['Set-Cookie', 'a=1', 'Set-Cookie', 'b=2', 'x-app', 'y']);
+        res.end('ok');
+      });
+      const head = await rawHead(port, '/x');
+      expect(head).toContain('Set-Cookie: a=1');
+      expect(head).toContain('Set-Cookie: b=2');
+      expect(head).toContain('x-app: y');
+      expect(head).toContain(`traceresponse: ${CTX}`);
+      expect(head).toContain(`Server-Timing: traceparent;desc="${CTX}"`);
+    });
+
+    it('a failed headerless writeHead the app retries WITH an array argument keeps node semantics (repeated Set-Cookie intact)', async () => {
+      const port = await serve((_req, res) => {
+        try {
+          res.writeHead(1000);
+        } catch {
+          // the app recovers
+        }
+        res.writeHead(200, [
+          ['Set-Cookie', 'a=1'],
+          ['Set-Cookie', 'b=2'],
+        ] as unknown as string[]);
+        res.end('ok');
+      });
+      const head = await rawHead(port, '/x');
+      expect(head).toContain('Set-Cookie: a=1');
+      expect(head).toContain('Set-Cookie: b=2');
+      expect(head).toContain(`traceresponse: ${CTX}`);
+    });
+
+    it('writeHead(status, headersObject, null): node applies the object (obj ??= reason), ours is added to it', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, { 'x-app': '1' } as never, null as never);
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['x-app']).toBe('1');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it('an app header set first, a bad head caught and retried: each of our headers is written exactly once', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('Server-Timing', 'app');
+        try {
+          res.writeHead(1000);
+        } catch {
+          // the app recovers
+        }
+        res.writeHead(200);
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`app, traceparent;desc="${CTX}"`);
+    });
+
+    it('a library that REASSIGNS res.writeHead afterwards (on-headers style) keeps working and keeps our headers', async () => {
+      const port = await serve((_req, res) => {
+        const wrapped = res.writeHead;
+        res.writeHead = function (this: http.ServerResponse, ...args: unknown[]) {
+          this.setHeader('x-lib', 'y');
+          return (wrapped as (...a: unknown[]) => unknown).apply(this, args);
+        } as never;
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['x-lib']).toBe('y');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it('writeHead with an array of pairs does not throw and carries ours', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, [
+          ['x-a', '1'],
+          ['x-b', '2'],
+        ] as unknown as string[]);
+        res.end('ok');
+      });
+      const head = await rawHead(port, '/x');
+      expect(head).toContain('x-a: 1');
+      expect(head).toContain('x-b: 2');
+      expect(head).toContain(`traceresponse: ${CTX}`);
+    });
+
+    it('writeHead with two spellings of one name sends both values, as without the SDK', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, { 'X-A': '1', 'x-a': '2' });
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['x-a']).toBe('1, 2');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it("an app Server-Timing / traceresponse inside the writeHead argument: Server-Timing gets ours too, the singleton stays the app's", async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, 'OK', { 'server-timing': 'db;dur=5', TraceResponse: 'app-own' });
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`db;dur=5, traceparent;desc="${CTX}"`);
+      expect(headers.traceresponse).toBe('app-own');
+    });
+
+    it("the app's writeHead headers object is not mutated", async () => {
+      const mine = { 'x-a': '1' };
+      const port = await serve((_req, res) => {
+        res.writeHead(200, mine);
+        res.end('ok');
+      });
+      await get(port, '/x');
+      expect(mine).toEqual({ 'x-a': '1' });
+    });
+
+    it("a response that calls writeHead twice behaves as before (second call is node's own error)", async () => {
+      let second: unknown;
+      const port = await serve((_req, res) => {
+        res.writeHead(200);
+        try {
+          res.writeHead(200);
+        } catch (e) {
+          second = e;
+        }
+        res.end('ok');
+      });
+      await get(port, '/x');
+      expect(String((second as Error)?.message ?? second)).toMatch(/headers|sent/i);
+    });
+
+    it('a response whose headers were flushed before the patch ran is left alone', async () => {
+      const port = await serve((_req, res) => {
+        res.end('ok');
+      });
+      // Pre-flush at the emit boundary: a listener registered BEFORE the patch cannot exist, so flush via a
+      // wrapping emit installed on top of the patched one.
+      const server = servers[servers.length - 1] as http.Server;
+      const patchedEmit = server.emit.bind(server);
+      server.emit = ((event: string | symbol, ...args: unknown[]) => {
+        if (event === 'request') {
+          (args[1] as http.ServerResponse).flushHeaders();
+        }
+        return patchedEmit(event as string, ...args);
+      }) as typeof server.emit;
+      const { headers, body } = await get(port, '/x');
+      expect(body).toBe('ok');
+      expect(headers.traceresponse).toBeUndefined();
+      expect(headers['server-timing']).toBeUndefined();
+    });
+
+    it('a chunked streaming response and an SSE stream are delivered intact with the headers', async () => {
+      const port = await serve((req, res) => {
+        if (req.url === '/sse') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.write('data: one\n\n');
+          setTimeout(() => {
+            res.write('data: two\n\n');
+            res.end();
+          }, 20);
+          return;
+        }
+        res.write('part1,');
+        setTimeout(() => {
+          res.write('part2');
+          res.end();
+        }, 20);
+      });
+      const stream = await get(port, '/stream');
+      expect(stream.body).toBe('part1,part2');
+      expect(stream.headers['transfer-encoding']).toBe('chunked');
+      expect(stream.headers.traceresponse).toBe(CTX);
+      const sse = await get(port, '/sse');
+      expect(sse.body).toBe('data: one\n\ndata: two\n\n');
+      expect(sse.headers['content-type']).toBe('text/event-stream');
+      expect(sse.headers['server-timing']).toBe(`traceparent;desc="${CTX}"`);
+    });
   });
 
   it('uninstall restores the pristine http.Server.prototype (no own emit)', () => {

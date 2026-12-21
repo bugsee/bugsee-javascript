@@ -1493,9 +1493,9 @@ finished protocol**. All slices test-first → per-entity mutator → multi-agen
 - **X3** native outbound propagation in the node launch (`propagateTrace` default true,
   `tracePropagationTargets` allowlist — a backend has no same-origin, so nothing leaks without targets),
   sourced from the per-request context. De-gated from OTel (OTel keeps working, adds OTLP only).
-- **X4** **BE→FE return path** (`traceResponse: { traceresponse?, serverTiming? }`, both default OFF/T9):
-  `traceresponse` (W3C L2 draft) set at request-open; `Server-Timing` (`traceparent;desc=…`) appended on
-  the native-fetch path (coexists with an app's own) / set-at-open on node:http. Wired on node/bun/deno.
+- **X4** **BE→FE return path** (`traceResponse: { traceresponse?, serverTiming? }`, both default ON since #573, was OFF/T9):
+  `traceresponse` (W3C L2 draft) written with the response head; `Server-Timing` (`traceparent;desc=…`) appended on
+  the native-fetch path (coexists with an app's own) / written with the head on node:http (via a one-shot `writeHead` wrapper). Wired on node/bun.
 - **X5 / T8** report envelope (`request.json`) carries `trace_id`/`span_id` (the cross-project join key);
   proven by a real **two-hop e2e** (external inbound W3C traceparent → continued → report trace_id →
   outbound injected traceparent: one shared traceId, BE-own child span, `bugsee=` riding along) green on
@@ -1515,7 +1515,7 @@ finished protocol**. All slices test-first → per-entity mutator → multi-agen
   exceed the window: link lost, or — for two same-URL requests that close — a neighbour's id lent). Cache-served entries (`transferSize 0`: a stored copy carrying the FIRST request's Server-Timing)
   are never trusted (a 304 without Server-Timing, or a CDN replaying an earlier response, is undetectable). MEASURED: WebKit (Playwright 27.2) exposes `serverTiming` same-origin only, so
   there the link is simply absent. Real-browser e2e: `server-timing-cross-origin.browser.e2e.ts`. The
-  `traceResponse` defaults were NOT flipped (open question in the PR).
+  `traceResponse` defaults were flipped to ON for `serverTiming`/`traceresponse` in #573 (owner decision 2026-12-21); `timingAllowOrigin`/`exposeTraceresponse` stay opt-in.
 - **X3b — DONE (2026-06-22):** retired the umbrella's OTel-gated propagation path (deleted `wireOpenTelemetry`);
   the umbrella now wires the native `createTraceparentDecorator` browser-only (node's launch owns it — no
   double-wire) + emits the `bugsee=` session, and the options use the native `propagateTrace`/
