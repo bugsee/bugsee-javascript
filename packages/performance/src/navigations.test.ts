@@ -411,6 +411,23 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
   });
 
+  it('does not stamp the missed total on a transaction that already finished, but the next one carries it', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    const t = fakeTimer();
+    collectNavigations({ source, api, env: soft.env, timer: t.timer });
+    soft.setNow(5000);
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    (started[0]?.isFinished as ReturnType<typeof vi.fn>).mockReturnValue(true);
+    soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
+    soft.setNow(6000);
+    t.fire(1000);
+    expect('nav.soft_missed_total' in attrsOf(started[0])).toBe(false);
+    source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
+    expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
+  });
+
   it('stamps no missed total when nothing was missed', () => {
     const source = navSource();
     const { api, started } = fakeApi();

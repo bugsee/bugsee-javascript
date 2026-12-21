@@ -62,8 +62,14 @@ export function collectNavigations(deps: CollectNavigationsDeps): () => void {
   // It only ADDS attributes to a transaction the detector below opened; it never opens, names or finishes one.
   const softNav = createSoftNavigationTracker(env, {
     ...(deps.timer !== undefined ? { timer: deps.timer } : {}),
-    // A soft navigation the browser saw and our detector did not: stamp the running total on the open transaction.
-    onMissed: (total) => current?.transaction.setAttribute(SOFT_NAV_MISSED_ATTRIBUTE, total),
+    // A soft navigation the browser saw and our detector did not: stamp the running total on the open transaction
+    // (when there still is one), and on every later navigation.
+    onMissed: (total) => {
+      // Only a still-open transaction can take it (a finished one is already serialized); the next one carries it.
+      if (current?.transaction.isFinished() === false) {
+        current.transaction.setAttribute(SOFT_NAV_MISSED_ATTRIBUTE, total);
+      }
+    },
   });
   if (softNav !== undefined) offs.push(() => softNav.dispose());
 

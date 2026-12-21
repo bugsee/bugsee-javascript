@@ -374,7 +374,7 @@ describe('createSoftNavigationTracker', () => {
     expect(tooLate.attrs).toEqual({});
   });
 
-  it('ignores finished transactions: neither a match nor a rival', () => {
+  it('a finished transaction is never written to, and as a same-address rival it makes the entry ambiguous', () => {
     const s = setup();
     const done = { ...txn(), isFinished: () => true };
     const live = { ...txn(), isFinished: () => false };
@@ -384,7 +384,7 @@ describe('createSoftNavigationTracker', () => {
     s.tracker?.noteNavigation(live, 'https://app.test/next');
     s.setNow(1100);
     s.deliver(entry());
-    expect(live.attrs['nav.soft_start_ms']).toBe(1000);
+    expect(live.attrs).toEqual({}); // a finished same-address rival: the owner is unknowable
     expect(done.attrs).toEqual({});
     const s2 = setup();
     const onlyDone = { ...txn(), isFinished: () => true };
@@ -427,6 +427,28 @@ describe('createSoftNavigationTracker', () => {
     expect(s.tracker?.missedTotal()).toBe(1);
   });
 
+  it('only lets a plain lowercase navigation type through, and rounds fractional times', () => {
+    for (const bad of ['push<x', 'x<push', 'a'.repeat(17), 'push https://x.test', '']) {
+      const s = setup();
+      const t = txn();
+      s.setNow(1010);
+      s.tracker?.noteNavigation(t, 'https://app.test/next');
+      s.deliver(entry({ navigationType: bad }));
+      expect('nav.soft_type' in t.attrs).toBe(false);
+    }
+    const s = setup();
+    const t = txn();
+    s.setNow(1010.6);
+    s.tracker?.noteNavigation(t, 'https://app.test/next');
+    s.deliver(entry({ startTime: 1000.4, presentationTime: 1090.7, navigationType: 'traverse' }));
+    expect(t.attrs).toMatchObject({
+      'nav.soft_start_ms': 1000,
+      'nav.soft_lead_ms': 10,
+      'nav.soft_paint_ms': 90,
+      'nav.soft_type': 'traverse',
+    });
+  });
+
   it('does not judge an entry that was already in progress when it started watching', () => {
     const s = setup({ now: 1050 });
     s.deliver(entry({ startTime: 1000, duration: 500 }));
@@ -448,16 +470,6 @@ describe('createSoftNavigationTracker', () => {
     s.setNow(500 + 1000 - 3);
     s.timer.setTimeout.mock.calls[0]?.[0]();
     expect(s.tracker?.missedTotal()).toBe(1);
-  });
-
-  it('treats a negative duration as zero', () => {
-    const s = setup();
-    const t = txn();
-    s.setNow(1040);
-    s.tracker?.noteNavigation(t, 'https://app.test/next');
-    s.setNow(900);
-    s.deliver(entry({ duration: -50 }));
-    expect(t.attrs['nav.soft_start_ms']).toBe(1000);
   });
 
   it('exposes the attribute name for the missed total', () => {

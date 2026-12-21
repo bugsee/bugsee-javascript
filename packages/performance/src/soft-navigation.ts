@@ -22,7 +22,8 @@ import { observe } from './web-vitals/observe';
 //     the later of the entry's end and its delivery; an entry with no match is then held for its own grace period
 //     (an adapter may announce a route after the paint) and only then counted as MISSED (a soft navigation our
 //     detector did not see). An entry pushed out of the bounded waiting list is counted missed too.
-//   * a FINISHED transaction was already serialized (a later write is lost), so it is neither a match nor a rival.
+//   * a FINISHED transaction was already serialized (a later write is lost): it vouches that the detector saw the
+//     navigation, but is never written to, and as a same-address rival it makes the entry ambiguous.
 //   * KNOWN LIMIT: two navigations to the same URL inside one entry's window cannot be told apart: ambiguous, so
 //     nothing is attached to either.
 
@@ -136,8 +137,9 @@ export function createSoftNavigationTracker(
   // (`late`), a navigation announced late (an adapter) may still claim it.
   const candidatesFor = (p: Pending, late: boolean): Nav[] => {
     const from = p.entry.startTime - SLACK_MS;
-    const end = p.entry.startTime + MathMax(0, isNumber(p.entry.duration) ? p.entry.duration : 0);
-    const to = late ? MathMax(end, p.seenAt + graceMs) : MathMax(end, p.seenAt) + SLACK_MS;
+    const end = p.entry.startTime + (isNumber(p.entry.duration) ? p.entry.duration : 0);
+    // Before the entry waits, every navigation known so far was noted at or before its delivery.
+    const to = late ? MathMax(end, p.seenAt + graceMs) : p.seenAt;
     return navs.filter((n) => !n.claimed && n.url === p.url && n.at >= from && n.at <= to);
   };
 
@@ -167,8 +169,10 @@ export function createSoftNavigationTracker(
       for (const n of candidates) n.claimed = true;
       return true;
     }
-    if (live.length === 1) enrich(live[0] as Nav, p.entry);
-    return true; // exactly one live: matched; several: ambiguous, nothing attached
+    // Exactly one candidate in all, and live: matched. A finished rival (an earlier navigation to the same address
+    // inside the window) or several live ones make the owner unknowable: nothing is attached.
+    if (candidates.length === 1) enrich(live[0] as Nav, p.entry);
+    return true;
   };
 
   const countMissed = (): void => {

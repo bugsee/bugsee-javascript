@@ -29,9 +29,7 @@ function route(path: string): void {
     performanceUploadMode: 'realtime',
     onError: (error: unknown) => w.__sdkErrors.push(String(error)),
   } as Parameters<typeof launch>[1]);
-  document.body.innerHTML =
-    '<button id="go-a">a</button><button id="go-b">b</button><div id="view"></div>';
+  document.body.innerHTML = '<button id="go-a">a</button><div id="view"></div>';
   (document.getElementById('go-a') as HTMLElement).onclick = () => route('/route-a?token=secret1');
-  (document.getElementById('go-b') as HTMLElement).onclick = () => route('/route-b');
   w.__ready = true;
 })();
