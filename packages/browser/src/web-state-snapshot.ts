@@ -131,22 +131,22 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
         );
       },
     };
-    let activation: WebStateNavigator['userActivation'];
+    // Both fields are read inside the guard: a hostile getter on any of them leaves only this trace out.
     try {
-      activation = nav.userActivation;
+      const activation = nav.userActivation;
+      if (
+        activation !== undefined &&
+        activation !== null &&
+        typeof activation.hasBeenActive === 'boolean' &&
+        typeof activation.isActive === 'boolean'
+      ) {
+        sink.emit(TraceName.USER_ACTIVATION, {
+          has_been_active: activation.hasBeenActive,
+          is_active: activation.isActive,
+        });
+      }
     } catch {
-      activation = undefined;
-    }
-    if (
-      activation !== undefined &&
-      activation !== null &&
-      typeof activation.hasBeenActive === 'boolean' &&
-      typeof activation.isActive === 'boolean'
-    ) {
-      sink.emit(TraceName.USER_ACTIVATION, {
-        has_been_active: activation.hasBeenActive,
-        is_active: activation.isActive,
-      });
+      // a sandboxed / hostile navigator: not reported
     }
     const locks = await queryLocks(nav, env.timeoutMs ?? WEB_LOCKS_QUERY_TIMEOUT_MS);
     if (locks !== undefined && (locks.held.length > 0 || locks.pending.length > 0)) {

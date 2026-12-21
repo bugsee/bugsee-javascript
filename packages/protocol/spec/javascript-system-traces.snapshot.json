@@ -2,8 +2,8 @@
   "source": {
     "repo": "bugsee/specs",
     "path": "sdk/reporting/platforms/javascript.md",
-    "commit": "fd581cccb291c5cc0b4e66e429f837a5cf9ec8a4",
-    "committed": "2026-12-21T07:39:39+05:00"
+    "commit": "d65b71a34ed1a3a94770bc4630912f11c795c469",
+    "committed": "2026-12-21T08:07:17+05:00"
   },
   "traces": [
     {
@@ -416,6 +416,16 @@
       "held": true
     },
     {
+      "name": "user_activation",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "valueType": "object",
+      "unit": null,
+      "held": false
+    },
+    {
       "name": "user_idle_state",
       "families": [
         "browser"
@@ -476,6 +486,16 @@
       "valueType": "object",
       "unit": null,
       "held": true
+    },
+    {
+      "name": "web_locks",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "valueType": "object",
+      "unit": null,
+      "held": false
     }
   ],
   "events": [

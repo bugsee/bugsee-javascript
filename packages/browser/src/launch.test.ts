@@ -1311,6 +1311,37 @@ describe('launch', () => {
     }
   });
 
+  it("an injected window whose navigator getter throws never lends the host's navigator to the report", async () => {
+    vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
+    try {
+      const transport = uploadTransport();
+      const win = fakeWindow().win;
+      Object.defineProperty(win, 'navigator', {
+        get: () => {
+          throw new Error('sandboxed');
+        },
+      });
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          window: win as never,
+          onError: () => undefined,
+        }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const raw = files['traces.system.json'];
+      expect(raw === undefined ? '' : strFromU8(raw as Uint8Array)).not.toContain(
+        'user_activation',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('captureSystemTraces: false leaves web_locks and user_activation out of the report', async () => {
     vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
     try {

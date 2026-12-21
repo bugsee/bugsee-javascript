@@ -211,6 +211,24 @@ describe('web_locks', () => {
     ).toEqual([]);
   });
 
+  it('a throwing userActivation field leaves only that trace out, the locks are still reported', async () => {
+    const nav = {
+      ...lockNav([{ name: 'a' }], []),
+      userActivation: {
+        get hasBeenActive(): never {
+          throw new Error('hostile');
+        },
+        isActive: true,
+      },
+    } as WebStateNavigator;
+    expect((await run(nav)).map((e) => e.data.name)).toEqual([TraceName.WEB_LOCKS]);
+  });
+
+  it('a non-string clientId is left out instead of dropping the whole trace', async () => {
+    const out = await run(lockNav([{ name: 'a', mode: 'exclusive', clientId: 42 }], []));
+    expect(out[0]?.data.value.held).toEqual([{ name: 'a', mode: 'exclusive' }]);
+  });
+
   it('treats a null navigator, null query answer and null userActivation as absent', async () => {
     expect(await run(null as unknown as WebStateNavigator)).toEqual([]);
     expect(await run({ locks: { query: async () => null as never } })).toEqual([]);
@@ -251,6 +269,7 @@ describe('user_activation', () => {
     expect(await run({ userActivation: {} })).toEqual([]);
     expect(await run({ userActivation: { hasBeenActive: 1, isActive: 'y' } })).toEqual([]);
     expect(await run({ userActivation: { hasBeenActive: true } })).toEqual([]);
+    expect(await run({ userActivation: { hasBeenActive: 'yes', isActive: true } })).toEqual([]);
   });
 
   it('survives a throwing getter', async () => {
