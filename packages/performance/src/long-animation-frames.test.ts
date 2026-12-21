@@ -461,3 +461,34 @@ describe('collectLongAnimationFrames', () => {
     expect(calls).toEqual(Array(3).fill('ui.long-animation-frame'));
   });
 });
+
+describe('collectLongAnimationFrames without a transaction (#575)', () => {
+  it('feeds onFrame for every frame and records no spans', () => {
+    const emitters: ((e: unknown[]) => void)[] = [];
+    class PO {
+      static supportedEntryTypes = ['long-animation-frame'];
+      constructor(cb: (l: { getEntries: () => PerformanceEntryLike[] }) => void) {
+        emitters.push((e) => cb({ getEntries: () => e as PerformanceEntryLike[] }));
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    const frames: LoafSummary[] = [];
+    collectLongAnimationFrames(
+      { PerformanceObserver: PO as never, queueMicrotask: (cb) => cb() },
+      undefined,
+      (f) => {
+        frames.push(f);
+        return true;
+      },
+    );
+    emitters[0]?.([frame({ scripts: [{ sourceFunctionName: 'f' }] }), frame({ startTime: 500 })]);
+    expect(frames).toEqual([
+      { startTime: 100, endTime: 220, scripts: [{ source_function_name: 'f' }] },
+      { startTime: 500, endTime: 620, scripts: [] },
+    ]);
+  });
+});
