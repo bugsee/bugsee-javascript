@@ -152,6 +152,7 @@ function addDocumentPolicy(response: HapiResponseLike | undefined): void {
     return; // a Boom error is an error body (JSON), not a document
   }
   if (!isDocumentStatus(response.statusCode ?? 200)) return;
+  if (response.source === '') return; // an empty payload is sent as a 204 when it is transmitted: no document
   const explicit = response.headers?.['content-type'];
   const type = explicit ?? (typeof response.source === 'string' ? 'text/html' : undefined);
   if (!isHtmlContentType(type)) return;

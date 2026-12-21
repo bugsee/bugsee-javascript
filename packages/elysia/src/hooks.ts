@@ -3,7 +3,6 @@ import {
   applyJsProfilingPolicyToRecord,
   type HeaderRecord,
   isDocumentStatus,
-  isHtmlContentType,
   resolveJsProfilingDocumentPolicy,
 } from '@bugsee/adapter-kit';
 import { getCarrierClient } from '@bugsee/core';
@@ -165,29 +164,18 @@ const isResponseLike = (value: unknown): value is Response =>
 /**
  * Add `js-profiling` to an HTML document. A handler that returns a `Response` owns its headers (Elysia keeps them over
  * `set.headers` for a name the Response already has, so a policy it set could not be extended there): the header is
- * written on that Response, or on a copy when its headers are immutable (returned to replace it). Any other result
- * is typed through `set.headers`, which Elysia merges into the response it builds.
+ * written on that Response. A Response with immutable headers (a proxied `fetch()` result) is left exactly as it is:
+ * Elysia cannot merge `set.headers` into it (it fails while streaming the body), and a `mapResponse` hook that returns a
+ * replacement stops the later ones (the SDK's own finish, the app's). Any other result is typed through `set.headers`.
  */
-function addDocumentPolicy(c: ElysiaContextLike): unknown {
+function addDocumentPolicy(c: ElysiaContextLike): void {
   const { response } = c;
-  if (!isDocumentStatus(isResponseLike(response) ? response.status : c.set.status))
-    return undefined;
-  if (!isResponseLike(response)) {
-    if (c.set.headers !== undefined) applyJsProfilingPolicyToRecord(c.set.headers);
-    return undefined;
+  if (!isDocumentStatus(isResponseLike(response) ? response.status : c.set.status)) return;
+  if (isResponseLike(response)) {
+    applyJsProfilingPolicy(response.headers);
+  } else if (c.set.headers !== undefined) {
+    applyJsProfilingPolicyToRecord(c.set.headers);
   }
-  if (
-    applyJsProfilingPolicy(response.headers) ||
-    !isHtmlContentType(response.headers.get('content-type'))
-  ) {
-    return undefined;
-  }
-  const copy = new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: new Headers(response.headers),
-  });
-  return applyJsProfilingPolicy(copy.headers) ? copy : undefined;
 }
 
 /** Register the Bugsee Elysia hooks. Call on the instance that owns your routes. */

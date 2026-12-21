@@ -18,6 +18,7 @@ function build(options: Record<string, unknown> | undefined) {
     path: '/plain-typed',
     handler: (_r, h) => h.response('x').type('text/plain'),
   });
+  server.route({ method: 'GET', path: '/empty', handler: () => '' });
   server.route({ method: 'GET', path: '/json', handler: () => ({ ok: true }) });
   server.route({
     method: 'GET',
@@ -78,7 +79,7 @@ describe('@bugsee/hapi: jsProfilingDocumentPolicy on real hapi', () => {
 
   it('leaves JSON, an explicit non-HTML type, redirects and Boom errors alone', async () => {
     const { inject } = build({ jsProfilingDocumentPolicy: true });
-    for (const path of ['/json', '/plain-typed', '/boom', '/missing']) {
+    for (const path of ['/json', '/empty', '/plain-typed', '/boom', '/missing']) {
       expect((await inject(path)).headers['document-policy']).toBeUndefined();
     }
     for (const path of ['/html-redirect', '/html-204']) {

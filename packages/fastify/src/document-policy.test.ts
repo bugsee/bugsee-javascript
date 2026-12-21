@@ -18,6 +18,9 @@ async function serve(options: Record<string, unknown> | undefined) {
   app.get('/own', (_req, reply) =>
     reply.header('Document-Policy', 'force-load-at-top').type('text/html').send('<p>own</p>'),
   );
+  app.get('/own-list', (_req, reply) =>
+    reply.header('Document-Policy', ['force-load-at-top']).type('text/html').send('<p>own</p>'),
+  );
   app.get('/own-off', (_req, reply) =>
     reply.header('Document-Policy', 'js-profiling=?0').type('text/html').send('<p>own</p>'),
   );
@@ -63,6 +66,9 @@ describe('@bugsee/fastify: jsProfilingDocumentPolicy on real fastify', () => {
   it('appends to the route own Document-Policy and keeps js-profiling=?0', async () => {
     const { get } = await serve({ jsProfilingDocumentPolicy: true });
     expect((await get('/own')).headers.get('document-policy')).toBe(
+      'force-load-at-top, js-profiling',
+    );
+    expect((await get('/own-list')).headers.get('document-policy')).toBe(
       'force-load-at-top, js-profiling',
     );
     expect((await get('/own-off')).headers.get('document-policy')).toBe('js-profiling=?0');

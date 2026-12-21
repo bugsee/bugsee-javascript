@@ -125,13 +125,11 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy edge cases (structural hook 
     return response;
   };
 
-  it('replaces a returned Response whose headers are immutable by a copy carrying the header', async () => {
+  it('leaves a returned Response whose headers are immutable exactly as it is (no replacement, set.headers untouched)', () => {
     const run = hook({ jsProfilingDocumentPolicy: true });
-    const out = run({ request: {}, set: {}, response: immutable() }) as Response;
-    expect(out).toBeInstanceOf(Response);
-    expect(out.headers.get('document-policy')).toBe('js-profiling');
-    expect(out.headers.get('x-a')).toBe('1');
-    expect(await out.text()).toBe('<p>x</p>');
+    const set = { headers: {} as Record<string, string> };
+    expect(run({ request: {}, set, response: immutable() })).toBeUndefined();
+    expect(set.headers).toEqual({});
   });
 
   it('returns nothing for a non-HTML immutable Response, a redirect status and a context without set.headers', () => {
@@ -140,6 +138,11 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy edge cases (structural hook 
     Object.defineProperty(json.headers, 'get', { value: () => 'application/json' });
     expect(run({ request: {}, set: {}, response: json })).toBeUndefined();
     expect(run({ request: {}, set: { status: 302 }, response: 'x' })).toBeUndefined();
+    const redirect = { headers: { 'content-type': 'text/html' } };
+    expect(
+      run({ request: {}, set: { headers: redirect.headers, status: 302 }, response: 'x' }),
+    ).toBeUndefined();
+    expect(redirect.headers).toEqual({ 'content-type': 'text/html' });
     expect(run({ request: {}, set: {}, response: '<p>' })).toBeUndefined();
   });
 
