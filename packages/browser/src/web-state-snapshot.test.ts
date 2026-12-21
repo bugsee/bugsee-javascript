@@ -164,11 +164,20 @@ describe('web_locks', () => {
 
   it('keeps an application lock whose name merely starts like the SDK prefix', async () => {
     const out = await run(
-      lockNav([{ name: 'bugsee-sync' }, { name: 'bugsee' }, { name: 'bugsee/real-sdk' }], []),
+      lockNav(
+        [
+          { name: 'bugsee-sync' },
+          { name: 'bugsee' },
+          { name: 'app/bugsee/x' },
+          { name: 'bugsee/real-sdk' },
+        ],
+        [],
+      ),
     );
     expect((out[0]?.data.value.held as Array<{ name: string }>).map((h) => h.name)).toEqual([
       'bugsee-sync',
       'bugsee',
+      'app/bugsee/x',
     ]);
   });
 
