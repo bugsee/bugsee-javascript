@@ -123,7 +123,8 @@ jobs:
   # on the `sdk-metadata` environment. `allow-prerelease` while the SDK only ships pre-releases (until 1.0).
   update-sdk-metadata:
     needs: publish
-    if: ${{ needs.publish.result == 'success' && !inputs.dry_run }}
+    # versions.json `latest` follows npm `latest`, so a publish under `beta` alone does not advertise it.
+    if: ${{ needs.publish.result == 'success' && !inputs.dry_run && (inputs.tag == 'latest' || inputs.also_latest) }}
     runs-on: ubuntu-24.04
     environment: sdk-metadata
     permissions:
