@@ -7,7 +7,12 @@
 //
 // The logic is a pure function over a structural `NitroAppLike` so it is fully unit-testable; the U3 runtime
 // file wraps it with `defineNitroPlugin` (from `nitropack/runtime`) + `useRuntimeConfig()`.
-import { reportServerError, traceMetaTag } from '@bugsee/adapter-kit';
+import {
+  applyJsProfilingPolicyToRecord,
+  type HeaderRecord,
+  reportServerError,
+  traceMetaTag,
+} from '@bugsee/adapter-kit';
 import {
   type Bugsee,
   type BugseeNodeLaunchOptions,
@@ -35,12 +40,18 @@ export interface NitroRenderHtmlContext {
   head: string[];
 }
 
+/** The Nitro `render:response` payload subset we mutate (structural; no `nitropack` dep). */
+export interface NitroRenderResponse {
+  headers: HeaderRecord;
+}
+
 /** The Nitro app subset we use — its `hooks.hook(…)` seams for `error` (report) + `render:html` (trace
  *  `<meta>` injection) (structural; no `nitropack` dep). */
 export interface NitroAppLike {
   hooks: {
     hook(event: 'error', handler: (error: unknown, context?: NitroErrorContext) => void): void;
     hook(event: 'render:html', handler: (html: NitroRenderHtmlContext) => void): void;
+    hook(event: 'render:response', handler: (response: NitroRenderResponse) => void): void;
   };
 }
 
@@ -54,6 +65,16 @@ export interface InstallBugseeNitroOptions extends BugseeNodeLaunchOptions {
    *  trace ids into the page, so an INVALID value (`'false'`, `1`, `0`, `null`) is treated as OFF and reported
    *  through `onError`; only boolean `true` (or absent) injects. */
   injectTraceMeta?: boolean;
+  /**
+   * Serve every rendered HTML page with `Document-Policy: js-profiling` (via `render:response`), which the browser
+   * CPU profiler (`profiling: true` in the client options) needs: without it the `Profiler` constructor throws and
+   * profiling stays off. Default `false`: the header is never added unless you ask. It is APPENDED to a
+   * `Document-Policy` the response already has, never overwriting it, and only HTML documents get it. Only boolean
+   * `true` turns it on; an invalid value stays OFF and is reported through `onError`. Pages served from a CDN or
+   * static hosting (prerendered, `routeRules` with `swr`/`isr` cached by the edge) must carry the header from that
+   * layer too: set it there if the CDN replays a cached response without running this hook.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 /** An H3Error carries a numeric `statusCode`; a <500 status is an expected client error (404/422/…), not a
@@ -97,6 +118,7 @@ export function installBugseeNitro(
     appToken,
     launch = nodeLaunch,
     injectTraceMeta,
+    jsProfilingDocumentPolicy,
     ...launchOptions
   } = readCallerOptions<InstallBugseeNitroOptions>('installBugseeNitro', givenOptions);
   // Emits trace ids into every rendered page, so only boolean `true` (or absent) injects: `'false'`, `1`, `0`,
@@ -107,6 +129,16 @@ export function installBugseeNitro(
       launchOptions.onError,
       new Error(
         `Bugsee: injectTraceMeta must be a boolean (got ${describeValue(injectTraceMeta)}); trace <meta> injection stays OFF`,
+      ),
+    );
+  }
+  // Opt-in: only boolean `true` adds the header, so `'false'`, `1`, `0`, `null` are OFF and reported.
+  const documentPolicy = resolveFailClosedBoolean(jsProfilingDocumentPolicy, false);
+  if (jsProfilingDocumentPolicy !== undefined && typeof jsProfilingDocumentPolicy !== 'boolean') {
+    reportGuarded(
+      launchOptions.onError,
+      new Error(
+        `Bugsee: jsProfilingDocumentPolicy must be a boolean (got ${describeValue(jsProfilingDocumentPolicy)}); the Document-Policy header stays OFF`,
       ),
     );
   }
@@ -139,6 +171,13 @@ export function installBugseeNitro(
       } catch {
         // swallow — a page renders fine without the trace meta
       }
+    });
+  }
+
+  if (documentPolicy) {
+    // Never breaks the response: the helper is total (a record that refuses the write is left as it was).
+    nitroApp.hooks.hook('render:response', (response) => {
+      applyJsProfilingPolicyToRecord(response?.headers);
     });
   }
 

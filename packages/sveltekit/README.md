@@ -105,6 +105,11 @@ On Kit 2, put `preprocess: [componentAnnotatePreprocessor()]` in `svelte.config.
 
 For edge targets, use `registerServerEdge` and `createEdgeHandle` from `@bugsee/sveltekit/edge` in place of `registerServer` and `handle`.
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. `createHandle({ jsProfilingDocumentPolicy: true })` (and `createEdgeHandle({ jsProfilingDocumentPolicy: true })`) set it on the response `resolve` produces. Only boolean `true` turns it on. It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has (never overwriting it; an existing `js-profiling` member, including `js-profiling=?0`, is kept as written) and goes on HTML documents only, not on JSON, assets or redirects. Prerendered pages served by `adapter-static` or a CDN never run `handle`: set the header at the host for those.
+
+
 ## Options
 
 Both `registerServer(appToken, options)` and `registerClient(appToken, options)` accept the SDK launch options. The most relevant ones:

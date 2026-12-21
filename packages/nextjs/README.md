@@ -171,6 +171,11 @@ ErrorPage.getInitialProps = ({ err }: NextPageContext) => ({
 
 An error that Next rebuilds from a Server Component render failure reaches the boundary with a `digest` and, in production, a redacted message. The server's `onRequestError` already reports the original, so if you export `onRequestError` you can skip those: `if (!("digest" in error)) void reportNextError(error)`.
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. `withBugsee({ ... }, { jsProfilingDocumentPolicy: true })` (or `withJsProfilingDocumentPolicy(config)` alone) adds it from the config's `headers()`, as one rule that matches document requests (`Accept: text/html`). Because it lives in the config it also covers prerendered pages, which run no middleware or request code. Next applies the last matching rule when two set the same header, so the rule goes first and your own `headers()` rules that set a `Document-Policy` get `js-profiling` appended to their value. It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has (never overwriting it; an existing `js-profiling` member, including `js-profiling=?0`, is kept as written) and goes on HTML documents only, not on JSON, assets or redirects. A `Document-Policy` set somewhere else (middleware, a route handler, a CDN or reverse proxy) is not seen here: add `js-profiling` to it yourself. Behind a CDN, make sure it passes the header through and does not serve a cached page that lacks it (the rule is keyed on the `Accept` header, so a CDN that caches by URL alone can replay a page fetched without `text/html`; vary on `Accept` or set the header at the CDN).
+
+
 ## Options
 
 Both `register(appToken, options)` and `registerClient(appToken, options)` accept the SDK launch options. The most relevant ones:

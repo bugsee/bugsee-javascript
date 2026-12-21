@@ -258,6 +258,9 @@ importers:
       '@bugsee/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@bugsee/util':
+        specifier: workspace:*
+        version: link:../util
 
   packages/angular:
     dependencies:

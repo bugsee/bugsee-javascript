@@ -19,6 +19,7 @@ import {
   ownPackageVersion,
 } from '@bugsee/bundler-plugin-core';
 import { type BugseeNextContext, createBugseeContext, type WithBugseeOptions } from './context';
+import { withJsProfilingDocumentPolicy } from './document-policy';
 import { type PostBuildMetadata, runPostBuild } from './post-build';
 import { NO_HOOK_NOTICE, TURBOPACK_SRI_NOTICE } from './sri';
 import { createNextWebpackPlugin, type NextCompilationKind } from './webpack-plugin';
@@ -289,6 +290,16 @@ export function withBugsee<C extends NextConfigObject>(
   nextConfig: NextConfigInput<C> = {} as C,
   options: WithBugseeOptions = {},
   deps: WithBugseeDeps = {},
+): NextConfigInput<C> {
+  const built = withBugseeBuild(nextConfig, options, deps);
+  // Opt-in, only boolean `true` (it adds a header to every page): runs in every phase and with or without a token.
+  return options.jsProfilingDocumentPolicy === true ? withJsProfilingDocumentPolicy(built) : built;
+}
+
+function withBugseeBuild<C extends NextConfigObject>(
+  nextConfig: NextConfigInput<C>,
+  options: WithBugseeOptions,
+  deps: WithBugseeDeps,
 ): NextConfigInput<C> {
   if (options.disabled === true) {
     return nextConfig;

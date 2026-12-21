@@ -54,6 +54,11 @@ export default defineNuxtConfig({
 });
 ```
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. Set `server: { jsProfilingDocumentPolicy: true }` in the module options (or pass it to `installBugseeNitro`); it is added in Nitro's `render:response` hook. It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has (never overwriting it; an existing `js-profiling` member, including `js-profiling=?0`, is kept as written) and goes on HTML documents only, not on JSON, assets or redirects. Prerendered or static pages, and pages replayed by a CDN, never run that hook: set `Document-Policy: js-profiling` in the static host / CDN (or with `routeRules` headers) for those.
+
+
 ## Source maps
 
 `@bugsee/vite-plugin` only sees the Vite builds (the browser bundle and the SSR entry). Nitro re-bundles the server with its own Rollup, so `.output/server/chunks/**` (routes, plugins, Nitro itself) never passes through it: those bundles stay without a debug-ID and their maps are neither uploaded nor deleted, with a green build.

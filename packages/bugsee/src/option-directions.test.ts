@@ -219,6 +219,11 @@ const RAW_STRICT: Record<string, RawEntry> = {
     why: 'default ON, emits trace ids into every rendered page: invalid is OFF + onError',
     check: ['nuxt', /resolveFailClosedBoolean\(\s*injectTraceMeta/],
   },
+  'nuxt:jsProfilingDocumentPolicy': {
+    safe: 'off',
+    why: 'default OFF, adds a Document-Policy header to every rendered page: invalid is OFF + onError',
+    check: ['nuxt', /resolveFailClosedBoolean\(\s*jsProfilingDocumentPolicy/],
+  },
 };
 
 /** Which packages' definitions a launch-options interface can see. */
