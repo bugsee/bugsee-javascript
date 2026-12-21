@@ -2265,24 +2265,31 @@ describe('launch', () => {
     expect(instances).toHaveLength(0);
   });
 
-  it('only boolean true opts in to cpu_pressure; any other value stays off and is reported (#571)', async () => {
-    for (const bad of ['true', 1, {}, null]) {
-      const { FakePressureObserver, instances } = pressureObserver();
-      const onError = vi.fn();
-      const { win } = fakeWindow();
-      await launchTracked(
-        'tok',
-        baseOptions({
-          window: Object.assign(win, { PressureObserver: FakePressureObserver }),
-          captureStore: memStore(),
-          systemMetricsSampler: undefined,
-          captureCpuPressure: bad as never,
-          onError,
-        }),
-      );
-      expect(instances).toHaveLength(0);
-      expect(onError).toHaveBeenCalled();
-    }
+  it.each([
+    ['the string "true"', 'true'],
+    ['the number 1', 1],
+    ['an object', {}],
+    ['null', null],
+  ])('only boolean true opts in to cpu_pressure: %s stays off and is reported (#571)', async (_label, bad) => {
+    const { FakePressureObserver, instances } = pressureObserver();
+    const onError = vi.fn();
+    const { win } = fakeWindow();
+    await launchTracked(
+      'tok',
+      baseOptions({
+        window: Object.assign(win, { PressureObserver: FakePressureObserver }),
+        captureStore: memStore(),
+        systemMetricsSampler: undefined,
+        captureCpuPressure: bad as never,
+        onError,
+      }),
+    );
+    expect(instances).toHaveLength(0);
+    const msgs = onError.mock.calls.map((c) => String((c[0] as Error).message));
+    expect(
+      msgs.some((m) => /captureCpuPressure/.test(m)),
+      msgs.join('|'),
+    ).toBe(true);
   });
 
   it('a caller sampler returning battery/charging does not duplicate the battery producer (one writer per name)', async () => {

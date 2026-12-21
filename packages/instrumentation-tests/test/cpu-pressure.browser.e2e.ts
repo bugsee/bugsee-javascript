@@ -148,7 +148,8 @@ describe('cpu_pressure - real Chromium (#571)', () => {
   }, 120_000);
 
   it('default: nothing is written under cpu_pressure or thermal_state', async () => {
-    const { traces } = await run({}, ['serious']);
+    const { traces, supported } = await run({}, ['serious']);
+    expect(supported).toBe(true); // the override worked, so a delivery WOULD have happened had the option been on
     expect(traces.some((t) => t.name === 'cpu_pressure' || t.name === 'thermal_state')).toBe(false);
   }, 120_000);
 });
