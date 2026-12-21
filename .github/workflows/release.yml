@@ -117,7 +117,7 @@ jobs:
             node scripts/dist-tag-all.mjs --tag latest
           fi
 
-  # Keeps `latest` in https://download.bugsee.com/sdk/meta/javascript/versions.json current. Its own job
+  # Keeps `latest` in https://download.bugsee.com/sdk/meta/javascript/latest.json current. Its own job
   # so the only credential the shared action can see is its AWS OIDC token: no npm or signing access.
   # Skipped on a dry run, which publishes nothing. Fails until SDK_METADATA_ROLE_ARN is set on the
   # `sdk-metadata` environment. `allow-prerelease` while the SDK only ships pre-releases (until 1.0).
@@ -127,14 +127,14 @@ jobs:
   # so dispatch real releases from `main`.
   update-sdk-metadata:
     needs: publish
-    # versions.json `latest` follows npm `latest`, so a publish under `beta` alone does not advertise it.
+    # latest.json `latest` follows npm `latest`, so a publish under `beta` alone does not advertise it.
     if: ${{ needs.publish.result == 'success' && !inputs.dry_run && (inputs.tag == 'latest' || inputs.also_latest) }}
     runs-on: ubuntu-24.04
     environment: sdk-metadata
     permissions:
       id-token: write
     steps:
-      - uses: bugsee/.github/actions/update-sdk-metadata@0b6a0d55eeaea3c533940af87befe5f26e7017f2 # bugsee/.github#14
+      - uses: bugsee/.github/actions/update-sdk-metadata@71c0c24040c1328185cee93453d6fa1f9a60f61e # bugsee/.github#14
         with:
           sdk: javascript
           version: ${{ needs.publish.outputs.version }}
