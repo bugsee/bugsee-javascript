@@ -312,7 +312,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (bundleShared !== undefined) wanted.push(coexistenceDatabaseName(appToken));
       if (captureShared !== undefined)
         wanted.push(captureDatabaseName(appToken), markerDatabaseName(appToken));
-      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass; a listing that fails or is late finds none.
+      // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass; a listing that fails finds none, and a late one is UNKNOWN (nothing is opened; an owned queue is told its reconcile is partial).
       const listing = defaultIndexedDbNames(wanted);
       // An integrator-owned queue must see this pass, so it gets a longer bound, never none: a listing that hangs would hold the launch forever.
       const listed = await withDeadline(
@@ -324,7 +324,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       if (legacyListingTimedOut) {
         return undefined; // unknown, not absent: nothing is opened on a default IndexedDB that just hung
       }
-      const present = listed ?? [];
+      const present = listed;
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
       // An older launch whose IndexedDB would not open can leave a marker in the page's localStorage journal alone.
       const hasCapture =
