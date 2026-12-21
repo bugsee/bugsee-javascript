@@ -295,8 +295,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       const hasCapture =
         present.includes(captureDatabaseName(appToken)) ||
         present.includes(markerDatabaseName(appToken)) ||
-        (captureShared !== undefined &&
-          journalHasEntries(journalStorage, markerDatabaseName(appToken)));
+        journalHasEntries(journalStorage, markerDatabaseName(appToken));
       if (!hasBundles && !hasCapture) {
         return undefined;
       }
