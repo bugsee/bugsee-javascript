@@ -67,8 +67,10 @@ describe.each(ENGINES)('WebGL context loss - real $name', (engine) => {
 
   // A headless engine on a GPU-less CI VM may expose no WebGL at all; there is then nothing to lose (the scenario says so).
   it('records one loss and one restore, naming the canvas and nothing else', (ctx) => {
-    // Chromium always has (software) WebGL, so there a missing one is a failure, never a skip.
-    if (noWebgl && engine.name !== 'Chromium') ctx.skip();
+    // Only headless Firefox on a GPU-less CI VM may lack WebGL; Chromium and WebKit have (software) WebGL, so there a
+    // missing one is a failure, never a skip.
+    if (engine.name === 'Firefox' && noWebgl) ctx.skip('no WebGL in this engine');
+    expect(noWebgl, 'this engine must expose WebGL').toBe(false);
     const graphics = events().filter((e) => e.name.startsWith('graphics_context_'));
     expect(graphics.map((e) => e.name)).toEqual([
       'graphics_context_lost',
