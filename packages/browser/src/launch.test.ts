@@ -1247,6 +1247,64 @@ describe('launch', () => {
     });
   });
 
+  describe('captureMediaHealth (opt-in)', () => {
+    const fakeDocument = () => {
+      const w = fakeWindow();
+      return { w, doc: w.win as unknown as Document };
+    };
+    const emitOn = (w: ReturnType<typeof fakeWindow>, type: string) =>
+      w.emit(type, {
+        isTrusted: true,
+        target: {
+          tagName: 'VIDEO',
+          id: 'hero',
+          currentSrc: 'https://cdn.example.com/v.mp4?token=LEAKYTOKEN123456',
+          getAttribute: () => null,
+          closest: () => null,
+        },
+      });
+
+    it('records media stalls with a sanitized source when on', async () => {
+      const store = memStore();
+      const { w, doc } = fakeDocument();
+      const carrier = {};
+      await launchTracked(
+        'tok',
+        baseOptions({ captureStore: store, carrier, document: doc, captureMediaHealth: true }),
+      );
+      expect(getCarrier(carrier).interceptors.get('browser-media-health')).toBeDefined();
+      emitOn(w, 'stalled');
+      const crumbs = await drain(store, 'breadcrumbs');
+      const json = JSON.stringify(crumbs);
+      expect(json).toContain('media.stall');
+      expect(json).toContain('cdn.example.com');
+      expect(json).not.toContain('LEAKYTOKEN123456');
+    });
+
+    it('is off by default, and for a non-boolean value', async () => {
+      for (const extra of [{}, { captureMediaHealth: 'yes' as unknown as boolean }]) {
+        const { w, doc } = fakeDocument();
+        const store = memStore();
+        await launchTracked('tok', baseOptions({ captureStore: store, document: doc, ...extra }));
+        emitOn(w, 'stalled');
+        expect(JSON.stringify((await drain(store, 'breadcrumbs')) ?? [])).not.toContain(
+          'media.stall',
+        );
+      }
+    });
+
+    it('self-skips without a document', async () => {
+      const onError = vi.fn();
+      await expect(
+        launchTracked(
+          'tok',
+          baseOptions({ captureStore: memStore(), captureMediaHealth: true, onError }),
+        ),
+      ).resolves.toBeDefined();
+      expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {

@@ -136,6 +136,7 @@ import { createGraphicsContextSource, mergeSystemEventSources } from './graphics
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
 import { createLateRejections } from './late-rejections';
+import { createMediaHealthProvider, mediaHealthSourceFor } from './media-health-source';
 import { createNavigationApiProvider, navigationApiSourceFor } from './navigation-api-source';
 import { nextTask } from './next-task';
 import { installPageHideFlush } from './page-lifecycle';
@@ -250,6 +251,7 @@ export const CAPTURE_URL_OPTION_KEY = 'com.bugsee.option.browser.capture-url';
 /** Canonical identifiers of the (browser-local) `capturePermissions` / `captureGpu` switches: no cross-SDK identity. */
 const CAPTURE_PERMISSIONS_OPTION_KEY = 'com.bugsee.option.browser.capture-permissions';
 const CAPTURE_GPU_OPTION_KEY = 'com.bugsee.option.browser.capture-gpu';
+const CAPTURE_MEDIA_HEALTH_OPTION_KEY = 'com.bugsee.option.browser.capture-media-health';
 const CAPTURE_COOKIE_CHANGES_OPTION_KEY = 'com.bugsee.option.browser.capture-cookie-changes';
 /** Canonical identifier of the (browser-local) `captureCpuPressure` switch (no cross-SDK identity). */
 const CAPTURE_CPU_PRESSURE_OPTION_KEY = 'com.bugsee.option.browser.capture-cpu-pressure';
@@ -418,6 +420,13 @@ const BROWSER_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
   {
     friendly: 'captureCookieChanges',
     key: CAPTURE_COOKIE_CHANGES_OPTION_KEY,
+    default: false,
+    ...BOOLEAN_OPTION,
+  },
+  // `media.*` breadcrumbs (stalls, MediaError, dropped frames) are OPT-IN (only boolean `true` enables).
+  {
+    friendly: 'captureMediaHealth',
+    key: CAPTURE_MEDIA_HEALTH_OPTION_KEY,
     default: false,
     ...BOOLEAN_OPTION,
   },
@@ -590,6 +599,15 @@ export interface BugseeLaunchOptions {
    * boolean `true` enables it. Needs `captureBreadcrumbs`.
    */
   captureCookieChanges?: boolean;
+  /**
+   * Record media playback health as breadcrumbs: `media.stall` (`waiting` / `stalled` on a `<video>` / `<audio>`), `media.error`
+   * (with the element's `MediaError` code) and `media.dropped-frames` (a burst of dropped frames, from
+   * `getVideoPlaybackQuality()` sampled every 5 s per PLAYING video only). The element is described by tag / id / class, never its
+   * content; an element under the mask selector or replay's block / mask markers is skipped, the source URL is sanitized, and
+   * volume is capped. No `mediaCapabilities` results: those exist only for queries the app made. Default FALSE. Only boolean
+   * `true` enables it. Needs `captureBreadcrumbs`.
+   */
+  captureMediaHealth?: boolean;
   /**
    * Record the `cpu_pressure` system trace (`nominal` / `fair` / `serious` / `critical`) from the Compute Pressure API
    * (Chromium 125+ desktop, secure contexts; no permission and no prompt). Default FALSE. The state folds CPU load with
@@ -1930,6 +1948,26 @@ async function buildLaunch(
           createCookieChangeProvider(cookieSource, (crumb) => {
             client.addBreadcrumb(crumb);
           }),
+        );
+      }
+    }
+
+    // Media playback health (opt-in): stalls, MediaError and dropped-frame bursts as breadcrumbs, from capture-phase document listeners.
+    if (resolved.options.get<boolean>(CAPTURE_MEDIA_HEALTH_OPTION_KEY, false)) {
+      const mediaSource = mediaHealthSourceFor(domDocument, {
+        ...(carrier !== undefined ? { carrier } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+      });
+      if (mediaSource !== undefined) {
+        client.addCaptureProvider(
+          createMediaHealthProvider(
+            mediaSource,
+            (crumb) => {
+              client.addBreadcrumb(crumb);
+            },
+            blackout,
+          ),
         );
       }
     }

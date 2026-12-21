@@ -1,0 +1,418 @@
+import {
+  type BlackoutGate,
+  type BreadcrumbInput,
+  type CaptureProvider,
+  CaptureProviderBase,
+  type EventSubscribable,
+  getOrCreateInterceptor,
+  type Interceptor,
+  InterceptorBase,
+  type Scheduler,
+} from '@bugsee/core';
+import { BugseeOption, sanitizeUrl } from '@bugsee/protocol';
+import { MathRound, NumberIsFinite, reportGuarded } from '@bugsee/util';
+import { hostRead } from './host-global';
+import { describeTarget } from './input-source';
+import { isMaskedTarget } from './interaction-source';
+
+// Browser MEDIA-HEALTH SOURCE (opt-in, `captureMediaHealth`): "the video stutters" made diagnosable, as BREADCRUMBS (no new
+// wire name; the viewer needs the moment, not a curve).
+//
+//  - `waiting` / `stalled` (buffering, a stalled fetch)     -> `media.stall`          { event, ... }
+//  - `error` (+ the element's `MediaError`)                 -> `media.error`          { code, codeName, errorMessage, ... }
+//  - dropped frames, sampled while a <video> plays          -> `media.dropped-frames` { dropped, total, droppedTotal, totalTotal }
+//
+// Media events do NOT bubble, so one capture-phase listener per event type on the document sees every element, including
+// ones added later. A <video> is sampled (`getVideoPlaybackQuality()`) only between `playing` and `pause`/`ended`/`emptied`/
+// `error`, one shared timer, and only an INTERVAL with a visible burst (>= MIN_DROPPED frames and >= MIN_RATIO of that
+// interval's frames) is reported: a healthy stream writes nothing. Counters that move backwards (a new source) re-baseline.
+//
+// NOT DONE: `navigator.mediaCapabilities.decodingInfo()` support results. A result exists only for a query somebody made; the
+// SDK asking on its own would be a synthetic probe (a made-up codec string, not the page's actual stream), and wrapping the
+// app's own calls patches an app-visible API. The `media.error` code + message carry the real "this device cannot decode it".
+//
+// PRIVACY: the element goes through `describeTarget` (tag/id/class, never text), and an element that is masked (the mask
+// selector, a sensitive field, replay's block/mask markers: `isMaskedTarget`, fail-closed) is dropped ENTIRELY, events and
+// sampling both. The source URL goes through `sanitizeUrl` (a `blob:` URL is reduced to `blob:`, a `data:` URL is dropped by the
+// sanitizer) and is clipped; the MediaError message is sanitized and clipped. No element is retained: the sample set holds
+// `WeakRef`s (no WeakRef = no sampling, events still work), per-element state lives in a `WeakMap`. Volume is bounded: at most
+// MAX_TRACKED sampled videos, one stall breadcrumb per element and event per STALL_THROTTLE_MS, and the provider caps the rest.
+// Only trusted events count. Browser-only: nothing here is reachable from the WebView bundle.
+
+const SAMPLE_MS = 5000;
+const STALL_THROTTLE_MS = 5000;
+const MAX_TRACKED = 8;
+/** A sampled interval is reported when it dropped at least this many frames AND this share of its frames. */
+const MIN_DROPPED = 5;
+const MIN_RATIO = 0.1;
+const MAX_SRC = 2048;
+const MAX_MESSAGE = 200;
+/** At most this many breadcrumbs per {@link WINDOW_MS}; the rest are counted and reported on the next one. */
+const MAX_PER_WINDOW = 20;
+const WINDOW_MS = 10_000;
+
+const CODE_NAMES: Readonly<Record<number, string>> = {
+  1: 'MEDIA_ERR_ABORTED',
+  2: 'MEDIA_ERR_NETWORK',
+  3: 'MEDIA_ERR_DECODE',
+  4: 'MEDIA_ERR_SRC_NOT_SUPPORTED',
+};
+
+interface Listenable {
+  addEventListener(type: string, listener: (event: never) => void, options?: boolean): void;
+  removeEventListener(type: string, listener: (event: never) => void, options?: boolean): void;
+}
+
+export interface MediaHealthEnv {
+  /** Where the capture-phase media events are observed. */
+  document: Listenable;
+  scheduler?: Scheduler;
+  now?: () => number;
+  maskSelector?: string;
+}
+
+export type MediaHealthSource = EventSubscribable<{ breadcrumb: BreadcrumbInput }>;
+
+interface MediaLike {
+  tagName?: unknown;
+  paused?: unknown;
+  ended?: unknown;
+  currentSrc?: unknown;
+  src?: unknown;
+  currentTime?: unknown;
+  readyState?: unknown;
+  networkState?: unknown;
+  error?: unknown;
+  getVideoPlaybackQuality?: () => unknown;
+}
+
+interface ElementState {
+  ref?: WeakRef<object>;
+  dropped: number;
+  total: number;
+  /** Time of the last stall breadcrumb, per event type. */
+  stalledAt: Record<string, number>;
+}
+
+const globalTimers = globalThis as unknown as Scheduler;
+const defaultScheduler: Scheduler = {
+  setInterval: (cb, ms) => globalTimers.setInterval(cb, ms),
+  clearInterval: (handle) => globalTimers.clearInterval(handle),
+};
+
+const asNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && NumberIsFinite(value) ? value : undefined;
+
+class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInput }> {
+  readonly name = 'browser-media-health';
+  readonly #env: MediaHealthEnv;
+  readonly #scheduler: Scheduler;
+  readonly #now: () => number;
+  readonly #states = new WeakMap<object, ElementState>();
+  readonly #tracked = new Set<WeakRef<object>>();
+  #timer: unknown;
+  #timerOn = false;
+
+  constructor(env: MediaHealthEnv) {
+    super();
+    this.#env = env;
+    this.#scheduler = env.scheduler ?? defaultScheduler;
+    this.#now = env.now ?? (() => Date.now());
+  }
+
+  #stateOf(el: object): ElementState {
+    let state = this.#states.get(el);
+    if (state === undefined) {
+      state = { dropped: 0, total: 0, stalledAt: {} };
+      this.#states.set(el, state);
+    }
+    return state;
+  }
+
+  /** Observe-only: nothing a hostile event or element does may reach the app's dispatch. */
+  #guard(handler: (el: MediaLike, event: Event) => void): (event: Event) => void {
+    return (event) => {
+      try {
+        const target = (event as { target?: unknown }).target as MediaLike | null | undefined;
+        if ((event as { isTrusted?: unknown }).isTrusted === false || target == null) return;
+        const tag = target.tagName;
+        if (tag !== 'VIDEO' && tag !== 'AUDIO') return;
+        if (isMaskedTarget(target, this.#env.maskSelector)) return;
+        handler(target, event);
+      } catch {
+        // observe-only
+      }
+    };
+  }
+
+  #describe(el: MediaLike): Record<string, unknown> {
+    const desc = describeTarget(el, this.#env.maskSelector ?? '[data-bugsee-hidden]');
+    const data: Record<string, unknown> = {};
+    if (desc.tag !== undefined) data['view.tag'] = desc.tag;
+    if (desc.id !== undefined) data['view.id'] = desc.id;
+    if (desc.class !== undefined) data['view.class'] = desc.class;
+    const src = hostRead(() => el.currentSrc || el.src);
+    if (typeof src === 'string' && src !== '') {
+      data['src'] = src.startsWith('blob:') ? 'blob:' : sanitizeUrl(src.slice(0, MAX_SRC));
+    }
+    const time = asNumber(el.currentTime);
+    if (time !== undefined) data['currentTime'] = MathRound(time * 10) / 10;
+    const readyState = asNumber(el.readyState);
+    if (readyState !== undefined) data['readyState'] = readyState;
+    const networkState = asNumber(el.networkState);
+    if (networkState !== undefined) data['networkState'] = networkState;
+    return data;
+  }
+
+  #untrack(el: object): void {
+    const ref = this.#states.get(el)?.ref;
+    if (ref === undefined) return;
+    this.#tracked.delete(ref);
+    delete this.#states.get(el)?.ref;
+    this.#stopTimerIfIdle();
+  }
+
+  #stopTimerIfIdle(): void {
+    if (this.#tracked.size === 0 && this.#timerOn) {
+      this.#timerOn = false;
+      this.#scheduler.clearInterval(this.#timer);
+    }
+  }
+
+  readonly #onStall = (kind: 'waiting' | 'stalled') =>
+    this.#guard((el) => {
+      const state = this.#stateOf(el);
+      const at = this.#now();
+      const last = state.stalledAt[kind];
+      if (last !== undefined && at - last < STALL_THROTTLE_MS) return;
+      state.stalledAt[kind] = at;
+      this.emit('breadcrumb', {
+        type: 'system',
+        category: 'media.stall',
+        level: 'info',
+        message: kind === 'waiting' ? 'Media is waiting for data' : 'Media loading stalled',
+        data: { event: kind, ...this.#describe(el) },
+      });
+    });
+
+  readonly #onWaiting = this.#onStall('waiting');
+  readonly #onStalled = this.#onStall('stalled');
+
+  readonly #onError = this.#guard((el) => {
+    this.#untrack(el);
+    const error = el.error as { code?: unknown; message?: unknown } | null;
+    const code = asNumber(error?.code);
+    const codeName = code === undefined ? undefined : CODE_NAMES[code];
+    const message = typeof error?.message === 'string' ? error.message : undefined;
+    this.emit('breadcrumb', {
+      type: 'system',
+      category: 'media.error',
+      level: 'error',
+      message: `Media error${codeName !== undefined ? ` ${codeName}` : ''}`,
+      data: {
+        ...(code !== undefined ? { code } : {}),
+        ...(codeName !== undefined ? { codeName } : {}),
+        ...(message !== undefined && message !== ''
+          ? { errorMessage: sanitizeUrl(message.slice(0, MAX_MESSAGE)) }
+          : {}),
+        ...this.#describe(el),
+      },
+    });
+  });
+
+  readonly #onPlaying = this.#guard((el) => {
+    // Only a <video> has playback quality; without WeakRef nothing can be sampled without retaining the element.
+    if (el.tagName !== 'VIDEO' || typeof el.getVideoPlaybackQuality !== 'function') return;
+    if (typeof WeakRef !== 'function') return;
+    const state = this.#stateOf(el);
+    if (state.ref !== undefined || this.#tracked.size >= MAX_TRACKED) return;
+    const quality = this.#quality(el);
+    state.dropped = quality?.dropped ?? 0;
+    state.total = quality?.total ?? 0;
+    state.ref = new WeakRef(el);
+    this.#tracked.add(state.ref);
+    if (!this.#timerOn) {
+      this.#timerOn = true;
+      this.#timer = this.#scheduler.setInterval(() => this.#sample(), SAMPLE_MS);
+    }
+  });
+
+  readonly #onStop = this.#guard((el) => this.#untrack(el));
+
+  #quality(el: MediaLike): { dropped: number; total: number } | undefined {
+    const q = hostRead(() => el.getVideoPlaybackQuality?.()) as
+      | { droppedVideoFrames?: unknown; totalVideoFrames?: unknown }
+      | undefined;
+    const dropped = asNumber(q?.droppedVideoFrames);
+    const total = asNumber(q?.totalVideoFrames);
+    return dropped === undefined || total === undefined ? undefined : { dropped, total };
+  }
+
+  #sample(): void {
+    for (const ref of [...this.#tracked]) {
+      try {
+        const el = ref.deref() as MediaLike | undefined;
+        if (el === undefined) {
+          this.#tracked.delete(ref);
+          continue;
+        }
+        if (el.paused === true || el.ended === true || isMaskedTarget(el, this.#env.maskSelector)) {
+          this.#untrack(el);
+          continue;
+        }
+        const quality = this.#quality(el);
+        const state = this.#stateOf(el);
+        if (quality === undefined) continue;
+        const dropped = quality.dropped - state.dropped;
+        const total = quality.total - state.total;
+        state.dropped = quality.dropped;
+        state.total = quality.total;
+        // A counter that went backwards is a new source: a new baseline, nothing to report.
+        if (dropped < MIN_DROPPED || total <= 0 || dropped / total < MIN_RATIO) continue;
+        this.emit('breadcrumb', {
+          type: 'system',
+          category: 'media.dropped-frames',
+          level: 'warning',
+          message: `Video dropped ${dropped} of ${total} frames`,
+          data: {
+            dropped,
+            total,
+            droppedTotal: quality.dropped,
+            totalTotal: quality.total,
+            ...this.#describe(el),
+          },
+        });
+      } catch {
+        // observe-only
+      }
+    }
+    this.#stopTimerIfIdle();
+  }
+
+  protected onActivate(): void {
+    const doc = this.#env.document;
+    doc.addEventListener('waiting', this.#onWaiting, true);
+    doc.addEventListener('stalled', this.#onStalled, true);
+    doc.addEventListener('error', this.#onError, true);
+    doc.addEventListener('playing', this.#onPlaying, true);
+    doc.addEventListener('pause', this.#onStop, true);
+    doc.addEventListener('ended', this.#onStop, true);
+    doc.addEventListener('emptied', this.#onStop, true);
+  }
+
+  protected override onDeactivate(): void {
+    const doc = this.#env.document;
+    doc.removeEventListener('waiting', this.#onWaiting, true);
+    doc.removeEventListener('stalled', this.#onStalled, true);
+    doc.removeEventListener('error', this.#onError, true);
+    doc.removeEventListener('playing', this.#onPlaying, true);
+    doc.removeEventListener('pause', this.#onStop, true);
+    doc.removeEventListener('ended', this.#onStop, true);
+    doc.removeEventListener('emptied', this.#onStop, true);
+    this.#tracked.clear();
+    this.#stopTimerIfIdle();
+  }
+}
+
+export function createMediaHealthSource(
+  env: MediaHealthEnv,
+): Interceptor<{ breadcrumb: BreadcrumbInput }> {
+  return new MediaHealthSourceImpl(env);
+}
+
+const listenable = (value: unknown): value is Listenable =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as Listenable).addEventListener === 'function' &&
+  typeof (value as Listenable).removeEventListener === 'function';
+
+/** The window's media-health source, shared through the carrier; undefined without a document to listen on. */
+export function mediaHealthSourceFor(
+  doc: object | undefined,
+  options: {
+    carrier?: object;
+    onError?: (error: unknown) => void;
+    scheduler?: Scheduler;
+    maskSelector?: string;
+  } = {},
+): (Interceptor<{ breadcrumb: BreadcrumbInput }> & MediaHealthSource) | undefined {
+  try {
+    if (!listenable(doc)) return undefined;
+    return getOrCreateInterceptor(
+      'browser-media-health',
+      () =>
+        createMediaHealthSource({
+          document: doc,
+          ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
+          ...(options.maskSelector !== undefined ? { maskSelector: options.maskSelector } : {}),
+        }),
+      options.carrier,
+    );
+  } catch (error) {
+    reportGuarded(options.onError, error); // a hostile document costs this surface only
+    return undefined;
+  }
+}
+
+/** Pumps the source into `client.addBreadcrumb`, at most {@link MAX_PER_WINDOW} per {@link WINDOW_MS}, dropped during a blackout. Gated by `captureBreadcrumbs`. */
+class MediaHealthProvider extends CaptureProviderBase {
+  readonly name = 'media-health';
+  readonly controllingOption = BugseeOption.CaptureBreadcrumbs;
+  readonly #source: MediaHealthSource;
+  readonly #sink: (breadcrumb: BreadcrumbInput) => void;
+  readonly #blackout: BlackoutGate | undefined;
+  readonly #now: () => number;
+  #off: (() => void) | undefined;
+  #windowStart = 0;
+  #sent = 0;
+  #dropped = 0;
+
+  constructor(
+    source: MediaHealthSource,
+    sink: (breadcrumb: BreadcrumbInput) => void,
+    blackout: BlackoutGate | undefined,
+    now: () => number,
+  ) {
+    super();
+    this.#source = source;
+    this.#sink = sink;
+    this.#blackout = blackout;
+    this.#now = now;
+  }
+
+  protected onStart(): void {
+    this.#windowStart = 0;
+    this.#sent = 0;
+    this.#dropped = 0;
+    this.#off = this.#source.on('breadcrumb', (crumb) => {
+      if (this.#blackout?.isActive() === true) return;
+      const at = this.#now();
+      if (this.#sent === 0 || at - this.#windowStart >= WINDOW_MS) {
+        this.#windowStart = at;
+        this.#sent = 0;
+      }
+      if (this.#sent >= MAX_PER_WINDOW) {
+        this.#dropped += 1;
+        return;
+      }
+      this.#sent += 1;
+      const dropped = this.#dropped;
+      this.#dropped = 0;
+      this.#sink(dropped > 0 ? { ...crumb, data: { ...crumb.data, suppressed: dropped } } : crumb);
+    });
+  }
+
+  protected override onStop(): void {
+    this.#off?.();
+    this.#off = undefined;
+  }
+}
+
+export function createMediaHealthProvider(
+  source: MediaHealthSource,
+  sink: (breadcrumb: BreadcrumbInput) => void,
+  blackout?: BlackoutGate,
+  now: () => number = () => Date.now(),
+): CaptureProvider {
+  return new MediaHealthProvider(source, sink, blackout, now);
+}
