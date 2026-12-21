@@ -1,4 +1,4 @@
-import type { SystemEvent } from '@bugsee/capture';
+import type { SystemEvent, SystemEventSource } from '@bugsee/capture';
 import { EventName, eventParamProblems } from '@bugsee/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -301,6 +301,40 @@ describe('graphics context source', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('a source that throws on subscribe does not leak the earlier subscription', () => {
+    const a = fakeWindow();
+    const primary = createGraphicsContextSource({ window: a.win });
+    const failing = {
+      on: () => {
+        throw new Error('subscribe failed');
+      },
+    } as unknown as SystemEventSource;
+    const merged = mergeSystemEventSources(primary, failing);
+    const listener = () => {};
+    expect(() => merged.on('event', listener)).toThrow('subscribe failed');
+    expect(a.count('contextlost')).toBe(1);
+    merged.off('event', listener);
+    expect(a.count('contextlost')).toBe(0);
+  });
+
+  it('a window that throws on a later registration does not leak the earlier listeners', () => {
+    const w = fakeWindow();
+    let calls = 0;
+    const win: GraphicsEventTarget = {
+      addEventListener(type, fn, capture) {
+        if (++calls === 3) throw new Error('rejected');
+        w.win.addEventListener(type, fn, capture);
+      },
+      removeEventListener: (type, fn, capture) => w.win.removeEventListener(type, fn, capture),
+    };
+    const src = createGraphicsContextSource({ window: win });
+    const listener = () => {};
+    expect(() => src.on('event', listener)).toThrow('rejected');
+    expect(w.count('webglcontextlost') + w.count('webglcontextrestored')).toBe(2);
+    src.off('event', listener);
+    expect(w.count('webglcontextlost') + w.count('webglcontextrestored')).toBe(0);
   });
 
   it('falls back to the host window when none is injected', () => {

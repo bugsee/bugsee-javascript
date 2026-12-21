@@ -130,7 +130,10 @@ class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
   }
 
   protected onActivate(): void {
-    this.#off = this.#sources.map((source) => source.on('event', (e) => this.emit('event', e)));
+    // Pushed one by one: if a later source throws on subscribe, the earlier handles are already held and `onDeactivate`
+    // (run when the source is stopped) releases them.
+    for (const source of this.#sources)
+      this.#off.push(source.on('event', (e) => this.emit('event', e)));
   }
 
   protected override onDeactivate(): void {
