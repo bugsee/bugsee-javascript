@@ -181,13 +181,19 @@ describe('createSignalReportProvider (the generic hook)', () => {
     const again = run(provider);
     source.emit('s', 'a');
     expect(again).toHaveBeenCalledTimes(1);
+    // a source whose emit does not contain its listeners' exceptions: the provider's own containment is what holds
+    let listener: ((d: string) => void) | undefined;
     const boom = spec({
+      subscribe: (l: (d: string) => void) => {
+        listener = l;
+        return () => undefined;
+      },
       describe: () => {
         throw new Error('x');
       },
     });
     run(createSignalReportProvider(boom.spec));
-    expect(() => boom.source.emit('s', 'a')).not.toThrow();
+    expect(() => listener?.('a')).not.toThrow();
   });
 });
 

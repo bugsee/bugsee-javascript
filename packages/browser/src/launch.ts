@@ -652,7 +652,7 @@ export interface BugseeLaunchOptions {
   detectHttpErrors?: boolean;
   /**
    * Also file an `error` report when a client-side navigation FAILS (Navigation API `navigateerror`, a rejected `intercept()` handler;
-   * an `AbortError` is a superseded navigation and never reported). Once per session per (error class, templated destination), at most 10 per minute.
+   * an `AbortError` is a superseded navigation and never reported). An app that also awaits `navigation.navigate(...).finished` without catching it files the `unhandledrejection` report too: two reports. Once per session per (error class, templated destination), at most 10 per minute.
    * Default false: the failure stays a `navigation.error` breadcrumb. Only boolean `true` enables it.
    */
   detectNavigationErrors?: boolean;
