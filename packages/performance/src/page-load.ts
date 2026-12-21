@@ -1,5 +1,5 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
-import { MathRound, resolveTimeOrigin } from '@bugsee/util';
+import { MathRound, NumberIsFinite, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
 import { collectLongAnimationFrames } from './long-animation-frames';
 import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
@@ -12,7 +12,7 @@ import { onINP } from './web-vitals/inp';
 import { inpSubParts } from './web-vitals/interaction-timing';
 import { type LcpAttribution, onLCP } from './web-vitals/lcp';
 import type { Metric } from './web-vitals/metric';
-import { getNavigationEntry } from './web-vitals/navigation';
+import { getNavigationEntry, type NavigationTimingLike } from './web-vitals/navigation';
 import { observe, onHidden } from './web-vitals/observe';
 import { onTTFB } from './web-vitals/ttfb';
 
@@ -40,6 +40,25 @@ export function collectNavigationTiming(env: WebVitalsEnv, transaction: Span): v
   milestone('dom_interactive', nav.domInteractive);
   milestone('dom_content_loaded', nav.domContentLoadedEventEnd);
   milestone('load', nav.loadEventEnd);
+  collectNavigationConfidence(nav, transaction);
+}
+
+// PerformanceNavigationTiming.confidence (Chromium 145+; spec: Navigation Timing L2 §3.3.2) →
+// `nav.confidence` ('high'|'low') + `nav.confidence_randomized_trigger_rate` ([0,1)). Both or neither: the
+// rate is what a consumer needs to debias aggregates (the spec's per-record weighting), so the SDK reports
+// the raw pair and computes nothing. Null/absent/malformed or a throwing host getter → omitted.
+function collectNavigationConfidence(nav: NavigationTimingLike, transaction: Span): void {
+  try {
+    const confidence = nav.confidence;
+    if (typeof confidence !== 'object' || confidence === null) return;
+    const { value, randomizedTriggerRate: rate } = confidence;
+    if (value !== 'high' && value !== 'low') return;
+    if (typeof rate !== 'number' || !NumberIsFinite(rate) || rate < 0 || rate >= 1) return;
+    transaction.setAttribute('nav.confidence', value);
+    transaction.setAttribute('nav.confidence_randomized_trigger_rate', rate);
+  } catch {
+    // hostile/exotic host object: confidence is best-effort
+  }
 }
 
 // Resource timing → one `resource.<initiatorType>` child span per asset (Sentry resource.* parity).

@@ -23,6 +23,11 @@ export interface NavigationTimingLike extends PerformanceEntryLike {
   readonly activationStart?: number;
   /** 'navigate' | 'reload' | 'back_forward' | 'prerender'. */
   readonly type?: string;
+  /** Chromium 145+: null when domInteractive is 0. Shape unverified at runtime, so fields are `unknown`. */
+  readonly confidence?: {
+    readonly value?: unknown;
+    readonly randomizedTriggerRate?: unknown;
+  } | null;
 }
 
 export function getNavigationEntry(env: WebVitalsEnv): NavigationTimingLike | undefined {
