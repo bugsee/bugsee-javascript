@@ -1869,7 +1869,8 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
     it('still reports a replayed rejection', () => {
       const w = fakeWindow();
       const early = bufferEarlyWindowErrors(w.win);
-      w.emit('unhandledrejection', hostile(new Error('hostile promise')));
+      const reads = { n: 0 };
+      w.emit('unhandledrejection', hostile(new Error('hostile promise'), reads));
       const requests = started(
         createUnhandledRejectionProvider(
           w.win,
@@ -1880,6 +1881,8 @@ describe('createUnhandledRejectionProvider: rejectionhandled', () => {
         ),
       );
       expect(requests.map((r) => r.report.summary)).toEqual(['hostile promise']);
+      // The replay filter (shouldReplay, shared base class) reads once and onDetected once more: pinned so a third read is noticed.
+      expect(reads.n).toBe(2);
     });
 
     it('still reports a live rejection, and reads the getter once', () => {
