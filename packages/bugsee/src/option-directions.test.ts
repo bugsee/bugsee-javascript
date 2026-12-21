@@ -84,6 +84,8 @@ const DIRECTIONS: Record<string, Direction> = {
   performanceMonitoring: 'off',
   traceNavigations: 'off',
   traceInteractions: 'off',
+  traceUserTiming: 'off',
+  userTimingDetail: 'default',
   // `propagateTrace` exists TWICE with different defaults, so it is keyed by package:
   'node:propagateTrace': 'off', // node's own definition: default ON, invalid => OFF
   'performance:propagateTrace': 'default', // browser perf-sourced: default OFF, only boolean true opts in

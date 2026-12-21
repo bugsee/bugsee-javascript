@@ -18,6 +18,10 @@ export const PerformanceOption = {
   TraceNavigations: 'com.bugsee.option.performance.trace-navigations',
   /** Browser: open a `ui.interaction` transaction per qualifying interaction. */
   TraceInteractions: 'com.bugsee.option.performance.trace-interactions',
+  /** Browser: capture the app's User Timing marks/measures as pageload spans. */
+  TraceUserTiming: 'com.bugsee.option.performance.trace-user-timing',
+  /** Browser: also upload each User Timing entry's `detail` (arbitrary app data; opt-in). */
+  UserTimingDetail: 'com.bugsee.option.performance.user-timing-detail',
   /** Browser: propagate W3C trace headers on outgoing requests (opt-in). */
   PropagateTrace: 'com.bugsee.option.performance.propagate-trace',
 } as const;
@@ -32,6 +36,8 @@ declare module '@bugsee/protocol' {
     'com.bugsee.option.performance.flush-interval-ms': number;
     'com.bugsee.option.performance.trace-navigations': boolean;
     'com.bugsee.option.performance.trace-interactions': boolean;
+    'com.bugsee.option.performance.trace-user-timing': boolean;
+    'com.bugsee.option.performance.user-timing-detail': boolean;
     'com.bugsee.option.performance.propagate-trace': boolean;
   }
 }
@@ -63,6 +69,19 @@ export const PERFORMANCE_OPTION_DEFINITIONS: readonly OptionDefinition[] = [
     key: PerformanceOption.TraceInteractions,
     default: true,
     ...FAIL_CLOSED_BOOLEAN_OPTION,
+  },
+  {
+    friendly: 'traceUserTiming',
+    key: PerformanceOption.TraceUserTiming,
+    default: true,
+    ...FAIL_CLOSED_BOOLEAN_OPTION,
+  },
+  // `detail` is arbitrary app data: off unless boolean `true`.
+  {
+    friendly: 'userTimingDetail',
+    key: PerformanceOption.UserTimingDetail,
+    default: false,
+    ...BOOLEAN_OPTION,
   },
   // Off by default: only boolean `true` turns it on (an invalid value keeps the default OFF and is reported).
   {

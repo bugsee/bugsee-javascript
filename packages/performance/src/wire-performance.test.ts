@@ -498,6 +498,39 @@ describe('wirePerformance', () => {
     expect(serializeTransaction(active).parentSpanId).toBe('b7ad6b7169203331'); // pageload is a child of the server span
   });
 
+  it('threads userTiming to the pageload collector: spans only when set', () => {
+    const run = (userTiming?: { includeDetail?: boolean }) => {
+      const { client, perf } = fakeClient();
+      let cb: ((l: { getEntries(): unknown[] }) => void) | undefined;
+      class PO {
+        static supportedEntryTypes = ['mark'];
+        constructor(c: (l: { getEntries(): unknown[] }) => void) {
+          cb = c;
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      }
+      wirePerformance(
+        base({
+          client,
+          ...(userTiming !== undefined ? { userTiming } : {}),
+          env: {
+            PerformanceObserver: PO as never,
+            performance: { timeOrigin: 1000, now: () => 1, getEntriesByType: () => [] } as never,
+            queueMicrotask: (f: () => void) => f(),
+          } as WebVitalsEnv,
+        }),
+      );
+      cb?.({ getEntries: () => [{ name: 'ready', entryType: 'mark', startTime: 1, duration: 0 }] });
+      return serializeTransaction(perf()?.getActiveSpan() as Transaction).spans;
+    };
+    expect(run({}).map((x) => x.operation)).toEqual(['user_timing.mark']);
+    expect(run()).toEqual([]);
+  });
+
   it('threads appVersion/appBuild onto the pageload transaction wire', () => {
     const { client, perf } = fakeClient();
     wirePerformance(base({ client, appVersion: '1.2.3', appBuild: '456' }));
