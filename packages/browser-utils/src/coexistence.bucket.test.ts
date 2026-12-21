@@ -654,6 +654,59 @@ describe('createCoexistence - migration with the marker journal', () => {
     }
   });
 
+  it.each([
+    ['an expired put', `${Date.now() - 8 * 24 * 60 * 60 * 1000}|{}`],
+    ['an unstamped put', '{}'],
+  ])('%s in the older journal brings no legacy stores (the journal sweeps it)', async (_name, value) => {
+    const legacy = new IDBFactory();
+    try {
+      const journal = memoryStorage();
+      journal.map.set(`${markerDatabaseName(TOK)}:p:olddead/mk1`, value);
+      await run(legacy, journal);
+      expect(await dbNames(legacy)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an unreadable journal storage costs nothing else: the default bundle queue is still recovered', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const seed = bundleStore(legacy);
+      await seed.put('olddead/b1', serializeBundle(aBundle('still delivered')));
+      seed.close?.();
+      const throwing = {
+        get length(): number {
+          throw new Error('blocked');
+        },
+        key: () => null,
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      };
+      const pipeline = okPipeline();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: throwing,
+        onError: () => {},
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: pipeline,
+        recoverReportsForSibling: () => Promise.resolve(),
+      });
+      await coex.lateRecovery();
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a journal holding only the bucket namespace, or other keys, does not bring the legacy stores', async () => {
     const legacy = new IDBFactory();
     try {

@@ -27,6 +27,7 @@ import {
 import {
   createJournaledBlobStore,
   JOURNAL_LOAD_TIMEOUT_MS,
+  JOURNAL_TTL_MS,
   type JournalOptions,
   type JournalStorage,
   pageLocalStorage,
@@ -153,13 +154,23 @@ export interface Coexistence {
   release(): void;
 }
 
-/** Whether `storage` holds a pending journaled PUT in `namespace` (a tombstone only matters beside a marker in a database that exists). */
+/**
+ * Whether `storage` holds a LIVE pending journaled PUT in `namespace`: stamped (`<ms>|<text>`) and within the journal's TTL, since
+ * the journal sweeps anything else on load and there is then nothing to recover. A tombstone only matters beside a marker in a
+ * database that exists. An unreadable storage holds none.
+ */
 const journalHasEntries = (storage: JournalStorage | undefined, namespace: string): boolean => {
-  for (let index = 0; index < (storage?.length ?? 0); index += 1) {
-    const key = storage?.key(index) ?? '';
-    if (key.startsWith(`${namespace}:p:`)) {
-      return true;
+  try {
+    for (let index = 0; index < (storage?.length ?? 0); index += 1) {
+      const key = storage?.key(index) ?? '';
+      if (!key.startsWith(`${namespace}:p:`)) continue;
+      const stamp = /^(\d+)\|/.exec(storage?.getItem(key) ?? '');
+      if (stamp !== null && Date.now() - Number(stamp[1]) <= JOURNAL_TTL_MS) {
+        return true;
+      }
     }
+  } catch {
+    // unreadable: none
   }
   return false;
 };
