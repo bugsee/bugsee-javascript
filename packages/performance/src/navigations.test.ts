@@ -332,3 +332,143 @@ describe('collectNavigations', () => {
     }
   });
 });
+
+describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () => {
+  type Deliver = (list: { getEntries(): unknown[] }) => void;
+  function softEnv() {
+    let deliver: Deliver | undefined;
+    const disconnect = vi.fn();
+    class FakeObserver {
+      static supportedEntryTypes = ['soft-navigation'];
+      constructor(cb: Deliver) {
+        deliver = cb;
+      }
+      observe() {}
+      disconnect = disconnect;
+      takeRecords = () => [];
+    }
+    let now = 100;
+    const base = fakeEnv();
+    const env = {
+      ...(base.env as object),
+      PerformanceObserver: FakeObserver,
+      performance: { now: () => now, getEntriesByType: () => [] },
+    } as unknown as WebVitalsEnv;
+    return {
+      env,
+      disconnect,
+      setNow: (n: number) => {
+        now = n;
+      },
+      emitEntry: (e: object) =>
+        deliver?.({
+          getEntries: () => [{ entryType: 'soft-navigation', duration: 50, ...e }],
+        }),
+    };
+  }
+  const attrsOf = (txn: Transaction | undefined) =>
+    Object.fromEntries(
+      (txn?.setAttribute as ReturnType<typeof vi.fn>).mock.calls.map((c) => [c[0], c[1]]),
+    );
+
+  it('adds the browser start/paint to the navigation the detector opened, without renaming or re-opening it', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    soft.setNow(1020);
+    source.emit('navigate', detail({ href: 'https://app.test/users/42?x=1', to: '/users/42' }));
+    soft.emitEntry({
+      name: 'https://app.test/users/42?x=1',
+      startTime: 1000,
+      presentationTime: 1040,
+      navigationType: 'push',
+    });
+    expect(started).toHaveLength(1);
+    expect(api.startTransaction).toHaveBeenCalledTimes(1);
+    expect(attrsOf(started[0])).toMatchObject({
+      'nav.soft_start_ms': 1000,
+      'nav.soft_lead_ms': 20,
+      'nav.soft_paint_ms': 40,
+      'nav.soft_type': 'push',
+      'nav.source': 'url',
+    });
+  });
+
+  it('stamps the missed total on the open transaction and on the next one', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    const t = fakeTimer();
+    collectNavigations({ source, api, env: soft.env, timer: t.timer });
+    soft.setNow(5000);
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
+    expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(1);
+    soft.emitEntry({ name: 'https://app.test/never-detected-2', startTime: 4995 });
+    expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(2); // cumulative
+    source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
+    expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(2);
+  });
+
+  it('does not stamp the missed total on a transaction that already finished, but the next one carries it', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    const t = fakeTimer();
+    collectNavigations({ source, api, env: soft.env, timer: t.timer });
+    soft.setNow(5000);
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    (started[0]?.isFinished as ReturnType<typeof vi.fn>).mockReturnValue(true);
+    soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
+    expect('nav.soft_missed_total' in attrsOf(started[0])).toBe(false);
+    source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
+    expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
+  });
+
+  it('does not register an adapter (route/custom) navigation for matching: it has no browser address', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    soft.setNow(1020);
+    (globalThis as { location?: unknown }).location = { href: 'https://app.test/users/42' };
+    try {
+      source.emit('navigate', detail({ to: '/users/42', source: 'route' }));
+      soft.emitEntry({ name: 'https://app.test/users/42', startTime: 1000 });
+    } finally {
+      Reflect.deleteProperty(globalThis, 'location');
+    }
+    expect('nav.soft_start_ms' in attrsOf(started[0])).toBe(false);
+  });
+
+  it('a missed soft navigation before any detected navigation neither throws nor stamps; the first navigation carries the count', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    soft.setNow(5000);
+    expect(() => soft.emitEntry({ name: 'https://app.test/x', startTime: 4990 })).not.toThrow();
+    soft.emitEntry({ name: 'https://app.test/y', startTime: 4995 });
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(2);
+  });
+
+  it('stamps no missed total when nothing was missed', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    expect('nav.soft_missed_total' in attrsOf(started[0])).toBe(false);
+  });
+
+  it('teardown disconnects the soft-navigation observer', () => {
+    const source = navSource();
+    const { api } = fakeApi();
+    const soft = softEnv();
+    const off = collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    off();
+    expect(soft.disconnect).toHaveBeenCalled();
+  });
+});

@@ -7,6 +7,7 @@ import {
   type IdleTimer,
   type IdleTransactionHandle,
 } from './idle-transaction';
+import { createSoftNavigationTracker, SOFT_NAV_MISSED_ATTRIBUTE } from './soft-navigation';
 import { realWebVitalsEnv, type WebVitalsEnv } from './web-vitals/env';
 import { onHidden } from './web-vitals/observe';
 
@@ -55,6 +56,21 @@ export function collectNavigations(deps: CollectNavigationsDeps): () => void {
   // `undefined` after teardown, so the (un-removable) onHidden callback below safely no-ops then.
   let current: IdleTransactionHandle | undefined;
   const offs: Array<() => void> = [];
+  const env = deps.env ?? realWebVitalsEnv();
+
+  // Additive cross-check against Chrome's own soft-navigation entries (Chrome 151+; absent elsewhere -> undefined).
+  // It only ADDS attributes to a transaction the detector below opened; it never opens, names or finishes one.
+  const softNav = createSoftNavigationTracker(env, {
+    // A soft navigation the browser saw and our detector did not: stamp the running total on the open transaction
+    // (when there still is one), and on every later navigation.
+    onMissed: (total) => {
+      // Only a still-open transaction can take it (a finished one is already serialized); the next one carries it.
+      if (current?.transaction.isFinished() === false) {
+        current.transaction.setAttribute(SOFT_NAV_MISSED_ATTRIBUTE, total);
+      }
+    },
+  });
+  if (softNav !== undefined) offs.push(() => softNav.dispose());
 
   offs.push(
     deps.source.on('navigate', (detail) => {
@@ -71,6 +87,13 @@ export function collectNavigations(deps: CollectNavigationsDeps): () => void {
       transaction.setAttribute('nav.source', detail.source); // detection (url / route / custom — Sentry parity)
       transaction.setAttribute('nav.type', detail.navigationType);
       transaction.setAttribute(NAME_SOURCE_ATTRIBUTE, detail.source); // naming provenance
+      if (softNav !== undefined) {
+        // Only a built-in (`url`) navigation has an address the browser's entry can be matched on.
+        if (detail.source === 'url') softNav.noteNavigation(transaction, detail.href);
+        if (softNav.missedTotal() > 0) {
+          transaction.setAttribute(SOFT_NAV_MISSED_ATTRIBUTE, softNav.missedTotal());
+        }
+      }
       current = createIdleTransaction({
         transaction,
         ...(deps.timer !== undefined ? { timer: deps.timer } : {}),
@@ -89,7 +112,7 @@ export function collectNavigations(deps: CollectNavigationsDeps): () => void {
   // The tab going hidden cancels the in-flight navigation transaction (it didn't complete in the
   // foreground). Its cleanup joins `offs`, so teardown removes the visibility listener (no leak across
   // launch/stop).
-  offs.push(onHidden(deps.env ?? realWebVitalsEnv(), () => current?.cancel()));
+  offs.push(onHidden(env, () => current?.cancel()));
 
   return () => {
     for (const off of offs) off(); // unsubscribe source + network + the hidden listener
