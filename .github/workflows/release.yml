@@ -119,8 +119,11 @@ jobs:
 
   # Keeps `latest` in https://download.bugsee.com/sdk/meta/javascript/versions.json current. Its own job
   # so the only credential the shared action can see is its AWS OIDC token: no npm or signing access.
-  # Skipped on a dry run, which publishes nothing. Does nothing (warns) until SDK_METADATA_ROLE_ARN is set
-  # on the `sdk-metadata` environment. `allow-prerelease` while the SDK only ships pre-releases (until 1.0).
+  # Skipped on a dry run, which publishes nothing. Fails until SDK_METADATA_ROLE_ARN is set on the
+  # `sdk-metadata` environment. `allow-prerelease` while the SDK only ships pre-releases (until 1.0).
+  # This workflow can be dispatched from any branch, so the `sdk-metadata` environment is what limits who
+  # can move `latest`: it must allow only `main` (its AWS role trusts any job in that environment). A
+  # release dispatched from another branch publishes, then this job is refused: re-run it from `main`.
   update-sdk-metadata:
     needs: publish
     # versions.json `latest` follows npm `latest`, so a publish under `beta` alone does not advertise it.
@@ -130,7 +133,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: bugsee/.github/actions/update-sdk-metadata@20b088fb7771a07dea93f15a3be4657eea3c0d56 # bugsee/.github#14
+      - uses: bugsee/.github/actions/update-sdk-metadata@0b6a0d55eeaea3c533940af87befe5f26e7017f2 # bugsee/.github#14
         with:
           sdk: javascript
           version: ${{ needs.publish.outputs.version }}
