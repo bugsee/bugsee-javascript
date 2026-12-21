@@ -89,7 +89,8 @@ export function collectNavigations(deps: CollectNavigationsDeps): () => void {
       transaction.setAttribute('nav.type', detail.navigationType);
       transaction.setAttribute(NAME_SOURCE_ATTRIBUTE, detail.source); // naming provenance
       if (softNav !== undefined) {
-        softNav.noteNavigation(transaction, detail.href);
+        // Only a built-in (`url`) navigation has an address the browser's entry can be matched on.
+        if (detail.source === 'url') softNav.noteNavigation(transaction, detail.href);
         if (softNav.missedTotal() > 0) {
           transaction.setAttribute(SOFT_NAV_MISSED_ATTRIBUTE, softNav.missedTotal());
         }

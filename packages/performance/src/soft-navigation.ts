@@ -14,14 +14,16 @@ import { observe } from './web-vitals/observe';
 //
 // Matching is on (normalized URL, time window); anything but exactly ONE unclaimed candidate attaches NOTHING
 // (the discipline of resource-server-timing.ts: a wrong attribute is worse than a missing one):
-//   * the detector fires at the history change, i.e. AFTER the interaction started and BEFORE the next paint, so
-//     the entry's [startTime, startTime + duration] window (+ slack) must contain our navigation's start. Both are
-//     read off `performance.now()` (one monotonic clock).
-//   * entries that finished before this observer started (the buffered backlog) are not ours to judge.
-//   * a navigation can be reported up to the moment the entry is DELIVERED (after the paint), so the window ends at
-//     the later of the entry's end and its delivery; an entry with no match is then held for its own grace period
-//     (an adapter may announce a route after the paint) and only then counted as MISSED (a soft navigation our
+//   * the detector fires at the history change, i.e. AFTER the interaction started and BEFORE the entry is delivered
+//     (after the new route's paint). So a candidate navigation was noted no earlier than the entry's `startTime`
+//     (minus a 50 ms slack) and no later than its delivery; both are read off `performance.now()` (one monotonic
+//     clock). A navigation announced AFTER delivery (an adapter) may still claim a waiting entry for the grace period.
+//   * entries that started before this observer did (the buffered backlog, one in flight at launch) are not ours to
+//     judge.
+//   * an entry with no match is held for its own grace period and only then counted as MISSED (a soft navigation our
 //     detector did not see). An entry pushed out of the bounded waiting list is counted missed too.
+//   * only `url`-source navigations are registered: an adapter's `route`/`custom` navigation never switched the
+//     browser address, so it has no address to match on.
 //   * a FINISHED transaction was already serialized (a later write is lost): it vouches that the detector saw the
 //     navigation, but is never written to, and as a same-address rival it makes the entry ambiguous.
 //   * KNOWN LIMIT: two navigations to the same URL inside one entry's window cannot be told apart: ambiguous, so
@@ -137,9 +139,9 @@ export function createSoftNavigationTracker(
   // (`late`), a navigation announced late (an adapter) may still claim it.
   const candidatesFor = (p: Pending, late: boolean): Nav[] => {
     const from = p.entry.startTime - SLACK_MS;
-    const end = p.entry.startTime + (isNumber(p.entry.duration) ? p.entry.duration : 0);
-    // Before the entry waits, every navigation known so far was noted at or before its delivery.
-    const to = late ? MathMax(end, p.seenAt + graceMs) : p.seenAt;
+    // Before the entry waits, every navigation known so far was noted at or before its delivery (one monotonic
+    // clock), so there is no upper bound to apply; while it waits, a navigation may still arrive for `graceMs`.
+    const to = late ? p.seenAt + graceMs : Infinity;
     return navs.filter((n) => !n.claimed && n.url === p.url && n.at >= from && n.at <= to);
   };
 
@@ -222,10 +224,9 @@ export function createSoftNavigationTracker(
 
   return {
     noteNavigation(transaction, href) {
-      if (disposed) return;
       const at = clock();
       const url = normalizeUrl(href ?? pageHref());
-      if (url === undefined || !NumberIsFinite(at)) return;
+      if (url === undefined) return; // (a non-finite clock reading never falls inside a window)
       navs.push({ transaction, url, at, claimed: false });
       if (navs.length > MAX_NAVIGATIONS) navs.shift();
       retryPending();

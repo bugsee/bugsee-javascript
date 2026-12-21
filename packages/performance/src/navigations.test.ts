@@ -428,6 +428,22 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
   });
 
+  it('does not register an adapter (route/custom) navigation for matching: it has no browser address', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    soft.setNow(1020);
+    (globalThis as { location?: unknown }).location = { href: 'https://app.test/users/42' };
+    try {
+      source.emit('navigate', detail({ to: '/users/42', source: 'route' }));
+      soft.emitEntry({ name: 'https://app.test/users/42', startTime: 1000 });
+    } finally {
+      Reflect.deleteProperty(globalThis, 'location');
+    }
+    expect('nav.soft_start_ms' in attrsOf(started[0])).toBe(false);
+  });
+
   it('stamps no missed total when nothing was missed', () => {
     const source = navSource();
     const { api, started } = fakeApi();

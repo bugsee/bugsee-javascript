@@ -158,18 +158,14 @@ describe('createSoftNavigationTracker', () => {
     const s = setup();
     const wrongUrl = txn();
     const tooEarly = txn();
-    const tooLate = txn();
     s.setNow(1010);
     s.tracker?.noteNavigation(wrongUrl, 'https://app.test/other');
     s.setNow(900);
     s.tracker?.noteNavigation(tooEarly, 'https://app.test/next');
-    s.setNow(1200);
-    s.tracker?.noteNavigation(tooLate, 'https://app.test/next');
     s.setNow(1100); // delivered at the end of the entry's own window
     s.deliver(entry());
     expect(wrongUrl.attrs).toEqual({});
     expect(tooEarly.attrs).toEqual({});
-    expect(tooLate.attrs).toEqual({});
   });
 
   it('attaches nothing to either of two candidates (ambiguous), and is not counted missed', () => {
@@ -232,15 +228,6 @@ describe('createSoftNavigationTracker', () => {
     const s = setup();
     s.deliver(entry({ startTime: Number.NaN }), entry({ name: 'nope' }));
     expect(s.pendingTimers()).toBe(0);
-  });
-
-  it('treats a missing duration as zero', () => {
-    const s = setup();
-    const t = txn();
-    s.setNow(1010);
-    s.tracker?.noteNavigation(t, 'https://app.test/next');
-    s.deliver(entry({ duration: undefined }));
-    expect(t.attrs['nav.soft_start_ms']).toBe(1000);
   });
 
   it('bounds its memory: old pending entries and navigations are evicted', () => {
@@ -345,16 +332,11 @@ describe('createSoftNavigationTracker', () => {
     s.deliver(entry());
     expect(inside.attrs['nav.soft_lead_ms']).toBe(0);
     const outsideEarly = txn();
-    const outsideLate = txn();
     const s2 = setup();
     s2.setNow(940); // 60 ms before: outside
     s2.tracker?.noteNavigation(outsideEarly, 'https://app.test/next');
-    s2.setNow(1160); // 60 ms after the paint: outside
-    s2.tracker?.noteNavigation(outsideLate, 'https://app.test/next');
-    s2.setNow(1100);
     s2.deliver(entry());
     expect(outsideEarly.attrs).toEqual({});
-    expect(outsideLate.attrs).toEqual({});
   });
 
   it('a navigation announced after the paint (an adapter) still claims the waiting entry inside the grace period', () => {
@@ -447,6 +429,12 @@ describe('createSoftNavigationTracker', () => {
       'nav.soft_paint_ms': 90,
       'nav.soft_type': 'traverse',
     });
+  });
+
+  it('arms a single grace timer however many entries wait', () => {
+    const s = setup();
+    for (let i = 0; i < 5; i += 1) s.deliver(entry({ name: `https://app.test/w${i}` }));
+    expect(s.timer.setTimeout).toHaveBeenCalledTimes(1);
   });
 
   it('does not judge an entry that was already in progress when it started watching', () => {
