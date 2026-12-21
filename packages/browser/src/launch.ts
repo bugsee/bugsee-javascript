@@ -162,6 +162,13 @@ import {
   BrowserProfilingOption,
   DEFAULT_BROWSER_PROFILING_INTERVAL_MICROS,
 } from './self-profiler-options';
+import {
+  createBrowserReportErrorProvider,
+  createCspViolationReportProvider,
+  createNavigationErrorReportProvider,
+  createResourceErrorReportProvider,
+  SIGNAL_REPORT_OPTION_DEFINITIONS,
+} from './signal-reports';
 import { parseStack } from './stack';
 import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
@@ -642,6 +649,29 @@ export interface BugseeLaunchOptions {
   captureRejectionOrigins?: boolean;
   /** Report HTTP SERVER errors (500-599) as `error` reports, once per session per (method, templated URL, status); 4xx, transport failures and aborts are not reported (mobile parity). Default false. */
   detectHttpErrors?: boolean;
+  /**
+   * Also file an `error` report when a client-side navigation FAILS (Navigation API `navigateerror`, a rejected `intercept()` handler;
+   * an `AbortError` is a superseded navigation and never reported). Once per session per (error class, templated destination), at most 10 per minute.
+   * Default false: the failure stays a `navigation.error` breadcrumb. Only boolean `true` enables it.
+   */
+  detectNavigationErrors?: boolean;
+  /**
+   * Also file an `error` report when a resource fails to load (`<img>`, `<script>`, `<link>`, media, web font). Once per session per (kind,
+   * templated URL), at most 10 per minute; a URL the `setNetworkEventFilter` filter drops is not reported. Default false: the failure
+   * stays a network entry. Only boolean `true` enables it.
+   */
+  detectResourceErrors?: boolean;
+  /**
+   * Also file an `error` report when the page's Content Security Policy BLOCKS something (`disposition: enforce`; a report-only policy blocked
+   * nothing). The violation `sample` is never read. Once per session per violation, at most 10 per minute. Default false: it stays a
+   * `csp.violation` breadcrumb. Only boolean `true` enables it.
+   */
+  detectCspViolations?: boolean;
+  /**
+   * Also file an `error` report for a browser deprecation or intervention report (`ReportingObserver`; deprecations at `low`, interventions
+   * at `medium`). Once per session per report, at most 10 per minute. Default false: it stays a `browser.*` breadcrumb. Only boolean `true` enables it.
+   */
+  detectBrowserReports?: boolean;
   /** Severity a crash report starts with. Default `blocker`. */
   reportDefaultCrashPriority?: SeverityName;
   /** Severity an error report starts with. Default `high`. */
@@ -1062,7 +1092,11 @@ async function buildLaunch(
     options as unknown as Record<string, unknown>,
     // The profiling definitions are spread HERE, not into the module-level list: that list survives tree-shaking in the WebView bundle,
     // and a spread in it would keep the profiling options module (opt-in, browser-launch only) in it.
-    [...BROWSER_OPTION_DEFINITIONS, ...BROWSER_PROFILING_OPTION_DEFINITIONS],
+    [
+      ...BROWSER_OPTION_DEFINITIONS,
+      ...BROWSER_PROFILING_OPTION_DEFINITIONS,
+      ...SIGNAL_REPORT_OPTION_DEFINITIONS,
+    ],
     options.onError,
   );
 
@@ -1639,14 +1673,15 @@ async function buildLaunch(
     // (#492) feeds a SECOND network provider, so they take the same option/redaction/filter path as fetch/xhr but never
     // reach the umbrella (its http-error detector and APM spans would take them for real fetch requests).
     const resourceEnv = resourceEnvOf(win, options.onError);
-    if (resourceEnv.addEventListener !== undefined) {
-      client.addCaptureProvider(
-        createNetworkSourceProvider(
-          'network-resource-errors',
-          createResourceErrorSource(resourceEnv as ResourceErrorEnv, {
+    const resourceErrorSource =
+      resourceEnv.addEventListener !== undefined
+        ? createResourceErrorSource(resourceEnv as ResourceErrorEnv, {
             ...(earlyResources !== undefined ? { early: earlyResources } : {}),
-          }),
-        ),
+          })
+        : undefined;
+    if (resourceErrorSource !== undefined) {
+      client.addCaptureProvider(
+        createNetworkSourceProvider('network-resource-errors', resourceErrorSource),
       );
     }
     // ONE lifecycle tracker over the injected window+document, shared by the traces' connection/app_state
@@ -2078,6 +2113,18 @@ async function buildLaunch(
     );
     // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.
     client.addDetectionProvider(createHttpErrorDetectionProvider(network.interceptor));
+    // Detected signals as `error` reports (#572), each OFF unless its `detect*` option is true. The providers subscribe to the
+    // sources above; the resource source goes through the user's network filter, as its network entries do.
+    if (resourceErrorSource !== undefined) {
+      client.addDetectionProvider(
+        createResourceErrorReportProvider(respectingNetworkFilter(resourceErrorSource)),
+      );
+    }
+    client.addDetectionProvider(createCspViolationReportProvider(cspViolationSource));
+    client.addDetectionProvider(createBrowserReportErrorProvider(browserReportSource));
+    if (navigationApiSource !== undefined) {
+      client.addDetectionProvider(createNavigationErrorReportProvider(navigationApiSource));
+    }
 
     // The deferred event of `startInBlackout`: owed only when this launch raised the blackout (a carried one is
     // not a new event; an internal hold never announces itself). Core announces it after Launching/Launched when
