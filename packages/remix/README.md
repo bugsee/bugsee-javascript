@@ -135,6 +135,10 @@ Both `registerServer(appToken, options)` and `registerClient(appToken, options)`
 - Server: `instrumentIncomingRequests` (default `true`), `captureLocalVariables` (default `false`), `detectHangs` (default `true`).
 - Client: `captureLogs`, `captureNetwork`, `maxRecordingTime` (seconds, default `60`), `replay` (or `false` to turn replay off).
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. In `entry.server`, after `Content-Type` is set on the response headers, call `addBugseeDocumentPolicy(responseHeaders, { jsProfilingDocumentPolicy: true })` (React Router 7 and Remix v2 both pass `responseHeaders` to `handleRequest`). It returns whether the header is now present. Only boolean `true` turns it on (any other value stays off). It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has, never overwriting it (an existing `js-profiling` member, including `js-profiling=?0`, is kept as written), and goes on HTML documents only, not on JSON, assets or redirects. It is decided by the `Content-Type` in the headers you pass, so call it after setting that (`text/html`), and only for document responses (call it from `handleRequest`, not from resource routes).
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/remix

@@ -7,7 +7,7 @@
 //   - it is added to HTML DOCUMENT responses only (`text/html`, `application/xhtml+xml`), not to JSON, assets or redirects.
 // RUNTIME-PORTABLE (node + edge): structural header shapes only, no DOM / `node:*` import. Never throws.
 import { describeValue, reportGuarded, resolveFailClosedBoolean } from '@bugsee/core';
-import { ArrayIsArray, ObjectKeys } from '@bugsee/util';
+import { ArrayIsArray, ObjectKeys, ReflectApply } from '@bugsee/util';
 
 /** The header the JS Self-Profiling API is gated on. */
 export const DOCUMENT_POLICY_HEADER = 'Document-Policy';
@@ -30,6 +30,15 @@ export function isHtmlContentType(value: unknown): boolean {
   }
   const mime = (value.split(';')[0] ?? '').trim().toLowerCase();
   return mime === 'text/html' || mime === 'application/xhtml+xml';
+}
+
+/** Whether a response with this HTTP status can be an HTML document: not a redirect (3xx), nor a bodyless 204/205 or informational 1xx. An unknown status counts as a document. */
+export function isDocumentStatus(status: unknown): boolean {
+  return (
+    typeof status !== 'number' ||
+    (status >= 200 && status < 300 && status !== 204 && status !== 205) ||
+    status >= 400
+  );
 }
 
 /**
@@ -135,6 +144,96 @@ export function applyJsProfilingPolicyToRecord(
     }
     const policyKey = findKey(record, DOCUMENT_POLICY_HEADER) ?? DOCUMENT_POLICY_HEADER;
     record[policyKey] = mergeDocumentPolicy(record[policyKey] ?? alreadySet);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The `node:http` `ServerResponse` subset used (structural: express/koa/nest `res`, the raw fastify reply; no `node:*` import). */
+export interface NodeResponseLike {
+  readonly headersSent?: boolean;
+  readonly statusCode?: number;
+  getHeader(name: string): unknown;
+  setHeader(name: string, value: string): unknown;
+  writeHead(...args: never[]): unknown;
+}
+
+/** Marks a response whose `writeHead` is already wrapped, so a second install (two adapters, a re-mount) is a no-op. */
+const WRITE_HEAD_PATCHED = Symbol.for('bugsee.documentPolicy.writeHead');
+
+/** The first non-null object among `writeHead`'s optional `[statusMessage, headers]` arguments, with its index. */
+function headersArgIndex(args: unknown[]): number {
+  return [1, 2].find((i) => typeof args[i] === 'object' && args[i] !== null) ?? -1;
+}
+
+/** `writeHead` arguments with `js-profiling` added when the response about to be sent is HTML. Never mutates the caller's headers object. */
+function withDocumentPolicy(res: NodeResponseLike, args: unknown[]): unknown[] {
+  // A redirect or a bodyless status is not a document, whatever body or Content-Type the framework gave it.
+  if (!isDocumentStatus(typeof args[0] === 'number' ? args[0] : res.statusCode)) {
+    return args;
+  }
+  const at = headersArgIndex(args);
+  const given = at === -1 ? undefined : args[at];
+  // A raw `[name, value, ...]` array: we cannot tell what it sets without re-implementing Node's parser, so leave it.
+  if (ArrayIsArray(given)) {
+    return args;
+  }
+  const record = given === undefined ? undefined : { ...(given as HeaderRecord) };
+  const typeKey = record === undefined ? undefined : findKey(record, 'content-type');
+  const type = typeKey === undefined ? res.getHeader('content-type') : record?.[typeKey];
+  if (!isHtmlContentType(ArrayIsArray(type) ? type[0] : type)) {
+    return args;
+  }
+  const policyKey = record === undefined ? undefined : findKey(record, DOCUMENT_POLICY_HEADER);
+  if (record !== undefined && policyKey !== undefined) {
+    // The headers passed to `writeHead` win over `setHeader` ones, so that is the value being extended.
+    record[policyKey] = mergeDocumentPolicy(record[policyKey]);
+    const next = [...args];
+    next[at] = record;
+    return next;
+  }
+  const existing = res.getHeader(DOCUMENT_POLICY_HEADER);
+  const merged = mergeDocumentPolicy(existing);
+  if (merged !== existing) {
+    res.setHeader(DOCUMENT_POLICY_HEADER, merged);
+  }
+  return args;
+}
+
+/**
+ * Make a Node `ServerResponse` send `Document-Policy: js-profiling` when it turns out to be an HTML document. Whether
+ * a response is HTML is only known when its headers go out (a `Content-Type` set by the route, a default of the
+ * framework), so this wraps the response's own `writeHead` (explicit, or the implicit one `res.end()`/`res.write()`
+ * trigger): at that moment it appends to an existing `Document-Policy` (a header set with `setHeader` OR passed to
+ * `writeHead`, never overwritten), and does nothing for JSON/assets/redirects. A raw-array `writeHead` headers
+ * argument is left alone, and so is a redirect or a 204/205. Idempotent per response. Returns whether it installed the wrapper. Never throws.
+ */
+export function applyJsProfilingPolicyOnWriteHead(
+  res: NodeResponseLike | null | undefined,
+): boolean {
+  try {
+    const original = res?.writeHead;
+    if (
+      res === null ||
+      res === undefined ||
+      typeof original !== 'function' ||
+      (res as unknown as Record<symbol, unknown>)[WRITE_HEAD_PATCHED] === true
+    ) {
+      return false;
+    }
+    (res as unknown as Record<symbol, unknown>)[WRITE_HEAD_PATCHED] = true;
+    res.writeHead = function bugseeWriteHead(this: unknown, ...args: unknown[]): unknown {
+      let sent = args;
+      try {
+        if (res.headersSent !== true) {
+          sent = withDocumentPolicy(res, args);
+        }
+      } catch {
+        // The policy is an extra: a response that refuses it is sent as the app wrote it.
+      }
+      return ReflectApply(original, this, sent);
+    } as NodeResponseLike['writeHead'];
     return true;
   } catch {
     return false;

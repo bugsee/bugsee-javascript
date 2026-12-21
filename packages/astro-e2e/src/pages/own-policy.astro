@@ -1,0 +1,13 @@
+---
+// A page that sets its own Document-Policy: the adapter must append to it, not replace it.
+Astro.response.headers.set('Document-Policy', 'force-load-at-top');
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>own policy</title>
+  </head>
+  <body>
+    <h1>own policy</h1>
+  </body>
+</html>

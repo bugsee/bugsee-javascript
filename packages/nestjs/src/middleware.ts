@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  applyJsProfilingPolicyOnWriteHead,
+  type NodeResponseLike,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import type { RequestContext } from '@bugsee/core';
 import { readCallerOptions } from '@bugsee/core';
 import type { Bugsee, RequestContextStore } from '@bugsee/node';
@@ -37,8 +42,17 @@ export function createBugseeMiddleware(
   const options = readCallerOptions<NestAdapterOptions>('createBugseeMiddleware', givenOptions);
   const getClient = options.getClient ?? defaultGetClient;
   const newContextId = options.newContextId ?? randomUUID;
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    options.jsProfilingDocumentPolicy,
+    options.onError,
+  );
 
-  return (req, _res, next) => {
+  return (req, res, next) => {
+    // First, so it holds on every path below (including the pass-through ones). Express and the fastify platform's
+    // middie both hand over the Node response, whose writeHead is wrapped to add the header to an HTML document.
+    if (documentPolicy) {
+      applyJsProfilingPolicyOnWriteHead(res as unknown as NodeResponseLike);
+    }
     let client: Bugsee | undefined;
     let store: RequestContextStore | undefined;
     let context: RequestContext | undefined;

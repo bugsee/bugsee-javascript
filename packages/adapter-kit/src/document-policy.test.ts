@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   applyJsProfilingPolicy,
+  applyJsProfilingPolicyOnWriteHead,
   applyJsProfilingPolicyToRecord,
   applyNitroDocumentPolicy,
+  isDocumentStatus,
   isHtmlContentType,
   mergeDocumentPolicy,
   resolveJsProfilingDocumentPolicy,
@@ -24,6 +26,36 @@ class Headers {
     return this.map.has(name.toLowerCase());
   }
 }
+
+describe('isDocumentStatus', () => {
+  it.each([
+    [200],
+    [201],
+    [206],
+    [299],
+    [400],
+    [404],
+    [410],
+    [500],
+    [503],
+    [undefined],
+    [null],
+    ['200'],
+  ])('%j can be a document', (status) => expect(isDocumentStatus(status)).toBe(true));
+  it.each([
+    [100],
+    [101],
+    [199],
+    [204],
+    [205],
+    [300],
+    [301],
+    [302],
+    [304],
+    [307],
+    [399],
+  ])('%i cannot', (status) => expect(isDocumentStatus(status)).toBe(false));
+});
 
 describe('isHtmlContentType', () => {
   it.each([
@@ -262,5 +294,198 @@ describe('resolveJsProfilingDocumentPolicy', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0]?.[0] as Error).message).toContain('got "true"');
     expect(resolveJsProfilingDocumentPolicy(1, undefined)).toBe(false);
+  });
+});
+
+describe('applyJsProfilingPolicyOnWriteHead', () => {
+  /** A minimal ServerResponse: case-insensitive headers, `writeHead` records what would go out. */
+  function fakeRes(initial: Record<string, string | string[]> = {}) {
+    const headers = new Map<string, unknown>(
+      Object.entries(initial).map(([k, v]) => [k.toLowerCase(), v]),
+    );
+    const sent: { args: unknown[]; policy: unknown }[] = [];
+    const res = {
+      headersSent: false,
+      statusCode: 200,
+      getHeader: (n: string) => headers.get(n.toLowerCase()),
+      setHeader: (n: string, v: string) => {
+        headers.set(n.toLowerCase(), v);
+      },
+      writeHead(...args: unknown[]) {
+        sent.push({ args, policy: headers.get('document-policy') });
+        return 'ret';
+      },
+    };
+    return { res, sent, headers };
+  }
+
+  it('adds the policy to an HTML response when headers go out', () => {
+    const { res, sent } = fakeRes({ 'Content-Type': 'text/html; charset=utf-8' });
+    expect(applyJsProfilingPolicyOnWriteHead(res as never)).toBe(true);
+    expect(res.writeHead(200)).toBe('ret');
+    expect(sent[0]?.policy).toBe('js-profiling');
+    expect(sent[0]?.args).toEqual([200]);
+  });
+
+  it('does nothing before the headers go out (the type is not known yet)', () => {
+    const { res, headers } = fakeRes({ 'content-type': 'text/html' });
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    expect(headers.has('document-policy')).toBe(false);
+  });
+
+  it.each([
+    ['application/json'],
+    ['text/plain'],
+    [undefined],
+  ])('leaves a %s response alone', (type) => {
+    const { res, sent } = fakeRes(type === undefined ? {} : { 'content-type': type });
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    res.writeHead(200);
+    expect(sent[0]?.policy).toBeUndefined();
+  });
+
+  it('appends to a policy set with setHeader, and keeps an existing js-profiling member as written', () => {
+    const a = fakeRes({ 'content-type': 'text/html', 'document-policy': 'force-load-at-top' });
+    applyJsProfilingPolicyOnWriteHead(a.res as never);
+    a.res.writeHead(200);
+    expect(a.sent[0]?.policy).toBe('force-load-at-top, js-profiling');
+    const b = fakeRes({ 'content-type': 'text/html', 'document-policy': 'js-profiling=?0' });
+    applyJsProfilingPolicyOnWriteHead(b.res as never);
+    b.res.writeHead(200);
+    expect(b.sent[0]?.policy).toBe('js-profiling=?0');
+  });
+
+  it('reads the type and policy from the headers passed to writeHead, on a COPY (the caller object is untouched)', () => {
+    const { res, sent } = fakeRes();
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    const given = { 'Content-Type': 'text/html', 'Document-Policy': 'force-load-at-top' };
+    res.writeHead(200, 'OK', given);
+    expect(sent[0]?.args).toEqual([
+      200,
+      'OK',
+      { 'Content-Type': 'text/html', 'Document-Policy': 'force-load-at-top, js-profiling' },
+    ]);
+    expect(given['Document-Policy']).toBe('force-load-at-top');
+    const bare = { 'content-type': 'text/html' };
+    res.writeHead(200, bare);
+    expect(sent[1]?.policy).toBe('js-profiling');
+  });
+
+  it('uses a Content-Type set with setHeader when the writeHead headers have none', () => {
+    const { res, sent } = fakeRes({ 'content-type': 'text/html' });
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    res.writeHead(200, { 'x-a': '1' });
+    expect(sent[0]?.policy).toBe('js-profiling');
+  });
+
+  it('a JSON writeHead header overrides an HTML setHeader type', () => {
+    const { res, sent } = fakeRes({ 'content-type': 'text/html' });
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    expect(sent[0]?.policy).toBeUndefined();
+  });
+
+  it.each([
+    [301],
+    [302],
+    [304],
+    [204],
+    [205],
+  ])('leaves a %i response alone even with an HTML Content-Type', (status) => {
+    const explicit = fakeRes({ 'content-type': 'text/html' });
+    applyJsProfilingPolicyOnWriteHead(explicit.res as never);
+    explicit.res.writeHead(status);
+    expect(explicit.sent[0]?.policy).toBeUndefined();
+    const implicit = fakeRes({ 'content-type': 'text/html' });
+    implicit.res.statusCode = status;
+    applyJsProfilingPolicyOnWriteHead(implicit.res as never);
+    implicit.res.writeHead(...([] as never[])); // no status argument: the response own statusCode is used
+    expect(implicit.sent[0]?.policy).toBeUndefined();
+  });
+
+  it('adds it for a 4xx/5xx HTML page, taking the status from the response when none is passed', () => {
+    for (const status of [200, 404, 500]) {
+      const { res, sent } = fakeRes({ 'content-type': 'text/html' });
+      res.statusCode = status;
+      applyJsProfilingPolicyOnWriteHead(res as never);
+      res.writeHead(...([] as never[]));
+      expect(sent[0]?.policy).toBe('js-profiling');
+    }
+  });
+
+  it('leaves a raw-array headers argument alone', () => {
+    const { res, sent } = fakeRes({ 'content-type': 'text/html' });
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    const raw = ['Content-Type', 'text/html'];
+    res.writeHead(200, raw);
+    expect(sent[0]?.policy).toBeUndefined();
+    expect(sent[0]?.args[1]).toBe(raw);
+  });
+
+  it('a list-valued Content-Type uses its first line', () => {
+    const { res, sent } = fakeRes({ 'content-type': ['text/html'] });
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    res.writeHead(200);
+    expect(sent[0]?.policy).toBe('js-profiling');
+  });
+
+  it('is idempotent per response', () => {
+    const { res } = fakeRes({ 'content-type': 'text/html' });
+    expect(applyJsProfilingPolicyOnWriteHead(res as never)).toBe(true);
+    const wrapped = res.writeHead;
+    expect(applyJsProfilingPolicyOnWriteHead(res as never)).toBe(false);
+    expect(res.writeHead).toBe(wrapped);
+  });
+
+  it('forwards `this` to the original writeHead', () => {
+    const { res } = fakeRes({ 'content-type': 'text/html' });
+    let seen: unknown;
+    res.writeHead = function (this: unknown) {
+      seen = this;
+      return 0 as never;
+    } as never;
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    res.writeHead();
+    expect(seen).toBe(res);
+  });
+
+  it('does not touch a response whose headers were already sent', () => {
+    const { res, headers } = fakeRes({ 'content-type': 'text/html' });
+    res.headersSent = true;
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    res.writeHead(200);
+    expect(headers.has('document-policy')).toBe(false);
+  });
+
+  it('still sends the response when reading its headers throws', () => {
+    const { res, sent } = fakeRes();
+    res.getHeader = () => {
+      throw new Error('boom');
+    };
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    expect(res.writeHead(200)).toBe('ret');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('propagates the framework own writeHead error untouched', () => {
+    const { res } = fakeRes({ 'content-type': 'text/html' });
+    res.writeHead = () => {
+      throw new Error('ERR_HTTP_HEADERS_SENT');
+    };
+    applyJsProfilingPolicyOnWriteHead(res as never);
+    expect(() => res.writeHead(200)).toThrow('ERR_HTTP_HEADERS_SENT');
+  });
+
+  it.each([[null], [undefined], [{}], [{ writeHead: 1 }]])('returns false for %j', (value) => {
+    expect(applyJsProfilingPolicyOnWriteHead(value as never)).toBe(false);
+  });
+
+  it('returns false when the response refuses the wrapper', () => {
+    const res = Object.freeze({
+      writeHead: () => 0,
+      getHeader: () => undefined,
+      setHeader: () => 0,
+    });
+    expect(applyJsProfilingPolicyOnWriteHead(res as never)).toBe(false);
   });
 });

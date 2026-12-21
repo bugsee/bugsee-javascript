@@ -1,3 +1,9 @@
+import {
+  isDocumentStatus,
+  isHtmlContentType,
+  mergeDocumentPolicy,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
@@ -43,6 +49,14 @@ export interface HapiBoomLike {
   isServer?: boolean;
   output?: { statusCode?: number };
 }
+/** Minimal structural Hapi response (a non-Boom one): the headers set so far and the payload. */
+export interface HapiResponseLike {
+  statusCode?: number;
+  /** The headers set on the response (lowercase names). Hapi adds its default Content-Type only when it writes. */
+  headers?: Record<string, unknown>;
+  source?: unknown;
+  header?(name: string, value: string): unknown;
+}
 /** Minimal structural Hapi response toolkit (the extension returns `h.continue`). */
 export interface HapiToolkitLike {
   continue: unknown;
@@ -73,6 +87,14 @@ export interface HapiAdapterOptions {
    * `ServerInstrumentOptions` and these two did not.
    */
   onError?: (error: unknown) => void;
+  /**
+   * Serve HTML responses with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true` in the
+   * client options) needs: without it the `Profiler` constructor throws and profiling stays off. Default `false`: the
+   * header is never added unless you ask. It is APPENDED to a `Document-Policy` the response already has (an existing
+   * `js-profiling` member is kept as written) and only HTML documents get it, not JSON, assets or redirects. Only boolean
+   * `true` turns it on; any other value stays OFF and is reported to `onError`.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 /** Narrow the deliberately-loose `ext` back to the one overload the adapter calls. */
@@ -120,6 +142,26 @@ const toOptions = (options: HapiAdapterOptions): ServerInstrumentOptions => ({
     : { newContextId: newRandomId }),
 });
 
+/**
+ * Add `js-profiling` to a response that is an HTML document. Hapi writes its DEFAULT Content-Type only when the
+ * response is sent, so here it is derived the way hapi will: an explicit `Content-Type` wins, else a string payload is
+ * `text/html` and anything else (an object, which is JSON) is not. A redirect or a bodyless status is not a document.
+ */
+function addDocumentPolicy(response: HapiResponseLike | undefined): void {
+  if (response === undefined || response === null || (response as HapiBoomLike).isBoom === true) {
+    return; // a Boom error is an error body (JSON), not a document
+  }
+  if (!isDocumentStatus(response.statusCode ?? 200)) return;
+  const explicit = response.headers?.['content-type'];
+  const type = explicit ?? (typeof response.source === 'string' ? 'text/html' : undefined);
+  if (!isHtmlContentType(type)) return;
+  const existing = response.headers?.['document-policy'];
+  const merged = mergeDocumentPolicy(existing);
+  if (merged !== existing) {
+    response.header?.('document-policy', merged);
+  }
+}
+
 /** Register the Bugsee Hapi lifecycle extensions. Call once on the server before start. */
 /**
  * CONTAINED. This runs at SERVER BOOTSTRAP, walking a host-supplied app/server object and calling its
@@ -144,6 +186,15 @@ function setupHapiUnsafe(server: HapiServerLike, options: HapiAdapterOptions = {
   const spans = new WeakMap<object, ServerRequestSpan>();
 
   const ext = extOf(server);
+  if (resolveJsProfilingDocumentPolicy(options.jsProfilingDocumentPolicy, options.onError)) {
+    ext('onPreResponse', (request, h) => {
+      neverThrow(
+        () => addDocumentPolicy(request.response as HapiResponseLike | undefined),
+        options.onError,
+      );
+      return h.continue;
+    });
+  }
   ext('onRequest', (request, h) => {
     try {
       const user = options.user?.(request);

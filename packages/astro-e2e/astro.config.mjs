@@ -28,6 +28,8 @@ export default defineConfig({
   integrations: [
     bugsee({
       appToken: 'e2e-token',
+      // Opt-in: HTML pages are served with `Document-Policy: js-profiling` (asserted in astro.e2e.ts).
+      jsProfilingDocumentPolicy: true,
       server: {
         endpoint: process.env.BUGSEE_ENDPOINT,
         capturedDataStore: 'memory',

@@ -658,6 +658,9 @@ importers:
 
   packages/elysia:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
@@ -689,6 +692,9 @@ importers:
 
   packages/express:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
@@ -720,6 +726,9 @@ importers:
 
   packages/fastify:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
@@ -748,6 +757,9 @@ importers:
 
   packages/hapi:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
@@ -776,6 +788,9 @@ importers:
 
   packages/hono:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
@@ -979,6 +994,9 @@ importers:
 
   packages/koa:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee
@@ -1012,6 +1030,9 @@ importers:
 
   packages/nestjs:
     dependencies:
+      '@bugsee/adapter-kit':
+        specifier: workspace:*
+        version: link:../adapter-kit
       '@bugsee/bugsee':
         specifier: workspace:*
         version: link:../bugsee

@@ -69,6 +69,10 @@ Adapter options, passed as the second argument of `setupElysia`:
 
 This package installs `@bugsee/bugsee` for you and re-exports everything from its Node entry, so you do not install or import it separately.
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. `setupElysia(app, { jsProfilingDocumentPolicy: true })` sets the header in a `mapResponse` hook, after every `onAfterHandle` (so a plugin such as `@elysiajs/html` has already set its type): on a returned HTML `Response` it is written on the response itself, and otherwise through `set.headers`. Only boolean `true` turns it on (any other value stays off and is reported to `onError`). It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has, never overwriting it (an existing `js-profiling` member, including `js-profiling=?0`, is kept as written), and goes on HTML documents only, not on JSON, assets or redirects.
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/elysia
