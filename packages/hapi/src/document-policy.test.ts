@@ -30,6 +30,21 @@ function build(options: Record<string, unknown> | undefined) {
     path: '/own-off',
     handler: (_r, h) => h.response('<p>own</p>').header('Document-Policy', 'js-profiling=?0'),
   });
+  server.route({
+    method: 'GET',
+    path: '/html-redirect',
+    handler: (_r, h) => h.response('<a>moved</a>').type('text/html').code(302),
+  });
+  server.route({
+    method: 'GET',
+    path: '/html-204',
+    handler: (_r, h) => h.response('<p>x</p>').type('text/html').code(204),
+  });
+  server.route({
+    method: 'GET',
+    path: '/html-404',
+    handler: (_r, h) => h.response('<p>nope</p>').type('text/html').code(404),
+  });
   server.route({ method: 'GET', path: '/redirect', handler: (_r, h) => h.redirect('/string') });
   server.route({
     method: 'GET',
@@ -66,6 +81,10 @@ describe('@bugsee/hapi: jsProfilingDocumentPolicy on real hapi', () => {
     for (const path of ['/json', '/plain-typed', '/boom', '/missing']) {
       expect((await inject(path)).headers['document-policy']).toBeUndefined();
     }
+    for (const path of ['/html-redirect', '/html-204']) {
+      expect((await inject(path)).headers['document-policy'], path).toBeUndefined();
+    }
+    expect((await inject('/html-404')).headers['document-policy']).toBe('js-profiling');
     const redirect = await inject('/redirect');
     expect(redirect.statusCode).toBe(302);
     expect(redirect.headers['document-policy']).toBeUndefined();
