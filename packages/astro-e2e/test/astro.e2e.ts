@@ -150,6 +150,17 @@ describe('@bugsee/astro — real Astro boot e2e', () => {
     expect(html).toContain('<meta name="traceparent"');
   });
 
+  // `bugsee({ jsProfilingDocumentPolicy: true })`: the header the browser self-profiler needs, on rendered HTML only.
+  it('serves SSR HTML with Document-Policy: js-profiling, appends to a page-set policy, and skips non-HTML', async () => {
+    const page = await fetch(`${base}/`);
+    expect(page.headers.get('content-type')).toContain('text/html');
+    expect(page.headers.get('document-policy')).toBe('js-profiling');
+    const own = await fetch(`${base}/own-policy`);
+    expect(own.headers.get('document-policy')).toBe('force-load-at-top, js-profiling');
+    expect((await fetch(`${base}/api/data.json`)).headers.has('document-policy')).toBe(false);
+    expect((await fetch(`${base}/api/health`)).headers.has('document-policy')).toBe(false);
+  });
+
   // WAVE V0 — the collector VALIDATES every upload against the shipped wire contract, and this is what
   // makes it count. Until the shared kit landed, this harness carried its own collector copy that did no
   // validation at all, so the entry-payload contract (logs.json / network.json /

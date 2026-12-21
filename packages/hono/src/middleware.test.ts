@@ -376,3 +376,28 @@ describe('refactor: route fallback + re-entrancy', () => {
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });
 });
+
+describe('bugseeHono: jsProfilingDocumentPolicy with structural contexts', () => {
+  it('leaves a context with no response (or one without headers) alone, and does not throw', async () => {
+    const mw = bugseeHono({ getClient: () => undefined, jsProfilingDocumentPolicy: true });
+    await expect(mw(ctx(), async () => undefined)).resolves.toBeUndefined();
+    const c = ctx();
+    (c as { res?: unknown }).res = { status: 200 };
+    await expect(mw(c, async () => undefined)).resolves.toBeUndefined();
+  });
+
+  it('does not replace a non-HTML response whose headers are immutable', async () => {
+    const mw = bugseeHono({ getClient: () => undefined, jsProfilingDocumentPolicy: true });
+    const c = ctx();
+    const headers = new Headers({ 'content-type': 'application/json' });
+    Object.defineProperty(headers, 'set', {
+      value: () => {
+        throw new TypeError('immutable');
+      },
+    });
+    const res = { status: 200, body: null, headers };
+    (c as { res?: unknown }).res = res;
+    await mw(c, async () => undefined);
+    expect((c as { res?: unknown }).res).toBe(res);
+  });
+});

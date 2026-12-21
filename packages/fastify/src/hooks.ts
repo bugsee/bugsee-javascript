@@ -1,3 +1,11 @@
+import {
+  applyJsProfilingPolicy,
+  type HeadersLike,
+  isDocumentStatus,
+  isHtmlContentType,
+  mergeDocumentPolicy,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import { getCarrierClient, readCallerOptions } from '@bugsee/core';
 import {
   type Bugsee,
@@ -38,6 +46,8 @@ export interface FastifyRequest {
 /** Minimal structural Fastify reply. */
 export interface FastifyReply {
   statusCode?: number;
+  getHeader?(name: string): unknown;
+  header?(name: string, value: string): unknown;
 }
 export type FastifyHookDone = (err?: unknown) => void;
 /** The minimal Fastify instance surface setupFastify needs. */
@@ -68,6 +78,14 @@ export interface FastifyAdapterOptions {
    * silent, which is why this exists.
    */
   onError?: (error: unknown) => void;
+  /**
+   * Serve HTML responses with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true` in the
+   * client options) needs: without it the `Profiler` constructor throws and profiling stays off. Default `false`: the
+   * header is never added unless you ask. It is APPENDED to a `Document-Policy` the response already has (an existing
+   * `js-profiling` member is kept as written) and only HTML documents get it, not JSON, assets or redirects. Only boolean
+   * `true` turns it on; any other value stays OFF and is reported to `onError`.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 const headerValue = (
@@ -77,6 +95,10 @@ const headerValue = (
   const value = headers[lowercaseName];
   return ArrayIsArray(value) ? value[0] : value;
 };
+
+const isFetchResponse = (value: unknown): value is Response =>
+  typeof (value as { status?: unknown } | null | undefined)?.status === 'number' &&
+  typeof (value as { headers?: { get?: unknown } }).headers?.get === 'function';
 
 const routeOf = (req: FastifyRequest): string | undefined => req.routeOptions?.url;
 const urlOf = (req: FastifyRequest): string => req.url ?? '';
@@ -115,6 +137,10 @@ export function setupFastify(app: FastifyInstance, givenOptions: FastifyAdapterO
 
 function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions = {}): void {
   const opts = toOptions(options);
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    options.jsProfilingDocumentPolicy,
+    options.onError,
+  );
   // Per-request span, keyed by the request object (GC'd with it — no decorator, no request mutation).
   const spans = new WeakMap<object, ServerRequestSpan>();
 
@@ -202,8 +228,54 @@ function setupFastifyUnsafe(app: FastifyInstance, options: FastifyAdapterOptions
     done();
   };
 
+  // `onSend` runs once the payload and its Content-Type are final and before the headers go out: the point where "is
+  // this an HTML document" is known. The reply's headers are read/written through its own accessors.
+  const onSend = (
+    _req: FastifyRequest,
+    reply: FastifyReply,
+    payload: unknown,
+    done: (err: unknown, payload: unknown) => void,
+  ): void => {
+    neverThrow(() => {
+      // A route that returns a native `Response`: Fastify copies its status and headers onto the reply only AFTER this
+      // hook, so the reply still holds stale metadata and the Response is what describes the page.
+      const native = isFetchResponse(payload) ? payload : undefined;
+      if (!isDocumentStatus(native?.status ?? reply.statusCode)) return;
+      const replyHeaders: HeadersLike = {
+        get(name) {
+          const value = reply.getHeader?.(name);
+          return ArrayIsArray(value) ? value.join(', ') : typeof value === 'string' ? value : null;
+        },
+        set(name, value) {
+          reply.header?.(name, value);
+        },
+      };
+      if (native === undefined) {
+        applyJsProfilingPolicy(replyHeaders);
+        return;
+      }
+      // What Fastify will send: the Response's own headers, over the reply's.
+      const type = native.headers.get('content-type') ?? replyHeaders.get('content-type');
+      if (!isHtmlContentType(type)) return;
+      const merged = mergeDocumentPolicy(
+        native.headers.get('document-policy') ?? replyHeaders.get('document-policy'),
+      );
+      try {
+        native.headers.set('document-policy', merged);
+      } catch {
+        // immutable headers: the Response's own value wins over the reply's, so only a Response without one can take it
+        if (native.headers.get('document-policy') === null)
+          replyHeaders.set('document-policy', merged);
+      }
+    }, options.onError);
+    done(null, payload);
+  };
+
   app.addHook('onRequest', onRequest as never);
   app.addHook('onError', onError as never);
   app.addHook('onResponse', onResponse as never);
   app.addHook('onRequestAbort', onRequestAbort as never);
+  if (documentPolicy) {
+    app.addHook('onSend', onSend as never);
+  }
 }

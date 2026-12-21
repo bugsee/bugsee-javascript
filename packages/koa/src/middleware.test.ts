@@ -406,3 +406,30 @@ describe('refactor: route refinement + re-entrancy', () => {
     expect(ownerTxn.finish).not.toHaveBeenCalled(); // refiner finish was a no-op
   });
 });
+
+describe('bugseeKoa: jsProfilingDocumentPolicy with structural contexts', () => {
+  const run = async (response: KoaContextLike['response'], status = 200) => {
+    const c = { ...ctx({ status }), response };
+    await bugseeKoa({ getClient: () => undefined, jsProfilingDocumentPolicy: true })(
+      c,
+      async () => undefined,
+    );
+  };
+
+  it('reads a list-valued header as its joined lines', async () => {
+    const set = vi.fn();
+    await run({
+      get: (n) => (n.toLowerCase() === 'content-type' ? ['text/html'] : ['force-load-at-top']),
+      set,
+    });
+    expect(set).toHaveBeenCalledWith('Document-Policy', 'force-load-at-top, js-profiling');
+  });
+
+  it('an absent header reads as missing, and a context without a response is left alone', async () => {
+    const set = vi.fn();
+    await run({ get: () => '', set });
+    await run(undefined);
+    await run({ get: () => 'text/html' });
+    expect(set).not.toHaveBeenCalled();
+  });
+});

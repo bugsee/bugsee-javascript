@@ -57,6 +57,10 @@ bugsee({
 
 Astro catches an island's hydration failure itself and re-dispatches it as a cancelable `astro:hydration-error` event (plus a `console.error`); nothing is rethrown, so the page's error handlers never see it. The browser launch listens for that event and reports the error, without cancelling the event, so Astro's own console output is unchanged. For component errors during rendering, also add the matching island adapter (`@bugsee/react`, `@bugsee/vue`, ...).
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. Set `bugsee({ appToken, jsProfilingDocumentPolicy: true })` in `astro.config.mjs` (or pass it to `createBugseeMiddleware` / `createEdgeMiddleware` when you wire the middleware yourself): the middleware adds the header to the HTML responses it serves. Only boolean `true` turns it on (any other value stays off). It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has, never overwriting it (an existing `js-profiling` member, including `js-profiling=?0`, is kept as written), and goes on HTML documents only, not on JSON, assets or redirects. Prerendered (static) pages are not served through the middleware: set the header at the host for those.
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/astro

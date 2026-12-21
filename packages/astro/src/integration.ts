@@ -21,6 +21,13 @@ export interface BugseeAstroOptions {
   server?: Record<string, unknown>;
   /** Server runtime: `'node'` (default, `@astrojs/node`) or `'edge'` (`@astrojs/vercel`/`cloudflare`). */
   runtime?: 'node' | 'edge';
+  /**
+   * Serve every rendered HTML page with `Document-Policy: js-profiling`, which the browser CPU profiler
+   * (`profiling: true` in `client`) needs. Default `false`: never added unless you ask; only boolean `true` turns it on.
+   * Appended to a `Document-Policy` the page already has; HTML responses only. Static (prerendered) pages are not
+   * served through the middleware: set the header at the host for those.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 /** The virtual module id the generated server middleware is served under. */
@@ -38,12 +45,15 @@ export function serverMiddlewareModule(
   appToken: string,
   options: Record<string, unknown>,
   isEdge: boolean,
+  jsProfilingDocumentPolicy = false,
 ): string {
   const token = JSON.stringify(appToken);
   const opts = JSON.stringify(options);
+  // Only an explicit `true` is forwarded: the default middleware call stays exactly as it was.
+  const middlewareOptions = jsProfilingDocumentPolicy ? '{ jsProfilingDocumentPolicy: true }' : '';
   return isEdge
-    ? `import { registerServerEdge, createEdgeMiddleware } from '@bugsee/astro/edge';\nregisterServerEdge(${token}, ${opts});\nexport const onRequest = createEdgeMiddleware();\n`
-    : `import { registerServer } from '@bugsee/astro/server';\nimport { createBugseeMiddleware } from '@bugsee/astro/middleware';\nregisterServer(${token}, ${opts});\nexport const onRequest = createBugseeMiddleware();\n`;
+    ? `import { registerServerEdge, createEdgeMiddleware } from '@bugsee/astro/edge';\nregisterServerEdge(${token}, ${opts});\nexport const onRequest = createEdgeMiddleware(${middlewareOptions});\n`
+    : `import { registerServer } from '@bugsee/astro/server';\nimport { createBugseeMiddleware } from '@bugsee/astro/middleware';\nregisterServer(${token}, ${opts});\nexport const onRequest = createBugseeMiddleware(${middlewareOptions});\n`;
 }
 
 /** Published by `@bugsee/bundler-plugin-core` (`build-lineup.ts`); a symbol, so this package needs no dependency on it. */
@@ -56,7 +66,12 @@ export function bugsee(options: BugseeAstroOptions): AstroIntegration {
   const appToken = options.appToken;
   const clientOptions = options.client ?? {};
   const serverOptions = options.server ?? {};
-  const moduleCode = serverMiddlewareModule(appToken, serverOptions, options.runtime === 'edge');
+  const moduleCode = serverMiddlewareModule(
+    appToken,
+    serverOptions,
+    options.runtime === 'edge',
+    options.jsProfilingDocumentPolicy === true,
+  );
   return {
     name: '@bugsee/astro',
     hooks: {

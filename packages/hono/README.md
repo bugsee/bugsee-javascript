@@ -63,6 +63,10 @@ Adapter options, passed as the second argument of `setupHono`:
 
 This package installs `@bugsee/bugsee` for you and re-exports everything from its Node entry, so you do not install or import it separately.
 
+## CPU profiling header
+
+The browser CPU profiler (`profiling: true` in the client options) only works when the page is served with `Document-Policy: js-profiling`; otherwise the browser refuses the `Profiler` constructor and the SDK reports one error and leaves profiling off. `setupHono(app, { jsProfilingDocumentPolicy: true })` (or `bugseeHono({ ... })`) sets the header on HTML responses after the route has run; a response with immutable headers (one returned from `fetch()`) is replaced by an equivalent copy that carries it. Only boolean `true` turns it on (any other value stays off and is reported to `onError`). It is off by default: the header is never added unless you ask. It is appended to a `Document-Policy` the response already has, never overwriting it (an existing `js-profiling` member, including `js-profiling=?0`, is kept as written), and goes on HTML documents only, not on JSON, assets or redirects.
+
 ## Links
 
 - Repository: https://github.com/bugsee/bugsee-javascript/tree/main/packages/hono

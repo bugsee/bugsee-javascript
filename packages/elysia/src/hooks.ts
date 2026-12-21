@@ -1,3 +1,11 @@
+import {
+  applyJsProfilingPolicyToRecord,
+  type HeaderRecord,
+  isDocumentStatus,
+  isHtmlContentType,
+  mergeDocumentPolicy,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
@@ -10,7 +18,7 @@ import {
   type ServerRequestSpan,
 } from '@bugsee/node';
 import { sanitizeUrlPath } from '@bugsee/protocol';
-import { randomId, readCallerOptions } from '@bugsee/util';
+import { ObjectKeys, randomId, readCallerOptions } from '@bugsee/util';
 
 // The Elysia adapter.
 // Elysia is a PEER (structural types only). setupElysia adds three hooks over the shared
@@ -36,7 +44,9 @@ export interface ElysiaRequestLike {
 /** Minimal structural Elysia context. */
 export interface ElysiaContextLike {
   request: ElysiaRequestLike;
-  set: { status?: number | string };
+  set: { status?: number | string; headers?: HeaderRecord };
+  /** The handler's result (a `Response`, or a value Elysia is about to turn into one); present in `mapResponse`. */
+  response?: unknown;
   /** The matched route pattern (`/users/:id`), available once routing has run. */
   route?: string;
 }
@@ -83,6 +93,14 @@ export interface ElysiaAdapterOptions {
    * `ServerInstrumentOptions` and these two did not.
    */
   onError?: (error: unknown) => void;
+  /**
+   * Serve HTML responses with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true` in the
+   * client options) needs: without it the `Profiler` constructor throws and profiling stays off. Default `false`: the
+   * header is never added unless you ask. It is APPENDED to a `Document-Policy` the response already has (an existing
+   * `js-profiling` member is kept as written) and only HTML documents get it, not JSON, assets or redirects. Only boolean
+   * `true` turns it on; any other value stays OFF and is reported to `onError`.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 const resolveStore = (client: Bugsee): RequestContextStore | undefined =>
@@ -141,6 +159,82 @@ interface RequestState {
   status?: number;
 }
 
+/** Elysia lets `set.status` be a status NAME (it maps it to the number later): the redirect / bodyless ones. */
+const NOT_DOCUMENT_STATUS_NAMES: ReadonlySet<string> = new Set([
+  'Multiple Choices',
+  'Moved Permanently',
+  'Found',
+  'See Other',
+  'Not Modified',
+  'Temporary Redirect',
+  'Permanent Redirect',
+  'No Content',
+  'Reset Content',
+]);
+
+const isResponseLike = (value: unknown): value is Response =>
+  typeof (value as { headers?: { get?: unknown } } | null | undefined)?.headers?.get === 'function';
+
+/** A value `status(code, value)` returned: Elysia hands the hook this wrapper, not the value. */
+const unwrapCustomStatus = (
+  response: unknown,
+): { status: number | undefined; response: unknown } => {
+  const wrapped = response as { code?: unknown; response?: unknown } | null | undefined;
+  // Elysia clears `response` for the bodyless codes (101/204/205/304/307/308), so the key's presence is the test.
+  return typeof wrapped?.code === 'number' && 'response' in wrapped
+    ? { status: wrapped.code, response: wrapped.response }
+    : { status: undefined, response };
+};
+
+/** The string value of a `set.headers` entry whose name matches ignoring case, or `undefined`. */
+const setHeader = (headers: HeaderRecord | undefined, name: string): string | undefined => {
+  const key = headers && ObjectKeys(headers).find((k) => k.toLowerCase() === name);
+  const value = key === undefined ? undefined : headers?.[key];
+  return typeof value === 'string' ? value : undefined;
+};
+
+/**
+ * Add `js-profiling` to an HTML document, judged the way Elysia will send it: a `status(code, value)` result is
+ * unwrapped, a `set.status` the route moved off its default of 200 overrides a returned Response's own status, and a Response without a Content-Type or
+ * `Document-Policy` inherits them from `set.headers` (a name the Response has wins over `set.headers`, so a policy
+ * is extended on the Response itself). A Response with immutable headers (a proxied `fetch()` result) is left exactly
+ * as it is: Elysia cannot merge `set.headers` into it (it fails while streaming the body), and a `mapResponse` hook
+ * that returns a replacement stops the later ones (the SDK's own finish, the app's). Any other result is typed
+ * through `set.headers`.
+ */
+function addDocumentPolicy(c: ElysiaContextLike): void {
+  const unwrapped = unwrapCustomStatus(c.response);
+  const { response } = unwrapped;
+  // Elysia's own precedence (`mergeStatus`): a Response status other than 200 stands, else the `status(code, …)` code,
+  // else a `set.status` the route moved off its default of 200 (it starts at 200 on every request).
+  const own = isResponseLike(response) ? response.status : undefined;
+  const status =
+    (own === 200 ? undefined : own) ??
+    unwrapped.status ??
+    (c.set.status === 200 ? undefined : c.set.status) ??
+    own ??
+    c.set.status;
+  if (
+    !isDocumentStatus(status) ||
+    (typeof status === 'string' && NOT_DOCUMENT_STATUS_NAMES.has(status))
+  ) {
+    return;
+  }
+  if (!isResponseLike(response)) {
+    if (c.set.headers !== undefined) applyJsProfilingPolicyToRecord(c.set.headers);
+    return;
+  }
+  const type = response.headers.get('content-type') ?? setHeader(c.set.headers, 'content-type');
+  if (!isHtmlContentType(type)) return;
+  const existing =
+    response.headers.get('document-policy') ?? setHeader(c.set.headers, 'document-policy');
+  try {
+    response.headers.set('document-policy', mergeDocumentPolicy(existing));
+  } catch {
+    // immutable headers: nothing is added to this response (see above)
+  }
+}
+
 /** Register the Bugsee Elysia hooks. Call on the instance that owns your routes. */
 /**
  * CONTAINED. This runs at SERVER BOOTSTRAP, walking a host-supplied app/server object and calling its
@@ -163,6 +257,12 @@ function setupElysiaUnsafe(app: ElysiaAppLike, options: ElysiaAdapterOptions = {
   // Per-request span + outcome, keyed by the request object (GC'd with it; no context mutation).
   const states = new WeakMap<object, RequestState>();
   const hooks = hooksOf(app);
+
+  // `mapResponse` runs after every `onAfterHandle` (so a plugin such as `@elysiajs/html` has already set its
+  // Content-Type) and before the result is turned into a Response: where "is this an HTML document" is final.
+  if (resolveJsProfilingDocumentPolicy(options.jsProfilingDocumentPolicy, options.onError)) {
+    hooks.mapResponse((c) => neverThrow(() => addDocumentPolicy(c), options.onError));
+  }
 
   hooks.onRequest((c) => {
     try {

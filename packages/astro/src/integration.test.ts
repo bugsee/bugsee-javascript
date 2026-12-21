@@ -141,4 +141,28 @@ describe('the generated module sources', () => {
     expect(code).toContain('registerServerEdge("tok", {});');
     expect(code).toContain('export const onRequest = createEdgeMiddleware();');
   });
+
+  it('forwards jsProfilingDocumentPolicy: true into the node and edge middleware calls, and only true', () => {
+    expect(serverMiddlewareModule('tok', {}, false, true)).toContain(
+      'createBugseeMiddleware({ jsProfilingDocumentPolicy: true })',
+    );
+    expect(serverMiddlewareModule('tok', {}, true, true)).toContain(
+      'createEdgeMiddleware({ jsProfilingDocumentPolicy: true })',
+    );
+    expect(serverMiddlewareModule('tok', {}, false)).toContain('createBugseeMiddleware()');
+    for (const [value, runtime] of [
+      [true, undefined],
+      [true, 'edge'],
+      [false, undefined],
+      ['true', undefined],
+      [1, 'edge'],
+    ] as const) {
+      const { plugin } = runSetup(
+        bugsee({ appToken: 'tok', runtime, jsProfilingDocumentPolicy: value as never }),
+      );
+      expect(plugin.load(`\0${SERVER_MIDDLEWARE_ID}`)).toBe(
+        serverMiddlewareModule('tok', {}, runtime === 'edge', value === true),
+      );
+    }
+  });
 });

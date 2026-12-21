@@ -4,16 +4,19 @@
 // specific imports, so it is safe in node, edge, and browser graphs alike.
 export {
   applyJsProfilingPolicy,
+  applyJsProfilingPolicyOnWriteHead,
   applyJsProfilingPolicyToRecord,
   applyNitroDocumentPolicy,
   DOCUMENT_POLICY_HEADER,
   type HeaderRecord,
   type HeadersLike,
+  isDocumentStatus,
   isHtmlContentType,
   JS_PROFILING_POLICY,
   mergeDocumentPolicy,
   type NitroEventLike,
   type NitroResponseLike,
+  type NodeResponseLike,
   resolveJsProfilingDocumentPolicy,
 } from './document-policy';
 export {

@@ -31,6 +31,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@bugsee/adapter-kit": "workspace:*",
     "@bugsee/bugsee": "workspace:*",
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",

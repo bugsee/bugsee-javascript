@@ -1,3 +1,9 @@
+import {
+  applyJsProfilingPolicy,
+  type HeadersLike,
+  isDocumentStatus,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import { getCarrierClient } from '@bugsee/core';
 import {
   type Bugsee,
@@ -25,6 +31,13 @@ export interface KoaContextLike {
   headers: Record<string, string | string[] | undefined>;
   /** The matched route pattern (`/users/:id`) when @koa/router is used; undefined otherwise. */
   _matchedRoute?: string;
+  /** The response: `ctx.get` reads a REQUEST header in Koa, so the response headers are reached through this. */
+  response?: {
+    /** Read a response header (`''` when absent). */
+    get?(name: string): unknown;
+    /** Set a response header. */
+    set?(name: string, value: string): unknown;
+  };
 }
 export type KoaNext = () => Promise<void>;
 export type KoaMiddleware = (ctx: KoaContextLike, next: KoaNext) => Promise<void>;
@@ -41,6 +54,14 @@ export interface KoaAdapterOptions {
     err: unknown,
   ) => boolean /** Where an SDK-internal failure is reported. Never thrown into the request. */;
   onError?: (error: unknown) => void;
+  /**
+   * Serve HTML responses with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true` in the
+   * client options) needs: without it the `Profiler` constructor throws and profiling stays off. Default `false`: the
+   * header is never added unless you ask. It is APPENDED to a `Document-Policy` the response already has (an existing
+   * `js-profiling` member is kept as written) and only HTML documents get it, not JSON, assets or redirects. Only boolean
+   * `true` turns it on; any other value stays OFF and is reported to `onError`.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
@@ -101,6 +122,10 @@ export function bugseeKoa(givenOptions: KoaAdapterOptions = {}): KoaMiddleware {
   // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw at build, and a throwing getter re-threw per request.
   const options = readCallerOptions<KoaAdapterOptions>('bugseeKoa', givenOptions);
   const opts = toOptions(options);
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    options.jsProfilingDocumentPolicy,
+    options.onError,
+  );
   // Named, so a report can drop its frames: it is the boundary of the call site (see `captureError` below).
   const middleware: KoaMiddleware = async (ctx, next) => {
     // Built INSIDE a guard — see the note in @bugsee/express. Unguarded this 500'd the request on real koa 2.
@@ -119,6 +144,23 @@ export function bugseeKoa(givenOptions: KoaAdapterOptions = {}): KoaMiddleware {
       let errorStatus: number | undefined;
       try {
         await next();
+        // The route has run: the body, and so the Content-Type, are decided. (A thrown error is Koa's onerror to format.)
+        if (documentPolicy) {
+          neverThrow(() => {
+            if (!isDocumentStatus(ctx.status)) return;
+            const headers: HeadersLike = {
+              get(name) {
+                const value = ctx.response?.get?.(name);
+                if (ArrayIsArray(value)) return value.join(', ');
+                return typeof value === 'string' && value !== '' ? value : null;
+              },
+              set(name, value) {
+                ctx.response?.set?.(name, value);
+              },
+            };
+            applyJsProfilingPolicy(headers);
+          }, options.onError);
+        }
       } catch (err) {
         // Round 22: the reads of the application's context are guarded here and in `finally` — a throw from either replaced the
         // application's error, or failed a request that had succeeded.

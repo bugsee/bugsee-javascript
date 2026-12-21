@@ -8,7 +8,12 @@
 // edge middleware does NOT also run the node middleware's try/catch (avoids a double report).
 //
 // Edge subpath (composes @bugsee/vercel-edge) → never the portable `.`/`./middleware`/`./server` entries.
-import { type AttributeValue, getCarrierClient, readCallerOptions } from '@bugsee/core';
+import {
+  type AttributeValue,
+  getCarrierClient,
+  readCallerOptions,
+  resolveFailClosedBoolean,
+} from '@bugsee/core';
 import { sanitizeUrl } from '@bugsee/protocol';
 import {
   type Bugsee,
@@ -19,7 +24,7 @@ import {
 } from '@bugsee/vercel-edge';
 import { relaunchEdge, rememberEdgeLaunch } from '@bugsee/vercel-edge/relaunch-edge';
 import type { AstroMiddleware, AstroMiddlewareContext } from './middleware';
-import { injectTraceIntoResponse } from './middleware';
+import { injectTraceIntoResponse, withJsProfilingDocumentPolicy } from './middleware';
 
 export interface AstroEdgeOptions extends BugseeEdgeLaunchOptions {
   /** Test/advanced seam: the edge launch. Default `@bugsee/vercel-edge` `launchEdge`. */
@@ -41,6 +46,8 @@ export function registerServerEdge(appToken: string, givenOptions: AstroEdgeOpti
 export interface CreateEdgeMiddlewareOptions {
   /** Resolve the Bugsee client. Default: the isolate carrier singleton. */
   getClient?: () => Bugsee | undefined;
+  /** Serve rendered HTML pages with `Document-Policy: js-profiling` (browser CPU profiling). Default `false`; the same option and rules as `createBugseeMiddleware`. */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 /** The edge context we read — Astro's `@astrojs/cloudflare` exposes the platform `ExecutionContext` (with
@@ -79,13 +86,20 @@ export function createEdgeMiddleware(
     givenOptions,
   );
   const resolveClient = options.getClient ?? (() => getCarrierClient<Bugsee>());
+  const documentPolicy = resolveFailClosedBoolean(options.jsProfilingDocumentPolicy, false);
   return (context, next) => {
     const client = resolveClient();
-    if (client === undefined) return next();
+    // No client: a plain next(), but the opt-in header is not about the SDK being launched, so it still applies.
+    if (client === undefined) {
+      return documentPolicy ? next().then(withJsProfilingDocumentPolicy) : next();
+    }
     return runInEdgeContext(
       client,
       { ctx: edgeCtxFromContext(context), attributes: edgeAttributes(context) },
-      async () => injectTraceIntoResponse(await next(), { getClient: () => client }),
+      async () => {
+        const injected = await injectTraceIntoResponse(await next(), { getClient: () => client });
+        return documentPolicy ? withJsProfilingDocumentPolicy(injected) : injected;
+      },
     );
   };
 }

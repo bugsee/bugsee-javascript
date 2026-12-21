@@ -5,6 +5,7 @@ import {
   type AstroMiddlewareContext,
   createBugseeMiddleware,
   injectTraceIntoResponse,
+  withJsProfilingDocumentPolicy,
 } from './middleware';
 
 function fakeClient() {
@@ -296,5 +297,144 @@ describe('null-body responses survive trace injection', () => {
     });
     const out = await injectTraceIntoResponse(response, traced as never);
     expect(await out.text()).toContain('<meta');
+  });
+});
+
+describe('createBugseeMiddleware — jsProfilingDocumentPolicy (Document-Policy: js-profiling)', () => {
+  afterEach(() => setCarrierClient(undefined));
+  const run = (option: unknown, response: Response) =>
+    createBugseeMiddleware(
+      option === undefined ? {} : ({ jsProfilingDocumentPolicy: option } as never),
+    )(ctx(), async () => response);
+
+  it('is OFF by default', async () => {
+    expect(
+      (await run(undefined, htmlResponse('<html></html>'))).headers.has('document-policy'),
+    ).toBe(false);
+  });
+
+  it.each([
+    [false],
+    ['true'],
+    [1],
+    [null],
+    [''],
+  ])('%j stays OFF (only boolean true turns it on)', async (value) => {
+    expect((await run(value, htmlResponse('<html></html>'))).headers.has('document-policy')).toBe(
+      false,
+    );
+  });
+
+  it('adds the header to an HTML response and keeps the body', async () => {
+    const res = await run(true, htmlResponse('<html><head></head>ok</html>'));
+    expect(res.headers.get('document-policy')).toBe('js-profiling');
+    expect(await res.text()).toBe('<html><head></head>ok</html>');
+  });
+
+  it('also adds it to a trace-injected response (the rebuilt response keeps it)', async () => {
+    setCarrierClient(fakeClient());
+    const res = await run(true, htmlResponse('<html><head></head></html>'));
+    expect(await res.text()).toContain('<meta name="traceparent"');
+    expect(res.headers.get('document-policy')).toBe('js-profiling');
+  });
+
+  it('appends to an existing Document-Policy and keeps an existing js-profiling member', async () => {
+    const own = new Response('x', {
+      headers: { 'content-type': 'text/html', 'document-policy': 'force-load-at-top' },
+    });
+    expect((await run(true, own)).headers.get('document-policy')).toBe(
+      'force-load-at-top, js-profiling',
+    );
+    const off = new Response('x', {
+      headers: { 'content-type': 'text/html', 'document-policy': 'js-profiling=?0' },
+    });
+    expect((await run(true, off)).headers.get('document-policy')).toBe('js-profiling=?0');
+  });
+
+  it('leaves JSON, a redirect and a null-body response alone', async () => {
+    const json = new Response('{}', { headers: { 'content-type': 'application/json' } });
+    expect((await run(true, json)).headers.has('document-policy')).toBe(false);
+    const redirect = new Response(null, { status: 302, headers: { location: '/x' } });
+    expect((await run(true, redirect)).headers.has('document-policy')).toBe(false);
+    const notModified = new Response(null, {
+      status: 304,
+      headers: { 'content-type': 'text/html' },
+    });
+    expect((await run(true, notModified)).status).toBe(304);
+  });
+
+  it('leaves a redirect alone even when it carries an HTML Content-Type', async () => {
+    const redirect = new Response('<a href="/x">moved</a>', {
+      status: 302,
+      headers: { 'content-type': 'text/html', location: '/x' },
+    });
+    expect((await run(true, redirect)).headers.has('document-policy')).toBe(false);
+    expect(withJsProfilingDocumentPolicy(htmlResponse('x')).headers.has('document-policy')).toBe(
+      true,
+    );
+    const direct = new Response('x', { status: 301, headers: { 'content-type': 'text/html' } });
+    expect(withJsProfilingDocumentPolicy(direct).headers.has('document-policy')).toBe(false);
+  });
+
+  it('a thrown route error is still reported and rethrown with the option on', async () => {
+    const client = fakeClient();
+    setCarrierClient(client);
+    const boom = new Error('x');
+    await expect(
+      createBugseeMiddleware({ jsProfilingDocumentPolicy: true })(ctx(), async () => {
+        throw boom;
+      }),
+    ).rejects.toBe(boom);
+    expect(client.logException).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('withJsProfilingDocumentPolicy', () => {
+  it('returns the SAME response when its headers are mutable', () => {
+    const res = htmlResponse('x');
+    expect(withJsProfilingDocumentPolicy(res)).toBe(res);
+    expect(res.headers.get('document-policy')).toBe('js-profiling');
+  });
+
+  it('copies a response with immutable headers (a proxied fetch result) and sets the header on the copy', async () => {
+    const frozen = new Response('<p>hi</p>', {
+      status: 201,
+      statusText: 'Created',
+      headers: { 'content-type': 'text/html', 'x-a': '1' },
+    });
+    Object.defineProperty(frozen, 'headers', {
+      value: {
+        get: (n: string) =>
+          frozen.headers && new Headers({ 'content-type': 'text/html', 'x-a': '1' }).get(n),
+        set: () => {
+          throw new TypeError('immutable');
+        },
+        [Symbol.iterator]: () =>
+          new Headers({ 'content-type': 'text/html', 'x-a': '1' })[Symbol.iterator](),
+      },
+    });
+    const out = withJsProfilingDocumentPolicy(frozen);
+    expect(out).not.toBe(frozen);
+    expect(out.status).toBe(201);
+    expect(out.statusText).toBe('Created');
+    expect(out.headers.get('x-a')).toBe('1');
+    expect(out.headers.get('document-policy')).toBe('js-profiling');
+  });
+
+  it('returns the original when even the copy cannot be built', () => {
+    const res = new Response('x', { headers: { 'content-type': 'text/html' } });
+    Object.defineProperty(res, 'headers', {
+      get: () => ({
+        get: () => 'text/html',
+        set: () => {
+          throw new TypeError('x');
+        },
+      }),
+    });
+    expect(withJsProfilingDocumentPolicy(res)).toBe(res);
+  });
+
+  it('never throws on a non-response', () => {
+    expect(withJsProfilingDocumentPolicy(null as never)).toBeNull();
   });
 });

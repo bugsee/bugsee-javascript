@@ -9,8 +9,15 @@
 //
 // The Astro Integration wires this via `addMiddleware({ entrypoint: '@bugsee/astro/middleware', order:
 // 'pre' })`. RUNTIME-PORTABLE (adapter-kit + core) + fully defensive — never breaks the response.
-import { reportServerError, type TraceDataOptions, traceMetaTag } from '@bugsee/adapter-kit';
-import { readCallerOptions } from '@bugsee/core';
+import {
+  applyJsProfilingPolicy,
+  isDocumentStatus,
+  isHtmlContentType,
+  reportServerError,
+  type TraceDataOptions,
+  traceMetaTag,
+} from '@bugsee/adapter-kit';
+import { readCallerOptions, resolveFailClosedBoolean } from '@bugsee/core';
 
 /** The subset of Astro's middleware `context` (`APIContext`) we read (structural; no `astro` import). */
 export interface AstroMiddlewareContext {
@@ -26,7 +33,43 @@ export type AstroMiddleware = (
   next: AstroMiddlewareNext,
 ) => Promise<Response>;
 
-export interface CreateBugseeMiddlewareOptions extends TraceDataOptions {}
+export interface CreateBugseeMiddlewareOptions extends TraceDataOptions {
+  /**
+   * Serve every rendered HTML page with `Document-Policy: js-profiling`, which the browser CPU profiler
+   * (`profiling: true` in the client options) needs: without it the `Profiler` constructor throws and profiling stays
+   * off. Default `false`: the header is never added unless you ask. It is APPENDED to a `Document-Policy` the
+   * response already has (an existing `js-profiling` member is kept as written), and only HTML documents get it, not
+   * JSON endpoints, assets or redirects. Only boolean `true` turns it on; anything else stays OFF. A prerendered
+   * (static) page is not served by this middleware: set the header at the host (see the package README).
+   */
+  jsProfilingDocumentPolicy?: boolean;
+}
+
+/**
+ * Add `js-profiling` to the `Document-Policy` of an HTML response (merged with an existing policy). Returns the
+ * response it was given, or, when its headers are immutable (a proxied `fetch()` response), an equivalent copy with
+ * the header set. A response that cannot be handled is returned as it came. Never throws. Exported so the edge
+ * middleware (`@bugsee/astro/edge`) reuses it.
+ */
+export function withJsProfilingDocumentPolicy(response: Response): Response {
+  try {
+    if (!isDocumentStatus(response.status)) return response;
+    if (
+      applyJsProfilingPolicy(response.headers) ||
+      !isHtmlContentType(response.headers.get('content-type'))
+    ) {
+      return response;
+    }
+    const copy = new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: new Headers(response.headers),
+    });
+    return applyJsProfilingPolicy(copy.headers) ? copy : response;
+  } catch {
+    return response;
+  }
+}
 
 /** The request path (no query string — report attributes don't pass the redaction pipeline, so a secret in
  *  `?token=…` must not leak), best-effort. */
@@ -122,6 +165,7 @@ export function createBugseeMiddleware(
     'createBugseeMiddleware',
     givenOptions,
   );
+  const documentPolicy = resolveFailClosedBoolean(options.jsProfilingDocumentPolicy, false);
   return async function bugseeAstroMiddleware(context, next) {
     let response: Response;
     try {
@@ -130,7 +174,8 @@ export function createBugseeMiddleware(
       reportAstroError(error, context, options, bugseeAstroMiddleware);
       throw error; // rethrow so Astro renders its error page
     }
-    return injectTraceIntoResponse(response, options);
+    const injected = await injectTraceIntoResponse(response, options);
+    return documentPolicy ? withJsProfilingDocumentPolicy(injected) : injected;
   };
 }
 

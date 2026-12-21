@@ -28,6 +28,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@bugsee/adapter-kit": "workspace:*",
     "@bugsee/bugsee": "workspace:*",
     "@bugsee/capture": "workspace:*",
     "@bugsee/core": "workspace:*",

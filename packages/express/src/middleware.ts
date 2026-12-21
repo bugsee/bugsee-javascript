@@ -1,3 +1,8 @@
+import {
+  applyJsProfilingPolicyOnWriteHead,
+  type NodeResponseLike,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import { getCarrierClient, readCallerOptions } from '@bugsee/core';
 import {
   type Bugsee,
@@ -65,6 +70,14 @@ export interface ExpressAdapterOptions {
   shouldReport?: (err: unknown) => boolean;
   /** Where an SDK-internal failure is reported. Never thrown into the request. */
   onError?: (error: unknown) => void;
+  /**
+   * Serve HTML responses with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true` in the
+   * client options) needs: without it the `Profiler` constructor throws and profiling stays off. Default `false`: the
+   * header is never added unless you ask. It is APPENDED to a `Document-Policy` the response already has (an existing
+   * `js-profiling` member is kept as written) and only HTML documents get it, not JSON, assets or redirects. Only boolean
+   * `true` turns it on; any other value stays OFF and is reported to `onError`.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 const headerValue = (
@@ -117,7 +130,18 @@ export function requestHandler(givenOptions: ExpressAdapterOptions = {}): Reques
   // thrown out of the app's bootstrap.
   const options = readCallerOptions<ExpressAdapterOptions>('requestHandler', givenOptions);
   const opts = toOptions(options);
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    options.jsProfilingDocumentPolicy,
+    options.onError,
+  );
   return (req, res, next) => {
+    if (documentPolicy) {
+      // Wraps this response's writeHead: the policy is added when the headers go out, if they turn out to be HTML.
+      neverThrow(
+        () => applyJsProfilingPolicyOnWriteHead(res as unknown as NodeResponseLike),
+        options.onError,
+      );
+    }
     // Built INSIDE a guard: the engine cannot see this work, and `options.user` is an application-supplied
     // callback that needs no SDK bug to throw (`(req) => req.headers.authorization.split(' ')[1]` on any
     // unauthenticated request). Unguarded it 500'd the request and handed express's own error middleware a

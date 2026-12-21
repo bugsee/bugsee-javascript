@@ -6,6 +6,8 @@
 //
 // The handleError bridge, the ./server node composition, the /client entry and the trace-meta
 // string builder live here; the node stream transformer is in ./server.
+
+export { addBugseeDocumentPolicy, type BugseeDocumentPolicyOptions } from './document-policy';
 export {
   type CreateHandleErrorOptions,
   createHandleError,

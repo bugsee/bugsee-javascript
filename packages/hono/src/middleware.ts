@@ -1,3 +1,10 @@
+import {
+  applyJsProfilingPolicy,
+  type HeadersLike,
+  isDocumentStatus,
+  isHtmlContentType,
+  resolveJsProfilingDocumentPolicy,
+} from '@bugsee/adapter-kit';
 import { getCarrierClient, neverThrow } from '@bugsee/core';
 import { type Bugsee, runServerRequest, type ServerInstrumentOptions } from '@bugsee/node';
 import { randomId, readCallerOptions } from '@bugsee/util';
@@ -28,7 +35,7 @@ export interface HonoRequestLike {
 export interface HonoContextLike {
   req: HonoRequestLike;
   /** The response (set once the handler/onError runs); `status` is final at the middleware's `finally`. */
-  res?: { status: number };
+  res?: { status: number; headers?: HeadersLike; body?: unknown };
   /** A handled error, set by Hono's compose when a downstream handler throws. */
   error?: unknown;
 }
@@ -46,6 +53,14 @@ export interface HonoAdapterOptions {
   shouldReport?: (err: unknown) => boolean;
   /** Where an SDK-internal failure is reported. Never thrown into the request. */
   onError?: (error: unknown) => void;
+  /**
+   * Serve HTML responses with `Document-Policy: js-profiling`, which the browser CPU profiler (`profiling: true` in the
+   * client options) needs: without it the `Profiler` constructor throws and profiling stays off. Default `false`: the
+   * header is never added unless you ask. It is APPENDED to a `Document-Policy` the response already has (an existing
+   * `js-profiling` member is kept as written) and only HTML documents get it, not JSON, assets or redirects. Only boolean
+   * `true` turns it on; any other value stays OFF and is reported to `onError`.
+   */
+  jsProfilingDocumentPolicy?: boolean;
 }
 
 const defaultGetClient = (): Bugsee | undefined => getCarrierClient<Bugsee>();
@@ -155,6 +170,24 @@ const toOptions = (options: HonoAdapterOptions): ServerInstrumentOptions => ({
 });
 
 /**
+ * Add `js-profiling` to the response of an HTML document. A response whose headers are immutable (one returned from a
+ * `fetch()`) is replaced by a copy, the way Hono's own docs modify such a response.
+ */
+const addDocumentPolicy = (c: HonoContextLike): void => {
+  const res = c.res;
+  if (res?.headers === undefined || !isDocumentStatus(res.status)) return;
+  if (applyJsProfilingPolicy(res.headers)) return;
+  if (!isHtmlContentType(res.headers.get('content-type'))) return;
+  const copy = new Response(
+    res.body as ConstructorParameters<typeof Response>[0],
+    res as ResponseInit,
+  );
+  c.res = copy as unknown as typeof c.res;
+  // Hono's `c.res` setter builds its own Response (merging the old headers into it), so write on what it now holds.
+  applyJsProfilingPolicy(c.res?.headers);
+};
+
+/**
  * Build the Bugsee Hono middleware. Pass the result to `app.use(...)` (done for you by setupHono). A
  * transparent pass-through when no client is launched.
  */
@@ -162,6 +195,10 @@ export function bugseeHono(givenOptions: HonoAdapterOptions = {}): HonoMiddlewar
   // Read ONCE, guarded (round 20): a `null` / revoked-Proxy argument threw at build, and a throwing getter re-threw per request.
   const options = readCallerOptions<HonoAdapterOptions>('bugseeHono', givenOptions);
   const opts = toOptions(options);
+  const documentPolicy = resolveJsProfilingDocumentPolicy(
+    options.jsProfilingDocumentPolicy,
+    options.onError,
+  );
   return async (c, next) => {
     // The request path is inert. Hono's `compose` catches whatever a middleware throws,
     // assigns it to `c.error` and routes it to `app.onError`, so an SDK fault was laundered into an
@@ -190,6 +227,9 @@ export function bugseeHono(givenOptions: HonoAdapterOptions = {}): HonoMiddlewar
     await runServerRequest(info, opts, async (span) => {
       try {
         await next();
+        if (documentPolicy) {
+          neverThrow(() => addDocumentPolicy(c), options.onError);
+        }
       } finally {
         // The finally body is SDK work running after the app's; a throw here would replace the app's own
         // outcome (or its error) with ours.

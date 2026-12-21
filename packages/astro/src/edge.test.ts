@@ -181,3 +181,42 @@ describe('createEdgeMiddleware', () => {
     expect(runInEdgeContext.mock.calls[0]?.[0]).toBe(client);
   });
 });
+
+describe('createEdgeMiddleware: jsProfilingDocumentPolicy', () => {
+  afterEach(() => {
+    getCarrierClient.mockReset();
+  });
+  const html = () => new Response('<p>x</p>', { headers: { 'content-type': 'text/html' } });
+
+  it('is OFF by default and for a non-boolean value', async () => {
+    getCarrierClient.mockReturnValue({});
+    for (const options of [{}, { jsProfilingDocumentPolicy: 'true' as never }]) {
+      const res = await createEdgeMiddleware(options)(req(), async () => html());
+      expect(res.headers.has('document-policy')).toBe(false);
+    }
+  });
+
+  it('adds the header to an HTML response, with a client or without one', async () => {
+    getCarrierClient.mockReturnValue({});
+    const withClient = await createEdgeMiddleware({ jsProfilingDocumentPolicy: true })(
+      req(),
+      async () => html(),
+    );
+    expect(withClient.headers.get('document-policy')).toBe('js-profiling');
+    getCarrierClient.mockReturnValue(undefined);
+    const without = await createEdgeMiddleware({ jsProfilingDocumentPolicy: true })(
+      req(),
+      async () => html(),
+    );
+    expect(without.headers.get('document-policy')).toBe('js-profiling');
+  });
+
+  it('leaves a JSON response alone', async () => {
+    getCarrierClient.mockReturnValue({});
+    const res = await createEdgeMiddleware({ jsProfilingDocumentPolicy: true })(
+      req(),
+      async () => new Response('{}', { headers: { 'content-type': 'application/json' } }),
+    );
+    expect(res.headers.has('document-policy')).toBe(false);
+  });
+});
