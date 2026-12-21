@@ -34,8 +34,11 @@ export interface IdbBlobStoreOptions {
   databaseName?: string;
   /** Object store name. Default 'bundles'. */
   storeName?: string;
-  /** IDB factory; injectable for tests. Default globalThis.indexedDB. */
-  indexedDB?: IDBFactory;
+  /**
+   * IDB factory; injectable for tests. Default globalThis.indexedDB. May be a PROMISE of one: a Storage Bucket's
+   * `indexedDB` is only known once the bucket has opened (`storage-bucket.ts`), and the stores open lazily anyway.
+   */
+  indexedDB?: IDBFactory | PromiseLike<IDBFactory>;
 }
 
 // Close a connection once it has opened; a connection that never opened has nothing to close.
@@ -46,12 +49,22 @@ const closeQuietly = (pending: Promise<IDBDatabase> | undefined): void => {
   );
 };
 
+// Run `use` against the factory, waiting for it when it is a promise (a bucket still opening). A plain factory is used
+// synchronously, exactly as before.
+const withFactory = <T>(
+  source: IDBFactory | PromiseLike<IDBFactory>,
+  use: (factory: IDBFactory) => Promise<T>,
+): Promise<T> =>
+  typeof (source as PromiseLike<IDBFactory> | undefined)?.then === 'function'
+    ? Promise.resolve(source as PromiseLike<IDBFactory>).then(use)
+    : use(source as IDBFactory);
+
 const reqError = (req: { error: DOMException | null }): Error =>
   req.error ?? new Error('indexedDB request failed');
 
 // The host's `indexedDB`: a sandboxed frame throws on the read itself. Unreadable = absent (the lazy `open()`
 // then rejects, which the store's callers already treat as "no persistence").
-function ambientIndexedDb(): IDBFactory {
+export function ambientIndexedDb(): IDBFactory {
   try {
     return globalThis.indexedDB;
   } catch {
@@ -70,16 +83,20 @@ export function createIdbBlobStore(options: IdbBlobStoreOptions = {}): AsyncBlob
   let dbPromise: Promise<IDBDatabase> | undefined;
   const open = (): Promise<IDBDatabase> => {
     if (dbPromise === undefined) {
-      dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = idb.open(databaseName, 1);
-        // onupgradeneeded fires only on the 0→1 first open of a brand-new database, so the object
-        // store never pre-exists — create it unconditionally.
-        request.onupgradeneeded = () => {
-          request.result.createObjectStore(storeName);
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(reqError(request));
-      });
+      dbPromise = withFactory(
+        idb,
+        (factory) =>
+          new Promise<IDBDatabase>((resolve, reject) => {
+            const request = factory.open(databaseName, 1);
+            // onupgradeneeded fires only on the 0→1 first open of a brand-new database, so the object
+            // store never pre-exists — create it unconditionally.
+            request.onupgradeneeded = () => {
+              request.result.createObjectStore(storeName);
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(reqError(request));
+          }),
+      );
     }
     return dbPromise;
   };
@@ -168,29 +185,33 @@ export function createIdbKeyedStore(options: IdbBlobStoreOptions = {}): AsyncKey
   let dbPromise: Promise<IDBDatabase> | undefined;
   const open = (): Promise<IDBDatabase> => {
     if (dbPromise === undefined) {
-      const mine: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = idb.open(databaseName, 1);
-        request.onupgradeneeded = () => {
-          request.result.createObjectStore(storeName);
-        };
-        request.onsuccess = () => {
-          const db = request.result;
-          // The browser may close a connection under us (a full disk, an eviction, a `versionchange` from another
-          // tab): forget it so the NEXT call reopens instead of failing forever with InvalidStateError.
-          const forget = (): void => {
-            if (dbPromise === mine) {
-              dbPromise = undefined;
-            }
-          };
-          db.onclose = forget;
-          db.onversionchange = () => {
-            forget();
-            db.close();
-          };
-          resolve(db);
-        };
-        request.onerror = () => reject(reqError(request));
-      });
+      const mine: Promise<IDBDatabase> = withFactory(
+        idb,
+        (factory) =>
+          new Promise<IDBDatabase>((resolve, reject) => {
+            const request = factory.open(databaseName, 1);
+            request.onupgradeneeded = () => {
+              request.result.createObjectStore(storeName);
+            };
+            request.onsuccess = () => {
+              const db = request.result;
+              // The browser may close a connection under us (a full disk, an eviction, a `versionchange` from another
+              // tab): forget it so the NEXT call reopens instead of failing forever with InvalidStateError.
+              const forget = (): void => {
+                if (dbPromise === mine) {
+                  dbPromise = undefined;
+                }
+              };
+              db.onclose = forget;
+              db.onversionchange = () => {
+                forget();
+                db.close();
+              };
+              resolve(db);
+            };
+            request.onerror = () => reject(reqError(request));
+          }),
+      );
       dbPromise = mine;
       // A failed open is not cached forever: the next call tries again.
       mine.catch(() => {

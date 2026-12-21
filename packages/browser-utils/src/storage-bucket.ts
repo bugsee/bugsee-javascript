@@ -1,0 +1,98 @@
+import { ambientIndexedDb } from './idb';
+
+// A dedicated Storage Bucket (Chromium 122+, `navigator.storageBuckets`) for the durable capture buffer + bundle queue.
+//
+// WHY: the origin's default IndexedDB is evicted as ONE unit under storage pressure, and is the same quota the app's own
+// heavy storage use runs into. In a named bucket our data is evicted (and quota-accounted) independently of the app's: the
+// app's data is not taken down with ours, and ours is not taken down with the app's.
+//
+// CHOICES, and why:
+//  - durability 'relaxed': a committed IndexedDB transaction already survives a tab kill or a browser crash (that is a process
+//    death, not an OS one); 'strict' additionally fsyncs every commit, which only buys survival of an OS crash / power loss and
+//    would put that cost on the capture hot path (one commit per chunk). Crash recovery is about the former.
+//  - persisted NOT requested: `persisted: true` would make the bucket exempt from eviction, i.e. a monitoring SDK claiming
+//    unevictable space out of the APP's quota, which is the app's call not ours, and where granted it is a heuristic that may
+//    also be denied. A non-persistent bucket still gains the isolation above.
+//  - quota: a hard cap on the bucket, so a runaway capture buffer hits `QuotaExceededError` inside OUR bucket (which the stores
+//    already treat as "no more durability") instead of eating the app's allowance.
+//
+// ONE NAME for every instance in the origin (tabs, workers, SDK versions): instances only find each other's leftovers when
+// they open the SAME bucket, so the name is a constant, never derived from options.
+//
+// EVICTION: the browser may delete this bucket at any time (storage pressure). Pending bundles and capture chunks in it are
+// then gone: that is the same loss as an eviction of the default database, just no longer coupled to the app's data. The next
+// launch opens a fresh empty bucket and carries on; nothing throws.
+//
+// MIGRATION: data a previous SDK left in the DEFAULT IndexedDB is never copied: `coexistence.ts` recovers dead siblings from the
+// bucket AND from the legacy default databases, so a queued report is uploaded whichever store holds it.
+
+export const STORAGE_BUCKET_NAME = 'bugsee';
+/** The bucket's hard quota in bytes (256 MiB: well above the durable capture window and the bundle queue). */
+export const STORAGE_BUCKET_QUOTA_BYTES = 256 * 1024 * 1024;
+
+/** The slice of `StorageBucket` the stores use. */
+export interface StorageBucketLike {
+  readonly indexedDB: IDBFactory;
+}
+
+/** The slice of `StorageBucketManager` (`navigator.storageBuckets`) used to open the bucket. */
+export interface StorageBucketManagerLike {
+  open(
+    name: string,
+    options?: { durability?: 'strict' | 'relaxed'; persisted?: boolean; quota?: number },
+  ): Promise<StorageBucketLike>;
+}
+
+/** `navigator.storageBuckets` (page or worker), or undefined where absent; a throwing getter counts as absent. */
+export function ambientStorageBuckets(): StorageBucketManagerLike | undefined {
+  try {
+    const manager = (globalThis as { navigator?: { storageBuckets?: StorageBucketManagerLike } })
+      .navigator?.storageBuckets;
+    return typeof manager?.open === 'function' ? manager : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Open the SDK's bucket and resolve with its IndexedDB factory; resolves with the DEFAULT factory when the bucket cannot be
+ * opened (denied, quota, a sandboxed frame): durability then simply works as it did before buckets. Never rejects.
+ */
+export function openStorageBucketFactory(
+  manager: StorageBucketManagerLike,
+  onError?: (error: unknown) => void,
+): Promise<IDBFactory> {
+  return Promise.resolve()
+    .then(() =>
+      manager.open(STORAGE_BUCKET_NAME, {
+        durability: 'relaxed',
+        persisted: false,
+        quota: STORAGE_BUCKET_QUOTA_BYTES,
+      }),
+    )
+    .then((bucket) => {
+      const factory = bucket.indexedDB;
+      if (factory == null) {
+        throw new Error('storage bucket has no indexedDB');
+      }
+      return factory;
+    })
+    .catch((error: unknown) => {
+      onError?.(error);
+      return ambientIndexedDb();
+    });
+}
+
+/** Whether the default IndexedDB holds any of `names` (a database the SDK never created is not opened, so a fresh install leaves none). */
+export async function defaultIndexedDbHasAny(names: readonly string[]): Promise<boolean> {
+  try {
+    const factory = ambientIndexedDb();
+    if (typeof factory.databases !== 'function') {
+      return true; // cannot tell: look
+    }
+    const present = await factory.databases();
+    return present.some((db) => db.name !== undefined && names.includes(db.name));
+  } catch {
+    return false;
+  }
+}
