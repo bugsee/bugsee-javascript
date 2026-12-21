@@ -1,6 +1,6 @@
 import { INSTANCE_LOCK_PREFIX } from '@bugsee/browser-utils';
 import { CaptureDataEntryBase, type ReportSnapshotSource } from '@bugsee/core';
-import { sanitizeErrorMessage, TraceName } from '@bugsee/protocol';
+import { sanitizeErrorMessage, sanitizeUrl, TraceName } from '@bugsee/protocol';
 import { ArrayIsArray } from '@bugsee/util';
 
 // Report-time page state that explains two bug classes, pulled when a report is assembled (never sampled in the
@@ -65,7 +65,11 @@ function shape(list: unknown): { items: LockEntry[]; truncated: boolean } {
     }
     const item: LockEntry = {
       // scrub FIRST (a credential split by the cut would escape the scrubber), then clip the scrubbed text
-      name: sanitizeErrorMessage(raw.name).slice(0, MAX_LOCK_NAME_LENGTH),
+      // a name that IS a protocol-relative address (`//user:pw@host/x`) goes through the URL scrubber first: the message scrubber
+      // only recognises a scheme, a `?` or a fragment. (The message scrubber is shared and stays as it is.)
+      name: sanitizeErrorMessage(
+        raw.name.startsWith('//') ? sanitizeUrl(raw.name) : raw.name,
+      ).slice(0, MAX_LOCK_NAME_LENGTH),
       mode: raw.mode === 'shared' ? 'shared' : 'exclusive',
     };
     if (typeof raw.clientId === 'string') {

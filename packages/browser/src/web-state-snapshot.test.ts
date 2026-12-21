@@ -80,6 +80,9 @@ describe('web_locks', () => {
   it('redacts a protocol-relative address used as a lock name', async () => {
     const out = await run(lockNav([{ name: '//u:pw@h.example/x', mode: 'exclusive' }], []));
     expect(JSON.stringify(out[0]?.data.value)).not.toContain('pw');
+    expect(JSON.stringify(out[0]?.data.value)).toContain('h.example/x');
+    const plain = await run(lockNav([{ name: '//not-a-url', mode: 'exclusive' }], []));
+    expect(plain[0]?.data.value.held).toEqual([{ name: '//not-a-url', mode: 'exclusive' }]);
   });
 
   it('treats lock names as app data: scrubs URL secrets, clips length, defaults an unknown mode, clips client ids', async () => {
