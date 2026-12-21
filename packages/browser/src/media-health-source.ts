@@ -26,7 +26,10 @@ import { DEFAULT_MASK, isMaskedTarget } from './interaction-source';
 // including ones added later. NOT seen: media inside a shadow root (the events are not composed). When the media is fed by
 // <source> children, a failing child fires `error` on the <source> (the media element's own `error` stays null and none fires on
 // it), so an `error` on a <source> whose parent is a <video>/<audio> is reported against the PARENT, with the child's address.
-// Not reported: an `error` after the app cleared the source on purpose (`el.src = ''`, a blank attribute). A <video> is sampled (`getVideoPlaybackQuality()`) only between `playing` and `pause`/`ended`/`emptied`/
+// Not reported: an `error` after the app cleared the source on purpose (`el.src = ''`, an empty attribute: a whitespace-only one is a real, failed load). A <source>
+// with a LATER <source> sibling is a candidate the browser skipped (an unplayable `type`, a failed try) before the next one: that is
+// the fallback pattern working, so only the LAST child's failure is an error. A <source> without a `src` loads nothing.
+// A <video> is sampled (`getVideoPlaybackQuality()`) only between `playing` and `pause`/`ended`/`emptied`/
 // `error`, one shared timer, and only an INTERVAL with a visible burst (>= MIN_DROPPED frames and >= MIN_RATIO of that
 // interval's frames) is reported: a healthy stream writes nothing. Counters that move backwards (a new source) re-baseline.
 //
@@ -87,6 +90,7 @@ interface MediaLike {
   networkState?: unknown;
   error?: unknown;
   parentElement?: unknown;
+  nextElementSibling?: unknown;
   getAttribute?: (name: string) => string | null;
   getVideoPlaybackQuality?: () => unknown;
 }
@@ -218,6 +222,15 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   readonly #onWaiting = this.#onStall('waiting');
   readonly #onStalled = this.#onStall('stalled');
 
+  #hasLaterSource(child: MediaLike): boolean {
+    let next = hostRead(() => child.nextElementSibling) as MediaLike | null | undefined;
+    for (let i = 0; next != null && i < 64; i++) {
+      if (upper(next.tagName) === 'SOURCE') return true;
+      next = hostRead(() => next?.nextElementSibling) as MediaLike | null | undefined;
+    }
+    return false;
+  }
+
   readonly #onError = this.#guard((el, event) => {
     this.#untrack(el);
     // An EMPTY `src` attribute is the app clearing the source on purpose (`el.src = ''` fires `error`), and `currentSrc` still
@@ -226,8 +239,13 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
     if (attr === '') return;
     const failed = (event as { target?: MediaLike | null }).target;
     const child = failed !== undefined && failed !== null && failed !== el ? failed : undefined;
-    const childSrc =
-      child !== undefined ? hostRead(() => child.currentSrc || child.src) : undefined;
+    if (child !== undefined) {
+      // an empty/absent child `src` loads nothing (its reflected `src` would be the page's own URL), and a later sibling means
+      // the browser goes on to try it
+      const childAttr = hostRead(() => child.getAttribute?.('src'));
+      if (childAttr == null || childAttr === '' || this.#hasLaterSource(child)) return;
+    }
+    const childSrc = child !== undefined ? hostRead(() => child.src) : undefined;
     const error = el.error as { code?: unknown; message?: unknown } | null;
     const code = asNumber(error?.code);
     const codeName = code === undefined ? undefined : CODE_NAMES[code];

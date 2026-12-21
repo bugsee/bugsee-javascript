@@ -1333,6 +1333,26 @@ describe('launch', () => {
         'payroll.corp.internal',
       );
 
+      const probes: Array<Record<string, unknown>> = [];
+      const probed = await launchWith({ captureNetwork: true });
+      probed.client.setNetworkEventFilter((e) => {
+        probes.push(e as unknown as Record<string, unknown>);
+        return e;
+      });
+      fire(probed.w);
+      fire(probed.w);
+      expect(probes).toHaveLength(2);
+      expect(probes[0]).toMatchObject({
+        mechanism: 'fetch',
+        method: 'GET',
+        type: 'error',
+        customError: 'media playback',
+        custom: { error: 'media' },
+        url: 'https://payroll.corp.internal/v.mp4',
+      });
+      expect(probes[0]?.id).not.toBe(probes[1]?.id); // unique per address, so a filter that remembers vetoed ids cannot over-hide
+      probed.client.setNetworkEventFilter(null as never);
+
       const vetoed = await launchWith({ captureNetwork: true });
       vetoed.client.setNetworkEventFilter((e) =>
         String((e as { url?: unknown }).url).includes('payroll') ? null : e,
@@ -1353,13 +1373,15 @@ describe('launch', () => {
 
     it('self-skips without a document', async () => {
       const onError = vi.fn();
+      const carrier = {};
       await expect(
         launchTracked(
           'tok',
-          baseOptions({ captureStore: memStore(), captureMediaHealth: true, onError }),
+          baseOptions({ captureStore: memStore(), carrier, captureMediaHealth: true, onError }),
         ),
       ).resolves.toBeDefined();
       expect(onError).not.toHaveBeenCalled();
+      expect(getCarrier(carrier).interceptors.get('browser-media-health')).toBeUndefined();
     });
   });
 

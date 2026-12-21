@@ -1956,6 +1956,7 @@ async function buildLaunch(
 
     // Media playback health (opt-in): stalls, MediaError and dropped-frame bursts as breadcrumbs, from capture-phase document listeners.
     if (resolved.options.get<boolean>(CAPTURE_MEDIA_HEALTH_OPTION_KEY, false)) {
+      let mediaProbe = 0; // a unique id per address shown to the filter: a filter may remember vetoed ids
       const mediaSource = mediaHealthSourceFor(domDocument, {
         ...(carrier !== undefined ? { carrier } : {}),
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
@@ -1979,8 +1980,8 @@ async function buildLaunch(
                 store.network,
                 {
                   timestamp: 0,
-                  id: 'media',
-                  sequence: 'media',
+                  id: `media${(mediaProbe += 1)}`,
+                  sequence: `media${mediaProbe}`,
                   mechanism: 'fetch',
                   url,
                   method: 'GET',

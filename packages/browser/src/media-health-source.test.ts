@@ -263,7 +263,7 @@ describe('media health source', () => {
       tagName: 'SOURCE',
       src: 'https://cdn.example.com/a.webm?token=SECRETTOKEN123456',
       parentElement: parent,
-      getAttribute: () => null,
+      getAttribute: (n: string) => (n === 'src' ? 'https://cdn.example.com/a.webm' : null),
       closest: () => null,
     };
     doc.emit('error', ev(child));
@@ -291,6 +291,65 @@ describe('media health source', () => {
     // a <source> only counts for `error`
     doc.emit('waiting', ev(child));
     expect(crumbs).toHaveLength(1);
+  });
+
+  it('reports only the LAST failing <source>: an earlier one is a candidate the browser skips', () => {
+    const { doc, crumbs } = setup();
+    const parent = video({ currentSrc: '' }).el;
+    const candidate = (over: Record<string, unknown>) => ({
+      tagName: 'SOURCE',
+      src: 'https://cdn.example.com/a.webm',
+      parentElement: parent,
+      getAttribute: (n: string) => (n === 'src' ? 'https://cdn.example.com/a.webm' : null),
+      closest: () => null,
+      ...over,
+    });
+    const later = candidate({});
+    doc.emit('error', ev(candidate({ nextElementSibling: later })));
+    // a non-source node in between does not hide the later candidate
+    doc.emit(
+      'error',
+      ev(candidate({ nextElementSibling: { tagName: 'TRACK', nextElementSibling: later } })),
+    );
+    expect(crumbs).toEqual([]);
+    // the last candidate (only non-source siblings after it) is the real failure
+    doc.emit(
+      'error',
+      ev(candidate({ nextElementSibling: { tagName: 'TRACK', nextElementSibling: null } })),
+    );
+    doc.emit('error', ev(candidate({ nextElementSibling: undefined })));
+    expect(crumbs).toHaveLength(2);
+    // an endless sibling chain is bounded, and a throwing sibling read does not raise
+    const loop: { tagName: string; nextElementSibling?: unknown } = { tagName: 'TRACK' };
+    loop.nextElementSibling = loop;
+    expect(() => doc.emit('error', ev(candidate({ nextElementSibling: loop })))).not.toThrow();
+    expect(crumbs).toHaveLength(3);
+  });
+
+  it('reports nothing for a <source> without a src (its reflected src would be the page)', () => {
+    const { doc, crumbs } = setup();
+    const parent = video({ currentSrc: '' }).el;
+    for (const attr of ['', null]) {
+      doc.emit(
+        'error',
+        ev({
+          tagName: 'SOURCE',
+          src: 'https://page.example/',
+          parentElement: parent,
+          getAttribute: () => attr,
+          closest: () => null,
+        }),
+      );
+    }
+    expect(crumbs).toEqual([]);
+  });
+
+  it('clips a long MediaError message', () => {
+    const { doc, crumbs } = setup();
+    doc.emit('error', ev(video({ error: { code: 3, message: 'x'.repeat(500) } }).el));
+    expect((crumbs[0]?.data as { errorMessage: string }).errorMessage.length).toBeLessThanOrEqual(
+      200,
+    );
   });
 
   it('names each MediaError code and tolerates an absent or odd error', () => {
