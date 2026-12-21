@@ -237,8 +237,9 @@ export function summarizeStats(
     out.lossPct = round(MathMin(100, MathMax(inboundLoss ?? 0, remoteLoss ?? 0)), 2);
   }
   if (jitter !== undefined) out.jitterMs = round(jitter * 1000, 1);
+  // `0` is the estimate before the first measurement, not "no bandwidth": rounded, a zero is a gap.
   const bitrate = metric(pair?.availableOutgoingBitrate);
-  if (bitrate !== undefined) out.outgoingBitrateBps = MathRound(bitrate);
+  if (bitrate !== undefined && MathRound(bitrate) > 0) out.outgoingBitrateBps = MathRound(bitrate);
   return ObjectKeys(out).length === 0 ? undefined : out;
 }
 

@@ -359,6 +359,14 @@ describe('summarizeStats', () => {
     expect(out?.rttMs).toBe(4);
   });
 
+  it('treats a zero bandwidth estimate (the value before the first estimate) as not reported', () => {
+    const out = summarizeStats(reportOf(pair({ currentRoundTripTime: 0.01, availableOutgoingBitrate: 0 })), new Map());
+    expect(out).toStrictEqual({ rttMs: 10 });
+    expect(
+      summarizeStats(reportOf(pair({ availableOutgoingBitrate: 0.4 })), new Map())?.outgoingBitrateBps,
+    ).toBeUndefined();
+  });
+
   it('caps loss at 100 and ignores non-finite, negative and mistyped values', () => {
     expect(
       summarizeStats(reportOf({ type: 'remote-inbound-rtp', fractionLost: 7 }), new Map())?.lossPct,
