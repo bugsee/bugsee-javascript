@@ -12,6 +12,7 @@ import {
 } from '@bugsee/trackers/browser';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGraphicsContextSource } from './graphics-context-source';
+import { createServiceWorkerSource } from './service-worker-source';
 import { type BrowserSystemEventsEnv, createBrowserSystemEventsSource } from './system-events';
 
 const EXPECTED_EVENTS: readonly string[] = [
@@ -33,6 +34,10 @@ const EXPECTED_EVENTS: readonly string[] = [
   EventName.PRIVATE_MODE_DETECTED,
   EventName.GRAPHICS_CONTEXT_LOST,
   EventName.GRAPHICS_CONTEXT_RESTORED,
+  EventName.SW_CONTROLLER_CHANGED,
+  EventName.SW_UPDATE_FOUND,
+  EventName.SW_STATE_CHANGED,
+  EventName.MESSAGE_DESERIALIZE_FAILED,
 ];
 
 // REGISTRY CONFORMANCE (code vs EVENT_PARAMS): every system event any test in this file makes the source emit is checked
@@ -1468,5 +1473,39 @@ describe('graphics context events (registry conformance)', () => {
     win.emit('webglcontextrestored', {});
     off();
     expect(seen).toEqual([EventName.GRAPHICS_CONTEXT_LOST, EventName.GRAPHICS_CONTEXT_RESTORED]);
+  });
+});
+
+describe('service worker events (registry conformance)', () => {
+  it('every event of the real source conforms to the registry', async () => {
+    const win = target();
+    const container = target();
+    const worker = Object.assign(target(), {
+      scriptURL: 'https://a.test/sw.js',
+      state: 'installed',
+    });
+    const registration = Object.assign(target(), { installing: worker });
+    const source = createServiceWorkerSource({
+      window: win,
+      container: Object.assign(container, {
+        controller: null,
+        getRegistrations: () => Promise.resolve([registration]),
+      }) as never,
+    });
+    const seen: string[] = [];
+    const off = source.on('event', (e) => seen.push(e.name));
+    await Promise.resolve();
+    await Promise.resolve();
+    container.emit('controllerchange', {});
+    registration.emit('updatefound', {});
+    worker.emit('statechange', {});
+    win.emit('messageerror', { origin: 'https://a.test' });
+    off();
+    expect(seen).toEqual([
+      EventName.SW_CONTROLLER_CHANGED,
+      EventName.SW_UPDATE_FOUND,
+      EventName.SW_STATE_CHANGED,
+      EventName.MESSAGE_DESERIALIZE_FAILED,
+    ]);
   });
 });

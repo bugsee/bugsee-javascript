@@ -996,6 +996,65 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
   });
 
+  describe('service worker events', () => {
+    it('records a window messageerror (origin only) and a controller change as events.system, and honours captureSystemEvents', async () => {
+      const sw = fakeWindow();
+      const store = memStore();
+      const win = fakeWindow();
+      Object.defineProperty(win.win, 'navigator', { get: () => ({ serviceWorker: sw.win }) });
+      await launchTracked(
+        'tok',
+        baseOptions({ captureStore: store, window: win.win as unknown as Window }),
+      );
+      win.emit('messageerror', { isTrusted: true, origin: 'https://x.test', data: 'SECRET' });
+      sw.emit('controllerchange', {});
+      const events = (await drain(store, 'events.system'))?.map((e) => e.data) as Array<{
+        name: string;
+        params?: unknown;
+      }>;
+      expect(
+        events.filter((e) => e.name.startsWith('sw_') || e.name.startsWith('message_')),
+      ).toEqual([
+        {
+          timestamp: expect.any(Number),
+          name: 'message_deserialize_failed',
+          params: { target: 'window', origin: 'https://x.test' },
+        },
+        { timestamp: expect.any(Number), name: 'sw_controller_changed', params: {} },
+      ]);
+      expect(JSON.stringify(events)).not.toContain('SECRET');
+    });
+
+    it('records nothing, and installs no listener, with captureSystemEvents off', async () => {
+      const store = memStore();
+      const win = fakeWindow();
+      await launchTracked(
+        'tok',
+        baseOptions({
+          captureStore: store,
+          window: win.win as unknown as Window,
+          captureSystemEvents: false,
+        }),
+      );
+      expect(win.count('messageerror')).toBe(0);
+    });
+
+    it('forwards the source errors to the launch onError', async () => {
+      const sw = Object.assign(fakeWindow().win, {
+        getRegistrations: () => Promise.reject(new Error('sw-boom')),
+      });
+      const win = fakeWindow();
+      Object.defineProperty(win.win, 'navigator', { get: () => ({ serviceWorker: sw }) });
+      const onError = vi.fn();
+      await launchTracked(
+        'tok',
+        baseOptions({ captureStore: memStore(), window: win.win as unknown as Window, onError }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'sw-boom' }));
+    });
+  });
+
   it('records print, picture-in-picture, fullscreen and screen state as breadcrumbs, and none during a blackout', async () => {
     const store = memStore();
     const doc = fakeWindow();
