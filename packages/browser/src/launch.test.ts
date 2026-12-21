@@ -6748,6 +6748,30 @@ describe('flush on page hide', () => {
     expect(captureStore.flush).toHaveBeenCalled();
   });
 
+  it('tells the scheduler the page is leaving BEFORE flushing (pagehide fires ahead of visibility turning hidden, #519)', async () => {
+    const win = fakeWindow();
+    const order: string[] = [];
+    const captureStore = flushableStore();
+    (captureStore.flush as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      order.push('flush');
+      return Promise.resolve();
+    });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        window: win.win,
+        captureStore,
+        scheduler: {
+          setInterval: () => 'h',
+          clearInterval: () => undefined,
+          markLeaving: () => order.push('leaving'),
+        } as never,
+      }),
+    );
+    win.emit('pagehide', {});
+    expect(order).toEqual(['leaving', 'flush']);
+  });
+
   it('flushes the CLIENT too, draining a report that is still assembling', async () => {
     // Committing the capture store is only half of it. A report can be mid-assembly when the page hides,
     // and an assembling report has not reached the durable queue yet — `client.flush()` is what awaits it

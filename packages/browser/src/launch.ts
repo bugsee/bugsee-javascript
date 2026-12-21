@@ -113,6 +113,7 @@ import {
   withGuardedOnError,
 } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
+import { type BackgroundScheduler, createBackgroundScheduler } from './background-scheduler';
 import { cookieChangeSourceFor, createCookieChangeProvider } from './cookie-change-source';
 import { createCspViolationProvider, createCspViolationSource } from './csp-violation-source';
 import type { WindowEvents } from './detection-providers';
@@ -920,6 +921,15 @@ function producerOwnedNames(withUrl: boolean, withCapture: boolean): ReadonlySet
   ]);
 }
 
+/** The injected window's document, read guarded (a revoked or throwing host object reads as none). */
+function safeWindowDocument(win: object | undefined): Document | undefined {
+  try {
+    return (win as { document?: Document } | undefined)?.document;
+  } catch {
+    return undefined;
+  }
+}
+
 // The public composition root's lifecycle shell: publishes Launching while the (async) composition is in
 // flight, Launched once it has built a client, and falls back to Stopped if it throws. A repeat launch
 // (a client already owns the slot) leaves the state alone.
@@ -932,6 +942,12 @@ export async function launchCore(
   // Read ONCE, guarded (round 20, the round-19 fix of the other launches): `null`, a revoked Proxy or a throwing getter is ignored (what
   // cannot be read is told to `onError`), never a rejection of the application's startup.
   const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
+  // The browser's scheduler (#519) unless the application injected one: deferrable SDK work yields to the page's interactions.
+  options.scheduler ??= createBackgroundScheduler(
+    undefined,
+    // The same document the page-hide flush and the rest of the launch watch.
+    { document: options.document ?? safeWindowDocument(options.window) },
+  );
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options, {
     waitsForRelaunch: true,
@@ -2297,6 +2313,8 @@ async function buildLaunch(
     // uploads it. A page-hide window is far too short to rely on the network.
     const uninstallPageHideFlush = installPageHideFlush(
       () => {
+        // First: the flush below may assemble a report, and `pagehide` fires before visibility reads hidden (#519).
+        (options.scheduler as Partial<BackgroundScheduler> | undefined)?.markLeaving?.();
         void captureStore.flush?.();
         void publicClient.flush(PAGE_HIDE_FLUSH_MS);
       },
