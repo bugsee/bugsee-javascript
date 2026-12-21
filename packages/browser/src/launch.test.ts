@@ -6391,6 +6391,96 @@ describe('launch — session replay (lazy)', () => {
     });
   });
 
+  // #545: a Trusted Types page refuses the snapshot worker's string URL, which would fail the whole recorder.
+  describe('canvas on a Trusted Types page (#545)', () => {
+    // A page whose Worker constructor refuses (strict) or accepts a string URL: the probe builds the REAL sink.
+    // The probe reads the GLOBAL (the recorder's `new Worker` is a bare global), so the page is stubbed onto `globalThis`.
+    afterEach(() => vi.unstubAllGlobals());
+    const ttWin = (strict: boolean, probe = vi.fn(), urlOverride?: unknown) => {
+      vi.stubGlobal('trustedTypes', {});
+      vi.stubGlobal('Blob', class {});
+      vi.stubGlobal(
+        'URL',
+        urlOverride ??
+          Object.assign(class {}, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }),
+      );
+      vi.stubGlobal(
+        'Worker',
+        class {
+          constructor() {
+            probe();
+            if (strict) throw new TypeError('requires TrustedScriptURL');
+          }
+          terminate() {}
+        },
+      );
+    };
+    const ttNotices = (onError: ReturnType<typeof vi.fn>) =>
+      onError.mock.calls.filter((c) => String((c[0] as Error).message).includes('Trusted Types'));
+    const ttOptions = (strict: boolean, canvas: unknown, onError = vi.fn(), probe = vi.fn()) => {
+      ttWin(strict, probe);
+      return domReplayOptions({ replay: { canvas: canvas as never }, onError });
+    };
+
+    it.each([
+      true,
+      { fps: 4 },
+      {},
+    ])('snapshot canvas %j is skipped with ONE notice; the DOM replay still registers', async (canvas) => {
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions(true, canvas, onError));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect(createCanvasRecordConfig).not.toHaveBeenCalled();
+      expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeUndefined();
+      const notices = ttNotices(onError);
+      expect(notices).toHaveLength(1);
+      expect(String((notices[0]?.[0] as Error).message)).toMatch(/canvas.*OFF/);
+    });
+
+    it.each([
+      undefined,
+      false,
+    ])('canvas %j never probes the page: no notice, no add-on', async (canvas) => {
+      const onError = vi.fn();
+      const probe = vi.fn();
+      await launchTracked('tok', ttOptions(true, canvas, onError, probe));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect(probe).not.toHaveBeenCalled();
+      expect(createCanvasRecordConfig).not.toHaveBeenCalled();
+      expect(ttNotices(onError)).toEqual([]);
+    });
+
+    it("fps 'all' builds no worker: canvas stays ON, no notice", async () => {
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions(true, { fps: 'all' }, onError));
+      await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({ fps: 'all' }));
+      await vi.waitFor(() => expect(registerReplay).toHaveBeenCalledTimes(1), REPLAY_LOADED);
+      expect((registerReplay.mock.calls[0]?.[2] as { canvas?: unknown }).canvas).toBeDefined();
+      expect(ttNotices(onError)).toEqual([]);
+    });
+
+    it('hands options.onError to the probe: a failing blob URL is reported (the data: fallback is then tried), canvas stays ON', async () => {
+      const onError = vi.fn();
+      const boom = new Error('no blob');
+      ttWin(false, vi.fn(), {
+        createObjectURL: () => {
+          throw boom;
+        },
+        revokeObjectURL: () => {},
+      });
+      await launchTracked('tok', domReplayOptions({ replay: { canvas: true }, onError }));
+      await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({}));
+      expect(onError).toHaveBeenCalledWith(boom);
+    });
+
+    it('a page whose Trusted Types accepts the string keeps snapshot canvas ON, no notice', async () => {
+      const onError = vi.fn();
+      await launchTracked('tok', ttOptions(false, true, onError));
+      await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({}));
+      expect(ttNotices(onError)).toEqual([]);
+    });
+  });
+
   it('enables canvas with default options when replay.canvas is `true`', async () => {
     await launchTracked('tok', domReplayOptions({ replay: { canvas: true } }));
     await vi.waitFor(() => expect(createCanvasRecordConfig).toHaveBeenCalledWith({}));
