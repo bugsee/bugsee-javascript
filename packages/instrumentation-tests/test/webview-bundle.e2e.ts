@@ -168,7 +168,13 @@ const GZIP_BUDGET = 96 * KB;
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
-const RAW_BUDGET = 276 * KB;
+// Raised again, on purpose, to 278 KiB raw (284,672 B) / gzip unchanged (96 KiB) under the owner's standing approval for the Web API
+// audit series (2026-12-21, #501): 282,365 B raw / 97,161 B gzip on main (after #499) to 283,480 B raw / 97,513 B gzip with the
+// bfcache restore + discarded-tab events (+1,115 / +352): the `pageshow` stage of the shared ApplicationTracker, the
+// `notRestoredReasons` allow-list sanitizer, and the guarded navigation-entry / `wasDiscarded` reads in the browser system-events
+// source, all of which the WebView launch bundles. 277 KiB would leave 168 B, so 278 KiB (1.1 KiB headroom) keeps a parallel
+// audit PR from tripping it; no structural fix exists (the code is the feature, not browser-only tooling).
+const RAW_BUDGET = 278 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));
