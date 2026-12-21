@@ -208,10 +208,18 @@ export function uiStateSourceFor(
   }
 }
 
-/** Pumps the source into `client.addBreadcrumb`. Gated by `captureBreadcrumbs`. */
+/**
+ * Pumps the source into `client.addBreadcrumb`, in two kinds because a provider names ONE controlling option:
+ *  - `state` (`ui.print`, `display.extended`): gated by `captureBreadcrumbs` (the client sink).
+ *  - `interaction` (`ui.pip`, `ui.fullscreen`): user-initiated and carrying element identity, so ALSO gated by
+ *    `captureInteractions`, like `ui.dialog` / `ui.popover` (`captureInteractions:false` = nothing about how the user interacts).
+ */
+export type UiStateKind = 'state' | 'interaction';
+const INTERACTION_CATEGORIES = new Set(['ui.pip', 'ui.fullscreen']);
 class UiStateProvider extends CaptureProviderBase {
-  readonly name = 'ui-state';
-  readonly controllingOption = BugseeOption.CaptureBreadcrumbs;
+  readonly name: string;
+  readonly controllingOption: string;
+  readonly #kind: UiStateKind;
   readonly #source: UiStateSource;
   readonly #sink: (breadcrumb: BreadcrumbInput) => void;
   readonly #blackout: BlackoutGate | undefined;
@@ -220,9 +228,14 @@ class UiStateProvider extends CaptureProviderBase {
   constructor(
     source: UiStateSource,
     sink: (breadcrumb: BreadcrumbInput) => void,
-    blackout?: BlackoutGate,
+    blackout: BlackoutGate | undefined,
+    kind: UiStateKind,
   ) {
     super();
+    this.#kind = kind;
+    this.name = kind === 'state' ? 'ui-state' : 'ui-state-interactions';
+    this.controllingOption =
+      kind === 'state' ? BugseeOption.CaptureBreadcrumbs : BugseeOption.CaptureInteractions;
     this.#source = source;
     this.#sink = sink;
     this.#blackout = blackout;
@@ -231,6 +244,7 @@ class UiStateProvider extends CaptureProviderBase {
   protected onStart(): void {
     this.#off = this.#source.on('breadcrumb', (crumb) => {
       // Blackout: these name the element the user was on, so they are visual capture like the `ui.*` crumbs
+      if (INTERACTION_CATEGORIES.has(crumb.category ?? '') !== (this.#kind === 'interaction')) return;
       if (this.#blackout?.isActive() !== true) this.#sink(crumb);
     });
   }
@@ -244,7 +258,8 @@ class UiStateProvider extends CaptureProviderBase {
 export function createUiStateProvider(
   source: UiStateSource,
   sink: (breadcrumb: BreadcrumbInput) => void,
-  blackout?: BlackoutGate,
+  blackout: BlackoutGate | undefined,
+  kind: UiStateKind,
 ): CaptureProvider {
-  return new UiStateProvider(source, sink, blackout);
+  return new UiStateProvider(source, sink, blackout, kind);
 }

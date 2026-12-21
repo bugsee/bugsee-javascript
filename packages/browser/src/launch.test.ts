@@ -1007,6 +1007,37 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).toContain('"view.id":"player"');
   });
 
+  it('with captureInteractions:false the element-bearing UI-state crumbs (pip, fullscreen) are dropped but print and display.extended stay', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    const win = fakeWindow();
+    const screenFake = fakeWindow();
+    const screen = Object.assign(screenFake.win, { isExtended: false });
+    Object.defineProperty(win.win, 'screen', { get: () => screen });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        captureInteractions: false,
+        document: doc.win as unknown as Document,
+        window: win.win as unknown as Window,
+      }),
+    );
+    const el = { tagName: 'VIDEO', id: 'player' };
+    win.emit('beforeprint', {});
+    doc.emit('enterpictureinpicture', { target: el });
+    (doc.win as unknown as { fullscreenElement: unknown }).fullscreenElement = el;
+    doc.emit('fullscreenchange', { target: el });
+    screen.isExtended = true;
+    screenFake.emit('change', {});
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => (e.data as { category: string }).category)).toEqual([
+      'ui.print',
+      'display.extended',
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('player');
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {

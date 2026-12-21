@@ -285,31 +285,55 @@ describe('uiStateSourceFor', () => {
 });
 
 describe('createUiStateProvider', () => {
-  it('pumps crumbs to the sink only while started, gated by captureBreadcrumbs', () => {
-    const { win, source } = setup();
+  const emitAll = (h: ReturnType<typeof setup>) => {
+    h.win.emit('beforeprint');
+    h.doc.emit('enterpictureinpicture', { target: video() });
+    h.doc.emit('fullscreenchange', { target: video() });
+    h.screen.isExtended = true;
+    h.screen.emit('change');
+  };
+
+  it('the state provider forwards only print and display.extended, gated by captureBreadcrumbs', () => {
+    const h = setup(false);
     const sink = vi.fn();
-    const provider = createUiStateProvider(source, sink);
+    const provider = createUiStateProvider(h.source, sink, undefined, 'state');
     expect(provider.controllingOption).toBe(BugseeOption.CaptureBreadcrumbs);
     expect(provider.name).toBe('ui-state');
     provider.start({} as OptionsContainer);
-    win.emit('beforeprint');
-    expect(sink).toHaveBeenCalledTimes(1);
-    expect(sink.mock.calls[0]?.[0]).toMatchObject({ category: 'ui.print' });
+    emitAll(h);
+    expect(sink.mock.calls.map((c) => c[0].category)).toEqual(['ui.print', 'display.extended']);
     provider.stop();
-    win.emit('afterprint');
-    expect(sink).toHaveBeenCalledTimes(1);
+    h.win.emit('afterprint');
+    expect(sink).toHaveBeenCalledTimes(2);
   });
 
-  it('drops crumbs during a blackout', () => {
-    const { win, source } = setup();
+  it('the interaction provider forwards only pip and fullscreen, gated by captureInteractions', () => {
+    const h = setup(false);
     const sink = vi.fn();
-    let active = true;
-    const provider = createUiStateProvider(source, sink, { isActive: () => active } as never);
+    const provider = createUiStateProvider(h.source, sink, undefined, 'interaction');
+    expect(provider.controllingOption).toBe(BugseeOption.CaptureInteractions);
+    expect(provider.name).toBe('ui-state-interactions');
     provider.start({} as OptionsContainer);
-    win.emit('beforeprint');
-    expect(sink).not.toHaveBeenCalled();
-    active = false;
-    win.emit('afterprint');
-    expect(sink).toHaveBeenCalledTimes(1);
+    emitAll(h);
+    expect(sink.mock.calls.map((c) => c[0].category)).toEqual(['ui.pip', 'ui.fullscreen']);
+    provider.stop();
+    h.doc.emit('leavepictureinpicture', { target: video() });
+    expect(sink).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops crumbs during a blackout (both kinds)', () => {
+    for (const kind of ['state', 'interaction'] as const) {
+      const h = setup(false);
+      const sink = vi.fn();
+      let active = true;
+      const provider = createUiStateProvider(h.source, sink, { isActive: () => active } as never, kind);
+      provider.start({} as OptionsContainer);
+      emitAll(h);
+      expect(sink).not.toHaveBeenCalled();
+      active = false;
+      h.win.emit('afterprint');
+      h.doc.emit('leavepictureinpicture', { target: video() });
+      expect(sink).toHaveBeenCalledTimes(1);
+    }
   });
 });
