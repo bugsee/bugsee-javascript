@@ -132,7 +132,12 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
     // The trace writer. A method named `emit` taking a `TraceName` first, like every producer, so the spec-drift scan sees it.
     const sink = {
       emit(name: TraceName, value: Record<string, unknown>): void {
-        if (env.isSuppressed?.(name) === true) return;
+        // A suppression that throws counts as suppressed: the name is the host's, so fail closed, and keep the other trace.
+        try {
+          if (env.isSuppressed?.(name) === true) return;
+        } catch {
+          return;
+        }
         entries.push(
           new CaptureDataEntryBase('traces.system', now, { timestamp: now, name, value }),
         );

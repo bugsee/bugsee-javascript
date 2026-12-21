@@ -146,6 +146,18 @@ describe('web_locks', () => {
     expect(exact[0]?.data.value).not.toHaveProperty('truncated');
   });
 
+  it('trailing SDK locks or nameless records after a full list do not set truncated', async () => {
+    const full = Array.from({ length: MAX_LOCKS_PER_LIST }, (_, i) => ({
+      name: `l${i}`,
+      mode: 'exclusive',
+    }));
+    for (const tail of [{ name: 'bugsee/x/1', mode: 'exclusive' }, { mode: 'exclusive' }]) {
+      const out = await run(lockNav([...full, tail], []));
+      expect(out[0]?.data.value).not.toHaveProperty('truncated');
+      expect((out[0]?.data.value.held as unknown[]).length).toBe(MAX_LOCKS_PER_LIST);
+    }
+  });
+
   it('SDK locks do not count toward the cap', async () => {
     const own = Array.from({ length: 30 }, (_, i) => ({
       name: `bugsee/x/${i}`,
@@ -316,6 +328,22 @@ describe('suppression (hostOwnedTraces)', () => {
     expect(await names([TraceName.USER_ACTIVATION])).toEqual([TraceName.WEB_LOCKS]);
     expect(await names([TraceName.WEB_LOCKS])).toEqual([TraceName.USER_ACTIVATION]);
     expect(await names([TraceName.WEB_LOCKS, TraceName.USER_ACTIVATION])).toEqual([]);
+  });
+});
+
+describe('suppression that throws', () => {
+  it('drops the affected trace as suppressed and still never rejects', async () => {
+    const out = await createWebStateSnapshotSource({
+      navigator: {
+        ...lockNav([{ name: 'a' }], []),
+        userActivation: { hasBeenActive: true, isActive: true },
+      },
+      isSuppressed: (n) => {
+        if (n === TraceName.WEB_LOCKS) throw new Error('boom');
+        return false;
+      },
+    })(NOW);
+    expect(out.map((e) => (e.data as Raw).name)).toEqual([TraceName.USER_ACTIVATION]);
   });
 });
 
