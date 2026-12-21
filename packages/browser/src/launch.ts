@@ -131,6 +131,7 @@ import {
 } from './environment-extras';
 import { boundMatchMedia, hostRead } from './host-global';
 import { bindInputBlackout, createBrowserInputSource } from './input-source';
+import { createLateRejections } from './late-rejections';
 import { createNavigationApiProvider, navigationApiSourceFor } from './navigation-api-source';
 import { nextTask } from './next-task';
 import { installPageHideFlush } from './page-lifecycle';
@@ -1887,9 +1888,15 @@ async function buildLaunch(
           ? respectingNetworkFilter(network.interceptor)
           : undefined,
         // A rejection the page handles only after it was reported (`rejectionhandled`): a breadcrumb on what follows.
-        (crumb) => {
-          client.addBreadcrumb(crumb);
-        },
+        (lateWin, lateEarly) =>
+          createLateRejections(
+            lateWin,
+            lateEarly,
+            (crumb) => {
+              client.addBreadcrumb(crumb);
+            },
+            () => Date.now(),
+          ),
       ),
     );
     // fetch/xhr server errors (5xx) → `error` reports (mechanism http-error). Off unless `detectHttpErrors`.

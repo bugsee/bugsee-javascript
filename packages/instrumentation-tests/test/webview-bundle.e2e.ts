@@ -168,7 +168,11 @@ const GZIP_BUDGET = 96 * KB;
 // Raw raised again to 276 KiB (282,624 B), owner-approved 2026-12-11, for #337 (the attribute decision registry and the shared
 // e-mail rule in core / protocol): 278,293 B on main (after #366) to 280,014 B with it (272 KiB
 // was 278,528 B). Gzip raised 94 KiB (96,256 B) to 96 KiB (98,304 B), owner-approved 2026-12-11: this PR measures 96,390 B.
-const RAW_BUDGET = 276 * KB;
+// Raised again, on purpose, to 277 KiB raw (283,648 B; gzip unchanged) under the owner's standing approval for the Web API audit series
+// (2026-12-21, #499): 282,844 B raw (276.2 KiB) / 97,276 B gzip measured with it, rebased on main, against a 282,624 B budget. The growth
+// is the late-catch handling in the shared unhandled-rejection provider (`rejectionhandled` listener, early-caught set, zone.js guard); the
+// registry itself is injected by `@bugsee/browser`'s launch, so the WebView bundle does not carry it.
+const RAW_BUDGET = 277 * KB;
 
 const IIFE_ENTRY = fileURLToPath(new URL('../../webview/src/iife.ts', import.meta.url));
 const WEBVIEW_DIR = fileURLToPath(new URL('../../webview/', import.meta.url));

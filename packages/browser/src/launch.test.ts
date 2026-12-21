@@ -3409,13 +3409,18 @@ describe('launch', () => {
     );
     expect(w.count('rejectionhandled')).toBe(1);
     const promise = Promise.resolve();
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(5_000);
     w.emit('unhandledrejection', { promise, reason: new Error('late one') });
+    now.mockReturnValue(5_250);
     w.emit('rejectionhandled', { promise });
+    now.mockRestore();
     const crumbs = await drain(store, 'breadcrumbs');
     expect(crumbs?.map((e) => e.data)).toStrictEqual([
       expect.objectContaining({
         category: 'unhandledrejection.handled',
         message: 'A rejection that had been flagged unhandled was handled late',
+        data: { delayMs: 250 },
       }),
     ]);
   });
