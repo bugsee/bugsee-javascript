@@ -92,7 +92,12 @@ export class ApplicationTracker extends InterceptorBase<ApplicationEvents> {
       for (const type of ['freeze', 'resume'] as const) {
         this.#listen(doc, type, () => this.#guard(() => this.emit(type, undefined)));
       }
-      // LAST: a window that refuses only `pageshow` (an optional signal) must not cost the document signals above.
+    } catch (error) {
+      this.#onError(error);
+    }
+    // Its OWN guard, and LAST: neither a window that refuses `pageshow` nor a document that refuses `freeze`/`resume`
+    // (both optional signals) may cost the other, or the pagehide / visibility signals above.
+    try {
       this.#listen(win, 'pageshow', (e) =>
         this.#guard(() =>
           this.emit('pageshow', { persisted: (e as { persisted?: boolean }).persisted === true }),

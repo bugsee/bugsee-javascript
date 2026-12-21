@@ -115,6 +115,22 @@ describe('ApplicationTracker', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
+  it('a document that refuses freeze/resume still delivers pageshow', () => {
+    const { win, doc } = mkEnv();
+    const realAdd = doc.addEventListener;
+    doc.addEventListener = (type: string, f: (e: unknown) => void) => {
+      if (type === 'freeze' || type === 'resume') throw new Error('newer types refused');
+      realAdd(type, f);
+    };
+    const onError = vi.fn();
+    const t = new ApplicationTracker({ window: win, document: doc }, onError);
+    const seen: boolean[] = [];
+    t.on('pageshow', ({ persisted }) => seen.push(persisted));
+    win.fire('pageshow', { persisted: true });
+    expect(seen).toEqual([true]);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it('a document that refuses only freeze/resume still delivers visibility', () => {
     const { win, doc } = mkEnv();
     const realAdd = doc.addEventListener;
