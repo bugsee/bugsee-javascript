@@ -81,6 +81,8 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
     const result = fn();
     if (before !== this.#hasListeners()) {
       this.onActiveChange(!before);
+    } else {
+      this.onListenerSetMutated();
     }
     this.onListenersChanged();
     return result;
@@ -90,6 +92,18 @@ export class MultiKeyEmitterBase<M> implements MultiKeyEmitter<M> {
   protected listenerCount(name: keyof M): number {
     return (this.#channels.get(name)?.size ?? 0) + this.#anyListeners.size;
   }
+
+  /** Report an error through the `onListenerError` seam (a no-op without one); never throws. */
+  protected reportError(err: unknown): void {
+    try {
+      this.#onListenerError?.(err);
+    } catch {
+      // the seam must not throw; if it does it must not break the caller either
+    }
+  }
+
+  /** Internal base hook fired after every mutation that did NOT cross the 0↔≥1 boundary, before {@link onListenersChanged} (which subclasses override freely). */
+  protected onListenerSetMutated(): void {}
 
   /**
    * Fired after EVERY listener-set mutation (even one that changed nothing), once any {@link onActiveChange} has run.

@@ -67,12 +67,35 @@ export abstract class InterceptorBase<StageMap>
     if (next === this.#active) {
       return;
     }
-    this.#active = next;
     if (next) {
-      this.onActivate();
+      this.#activate();
     } else {
+      this.#active = false;
       this.onDeactivate();
     }
+  }
+
+  // A throwing onActivate must not leave the interceptor wedged "active" with a half-installed hook: undo whatever it
+  // installed (onDeactivate, best effort), stay inactive and report through the error seam. The next listener mutation
+  // or start() retries (a failure is reported once per attempt; attempts only happen on a subscribe/start, so it is bounded).
+  #activate(): void {
+    this.#active = true;
+    try {
+      this.onActivate();
+    } catch (err) {
+      this.#active = false;
+      this.reportError(err);
+      try {
+        this.onDeactivate();
+      } catch (rollbackErr) {
+        this.reportError(rollbackErr);
+      }
+    }
+  }
+
+  protected override onListenerSetMutated(): void {
+    // A no-op unless something still wants it active (started or subscribed) while it is not: then it retries.
+    this.#updateActive();
   }
 
   /** Subclasses install the runtime hook here and wire it to fire `this.emit(stage, payload)`. */

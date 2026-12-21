@@ -144,3 +144,127 @@ describe('InterceptorBase — subscriber-presence activation', () => {
     expect(ic.deactivations).toBe(0); // one subscriber remains
   });
 });
+
+describe('InterceptorBase — a failed activation is rolled back and retried', () => {
+  // Models a window whose second addEventListener throws: the first listener is already installed when it does.
+  class Flaky extends InterceptorBase<Stages> {
+    readonly name = 'flaky';
+    installed: string[] = [];
+    failures = 0;
+    attempts = 0;
+    teardownThrows = false;
+    protected onActivate(): void {
+      this.attempts += 1;
+      this.installed.push('a');
+      if (this.failures > 0) {
+        this.failures -= 1;
+        throw new Error('second addEventListener failed');
+      }
+      this.installed.push('b');
+    }
+    protected override onDeactivate(): void {
+      this.installed = [];
+      if (this.teardownThrows) throw new Error('teardown failed');
+    }
+  }
+
+  it('undoes the partial install, reports through the error seam, and does not throw at the subscriber', () => {
+    const errors: unknown[] = [];
+    const ic = new Flaky((e) => errors.push(e));
+    ic.failures = 1;
+    expect(() => ic.on('tick', () => {})).not.toThrow();
+    expect(ic.installed).toEqual([]); // the 'a' that had been installed was rolled back
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toBe('second addEventListener failed');
+  });
+
+  it('retries on the next subscriber and then stays active (no re-activation afterwards)', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    ic.on('tick', () => {});
+    expect(ic.attempts).toBe(1);
+    const off2 = ic.on('tick', () => {});
+    expect(ic.attempts).toBe(2);
+    expect(ic.installed).toEqual(['a', 'b']);
+    ic.on('tick', () => {});
+    expect(ic.attempts).toBe(2);
+    off2();
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('reports once per failed attempt, and keeps retrying while it keeps failing', () => {
+    const errors: unknown[] = [];
+    const ic = new Flaky((e) => errors.push(e));
+    ic.failures = 2;
+    ic.on('tick', () => {});
+    ic.on('tick', () => {});
+    expect(errors).toHaveLength(2);
+    ic.on('tick', () => {});
+    expect(errors).toHaveLength(2);
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('leaks no listeners when the last subscriber leaves after a failure, and a later subscriber activates', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    const off = ic.on('tick', () => {});
+    off();
+    expect(ic.installed).toEqual([]);
+    expect(ic.attempts).toBe(1); // leaving does not attempt anything
+    ic.on('tick', () => {});
+    expect(ic.attempts).toBe(2);
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('retries a failed explicit start() on the next start() and is not wedged active', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    expect(() => ic.start()).not.toThrow();
+    expect(ic.installed).toEqual([]);
+    ic.start();
+    expect(ic.installed).toEqual(['a', 'b']);
+    expect(ic.attempts).toBe(2);
+  });
+
+  it('retries a failed explicit start() when a subscriber arrives', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    ic.start();
+    ic.on('tick', () => {});
+    expect(ic.attempts).toBe(2);
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('does not retry after stop() once nothing wants it active', () => {
+    const ic = new Flaky();
+    ic.failures = 1;
+    ic.start();
+    ic.stop();
+    ic.on('tick', () => {});
+    expect(ic.attempts).toBe(2); // only start() and the subscriber; stop() attempted nothing
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('reports a throwing rollback too, and still ends inactive and retryable', () => {
+    const errors: string[] = [];
+    const ic = new Flaky((e) => errors.push((e as Error).message));
+    ic.failures = 1;
+    ic.teardownThrows = true;
+    ic.on('tick', () => {});
+    expect(errors).toEqual(['second addEventListener failed', 'teardown failed']);
+    ic.teardownThrows = false;
+    ic.on('tick', () => {});
+    expect(ic.installed).toEqual(['a', 'b']);
+  });
+
+  it('works without an error seam, and a throwing seam does not escape', () => {
+    const a = new Flaky();
+    a.failures = 1;
+    expect(() => a.on('tick', () => {})).not.toThrow();
+    const b = new Flaky(() => {
+      throw new Error('seam');
+    });
+    b.failures = 1;
+    expect(() => b.on('tick', () => {})).not.toThrow();
+  });
+});
