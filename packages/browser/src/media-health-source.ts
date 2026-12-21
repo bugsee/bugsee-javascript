@@ -204,7 +204,9 @@ class MediaHealthSourceImpl extends InterceptorBase<{ breadcrumb: BreadcrumbInpu
   #hasMaskedChild(el: MediaLike): boolean {
     const children = hostRead(() => el.querySelectorAll?.('source'));
     if (children == null) return false;
-    for (let i = 0; i < children.length && i < MAX_CHILD_SCAN; i++) {
+    // More children than are scanned cannot be shown unmasked: fail closed, like `isMaskedTarget`.
+    if (children.length > MAX_CHILD_SCAN) return true;
+    for (let i = 0; i < children.length; i++) {
       if (isMaskedTarget(children[i])) return true;
     }
     return false;

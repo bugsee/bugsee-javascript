@@ -173,17 +173,19 @@ describe('media health source', () => {
         }).el,
       ),
     );
-    // only the first 16 children are looked at
+    // more children than the scan covers: fail closed
     doc.emit(
       'waiting',
-      ev(withChildren([...Array.from({ length: 16 }, () => child(false)), child(true)])),
+      ev(withChildren([...Array.from({ length: 16 }, () => child(false)), child(false)])),
     );
     const srcs = crumbs.map((c) => (c.data as { src?: string }).src);
     expect(srcs[0]).toBeUndefined();
     expect(srcs[1]).toContain('cdn.example.com');
     expect(srcs[2]).toContain('cdn.example.com');
     expect(srcs[3]).toContain('cdn.example.com');
-    expect(srcs[4]).toContain('cdn.example.com');
+    expect(srcs[4]).toBeUndefined();
+    doc.emit('waiting', ev(withChildren(Array.from({ length: 16 }, () => child(false)))));
+    expect((crumbs[5]?.data as { src?: string }).src).toContain('cdn.example.com'); // exactly the scan size is still scanned
   });
 
   it('works in an XHTML document, whose tag names are lower-case', () => {
@@ -824,6 +826,41 @@ describe('media health source', () => {
       quality.totalVideoFrames = 300;
       scheduler.fire();
       expect(crumbs).toHaveLength(3);
+    });
+
+    it('skips the next interval after EACH rebaseline, including a begin and an end within one interval', () => {
+      const doc = fakeDoc();
+      const scheduler = fakeScheduler();
+      const source = createMediaHealthSource({ document: doc, scheduler }) as ReturnType<
+        typeof createMediaHealthSource
+      > & { rebaseline(): void };
+      const crumbs: BreadcrumbInput[] = [];
+      source.on('breadcrumb', (c) => crumbs.push(c));
+      const { el, quality } = video();
+      doc.emit('playing', ev(el));
+      let dropped = 0;
+      let total = 0;
+      const burst = () => {
+        dropped += 50;
+        total += 100;
+        quality.droppedVideoFrames = dropped;
+        quality.totalVideoFrames = total;
+        scheduler.fire();
+      };
+      source.rebaseline(); // a blackout begins
+      burst();
+      expect(crumbs).toHaveLength(0);
+      source.rebaseline(); // and ends, in a later interval
+      burst();
+      expect(crumbs).toHaveLength(0);
+      burst(); // no transition: reported
+      expect(crumbs).toHaveLength(1);
+      source.rebaseline(); // begin and end inside one interval
+      source.rebaseline();
+      burst();
+      expect(crumbs).toHaveLength(1);
+      burst();
+      expect(crumbs).toHaveLength(2);
     });
 
     it('reports exactly the minimum burst and not one frame less', () => {
