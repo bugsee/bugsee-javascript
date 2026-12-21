@@ -2,8 +2,8 @@
   "source": {
     "repo": "bugsee/specs",
     "path": "sdk/reporting/platforms/javascript.md",
-    "commit": "359015abd23e70f97b170e45a8cc5ac3d31adf06",
-    "committed": "2026-12-21T15:08:00+05:00"
+    "commit": "27d8e1dd3750a0b8eeb9ab358e3b68cefd59ab8b",
+    "committed": "2026-12-21T15:08:04+05:00"
   },
   "traces": [
     {
@@ -649,6 +649,30 @@
         "count",
         "maxPauseMs",
         "pauseMs"
+      ]
+    },
+    {
+      "name": "graphics_context_lost",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "params": [
+        "api",
+        "statusMessage?",
+        "target?"
+      ]
+    },
+    {
+      "name": "graphics_context_restored",
+      "families": [
+        "browser"
+      ],
+      "pending": [],
+      "params": [
+        "api",
+        "statusMessage?",
+        "target?"
       ]
     },
     {
