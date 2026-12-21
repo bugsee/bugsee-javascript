@@ -94,8 +94,26 @@ const withExisting = (res: ServerResponseLike, name: string, value: string): str
 /** Set the return headers through node's progressive-header API (`setHeader`), keeping an app list header. */
 const setProgressive = (res: ServerResponseLike, headers: Record<string, string>): void => {
   for (const [name, value] of ObjectEntries(headers)) {
-    res.setHeader(name, LIST_RESPONSE_HEADERS.has(name) ? withExisting(res, name, value) : value);
+    if (LIST_RESPONSE_HEADERS.has(name)) {
+      res.setHeader(name, withExisting(res, name, value));
+    } else if (res.getHeader?.(name) === undefined) {
+      // a singleton (`traceresponse`) the app already set (e.g. forwarded from upstream) stays the app's
+      res.setHeader(name, value);
+    }
   }
+};
+
+/** The lower-cased header names inside a `writeHead` headers argument (object, flat array or array of pairs). */
+const namesInHeadersArg = (given: object): Set<string> => {
+  if (!ArrayIsArray(given)) {
+    return new Set(ObjectKeys(given).map((key) => key.toLowerCase()));
+  }
+  const pairs = given.length > 0 && ArrayIsArray(given[0]);
+  return new Set(
+    pairs
+      ? given.map((pair) => String((pair as unknown[])[0]).toLowerCase())
+      : given.filter((_, i) => i % 2 === 0).map((name) => String(name).toLowerCase()),
+  );
 };
 
 const asObject = (v: unknown): object | undefined =>
@@ -120,11 +138,7 @@ const foldIntoHeadersArg = (
   if (ArrayIsArray(given)) {
     const copy: unknown[] = [...given];
     const pairs = given.length > 0 && ArrayIsArray(given[0]);
-    const present = new Set(
-      pairs
-        ? given.map((pair) => String((pair as unknown[])[0]).toLowerCase())
-        : given.filter((_, i) => i % 2 === 0).map((n) => String(n).toLowerCase()),
-    );
+    const present = namesInHeadersArg(given);
     for (const [name, value] of ObjectEntries(headers)) {
       if (present.has(name.toLowerCase()) && !LIST_RESPONSE_HEADERS.has(name)) {
         continue;
@@ -178,10 +192,22 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: ServerResponseLike): v
             const index =
               asObject(args[1]) !== undefined ? 1 : asObject(args[2]) !== undefined ? 2 : -1;
             const progressive = (res.getHeaderNames?.().length ?? 0) > 0;
-            if (index === -1 || progressive) {
+            if (index === -1) {
               setProgressive(res, headers);
-            } else {
+            } else if (!progressive) {
               finalArgs = foldIntoHeadersArg(args, index, headers);
+            } else {
+              // The app set progressive headers AND passes a headers argument: node applies that argument with
+              // `setHeader`, replacing same-named entries. A header the argument names is folded INTO it (so
+              // an app list entry is kept next to ours); the rest go through `setHeader`.
+              const named = namesInHeadersArg(args[index] as object);
+              const inArg: Record<string, string> = {};
+              const rest: Record<string, string> = {};
+              for (const [name, value] of ObjectEntries(headers)) {
+                (named.has(name.toLowerCase()) ? inArg : rest)[name] = value;
+              }
+              setProgressive(res, rest);
+              finalArgs = foldIntoHeadersArg(args, index, inArg);
             }
           }
         } catch {

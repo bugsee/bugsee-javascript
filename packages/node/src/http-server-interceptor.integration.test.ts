@@ -384,6 +384,27 @@ describe('http-server-interceptor (real node:http)', () => {
         sock.on('error', reject);
       });
 
+    it('an app traceresponse set with setHeader (e.g. forwarded from upstream) is kept', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('traceresponse', 'APP-UPSTREAM');
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers.traceresponse).toBe('APP-UPSTREAM');
+    });
+
+    it('setHeader + a writeHead argument that names Server-Timing: both entries reach the client', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('X-Powered-By', 'Express');
+        res.writeHead(200, { 'Server-Timing': 'app;dur=2' });
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`app;dur=2, traceparent;desc="${CTX}"`);
+      expect(headers['x-powered-by']).toBe('Express');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
     it('writeHead with a flat array keeps EVERY repeated header (Set-Cookie) and adds ours', async () => {
       const port = await serve((_req, res) => {
         res.writeHead(200, ['Set-Cookie', 'a=1', 'Set-Cookie', 'b=2', 'x-app', 'y']);

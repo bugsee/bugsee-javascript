@@ -318,8 +318,8 @@ describe('createHttpServerInterceptor', () => {
     );
     expect(written['Timing-Allow-Origin']).toEqual(['https://b.test', 'https://a.test']);
     expect(written['Access-Control-Expose-Headers']).toEqual(['x-app', 'traceresponse']);
-    // the singleton is SET (not appended): an array here would be a malformed duplicate
-    expect(written.traceresponse).toBe(`00-${txn.getTraceId()}-${txn.getSpanId()}-01`);
+    // the singleton the app already set is kept (never replaced, never turned into a duplicate list)
+    expect(written).not.toHaveProperty('traceresponse');
   });
 
   describe('writeHead wrapping (fake response with a writeHead)', () => {
@@ -406,6 +406,36 @@ describe('createHttpServerInterceptor', () => {
       expect(mine).toEqual(['x-a', '1']);
       expect((seen[0]?.[1] as unknown[]).length).toBeGreaterThan(2);
       expect(seen[1]).toEqual([200, ['x-a', '1']]);
+    });
+
+    it('progressive headers set AND a headers argument naming Server-Timing: ours is folded into the argument, the rest via setHeader', () => {
+      const { seen, res, ctx } = run(
+        (r) => {
+          r.getHeaderNames = () => ['x-powered-by'];
+        },
+        (r) => {
+          r.writeHead?.(200, { 'Server-Timing': 'app;dur=2' });
+        },
+      );
+      expect(seen[0]).toEqual([
+        200,
+        { 'Server-Timing': ['app;dur=2', `traceparent;desc="${ctx}"`] },
+      ]);
+      expect(res.headers.traceresponse).toBe(ctx);
+      expect(res.headers['Server-Timing']).toBeUndefined();
+    });
+
+    it('an app traceresponse already set progressively is kept (singleton)', () => {
+      const { res } = run(
+        (r) => {
+          r.getHeader = (n) => (n === 'traceresponse' ? 'app-upstream' : undefined);
+        },
+        (r) => {
+          r.writeHead?.(200);
+        },
+      );
+      expect(res.headers.traceresponse).toBeUndefined();
+      expect(res.headers['Server-Timing']).toMatch(/^traceparent/);
     });
 
     it("a throwing getHeaderNames never breaks writeHead: the original runs with the app's own arguments", () => {
