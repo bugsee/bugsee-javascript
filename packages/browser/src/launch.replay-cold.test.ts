@@ -833,7 +833,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
     try {
       pendingGate();
       const { client, puts } = await boot({ replay: false, captureViewHierarchy: false });
-      // only the always-on web-state source (it self-skips without navigator.locks): no replay source, so no wait
+      // only the always-on web-state source (each of its parts self-skips without its API): no replay source, so no wait
       expect(created.at(-1)?.reportSnapshots).toHaveLength(1);
       const before = vi.getTimerCount();
       await client.logException(new Error('plain'));
@@ -851,7 +851,7 @@ describe('browser launch — a report built before the lazy replay chunk arrived
       document: undefined,
       captureViewHierarchy: false,
     } as Partial<BugseeLaunchOptions>);
-    // only the always-on web-state source (it self-skips without navigator.locks): no replay source, so no wait
+    // only the always-on web-state source (each of its parts self-skips without its API): no replay source, so no wait
     expect(created.at(-1)?.reportSnapshots).toHaveLength(1);
     await client.logException(new Error('plain'));
     expect(puts).toHaveLength(1);

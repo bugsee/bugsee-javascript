@@ -105,6 +105,21 @@ describe('web_locks', () => {
     expect(held[1]).not.toHaveProperty('client_id');
   });
 
+  it('scrubs before clipping: a credential straddling the cut is still redacted, and the result stays within the cap', async () => {
+    const out = await run(
+      lockNav(
+        [
+          { name: `https://admin:${'S3CRETpw'.repeat(20)}@db/x`, mode: 'exclusive' },
+          { name: `${'a'.repeat(120)}?token=A&token=B&token=C&token=D`, mode: 'exclusive' },
+        ],
+        [],
+      ),
+    );
+    const held = out[0]?.data.value.held as Array<{ name: string }>;
+    expect(held[0]?.name).not.toContain('S3CRET');
+    for (const h of held) expect(h.name.length).toBeLessThanOrEqual(MAX_LOCK_NAME_LENGTH);
+  });
+
   it('caps each list and flags truncation only when something was cut', async () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({ name: `l${i}`, mode: 'exclusive' }));
@@ -175,6 +190,31 @@ describe('web_locks', () => {
     expect(await run({ locks: { query: async () => undefined } })).toEqual([]);
     expect(await run({ locks: {} })).toEqual([]);
     expect(await run({})).toEqual([]);
+  });
+
+  it('survives a throwing locks getter and a synchronously throwing query, keeping user_activation', async () => {
+    const hostile = {
+      get locks(): never {
+        throw new Error('hostile');
+      },
+      userActivation: { hasBeenActive: false, isActive: false },
+    } as WebStateNavigator;
+    expect((await run(hostile)).map((e) => e.data.name)).toEqual([TraceName.USER_ACTIVATION]);
+    expect(
+      await run({
+        locks: {
+          query: () => {
+            throw new Error('sync');
+          },
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it('treats a null navigator, null query answer and null userActivation as absent', async () => {
+    expect(await run(null as unknown as WebStateNavigator)).toEqual([]);
+    expect(await run({ locks: { query: async () => null as never } })).toEqual([]);
+    expect(await run({ userActivation: null as never })).toEqual([]);
   });
 
   it('calls query with the lock manager as this', async () => {

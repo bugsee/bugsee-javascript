@@ -46,7 +46,7 @@ function readNavigator(): WebStateNavigator | undefined {
   }
 }
 
-/** The application's locks of one list, the SDK's own left out; `dropped` counts what the cap or a malformed record cut. */
+/** The application's locks of one list, the SDK's own left out; `truncated` says the cap cut some. */
 function shape(list: unknown): { items: LockEntry[]; truncated: boolean } {
   const items: LockEntry[] = [];
   let truncated = false;
@@ -62,7 +62,8 @@ function shape(list: unknown): { items: LockEntry[]; truncated: boolean } {
       break;
     }
     const item: LockEntry = {
-      name: sanitizeErrorMessage(raw.name.slice(0, MAX_LOCK_NAME_LENGTH)),
+      // scrub FIRST (a credential split by the cut would escape the scrubber), then clip the scrubbed text
+      name: sanitizeErrorMessage(raw.name).slice(0, MAX_LOCK_NAME_LENGTH),
       mode: raw.mode === 'shared' ? 'shared' : 'exclusive',
     };
     if (typeof raw.clientId === 'string') {
@@ -78,12 +79,12 @@ async function queryLocks(
   nav: WebStateNavigator,
   timeoutMs: number,
 ): Promise<{ held: LockEntry[]; pending: LockEntry[]; truncated: boolean } | undefined> {
-  const query = nav.locks?.query;
-  if (typeof query !== 'function') {
-    return undefined;
-  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const query = nav.locks?.query;
+    if (typeof query !== 'function') {
+      return undefined;
+    }
     const snapshot = await Promise.race([
       query.call(nav.locks),
       new Promise<undefined>((resolve) => {

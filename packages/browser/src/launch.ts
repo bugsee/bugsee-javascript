@@ -162,7 +162,7 @@ import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
 import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
 import { createViewtreeSnapshotSource } from './viewtree';
-import { createWebStateSnapshotSource } from './web-state-snapshot';
+import { createWebStateSnapshotSource, type WebStateNavigator } from './web-state-snapshot';
 
 // @bugsee/browser launch() — the browser composition root, the fetch/DOM analog of node's
 // launch(). It assembles the runtime-agnostic kernel (createClient) with the browser's platform pieces
@@ -1426,11 +1426,18 @@ async function buildLaunch(
         return base === -1 ? [] : entries.slice(base);
       }
     : undefined;
+  const pageNavigator = (() => {
+    try {
+      return (win as { navigator?: WebStateNavigator } | undefined)?.navigator;
+    } catch {
+      return undefined; // a sandboxed/hostile window: the source then reads nothing of its own either
+    }
+  })();
   const reportSources: ReportSnapshotSource[] = [
     ...(replaySource !== undefined ? [replaySource] : []),
     ...(reportSnapshots ?? []),
     // Report-time `web_locks` + `user_activation` (each self-skips where its API is absent). Last: it awaits.
-    createWebStateSnapshotSource(),
+    createWebStateSnapshotSource(pageNavigator !== undefined ? { navigator: pageNavigator } : {}),
   ];
 
   // Async origin capture: wrap the page window's promise-returning platform methods BEFORE the application's first call, so a
