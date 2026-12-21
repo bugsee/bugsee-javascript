@@ -126,7 +126,7 @@ describe('ui state source', () => {
   it('omits descriptor keys the target does not carry', () => {
     const { doc, seen } = setup();
     doc.emit('enterpictureinpicture', { target: null });
-    expect(seen[0]?.data).toEqual({ state: 'enter' });
+    expect(seen[0]?.data).toStrictEqual({ state: 'enter' });
   });
 
   it('ignores untrusted (script-dispatched) events', () => {
@@ -253,6 +253,18 @@ describe('uiStateSourceFor', () => {
     a?.on('breadcrumb', () => {});
     expect(screen.count('change')).toBe(1);
     expect(uiStateSourceFor(win, undefined, carrier)).toBe(a);
+  });
+
+  it('does not listen to a screen that cannot take listeners', () => {
+    const win = fakeTarget();
+    const source = uiStateSourceFor(
+      Object.assign(win, { screen: { isExtended: true } }),
+      undefined,
+      {},
+    );
+    expect(source).toBeDefined();
+    expect(() => source?.on('breadcrumb', () => {})).not.toThrow();
+    expect(win.count('beforeprint')).toBe(1);
   });
 
   it('builds from a window that offers only a listenable screen', () => {
