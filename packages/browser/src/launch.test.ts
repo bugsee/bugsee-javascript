@@ -1342,6 +1342,34 @@ describe('launch', () => {
     }
   });
 
+  it('hostOwnedTraces drops user_activation from the report, and only that', async () => {
+    vi.stubGlobal('navigator', {
+      userActivation: { hasBeenActive: true, isActive: true },
+      locks: { query: async () => ({ held: [{ name: 'app', mode: 'exclusive' }], pending: [] }) },
+    });
+    try {
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          hostOwnedTraces: ['user_activation'],
+        }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const names = (
+        JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{ name: string }>
+      ).map((t) => t.name);
+      expect(names).not.toContain('user_activation');
+      expect(names).toContain('web_locks');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('captureSystemTraces: false leaves web_locks and user_activation out of the report', async () => {
     vi.stubGlobal('navigator', { userActivation: { hasBeenActive: true, isActive: true } });
     try {

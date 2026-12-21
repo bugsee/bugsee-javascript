@@ -102,7 +102,8 @@ function redactUserinfo(url: string): string {
 export function sanitizeErrorMessage(message: string, options?: ShapeRedactionOptions): string {
   const scrubbed = message.replace(/\S+/g, (token) => {
     // a fragment alone (`/cb#code=S`, `(/cb#code=S)`, `#code=S`: the implicit-flow callback) is an address too
-    if (token.includes('://') || token.includes('?')) {
+    // a protocol-relative address (`//user:pw@host/x`) carries the same credentials as one with a scheme
+    if (token.includes('://') || token.includes('?') || token.startsWith('//')) {
       return sanitizeUrl(token, options);
     }
     // a fragment-only or matrix-only address (`/cb#code=S`, `(/cb;code=S;key=S/x)`, `x=/cb;code=S`) is read as one, and a form-shaped token is

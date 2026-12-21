@@ -77,6 +77,11 @@ describe('web_locks', () => {
     expect(await run(lockNav(undefined, undefined))).toEqual([]);
   });
 
+  it('redacts a protocol-relative address used as a lock name', async () => {
+    const out = await run(lockNav([{ name: '//u:pw@h.example/x', mode: 'exclusive' }], []));
+    expect(JSON.stringify(out[0]?.data.value)).not.toContain('pw');
+  });
+
   it('treats lock names as app data: scrubs URL secrets, clips length, defaults an unknown mode, clips client ids', async () => {
     const out = await run(
       lockNav(
@@ -287,6 +292,27 @@ describe('user_activation', () => {
       userActivation: { hasBeenActive: true, isActive: true },
     });
     expect(out.map((e) => e.data.name)).toEqual([TraceName.USER_ACTIVATION, TraceName.WEB_LOCKS]);
+  });
+});
+
+describe('suppression (hostOwnedTraces)', () => {
+  const nav: WebStateNavigator = {
+    ...lockNav([{ name: 'a' }], []),
+    userActivation: { hasBeenActive: true, isActive: true },
+  };
+  const names = async (suppressed: string[]) =>
+    (
+      await createWebStateSnapshotSource({
+        navigator: nav,
+        isSuppressed: (n) => suppressed.includes(n),
+      })(NOW)
+    ).map((e) => (e.data as Raw).name);
+
+  it('drops exactly the suppressed names, checked live on every report', async () => {
+    expect(await names([])).toEqual([TraceName.USER_ACTIVATION, TraceName.WEB_LOCKS]);
+    expect(await names([TraceName.USER_ACTIVATION])).toEqual([TraceName.WEB_LOCKS]);
+    expect(await names([TraceName.WEB_LOCKS])).toEqual([TraceName.USER_ACTIVATION]);
+    expect(await names([TraceName.WEB_LOCKS, TraceName.USER_ACTIVATION])).toEqual([]);
   });
 });
 

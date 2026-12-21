@@ -264,6 +264,13 @@ describe('sanitizeUrl — robustness', () => {
 // alone still shipped the secret, one field over; the e2e caught this after the URL fix was already in.
 // Android carries the same defense (`NetworkDataSanitizer.sanitizeErrorMessage`).
 describe('sanitizeErrorMessage', () => {
+  it('redacts credentials and secret params of a protocol-relative address', () => {
+    expect(sanitizeErrorMessage('//u:pw@h.example/x')).not.toContain('pw');
+    expect(sanitizeErrorMessage('failed at //u:pw@h.example/x now')).not.toContain('pw');
+    expect(sanitizeErrorMessage('//h.example/x?token=abc')).not.toContain('abc');
+    expect(sanitizeErrorMessage('// a comment')).toBe('// a comment');
+  });
+
   it('redacts a credentialed URL embedded in free text', () => {
     expect(
       sanitizeErrorMessage(

@@ -1426,6 +1426,8 @@ async function buildLaunch(
         return base === -1 ? [] : entries.slice(base);
       }
     : undefined;
+  // Late-bound: the host-owned suppression is resolved further down, but a report only runs after launch.
+  let webStateSuppression: TraceSuppression | undefined;
   const pageNavigator = (() => {
     try {
       return (win as { navigator?: WebStateNavigator } | undefined)?.navigator;
@@ -1439,7 +1441,12 @@ async function buildLaunch(
     // Report-time `web_locks` + `user_activation` (system traces: off with `captureSystemTraces: false`; each part self-skips
     // where its API is absent). Last: it awaits. An injected window supplies its own navigator, never the host's.
     ...(resolved.options.get(BugseeOption.CaptureSystemTraces, true)
-      ? [createWebStateSnapshotSource(win !== undefined ? { navigator: pageNavigator } : {})]
+      ? [
+          createWebStateSnapshotSource({
+            ...(win !== undefined ? { navigator: pageNavigator } : {}),
+            isSuppressed: (name) => webStateSuppression?.has(name) === true,
+          }),
+        ]
       : []),
   ];
 
@@ -1605,6 +1612,7 @@ async function buildLaunch(
     } else if (rawHostOwned !== undefined) {
       reportInvalidHostOwned(options.onError);
     }
+    webStateSuppression = suppression;
     // The `capture` trace (C7): only where visual capture is configured (rrweb replay on). Whether this launch may WRITE the
     // name is the provider suppression's call, live (a WebView / Electron renderer leaves it to its native host / main, and a
     // host can hand it back in its handshake). It writes `active`/`blackout` once the recorder

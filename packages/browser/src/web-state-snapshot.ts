@@ -30,6 +30,8 @@ export interface WebStateEnv {
   /** Default: the global `navigator` (a throwing getter counts as absent). */
   navigator?: WebStateNavigator;
   timeoutMs?: number;
+  /** Live suppression (the `hostOwnedTraces` option): a name it answers `true` for is not written, checked per report. */
+  isSuppressed?: (name: string) => boolean;
 }
 
 interface LockEntry {
@@ -126,6 +128,7 @@ export function createWebStateSnapshotSource(env: WebStateEnv = {}): ReportSnaps
     // The trace writer. A method named `emit` taking a `TraceName` first, like every producer, so the spec-drift scan sees it.
     const sink = {
       emit(name: TraceName, value: Record<string, unknown>): void {
+        if (env.isSuppressed?.(name) === true) return;
         entries.push(
           new CaptureDataEntryBase('traces.system', now, { timestamp: now, name, value }),
         );
