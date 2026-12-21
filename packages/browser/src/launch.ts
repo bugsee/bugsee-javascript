@@ -35,6 +35,7 @@ import {
   asInternalClient,
   BlackoutToken,
   BOOLEAN_OPTION,
+  type BreadcrumbInput,
   BUGSEE_SDK_VERSION,
   type BugseeApi,
   type BugseeClient,
@@ -165,6 +166,7 @@ import { createBrowserFrameEnricher } from './stackless-error-context';
 import { createBrowserSystemEventsSource } from './system-events';
 import { browserTraceEnvFrom, createBrowserSystemTraceProducers } from './trace-producers';
 import { createUiBreadcrumbProvider, createUiBreadcrumbSource } from './ui-breadcrumb-source';
+import { createUiStateProvider, uiStateSourceFor } from './ui-state-source';
 import { type UrlProducerDeps, urlProducerDepsFor } from './url-producer';
 import { createUserIdentifierStore } from './user-identifier-store';
 import { createBrowserViewportSource } from './viewport-source';
@@ -1799,6 +1801,19 @@ async function buildLaunch(
         createNavigationApiProvider(navigationApiSource, (crumb) => {
           client.addBreadcrumb(crumb);
         }),
+      );
+    }
+
+    // Print / picture-in-picture / fullscreen-element / multi-monitor state as breadcrumbs (dropped during a blackout).
+    const uiStateSource = uiStateSourceFor(win, domDocument, carrier, options.onError);
+    if (uiStateSource !== undefined) {
+      const sink = (crumb: BreadcrumbInput): void => {
+        client.addBreadcrumb(crumb);
+      };
+      // pip / fullscreen name the element the user was on: also under `captureInteractions`, like ui.dialog / ui.popover
+      client.addCaptureProvider(createUiStateProvider(uiStateSource, sink, blackout, 'state'));
+      client.addCaptureProvider(
+        createUiStateProvider(uiStateSource, sink, blackout, 'interaction'),
       );
     }
 

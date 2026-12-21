@@ -971,6 +971,90 @@ describe('launch', () => {
     expect(JSON.stringify(crumbs)).not.toContain('secret inline code');
   });
 
+  it('records print, picture-in-picture, fullscreen and screen state as breadcrumbs, and none during a blackout', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    const win = fakeWindow();
+    const screenFake = fakeWindow();
+    const screen = Object.assign(screenFake.win, { isExtended: false });
+    Object.defineProperty(win.win, 'screen', { get: () => screen });
+    const client = await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        document: doc.win as unknown as Document,
+        window: win.win as unknown as Window,
+      }),
+    );
+    win.emit('beforeprint', {});
+    const el = { tagName: 'VIDEO', id: 'player' };
+    doc.emit('enterpictureinpicture', { target: el });
+    (doc.win as unknown as { fullscreenElement: unknown }).fullscreenElement = el;
+    doc.emit('fullscreenchange', { target: el });
+    screen.isExtended = true;
+    screenFake.emit('change', {});
+    client.startBlackout();
+    win.emit('afterprint', {});
+    doc.emit('leavepictureinpicture', { target: el });
+    client.endBlackout();
+    const crumbs = await drain(store, 'breadcrumbs');
+    const cats = crumbs?.map((e) => (e.data as { category: string }).category);
+    expect(cats).toEqual(
+      expect.arrayContaining(['ui.print', 'ui.pip', 'ui.fullscreen', 'display.extended']),
+    );
+    expect(cats?.filter((c) => c === 'ui.print')).toHaveLength(1); // the blackout one is dropped
+    expect(cats?.filter((c) => c === 'ui.pip')).toHaveLength(1);
+    expect(JSON.stringify(crumbs)).toContain('"view.id":"player"');
+  });
+
+  it('with captureInteractions:false the element-bearing UI-state crumbs (pip, fullscreen) are dropped but print and display.extended stay', async () => {
+    const store = memStore();
+    const doc = fakeWindow();
+    const win = fakeWindow();
+    const screenFake = fakeWindow();
+    const screen = Object.assign(screenFake.win, { isExtended: false });
+    Object.defineProperty(win.win, 'screen', { get: () => screen });
+    await launchTracked(
+      'tok',
+      baseOptions({
+        captureStore: store,
+        captureInteractions: false,
+        document: doc.win as unknown as Document,
+        window: win.win as unknown as Window,
+      }),
+    );
+    const el = { tagName: 'VIDEO', id: 'player' };
+    win.emit('beforeprint', {});
+    doc.emit('enterpictureinpicture', { target: el });
+    (doc.win as unknown as { fullscreenElement: unknown }).fullscreenElement = el;
+    doc.emit('fullscreenchange', { target: el });
+    screen.isExtended = true;
+    screenFake.emit('change', {});
+    const crumbs = await drain(store, 'breadcrumbs');
+    expect(crumbs?.map((e) => (e.data as { category: string }).category)).toEqual([
+      'ui.print',
+      'display.extended',
+    ]);
+    expect(JSON.stringify(crumbs)).not.toContain('player');
+  });
+
+  it('reports a window whose screen read throws through onError, and still launches', async () => {
+    const win = fakeWindow();
+    Object.defineProperty(win.win, 'screen', {
+      get() {
+        throw new Error('blocked screen');
+      },
+    });
+    const onError = vi.fn();
+    await launchTracked(
+      'tok',
+      baseOptions({ captureStore: memStore(), window: win.win as unknown as Window, onError }),
+    );
+    expect(
+      onError.mock.calls.filter((c) => (c[0] as Error)?.message === 'blocked screen').length,
+    ).toBe(3); // the UI-state source's own report is one of them (other readers of window.screen report too)
+  });
+
   it('records buffered deprecation/intervention reports as breadcrumbs, and leaves csp-violation reports to the DOM source', async () => {
     const instances: Array<{ cb: (reports: unknown[]) => void; disconnect: () => void }> = [];
     class FakeObserver {
@@ -4600,10 +4684,10 @@ describe('launch', () => {
     expect(reg.get('browser-viewport')).toBeDefined();
     // The navigation source behind the `url` trace: shared so `history` is patched once per process.
     expect(reg.get('browser-navigation')).toBeDefined();
-    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + browser-reporting-observer + the 6
-    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 13. No node-http.
+    // console + browser-input + browser-ui-breadcrumbs + browser-viewport + browser-navigation + browser-csp-violations + browser-reporting-observer + browser-ui-state + the 6
+    // cross-runtime network leaves (fetch/xhr/sendBeacon/websocket/sse/webtransport) = 14. No node-http.
     expect(reg.get('sendbeacon')).toBeDefined();
-    expect(reg.size).toBe(13);
+    expect(reg.size).toBe(14);
   });
 
   it('is a per-process singleton: a second launch() warns, is ignored, and returns the first', async () => {
