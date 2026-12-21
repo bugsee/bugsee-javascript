@@ -87,7 +87,7 @@ export function onCLS(
   env: WebVitalsEnv,
   callback: (metric: Metric, attribution?: ClsAttribution) => void,
   opts: VitalReportOptions = {},
-): void {
+): () => void {
   // CLS starts at 0 (a shift-free page reports a good CLS of 0).
   const metric = initMetric('CLS', getNavigationType(env), 0);
   let attribution: ClsAttribution | undefined;
@@ -143,9 +143,13 @@ export function onCLS(
   };
 
   const observer = observe(env, 'layout-shift', handleEntries);
-  if (observer === undefined) return;
-  onHidden(env, () => {
+  if (observer === undefined) return () => {};
+  const offHidden = onHidden(env, () => {
     handleEntries(observer.takeRecords());
     report(true);
   });
+  return () => {
+    offHidden();
+    observer.disconnect();
+  };
 }

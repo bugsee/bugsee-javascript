@@ -67,6 +67,38 @@ const frame = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+describe('collectLongAnimationFrames dispose (#535)', () => {
+  it('exposes a dispose that disconnects the observer (and is safe when unsupported)', () => {
+    let disconnected = 0;
+    class PO {
+      static supportedEntryTypes = ['long-animation-frame'];
+      observe() {}
+      disconnect() {
+        disconnected += 1;
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+    const span = { recordChildSpan: () => {} } as never;
+    const loaf = collectLongAnimationFrames({ PerformanceObserver: PO as never }, span);
+    expect(disconnected).toBe(0);
+    loaf.dispose();
+    expect(disconnected).toBe(1);
+    expect(() => collectLongAnimationFrames({}, span).dispose()).not.toThrow();
+  });
+});
+
+describe('collectLongAnimationFrames dispose stops recording (#535)', () => {
+  it('a frame delivered after dispose records no span and no callback', () => {
+    const { emitters, calls, frames, flush } = setup();
+    (flush as unknown as { dispose(): void }).dispose();
+    emitters[0]?.([frame()]);
+    expect(calls).toHaveLength(0);
+    expect(frames).toHaveLength(0);
+  });
+});
+
 describe('collectLongAnimationFrames', () => {
   it('self-skips where long-animation-frame is unsupported', () => {
     const { emitters, observed } = setup(['longtask']);

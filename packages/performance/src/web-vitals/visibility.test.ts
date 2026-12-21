@@ -73,3 +73,31 @@ describe('createVisibilityWatcher', () => {
     expect(watcher.firstHiddenTime).toBe(0);
   });
 });
+
+describe('createVisibilityWatcher dispose', () => {
+  it('removes exactly the listeners it added (visibilitychange + pagehide)', () => {
+    const added = new Map<string, () => void>();
+    const removed: string[] = [];
+    const target = (prefix: string) => ({
+      addEventListener: (t: string, l: () => void) => added.set(`${prefix}:${t}`, l),
+      removeEventListener: (t: string, l: () => void, o?: { capture?: boolean }) => {
+        if (added.get(`${prefix}:${t}`) === l && o?.capture === true)
+          removed.push(`${prefix}:${t}`);
+      },
+    });
+    const env: WebVitalsEnv = {
+      performance: { now: () => 5, getEntriesByType: () => [] },
+      document: { visibilityState: 'visible', ...target('doc') } as never,
+      window: target('win') as never,
+    };
+    const watcher = createVisibilityWatcher(env);
+    expect(removed).toEqual([]);
+    watcher.dispose();
+    expect(removed.sort()).toEqual(['doc:visibilitychange', 'win:pagehide']);
+  });
+
+  it('is a no-op on minimal fakes without removeEventListener', () => {
+    expect(() => createVisibilityWatcher({}).dispose()).not.toThrow();
+    expect(() => createVisibilityWatcher(fakeEnv('visible').env).dispose()).not.toThrow();
+  });
+});

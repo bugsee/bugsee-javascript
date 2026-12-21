@@ -15,7 +15,7 @@ export function onFCP(
   env: WebVitalsEnv,
   callback: (metric: Metric) => void,
   opts: VitalReportOptions = {},
-): void {
+): () => void {
   const watcher = createVisibilityWatcher(env);
   const metric = initMetric('FCP', getNavigationType(env));
   const report = bindReporter(callback, metric, THRESHOLDS.FCP, opts.reportAllChanges);
@@ -32,4 +32,8 @@ export function onFCP(
       }
     }
   });
+  return () => {
+    watcher.dispose();
+    observer?.disconnect();
+  };
 }

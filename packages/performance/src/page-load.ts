@@ -101,7 +101,7 @@ const resourceAttributes = (r: ResourceTimingLike): Record<string, unknown> => {
 // longtask startTime is timeOrigin-relative, so it is always within the page load. Capped for safety.
 const MAX_LONGTASK_SPANS = 50;
 
-export function collectLongTasks(env: WebVitalsEnv, transaction: Span): void {
+export function collectLongTasks(env: WebVitalsEnv, transaction: Span): () => void {
   // Not `?? 0`: these spans nest as children of `transaction`, whose OWN start time is a real epoch value
   // (the controller's `Clock.wallNow()`), so an unusable `timeOrigin` cannot be allowed to silently stamp
   // a child ~1970 (or NaN) inside it. `resolveTimeOrigin` (@bugsee/util) screens NaN/Infinity/a non-number
@@ -110,7 +110,7 @@ export function collectLongTasks(env: WebVitalsEnv, transaction: Span): void {
   // when the host's own is unusable.
   const timeOrigin = resolveTimeOrigin(env.performance);
   let count = 0;
-  observe(env, 'longtask', (entries) => {
+  const observer = observe(env, 'longtask', (entries) => {
     for (const e of entries) {
       if (count >= MAX_LONGTASK_SPANS) return;
       count += 1;
@@ -121,6 +121,7 @@ export function collectLongTasks(env: WebVitalsEnv, transaction: Span): void {
       });
     }
   });
+  return () => observer?.disconnect();
 }
 
 export function collectResourceTiming(env: WebVitalsEnv, transaction: Span): void {
@@ -192,7 +193,7 @@ export function collectPageLoadVitals(
   env: WebVitalsEnv,
   api: PerformanceApi,
   options: PageLoadVitalsOptions,
-): void {
+): () => void {
   const transaction = api.startTransaction({
     name: options.name,
     operation: 'pageload',
@@ -204,16 +205,21 @@ export function collectPageLoadVitals(
       transaction.setAttribute(`web_vital.${key}.value`, metric.value);
       transaction.setAttribute(`web_vital.${key}.rating`, metric.rating);
     };
-  onTTFB(env, stamp('ttfb'));
-  onFCP(env, stamp('fcp'));
-  onLCP(env, (metric, attribution) => {
-    stamp('lcp')(metric);
-    if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
-  });
-  onCLS(env, (metric, attribution) => {
-    stamp('cls')(metric);
-    if (attribution !== undefined) stampClsAttribution(transaction, attribution);
-  });
+  const offs: Array<() => void> = [];
+  offs.push(onTTFB(env, stamp('ttfb')));
+  offs.push(onFCP(env, stamp('fcp')));
+  offs.push(
+    onLCP(env, (metric, attribution) => {
+      stamp('lcp')(metric);
+      if (attribution !== undefined) stampLcpAttribution(transaction, attribution);
+    }),
+  );
+  offs.push(
+    onCLS(env, (metric, attribution) => {
+      stamp('cls')(metric);
+      if (attribution !== undefined) stampClsAttribution(transaction, attribution);
+    }),
+  );
   // The LoAF scripts that blocked the INP interaction (matched by processing window; either side may arrive first).
   const inpLoaf = createInpLoafLink((scripts) =>
     transaction.setAttribute('web_vital.inp.loaf_scripts', scripts),
@@ -231,16 +237,18 @@ export function collectPageLoadVitals(
     transaction.setAttribute('web_vital.inp.presentation_delay', parts?.presentationDelay);
     inpLoaf.setInteraction(inpProcessingWindow(inpEntries));
   };
-  onINP(
-    env,
-    (metric) => {
-      stamp('inp')(metric);
-      inpEntries = metric.entries;
-      stampInpDerived();
-    },
-    { reportAllChanges: true }, // live, so the link is made while the frames are still in the ring
+  offs.push(
+    onINP(
+      env,
+      (metric) => {
+        stamp('inp')(metric);
+        inpEntries = metric.entries;
+        stampInpDerived();
+      },
+      { reportAllChanges: true }, // live, so the link is made while the frames are still in the ring
+    ),
   );
-  collectLongTasks(env, transaction); // observed live across the load (records as they arrive)
+  offs.push(collectLongTasks(env, transaction)); // observed live across the load (records as they arrive)
   let finalized = false;
   // Chromium LoAF script attribution (self-skips elsewhere); returns false once finalized, ending per-frame work.
   const flushLoaf = collectLongAnimationFrames(env, transaction, (frame) => {
@@ -248,20 +256,29 @@ export function collectPageLoadVitals(
     inpLoaf.addFrame(frame);
     return true;
   });
+  offs.push(flushLoaf.dispose);
   const stopUserTiming =
     options.userTiming !== undefined && options.userTiming !== false
       ? collectUserTiming(env, transaction, options.userTiming)
       : undefined;
   // Finalize ONCE (hidden fires for both visibilitychange + pagehide): collect navigation + resource
   // timing then finish — registered after the vital onHidden listeners, so LCP/CLS/INP report final first.
-  onHidden(env, () => {
-    if (finalized) return;
-    flushLoaf();
-    stampInpDerived();
-    finalized = true;
+  offs.push(
+    onHidden(env, () => {
+      if (finalized) return;
+      flushLoaf();
+      stampInpDerived();
+      finalized = true;
+      stopUserTiming?.();
+      collectNavigationTiming(env, transaction);
+      collectResourceTiming(env, transaction);
+      transaction.finish();
+    }),
+  );
+  // Teardown (client.stop()): disconnect every observer and drop the hide listeners, so a stopped client
+  // records nothing more and a later hide cannot finish a stale pageload transaction.
+  return () => {
+    for (const off of offs) off();
     stopUserTiming?.();
-    collectNavigationTiming(env, transaction);
-    collectResourceTiming(env, transaction);
-    transaction.finish();
-  });
+  };
 }

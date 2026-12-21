@@ -1,6 +1,6 @@
 import { sanitizeUrl } from '@bugsee/protocol';
 import { MathMax, MathMin } from '@bugsee/util';
-import type { PerformanceEntryLike, WebVitalsEnv } from './env';
+import type { DomEventLike, PerformanceEntryLike, WebVitalsEnv } from './env';
 import { bindReporter, initMetric, type Metric, THRESHOLDS } from './metric';
 import { getActivationStart, getNavigationEntry, getNavigationType } from './navigation';
 import { observe, onHidden } from './observe';
@@ -150,7 +150,7 @@ export function onLCP(
   env: WebVitalsEnv,
   callback: (metric: Metric, attribution?: LcpAttribution) => void,
   opts: VitalReportOptions = {},
-): void {
+): () => void {
   const watcher = createVisibilityWatcher(env);
   const metric = initMetric('LCP', getNavigationType(env));
   let attribution: LcpAttribution | undefined;
@@ -176,7 +176,7 @@ export function onLCP(
   };
 
   const observer = observe(env, 'largest-contentful-paint', handleEntries);
-  if (observer === undefined) return;
+  if (observer === undefined) return () => watcher.dispose();
 
   const finalize = runOnce(() => {
     handleEntries(observer.takeRecords()); // drain any pending entry before reporting
@@ -184,14 +184,18 @@ export function onLCP(
     report(true);
   });
 
+  const offs: Array<() => void> = [];
   for (const type of STOP_EVENTS) {
-    env.window?.addEventListener(
-      type,
-      (event) => {
-        if (event.isTrusted === true) finalize();
-      },
-      { capture: true, once: true },
-    );
+    const onStop = (event: DomEventLike): void => {
+      if (event.isTrusted === true) finalize();
+    };
+    env.window?.addEventListener(type, onStop, { capture: true, once: true });
+    offs.push(() => env.window?.removeEventListener?.(type, onStop, { capture: true }));
   }
-  onHidden(env, finalize);
+  offs.push(onHidden(env, finalize));
+  return () => {
+    for (const off of offs) off();
+    watcher.dispose();
+    observer.disconnect();
+  };
 }
