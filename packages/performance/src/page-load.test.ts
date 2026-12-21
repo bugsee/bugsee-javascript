@@ -946,4 +946,104 @@ describe('collectPageLoadVitals', () => {
       }
     });
   });
+
+  describe('INP <-> LoAF linkage (#555)', () => {
+    const run = (frames: [number, number][], before: boolean) => {
+      const { Ctor, emit } = fakeObservers();
+      const win = fakeTarget();
+      const env: WebVitalsEnv = {
+        PerformanceObserver: Ctor,
+        performance: {
+          now: () => 100_000,
+          interactionCount: 1,
+          getEntriesByType: () => [],
+        } as never,
+        queueMicrotask: (cb) => cb(),
+        document: fakeTarget({ visibilityState: 'visible' }) as never,
+        window: win as never,
+      };
+      const store = createTransactionStore();
+      const api = createPerformanceController({ clock, store, appVersion: '1.0' });
+      const realStart = api.startTransaction.bind(api);
+      let liveScripts: unknown;
+      collectPageLoadVitals(
+        env,
+        {
+          ...api,
+          startTransaction: (o: Parameters<typeof api.startTransaction>[0]) => {
+            const t = realStart(o);
+            const set = t.setAttribute.bind(t);
+            t.setAttribute = ((k: string, v: unknown) => {
+              if (k === 'web_vital.inp.loaf_scripts') liveScripts = v;
+              return set(k, v);
+            }) as typeof t.setAttribute;
+            return t;
+          },
+        } as typeof api,
+        { name: '/p' },
+      );
+      const sendFrames = () =>
+        emit(
+          'long-animation-frame',
+          frames.map(([startTime, end], i) =>
+            entry({
+              entryType: 'long-animation-frame',
+              startTime,
+              duration: end - startTime,
+              scripts: [{ invoker: `h${i}`, sourceURL: 'https://a.test/app.js?secret=1' }],
+            }),
+          ),
+        );
+      const sendInp = () =>
+        emit(
+          'event',
+          [
+            entry({
+              entryType: 'event',
+              startTime: 0,
+              duration: 90,
+              interactionId: 1,
+              processingStart: 10,
+              processingEnd: 70,
+            }),
+          ],
+          40,
+        );
+      if (before) {
+        sendFrames();
+        sendInp();
+      } else {
+        sendInp();
+        sendFrames();
+      }
+      // Linked LIVE (not only at hide): proves INP reports as it changes, so a late frame still links.
+      const live = liveScripts;
+      win.emit('pagehide');
+      const attrs = store.drain()[0]?.attributes ?? {};
+      expect(live).toEqual(attrs['web_vital.inp.loaf_scripts']);
+      return attrs;
+    };
+
+    for (const before of [true, false]) {
+      it(`one overlapping frame links its sanitized scripts (frame ${before ? 'before' : 'after'} INP)`, () => {
+        expect(run([[5, 95]], before)['web_vital.inp.loaf_scripts']).toEqual([
+          { invoker: 'h0', source_url: 'https://a.test/app.js' },
+        ]);
+      });
+      it(`two overlapping frames attach nothing (frame ${before ? 'before' : 'after'} INP)`, () => {
+        expect(
+          run(
+            [
+              [5, 40],
+              [50, 95],
+            ],
+            before,
+          )['web_vital.inp.loaf_scripts'],
+        ).toBeUndefined();
+      });
+      it(`no overlapping frame attaches nothing (frame ${before ? 'before' : 'after'} INP)`, () => {
+        expect(run([[200, 300]], before)['web_vital.inp.loaf_scripts']).toBeUndefined();
+      });
+    }
+  });
 });

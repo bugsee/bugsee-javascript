@@ -2,7 +2,9 @@ import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   collectLongAnimationFrames,
+  type LoafSummary,
   MAX_LOAF_SCRIPTS,
+  MAX_LOAF_SPANS,
   MAX_LOAF_STRING_LENGTH,
 } from './long-animation-frames';
 import type { RecordChildSpanOptions } from './span';
@@ -37,8 +39,9 @@ function setup(supported: string[] = ['long-animation-frame']) {
     performance: { now: () => 0, timeOrigin: 1000, getEntriesByType: () => [] } as never,
     queueMicrotask: (cb) => cb(),
   };
-  collectLongAnimationFrames(env, span as never);
-  return { emitters, calls, observed };
+  const frames: LoafSummary[] = [];
+  collectLongAnimationFrames(env, span as never, (f) => frames.push(f));
+  return { emitters, calls, observed, frames };
 }
 
 const frame = (extra: Record<string, unknown> = {}) => ({
@@ -338,5 +341,25 @@ describe('collectLongAnimationFrames', () => {
       expect(all[i]?.source_url).toBe(clean(u));
     });
     expect(all[9]).toEqual({ invoker: 'window.onload', source_function_name: 'f', duration: 1 });
+  });
+
+  it('reports each frame to onFrame with the SAME sanitized, capped scripts as the span (and past the span cap)', () => {
+    const { emitters, calls, frames } = setup();
+    const scripts = Array.from({ length: MAX_LOAF_SCRIPTS + 2 }, (_, i) => ({
+      sourceURL: 'https://u:p@a.test/x.js?token=1#h',
+      duration: i,
+    }));
+    emitters[0]?.([frame({ startTime: 10, duration: 20, scripts })]);
+    expect(frames[0]).toEqual({
+      startTime: 10,
+      endTime: 30,
+      scripts: calls[0]?.opts.attributes?.['loaf.scripts'],
+    });
+    expect(frames[0]?.scripts).toHaveLength(MAX_LOAF_SCRIPTS);
+    expect(JSON.stringify(frames[0])).not.toMatch(/token|u:p/);
+    emitters[0]?.(Array.from({ length: MAX_LOAF_SPANS + 3 }, () => frame())); // ONE batch past the cap
+    expect(calls).toHaveLength(MAX_LOAF_SPANS);
+    expect(frames).toHaveLength(MAX_LOAF_SPANS + 4);
+    expect(frames[1]?.scripts).toEqual([]);
   });
 });

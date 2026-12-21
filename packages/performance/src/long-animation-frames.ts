@@ -68,14 +68,24 @@ const scriptAttributes = (s: ScriptTimingLike): Record<string, unknown> => {
   return out;
 };
 
-export function collectLongAnimationFrames(env: WebVitalsEnv, transaction: Span): void {
+/** A frame's window (timeline-relative ms, like `PerformanceEventTiming`) + its sanitized, capped top scripts. */
+export interface LoafSummary {
+  readonly startTime: number;
+  readonly endTime: number;
+  readonly scripts: readonly Record<string, unknown>[];
+}
+
+export function collectLongAnimationFrames(
+  env: WebVitalsEnv,
+  transaction: Span,
+  /** Called for EVERY frame (even past the span cap) with the same sanitized script fields the span carries. */
+  onFrame?: (frame: LoafSummary) => void,
+): void {
   // Same `resolveTimeOrigin` reasoning as `collectLongTasks` (children nest under an epoch-stamped transaction).
   const timeOrigin = resolveTimeOrigin(env.performance);
   let count = 0;
   observe(env, 'long-animation-frame', (entries) => {
     for (const e of entries) {
-      if (count >= MAX_LOAF_SPANS) return;
-      count += 1;
       const f = e as typeof e & {
         blockingDuration?: unknown;
         renderStart?: unknown;
@@ -92,16 +102,19 @@ export function collectLongAnimationFrames(env: WebVitalsEnv, transaction: Span)
         typeof v === 'number' && v > 0 ? num(v - e.startTime) : undefined;
       set('loaf.render_start_ms', offset(f.renderStart));
       set('loaf.style_and_layout_start_ms', offset(f.styleAndLayoutStart));
+      let topScripts: Record<string, unknown>[] = [];
       if (ArrayIsArray(f.scripts) && f.scripts.length > 0) {
         const scripts = f.scripts as ScriptTimingLike[];
         attributes['loaf.script_count'] = scripts.length;
         // The TOP scripts: longest first (stable for ties), so the culprit survives the cap.
         const dur = (s: ScriptTimingLike): number => num(s?.duration) ?? 0;
         const top = [...scripts].sort((a, b) => dur(b) - dur(a)).slice(0, MAX_LOAF_SCRIPTS);
-        attributes['loaf.scripts'] = top.map((s) =>
-          scriptAttributes((s ?? {}) as ScriptTimingLike),
-        );
+        topScripts = top.map((s) => scriptAttributes((s ?? {}) as ScriptTimingLike));
+        attributes['loaf.scripts'] = topScripts;
       }
+      onFrame?.({ startTime: e.startTime, endTime: e.startTime + e.duration, scripts: topScripts });
+      if (count >= MAX_LOAF_SPANS) continue;
+      count += 1;
       transaction.recordChildSpan('ui.long-animation-frame', {
         startTimestampMs: timeOrigin + e.startTime,
         endTimestampMs: timeOrigin + e.startTime + e.duration,
