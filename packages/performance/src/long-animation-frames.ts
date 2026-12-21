@@ -86,7 +86,8 @@ export type LoafCollector = (() => void) & { dispose(): void };
 
 export function collectLongAnimationFrames(
   env: WebVitalsEnv,
-  transaction: Span,
+  /** The parent for the per-frame spans; `undefined` = summaries only (a consumer that just wants `onFrame`). */
+  transaction: Span | undefined,
   /** Called for EVERY frame (even past the span cap) with the same sanitized script fields the span carries.
    *  Returning `false` means "no more frames wanted": the collector then stops doing any per-frame work. */
   onFrame?: (frame: LoafSummary) => boolean,
@@ -134,7 +135,7 @@ export function collectLongAnimationFrames(
         done = true;
         return;
       }
-      if (count >= MAX_LOAF_SPANS) continue;
+      if (transaction === undefined || count >= MAX_LOAF_SPANS) continue;
       count += 1;
       transaction.recordChildSpan('ui.long-animation-frame', {
         startTimestampMs: timeOrigin + e.startTime,
