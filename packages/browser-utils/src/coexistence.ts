@@ -190,6 +190,14 @@ function pageLocks(): LockManagerLike | undefined {
   }
 }
 
+/** How many journal deadlines an integrator-owned queue waits for the default database listing (it must see the pass, so longer than a bounded launch, but never unbounded). */
+const OWNED_QUEUE_LISTING_FACTOR = 5;
+
+/** No markers known (the listing that would have found them timed out). */
+/* v8 ignore start -- inert empty-marker stand-in (trivial one-liners; the test asserts the `complete: false` hand-off, which is what matters) */
+const NO_MARKERS = { list: () => [], remove: () => undefined };
+/* v8 ignore stop */
+
 /** Build the multi-instance-safe coexistence root for a launch (bundle queue + optional capture/markers). */
 export function createCoexistence(options: CoexistenceOptions): Coexistence {
   const { appToken, persist, captureRecovery, bundleOverride, onError } = options;
@@ -295,6 +303,8 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
   // ones the default IndexedDB actually holds, so a fresh install creates none. The capture and marker databases are one leg
   // (a sibling's chunks are recovered against its markers), so either one present brings both.
   let legacyStores: Promise<StoreSet | undefined> | undefined;
+  /** The default-database listing missed its deadline: what it holds is UNKNOWN, not absent. */
+  let legacyListingTimedOut = false;
   const legacySet = (bounded: boolean): Promise<StoreSet | undefined> => {
     legacyStores ??= (async () => {
       if (bucketFactory === undefined || released) {
@@ -306,7 +316,14 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         wanted.push(captureDatabaseName(appToken), markerDatabaseName(appToken));
       // Listing the databases can hang too (a stuck IndexedDB): bounded like the pass; a listing that fails or is late finds none.
       const listing = defaultIndexedDbNames(wanted);
-      const present = bounded ? await withDeadline(listing, [] as string[]) : await listing;
+      // An integrator-owned queue must see this pass, so it gets a longer bound, never none: a listing that hangs would hold the launch forever.
+      const listed = await withDeadline(
+        listing,
+        undefined,
+        bounded ? 1 : OWNED_QUEUE_LISTING_FACTOR,
+      );
+      legacyListingTimedOut = listed === undefined;
+      const present = listed ?? [];
       const hasBundles = present.includes(coexistenceDatabaseName(appToken));
       // An older launch whose IndexedDB would not open can leave a marker in the page's localStorage journal alone.
       const hasCapture =
@@ -349,12 +366,12 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
 
   /** `work`, or `fallback` once the journal's deadline passes first (the timer is armed per call and always cleared). */
-  const withDeadline = async <T>(work: Promise<T>, fallback: T): Promise<T> => {
+  const withDeadline = async <T>(work: Promise<T>, fallback: T, factor = 1): Promise<T> => {
     let handle: unknown;
     const deadline = new Promise<T>((resolve) => {
       handle = setTimer(
         () => resolve(fallback),
-        options.journal?.loadTimeoutMs ?? JOURNAL_LOAD_TIMEOUT_MS,
+        (options.journal?.loadTimeoutMs ?? JOURNAL_LOAD_TIMEOUT_MS) * factor,
       );
     });
     try {
@@ -565,7 +582,14 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       let legacyTail: Promise<void> = Promise.resolve();
       const legacyBounded = legacySet(recoverOptions.reconcileOwnQueue === undefined)
         .then(async (legacy) => {
-          if (legacy === undefined) return;
+          if (legacy === undefined) {
+            // An owned queue whose legacy listing timed out cannot know which incidents the default markers still claim: report the
+            // reconcile as PARTIAL so the release pass holds back every bundle that names an incident (no double upload next launch).
+            if (legacyListingTimedOut) {
+              await recoverOptions.reconcileOwnQueue?.(NO_MARKERS, false);
+            }
+            return;
+          }
           const first = withLate(legacy);
           legacyTail = first.then((settled) => settled.done);
           // An integrator-owned queue is reconciled right after the scan returns and must see what this pass settles (core would

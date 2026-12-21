@@ -116,7 +116,7 @@ export async function defaultIndexedDbNames(names: readonly string[]): Promise<s
  * A provider of the bucket's IndexedDB factory that SURVIVES the bucket being deleted mid-session (eviction under storage
  * pressure): a factory taken from a deleted bucket fails every later open for good, while a fresh `storageBuckets.open()` works.
  * The first call opens the bucket (and a failure to open is kept, so a denied bucket is asked once); a database open that then
- * ERRORS on the returned factory forgets it, so the next open asks the bucket again.
+ * ERRORS (event or synchronous throw) on the returned factory forgets it, so the next open asks the bucket again.
  */
 export function createBucketFactoryProvider(
   manager: StorageBucketManagerLike,
@@ -128,14 +128,23 @@ export function createBucketFactoryProvider(
       (real) =>
         ({
           open: (name: string, version?: number) => {
-            const request = real.open(name, version);
-            request.addEventListener('error', () => {
-              current = undefined;
-            });
+            // A dead (deleted) bucket's factory fails EITHER by throwing from `open()` or by firing `error` on the request: both forget it.
+            const forget = (): void => {
+              if (current === mine) current = undefined;
+            };
+            let request: IDBOpenDBRequest;
+            try {
+              request = real.open(name, version);
+            } catch (error) {
+              forget();
+              throw error;
+            }
+            request.addEventListener('error', forget);
             return request;
           },
         }) as unknown as IDBFactory, // the stores only ever call `open`
     );
+    const mine = current;
     return current;
   };
 }

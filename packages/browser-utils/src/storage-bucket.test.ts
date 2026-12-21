@@ -155,6 +155,42 @@ describe('createBucketFactoryProvider', () => {
     expect(second.opened).toEqual(['db@undefined']);
   });
 
+  it('asks the bucket again after open() THROWS synchronously (a deleted bucket), and rethrows to the caller', async () => {
+    const boom = new Error('InvalidStateError');
+    const dead = {
+      open: () => {
+        throw boom;
+      },
+    } as unknown as IDBFactory;
+    const fresh = fakeFactory();
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce({ indexedDB: dead })
+      .mockResolvedValueOnce({ indexedDB: fresh.factory });
+    const provider = createBucketFactoryProvider({ open });
+    await expect(provider().then((f) => f.open('db'))).rejects.toBe(boom);
+    (await provider()).open('db');
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(fresh.opened).toEqual(['db@undefined']);
+  });
+
+  it('a stale factory failing late does not forget the NEWER one', async () => {
+    const first = fakeFactory();
+    const second = fakeFactory();
+    const open = vi
+      .fn()
+      .mockResolvedValueOnce({ indexedDB: first.factory })
+      .mockResolvedValueOnce({ indexedDB: second.factory });
+    const provider = createBucketFactoryProvider({ open });
+    (await provider()).open('db');
+    (await provider()).open('db');
+    first.errors[0]?.(); // the first bucket died
+    (await provider()).open('db'); // the bucket is asked again: second factory is current
+    first.errors[1]?.(); // the STALE factory's other open fails late: must not forget the newer one
+    await provider();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a failed bucket open (asked once, not on every call)', async () => {
     const open = vi.fn(() => Promise.reject(new Error('denied')));
     const provider = createBucketFactoryProvider({ open }, () => {});
