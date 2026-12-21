@@ -437,6 +437,45 @@ describe('http-server-interceptor (real node:http)', () => {
       expect(head).toContain(`traceresponse: ${CTX}`);
     });
 
+    it('writeHead(status, headersObject, null): node applies the object (obj ??= reason), ours is added to it', async () => {
+      const port = await serve((_req, res) => {
+        res.writeHead(200, { 'x-app': '1' } as never, null as never);
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['x-app']).toBe('1');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
+    it('an app header set first, a bad head caught and retried: each of our headers is written exactly once', async () => {
+      const port = await serve((_req, res) => {
+        res.setHeader('Server-Timing', 'app');
+        try {
+          res.writeHead(1000);
+        } catch {
+          // the app recovers
+        }
+        res.writeHead(200);
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['server-timing']).toBe(`app, traceparent;desc="${CTX}"`);
+    });
+
+    it('a library that REASSIGNS res.writeHead afterwards (on-headers style) keeps working and keeps our headers', async () => {
+      const port = await serve((_req, res) => {
+        const wrapped = res.writeHead;
+        res.writeHead = function (this: http.ServerResponse, ...args: unknown[]) {
+          this.setHeader('x-lib', 'y');
+          return (wrapped as (...a: unknown[]) => unknown).apply(this, args);
+        } as never;
+        res.end('ok');
+      });
+      const { headers } = await get(port, '/x');
+      expect(headers['x-lib']).toBe('y');
+      expect(headers.traceresponse).toBe(CTX);
+    });
+
     it('writeHead with an array of pairs does not throw and carries ours', async () => {
       const port = await serve((_req, res) => {
         res.writeHead(200, [
