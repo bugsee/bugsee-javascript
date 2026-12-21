@@ -568,7 +568,12 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
           ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
           ...(recoverEnabled
             ? {
-                recoverReportsForSibling: async ({ captureView, markers, skipReportIds }) => {
+                recoverReportsForSibling: async ({
+                  captureView,
+                  markers,
+                  skipReportIds,
+                  uploadPipeline: recoveryPipeline,
+                }) => {
                   // an unsettled incident marker left by a dead sibling is this tier's honest evidence that
                   // the previous activation did not end cleanly (told at most once, to a client still running).
                   if (!crashSignalled && markers.list().length > 0 && client.isLaunched()) {
@@ -586,7 +591,7 @@ export function launch(appToken: string, rawOptions: BugseeWorkerLaunchOptions =
                     currentGeneration: -1,
                     markers,
                     context: () => ({ appToken, environment: getEnvironment(), clock }),
-                    uploadPipeline: baseUploadPipeline,
+                    uploadPipeline: recoveryPipeline,
                     skipReportIds,
                     ...(options.onError !== undefined ? { onError: options.onError } : {}),
                   });

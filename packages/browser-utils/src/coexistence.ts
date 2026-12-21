@@ -96,6 +96,12 @@ export interface DeadSiblingRecovery {
   markers: ReportMarkerStore;
   /** Incidents the bundle-queue leg already settled with; pass straight to `recoverReports`. */
   skipReportIds: ReadonlySet<string>;
+  /**
+   * The upload pipeline the recovered incidents go through: the launch's own, except that once the launch is released it hands
+   * nothing over (a bundle is refused as not settled, so its marker and chunks stay for the next launch). Pass it to
+   * `recoverReports` instead of the launch's pipeline, since a pass can outlive its launch.
+   */
+  uploadPipeline: UploadPipeline;
 }
 
 export interface RecoverDeadSiblingsOptions {
@@ -509,6 +515,7 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
                 captureView: complete ? view : createReadOnlyKeyedStore(view),
                 markers,
                 skipReportIds,
+                uploadPipeline,
               });
             }
           })

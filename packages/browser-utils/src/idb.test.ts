@@ -647,3 +647,66 @@ describe('createIdbKeyedStore — a stale InvalidStateError must not drop a NEWE
     expect(dbs.length).toBe(2);
   });
 });
+
+describe('createIdbBlobStore — heals like the keyed store (the bundle queue and the marker store sit on a bucket that can be deleted)', () => {
+  const bytes = (n: number): Uint8Array => new Uint8Array([n]);
+  function recordingIdb(real: IDBFactory, failFirst = false) {
+    const dbs: IDBDatabase[] = [];
+    let opens = 0;
+    const idb = {
+      open: (name: string, version?: number) => {
+        opens += 1;
+        if (failFirst && opens === 1) {
+          const request = {
+            error: new DOMException('gone', 'UnknownError'),
+            onerror: null as null | (() => void),
+          };
+          queueMicrotask(() => request.onerror?.());
+          return request as unknown as IDBOpenDBRequest;
+        }
+        const request = real.open(name, version);
+        request.addEventListener('success', () => dbs.push(request.result));
+        return request;
+      },
+    } as unknown as IDBFactory;
+    return { idb, dbs, opens: () => opens };
+  }
+
+  it('a failed open is not cached: the next call opens again', async () => {
+    const r = recordingIdb(new IDBFactory(), true);
+    const store = createIdbBlobStore({ indexedDB: r.idb });
+    await expect(store.put('a', bytes(1))).rejects.toThrow();
+    await store.put('a', bytes(1));
+    expect(r.opens()).toBe(2);
+    expect(await store.loadAll()).toEqual([['a', bytes(1)]]);
+  });
+
+  it('closing while an open is still failing is quiet', async () => {
+    const r = recordingIdb(new IDBFactory(), true);
+    const store = createIdbBlobStore({ indexedDB: r.idb });
+    const failing = store.put('a', bytes(1));
+    store.close?.(); // the connection that never opened has nothing to close
+    await expect(failing).rejects.toThrow();
+  });
+
+  it('reopens after the browser closes the connection under it', async () => {
+    const r = recordingIdb(new IDBFactory());
+    const store = createIdbBlobStore({ indexedDB: r.idb });
+    await store.put('a', bytes(1));
+    const db = r.dbs[0] as IDBDatabase;
+    db.close();
+    db.onclose?.(new Event('close'));
+    await store.put('b', bytes(2));
+    expect(r.opens()).toBe(2);
+  });
+
+  it('a call that finds the connection closing fails with InvalidStateError, and the NEXT call works', async () => {
+    const r = recordingIdb(new IDBFactory());
+    const store = createIdbBlobStore({ indexedDB: r.idb });
+    await store.put('a', bytes(1));
+    (r.dbs[0] as IDBDatabase).close();
+    await expect(store.put('b', bytes(2))).rejects.toMatchObject({ name: 'InvalidStateError' });
+    await store.put('c', bytes(3));
+    expect(r.opens()).toBe(2);
+  });
+});

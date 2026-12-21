@@ -77,114 +77,16 @@ export function ambientIndexedDb(): IDBFactory {
   }
 }
 
-/** Build an {@link AsyncBlobStore} over IndexedDB (lazily opening the database on first use). */
-export function createIdbBlobStore(options: IdbBlobStoreOptions = {}): AsyncBlobStore {
-  const databaseName = options.databaseName ?? 'bugsee';
-  const storeName = options.storeName ?? 'bundles';
-  const idb = options.indexedDB ?? ambientIndexedDb();
-
-  let dbPromise: Promise<IDBDatabase> | undefined;
-  const open = (): Promise<IDBDatabase> => {
-    if (dbPromise === undefined) {
-      dbPromise = withFactory(
-        idb,
-        (factory) =>
-          new Promise<IDBDatabase>((resolve, reject) => {
-            const request = factory.open(databaseName, 1);
-            // onupgradeneeded fires only on the 0→1 first open of a brand-new database, so the object
-            // store never pre-exists — create it unconditionally.
-            request.onupgradeneeded = () => {
-              request.result.createObjectStore(storeName);
-            };
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(reqError(request));
-          }),
-      );
-    }
-    return dbPromise;
-  };
-
-  // Release the connection (clean shutdown). A later call lazily reopens, so a straggling write is never lost.
-  const close = (): void => {
-    const pending = dbPromise;
-    dbPromise = undefined;
-    closeQuietly(pending);
-  };
-
-  // Run a single-request read/write transaction and resolve with the request result — ON COMMIT.
-  //
-  // IndexedDB makes a write durable at COMMIT, not at request success: a transaction can report every
-  // request successful and still abort at commit (commit-time quota accounting, disk-full at flush, an
-  // I/O error, a UA-initiated abort). Resolving on `request.onsuccess` therefore told the durable bundle
-  // queue that a bundle was staged which IndexedDB then rolled back — and the queue answers
-  // `UploadResult.retained` from that, on the strength of which the client retires the incident's report
-  // marker. The report AND its recording were then gone, with no next launch able to rebuild them.
-  // `loadAll` below already waited for the transaction; the writers did not.
-  const run = <T>(
-    mode: IDBTransactionMode,
-    exec: (store: IDBObjectStore) => IDBRequest<T>,
-  ): Promise<T> =>
-    open().then(
-      (db) =>
-        new Promise<T>((resolve, reject) => {
-          const transaction = db.transaction(storeName, mode);
-          const request = exec(transaction.objectStore(storeName));
-          transaction.oncomplete = () => resolve(request.result);
-          transaction.onabort = () => reject(transaction.error ?? reqError(request));
-          request.onerror = () => reject(reqError(request));
-        }),
-    );
-
-  return {
-    loadAll: () =>
-      open().then(
-        (db) =>
-          new Promise<Array<[string, Uint8Array]>>((resolve, reject) => {
-            const transaction = db.transaction(storeName, 'readonly');
-            const store = transaction.objectStore(storeName);
-            const keysRequest = store.getAllKeys();
-            const valuesRequest = store.getAll();
-            transaction.oncomplete = () => {
-              const keys = keysRequest.result;
-              const values = valuesRequest.result as Uint8Array[];
-              resolve(keys.map((key, index) => [String(key), values[index] as Uint8Array]));
-            };
-            transaction.onerror = () =>
-              reject(transaction.error ?? new Error('indexedDB loadAll failed'));
-          }),
-      ),
-    put: (id, bytes) => run('readwrite', (store) => store.put(bytes, id)).then(() => undefined),
-    remove: (id) => run('readwrite', (store) => store.delete(id)).then(() => undefined),
-    close,
-  };
-}
-
 /**
- * A minimal async keyed byte store with PREFIX range reads/deletes — the durable substrate for the
- * IndexedDB chunk backend (the durable-as-captured capture store). Keys are strings; a prefix scan uses
- * an inclusive [prefix, prefix+'￿'] key range, so fixed-width zero-padded keys (`d/<gen>/<chunk>/
- * <seq>`, `m/<gen>/<chunk>`) read/delete a chunk or generation as one range.
+ * One lazily opened IndexedDB connection that heals: a failed open is not cached (the next call tries again), a connection the
+ * browser closes under us (a full disk, an eviction or deleted bucket, a `versionchange` from another tab) is forgotten so the NEXT
+ * call reopens instead of failing forever with InvalidStateError, and `close()` releases it (a later call lazily reopens).
  */
-export interface AsyncKeyedStore {
-  /** Persist `bytes` under `key`, replacing any existing value. */
-  put(key: string, bytes: Uint8Array): Promise<void>;
-  /** Read every [key, bytes] whose key starts with `prefix`, ascending by key. */
-  readPrefix(prefix: string): Promise<Array<[string, Uint8Array]>>;
-  /** List every KEY starting with `prefix`, ascending — values NOT read (cheap `getAllKeys`, for
-   *  enumerating instance prefixes during multi-instance discovery without loading the data). */
-  keys(prefix: string): Promise<string[]>;
-  /** Delete every key starting with `prefix`; a no-op if none match. */
-  deletePrefix(prefix: string): Promise<void>;
-  /** Close the database connection (a later call lazily reopens it). Optional: wrappers/fakes may omit it. */
-  close?(): void;
-}
-
-/** Build an {@link AsyncKeyedStore} over IndexedDB (lazily opening the database on first use). */
-export function createIdbKeyedStore(options: IdbBlobStoreOptions = {}): AsyncKeyedStore {
-  const databaseName = options.databaseName ?? 'bugsee';
-  const storeName = options.storeName ?? 'keyed';
-  const idb = options.indexedDB ?? ambientIndexedDb();
-
+function createConnection(
+  idb: NonNullable<IdbBlobStoreOptions['indexedDB']>,
+  databaseName: string,
+  storeName: string,
+): { withDb: <T>(use: (db: IDBDatabase) => Promise<T>) => Promise<T>; close: () => void } {
   let dbPromise: Promise<IDBDatabase> | undefined;
   const open = (): Promise<IDBDatabase> => {
     if (dbPromise === undefined) {
@@ -250,6 +152,93 @@ export function createIdbKeyedStore(options: IdbBlobStoreOptions = {}): AsyncKey
     dbPromise = undefined;
     closeQuietly(pending);
   };
+
+  return { withDb, close };
+}
+
+/** Build an {@link AsyncBlobStore} over IndexedDB (lazily opening the database on first use). */
+export function createIdbBlobStore(options: IdbBlobStoreOptions = {}): AsyncBlobStore {
+  const databaseName = options.databaseName ?? 'bugsee';
+  const storeName = options.storeName ?? 'bundles';
+  const idb = options.indexedDB ?? ambientIndexedDb();
+
+  const { withDb, close } = createConnection(idb, databaseName, storeName);
+
+  // Run a single-request read/write transaction and resolve with the request result — ON COMMIT.
+  //
+  // IndexedDB makes a write durable at COMMIT, not at request success: a transaction can report every
+  // request successful and still abort at commit (commit-time quota accounting, disk-full at flush, an
+  // I/O error, a UA-initiated abort). Resolving on `request.onsuccess` therefore told the durable bundle
+  // queue that a bundle was staged which IndexedDB then rolled back — and the queue answers
+  // `UploadResult.retained` from that, on the strength of which the client retires the incident's report
+  // marker. The report AND its recording were then gone, with no next launch able to rebuild them.
+  // `loadAll` below already waited for the transaction; the writers did not.
+  const run = <T>(
+    mode: IDBTransactionMode,
+    exec: (store: IDBObjectStore) => IDBRequest<T>,
+  ): Promise<T> =>
+    withDb(
+      (db) =>
+        new Promise<T>((resolve, reject) => {
+          const transaction = db.transaction(storeName, mode);
+          const request = exec(transaction.objectStore(storeName));
+          transaction.oncomplete = () => resolve(request.result);
+          transaction.onabort = () => reject(transaction.error ?? reqError(request));
+          request.onerror = () => reject(reqError(request));
+        }),
+    );
+
+  return {
+    loadAll: () =>
+      withDb(
+        (db) =>
+          new Promise<Array<[string, Uint8Array]>>((resolve, reject) => {
+            const transaction = db.transaction(storeName, 'readonly');
+            const store = transaction.objectStore(storeName);
+            const keysRequest = store.getAllKeys();
+            const valuesRequest = store.getAll();
+            transaction.oncomplete = () => {
+              const keys = keysRequest.result;
+              const values = valuesRequest.result as Uint8Array[];
+              resolve(keys.map((key, index) => [String(key), values[index] as Uint8Array]));
+            };
+            transaction.onerror = () =>
+              reject(transaction.error ?? new Error('indexedDB loadAll failed'));
+          }),
+      ),
+    put: (id, bytes) => run('readwrite', (store) => store.put(bytes, id)).then(() => undefined),
+    remove: (id) => run('readwrite', (store) => store.delete(id)).then(() => undefined),
+    close,
+  };
+}
+
+/**
+ * A minimal async keyed byte store with PREFIX range reads/deletes — the durable substrate for the
+ * IndexedDB chunk backend (the durable-as-captured capture store). Keys are strings; a prefix scan uses
+ * an inclusive [prefix, prefix+'￿'] key range, so fixed-width zero-padded keys (`d/<gen>/<chunk>/
+ * <seq>`, `m/<gen>/<chunk>`) read/delete a chunk or generation as one range.
+ */
+export interface AsyncKeyedStore {
+  /** Persist `bytes` under `key`, replacing any existing value. */
+  put(key: string, bytes: Uint8Array): Promise<void>;
+  /** Read every [key, bytes] whose key starts with `prefix`, ascending by key. */
+  readPrefix(prefix: string): Promise<Array<[string, Uint8Array]>>;
+  /** List every KEY starting with `prefix`, ascending — values NOT read (cheap `getAllKeys`, for
+   *  enumerating instance prefixes during multi-instance discovery without loading the data). */
+  keys(prefix: string): Promise<string[]>;
+  /** Delete every key starting with `prefix`; a no-op if none match. */
+  deletePrefix(prefix: string): Promise<void>;
+  /** Close the database connection (a later call lazily reopens it). Optional: wrappers/fakes may omit it. */
+  close?(): void;
+}
+
+/** Build an {@link AsyncKeyedStore} over IndexedDB (lazily opening the database on first use). */
+export function createIdbKeyedStore(options: IdbBlobStoreOptions = {}): AsyncKeyedStore {
+  const databaseName = options.databaseName ?? 'bugsee';
+  const storeName = options.storeName ?? 'keyed';
+  const idb = options.indexedDB ?? ambientIndexedDb();
+
+  const { withDb, close } = createConnection(idb, databaseName, storeName);
 
   // The inclusive prefix range: all keys k with prefix ≤ k ≤ prefix+'￿'. With fixed-width padded
   // keys this matches exactly the intended chunk/generation group and nothing beyond it.

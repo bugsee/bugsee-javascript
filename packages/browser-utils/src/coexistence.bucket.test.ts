@@ -1267,6 +1267,40 @@ describe('createCoexistence - bucket edge cases', () => {
     coex.release();
   });
 
+  it('hands the marker leg a pipeline that refuses everything once the launch is released', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const coex = legacyLaunch();
+      const live = okPipeline();
+      const results: unknown[] = [];
+      await coex.recoverDeadSiblings({
+        uploadPipeline: live,
+        recoverReportsForSibling: async ({ uploadPipeline }: DeadSiblingRecovery) => {
+          const bundle = aBundle('x');
+          results.push(await uploadPipeline.enqueue(bundle));
+          coex.release();
+          results.push(await uploadPipeline.enqueue(bundle));
+          await uploadPipeline.flush();
+          uploadPipeline.drop('retention_expired', 'issue');
+        },
+      });
+      await coex.lateRecovery();
+      expect(results).toEqual([{ ok: true }, { ok: false }]);
+      expect(live.enqueue).toHaveBeenCalledTimes(1);
+      expect(live.flush).toHaveBeenCalledTimes(1);
+      expect(live.drop).toHaveBeenCalledWith('retention_expired', 'issue');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });

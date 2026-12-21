@@ -2330,7 +2330,12 @@ async function buildLaunch(
           ...(reconcileOwnQueue !== undefined ? { reconcileOwnQueue } : {}),
           ...(recoverEnabled
             ? {
-                recoverReportsForSibling: async ({ captureView, markers, skipReportIds }) => {
+                recoverReportsForSibling: async ({
+                  captureView,
+                  markers,
+                  skipReportIds,
+                  uploadPipeline: recoveryPipeline,
+                }) => {
                   // A dead sibling that left an incident marker behind never settled that incident, which is
                   // the honest evidence this tier has that the previous run did not end cleanly. (A tab closed
                   // normally after a failed upload leaves one too, so this can over-report; it never invents one.)
@@ -2355,7 +2360,7 @@ async function buildLaunch(
                       environment: withoutPageState(getEnvironment()),
                       clock,
                     }),
-                    uploadPipeline: baseUploadPipeline,
+                    uploadPipeline: recoveryPipeline,
                     skipReportIds,
                     ...(options.onError !== undefined ? { onError: options.onError } : {}),
                   });

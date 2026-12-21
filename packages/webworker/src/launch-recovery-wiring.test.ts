@@ -1,8 +1,12 @@
 import 'fake-indexeddb/auto';
 import type { WindowEvents } from '@bugsee/browser';
-import type { LockManagerLike } from '@bugsee/browser-utils';
+import {
+  captureDatabaseName,
+  createIdbKeyedStore,
+  type LockManagerLike,
+} from '@bugsee/browser-utils';
 import type { BundleStore, LaunchRecoveryOptions, Scheduler } from '@bugsee/core';
-import { runLaunchRecovery } from '@bugsee/core';
+import { recoverReports, runLaunchRecovery } from '@bugsee/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type BugseeWorkerLaunchOptions, launch } from './launch';
@@ -15,7 +19,11 @@ import { type BugseeWorkerLaunchOptions, launch } from './launch';
 // semantics.
 vi.mock('@bugsee/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@bugsee/core')>();
-  return { ...actual, runLaunchRecovery: vi.fn(actual.runLaunchRecovery) };
+  return {
+    ...actual,
+    runLaunchRecovery: vi.fn(actual.runLaunchRecovery),
+    recoverReports: vi.fn(actual.recoverReports),
+  };
 });
 
 const inertScheduler: Scheduler = {
@@ -48,6 +56,7 @@ const clients: ReturnType<typeof launch>[] = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.stop(0)));
   vi.mocked(runLaunchRecovery).mockClear();
+  vi.mocked(recoverReports).mockClear();
   vi.restoreAllMocks();
   delete (globalThis as { __BUGSEE__?: unknown }).__BUGSEE__;
 });
@@ -96,5 +105,21 @@ describe('launch — the recovery wiring handed to core', () => {
 
   it('marks an INJECTED bundle store as shared, so the dead-sibling scan gets first refusal', () => {
     expect(recoveryArgs({ bundleStore: memBundleStore() }).shared).toBe(true);
+  });
+
+  it('runs a dead sibling’s marker leg through a release-aware pipeline, not the launch’s own', async () => {
+    const idb = new IDBFactory();
+    const chunks = createIdbKeyedStore({
+      databaseName: captureDatabaseName('tok'),
+      storeName: 'capture',
+      indexedDB: idb,
+    });
+    await chunks.put('deadsib/m/9/0', new Uint8Array([1])); // a dead sibling's trace: its recovery runs
+    chunks.close?.();
+    const args = recoveryArgs({ indexedDB: idb });
+    await args.scan();
+    const call = vi.mocked(recoverReports).mock.calls[0]?.[0];
+    expect(call).toBeDefined();
+    expect(call?.uploadPipeline).not.toBe(args.pipeline);
   });
 });
