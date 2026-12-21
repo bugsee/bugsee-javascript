@@ -143,14 +143,18 @@ describe('graphics context source', () => {
   });
 
   it('caps the events per activation, and re-arms on a new activation', () => {
-    const { fire, events, off, src } = setup();
+    const { fire, events, off, src, count } = setup();
     for (let i = 0; i < GRAPHICS_EVENT_CAP + 10; i++) fire('contextlost', { target: canvas() });
     expect(events).toHaveLength(GRAPHICS_EVENT_CAP);
     off();
     const again: SystemEvent[] = [];
-    src.on('event', (e) => again.push(e));
+    const offAgain = src.on('event', (e) => again.push(e));
     fire('contextlost', { target: canvas() });
     expect(again).toHaveLength(1);
+    // each cycle's teardown removes exactly the listeners it added (no stale remove-callbacks carried over)
+    expect(count('contextlost')).toBe(1);
+    offAgain();
+    expect(count('contextlost')).toBe(0);
   });
 
   it('a throwing target description fails closed: the event is still emitted without a target', () => {
@@ -241,7 +245,7 @@ describe('graphics context source', () => {
     expect(String(onError.mock.calls[0]?.[0])).toContain('downstream');
   });
 
-  it('the merged source survives a reporter that itself throws', () => {
+  it('the merged source with a throwing reporter and a throwing listener never throws into the dispatch', () => {
     const a = fakeWindow();
     const merged = mergeSystemEventSources(
       createGraphicsContextSource({ window: a.win }),
