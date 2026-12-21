@@ -180,7 +180,8 @@ const unwrapCustomStatus = (
   response: unknown,
 ): { status: number | undefined; response: unknown } => {
   const wrapped = response as { code?: unknown; response?: unknown } | null | undefined;
-  return typeof wrapped?.code === 'number' && wrapped.response !== undefined
+  // Elysia clears `response` for the bodyless codes (101/204/205/304/307/308), so the key's presence is the test.
+  return typeof wrapped?.code === 'number' && 'response' in wrapped
     ? { status: wrapped.code, response: wrapped.response }
     : { status: undefined, response };
 };
@@ -204,12 +205,14 @@ const setHeader = (headers: HeaderRecord | undefined, name: string): string | un
 function addDocumentPolicy(c: ElysiaContextLike): void {
   const unwrapped = unwrapCustomStatus(c.response);
   const { response } = unwrapped;
-  // `set.status` starts as 200 on every request, so only a value that moved off 200 was set by the route.
-  const routeStatus = c.set.status === 200 ? undefined : c.set.status;
+  // Elysia's own precedence (`mergeStatus`): a Response status other than 200 stands, else the `status(code, …)` code,
+  // else a `set.status` the route moved off its default of 200 (it starts at 200 on every request).
+  const own = isResponseLike(response) ? response.status : undefined;
   const status =
+    (own === 200 ? undefined : own) ??
     unwrapped.status ??
-    routeStatus ??
-    (isResponseLike(response) ? response.status : undefined) ??
+    (c.set.status === 200 ? undefined : c.set.status) ??
+    own ??
     c.set.status;
   if (
     !isDocumentStatus(status) ||

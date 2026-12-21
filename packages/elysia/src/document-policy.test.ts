@@ -60,6 +60,23 @@ function build(options: Record<string, unknown> | undefined, plugin?: (app: Elys
     set.headers.location = '/typed';
     return new Response('<a>moved</a>', { headers: { 'content-type': 'text/html' } });
   });
+  app.get('/status-both-a', ({ set }) => {
+    set.status = 404;
+    set.headers.location = '/typed';
+    return new Response('<a>m</a>', { status: 302, headers: { 'content-type': 'text/html' } });
+  });
+  app.get('/status-both-b', ({ set }) => {
+    set.status = 302;
+    return new Response('<p>missing</p>', {
+      status: 404,
+      headers: { 'content-type': 'text/html' },
+    });
+  });
+  app.get('/custom-307', ({ status, set }) => {
+    set.headers['content-type'] = 'text/html';
+    set.headers.location = '/typed';
+    return status(307);
+  });
   app.get('/custom-status', ({ status }) =>
     status(201, new Response('<p>made</p>', { headers: { 'content-type': 'text/html' } })),
   );
@@ -107,9 +124,11 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy on real elysia', () => {
     for (const path of ['/string', '/json', '/boom', '/missing']) {
       expect((await request(path)).headers.has('document-policy')).toBe(false);
     }
-    for (const path of ['/status-override', '/custom-redirect']) {
+    for (const path of ['/status-override', '/custom-redirect', '/status-both-a', '/custom-307']) {
       const res = await request(path);
-      expect(res.status, path).toBe(302);
+      expect(res.status, path).toBe(
+        path === '/custom-307' ? 307 : path === '/status-both-a' ? 302 : 302,
+      );
       expect(res.headers.has('document-policy'), path).toBe(false);
     }
     const named = await request('/named-redirect');
@@ -128,6 +147,9 @@ describe('@bugsee/elysia: jsProfilingDocumentPolicy on real elysia', () => {
     expect((await request('/own-set-response')).headers.get('document-policy')).toBe(
       'force-load-at-top, js-profiling',
     );
+    const both = await request('/status-both-b');
+    expect(both.status).toBe(404);
+    expect(both.headers.get('document-policy')).toBe('js-profiling');
     const custom = await request('/custom-status');
     expect(custom.status).toBe(201);
     expect(custom.headers.get('document-policy')).toBe('js-profiling');
