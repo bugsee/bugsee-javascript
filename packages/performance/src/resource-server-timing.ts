@@ -1,4 +1,5 @@
 import { MathAbs, MathMax, NumberIsFinite } from '@bugsee/util';
+import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
 import { spanIdFromTraceContext } from './trace-context';
 import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { observe } from './web-vitals/observe';
@@ -31,7 +32,7 @@ import { observe } from './web-vitals/observe';
 //     `onEntries` fires.
 
 /** The slice of PerformanceResourceTiming this module reads. */
-export interface ResourceEntryLike extends PerformanceEntryLike {
+export interface ResourceEntryLike extends PerformanceEntryLike, ResourceFieldsEntry {
   readonly initiatorType?: string;
   readonly transferSize?: number;
   readonly serverTiming?: ReadonlyArray<{
@@ -46,6 +47,12 @@ export type ServerTimingMatch =
   | { status: 'none' }
   | { status: 'wait' };
 
+/** The matched entry's free Resource Timing fields as span attributes (#496), or why there are none (yet). */
+export type ResourceFieldsMatch =
+  | { status: 'found'; attributes: Record<string, string | number> }
+  | { status: 'none' }
+  | { status: 'wait' };
+
 export interface ResourceMatchRequest {
   /** The id given to `noteStart` (which also fixed the URL and start time matched on). */
   id: string;
@@ -57,6 +64,8 @@ export interface ResourceServerTiming {
   /** Register a request the moment it is issued (whether or not it will become a span). */
   noteStart(id: string, url: string): void;
   match(request: ResourceMatchRequest): ServerTimingMatch;
+  /** Same matching (and same refusal to guess) as `match`, answering with the entry's diagnostic fields. */
+  matchResource(request: ResourceMatchRequest): ResourceFieldsMatch;
   /** Called after each batch of new resource entries; returns an unsubscribe. */
   onEntries(listener: () => void): () => void;
   dispose(): void;
@@ -104,6 +113,8 @@ interface Stored {
   startTime: number;
   /** The backend span id; undefined when absent/invalid/ambiguous (the entry still counts as a candidate). */
   spanId: string | undefined;
+  /** Free diagnostic fields (protocol, delivery type, …) as span attributes. */
+  fields: Record<string, string | number>;
 }
 
 /** The single valid backend span id advertised by the entry's `traceparent` metric, if exactly one. */
@@ -131,6 +142,16 @@ function readSpanId(entry: ResourceEntryLike): string | undefined {
  *  revalidation carried no Server-Timing, or a shared cache/CDN replaying an earlier response.) */
 function isCacheHit(entry: ResourceEntryLike): boolean {
   return entry.transferSize === 0;
+}
+
+function readFields(entry: ResourceEntryLike): Record<string, string | number> {
+  try {
+    // fetch/xhr are never render-blocking: the field would be a constant 'non-blocking' on every http span
+    const { 'resource.render_blocking_status': _unused, ...fields } = resourceTimingFields(entry);
+    return fields;
+  } catch {
+    return {}; // a host whose entry getters throw still gets its span id
+  }
 }
 
 function defaultBase(): string | undefined {
@@ -170,6 +191,7 @@ export function createResourceServerTiming(
         initiatorType,
         startTime: raw.startTime,
         spanId: isCacheHit(raw) ? undefined : readSpanId(raw),
+        fields: readFields(raw),
       });
       added += 1;
       if (entries.length > MAX_ENTRIES) {
@@ -187,6 +209,48 @@ export function createResourceServerTiming(
   });
   if (observer === undefined) return undefined;
 
+  const find = (
+    request: ResourceMatchRequest,
+  ):
+    | { status: 'none' }
+    | { status: 'wait' }
+    | { status: 'found'; entry: Stored; competing: boolean } => {
+    const initiator = INITIATOR_FOR_MECHANISM[request.mechanism];
+    const own = starts.find((s) => s.id === request.id);
+    if (initiator === undefined || own === undefined) return { status: 'none' };
+    // Entries queued but not yet delivered to the observer callback (a body that just finished): pull them
+    // in synchronously so a fast response is matched at once.
+    try {
+      // Draining takes them from the observer's own callback, so other waiting requests are told via a
+      // deferred notify (deferred: we may be running inside a listener).
+      if (ingest(observer.takeRecords()) > 0) {
+        (env.queueMicrotask ?? ((cb: () => void) => void Promise.resolve().then(cb)))(notify);
+      }
+    } catch {
+      // a host that throws from takeRecords simply gets the callback-delivered entries
+    }
+    const candidates = entries.filter(
+      (e) =>
+        e.name === own.url &&
+        e.initiatorType === initiator &&
+        MathAbs(e.startTime - own.startTime) <= WINDOW_MS,
+    );
+    // A slot evicted from either ring near this request could have been a second candidate/competitor.
+    if (
+      own.startTime - evictedEntry <= WINDOW_MS ||
+      own.startTime - evictedStart <= AMBIGUOUS_GAP_MS
+    ) {
+      return { status: 'none' };
+    }
+    if (candidates.length === 0) return { status: 'wait' };
+    if (candidates.length > 1) return { status: 'none' };
+    const competing = starts.some(
+      (s) =>
+        s !== own && s.url === own.url && MathAbs(s.startTime - own.startTime) <= AMBIGUOUS_GAP_MS,
+    );
+    return { status: 'found', entry: candidates[0] as Stored, competing };
+  };
+
   return {
     noteStart(id, url) {
       // The base is read per call: a SPA navigation changes it, and the browser resolves against the CURRENT one.
@@ -199,44 +263,17 @@ export function createResourceServerTiming(
       }
     },
     match(request) {
-      const initiator = INITIATOR_FOR_MECHANISM[request.mechanism];
-      const own = starts.find((s) => s.id === request.id);
-      if (initiator === undefined || own === undefined) return { status: 'none' };
-      // Entries queued but not yet delivered to the observer callback (a body that just finished): pull them
-      // in synchronously so a fast response is matched at once.
-      try {
-        // Draining takes them from the observer's own callback, so other waiting requests are told via a
-        // deferred notify (deferred: we may be running inside a listener).
-        if (ingest(observer.takeRecords()) > 0) {
-          (env.queueMicrotask ?? ((cb: () => void) => void Promise.resolve().then(cb)))(notify);
-        }
-      } catch {
-        // a host that throws from takeRecords simply gets the callback-delivered entries
-      }
-      const candidates = entries.filter(
-        (e) =>
-          e.name === own.url &&
-          e.initiatorType === initiator &&
-          MathAbs(e.startTime - own.startTime) <= WINDOW_MS,
-      );
-      // A slot evicted from either ring near this request could have been a second candidate/competitor.
-      if (
-        own.startTime - evictedEntry <= WINDOW_MS ||
-        own.startTime - evictedStart <= AMBIGUOUS_GAP_MS
-      ) {
-        return { status: 'none' };
-      }
-      if (candidates.length === 0) return { status: 'wait' };
-      if (candidates.length > 1) return { status: 'none' };
-      const competing = starts.some(
-        (s) =>
-          s !== own &&
-          s.url === own.url &&
-          MathAbs(s.startTime - own.startTime) <= AMBIGUOUS_GAP_MS,
-      );
-      const spanId = candidates[0]?.spanId;
-      if (competing || spanId === undefined) return { status: 'none' };
+      const found = find(request);
+      if (found.status !== 'found') return found;
+      const spanId = found.entry.spanId;
+      if (found.competing || spanId === undefined) return { status: 'none' };
       return { status: 'found', spanId };
+    },
+    matchResource(request) {
+      const found = find(request);
+      if (found.status !== 'found') return found;
+      if (found.competing) return { status: 'none' };
+      return { status: 'found', attributes: found.entry.fields };
     },
     onEntries(listener) {
       listeners.add(listener);

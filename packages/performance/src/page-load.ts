@@ -1,6 +1,7 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { MathRound, resolveTimeOrigin } from '@bugsee/util';
 import type { PerformanceApi } from './controller';
+import { type ResourceFieldsEntry, resourceTimingFields } from './resource-fields';
 import type { Span } from './span';
 import { collectUserTiming, type UserTimingOptions } from './user-timing';
 import { type ClsAttribution, onCLS } from './web-vitals/cls';
@@ -47,12 +48,12 @@ export function collectNavigationTiming(env: WebVitalsEnv, transaction: Span): v
 const MAX_RESOURCE_SPANS = 100;
 const SKIP_INITIATORS = new Set(['fetch', 'xmlhttprequest']);
 
-interface ResourceTimingLike extends PerformanceEntryLike {
+interface ResourceTimingLike extends PerformanceEntryLike, ResourceFieldsEntry {
   readonly initiatorType?: string;
   readonly transferSize?: number;
   readonly encodedBodySize?: number;
   readonly decodedBodySize?: number;
-  readonly responseStatus?: number;
+  readonly responseStatus?: unknown;
 }
 
 const normalizeResourceUrl = (url: string): string => {
@@ -64,8 +65,9 @@ const normalizeResourceUrl = (url: string): string => {
 };
 
 const resourceAttributes = (r: ResourceTimingLike): Record<string, unknown> => {
-  const attrs: Record<string, unknown> = {};
-  if (r.responseStatus) attrs['http.status_code'] = r.responseStatus; // 0 = cross-origin opaque → omit
+  const attrs: Record<string, unknown> = resourceTimingFields(r); // #496 free diagnostic fields
+  if (typeof r.responseStatus === 'number' && r.responseStatus > 0)
+    attrs['http.status_code'] = r.responseStatus; // 0 = cross-origin opaque → omit
   if (r.transferSize) attrs['http.transfer_size'] = r.transferSize;
   if (r.encodedBodySize) attrs['http.encoded_body_size'] = r.encodedBodySize;
   if (r.decodedBodySize) attrs['http.decoded_body_size'] = r.decodedBodySize;

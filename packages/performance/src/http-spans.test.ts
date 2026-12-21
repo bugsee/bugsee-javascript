@@ -414,10 +414,13 @@ describe('concurrent requests', () => {
 
 describe('cross-origin backend span id via Resource Timing serverTiming', () => {
   type Match = ReturnType<ResourceServerTiming['match']>;
-  function fakeTiming(answer: () => Match) {
+  type ResMatch = ReturnType<ResourceServerTiming['matchResource']>;
+  // `resource` defaults to the span-id answer's status (same matcher: found/wait/none coincide) with no attributes.
+  function fakeTiming(answer: () => Match, resource?: () => ResMatch) {
     const listeners = new Set<() => void>();
     const starts: Array<[string, string]> = [];
     const matched: Array<Record<string, unknown>> = [];
+    const matchedResource: Array<Record<string, unknown>> = [];
     const timing = {
       noteStart: (id: string, url: string) => {
         starts.push([id, url]);
@@ -425,6 +428,12 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
       match: (r: Record<string, unknown>) => {
         matched.push(r);
         return answer();
+      },
+      matchResource: (r: Record<string, unknown>) => {
+        matchedResource.push(r);
+        if (resource !== undefined) return resource();
+        const a = answer();
+        return a.status === 'found' ? { status: 'found', attributes: {} } : a;
       },
       onEntries: (l: () => void) => {
         listeners.add(l);
@@ -438,6 +447,7 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
       timing,
       starts,
       matched,
+      matchedResource,
       fire: () => {
         for (const l of [...listeners]) l();
       },
@@ -463,10 +473,11 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
     answer: () => Match,
     extra: Partial<Parameters<typeof collectHttpSpans>[0]> = {},
     headers?: Record<string, string>,
+    resource?: () => ResMatch,
   ) => {
     const { source, emit } = fakeNetworkSource();
     const a = activeWithHandle();
-    const t = fakeTiming(answer);
+    const t = fakeTiming(answer, resource);
     collectHttpSpans({
       source,
       getActiveSpan: () => a.span as never,
@@ -523,6 +534,84 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
     );
     expect(r.calls[0]?.opts.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
     expect(r.matched).toEqual([]);
+  });
+
+  it("stamps the entry's Resource Timing fields on the span, even when the headers gave the span id (#496)", () => {
+    const attributes = { 'network.protocol.name': 'http', 'network.protocol.version': '2' };
+    const r = run(
+      () => ({ status: 'found', spanId: 'ffffffffffffffff' }),
+      {},
+      { traceresponse: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' },
+      () => ({ status: 'found', attributes }),
+    );
+    expect(r.calls[0]?.opts.attributes).toMatchObject(attributes);
+    expect(r.calls[0]?.opts.attributes?.['bugsee.server_span_id']).toBe('b7ad6b7169203331');
+    expect(r.matched).toEqual([]); // the span id was not asked for
+    expect(r.matchedResource).toEqual([{ id: 'r1', mechanism: 'xhr' }]);
+  });
+
+  it("fields never override the span's own http.* attributes", () => {
+    const r = run(
+      () => ({ status: 'none' }),
+      {},
+      undefined,
+      () => ({ status: 'found', attributes: { 'http.method': 'EVIL', 'http.mechanism': 'EVIL' } }),
+    );
+    expect(r.calls[0]?.opts.attributes).toMatchObject({
+      'http.method': 'GET',
+      'http.mechanism': 'xhr',
+    });
+  });
+
+  it('late entry with the headers span id already known: stamps fields only, never asks for the span id', () => {
+    let res: ResMatch = { status: 'wait' };
+    const r = run(
+      () => ({ status: 'found', spanId: 'ffffffffffffffff' }),
+      { now: () => 1100 },
+      { traceresponse: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' },
+      () => res,
+    );
+    res = {
+      status: 'found',
+      attributes: { 'resource.delivery_type': 'cache', 'resource.content_encoding': 'br' },
+    };
+    r.fire();
+    expect(r.handles[0]?.setAttribute.mock.calls).toEqual([
+      ['resource.delivery_type', 'cache'],
+      ['resource.content_encoding', 'br'],
+    ]);
+    expect(r.matched).toEqual([]);
+  });
+
+  it('late entry: stamps both the fields and the span id when both were awaited', () => {
+    let answer: Match = { status: 'wait' };
+    let res: ResMatch = { status: 'wait' };
+    const r = run(
+      () => answer,
+      { now: () => 1100 },
+      undefined,
+      () => res,
+    );
+    answer = { status: 'found', spanId: 'b7ad6b7169203331' };
+    res = { status: 'found', attributes: { 'network.protocol.version': '3' } };
+    r.fire();
+    expect(r.handles[0]?.setAttribute.mock.calls).toEqual([
+      ['network.protocol.version', '3'],
+      ['bugsee.server_span_id', 'b7ad6b7169203331'],
+    ]);
+  });
+
+  it('late entry that is fields-only (no Server-Timing id) stamps just the fields', () => {
+    let res: ResMatch = { status: 'wait' };
+    const r = run(
+      () => ({ status: 'none' }),
+      { now: () => 1100 },
+      undefined,
+      () => res,
+    );
+    res = { status: 'found', attributes: { 'network.protocol.name': 'http' } };
+    r.fire();
+    expect(r.handles[0]?.setAttribute.mock.calls).toEqual([['network.protocol.name', 'http']]);
   });
 
   it('`none` -> span recorded without the attribute and nothing is waited on', () => {
@@ -589,9 +678,9 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
     current = a2;
     emit('before', netEvent({ id: 'r2', timestamp: 1050, url: 'https://api.x/a' }));
     emit('complete', netEvent({ id: 'r2', timestamp: 1060 }));
-    t.matched.length = 0;
+    t.matchedResource.length = 0;
     t.fire();
-    expect(t.matched.map((m) => m.id)).toEqual(['r2']); // r1 was pruned when r2 queued
+    expect(t.matchedResource.map((m) => m.id)).toEqual(['r2']); // r1 was pruned when r2 queued
   });
 
   it('prunes stale entries BEFORE enforcing the 50 cap (a fresh one is not displaced by a stale one)', () => {
@@ -631,12 +720,12 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
       const r = run(() => answer); // no `now` injected: request ended at 1040
       vi.setSystemTime(1040 + 30_000);
       r.fire(); // still inside the grace
-      expect(r.matched).toHaveLength(2);
+      expect(r.matchedResource).toHaveLength(2);
       vi.setSystemTime(1040 + 30_001);
       r.fire(); // expired
-      expect(r.matched).toHaveLength(2);
+      expect(r.matchedResource).toHaveLength(2);
       r.fire();
-      expect(r.matched).toHaveLength(2);
+      expect(r.matchedResource).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -648,12 +737,12 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
     const r = run(() => answer, { now: () => now });
     now = 1040 + 30_000;
     r.fire(); // at the limit: still waiting
-    expect(r.matched).toHaveLength(2);
+    expect(r.matchedResource).toHaveLength(2);
     now = 1040 + 30_001;
     r.fire(); // expired: dropped without being asked
-    expect(r.matched).toHaveLength(2);
+    expect(r.matchedResource).toHaveLength(2);
     r.fire();
-    expect(r.matched).toHaveLength(2);
+    expect(r.matchedResource).toHaveLength(2);
   });
 
   it('caps the waiting list at 50 (the oldest is dropped)', () => {
@@ -678,6 +767,40 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
     expect(a.handles[50]?.setAttribute).toHaveBeenCalledTimes(1);
   });
 
+  it('on overflow the waiting list drops a fields-only waiter before a span-id waiter', () => {
+    const { source, emit } = fakeNetworkSource();
+    const a = activeWithHandle();
+    const t = fakeTiming(
+      () => ({ status: 'wait' }),
+      () => ({ status: 'wait' }),
+    );
+    collectHttpSpans({
+      source,
+      getActiveSpan: () => a.span as never,
+      resourceServerTiming: t.timing,
+      now: () => 1100,
+    });
+    const traceresponse = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+    for (let i = 0; i < 51; i++) {
+      emit('before', netEvent({ id: `r${i}`, timestamp: 1000 + i, url: 'https://api.x/a' }));
+      // r0 needs the span id; the rest already have it from headers (fields only)
+      emit(
+        'complete',
+        netEvent({
+          id: `r${i}`,
+          timestamp: 1001 + i,
+          ...(i > 0 ? { custom: { headers: { traceresponse } } } : {}),
+        }),
+      );
+    }
+    t.matchedResource.length = 0;
+    t.fire();
+    const asked = t.matchedResource.map((m) => m.id);
+    expect(asked).toHaveLength(50);
+    expect(asked).toContain('r0'); // the span-id waiter survived
+    expect(asked).not.toContain('r1'); // the oldest fields-only waiter was dropped
+  });
+
   it('after teardown nothing is re-asked or stamped, and a span without a handle is tolerated', () => {
     const { source, emit } = fakeNetworkSource();
     let answer: Match = { status: 'wait' };
@@ -699,9 +822,9 @@ describe('cross-origin backend span id via Resource Timing serverTiming', () => 
     current = noHandle;
     emit('before', netEvent({ id: 'r2', timestamp: 1050, url: 'https://api.x/a' }));
     expect(() => emit('complete', netEvent({ id: 'r2', timestamp: 1060 }))).not.toThrow();
-    t.matched.length = 0;
+    t.matchedResource.length = 0;
     t.fire();
-    expect(t.matched.map((m) => m.id)).toEqual(['r1']); // r2 was never queued (nothing to enrich)
+    expect(t.matchedResource.map((m) => m.id)).toEqual(['r1']); // r2 was never queued (nothing to enrich)
     off();
     answer = { status: 'found', spanId: 'b7ad6b7169203331' };
     t.fire(); // listeners are gone: a late arrival must not reach the old handle
