@@ -498,13 +498,19 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       // What the default IndexedDB still holds (an earlier SDK's leftovers) runs ALONGSIDE the bucket's pass. Its FIRST pass is
       // part of this scan (the launch's recovery reconciles an integrator-owned queue right after the scan returns, and must see
       // the markers that pass settles), but only up to the journal's deadline: a default database that never answers must not hold
-      // the healthy bucket's recovery. Its late second pass is covered by `lateRecovery()` (a test, never a `stop()`).
+      // the healthy bucket's recovery (except for an integrator-owned queue, below). Its late second pass is covered by `lateRecovery()` (a test, never a `stop()`).
       let legacyTail: Promise<void> = Promise.resolve();
       const legacyBounded = legacySet()
         .then(async (legacy) => {
           if (legacy === undefined) return;
           const first = withLate(legacy);
           legacyTail = first.then((settled) => settled.done);
+          // An integrator-owned queue is reconciled right after the scan returns and must see what this pass settles (core would
+          // otherwise release blobs whose incidents the marker leg is about to rebuild), so it waits for the whole first pass.
+          if (recoverOptions.reconcileOwnQueue !== undefined) {
+            await first;
+            return;
+          }
           let handle: unknown;
           const deadline = new Promise<void>((resolve) => {
             handle = setTimer(resolve, options.journal?.loadTimeoutMs ?? JOURNAL_LOAD_TIMEOUT_MS);

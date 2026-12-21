@@ -765,6 +765,122 @@ describe('createCoexistence - bucket edge cases', () => {
     }
   });
 
+  it('runs no second pass over the default database when there is no bucket (opt-out)', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const recover = vi.fn(() => Promise.resolve()); // leaves the marker pending: a second pass would offer it again
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        storageBuckets: null,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: recover,
+      });
+      await coex.lateRecovery();
+      expect(recover).toHaveBeenCalledTimes(1);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('creates no legacy bundle database when only the default capture database exists', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: () => Promise.resolve(),
+      });
+      await coex.lateRecovery();
+      expect(await dbNames(legacy)).not.toContain(coexistenceDatabaseName(TOK));
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('with an integrator-owned queue, the scan waits for the default database’s whole first pass (no deadline)', async () => {
+    const legacy = new IDBFactory();
+    // the default capture database answers late: past the (immediate) journal deadline
+    const slow = new Proxy(legacy, {
+      get(target, key, receiver) {
+        if (key === 'open') {
+          return (name: string, ...rest: unknown[]) => {
+            const request = (target.open as (...a: unknown[]) => IDBOpenDBRequest).call(
+              target,
+              name,
+              ...rest,
+            );
+            return name === captureDatabaseName(TOK)
+              ? new Proxy(request, {
+                  set(req, prop, value) {
+                    if (prop === 'onsuccess' && typeof value === 'function') {
+                      // the success is delivered late: the receiver sees it 100 ms after IndexedDB produced it
+                      return Reflect.set(req, prop, (event: unknown) =>
+                        setTimeout(() => value.call(req, event), 100),
+                      );
+                    }
+                    return Reflect.set(req, prop, value);
+                  },
+                })
+              : request;
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    }) as IDBFactory;
+    vi.stubGlobal('indexedDB', slow);
+    try {
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const reconcile = vi.fn((_m: unknown, _c: boolean) => Promise.resolve(new Set<string>()));
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        reconcileOwnQueue: reconcile,
+        recoverReportsForSibling: () => Promise.resolve(),
+      });
+      expect(reconcile).toHaveBeenCalled(); // reconciled BEFORE the scan returned
+      await coex.lateRecovery();
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens no bucket for a launch with no durable stores', async () => {
     const { manager, open } = fakeBuckets();
     const none = createCoexistence({ appToken: TOK, persist: false, storageBuckets: manager });
