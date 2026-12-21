@@ -79,6 +79,11 @@ describe('mergeDocumentPolicy', () => {
       'r="a\\", js-profiling", js-profiling',
     );
   });
+  it('closes a string after an escaped backslash, and ignores a backslash outside a string', () => {
+    expect(mergeDocumentPolicy('r="a\\\\", b')).toBe('r="a\\\\", b, js-profiling');
+    // outside a string a backslash escapes nothing: the quote after it opens a string that never closes
+    expect(mergeDocumentPolicy('a\\", b="x", c')).toBe('a\\", b="x", c');
+  });
   it('still finds a real member after a quoted string that has a comma', () => {
     expect(mergeDocumentPolicy('report-to="a,b", js-profiling')).toBe(
       'report-to="a,b", js-profiling',
