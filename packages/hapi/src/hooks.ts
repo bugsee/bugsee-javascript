@@ -142,6 +142,10 @@ const toOptions = (options: HapiAdapterOptions): ServerInstrumentOptions => ({
     : { newContextId: newRandomId }),
 });
 
+/** A payload hapi transmits as a 204: null (hapi stores no payload as null), an empty string, an empty Buffer. */
+const isEmptyPayload = (source: unknown): boolean =>
+  source === null || source === '' || (source instanceof Uint8Array && source.byteLength === 0);
+
 /**
  * Add `js-profiling` to a response that is an HTML document. Hapi writes its DEFAULT Content-Type only when the
  * response is sent, so here it is derived the way hapi will: an explicit `Content-Type` wins, else a string payload is
@@ -152,7 +156,7 @@ function addDocumentPolicy(response: HapiResponseLike | undefined): void {
     return; // a Boom error is an error body (JSON), not a document
   }
   if (!isDocumentStatus(response.statusCode ?? 200)) return;
-  if (response.source === '') return; // an empty payload is sent as a 204 when it is transmitted: no document
+  if (isEmptyPayload(response.source)) return; // an empty payload is sent as a 204 when it is transmitted: no document
   const explicit = response.headers?.['content-type'];
   const type = explicit ?? (typeof response.source === 'string' ? 'text/html' : undefined);
   if (!isHtmlContentType(type)) return;
