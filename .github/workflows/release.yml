@@ -134,6 +134,24 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # latest.json must say what npm says. A re-run with tag=latest of a version already published under
+      # `beta` skips the publish and moves no dist-tag, so check @bugsee/core's npm `latest` (a few minutes for
+      # the registry to catch up) instead of trusting the inputs.
+      - name: Check npm latest is this version
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          for _ in $(seq 1 10); do
+            npm_latest=$(curl -fsS --connect-timeout 10 --max-time 30 https://registry.npmjs.org/-/package/@bugsee/core/dist-tags | jq -r .latest || true)
+            if [ "$npm_latest" = "$VERSION" ]; then
+              echo "npm latest is $VERSION."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::npm latest of @bugsee/core is '$npm_latest', not $VERSION, so latest.json was NOT updated. Point npm latest at $VERSION (scripts/dist-tag-all.mjs --tag latest), then re-run the failed jobs."
+          exit 1
+
       - uses: bugsee/.github/actions/update-sdk-metadata@71c0c24040c1328185cee93453d6fa1f9a60f61e # bugsee/.github#14
         with:
           sdk: javascript
