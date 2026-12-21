@@ -86,10 +86,18 @@ describe('createSignalReportProvider (the generic hook)', () => {
     expect(r.report.summary).toBe('sum one');
     expect(r.report.severity).toBe('low');
     expect(r.report.attributes.a).toBe(1);
-    expect(crashOf(r)).toMatchObject({
+    expect(crashOf(r)).toEqual({
+      exception_type: 'error',
+      ndkCrash: false,
       handled: true,
-      exception: { name: 'N', reason: 'sum one', domain: 'N::d', frames: [{ trace: 'N.one' }] },
+      exception: {
+        name: 'N',
+        reason: 'sum one',
+        domain: 'N::d',
+        frames: [{ trace: 'N.one', user: false }],
+      },
     });
+    expect(r.report.description).toBe('');
   });
 
   it('a describe() of undefined is not report-worthy', () => {
