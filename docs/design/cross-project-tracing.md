@@ -116,7 +116,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
   to); `false` (opt-in) on the browser umbrella (the browser has a meaningful same-origin, so it is opt-in to
   avoid surprising same-origin injection). **Browser propagation is wired by the `@bugsee/bugsee` umbrella, not the
   bare `@bugsee/browser` package** (it needs the performance extension's active span; X3b).
-- `tracePropagationTargets?: Array<string | RegExp>` — cross-origin allowlist (same-origin always on; on Node,
+- `tracePropagationTargets?: Array<string | RegExp | URLPattern | URLPatternInit>` — cross-origin allowlist (same-origin always on; on Node,
   the ONLY way anything propagates — no same-origin there).
 - `traceResponse?: { serverTiming?: boolean; traceresponse?: boolean }` — the BE→FE return headers (T3).
 - (Frontend, next milestone) the FE reads `Server-Timing`/`traceresponse` off responses to refine its network span.

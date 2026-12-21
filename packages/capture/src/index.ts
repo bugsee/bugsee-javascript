@@ -110,9 +110,12 @@ export {
 export {
   createTraceparentDecorator,
   type ParsedTraceparent,
+  type PropagationTarget,
   parseTraceparent,
   type TraceContextSource,
   type TraceparentDecoratorOptions,
+  type UrlPatternInitLike,
+  type UrlPatternLike,
 } from './traceparent';
 export {
   type BugseeTraceState,

@@ -1,4 +1,8 @@
-import { createTraceparentDecorator, type NetworkCapture } from '@bugsee/capture';
+import {
+  createTraceparentDecorator,
+  type NetworkCapture,
+  type PropagationTarget,
+} from '@bugsee/capture';
 import {
   type BugseeApi,
   type BugseeClient,
@@ -126,10 +130,10 @@ export interface UmbrellaExtensionOptions {
    * on Node it is the `@bugsee/node` launch's own option (default on, allowlist-gated). Requires performance on.
    */
   propagateTrace?: boolean;
-  /** URLs allowed to receive the trace headers — your own downstream services (string substring or RegExp).
+  /** URLs allowed to receive the trace headers — your own downstream services (string substring, RegExp, URLPattern, or a URLPattern init object; init objects need a platform `URLPattern` and are ignored (and reported) where it is missing).
    *  On the browser, cross-origin requires this (same-origin always propagates); on Node nothing propagates
    *  without it (a backend has no same-origin and must not leak its trace topology). */
-  tracePropagationTargets?: ReadonlyArray<string | RegExp>;
+  tracePropagationTargets?: ReadonlyArray<PropagationTarget>;
   /** (Browser) app origin override for same-origin detection. Default `location.origin`. */
   tracePropagationOrigin?: string;
 

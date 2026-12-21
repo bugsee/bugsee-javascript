@@ -32,14 +32,38 @@ export interface TraceContextSource {
   isSampled?(): boolean;
 }
 
+/** Structural `URLPattern` (no DOM lib in this package): an instance from any realm. */
+export interface UrlPatternLike {
+  test(input: string): boolean;
+  exec(input: string): unknown;
+  readonly pathname: string;
+}
+
+/** A `URLPatternInit`-like dictionary (`{ hostname: '*.example.com', pathname: '/api/*' }`). Needs the platform `URLPattern`. */
+export interface UrlPatternInitLike {
+  readonly protocol?: string | undefined;
+  readonly username?: string | undefined;
+  readonly password?: string | undefined;
+  readonly hostname?: string | undefined;
+  readonly port?: string | undefined;
+  readonly pathname?: string | undefined;
+  readonly search?: string | undefined;
+  readonly hash?: string | undefined;
+  readonly baseURL?: string | undefined;
+}
+
+/** One `tracePropagationTargets` / `allowlist` entry: string = substring, RegExp = test, URLPattern or init = native pattern match. */
+export type PropagationTarget = string | RegExp | UrlPatternLike | UrlPatternInitLike;
+
 export interface TraceparentDecoratorOptions {
   /** The active trace to propagate (e.g. the performance extension's `getActiveSpan`). */
   getActiveSpan: () => TraceContextSource | undefined;
   /** The app origin for same-origin detection. Default `globalThis.location?.origin` (undefined in Node). */
   origin?: string;
   /** Cross-origin URLs allowed to receive `traceparent` (same-origin always is). string = substring match;
-   *  RegExp = test. Without it, `traceparent` is NEVER sent cross-origin. */
-  allowlist?: ReadonlyArray<string | RegExp>;
+   *  RegExp = test; a `URLPattern` (or its init object, where the platform has `URLPattern`; never polyfilled) =
+   *  native match against the full URL. Without it, `traceparent` is NEVER sent cross-origin. */
+  allowlist?: ReadonlyArray<PropagationTarget>;
   /** Resolve a URL (against `base`) to its origin; injectable for tests. Default the global `URL`. */
   resolveOrigin?: (url: string, base: string) => string | undefined;
   /**
@@ -128,12 +152,55 @@ const headerValue = (
   return undefined;
 };
 
+const isUrlPatternLike = (v: unknown): v is UrlPatternLike =>
+  typeof v === 'object' &&
+  v !== null &&
+  typeof (v as UrlPatternLike).test === 'function' &&
+  typeof (v as UrlPatternLike).exec === 'function' &&
+  typeof (v as UrlPatternLike).pathname === 'string';
+
+const INIT_KEYS = [
+  'protocol',
+  'username',
+  'password',
+  'hostname',
+  'port',
+  'pathname',
+  'search',
+  'hash',
+  'baseURL',
+];
+
+/** A dictionary of ONLY `URLPatternInit` members (string, or undefined = absent) with at least one string: a stray key would be ignored by the native
+ *  constructor and the pattern would match every URL, so anything else is rejected (fail closed). */
+const isPlainInit = (v: unknown): v is UrlPatternInitLike => {
+  if (typeof v !== 'object' || v === null) {
+    return false;
+  }
+  const record = v as Record<string, unknown>;
+  const keys = ObjectKeys(v);
+  return (
+    keys.every(
+      (k) => INIT_KEYS.includes(k) && (record[k] === undefined || typeof record[k] === 'string'),
+    ) && keys.some((k) => record[k] !== undefined)
+  );
+};
+
+/** A throwing matcher (a cross-realm or third-party pattern) is simply "no match" (fail closed). */
+function safeTest(pattern: UrlPatternLike, url: string): boolean {
+  try {
+    return pattern.test(url) === true;
+  } catch {
+    return false;
+  }
+}
+
 type AllowTarget = (url: string) => boolean;
 
 /**
  * Validate `tracePropagationTargets` ONCE: it decides which third parties receive the trace and session
  * ids, so a value that cannot be understood must send to NOBODY and say so. A non-array is ignored (reported); an
- * entry that is neither a string nor a RegExp is skipped (reported); an empty string is dropped (`''` is a
+ * entry that is not a string, RegExp, URLPattern or URLPattern init dictionary is skipped (reported); an empty string is dropped (`''` is a
  * substring of every URL: `process.env.TARGETS.split(',')` with the variable unset); a `/g` or `/y` RegExp is
  * copied without those flags (`test` on a stateful regex alternates sent / not sent and writes the app's own
  * `lastIndex`).
@@ -149,23 +216,48 @@ function compileTargets(
   }
   if (!ArrayIsArray(list)) {
     report(
-      `tracePropagationTargets must be an array of strings / RegExps (got ${describeValue(list)}); the trace is propagated to no cross-origin target`,
+      `tracePropagationTargets must be an array of strings / RegExps / URLPatterns (got ${describeValue(list)}); the trace is propagated to no cross-origin target`,
     );
     return [];
   }
   const targets: AllowTarget[] = [];
   for (const entry of list as unknown[]) {
-    if (typeof entry === 'string') {
-      if (entry !== '') {
-        targets.push((url) => url.includes(entry));
+    try {
+      if (typeof entry === 'string') {
+        if (entry !== '') {
+          targets.push((url) => url.includes(entry));
+        }
+      } else if (entry instanceof RegExp) {
+        const pattern = new RegExp(entry.source, entry.flags.replace(/[gy]/g, ''));
+        targets.push((url) => pattern.test(url));
+      } else if (isUrlPatternLike(entry)) {
+        targets.push((url) => safeTest(entry, url));
+      } else if (isPlainInit(entry)) {
+        const Ctor = (
+          globalThis as unknown as { URLPattern?: new (init: unknown) => UrlPatternLike }
+        ).URLPattern;
+        let pattern: UrlPatternLike | undefined;
+        try {
+          pattern = Ctor === undefined ? undefined : new Ctor(entry);
+        } catch {
+          pattern = undefined;
+        }
+        if (pattern === undefined) {
+          report(
+            `tracePropagationTargets URLPattern init is unsupported here (no URLPattern or invalid init); the entry is ignored`,
+          );
+        } else {
+          const compiled = pattern;
+          targets.push((url) => safeTest(compiled, url));
+        }
+      } else {
+        report(
+          `tracePropagationTargets entries must be strings, RegExps or URLPatterns (got ${describeValue(entry)}); the entry is ignored`,
+        );
       }
-    } else if (entry instanceof RegExp) {
-      const pattern = new RegExp(entry.source, entry.flags.replace(/[gy]/g, ''));
-      targets.push((url) => pattern.test(url));
-    } else {
-      report(
-        `tracePropagationTargets entries must be strings or RegExps (got ${describeValue(entry)}); the entry is ignored`,
-      );
+    } catch {
+      // a hostile entry (throwing accessor) must not break creating the decorator
+      report('tracePropagationTargets entry could not be read; the entry is ignored');
     }
   }
   return targets;

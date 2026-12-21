@@ -11,6 +11,7 @@ import {
   installNetworkCapture,
   installRejectionOrigins,
   type NetworkCapture,
+  type PropagationTarget,
   type SystemEventSource,
   type TraceProducer,
   type TraceSample,
@@ -305,8 +306,8 @@ export interface BugseeLaunchOptions {
    * third-party APIs the backend calls. `false` disables it entirely.
    */
   propagateTrace?: boolean;
-  /** Targets (substring or RegExp) allowed to receive the trace headers — your own downstream services. */
-  tracePropagationTargets?: ReadonlyArray<string | RegExp>;
+  /** Targets (substring, RegExp, URLPattern, or a URLPattern init object; init objects need a platform `URLPattern` (Node 24+, Bun, modern browsers) and are ignored (and reported) where it is missing) allowed to receive the trace headers — your own downstream services. */
+  tracePropagationTargets?: ReadonlyArray<PropagationTarget>;
   /**
    * BE→FE return headers on instrumented incoming responses (return path), so a browser
    * frontend can adopt the backend's span as a child. Both default OFF — there is no consumer until
