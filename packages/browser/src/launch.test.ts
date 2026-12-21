@@ -1534,6 +1534,43 @@ describe('launch', () => {
       expect(made[0]?.init).toEqual({ sampleInterval: 10, maxBufferSize: 3750 });
     });
 
+    it('a KILL_SDK verdict stops the profiler and nothing restarts it; a later stop() is idempotent', async () => {
+      vi.stubGlobal('Profiler', FakeProfiler);
+      const transport = vi.fn<HttpTransport>(async (url: string) => {
+        if (url.endsWith('/v2/sessions')) {
+          return { status: 200, headers: {}, body: jsonBody({ access_token: 'access' }) };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: jsonBody({
+            ok: false,
+            error: { type: 'KillSdk', message: 'switched off', code: 99099 },
+          }),
+        } satisfies HttpResponse;
+      });
+      const client = await launchTracked(
+        'tok',
+        baseOptions({ transport, captureStore: memStore(), profiling: true }),
+      );
+      expect(made).toHaveLength(1);
+      expect(made[0]?.stop).not.toHaveBeenCalled();
+      await client.logException(new Error('trips the kill verdict'));
+      // The failed report's own snapshot rotated a fresh profiler in: EVERY profiler ever built is stopped now,
+      // before any stop() (a rolling profiler left running is the bug).
+      expect(made.length).toBeGreaterThanOrEqual(1);
+      for (const profiler of made) {
+        expect(profiler.stop).toHaveBeenCalledTimes(1);
+      }
+      const constructedAtKill = made.length;
+      const stoppedAtKill = made.map((profiler) => profiler.stop.mock.calls.length);
+      await client.stop();
+      await client.stop();
+      // No profile is assembled and no fresh profiler started after the kill, and stop() adds nothing.
+      expect(made).toHaveLength(constructedAtKill);
+      expect(made.map((profiler) => profiler.stop.mock.calls.length)).toEqual(stoppedAtKill);
+    });
+
     it('keeps the profile on a report that is still being assembled when stop() is called', async () => {
       vi.stubGlobal('Profiler', FakeProfiler);
       const transport = uploadTransport();

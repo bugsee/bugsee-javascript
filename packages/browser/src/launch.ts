@@ -2021,6 +2021,9 @@ async function buildLaunch(
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
       });
       selfProfiler.start();
+      // A collector kill verdict switches the SDK off WITHOUT stop(): stop sampling then too (stop() stays idempotent).
+      const profiler = selfProfiler;
+      asInternalClient(client).onKill(() => profiler.stop());
     }
     // Free-space observation: the window's StorageTracker (headroom of the origin's quota) feeds the pressure. Released
     // by stop(); a host without the Storage API simply never reports, and the state never leaves `normal`.
