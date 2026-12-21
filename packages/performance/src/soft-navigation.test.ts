@@ -360,6 +360,19 @@ describe('createSoftNavigationTracker', () => {
     expect(s.tracker?.missedTotal()).toBe(1);
   });
 
+  it('every finished candidate is claimed by the one entry they vouched for', () => {
+    const s = setup();
+    s.setNow(1010);
+    s.tracker?.noteNavigation(txn(true), NEXT);
+    s.setNow(1040);
+    s.tracker?.noteNavigation(txn(true), NEXT);
+    s.setNow(1100);
+    s.deliver(entry());
+    expect(s.tracker?.missedTotal()).toBe(0);
+    s.deliver(entry({ startTime: 1005 }));
+    expect(s.tracker?.missedTotal()).toBe(1); // neither finished navigation can vouch twice
+  });
+
   it('a finished same-address rival makes the entry ambiguous', () => {
     const s = setup();
     const done = txn(true);
@@ -402,7 +415,11 @@ describe('createSoftNavigationTracker', () => {
 
   it('skips entries with an unusable start time or address', () => {
     const s = setup();
-    s.deliver(entry({ startTime: Number.NaN }), entry({ name: 'nope' }));
+    s.deliver(
+      entry({ startTime: Number.NaN }),
+      entry({ startTime: Number.POSITIVE_INFINITY }),
+      entry({ name: 'nope' }),
+    );
     expect(s.tracker?.missedTotal()).toBe(0);
   });
 
