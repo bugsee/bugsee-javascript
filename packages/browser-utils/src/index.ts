@@ -40,6 +40,7 @@ export {
   createPrefixedBlobStore,
   createPrefixedKeyedStore,
   hashToken,
+  INSTANCE_LOCK_PREFIX,
   instanceLockName,
   makeInstanceId,
   markerDatabaseName,

@@ -30,9 +30,12 @@ export const captureDatabaseName = (token: string): string => `bugsee-capture-${
 /** The per-token report-marker database name: `bugsee-markers-<tokenHash>`. */
 export const markerDatabaseName = (token: string): string => `bugsee-markers-${hashToken(token)}`;
 
+/** Every Web Lock the SDK takes has a name under this prefix (a report's `web_locks` leaves them out). */
+export const INSTANCE_LOCK_PREFIX = 'bugsee/';
+
 /** The Web Lock name an instance holds for its lifetime, within a token's coexistence db. */
 export const instanceLockName = (token: string, instanceId: string): string =>
-  `bugsee/${hashToken(token)}/${instanceId}`;
+  `${INSTANCE_LOCK_PREFIX}${hashToken(token)}/${instanceId}`;
 
 /** Split a shared-store key `"<instanceId>/<id>"` into its instance id + the inner id (`undefined` instanceId
  *  for a key with no `/`, which the coordinator ignores). */

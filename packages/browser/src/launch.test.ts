@@ -1238,6 +1238,51 @@ describe('launch', () => {
     ]);
   });
 
+  it('adds report-time web_locks and user_activation traces, without the SDK own locks', async () => {
+    const realNavigator = (globalThis as { navigator?: object }).navigator ?? {};
+    vi.stubGlobal('navigator', {
+      ...realNavigator,
+      userActivation: { hasBeenActive: true, isActive: false },
+      locks: {
+        query: async () => ({
+          held: [
+            { name: 'app-sync', mode: 'exclusive', clientId: 'c1' },
+            { name: 'bugsee/abcd1234/inst', mode: 'exclusive' },
+          ],
+          pending: [],
+        }),
+      },
+    });
+    try {
+      const transport = uploadTransport();
+      const client = await launchTracked(
+        'tok',
+        baseOptions({
+          transport,
+          captureStore: memStore(),
+          document: fakeDocument(viewEl('body')),
+        }),
+      );
+      await client.logException(new Error('boom'));
+      const put = transport.mock.calls.find(([url]) => url === 'https://s3.test/put');
+      const files = unzipSync((put?.[1] as HttpRequestOptions).body as Uint8Array);
+      const traces = JSON.parse(strFromU8(files['traces.system.json'] as Uint8Array)) as Array<{
+        name: string;
+        value: unknown;
+      }>;
+      expect(traces.find((t) => t.name === 'web_locks')?.value).toEqual({
+        held: [{ name: 'app-sync', mode: 'exclusive', client_id: 'c1' }],
+        pending: [],
+      });
+      expect(traces.find((t) => t.name === 'user_activation')?.value).toEqual({
+        has_been_active: true,
+        is_active: false,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   describe('blackout', () => {
     const press = (doc: ReturnType<typeof fakeWindow>, id: number): void =>
       doc.emit('pointerdown', {
