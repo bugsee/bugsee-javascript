@@ -33,8 +33,9 @@ import type { BrowserReportDetail, BrowserReportSource } from './reporting-obser
 // the `uncaught` / `unhandledrejection` / `http-error` mechanisms, and a new mechanism is a backend contract change), so these two
 // limits are the whole budget (at most 10 per minute and 200 per session, per signal). The client's answer is never read.
 //
-// NOT YET: Reporting API `crash` reports (the source observes deprecation and intervention only), late-caught rejections (#499) are not a source of a NEW failure (the rejection was already filed as an error report when it was
-// reported unhandled), and lost graphics contexts (#502) have no source on `main` yet; both are follow-ups on this hook.
+// NOT YET: Reporting API `crash` reports (the source observes deprecation and intervention only) and lost graphics contexts (#502, no
+// source on `main` yet) are follow-ups on this hook. Late-caught rejections (#499) are intentionally out of scope: the rejection was
+// already filed as an error report when it was reported unhandled, so a late catch is not a NEW failure.
 //
 // PLUGGING IN ANOTHER SIGNAL (lost graphics contexts, #502): build a `SignalReportSpec` (`subscribe` to the source, `describe`
 // one detail) and hand it to `createSignalReportProvider`; nothing else changes.
