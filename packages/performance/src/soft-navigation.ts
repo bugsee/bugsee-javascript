@@ -138,15 +138,7 @@ export function createSoftNavigationTracker(
     const from = p.entry.startTime - SLACK_MS;
     const end = p.entry.startTime + MathMax(0, isNumber(p.entry.duration) ? p.entry.duration : 0);
     const to = late ? MathMax(end, p.seenAt + graceMs) : MathMax(end, p.seenAt) + SLACK_MS;
-    // A finished transaction was already serialized: a write to it is lost, so it is neither a match nor a rival.
-    return navs.filter(
-      (n) =>
-        !n.claimed &&
-        n.transaction.isFinished?.() !== true &&
-        n.url === p.url &&
-        n.at >= from &&
-        n.at <= to,
-    );
+    return navs.filter((n) => !n.claimed && n.url === p.url && n.at >= from && n.at <= to);
   };
 
   const enrich = (nav: Nav, entry: SoftNavigationEntryLike): void => {
@@ -168,9 +160,15 @@ export function createSoftNavigationTracker(
   const settle = (p: Pending, late: boolean): boolean => {
     const candidates = candidatesFor(p, late);
     if (candidates.length === 0) return false;
-    const only = candidates[0] as Nav;
-    if (candidates.length === 1) enrich(only, p.entry);
-    return true; // exactly one: matched; several: ambiguous, nothing attached
+    // A FINISHED transaction was already serialized (a write is lost) so it is never enriched nor a rival, but it
+    // proves the detector SAW this navigation: the entry is resolved (not counted missed) without any write.
+    const live = candidates.filter((n) => n.transaction.isFinished?.() !== true);
+    if (live.length === 0) {
+      for (const n of candidates) n.claimed = true;
+      return true;
+    }
+    if (live.length === 1) enrich(live[0] as Nav, p.entry);
+    return true; // exactly one live: matched; several: ambiguous, nothing attached
   };
 
   const countMissed = (): void => {
@@ -202,8 +200,8 @@ export function createSoftNavigationTracker(
     if (disposed) return;
     for (const raw of entries as SoftNavigationEntryLike[]) {
       if (!isNumber(raw.startTime)) continue;
-      const end = raw.startTime + (isNumber(raw.duration) ? raw.duration : 0);
-      if (end < (startedAt as number)) continue; // finished before we started watching: not ours to judge
+      // Started before we were watching (its navigation predates the detector): not ours to judge.
+      if (raw.startTime < (startedAt as number)) continue;
       const url = normalizeUrl(raw.name);
       if (url === undefined) continue;
       const p: Pending = { entry: raw, url, seenAt: clock() };

@@ -394,7 +394,7 @@ describe('createSoftNavigationTracker', () => {
     s2.deliver(entry());
     s2.fireGrace();
     expect(onlyDone.attrs).toEqual({});
-    expect(s2.tracker?.missedTotal()).toBe(1);
+    expect(s2.tracker?.missedTotal()).toBe(0); // the detector saw it, so it is not a disagreement
   });
 
   it('each entry gets its own full grace period, and the timer re-arms for later entries', () => {
@@ -414,6 +414,40 @@ describe('createSoftNavigationTracker', () => {
     s.setNow(3700);
     s.timer.setTimeout.mock.calls[2]?.[0]();
     expect(s.tracker?.missedTotal()).toBe(3); // the timer re-armed after it fired
+  });
+
+  it('a finished navigation vouches for one entry only', () => {
+    const s = setup();
+    s.setNow(1010);
+    s.tracker?.noteNavigation({ ...txn(), isFinished: () => true }, 'https://app.test/next');
+    s.setNow(1100);
+    s.deliver(entry());
+    s.deliver(entry());
+    s.fireGrace();
+    expect(s.tracker?.missedTotal()).toBe(1);
+  });
+
+  it('does not judge an entry that was already in progress when it started watching', () => {
+    const s = setup({ now: 1050 });
+    s.deliver(entry({ startTime: 1000, duration: 500 }));
+    expect(s.pendingTimers()).toBe(0);
+  });
+
+  it('matches a navigation reported between the entry end and its delivery', () => {
+    const s = setup();
+    const t = txn();
+    s.setNow(1300);
+    s.tracker?.noteNavigation(t, 'https://app.test/next');
+    s.deliver(entry()); // ends at 1100, delivered at 1300
+    expect(t.attrs['nav.soft_start_ms']).toBe(1000);
+  });
+
+  it('counts an entry whose grace timer fires a few ms early', () => {
+    const s = setup();
+    s.deliver(entry());
+    s.setNow(500 + 1000 - 3);
+    s.timer.setTimeout.mock.calls[0]?.[0]();
+    expect(s.tracker?.missedTotal()).toBe(1);
   });
 
   it('treats a negative duration as zero', () => {
