@@ -404,10 +404,20 @@ describe('collectNavigations - Chrome soft-navigation cross-check (#510)', () =>
     soft.setNow(5000);
     source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
     soft.emitEntry({ name: 'https://app.test/never-detected', startTime: 4990 });
+    soft.setNow(6000); // the grace period elapses
     t.fire(1000); // fires the LAST timer scheduled with this delay: the soft-navigation grace period (set after the idle timer)
     expect(attrsOf(started[0])['nav.soft_missed_total']).toBe(1);
     source.emit('navigate', detail({ href: 'https://app.test/b', to: '/b' }));
     expect(attrsOf(started[1])['nav.soft_missed_total']).toBe(1);
+  });
+
+  it('stamps no missed total when nothing was missed', () => {
+    const source = navSource();
+    const { api, started } = fakeApi();
+    const soft = softEnv();
+    collectNavigations({ source, api, env: soft.env, timer: fakeTimer().timer });
+    source.emit('navigate', detail({ href: 'https://app.test/a', to: '/a' }));
+    expect('nav.soft_missed_total' in attrsOf(started[0])).toBe(false);
   });
 
   it('teardown disconnects the soft-navigation observer', () => {

@@ -58,6 +58,7 @@ function setup(opts: { supported?: boolean; now?: number } = {}) {
     },
     deliver: (...entries: Entry[]) => callback?.({ getEntries: () => entries }),
     fireGrace: () => {
+      now += 1000; // the grace period elapses on the page's clock too
       const s = scheduled.shift();
       s?.cb();
     },
@@ -164,6 +165,7 @@ describe('createSoftNavigationTracker', () => {
     s.tracker?.noteNavigation(tooEarly, 'https://app.test/next');
     s.setNow(1200);
     s.tracker?.noteNavigation(tooLate, 'https://app.test/next');
+    s.setNow(1100); // delivered at the end of the entry's own window
     s.deliver(entry());
     expect(wrongUrl.attrs).toEqual({});
     expect(tooEarly.attrs).toEqual({});
@@ -246,12 +248,13 @@ describe('createSoftNavigationTracker', () => {
     for (let i = 0; i < 40; i += 1) {
       s.deliver(entry({ name: `https://app.test/p${i}`, startTime: 1000 + i * 1000 }));
     }
+    expect(s.tracker?.missedTotal()).toBe(8); // the cap pushed 8 out unjudged
     s.fireGrace();
-    expect(s.tracker?.missedTotal()).toBe(32);
+    expect(s.tracker?.missedTotal()).toBe(40); // 8 pushed out of the full pending list + 32 that waited out the grace
     const first = txn();
     s.setNow(1000);
     s.tracker?.noteNavigation(first, 'https://app.test/first');
-    for (let i = 0; i < 40; i += 1) {
+    for (let i = 0; i < 32; i += 1) {
       s.tracker?.noteNavigation(txn(), `https://app.test/n${i}`);
     }
     s.deliver(entry({ name: 'https://app.test/first', startTime: 990 }));
@@ -297,7 +300,7 @@ describe('createSoftNavigationTracker', () => {
       }
       const env = {
         PerformanceObserver: Obs,
-        performance: { now: () => 500, getEntriesByType: () => [] },
+        performance: (globalThis as unknown as { performance: unknown }).performance,
       } as unknown as WebVitalsEnv;
       const onMissed = vi.fn();
       const tracker = createSoftNavigationTracker(env, { onMissed });
@@ -348,9 +351,79 @@ describe('createSoftNavigationTracker', () => {
     s2.tracker?.noteNavigation(outsideEarly, 'https://app.test/next');
     s2.setNow(1160); // 60 ms after the paint: outside
     s2.tracker?.noteNavigation(outsideLate, 'https://app.test/next');
+    s2.setNow(1100);
     s2.deliver(entry());
     expect(outsideEarly.attrs).toEqual({});
     expect(outsideLate.attrs).toEqual({});
+  });
+
+  it('a navigation announced after the paint (an adapter) still claims the waiting entry inside the grace period', () => {
+    const s = setup();
+    s.setNow(1100);
+    s.deliver(entry());
+    const late = txn();
+    s.setNow(1600); // 500 ms after delivery, well past the entry's own window
+    s.tracker?.noteNavigation(late, 'https://app.test/next');
+    expect(late.attrs['nav.soft_start_ms']).toBe(1000);
+    const tooLate = txn();
+    const s2 = setup();
+    s2.setNow(1100);
+    s2.deliver(entry());
+    s2.setNow(2300); // beyond delivery + grace
+    s2.tracker?.noteNavigation(tooLate, 'https://app.test/next');
+    expect(tooLate.attrs).toEqual({});
+  });
+
+  it('ignores finished transactions: neither a match nor a rival', () => {
+    const s = setup();
+    const done = { ...txn(), isFinished: () => true };
+    const live = { ...txn(), isFinished: () => false };
+    s.setNow(1010);
+    s.tracker?.noteNavigation(done, 'https://app.test/next');
+    s.setNow(1040);
+    s.tracker?.noteNavigation(live, 'https://app.test/next');
+    s.setNow(1100);
+    s.deliver(entry());
+    expect(live.attrs['nav.soft_start_ms']).toBe(1000);
+    expect(done.attrs).toEqual({});
+    const s2 = setup();
+    const onlyDone = { ...txn(), isFinished: () => true };
+    s2.setNow(1010);
+    s2.tracker?.noteNavigation(onlyDone, 'https://app.test/next');
+    s2.setNow(1100);
+    s2.deliver(entry());
+    s2.fireGrace();
+    expect(onlyDone.attrs).toEqual({});
+    expect(s2.tracker?.missedTotal()).toBe(1);
+  });
+
+  it('each entry gets its own full grace period, and the timer re-arms for later entries', () => {
+    const s = setup();
+    s.setNow(1000);
+    s.deliver(entry({ name: 'https://app.test/one', startTime: 900 }));
+    s.setNow(1600);
+    s.deliver(entry({ name: 'https://app.test/two', startTime: 1500 }));
+    s.setNow(2000);
+    s.timer.setTimeout.mock.calls[0]?.[0]();
+    expect(s.tracker?.missedTotal()).toBe(1); // only the first was due
+    expect(s.timer.setTimeout).toHaveBeenLastCalledWith(expect.any(Function), 600);
+    s.setNow(2600);
+    s.timer.setTimeout.mock.calls[1]?.[0]();
+    expect(s.tracker?.missedTotal()).toBe(2);
+    s.deliver(entry({ name: 'https://app.test/three', startTime: 2500 }));
+    s.setNow(3700);
+    s.timer.setTimeout.mock.calls[2]?.[0]();
+    expect(s.tracker?.missedTotal()).toBe(3); // the timer re-armed after it fired
+  });
+
+  it('treats a negative duration as zero', () => {
+    const s = setup();
+    const t = txn();
+    s.setNow(1040);
+    s.tracker?.noteNavigation(t, 'https://app.test/next');
+    s.setNow(900);
+    s.deliver(entry({ duration: -50 }));
+    expect(t.attrs['nav.soft_start_ms']).toBe(1000);
   });
 
   it('exposes the attribute name for the missed total', () => {

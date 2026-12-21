@@ -77,8 +77,8 @@ describe.each(ENGINES)('soft-navigation cross-check - $name (#510)', ({ name, la
       expect(soft).toEqual([]);
       return;
     }
-    // The entry is delivered after the paint; the transaction idles for 1 s, so it is normally there on upload,
-    // but the enrichment is best-effort: when it is present it must be exact.
+    // The entry is delivered right after the paint; the transaction idles for 1 s before it is uploaded, so the
+    // enrichment is on the wire (it is asserted to be, not merely tolerated).
     expect(txn.attributes?.['nav.soft_start_ms']).toEqual(expect.any(Number));
     expect(txn.attributes?.['nav.soft_lead_ms']).toEqual(expect.any(Number));
     expect(txn.attributes?.['nav.soft_type']).toBe('push');
