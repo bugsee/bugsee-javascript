@@ -301,6 +301,38 @@ describe('wrapFetchHandler', () => {
       expect(only.headers.has('Server-Timing')).toBe(false);
     });
 
+    it('an app entry equal to one of OUR Timing-Allow-Origin parts is kept (each part removed once)', async () => {
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const shared = new Response(null, {
+        status: 404,
+        headers: { 'Timing-Allow-Origin': 'https://a.test' },
+      });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => client,
+        traceResponse: { timingAllowOrigin: ['https://a.test', 'https://b.test'] },
+      });
+      await handler(makeReq('GET', '/x'));
+      await handler(makeReq('GET', '/x'));
+      expect(shared.headers.get('Timing-Allow-Origin')).toBe(
+        'https://a.test, https://a.test, https://b.test',
+      );
+    });
+
+    it('an app that deleted our Server-Timing between requests leaves no blank entry behind', async () => {
+      let has = true;
+      const real = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const none = fakeClient({});
+      const shared = new Response(null, { status: 404 });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => (has ? real : none),
+      });
+      await handler(makeReq('GET', '/a'));
+      shared.headers.set('Server-Timing', ', app;dur=1'); // as if the app rewrote it around a blank part
+      has = false;
+      await handler(makeReq('GET', '/b'));
+      expect(shared.headers.get('Server-Timing')).toBe('app;dur=1');
+    });
+
     it('an app that changed traceresponse since we wrote it keeps its value', async () => {
       const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
       const shared = new Response(null, { status: 404 });
