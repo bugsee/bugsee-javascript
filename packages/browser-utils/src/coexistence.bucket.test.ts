@@ -9,7 +9,8 @@ import { Severity } from '@bugsee/protocol';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import { createCoexistence, type DeadSiblingRecovery } from './coexistence';
-import { createIdbBlobStore, createIdbKeyedStore } from './idb';
+import { type AsyncBlobStore, createIdbBlobStore, createIdbKeyedStore } from './idb';
+import { createPersistentReportMarkerStore } from './idb-report-marker-store';
 import {
   captureDatabaseName,
   coexistenceDatabaseName,
@@ -248,6 +249,7 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
         locks: fakeLocks().manager,
       });
       await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      await coex.lateRecovery();
       const summaries = pipeline.enqueue.mock.calls
         .map((c) => (c[0] as Bundle).request.summary)
         .sort();
@@ -275,6 +277,7 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
         locks: locks.manager,
       });
       await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      await coex.lateRecovery();
       expect(pipeline.enqueue).not.toHaveBeenCalled();
       expect(await keysOf(legacy)).toEqual(['oldlive/b1']);
       coex.release();
@@ -311,6 +314,7 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
           });
         },
       });
+      await coex.lateRecovery();
       expect(recovered).toEqual(['mk1', 'chunks:1']);
       coex.release();
     } finally {
@@ -330,6 +334,7 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
         locks: fakeLocks().manager,
       });
       await coex.recoverDeadSiblings({ uploadPipeline: okPipeline() });
+      await coex.lateRecovery();
       expect(await dbNames(legacy)).toEqual([]);
       coex.release();
     } finally {
@@ -372,6 +377,7 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
         uploadPipeline: okPipeline(),
         recoverReportsForSibling: () => Promise.resolve(),
       });
+      await coex.lateRecovery();
       coex.release(); // closes the legacy connections: deleting the databases must not block
       await new Promise((resolve) => setTimeout(resolve, 0));
       for (const name of [
@@ -393,7 +399,6 @@ describe('createCoexistence - migration from the default IndexedDB', () => {
 });
 
 describe('createCoexistence - migration with the marker journal', () => {
-  const sync = { setTimer: (run: () => void) => (queueMicrotask(run), 0), clearTimer: () => {} };
   const run = async (
     legacy: IDBFactory,
     journal: ReturnType<typeof memoryStorage>,
@@ -408,7 +413,6 @@ describe('createCoexistence - migration with the marker journal', () => {
       storageBuckets: buckets.manager,
       locks: fakeLocks().manager,
       journalStorage: journal.storage,
-      journal: sync,
     });
     await coex.recoverDeadSiblings({
       uploadPipeline: okPipeline(),
@@ -418,6 +422,7 @@ describe('createCoexistence - migration with the marker journal', () => {
         for (const id of ids) markers.remove(id); // what core's recoverReports does once the incident is delivered
       },
     });
+    await coex.lateRecovery(); // the default-database pass runs alongside, and is covered by this
     coex.release();
     return offered;
   };
@@ -458,6 +463,103 @@ describe('createCoexistence - migration with the marker journal', () => {
     }
   });
 
+  it('hydrating this launch’s own marker view first does not clear an older tab’s tombstone for the default database', async () => {
+    const legacy = new IDBFactory();
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const journal = memoryStorage();
+      journal.map.set(`${markerDatabaseName(TOK)}:t:olddead/mk1`, String(Date.now()));
+      vi.stubGlobal('indexedDB', legacy);
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: journal.storage,
+      });
+      // what launch does at startup: hydrate the own marker view (a full load of the BUCKET database)
+      const own = createPersistentReportMarkerStore(coex.markerView as AsyncBlobStore);
+      await own.hydration;
+      const offered: string[] = [];
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: ({ markers }: DeadSiblingRecovery) => {
+          offered.push(...markers.list().map((m) => String(m.request.id)));
+          return Promise.resolve();
+        },
+      });
+      await coex.lateRecovery();
+      expect(offered).toEqual([]);
+      expect(journal.map.has(`${markerDatabaseName(TOK)}:t:olddead/mk1`)).toBe(true);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a default marker database that was silent at the journal deadline is recovered again once it answers', async () => {
+    const legacy = new IDBFactory();
+    vi.stubGlobal('indexedDB', legacy);
+    try {
+      const markers = markerStore(legacy);
+      await markers.put('olddead/mk1', marker('mk1'));
+      markers.close?.();
+      const chunks = captureStore(legacy);
+      await chunks.put('olddead/m/9/0', new Uint8Array([1]));
+      chunks.close?.();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: false,
+        captureRecovery: true,
+        storageBuckets: fakeBuckets().manager,
+        locks: fakeLocks().manager,
+        journalStorage: memoryStorage().storage,
+        // the deadline passes before IndexedDB answers: the first pass sees a partial list
+        journal: { setTimer: (run) => (queueMicrotask(run), 0), clearTimer: () => {} },
+      });
+      const recover = vi.fn(() => Promise.resolve());
+      await coex.recoverDeadSiblings({
+        uploadPipeline: okPipeline(),
+        recoverReportsForSibling: recover,
+      });
+      await coex.lateRecovery();
+      expect(recover).toHaveBeenCalledTimes(2); // the partial pass, then the full one
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a default database that never answers does not hold the bucket’s recovery', async () => {
+    const { manager, bucketIdb } = fakeBuckets();
+    await bundleStore(bucketIdb).put('newdead/b1', serializeBundle(aBundle('from the bucket')));
+    const hung = {
+      databases: () => Promise.resolve([{ name: coexistenceDatabaseName(TOK), version: 1 }]),
+      open: () => ({}) as IDBOpenDBRequest, // never fires an event
+    } as unknown as IDBFactory;
+    vi.stubGlobal('indexedDB', hung);
+    try {
+      const pipeline = okPipeline();
+      const coex = createCoexistence({
+        appToken: TOK,
+        persist: true,
+        storageBuckets: manager,
+        locks: fakeLocks().manager,
+      });
+      await coex.recoverDeadSiblings({ uploadPipeline: pipeline });
+      expect(pipeline.enqueue).toHaveBeenCalledTimes(1);
+      coex.release();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('an id only the journal knows (its marker is in the bucket) is left to the bucket pass', async () => {
     const legacy = new IDBFactory();
     try {
@@ -468,7 +570,7 @@ describe('createCoexistence - migration with the marker journal', () => {
       const mk = JSON.stringify({
         request: { id: 'mk1', source: { type: 'crash' }, report: { type: 'crash' } },
       });
-      journal.map.set(`${markerDatabaseName(TOK)}:p:newdead/mk1`, `${Date.now()}|${mk}`);
+      journal.map.set(`${markerDatabaseName(TOK)}:bucket:p:newdead/mk1`, `${Date.now()}|${mk}`);
       const buckets = fakeBuckets();
       const inBucket = captureStore(buckets.bucketIdb);
       await inBucket.put('newdead/m/9/0', new Uint8Array([1]));

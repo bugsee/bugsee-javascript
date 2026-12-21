@@ -24,7 +24,10 @@ import { ambientIndexedDb } from './idb';
 // launch opens a fresh empty bucket and carries on; nothing throws.
 //
 // MIGRATION: data a previous SDK left in the DEFAULT IndexedDB is never copied: `coexistence.ts` recovers dead siblings from the
-// bucket AND from the legacy default databases, so a queued report is uploaded whichever store holds it.
+// bucket AND, alongside it, from the legacy default databases (journaled in the namespace earlier SDKs used; the bucket's marker
+// journal has its own, since a journal replay clears tombstones the loaded database does not hold). A queued report is uploaded
+// whichever store holds it. KNOWN LIMIT: when the bucket cannot open and the default database is the fallback, an older SDK's
+// journal namespace is not read (a marker it journaled but never committed is not recovered).
 
 export const STORAGE_BUCKET_NAME = 'bugsee';
 /**

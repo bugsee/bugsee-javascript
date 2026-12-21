@@ -208,10 +208,13 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
     captureRecovery === true
       ? (options.journalStorage ?? pageLocalStorage(undefined, onError)) // blocked: told
       : undefined;
-  const journaled = (raw: AsyncBlobStore): AsyncBlobStore =>
+  // The journal replays over EVERY entry of its namespace and drops the tombstones the loaded database does not hold, so two
+  // databases must never share one: the bucket's gets its own, and the default database keeps the namespace every earlier SDK
+  // (and the legacy view below) journals in. An older tab's tombstone is then read only against the database it was made for.
+  const journaled = (raw: AsyncBlobStore, namespace: string): AsyncBlobStore =>
     createJournaledBlobStore(raw, {
       storage: journalStorage as JournalStorage,
-      namespace: markerDatabaseName(appToken),
+      namespace,
       ...options.journal,
       ...(onError !== undefined ? { onError } : {}),
     });
@@ -235,6 +238,9 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         storeName: 'markers',
         ...idbOption,
       }),
+      bucketManager !== undefined
+        ? `${markerDatabaseName(appToken)}:bucket`
+        : markerDatabaseName(appToken),
     );
     captureView = createPrefixedKeyedStore(captureShared, instanceId);
     markerView = createPrefixedBlobStore(markerShared, instanceId);
@@ -294,11 +300,22 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
         // Journaled like the primary view, so a marker an older tab journaled but never committed (or a tombstone it left for one
         // it delivered) is read against the database that holds its capture data. Sibling ids are discovered from the RAW
         // database only: an id known to the journal alone belongs to the primary pass, which has its capture data.
-        markerShared: legacyMarkers !== undefined ? journaled(legacyMarkers) : undefined,
+        markerShared:
+          legacyMarkers !== undefined
+            ? journaled(legacyMarkers, markerDatabaseName(appToken))
+            : undefined,
         markerDiscovery: legacyMarkers,
       };
     })();
     return legacyStores;
+  };
+
+  const closeLegacy = (): void => {
+    void legacyStores?.then((legacy) => {
+      legacy?.bundleShared?.close?.();
+      legacy?.captureShared?.close?.();
+      legacy?.markerShared?.close?.();
+    });
   };
 
   /**
@@ -451,32 +468,41 @@ export function createCoexistence(options: CoexistenceOptions): Coexistence {
       bundleShared?.close?.();
       captureShared?.close?.();
       markerShared?.close?.();
-      void legacyStores?.then((legacy) => {
-        legacy?.bundleShared?.close?.();
-        legacy?.captureShared?.close?.();
-        legacy?.markerShared?.close?.();
-      });
+      closeLegacy();
     },
     recoverDeadSiblings: async (recoverOptions) => {
       if (!coexisting) {
         return;
       }
-      // FIRST what the default IndexedDB still holds (an earlier SDK's leftovers): a journaled marker of an older tab then retires
-      // against the capture data it names, before the bucket pass could rebuild it from nothing.
-      const legacy = await legacySet();
-      if (legacy !== undefined) {
-        await recoverPass(legacy, recoverOptions);
-      }
-      const { late } = await recoverPass(primary, recoverOptions);
-      if (late !== undefined) {
-        // The marker database answers at last: recover again, in full, ONCE (what this pass deferred, and a sibling it could not see).
-        // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.
-        deferred = late
-          .then(async () => {
-            if (!released) await recoverPass(primary, recoverOptions);
-          })
-          .catch((error: unknown) => onError?.(error));
-      }
+      // One pass over a store set, then (once a silent marker database answers) ONE more, in full. Resolves, after the first pass, with
+      // the promise of that second one; wrapped, because an async function returning the promise itself would adopt it.
+      const withLate = async (set: StoreSet): Promise<{ done: Promise<void> }> => {
+        const { late } = await recoverPass(set, recoverOptions);
+        return {
+          done:
+            late === undefined
+              ? Promise.resolve()
+              : late
+                  .then(async () => {
+                    if (!released) await recoverPass(set, recoverOptions);
+                  })
+                  .catch((error: unknown) => onError?.(error)),
+        };
+      };
+      // What the default IndexedDB still holds (an earlier SDK's leftovers) runs ALONGSIDE the bucket's pass and is not awaited by
+      // it: its journal namespace is its own, so the two passes cannot disagree, and a default database that never answers must not
+      // hold the healthy bucket's recovery. `lateRecovery()` covers it (a test, never a `stop()`).
+      const legacyDone = legacySet()
+        .then(async (legacy) => {
+          if (legacy !== undefined) await (await withLate(legacy)).done;
+        })
+        /* v8 ignore start -- defensive: recoverPass isolates every failure itself; this only keeps a surprise off `unhandledrejection` */
+        .catch((error: unknown) => onError?.(error))
+        /* v8 ignore stop */
+        .finally(() => closeLegacy());
+      const primaryDone = (await withLate(primary)).done;
+      // Not awaited: a database that never answers must not hold the launch's recovery, nor a `stop()` that waits for it.
+      deferred = Promise.all([primaryDone, legacyDone]).then(() => undefined);
     },
     lateRecovery: () => deferred,
   };
