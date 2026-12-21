@@ -473,7 +473,7 @@ class WebRtcSourceImpl extends InterceptorBase<WebRtcEvents> implements WebRtcSo
 
   async sample(): Promise<WebRtcSample | undefined> {
     this.#prune();
-    const live = [...this.#tracked].filter(([pc]) => isConnected(pc)).slice(0, MAX_SAMPLED);
+    const live = [...this.#tracked].filter(([pc]) => isConnected(pc)).slice(-MAX_SAMPLED);
     const parts = await Promise.all(
       live.map(async ([pc, tracked]) => {
         try {

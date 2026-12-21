@@ -101,6 +101,21 @@ describe('createWebRtcBreadcrumbProvider', () => {
     expect(crumbs[21]?.data).toStrictEqual({ state: 'checking' });
   });
 
+  it('keeps separate budgets: an ICE error burst never suppresses state transitions', () => {
+    const { source, crumbs, provider } = setup();
+    provider.start({} as never);
+    for (let i = 0; i < 30; i++) source.fire('iceerror', { errorCode: 701 });
+    expect(crumbs).toHaveLength(20);
+    source.fire('state', { kind: 'peer', state: 'failed' });
+    expect(crumbs).toHaveLength(21);
+    expect(crumbs[20]?.category).toBe('webrtc.connection');
+    expect(crumbs[20]?.data).toStrictEqual({ state: 'failed' }); // its own budget carries no ICE-error suppressed count
+    // and the other way round
+    for (let i = 0; i < 25; i++) source.fire('state', { kind: 'ice', state: 'checking' });
+    source.fire('iceerror', { errorCode: 701 });
+    expect(crumbs.filter((c) => c.category === 'webrtc.ice_error')).toHaveLength(20);
+  });
+
   it('starts the rate window at the first event, not at clock zero', () => {
     let t = 5000;
     const { source, crumbs, provider } = setup(() => t);

@@ -18,7 +18,7 @@ import type {
 
 /** The stats poll period. */
 export const WEBRTC_STATS_INTERVAL_MS = 5000;
-/** At most this many breadcrumbs per {@link WINDOW_MS}; the rest are counted and reported on the next one. */
+/** At most this many breadcrumbs of each kind (state, ICE error) per {@link WINDOW_MS}; the rest are counted and reported on the next one. */
 const MAX_PER_WINDOW = 20;
 const WINDOW_MS = 10_000;
 
@@ -43,6 +43,12 @@ export function webRtcIceErrorBreadcrumb(error: WebRtcIceError, dropped = 0): Br
   };
 }
 
+interface Budget {
+  windowStart: number;
+  sent: number;
+  dropped: number;
+}
+
 class WebRtcBreadcrumbProvider extends CaptureProviderBase {
   readonly name = 'webrtc-breadcrumbs';
   readonly controllingOption = BugseeOption.CaptureBreadcrumbs;
@@ -50,9 +56,11 @@ class WebRtcBreadcrumbProvider extends CaptureProviderBase {
   readonly #sink: (breadcrumb: BreadcrumbInput) => void;
   readonly #now: () => number;
   #offs: Array<() => void> = [];
-  #windowStart = 0;
-  #sent = 0;
-  #dropped = 0;
+  /** Separate budgets: a burst of `icecandidateerror` (one per failing server per gather) must not eat the state transitions. */
+  readonly #budgets: Record<'state' | 'iceerror', Budget> = {
+    state: { windowStart: 0, sent: 0, dropped: 0 },
+    iceerror: { windowStart: 0, sent: 0, dropped: 0 },
+  };
 
   constructor(
     source: WebRtcSource,
@@ -66,12 +74,18 @@ class WebRtcBreadcrumbProvider extends CaptureProviderBase {
   }
 
   protected onStart(): void {
-    this.#windowStart = 0;
-    this.#sent = 0;
-    this.#dropped = 0;
+    for (const budget of [this.#budgets.state, this.#budgets.iceerror]) {
+      budget.windowStart = 0;
+      budget.sent = 0;
+      budget.dropped = 0;
+    }
     this.#offs = [
-      this.#source.on('state', (change) => this.#send((d) => webRtcStateBreadcrumb(change, d))),
-      this.#source.on('iceerror', (error) => this.#send((d) => webRtcIceErrorBreadcrumb(error, d))),
+      this.#source.on('state', (change) =>
+        this.#send(this.#budgets.state, (d) => webRtcStateBreadcrumb(change, d)),
+      ),
+      this.#source.on('iceerror', (error) =>
+        this.#send(this.#budgets.iceerror, (d) => webRtcIceErrorBreadcrumb(error, d)),
+      ),
     ];
   }
 
@@ -80,19 +94,19 @@ class WebRtcBreadcrumbProvider extends CaptureProviderBase {
     this.#offs = [];
   }
 
-  #send(build: (dropped: number) => BreadcrumbInput): void {
+  #send(budget: Budget, build: (dropped: number) => BreadcrumbInput): void {
     const at = this.#now();
-    if (this.#sent === 0 || at - this.#windowStart >= WINDOW_MS) {
-      this.#windowStart = at;
-      this.#sent = 0;
+    if (budget.sent === 0 || at - budget.windowStart >= WINDOW_MS) {
+      budget.windowStart = at;
+      budget.sent = 0;
     }
-    if (this.#sent >= MAX_PER_WINDOW) {
-      this.#dropped += 1;
+    if (budget.sent >= MAX_PER_WINDOW) {
+      budget.dropped += 1;
       return;
     }
-    this.#sent += 1;
-    const dropped = this.#dropped;
-    this.#dropped = 0;
+    budget.sent += 1;
+    const dropped = budget.dropped;
+    budget.dropped = 0;
     this.#sink(build(dropped));
   }
 }

@@ -933,7 +933,17 @@ describe('WebRtcSource', () => {
       const pcs = Array.from({ length: 8 }, () => make());
       for (const p of pcs) p.connectionState = 'connected';
       await source.sample();
-      expect(pcs.filter((p) => p.getStatsCalls > 0)).toHaveLength(5);
+      // the newest five: a long-lived idle connection must not hide the call being debugged
+      expect(pcs.map((p) => p.getStatsCalls > 0)).toEqual([
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+      ]);
     });
 
     it('survives a rejecting, throwing or missing getStats', async () => {
