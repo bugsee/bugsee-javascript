@@ -61,6 +61,10 @@ const withoutParts = (value: string | null, ours: string): string[] => {
   });
 };
 
+/** The current header value is still what we wrote, or the app removed it (so it may be restored). */
+const ourValueOrGone = (current: string | null | undefined, ours: string): boolean =>
+  current === ours || current === null || current === undefined;
+
 /** Take our earlier entry for `name` off a reused Response (a list header keeps the app's own parts). */
 const removeOurs = (
   target: NonNullable<FetchResponseLike['headers']>,
@@ -68,6 +72,9 @@ const removeOurs = (
   ours: string,
 ): void => {
   if (LIST_RESPONSE_HEADERS.has(name)) {
+    if (typeof target.get !== 'function') {
+      return; // an unreadable header is never rewritten or deleted: that could drop the app's own entries
+    }
     const kept = withoutParts(target.get?.(name) ?? null, ours);
     if (kept.length > 0) {
       target.set(name, kept.join(', '));
@@ -110,7 +117,9 @@ const applyReturnHeaders = (span: ServerRequestSpan, res: FetchResponseLike | un
           target.append(name, value);
         }
       } else if (
-        previous !== undefined ? target.get?.(name) === previous : target.has?.(name) !== true
+        previous !== undefined
+          ? ourValueOrGone(target.get?.(name), previous)
+          : target.has?.(name) !== true
       ) {
         // a singleton (`traceresponse`) the app set (e.g. forwarded from upstream, or changed since we wrote it)
         // is left as the app set it; one WE set on an earlier request of a reused Response is refreshed

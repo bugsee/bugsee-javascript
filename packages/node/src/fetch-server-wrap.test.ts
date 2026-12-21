@@ -405,6 +405,44 @@ describe('wrapFetchHandler', () => {
       expect(appended).toHaveLength(2);
     });
 
+    it('a reused headers object WITHOUT get(): a take-back never deletes the app list entry', async () => {
+      let has = true;
+      const real = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const none = fakeClient({});
+      const store: Record<string, string> = { 'Server-Timing': 'app;dur=1' };
+      const headers = {
+        set: (n: string, v: string) => {
+          store[n] = v;
+        },
+        append: (n: string, v: string) => {
+          store[n] = n in store ? `${store[n]}, ${v}` : v;
+        },
+        delete: (n: string) => {
+          delete store[n];
+        },
+      };
+      const handler = wrapFetchHandler(async () => ({ status: 200, headers }), {
+        getClient: () => (has ? real : none),
+      });
+      await handler(makeReq('GET', '/a'));
+      has = false;
+      await handler(makeReq('GET', '/b'));
+      expect(store['Server-Timing']).toContain('app;dur=1');
+    });
+
+    it('our traceresponse deleted by the app is restored on the next request (serverTiming off)', async () => {
+      const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
+      const shared = new Response(null, { status: 404 });
+      const handler = wrapFetchHandler(async () => shared, {
+        getClient: () => client,
+        traceResponse: { serverTiming: false },
+      });
+      await handler(makeReq('GET', '/a'));
+      shared.headers.delete('traceresponse');
+      await handler(makeReq('GET', '/b'));
+      expect(shared.headers.get('traceresponse')).toBe('00-trace-1-span-1-01');
+    });
+
     it('an app that changed traceresponse since we wrote it keeps its value', async () => {
       const client = fakeClient({ perf: { startTransaction: vi.fn(() => fakeTxn()) } });
       const shared = new Response(null, { status: 404 });
