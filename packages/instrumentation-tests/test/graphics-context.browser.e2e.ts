@@ -31,6 +31,7 @@ describe.each(ENGINES)('WebGL context loss - real $name', (engine) => {
   let collector: MockCollector;
   let bundles: ParsedBundle[];
   let sdkErrors: string[];
+  let noWebgl = false;
 
   beforeAll(async () => {
     const script = await bundleEntry(scenarioPath);
@@ -42,6 +43,7 @@ describe.each(ENGINES)('WebGL context loss - real $name', (engine) => {
         waitForUploads(collector, 1),
       );
       sdkErrors = run.sdkErrors;
+      noWebgl = (run.bridge as { noWebgl?: boolean }).noWebgl === true;
     } finally {
       await pages.close();
     }
@@ -63,7 +65,10 @@ describe.each(ENGINES)('WebGL context loss - real $name', (engine) => {
     assertNoContractViolations(collector);
   });
 
-  it('records one loss and one restore, naming the canvas and nothing else', () => {
+  // A headless engine on a GPU-less CI VM may expose no WebGL at all; there is then nothing to lose (the scenario says so).
+  it('records one loss and one restore, naming the canvas and nothing else', (ctx) => {
+    // Chromium always has (software) WebGL, so there a missing one is a failure, never a skip.
+    if (noWebgl && engine.name !== 'Chromium') ctx.skip();
     const graphics = events().filter((e) => e.name.startsWith('graphics_context_'));
     expect(graphics.map((e) => e.name)).toEqual([
       'graphics_context_lost',

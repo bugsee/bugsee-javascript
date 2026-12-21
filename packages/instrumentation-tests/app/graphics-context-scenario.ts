@@ -7,6 +7,7 @@ interface E2EWindow extends Window {
     state: 'running' | 'done' | 'failed';
     error?: string;
     sdkErrors: string[];
+    noWebgl?: boolean;
   };
   __E2E_COLLECTOR__?: string;
 }
@@ -35,7 +36,12 @@ async function main(): Promise<void> {
   const gl = canvas.getContext('webgl');
   const lose = gl?.getExtension('WEBGL_lose_context');
   if (gl === null || gl === undefined || lose === null || lose === undefined) {
-    throw new Error('no WebGL / WEBGL_lose_context in this browser');
+    // This engine has no WebGL here (headless Firefox on a CI VM without a GPU): nothing to lose. Tell the test, and still
+    // file a report so the run completes.
+    bridge.noWebgl = true;
+    await client.logException(new Error('E2E no WebGL in this browser'));
+    await client.flush();
+    return;
   }
   const seen: string[] = [];
   canvas.addEventListener('webglcontextlost', (e) => {
