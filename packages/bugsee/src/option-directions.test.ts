@@ -48,6 +48,10 @@ const DIRECTIONS: Record<string, Direction> = {
   captureBreadcrumbs: 'off',
   captureNetworkBodyWithoutType: 'default', // default OFF: only boolean true enables
   detectHttpErrors: 'default', // default OFF
+  detectNavigationErrors: 'default', // default OFF (#572)
+  detectResourceErrors: 'default', // default OFF (#572)
+  detectCspViolations: 'default', // default OFF (#572)
+  detectBrowserReports: 'default', // default OFF (#572)
   detectCrashes: 'default', // default ON, a non-privacy safety net
   captureNetworkDefaultSanitizer: 'default', // default ON: the redaction stays on
   limitDetectedReports: 'default', // default ON (flood control, protective): an invalid scalar keeps it ON; only boolean false turns it off
