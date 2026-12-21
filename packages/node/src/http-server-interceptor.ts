@@ -69,7 +69,7 @@ export interface HttpServerInterceptorOptions {
 }
 
 /** Comma-list response headers: an entry the app already set must coexist with ours, never be replaced.
- * (`traceresponse` is a singleton and is simply set.) */
+ * (`traceresponse` is a singleton: set only when the app has not set one.) */
 const LIST_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
   'Server-Timing',
   'Timing-Allow-Origin',
@@ -119,14 +119,32 @@ const namesInHeadersArg = (given: object): Set<string> => {
 const asObject = (v: unknown): object | undefined =>
   typeof v === 'object' && v !== null ? v : undefined;
 
+/** An app list-header value with ours added: a comma list, so one joined value (an array stays an array). */
+const combineListValue = (existing: unknown, ours: string): unknown =>
+  ArrayIsArray(existing) ? [...existing.map(String), ours] : `${String(existing)}, ${ours}`;
+
+/** Index of the LAST entry named `name` (case-insensitive) in a flat array (the name slot) or an array of pairs. */
+const lastEntryOf = (entries: unknown[], name: string, pairs: boolean): number => {
+  const wanted = name.toLowerCase();
+  let at = -1;
+  for (let i = 0; i < entries.length; i += pairs ? 1 : 2) {
+    const entryName = pairs ? (entries[i] as unknown[])[0] : entries[i];
+    if (String(entryName).toLowerCase() === wanted) {
+      at = i;
+    }
+  }
+  return at;
+};
+
 /**
  * The `writeHead(status, [statusMessage], headers)` arguments with the return headers folded into the
  * HEADERS ARGUMENT, for a response the app has set no progressive header on. Calling `setHeader` first would
  * make node take its slow merge path for the app's `headers` argument, which is not equivalent: a repeated
  * name in a flat array keeps only the last value on Node 18/20 (cookies lost), an array-of-pairs throws, and
  * two spellings of one name collapse. The app's argument is copied, never mutated; an app entry of the same
- * name (case-insensitive) is kept: a list header gets ours as an extra value, the `traceresponse` singleton
- * is left as the app set it.
+ * name (case-insensitive) is kept: a list header has ours merged into the app's last entry (one comma list,
+ * so it survives node 18/20 applying an array argument with `setHeader` per entry), the `traceresponse`
+ * singleton is left as the app set it.
  */
 const foldIntoHeadersArg = (
   args: unknown[],
@@ -140,8 +158,21 @@ const foldIntoHeadersArg = (
     const pairs = given.length > 0 && ArrayIsArray(given[0]);
     const present = namesInHeadersArg(given);
     for (const [name, value] of ObjectEntries(headers)) {
-      if (present.has(name.toLowerCase()) && !LIST_RESPONSE_HEADERS.has(name)) {
-        continue;
+      if (present.has(name.toLowerCase())) {
+        if (LIST_RESPONSE_HEADERS.has(name)) {
+          // Merge into the app's LAST entry instead of adding a same-named one: node 18/20 apply an array
+          // argument with one `setHeader` per entry once progressive headers exist, so a later same-named
+          // entry of ours would REPLACE the app's.
+          const at = lastEntryOf(copy, name, pairs);
+          if (pairs) {
+            const pair = [...(copy[at] as unknown[])];
+            pair[1] = combineListValue(pair[1], value);
+            copy[at] = pair;
+          } else {
+            copy[at + 1] = combineListValue(copy[at + 1], value);
+          }
+        }
+        continue; // an app singleton (`traceresponse`) stays as the app set it
       }
       if (pairs) {
         copy.push([name, value]);
@@ -159,8 +190,7 @@ const foldIntoHeadersArg = (
     if (key === undefined) {
       copy[name] = value;
     } else if (LIST_RESPONSE_HEADERS.has(name)) {
-      const existing = copy[key];
-      copy[key] = [...(ArrayIsArray(existing) ? existing.map(String) : [String(existing)]), value];
+      copy[key] = combineListValue(copy[key], value);
     }
   }
   next[index] = copy;
@@ -299,8 +329,8 @@ export function createHttpServerInterceptor(
       }
 
       return runServerRequest(request, runOptions, (span) => {
-        // Write the BE→FE return headers NOW (before the handler runs) so they survive a streaming
-        // response that flushes headers early. A no-op when `traceResponse: false` (or both switches are off).
+        // Arm the BE→FE return headers: they are folded in when the head is written (also for the implicit
+        // head of a streaming response). A no-op when `traceResponse: false` (or both switches are off).
         applyReturnHeaders(span, res);
         // Finish on 'close' — it fires AFTER 'finish' (and after any dedicated adapter's own 'finish'
         // listener), so when this span is the OWNER and an adapter refines it (re-entrancy), the adapter's

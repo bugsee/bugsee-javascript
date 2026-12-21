@@ -108,7 +108,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
    and ours is added next to it. When the app passes a `writeHead` headers argument and has set no progressive header,
    ours is folded into a COPY of that argument instead of calling `setHeader` first, so node's handling of the app's
    own argument (repeated `Set-Cookie` in a flat array on Node 18/20, array-of-pairs, two spellings of one name) is
-   unchanged. When the app has set progressive headers AND passes a `writeHead` argument that names one of ours, ours is folded into that argument (node applies it with `setHeader`, which would replace ours). An app `traceresponse` (progressive or in the argument) is always left as the app set it. On the native fetch path it is **appended** to
+   unchanged. When the app has set progressive headers AND passes a `writeHead` argument that names one of ours, ours is merged into the app's own entry of that name inside that argument as one comma-list value (node applies the argument with `setHeader`, which would replace a same-named entry of ours; node 18/20 do so per array entry). An app `traceresponse` (progressive or in the argument) is always left as the app set it. On the native fetch path it is **appended** to
    the returned Response so an app's own `Server-Timing` survives (binding: interceptors must not alter app
    behavior).
 3. **`traceresponse`** (`traceResponse.traceresponse`, default **ON** per T9): the W3C trace-context-L2

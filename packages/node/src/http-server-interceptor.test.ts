@@ -353,14 +353,51 @@ describe('createHttpServerInterceptor', () => {
       );
       expect(seen[0]).toEqual([
         200,
-        [
-          'TraceResponse',
-          'app',
-          'Server-Timing',
-          'db',
-          'Server-Timing',
-          `traceparent;desc="${ctx}"`,
-        ],
+        ['TraceResponse', 'app', 'Server-Timing', `db, traceparent;desc="${ctx}"`],
+      ]);
+      // (merged into the app's entry, not appended as a same-named one: node 18/20 would replace the app's)
+    });
+
+    it('a repeated list header in a flat array / pairs: ours is merged into the LAST entry only', () => {
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, ['Server-Timing', 'a', 'x-k', 'v', 'server-timing', 'b']);
+          res.writeHead?.(200, [
+            ['Server-Timing', 'a'],
+            ['server-timing', 'b'],
+          ]);
+        },
+      );
+      expect(seen[0]?.[1]).toEqual([
+        'Server-Timing',
+        'a',
+        'x-k',
+        'v',
+        'server-timing',
+        `b, traceparent;desc="${ctx}"`,
+        'traceresponse',
+        ctx,
+      ]);
+      // second call is the one-shot wrapper passing through untouched
+      expect(seen[1]?.[1]).toEqual([
+        ['Server-Timing', 'a'],
+        ['server-timing', 'b'],
+      ]);
+    });
+
+    it('pairs: ours is merged into the app pair (a copy; the app pair is not mutated)', () => {
+      const pair = ['Server-Timing', 'a'];
+      const { seen, ctx } = run(
+        () => {},
+        (res) => {
+          res.writeHead?.(200, [pair]);
+        },
+      );
+      expect(pair).toEqual(['Server-Timing', 'a']);
+      expect(seen[0]?.[1]).toEqual([
+        ['Server-Timing', `a, traceparent;desc="${ctx}"`],
+        ['traceresponse', ctx],
       ]);
     });
 
@@ -417,10 +454,7 @@ describe('createHttpServerInterceptor', () => {
           r.writeHead?.(200, { 'Server-Timing': 'app;dur=2' });
         },
       );
-      expect(seen[0]).toEqual([
-        200,
-        { 'Server-Timing': ['app;dur=2', `traceparent;desc="${ctx}"`] },
-      ]);
+      expect(seen[0]).toEqual([200, { 'Server-Timing': `app;dur=2, traceparent;desc="${ctx}"` }]);
       expect(res.headers.traceresponse).toBe(ctx);
       expect(res.headers['Server-Timing']).toBeUndefined();
     });
