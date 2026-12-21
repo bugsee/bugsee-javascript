@@ -201,6 +201,42 @@ describe('graphics context source', () => {
     expect(b.count('contextlost')).toBe(0);
   });
 
+  it('a hostile statusMessage getter is reported and the event is still emitted without it', () => {
+    const onError = vi.fn();
+    const { fire, events } = setup(onError);
+    const e = {
+      target: canvas(),
+      get statusMessage(): never {
+        throw new Error('boom');
+      },
+    };
+    expect(() => fire('webglcontextlost', e)).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      {
+        name: EventName.GRAPHICS_CONTEXT_LOST,
+        params: { api: 'webgl', target: 'canvas#game.hero' },
+      },
+    ]);
+  });
+
+  it('the merged source reports a throwing downstream listener through onError', () => {
+    const onError = vi.fn();
+    const a = fakeWindow();
+    const merged = mergeSystemEventSources(
+      createGraphicsContextSource({ window: a.win }),
+      createGraphicsContextSource({ window: fakeWindow().win }),
+      onError,
+    );
+    const off = merged.on('event', () => {
+      throw new Error('downstream');
+    });
+    a.fire('contextlost', { target: canvas() });
+    off();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String(onError.mock.calls[0]?.[0])).toContain('downstream');
+  });
+
   it('falls back to the host window when none is injected', () => {
     const w = fakeWindow();
     vi.stubGlobal('window', w.win);

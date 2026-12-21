@@ -106,8 +106,19 @@ class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
   readonly #sources: readonly SystemEventSource[];
   #off: Array<() => void> = [];
 
-  constructor(sources: readonly SystemEventSource[]) {
-    super();
+  constructor(sources: readonly SystemEventSource[], onError?: (error: unknown) => void) {
+    // A throw from the downstream listener (the events provider) must still be reported, as the source's own emitter did.
+    super(
+      onError === undefined
+        ? undefined
+        : (error) => {
+            try {
+              onError(error);
+            } catch {
+              /* the reporter itself failed */
+            }
+          },
+    );
     this.#sources = sources;
   }
 
@@ -129,6 +140,7 @@ class MergedSystemEvents extends InterceptorBase<{ event: SystemEvent }> {
 export function mergeSystemEventSources(
   primary: SystemEventSource,
   extra: SystemEventSource,
+  onError?: (error: unknown) => void,
 ): SystemEventSource {
-  return new MergedSystemEvents([primary, extra]);
+  return new MergedSystemEvents([primary, extra], onError);
 }

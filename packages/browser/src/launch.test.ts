@@ -493,11 +493,19 @@ describe('launch', () => {
   it('records a canvas context loss as a graphics_context_lost system event (the graphics source is wired into launch)', async () => {
     const store = memStore();
     const w = fakeWindow();
+    const onError = vi.fn();
     await launchTracked(
       'tok',
-      baseOptions({ window: w.win, captureStore: store, systemMetricsSampler: undefined }),
+      baseOptions({ window: w.win, captureStore: store, systemMetricsSampler: undefined, onError }),
     );
-    w.emit('webglcontextlost', { target: undefined, statusMessage: 'gpu reset' });
+    const hostile = {
+      get target(): never {
+        throw new Error('hostile target');
+      },
+      statusMessage: 'gpu reset',
+    };
+    w.emit('webglcontextlost', hostile);
+    expect(onError.mock.calls.map((c) => String(c[0]))).toContain('Error: hostile target');
     const events = ((await drain(store, 'events.system')) ?? []).map(
       (e) => e.data as { name: string; params?: unknown },
     );

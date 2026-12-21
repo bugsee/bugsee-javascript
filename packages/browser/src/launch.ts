@@ -1797,6 +1797,7 @@ async function buildLaunch(
             window: win,
             ...(options.onError !== undefined ? { onError: options.onError } : {}),
           }),
+          options.onError,
         ),
       ),
     );
