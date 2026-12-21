@@ -11,6 +11,7 @@ import {
   resetEnvironmentTracker,
 } from '@bugsee/trackers/browser';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createGraphicsContextSource } from './graphics-context-source';
 import { type BrowserSystemEventsEnv, createBrowserSystemEventsSource } from './system-events';
 
 const EXPECTED_EVENTS: readonly string[] = [
@@ -30,6 +31,8 @@ const EXPECTED_EVENTS: readonly string[] = [
   EventName.LANGUAGE_CHANGED,
   EventName.TIMEZONE_CHANGED,
   EventName.PRIVATE_MODE_DETECTED,
+  EventName.GRAPHICS_CONTEXT_LOST,
+  EventName.GRAPHICS_CONTEXT_RESTORED,
 ];
 
 // REGISTRY CONFORMANCE (code vs EVENT_PARAMS): every system event any test in this file makes the source emit is checked
@@ -1452,5 +1455,18 @@ describe('createBrowserSystemEventsSource', () => {
         resetEnvironmentTracker({ window: win });
       }
     });
+  });
+});
+
+describe('graphics context events (registry conformance)', () => {
+  it('a WebGL loss and restore through the real source conform to the registry', () => {
+    const win = target();
+    const source = createGraphicsContextSource({ window: win });
+    const seen: string[] = [];
+    const off = source.on('event', (e) => seen.push(e.name));
+    win.emit('webglcontextlost', {});
+    win.emit('webglcontextrestored', {});
+    off();
+    expect(seen).toEqual([EventName.GRAPHICS_CONTEXT_LOST, EventName.GRAPHICS_CONTEXT_RESTORED]);
   });
 });

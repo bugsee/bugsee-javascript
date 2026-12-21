@@ -490,6 +490,31 @@ describe('launch', () => {
     expect(events?.map((e) => (e.data as { name: string }).name)).toContain('process_started');
   });
 
+  it('records a canvas context loss as a graphics_context_lost system event (the graphics source is wired into launch)', async () => {
+    const store = memStore();
+    const w = fakeWindow();
+    const onError = vi.fn();
+    await launchTracked(
+      'tok',
+      baseOptions({ window: w.win, captureStore: store, systemMetricsSampler: undefined, onError }),
+    );
+    const hostile = {
+      get target(): never {
+        throw new Error('hostile target');
+      },
+      statusMessage: 'gpu reset',
+    };
+    w.emit('webglcontextlost', hostile);
+    expect(onError.mock.calls.map((c) => String(c[0]))).toContain('Error: hostile target');
+    const events = ((await drain(store, 'events.system')) ?? []).map(
+      (e) => e.data as { name: string; params?: unknown },
+    );
+    expect(events.find((e) => e.name === 'graphics_context_lost')?.params).toEqual({
+      api: 'webgl',
+      statusMessage: 'gpu reset',
+    });
+  });
+
   it('a page hidden at launch does not report UIApplicationDidEnterBackgroundNotification for a duplicate hidden visibilitychange', async () => {
     const store = memStore();
     const w = fakeWindow();
