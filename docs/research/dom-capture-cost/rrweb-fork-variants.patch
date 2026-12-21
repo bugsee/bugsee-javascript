@@ -1,0 +1,405 @@
+diff --git a/packages/rrweb-snapshot/src/index.ts b/packages/rrweb-snapshot/src/index.ts
+index 08971344..31987664 100644
+--- a/packages/rrweb-snapshot/src/index.ts
++++ b/packages/rrweb-snapshot/src/index.ts
+@@ -6,6 +6,8 @@ import snapshot, {
+   visitSnapshot,
+   cleanupSnapshot,
+   needMaskingText,
++  resetMaskStateCache,
++  research477,
+   classMatchesRegex,
+   IGNORED_NODE,
+   genId,
+@@ -39,6 +41,8 @@ export {
+   visitSnapshot,
+   cleanupSnapshot,
+   needMaskingText,
++  resetMaskStateCache,
++  research477,
+   classMatchesRegex,
+   IGNORED_NODE,
+   genId,
+diff --git a/packages/rrweb-snapshot/src/snapshot.ts b/packages/rrweb-snapshot/src/snapshot.ts
+index fd1420b1..e1f56286 100644
+--- a/packages/rrweb-snapshot/src/snapshot.ts
++++ b/packages/rrweb-snapshot/src/snapshot.ts
+@@ -224,12 +224,52 @@ export function ignoreAttribute(
+   );
+ }
+ 
++const unblockValidity = new Map<string, boolean>();
++function unblockSelectorValid(el: Element, selector: string): boolean {
++  let ok = unblockValidity.get(selector);
++  if (ok === undefined) {
++    try {
++      el.matches(selector);
++      ok = true;
++    } catch (e) {
++      ok = false;
++    }
++    unblockValidity.set(selector, ok);
++  }
++  return ok;
++}
++
+ export function _isBlockedElement(
+   element: HTMLElement,
+   blockClass: string | RegExp,
+   blockSelector: string | null,
+   unblockSelector: string | null = null,
+ ): boolean {
++  if (research477().v3) {
++    try {
++      let blocked = false;
++      if (typeof blockClass === 'string') {
++        blocked = element.classList.contains(blockClass);
++      } else {
++        for (let eIndex = element.classList.length; eIndex--; ) {
++          if (blockClass.test(element.classList[eIndex])) {
++            blocked = true;
++            break;
++          }
++        }
++      }
++      if (!blocked && blockSelector) blocked = element.matches(blockSelector);
++      if (!blocked) {
++        // same fail-closed answer as the original order for an unblock selector that throws
++        if (unblockSelector && !unblockSelectorValid(element, unblockSelector))
++          return true;
++        return false;
++      }
++      return !(unblockSelector && element.matches(unblockSelector));
++    } catch (e) {
++      return true;
++    }
++  }
+   try {
+     // Unblock wins: an element explicitly opted back in is never blocked.
+     if (unblockSelector && element.matches(unblockSelector)) {
+@@ -383,6 +423,106 @@ export function createMatchPredicate(
+   };
+ }
+ 
++// ---- #477 research variants (runtime flags; NOT for merge) ----
++type Research477 = {
++  v1?: boolean;
++  v2?: boolean;
++  v3?: boolean;
++  v4?: boolean;
++  /** storm mode: a batch adding more than this many nodes becomes one fresh full snapshot */
++  v5?: number;
++  /** coalescing window, ms: mutation callbacks accumulate and are emitted once per window */
++  v6?: number;
++};
++export function research477(): Research477 {
++  return ((globalThis as unknown as { __rr477?: Research477 }).__rr477 ||
++    {}) as Research477;
++}
++// Per-PASS cache of an element's mask state (one snapshot or one mutation emit). Valid only while the DOM
++// cannot change, i.e. within one synchronous pass; reset at the start of every pass.
++let maskStateCache: WeakMap<Node, boolean> | null = null;
++export function resetMaskStateCache(): void {
++  maskStateCache = research477().v2 ? new WeakMap() : null;
++}
++const FALLBACK = Symbol('fallback');
++/**
++ * The mask state of an ELEMENT by inheritance: its own mark wins (mask before unmask, as nearest-wins does at
++ * distance 0 for both), otherwise its parent's state; the document level answers `maskAllText`. A shadow root on
++ * the way up returns FALLBACK (the mask and unmask walks treat the boundary differently; the full walk decides).
++ */
++function elementMaskState(
++  el: Node,
++  isMask: (n: Node) => boolean,
++  isUnmask: (n: Node) => boolean,
++  maskAllText: boolean,
++  cache: WeakMap<Node, boolean>,
++): boolean | typeof FALLBACK {
++  const hit = cache.get(el);
++  if (hit !== undefined) return hit;
++  let state: boolean | typeof FALLBACK;
++  if (isMask(el)) state = true;
++  else if (isUnmask(el)) state = false;
++  else {
++    const parent = dom.parentNode(el);
++    if (parent && isShadowRoot(parent)) return FALLBACK;
++    state =
++      parent && parent.nodeType === parent.ELEMENT_NODE
++        ? elementMaskState(parent, isMask, isUnmask, maskAllText, cache)
++        : maskAllText;
++  }
++  if (state !== FALLBACK) cache.set(el, state);
++  return state;
++}
++const predicateCache = new Map<string, (node: Node) => boolean>();
++function cachedPredicate(
++  className: string | RegExp | null,
++  selector: string | null,
++): (node: Node) => boolean {
++  const key = `${String(className)}\u0000${String(selector)}\u0000${
++    className instanceof RegExp ? 'r' : 's'
++  }`;
++  let p = predicateCache.get(key);
++  if (!p) {
++    p = createMatchPredicate(className, selector);
++    predicateCache.set(key, p);
++  }
++  return p;
++}
++export function needMaskingTextCached(
++  node: Node,
++  maskTextClass: string | RegExp,
++  maskTextSelector: string | null,
++  unmaskTextClass: string | RegExp | null,
++  unmaskTextSelector: string | null,
++  maskAllText: boolean,
++): boolean {
++  const cache = maskStateCache;
++  const parent = cache ? dom.parentNode(node) : null;
++  if (cache && parent && parent.nodeType === parent.ELEMENT_NODE) {
++    try {
++      const state = elementMaskState(
++        parent,
++        cachedPredicate(maskTextClass, maskTextSelector),
++        cachedPredicate(unmaskTextClass, unmaskTextSelector),
++        maskAllText,
++        cache,
++      );
++      if (state !== FALLBACK) return state;
++    } catch (e) {
++      return !!maskAllText;
++    }
++  }
++  return needMaskingText(
++    node,
++    maskTextClass,
++    maskTextSelector,
++    unmaskTextClass,
++    unmaskTextSelector,
++    maskAllText,
++  );
++}
++// ---- end #477 ----
++
+ /**
+  * Decide whether a node's text must be masked, resolving mask vs unmask by NEAREST ancestor (so a closer
+  * `unmask` ancestor overrides a farther `mask`, and vice-versa). With `maskAllText`, text is masked by
+@@ -957,7 +1097,12 @@ function serializeElementNode(
+ 
+   let isCustomElement: true | undefined;
+   try {
+-    if (customElements.get(tagName)) isCustomElement = true;
++    // a valid custom element name always contains a hyphen
++    if (
++      (!research477().v4 || tagName.indexOf('-') !== -1) &&
++      customElements.get(tagName)
++    )
++      isCustomElement = true;
+   } catch (e) {
+     // In case old browsers don't support customElements
+   }
+@@ -1177,14 +1322,27 @@ export function serializeNodeWithId(
+ 
+   // Per-node mask decision (nearest mask-vs-unmask ancestor wins), so a `.unmask` subtree can opt out even
+   // under `maskAllText`. Evaluated per node rather than inherited so unmask overrides are honoured.
+-  const needsMask = needMaskingText(
+-    n,
+-    maskTextClass,
+-    maskTextSelector,
+-    unmaskTextClass,
+-    unmaskTextSelector,
+-    maskAllText,
+-  );
++  const flags = research477();
++  const needsMask =
++    (flags.v1 || flags.v2) && n.nodeType !== n.TEXT_NODE
++      ? false // only serializeTextNode consumes it
++      : flags.v2
++      ? needMaskingTextCached(
++          n,
++          maskTextClass,
++          maskTextSelector,
++          unmaskTextClass,
++          unmaskTextSelector,
++          maskAllText,
++        )
++      : needMaskingText(
++          n,
++          maskTextClass,
++          maskTextSelector,
++          unmaskTextClass,
++          unmaskTextSelector,
++          maskAllText,
++        );
+ 
+   const _serializedNode = serializeNode(n, {
+     doc,
+@@ -1246,7 +1404,12 @@ export function serializeNodeWithId(
+     isBlockedNode = Boolean(serializedNode.needBlock);
+     recordChild = recordChild && !isBlockedNode;
+     // this property was not needed in replay side
+-    delete serializedNode.needBlock;
++    if (flags.v4) {
++      // JSON drops an undefined value: same output, but no \`delete\` (which turns the object into a slow dictionary)
++      serializedNode.needBlock = undefined;
++    } else {
++      delete serializedNode.needBlock;
++    }
+     const shadowRootEl = dom.shadowRoot(n);
+     if (shadowRootEl && isNativeShadowDom(shadowRootEl))
+       serializedNode.isShadowHost = true;
+@@ -1310,10 +1473,26 @@ export function serializeNodeWithId(
+       ) {
+         bypassOptions.cssCaptured = true;
+       }
+-      for (const childN of Array.from(dom.childNodes(n))) {
+-        const serializedChildNode = serializeNodeWithId(childN, bypassOptions);
+-        if (serializedChildNode) {
+-          serializedNode.childNodes.push(serializedChildNode);
++      if (flags.v4) {
++        // a STABLE copy: the live NodeList could shrink under an onSerialize callback that edits the DOM
++        const children = Array.prototype.slice.call(
++          dom.childNodes(n),
++        ) as Node[];
++        for (let ci = 0, cl = children.length; ci < cl; ci++) {
++          const serializedChildNode = serializeNodeWithId(
++            children[ci],
++            bypassOptions,
++          );
++          if (serializedChildNode) {
++            serializedNode.childNodes.push(serializedChildNode);
++          }
++        }
++      } else {
++        for (const childN of Array.from(dom.childNodes(n))) {
++          const serializedChildNode = serializeNodeWithId(childN, bypassOptions);
++          if (serializedChildNode) {
++            serializedNode.childNodes.push(serializedChildNode);
++          }
+         }
+       }
+     }
+@@ -1498,6 +1677,7 @@ function snapshot(
+     keepIframeSrcFn?: KeepIframeSrcFn;
+   },
+ ): serializedNodeWithId | null {
++  resetMaskStateCache();
+   const {
+     mirror = new Mirror(),
+     blockClass = 'rr-block',
+diff --git a/packages/rrweb/src/record/index.ts b/packages/rrweb/src/record/index.ts
+index 35ec5a6a..a65ee79c 100644
+--- a/packages/rrweb/src/record/index.ts
++++ b/packages/rrweb/src/record/index.ts
+@@ -365,6 +365,9 @@ function record<T = eventWithTime>(
+     mirror,
+   });
+ 
++  // #477 research hook: storm mode asks for a fresh checkout
++  (globalThis as unknown as { __rr477storm?: () => void }).__rr477storm = () =>
++    takeFullSnapshot(true);
+   takeFullSnapshot = (isCheckout = false) => {
+     if (!recordDOM) {
+       return;
+diff --git a/packages/rrweb/src/record/mutation.ts b/packages/rrweb/src/record/mutation.ts
+index deaf5cb2..9c1cedbb 100644
+--- a/packages/rrweb/src/record/mutation.ts
++++ b/packages/rrweb/src/record/mutation.ts
+@@ -9,6 +9,8 @@ import {
+   isNativeShadowDom,
+   getInputType,
+   toLowerCase,
++  resetMaskStateCache,
++  research477,
+ } from 'rrweb-snapshot';
+ import type { observerParam, MutationBufferParam } from '../types';
+ import type {
+@@ -158,15 +160,63 @@ export default class MutationBuffer {
+     this.emit();
+   }
+ 
++  private stormed = false;
++  private coalesceTimer: ReturnType<typeof setTimeout> | null = null;
++
+   public processMutations = (mutations: mutationRecord[]) => {
+     mutations.forEach(this.processMutation); // adds mutations to the buffer
++    const windowMs = research477().v6;
++    if (windowMs && !this.stormed) {
++      // #477 research: coalesce. Emit once per window instead of once per callback.
++      if (this.coalesceTimer === null)
++        this.coalesceTimer = setTimeout(() => {
++          this.coalesceTimer = null;
++          this.emit();
++        }, windowMs);
++      return;
++    }
+     this.emit(); // clears buffer if not locked/frozen
+   };
+ 
++  /** #477 research: drop a pending coalescing timer (recording stopped); the buffered batch is discarded. */
++  public cancelDeferred() {
++    if (this.coalesceTimer !== null) {
++      clearTimeout(this.coalesceTimer);
++      this.coalesceTimer = null;
++    }
++  }
++
++  private resetBuffer() {
++    this.texts = [];
++    this.attributes = [];
++    this.attributeMap = new WeakMap<Node, attributeCursor>();
++    this.removes = [];
++    this.addedSet = new Set<Node>();
++    this.movedSet = new Set<Node>();
++    this.droppedSet = new Set<Node>();
++    this.removesSubTreeCache = new Set<Node>();
++    this.movedMap = {};
++  }
++
+   public emit = () => {
+     if (this.frozen || this.locked) {
+       return;
+     }
++    resetMaskStateCache();
++    if (this.stormed) {
++      // #477 research: storm mode. Drop the buffered batch, take one fresh full snapshot instead. The snapshot
++      // is the current state of the page, so every change in the dropped batch is in it.
++      this.stormed = false;
++      // release the removed nodes from the mirror first, as a normal emit does
++      while (this.mapRemoves.length) {
++        this.mirror.removeNodeFromMap(this.mapRemoves.shift()!);
++      }
++      this.resetBuffer();
++      const storm = (globalThis as unknown as { __rr477storm?: () => void })
++        .__rr477storm;
++      if (storm) storm();
++      return;
++    }
+ 
+     // delay any modification of the mirror until this function
+     // so that the mirror for takeFullSnapshot doesn't get mutated while it's event is being processed
+@@ -692,6 +742,12 @@ export default class MutationBuffer {
+    * Make sure you check if `n`'s parent is blocked before calling this function
+    * */
+   private genAdds = (n: Node, target?: Node) => {
++    if (this.stormed) return; // #477 storm: no point walking further
++    const stormAt = research477().v5;
++    if (stormAt && this.addedSet.size > stormAt) {
++      this.stormed = true;
++      return;
++    }
+     // this node was already recorded in other buffer, ignore it
+     if (this.processedNodeManager.inOtherBuffer(n, this)) return;
+ 
+diff --git a/packages/rrweb/src/record/observer.ts b/packages/rrweb/src/record/observer.ts
+index 46ed276a..3af46076 100644
+--- a/packages/rrweb/src/record/observer.ts
++++ b/packages/rrweb/src/record/observer.ts
+@@ -102,6 +102,7 @@ export function initMutationObserver(
+   });
+   const stop = () => {
+     observer.disconnect();
++    mutationBuffer.cancelDeferred(); // #477 research: a pending coalescing window emits nothing after stop
+     mutationBuffers.delete(mutationBuffer);
+     releaseObserverConstructor();
+   };
