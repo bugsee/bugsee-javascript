@@ -8,7 +8,8 @@ import { observe } from './web-vitals/observe';
 // only same-origin; cross-origin it is exposed solely through `PerformanceResourceTiming.serverTiming`
 // (and only when the backend sends `Timing-Allow-Origin`). This module watches `resource` entries and
 // answers, for one captured fetch/XHR request, "which backend span id did the server report for THIS
-// request?" — or says it cannot know. It never guesses:
+// request?" (`match`) and "what are THIS request's diagnostic fields?" (`matchResource`, #496) — or says it
+// cannot know. It never guesses:
 //
 //   * the Resource Timing entry carries no request id, so it is matched on (normalized URL, initiator type,
 //     start-time window). If more than one request could own an entry, or an entry could belong to more

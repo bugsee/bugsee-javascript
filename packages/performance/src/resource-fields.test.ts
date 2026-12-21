@@ -78,7 +78,7 @@ describe('resourceTimingFields', () => {
     });
   });
 
-  describe('firstInterimResponseStart / finalResponseHeadersStart -> ms after the request start', () => {
+  describe('firstInterimResponseStart / finalResponseHeadersStart -> ms after the entry startTime', () => {
     it('reports whole ms relative to startTime', () => {
       expect(
         resourceTimingFields({
@@ -114,7 +114,7 @@ describe('resourceTimingFields', () => {
         }),
       ).toEqual({});
     });
-    it('treats a 0 milestone as unsupported even when the request itself started at 0', () => {
+    it('treats a 0 milestone as absent (no interim response / hidden cross-origin) even when the request itself started at 0', () => {
       expect(resourceTimingFields({ startTime: 0, firstInterimResponseStart: 0 })).toEqual({});
     });
     it('omits both when the start itself is unusable', () => {

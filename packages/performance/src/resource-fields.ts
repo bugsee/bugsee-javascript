@@ -39,7 +39,7 @@ function token(raw: unknown): string | undefined {
   return TOKEN.test(value) ? value : undefined;
 }
 
-/** Whole ms between the request start and a later milestone; undefined when 0 (unsupported), before the start, or not a number. */
+/** Whole ms between the entry's `startTime` (before any redirect; earlier than `requestStart`) and a later milestone; undefined when 0 (no interim response, or hidden cross-origin), before the start, or not a number. */
 function offsetMs(milestone: unknown, startTime: number): number | undefined {
   if (typeof milestone !== 'number' || !NumberIsFinite(milestone) || milestone <= 0)
     return undefined;

@@ -412,7 +412,7 @@ describe('concurrent requests', () => {
   });
 });
 
-describe('cross-origin backend span id via Resource Timing serverTiming', () => {
+describe('Resource Timing matcher: cross-origin backend span id and diagnostic fields', () => {
   type Match = ReturnType<ResourceServerTiming['match']>;
   type ResMatch = ReturnType<ResourceServerTiming['matchResource']>;
   // `resource` defaults to the span-id answer's status (same matcher: found/wait/none coincide) with no attributes.

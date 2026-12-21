@@ -19,8 +19,9 @@ export interface HttpSpanCollectorDeps {
   /** The currently active span/transaction to attach the http span to. */
   getActiveSpan: () => Span | undefined;
   /**
-   * Cross-origin backend-span-id reader (Resource Timing `serverTiming`). Optional: absent → only the
-   * response-header path runs. Owned by the collector once passed (disposed on teardown).
+   * Resource Timing matcher: the cross-origin backend span id (`serverTiming`) and the entry's free
+   * diagnostic fields for every fetch/XHR span. Optional: absent → only the response-header path runs and
+   * the spans carry no Resource Timing fields. Owned by the collector once passed (disposed on teardown).
    */
   resourceServerTiming?: ResourceServerTiming;
   /** Wall clock for expiring requests still waiting for their entry. Default `Date.now`. */
@@ -98,7 +99,7 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
   const recordedByTxn = new WeakMap<Span, number>();
   const timing = deps.resourceServerTiming;
   const now = deps.now ?? (() => Date.now());
-  // Recorded spans still waiting for their Resource Timing entry (cross-origin serverTiming path, or same-origin awaiting only the Resource Timing fields).
+  // Recorded spans still waiting for their Resource Timing entry (for the span id and/or the diagnostic fields; see `needSpan`).
   let waiting: Array<{
     request: { id: string; mechanism: string };
     endMs: number;
@@ -141,7 +142,7 @@ export function collectHttpSpans(deps: HttpSpanCollectorDeps): () => void {
     // read the backend's http.server span from the response's return headers and stamp it on the
     // FE client span — the FE↔BE link completed on the frontend side.
     let backendSpanId = backendSpanIdFromHeaders(e.custom?.headers);
-    // Ask Resource Timing: for the span id when the headers gave none (always so cross-origin), and always for the
+    // Ask Resource Timing: for the span id when the headers gave none (usual cross-origin), and always for the
     // entry's diagnostic fields. `wait` = entry not published yet.
     const request = { id: e.id, mechanism: e.mechanism };
     const needSpan = backendSpanId === undefined;
