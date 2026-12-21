@@ -32,19 +32,41 @@ export function isHtmlContentType(value: unknown): boolean {
   return mime === 'text/html' || mime === 'application/xhtml+xml';
 }
 
-/** Whether a `Document-Policy` value already has a `js-profiling` member (any value: `js-profiling=?0` is a choice). */
-function hasJsProfiling(policy: string): boolean {
-  return policy
-    .split(',')
-    .some(
-      (member) =>
-        (member.split(';')[0] ?? '').split('=')[0]?.trim().toLowerCase() === JS_PROFILING_POLICY,
-    );
+/**
+ * The members of a `Document-Policy` value, split on the commas OUTSIDE quoted strings (it is an RFC 8941
+ * dictionary: `report-to="a, b"` is ONE member), or `undefined` when a quote is never closed (a value we cannot parse).
+ */
+function splitMembers(policy: string): string[] | undefined {
+  const members: string[] = [];
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i < policy.length; i++) {
+    const char = policy[i];
+    if (quoted && char === '\\') {
+      i++; // an escaped character inside a string
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === ',' && !quoted) {
+      members.push(policy.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (quoted) {
+    return undefined;
+  }
+  members.push(policy.slice(start));
+  return members;
+}
+
+/** The dictionary key of one member: what precedes its first `=` or `;`. */
+function memberKey(member: string): string {
+  return (member.split(/[=;]/, 1)[0] ?? '').trim().toLowerCase();
 }
 
 /**
  * The `Document-Policy` value with `js-profiling` appended: the existing value (string, or a list of header lines)
- * comes first and is kept as written; when it already has a `js-profiling` member it is returned unchanged.
+ * comes first and is kept as written; when it already has a `js-profiling` member, or cannot be parsed (an unclosed
+ * quoted string), it is returned unchanged.
  */
 export function mergeDocumentPolicy(existing: unknown): string {
   const lines = (ArrayIsArray(existing) ? existing : [existing]).filter(
@@ -54,7 +76,16 @@ export function mergeDocumentPolicy(existing: unknown): string {
   if (current === '') {
     return JS_PROFILING_POLICY;
   }
-  return hasJsProfiling(current) ? current : `${current}, ${JS_PROFILING_POLICY}`;
+  const members = splitMembers(current);
+  // An unparseable value (a quote that never closes) is left exactly as it is: appending to it could change what it
+  // means, and the page then just lacks `js-profiling` (the browser reports the profiler as unavailable).
+  if (
+    members === undefined ||
+    members.some((member) => memberKey(member) === JS_PROFILING_POLICY)
+  ) {
+    return current;
+  }
+  return `${current}, ${JS_PROFILING_POLICY}`;
 }
 
 /**

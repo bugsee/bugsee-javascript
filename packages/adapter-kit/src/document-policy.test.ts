@@ -68,6 +68,29 @@ describe('mergeDocumentPolicy', () => {
     expect(mergeDocumentPolicy('js-profiling=?0')).toBe('js-profiling=?0');
     expect(mergeDocumentPolicy('a, js-profiling;x=1')).toBe('a, js-profiling;x=1');
   });
+  it('does not read js-profiling inside a quoted string as a member (RFC 8941 dictionary)', () => {
+    expect(mergeDocumentPolicy('report-to="a, js-profiling"')).toBe(
+      'report-to="a, js-profiling", js-profiling',
+    );
+    expect(mergeDocumentPolicy('report-to="x,js-profiling=?0", a')).toBe(
+      'report-to="x,js-profiling=?0", a, js-profiling',
+    );
+    expect(mergeDocumentPolicy('r="a\\", js-profiling"')).toBe(
+      'r="a\\", js-profiling", js-profiling',
+    );
+  });
+  it('still finds a real member after a quoted string that has a comma', () => {
+    expect(mergeDocumentPolicy('report-to="a,b", js-profiling')).toBe(
+      'report-to="a,b", js-profiling',
+    );
+    expect(mergeDocumentPolicy('report-to="a,b", js-profiling=?0')).toBe(
+      'report-to="a,b", js-profiling=?0',
+    );
+  });
+  it('leaves a value it cannot parse (unterminated quote) untouched instead of mangling it', () => {
+    expect(mergeDocumentPolicy('report-to="a, js-profiling')).toBe('report-to="a, js-profiling');
+    expect(mergeDocumentPolicy('a, r="x')).toBe('a, r="x');
+  });
   it('does not mistake a longer name for the token', () => {
     expect(mergeDocumentPolicy('js-profiling-extra')).toBe('js-profiling-extra, js-profiling');
     expect(mergeDocumentPolicy('x-js-profiling')).toBe('x-js-profiling, js-profiling');
