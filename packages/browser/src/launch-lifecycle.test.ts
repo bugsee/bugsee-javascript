@@ -10,6 +10,7 @@ import {
   type HttpResponse,
   type HttpTransport,
   LifecycleEvents,
+  SchedulerToken,
   setCarrierClient,
   setCarrierLastLaunch,
 } from '@bugsee/core';
@@ -1164,5 +1165,20 @@ describe('the deferred BlackoutStarted of startInBlackout', () => {
       LifecycleEvents.Launched,
       LifecycleEvents.BlackoutStarted,
     ]);
+  });
+});
+
+describe('scheduler (#519)', () => {
+  it('defaults to the background scheduler: deferrable work can leave the interaction task', async () => {
+    const client = await track('tok', opts());
+    const scheduler = client.getService(SchedulerToken);
+    expect(typeof scheduler.postBackground).toBe('function');
+    expect(typeof scheduler.yield).toBe('function');
+  });
+
+  it('an injected scheduler is used as it is (the application owns its timers)', async () => {
+    const injected = { setInterval: () => 'h', clearInterval: () => undefined };
+    const client = await track('tok', opts({ scheduler: injected }));
+    expect(client.getService(SchedulerToken)).toBe(injected);
   });
 });

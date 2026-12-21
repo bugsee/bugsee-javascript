@@ -89,6 +89,11 @@ interface StreamMember {
   count: number;
 }
 
+/** The main-thread time one slice of reading may take before the page is given its turn (a frame is about 16 ms). */
+const SLICE_MS = 16;
+/** A yield that failed costs nothing: the report goes on without it. */
+const ignoreFailure = (): void => undefined;
+
 /** `JSON.stringify` that never returns `undefined`: inside an array an undefined item reads `null`. */
 function jsonItem(value: unknown): string {
   return JSONStringify(value) ?? 'null';
@@ -389,6 +394,8 @@ async function buildInto(
     member.count += 1;
     return undefined;
   };
+  // A slice of reading ends after SLICE_MS of main-thread time: then the page gets its turn (when a yield is injected).
+  let sliceStart = context.clock.monotonicNow();
   for await (const entry of { [Symbol.asyncIterator]: () => iterator }) {
     const pending = take(entry, true);
     if (pending !== undefined) {
@@ -397,6 +404,13 @@ async function buildInto(
     queue.throwIfFailed(); // the sink already failed: stop reading, nothing more can be delivered
     if (queue.queued > MAX_QUEUED_BYTES) {
       await queue.settle(); // the sink is behind: let it catch up before reading more
+    }
+    if (
+      context.yieldToMain !== undefined &&
+      context.clock.monotonicNow() - sliceStart >= SLICE_MS
+    ) {
+      await context.yieldToMain().catch(ignoreFailure);
+      sliceStart = context.clock.monotonicNow();
     }
   }
   for (const list of extra?.values() ?? []) {

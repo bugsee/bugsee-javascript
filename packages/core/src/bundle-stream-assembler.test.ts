@@ -1683,3 +1683,62 @@ describe('assembleBundleStream — one member per display for a buffered-encoder
     });
   });
 });
+
+describe('assembleBundleStream — time-sliced reading (#519)', () => {
+  const request = createReportingRequest({ source: { type: 'error' }, id: 'r1' });
+  const entries = (n: number): CaptureDataEntry[] =>
+    Array.from({ length: n }, (_, i) => entry('log', i, { m: `m${i}` }));
+  /** A clock that advances `step` ms per reading, so a slice is `budget / step` readings long. */
+  const ticking = (step: number) => {
+    let now = 0;
+    return { wallNow: () => 1_700_000_000_000, monotonicNow: () => (now += step) };
+  };
+
+  it('yields to the page between entries once a slice has run its budget, and the bytes do not change', async () => {
+    const plain = await assembleBundleStream(request, from(entries(40)), context());
+    const yields: number[] = [];
+    let read = 0;
+    const sliced = await assembleBundleStream(
+      request,
+      (async function* () {
+        for (const e of entries(40)) {
+          read += 1;
+          yield e;
+        }
+      })(),
+      context({
+        clock: ticking(5), // 10 ms per slice below => a yield about every 2-3 entries
+        yieldToMain: async () => {
+          yields.push(read);
+        },
+      }),
+    );
+    expect(yields.length).toBeGreaterThan(5);
+    expect(yields.length).toBeLessThan(40);
+    // A slice is 16 ms of a 5 ms-per-reading clock: a yield restarts it, so two yields are several entries apart (never every one).
+    for (let i = 1; i < yields.length; i += 1) {
+      expect((yields[i] as number) - (yields[i - 1] as number)).toBeGreaterThanOrEqual(3);
+    }
+    expect(normalized(members(await sliced.body.bytes()))).toEqual(
+      normalized(members(await plain.body.bytes())),
+    );
+  });
+
+  it('never yields while the slice is within its budget (a fast report pays nothing)', async () => {
+    const yieldToMain = vi.fn(async () => undefined);
+    await assembleBundleStream(request, from(entries(40)), context({ yieldToMain }));
+    expect(yieldToMain).not.toHaveBeenCalled();
+  });
+
+  it('a yield that fails does not fail the report', async () => {
+    const result = await assembleBundleStream(
+      request,
+      from(entries(10)),
+      context({
+        clock: ticking(50),
+        yieldToMain: () => Promise.reject(new Error('aborted')),
+      }),
+    );
+    expect(Object.keys(members(await result.body.bytes()))).toContain('logs.json');
+  });
+});

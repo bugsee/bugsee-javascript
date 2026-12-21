@@ -208,6 +208,17 @@ import { createTriggerPipeline, type TriggerPipeline } from './trigger-pipeline'
 export interface Scheduler {
   setInterval(callback: () => void, ms: number): unknown;
   clearInterval(handle: unknown): void;
+  /**
+   * OPTIONAL (the browser provides it, #519): run `callback` in a LATER task at background priority, so non-urgent work (the
+   * capture-store tick) never competes with the page's interactions. Absent = such work runs where it is triggered. An implementation
+   * runs the callback at once when deferring could lose it (a hidden page).
+   */
+  postBackground?(callback: () => void): void;
+  /**
+   * OPTIONAL (the browser provides it, #519): resolves once the page has had its turn (`scheduler.yield()`). The report assembler
+   * awaits it between slices of a long read. It must settle; the report goes on if it does not resolve in time.
+   */
+  yield?(): Promise<void>;
 }
 
 // The scheduler's typed identity in the internal container; the client registers the
@@ -229,6 +240,15 @@ export const defaultScheduler: Scheduler = {
     return handle;
   },
   clearInterval: (handle) => globalTimers.clearInterval(handle),
+};
+
+// The scheduler's yield, made total: one that throws (a custom scheduler) or rejects must not fail the report it paces.
+const yieldOf = (scheduler: Scheduler) => async (): Promise<void> => {
+  try {
+    await (scheduler.yield as NonNullable<Scheduler['yield']>)();
+  } catch {
+    // the report goes on without the page's turn
+  }
 };
 
 const globalTimeout = globalThis as unknown as {
@@ -1730,6 +1750,11 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
         ...(options.fileEncoders !== undefined ? { fileEncoders: options.fileEncoders } : {}),
         ...(options.streamEncoders !== undefined ? { streamEncoders: options.streamEncoders } : {}),
         ...(options.bundleSink !== undefined ? { sink: options.bundleSink } : {}),
+        // Page-friendly assembly (#519), for everything but a crash: a crash's report is the one the page may not outlive, and
+        // its assembly is never made to wait. The read yields only between entries, and the capture it reads is already frozen.
+        ...(scheduler.yield !== undefined && sent.report.type !== 'crash'
+          ? { yieldToMain: yieldOf(scheduler) }
+          : {}),
       });
       const bundle: IdentifiedBundle = {
         request: assembled.request,
@@ -3684,11 +3709,28 @@ export function createClient(options: CreateClientOptions = {}): CreatedClient {
       // Drive part rotation + out-of-window cleanup while launched (Android PartManager tick). Guarded: a
       // capture tick must NEVER throw out of the timer (it would surface as an uncaughtException and could
       // take down the host) — route any failure to onError instead.
-      tickTimer = scheduler.setInterval(() => {
+      const runTick = (): void => {
         try {
           captureStore.tick(clock.wallNow());
         } catch (error) {
           onError(error);
+        }
+      };
+      // A background-capable scheduler (the browser's) takes the tick off the timer task: part rotation + eviction wait for a quiet
+      // moment instead of landing in the middle of an interaction. One is queued at a time (a starved queue must not pile them
+      // up), and one that outlives this launch is dropped (the store is no longer ours to tick).
+      let tickQueued = false;
+      tickTimer = scheduler.setInterval(() => {
+        if (scheduler.postBackground === undefined) {
+          runTick();
+        } else if (!tickQueued) {
+          tickQueued = true;
+          scheduler.postBackground(() => {
+            tickQueued = false;
+            if (mine === generation) {
+              runTick();
+            }
+          });
         }
       }, tickIntervalMs);
       launching = false;

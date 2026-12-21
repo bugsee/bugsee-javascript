@@ -98,6 +98,12 @@ export interface BundleAssemblyContext {
   streamEncoders?: Partial<Record<FileType, FileStreamEncoder>>;
   /** Where the streaming assembler writes the zip as it is built. Default: memory (see {@link BundleSink}). */
   sink?: BundleSink;
+  /**
+   * Gives the page its turn (the browser's `scheduler.yield()`): the STREAMING assembler awaits it between entries once a slice of
+   * its reading has run about 16 ms, so a large report is not one long task. Absent (every other runtime, and a crash) = never
+   * yields. It must settle; a rejection is ignored.
+   */
+  yieldToMain?: () => Promise<void>;
   /** Sink for non-fatal problems (a dropped user attachment). Absent → they are dropped silently. */
   onError?: (error: unknown) => void;
   /**

@@ -1,0 +1,227 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createBackgroundScheduler } from './background-scheduler';
+
+type Doc = { visibilityState?: string };
+
+describe('createBackgroundScheduler: timers', () => {
+  it('delegates setInterval / clearInterval to the global timers', () => {
+    const calls: string[] = [];
+    const s = createBackgroundScheduler({
+      setInterval: ((_cb: () => void, ms: number) => {
+        calls.push(`set:${ms}`);
+        return 7;
+      }) as never,
+      clearInterval: ((h: unknown) => calls.push(`clear:${String(h)}`)) as never,
+    });
+    expect(s.setInterval(() => undefined, 250)).toBe(7);
+    s.clearInterval(7);
+    expect(calls).toEqual(['set:250', 'clear:7']);
+  });
+});
+
+describe('createBackgroundScheduler: postBackground', () => {
+  it('uses scheduler.postTask at background priority when it exists', () => {
+    const posted: unknown[] = [];
+    const s = createBackgroundScheduler({
+      scheduler: {
+        postTask: (cb: () => void, o: unknown) => {
+          posted.push(o);
+          cb();
+          return Promise.resolve();
+        },
+      },
+      requestIdleCallback: () => {
+        throw new Error('postTask wins over requestIdleCallback');
+      },
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(posted).toEqual([{ priority: 'background' }]);
+    expect(ran).toHaveBeenCalledTimes(1);
+  });
+
+  it('a postTask that throws or rejects falls back to the idle callback; the callback still runs once', async () => {
+    const ran = vi.fn();
+    const idle = vi.fn((cb: () => void) => cb());
+    const sync = createBackgroundScheduler({
+      scheduler: {
+        postTask: () => {
+          throw new Error('blocked');
+        },
+      },
+      requestIdleCallback: idle as never,
+    });
+    sync.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(idle).toHaveBeenCalledTimes(1);
+
+    const ran2 = vi.fn();
+    const idle2 = vi.fn((cb: () => void) => cb());
+    const rejecting = createBackgroundScheduler({
+      scheduler: { postTask: () => Promise.reject(new Error('aborted')) },
+      requestIdleCallback: idle2 as never,
+    });
+    rejecting.postBackground?.(ran2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ran2).toHaveBeenCalledTimes(1);
+    expect(idle2).toHaveBeenCalledTimes(1);
+  });
+
+  it('a callback that throws inside postTask is NOT retried (only a failure to schedule is)', async () => {
+    const idle = vi.fn();
+    const s = createBackgroundScheduler({
+      scheduler: {
+        postTask: (cb: () => void) => {
+          try {
+            cb();
+          } catch (error) {
+            return Promise.reject(error);
+          }
+          return Promise.resolve();
+        },
+      },
+      requestIdleCallback: idle as never,
+    });
+    const ran = vi.fn(() => {
+      throw new Error('boom');
+    });
+    s.postBackground?.(ran);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(idle).not.toHaveBeenCalled();
+  });
+
+  it('without postTask: requestIdleCallback with a bounded timeout', () => {
+    const seen: unknown[] = [];
+    const s = createBackgroundScheduler({
+      requestIdleCallback: ((cb: () => void, o: unknown) => {
+        seen.push(o);
+        cb();
+      }) as never,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(seen).toEqual([{ timeout: 2000 }]);
+    expect(ran).toHaveBeenCalledTimes(1);
+  });
+
+  it('without either: a 0 ms timer', () => {
+    const delays: number[] = [];
+    const s = createBackgroundScheduler({
+      setTimeout: ((cb: () => void, ms: number) => {
+        delays.push(ms);
+        cb();
+        return 1;
+      }) as never,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(delays).toEqual([0]);
+    expect(ran).toHaveBeenCalledTimes(1);
+  });
+
+  it('a hidden page runs the callback AT ONCE (a page hide must never be deferred)', () => {
+    const postTask = vi.fn(() => Promise.resolve());
+    const s = createBackgroundScheduler({
+      scheduler: { postTask },
+      document: { visibilityState: 'hidden' } as Doc,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(ran).toHaveBeenCalledTimes(1);
+    expect(postTask).not.toHaveBeenCalled();
+  });
+
+  it('a visible page defers', () => {
+    const postTask = vi.fn(() => Promise.resolve());
+    const s = createBackgroundScheduler({
+      scheduler: { postTask },
+      document: { visibilityState: 'visible' } as Doc,
+    });
+    const ran = vi.fn();
+    s.postBackground?.(ran);
+    expect(ran).not.toHaveBeenCalled();
+    expect(postTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('a throwing visibility getter reads as visible', () => {
+    const postTask = vi.fn(() => Promise.resolve());
+    const doc = {
+      get visibilityState(): string {
+        throw new Error('revoked');
+      },
+    };
+    const s = createBackgroundScheduler({ scheduler: { postTask }, document: doc });
+    s.postBackground?.(() => undefined);
+    expect(postTask).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('with no way to defer at all: runs the callback at once', () => {
+  const ran = vi.fn();
+  createBackgroundScheduler({}).postBackground?.(ran);
+  expect(ran).toHaveBeenCalledTimes(1);
+});
+
+describe('createBackgroundScheduler: yield', () => {
+  it('uses scheduler.yield when it exists', async () => {
+    const y = vi.fn(() => Promise.resolve());
+    const s = createBackgroundScheduler({ scheduler: { yield: y } });
+    await s.yield?.();
+    expect(y).toHaveBeenCalledTimes(1);
+  });
+
+  it('a rejecting scheduler.yield falls back to the next task and never rejects', async () => {
+    const delays: number[] = [];
+    const s = createBackgroundScheduler({
+      scheduler: { yield: () => Promise.reject(new Error('aborted')) },
+      setTimeout: ((cb: () => void, ms: number) => {
+        delays.push(ms);
+        cb();
+        return 1;
+      }) as never,
+    });
+    await expect(s.yield?.()).resolves.toBeUndefined();
+    expect(delays).toEqual([0]);
+  });
+
+  it('a scheduler.yield that throws synchronously also falls back', async () => {
+    const s = createBackgroundScheduler({
+      scheduler: {
+        yield: () => {
+          throw new Error('blocked');
+        },
+      },
+    });
+    await expect(s.yield?.()).resolves.toBeUndefined();
+  });
+
+  it('without scheduler.yield: a MessageChannel task, not a clamped timer', async () => {
+    const events: string[] = [];
+    class FakeChannel {
+      port1: { onmessage?: () => void; close(): void } = { close: () => undefined };
+      port2 = {
+        postMessage: () => {
+          events.push('post');
+          queueMicrotask(() => this.port1.onmessage?.());
+        },
+        close: () => undefined,
+      };
+    }
+    const s = createBackgroundScheduler({ MessageChannel: FakeChannel as never });
+    await s.yield?.();
+    expect(events).toEqual(['post']);
+  });
+
+  it('a hidden page does not yield (resolves at once, no task)', async () => {
+    const y = vi.fn(() => new Promise<void>(() => undefined));
+    const s = createBackgroundScheduler({
+      scheduler: { yield: y },
+      document: { visibilityState: 'hidden' } as Doc,
+    });
+    await expect(s.yield?.()).resolves.toBeUndefined();
+    expect(y).not.toHaveBeenCalled();
+  });
+});

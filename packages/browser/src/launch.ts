@@ -113,6 +113,7 @@ import {
   withGuardedOnError,
 } from '@bugsee/util';
 import { BROWSER_APP_VERSION_HINT, metaAppIdentity, warnToConsole } from './app-identity';
+import { createBackgroundScheduler } from './background-scheduler';
 import { cookieChangeSourceFor, createCookieChangeProvider } from './cookie-change-source';
 import { createCspViolationProvider, createCspViolationSource } from './csp-violation-source';
 import type { WindowEvents } from './detection-providers';
@@ -932,6 +933,8 @@ export async function launchCore(
   // Read ONCE, guarded (round 20, the round-19 fix of the other launches): `null`, a revoked Proxy or a throwing getter is ignored (what
   // cannot be read is told to `onError`), never a rejection of the application's startup.
   const options = withGuardedOnError(readCallerOptions<BugseeLaunchOptions>('launch', rawOptions));
+  // The browser's scheduler (#519) unless the application injected one: deferrable SDK work yields to the page's interactions.
+  options.scheduler ??= createBackgroundScheduler();
   // A missing / empty / non-string token must not reject the host's startup: report once, return a disabled client.
   const disabled = createDisabledClientForMissingToken(appToken, options, {
     waitsForRelaunch: true,

@@ -1,0 +1,105 @@
+import { defaultScheduler, type Scheduler } from '@bugsee/core';
+import { type NextTaskGlobals, nextTask } from './next-task';
+
+// The browser's `Scheduler` (#519): the core timers plus the two optional members that move DEFERRABLE SDK work off the page's
+// interactions (a long task there delays the next input, i.e. worsens the application's INP).
+//
+//  * `postBackground(fn)`: `scheduler.postTask(fn, { priority: 'background' })` (Chromium 94+, Firefox 142+), else
+//    `requestIdleCallback` (bounded by a timeout, so a busy page cannot starve it for good), else a 0 ms timer.
+//  * `yield()`: `scheduler.yield()` (Chromium 129+, Firefox 142+; the continuation runs ahead of other queued work, but after
+//    input), else the next task by a MessageChannel message (`nextTask`: not a clamped timer).
+//
+// A HIDDEN page is never deferred: a page hide is the last moment anything runs, so work that may be the flush of a report or the
+// store must not wait behind the idle queue (or a throttled timer). `postBackground` runs the callback at once and `yield` resolves
+// at once. Crash handling does not use either member at all (see the client).
+
+/** The globals this reads; the real ones by default. Every member is optional: a missing one is skipped, never thrown on. */
+export interface BackgroundSchedulerGlobals extends NextTaskGlobals {
+  scheduler?: {
+    postTask?: (callback: () => void, options: { priority: 'background' }) => Promise<unknown>;
+    yield?: () => Promise<void>;
+  };
+  requestIdleCallback?: (callback: () => void, options: { timeout: number }) => unknown;
+  setInterval?: (callback: () => void, ms: number) => unknown;
+  clearInterval?: (handle: unknown) => void;
+  document?: { visibilityState?: string };
+}
+
+/** How long an idle callback may be postponed by a busy page before it is forced to run. */
+const IDLE_TIMEOUT_MS = 2000;
+
+export function createBackgroundScheduler(
+  globals: BackgroundSchedulerGlobals = globalThis as unknown as BackgroundSchedulerGlobals,
+): Scheduler {
+  const hidden = (): boolean => {
+    try {
+      return globals.document?.visibilityState === 'hidden';
+    } catch {
+      return false; // an unreadable document is a visible one: defer, as ever
+    }
+  };
+  const byIdle = (callback: () => void): void => {
+    if (typeof globals.requestIdleCallback === 'function') {
+      globals.requestIdleCallback(callback, { timeout: IDLE_TIMEOUT_MS });
+    } else if (typeof globals.setTimeout === 'function') {
+      globals.setTimeout(callback, 0);
+    } else {
+      callback(); // no way to defer at all: run it, as without this scheduler
+    }
+  };
+  const timers =
+    typeof globals.setInterval === 'function' && typeof globals.clearInterval === 'function'
+      ? {
+          setInterval: (callback: () => void, ms: number) =>
+            (globals.setInterval as NonNullable<typeof globals.setInterval>)(callback, ms),
+          clearInterval: (handle: unknown) =>
+            (globals.clearInterval as NonNullable<typeof globals.clearInterval>)(handle),
+        }
+      : defaultScheduler;
+  return {
+    setInterval: timers.setInterval,
+    clearInterval: timers.clearInterval,
+    postBackground(callback) {
+      if (hidden()) {
+        callback();
+        return;
+      }
+      let started = false;
+      const once = (): void => {
+        if (!started) {
+          started = true;
+          callback();
+        }
+      };
+      const sched = globals.scheduler;
+      if (typeof sched?.postTask === 'function') {
+        try {
+          sched.postTask(once, { priority: 'background' }).catch(() => {
+            // The task never ran (aborted, refused): the idle path takes over. A callback that ran and threw is its owner's to guard.
+            if (!started) {
+              byIdle(once);
+            }
+          });
+          return;
+        } catch {
+          // postTask refused synchronously: the idle path
+        }
+      }
+      byIdle(once);
+    },
+    yield() {
+      if (hidden()) {
+        return Promise.resolve();
+      }
+      const sched = globals.scheduler;
+      if (typeof sched?.yield === 'function') {
+        try {
+          return sched.yield().catch(() => nextTask(globals));
+        } catch {
+          // scheduler.yield refused synchronously: the next task
+        }
+      }
+      return nextTask(globals);
+    },
+  };
+}

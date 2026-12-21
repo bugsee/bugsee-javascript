@@ -4138,6 +4138,73 @@ describe('createClient — capture-store tick timer', () => {
     expect(tick).toHaveBeenCalledWith(7777);
   });
 
+  describe('with a background-capable scheduler (#519)', () => {
+    const backgroundScheduler = () => {
+      const sched = fakeScheduler();
+      const posted: Array<() => void> = [];
+      const scheduler: Scheduler = {
+        ...sched.scheduler,
+        postBackground: (cb) => {
+          posted.push(cb);
+        },
+      };
+      return { ...sched, scheduler, posted };
+    };
+
+    it('defers the tick to the background queue instead of running it in the timer task', () => {
+      const { store, tick } = tickStore();
+      const sched = backgroundScheduler();
+      createClient({
+        captureStore: store,
+        scheduler: sched.scheduler,
+        clock: fixedClock(7777),
+      }).launch();
+      sched.calls[0]?.cb();
+      expect(tick).not.toHaveBeenCalled();
+      expect(sched.posted).toHaveLength(1);
+      sched.posted[0]?.();
+      expect(tick).toHaveBeenCalledWith(7777);
+    });
+
+    it('queues at most one tick: a busy page that starves the queue does not pile them up', () => {
+      const { store, tick } = tickStore();
+      const sched = backgroundScheduler();
+      createClient({ captureStore: store, scheduler: sched.scheduler }).launch();
+      sched.calls[0]?.cb();
+      sched.calls[0]?.cb();
+      sched.calls[0]?.cb();
+      expect(sched.posted).toHaveLength(1);
+      sched.posted[0]?.();
+      sched.calls[0]?.cb(); // the queue drained: the next interval queues again
+      expect(sched.posted).toHaveLength(2);
+      expect(tick).toHaveBeenCalledTimes(1);
+    });
+
+    it("a tick that fires after stop() is dropped (the store is no longer the client's to tick)", async () => {
+      const { store, tick } = tickStore();
+      const sched = backgroundScheduler();
+      const client = createClient({ captureStore: store, scheduler: sched.scheduler });
+      client.launch();
+      sched.calls[0]?.cb();
+      await client.stop();
+      sched.posted[0]?.();
+      expect(tick).not.toHaveBeenCalled();
+    });
+
+    it('a deferred tick that throws goes to onError, never out of the queue', () => {
+      const { store, tick } = tickStore();
+      tick.mockImplementation(() => {
+        throw new Error('rotate failed');
+      });
+      const sched = backgroundScheduler();
+      const onError = vi.fn();
+      createClient({ captureStore: store, scheduler: sched.scheduler, onError }).launch();
+      sched.calls[0]?.cb();
+      expect(() => sched.posted[0]?.()).not.toThrow();
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('uses the configured tickIntervalMs', () => {
     const { store } = tickStore();
     const sched = fakeScheduler();
@@ -8451,5 +8518,59 @@ describe('createClient — round 14 D: the description is scrubbed like the cras
     expect((enqueue.mock.calls[0]?.[0] as Bundle).request.description).not.toContain(
       'SECRET-TOKEN',
     );
+  });
+});
+
+describe('createClient — report assembly gives the page its turn (#519)', () => {
+  const slowClock = (): Clock => {
+    let now = 0;
+    return { wallNow: () => 1000, monotonicNow: () => (now += 20) }; // every reading is a whole slice
+  };
+  const build = (yieldFn: () => Promise<void>) => {
+    const { uploadPipeline, enqueue } = fakeUpload();
+    const store = createMemoryCaptureStore({ maxRecordingTimeMs: Number.POSITIVE_INFINITY });
+    const onError = vi.fn();
+    const client = createClient({
+      uploadPipeline,
+      appToken: 'tok',
+      getEnvironment,
+      captureStore: store,
+      clock: slowClock(),
+      scheduler: { setInterval: () => 'h', clearInterval: () => {}, yield: yieldFn },
+      onError,
+    });
+    for (let i = 0; i < 6; i += 1) {
+      client.captureAggregator.addEntry(new CaptureDataEntryBase('log', i, { msg: `m${i}` }));
+    }
+    return { client, enqueue, onError };
+  };
+
+  it('a handled error yields between slices of its capture read, and is still sent whole', async () => {
+    const yieldFn = vi.fn(async () => undefined);
+    const { client, enqueue } = build(yieldFn);
+    await client.logException(new Error('boom'));
+    expect(yieldFn).toHaveBeenCalled();
+    const bundle = enqueue.mock.calls[0]?.[0] as Bundle;
+    expect(Object.keys(unzipSync(bundle.body as Uint8Array))).toContain('logs.json');
+  });
+
+  it('a scheduler whose yield throws costs the report nothing', async () => {
+    const { client, enqueue, onError } = build(() => {
+      throw new Error('blocked');
+    });
+    await client.logException(new Error('boom'));
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a CRASH never yields: its assembly runs straight through', async () => {
+    const yieldFn = vi.fn(async () => undefined);
+    const { client, enqueue } = build(yieldFn);
+    const { provider, fire } = capturingDetector('crash');
+    client.addDetectionProvider(provider);
+    client.launch();
+    fire(createReportingRequest({ source: { type: 'crash' }, summary: 'crashed' }));
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+    expect(yieldFn).not.toHaveBeenCalled();
   });
 });
