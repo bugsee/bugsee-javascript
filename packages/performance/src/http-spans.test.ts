@@ -723,6 +723,11 @@ describe('Resource Timing matcher: cross-origin backend span id and diagnostic f
       ['network.protocol.version', '3'],
       ['bugsee.server_span_id', 'b7ad6b7169203331'],
     ]);
+    // both the immediate ask and the late re-ask carry the trace id the request propagated (#579)
+    expect(r.matchedTrace).toEqual([
+      '0af7651916cd43dd8448eb211c80319c',
+      '0af7651916cd43dd8448eb211c80319c',
+    ]);
   });
 
   it('late entry that is fields-only (no Server-Timing id) stamps just the fields', () => {

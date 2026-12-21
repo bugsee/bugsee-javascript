@@ -175,14 +175,18 @@ describe.each(ENGINES)('same-origin default traceResponse backend span id — $n
     await boot();
     expect(traceId).not.toBe(firstTrace);
     await fetchIt(`${backend.url}/api/cached`);
+    const spanDeadline = Date.now() + 15_000;
     // Wait until the client span exists, then give any (wrongly) late enrichment time to land.
     let span: { attributes?: Record<string, unknown> } | undefined;
-    while (span === undefined && Date.now() < deadline) {
+    while (span === undefined && Date.now() < spanDeadline) {
       span = (await httpSpans(page)).find((s) => s.description?.endsWith('/api/cached'));
       if (span === undefined) await new Promise((r) => setTimeout(r, 50));
     }
     expect(span).toBeDefined();
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 1500));
+    // An engine that refetched has its second server transaction in flight to the collector: wait for it.
+    const settle = Date.now() + 3000;
+    while (served().length < 2 && Date.now() < settle) await new Promise((r) => setTimeout(r, 100));
     const after = (await httpSpans(page)).find((s) => s.description?.endsWith('/api/cached'));
     // Whatever the engine did, the first request's span id must never be adopted for the second request:
     // replayed from the cache (the server saw one request) -> nothing adopted; revalidated/refetched (the

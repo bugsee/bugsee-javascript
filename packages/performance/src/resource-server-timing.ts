@@ -276,12 +276,8 @@ export function createResourceServerTiming(
       const found = find(request);
       if (found.status !== 'found') return found;
       const { spanId, traceId } = found.entry;
-      if (
-        found.competing ||
-        spanId === undefined ||
-        expectedTraceId === undefined ||
-        traceId !== expectedTraceId
-      ) {
+      // (`traceId` is defined whenever `spanId` is, so an undefined expectation can never equal it)
+      if (found.competing || spanId === undefined || traceId !== expectedTraceId) {
         return { status: 'none' };
       }
       return { status: 'found', spanId };

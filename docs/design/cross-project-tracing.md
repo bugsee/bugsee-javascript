@@ -51,7 +51,7 @@ and surface backend timing.
 | T6 | **Backend first.** Close the BE gaps (native wiring, per-request source, parent link, return path, report linkage) before the frontend, so the frontend just plugs into a finished protocol. | User direction. |
 | T7 | **Mint + propagate a client session-correlation id now** (resolves Q1). A per-launch id (via `@bugsee/util` `randomId`) sent at `/v2/sessions` + carried as `bugsee=s<id>`. | User Q1-answer. Gives FE-session↔BE-trace join on the wire; collector-side consumption is a coordination dependency (flagged). |
 | T8 | **Report envelope carries `traceId`** (resolves Q2). | The clean per-report cross-project join (entries already carry `trace_id`). |
-| T9 | **Return headers (`Server-Timing`/`traceresponse`) default ON** (owner decision 2026-12-21, #573; was OFF until the frontend consumed them, resolves Q3); implicit `traceId` linkage is always on. The cross-origin switches `timingAllowOrigin` / `exposeTraceresponse` stay opt-in (no safe default: they widen what other origins can read). | The frontend now consumes both (`http-spans.ts`, `resource-server-timing.ts`), so same-origin browser→backend span linking works out of the box. The headers carry the trace context: the backend's own span id (the point of the feature) and the trace id, which is a NEW one when the request had no incoming `traceparent`; nothing else is exposed. An explicit `false` per switch, or `traceResponse: false`, opts out. |
+| T9 | **Return headers (`Server-Timing`/`traceresponse`) default ON** (owner decision 2026-12-21, #573; was OFF until the frontend consumed them, resolves Q3); implicit `traceId` linkage is always on. The cross-origin switches `timingAllowOrigin` / `exposeTraceresponse` stay opt-in (no safe default: they widen what other origins can read). | The frontend now consumes both (`http-spans.ts`, `resource-server-timing.ts`), so same-origin browser→backend span linking needs no BACKEND configuration. Since #579 the frontend adopts the span id only for a request that propagated a `traceparent` (browser `propagateTrace`, default off; cross-origin also `tracePropagationTargets`; Node/Bun `http.client` spans only when the app or the fetch decorator sets one). The headers carry the trace context: the backend's own span id (the point of the feature) and the trace id, which is a NEW one when the request had no incoming `traceparent`; nothing else is exposed. An explicit `false` per switch, or `traceResponse: false`, opts out. |
 
 ## What already exists (the substrate — we extend, not rebuild)
 
@@ -121,7 +121,7 @@ backend's reports carry the cross-project linkage). Missing/invalid header → f
 > populated the cache. The frontend reader (`packages/performance/src/http-spans.ts`, and the Resource Timing path
 > `resource-server-timing.ts`) therefore adopts a backend span id ONLY when the header's trace id equals the trace id
 > of the `traceparent` the request itself propagated; a foreign trace (another page load's cached copy, a CDN, an
-> unrelated server), a request that propagated no `traceparent`, and a malformed header all adopt nothing. Residual
+> unrelated server), a request that propagated no `traceparent` (nothing to verify against: the default browser config, `propagateTrace: false`), and a malformed header all adopt nothing. Residual
 > case: a replay within the SAME trace (same page load, same trace id) still carries the earlier request's span id.
 > `traceResponse: false` opts out of the headers entirely.
 

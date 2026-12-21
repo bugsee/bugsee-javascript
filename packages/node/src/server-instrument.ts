@@ -40,7 +40,7 @@ export interface ServerRequestInfo {
 
 /**
  * The BE→FE return headers (return path), each independently toggleable. `serverTiming` and `traceresponse`
- * default ON (same-origin browser→backend span linking works out of the box, #573); an explicit `false`
+ * default ON (the same-origin browser→backend span link needs the browser request to propagate a `traceparent`, #573/#579); an explicit `false`
  * opts a switch out, and `traceResponse: false` opts out of all of them. The cross-origin switches
  * (`timingAllowOrigin`, `exposeTraceresponse`) widen what OTHER origins can read and stay opt-in. Built
  * by {@link buildTraceResponseHeaders} and applied to the response by the CALLER (the node:http patch / the
