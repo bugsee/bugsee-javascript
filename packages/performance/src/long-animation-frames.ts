@@ -1,7 +1,7 @@
 import { sanitizeLocationUrl } from '@bugsee/protocol';
 import { ArrayIsArray, MathRound, NumberIsFinite, resolveTimeOrigin } from '@bugsee/util';
 import type { Span } from './span';
-import type { WebVitalsEnv } from './web-vitals/env';
+import type { PerformanceEntryLike, WebVitalsEnv } from './web-vitals/env';
 import { observe } from './web-vitals/observe';
 
 // Long Animation Frames (Chromium / Edge 123+) → one `ui.long-animation-frame` child span per frame, carrying
@@ -78,14 +78,17 @@ export interface LoafSummary {
 export function collectLongAnimationFrames(
   env: WebVitalsEnv,
   transaction: Span,
-  /** Called for EVERY frame (even past the span cap) with the same sanitized script fields the span carries. */
-  onFrame?: (frame: LoafSummary) => void,
-): void {
+  /** Called for EVERY frame (even past the span cap) with the same sanitized script fields the span carries.
+   *  Returning `false` means "no more frames wanted": the collector then stops doing any per-frame work. */
+  onFrame?: (frame: LoafSummary) => boolean,
+): () => void {
   // Same `resolveTimeOrigin` reasoning as `collectLongTasks` (children nest under an epoch-stamped transaction).
   const timeOrigin = resolveTimeOrigin(env.performance);
   let count = 0;
-  observe(env, 'long-animation-frame', (entries) => {
+  let done = false;
+  const handle = (entries: readonly PerformanceEntryLike[]): void => {
     for (const e of entries) {
+      if (done) return;
       const f = e as typeof e & {
         blockingDuration?: unknown;
         renderStart?: unknown;
@@ -112,7 +115,16 @@ export function collectLongAnimationFrames(
         topScripts = top.map((s) => scriptAttributes((s ?? {}) as ScriptTimingLike));
         attributes['loaf.scripts'] = topScripts;
       }
-      onFrame?.({ startTime: e.startTime, endTime: e.startTime + e.duration, scripts: topScripts });
+      if (
+        onFrame?.({
+          startTime: e.startTime,
+          endTime: e.startTime + e.duration,
+          scripts: topScripts,
+        }) === false
+      ) {
+        done = true;
+        return;
+      }
       if (count >= MAX_LOAF_SPANS) continue;
       count += 1;
       transaction.recordChildSpan('ui.long-animation-frame', {
@@ -121,5 +133,8 @@ export function collectLongAnimationFrames(
         attributes,
       });
     }
-  });
+  };
+  const observer = observe(env, 'long-animation-frame', (entries) => handle(entries));
+  // Drain frames still queued (behind the observer's microtask defer) so a last-moment INP change still links.
+  return () => handle(observer?.takeRecords() ?? []);
 }

@@ -157,4 +157,18 @@ describe('createInpLoafLink', () => {
     link.addFrame(f(20, 60, S1)); // evicts ONLY the touching frame; arrives late (out of order) and overlaps uniquely
     expect(calls).toEqual([undefined, S1]);
   });
+
+  it('re-setting the SAME window keeps an established link even after its frame was evicted', () => {
+    const { link, calls } = setup();
+    link.setInteraction({ start: 10, end: 70 });
+    link.addFrame(f(0, 100));
+    for (let i = 1; i <= MAX_RECENT_LOAFS; i++) link.addFrame(f(1000 + i * 10, 1005 + i * 10, S2));
+    link.setInteraction({ start: 10, end: 70 });
+    expect(calls).toEqual([undefined, S1]);
+    link.setInteraction({ start: 10, end: 71 }); // a different window is a new interaction
+    expect(calls).toEqual([undefined, S1, undefined]);
+    link.setInteraction({ start: 10, end: 71 }); // (same again: no-op)
+    link.setInteraction({ start: 11, end: 71 }); // same end, different start: also new
+    expect(calls).toEqual([undefined, S1, undefined, undefined]);
+  });
 });

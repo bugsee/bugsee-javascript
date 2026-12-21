@@ -57,6 +57,14 @@ export function createInpLoafLink(
 
   return {
     setInteraction(w) {
+      // The same window again (the finalize re-derive) changes nothing: keep an established link whose frame left the ring.
+      if (
+        w !== undefined &&
+        window !== undefined &&
+        w.start === window.start &&
+        w.end === window.end
+      )
+        return;
       window = w;
       blind = w !== undefined && w.start < evictedUpTo;
       refresh(true);
