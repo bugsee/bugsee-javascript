@@ -946,6 +946,24 @@ describe('WebRtcSource', () => {
       ]);
     });
 
+    it('picks the newest five among the CONNECTED ones: newer connections still connecting do not hide an older call', async () => {
+      const { make, source } = setup();
+      const pcs = Array.from({ length: 8 }, () => make());
+      (pcs[0] as FakePc).connectionState = 'connected'; // the old call
+      for (const p of pcs.slice(1, 8)) p.connectionState = 'connecting'; // newer, not connected
+      await source.sample();
+      expect(pcs.map((p) => p.getStatsCalls > 0)).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ]);
+    });
+
     it('survives a rejecting, throwing or missing getStats', async () => {
       const { make, source } = setup();
       const a = make();

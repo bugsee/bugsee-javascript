@@ -110,10 +110,30 @@ describe('createWebRtcBreadcrumbProvider', () => {
     expect(crumbs).toHaveLength(21);
     expect(crumbs[20]?.category).toBe('webrtc.connection');
     expect(crumbs[20]?.data).toStrictEqual({ state: 'failed' }); // its own budget carries no ICE-error suppressed count
-    // and the other way round
+  });
+
+  it('keeps separate budgets the other way round, with their own suppressed counts and restart reset', () => {
+    let t = 0;
+    const { source, crumbs, provider } = setup(() => t);
+    provider.start({} as never);
     for (let i = 0; i < 25; i++) source.fire('state', { kind: 'ice', state: 'checking' });
-    source.fire('iceerror', { errorCode: 701 });
+    for (let i = 0; i < 22; i++) source.fire('iceerror', { errorCode: 701 });
+    expect(crumbs.filter((c) => c.category === 'webrtc.ice')).toHaveLength(20);
     expect(crumbs.filter((c) => c.category === 'webrtc.ice_error')).toHaveLength(20);
+    t = 10_000;
+    source.fire('state', { kind: 'ice', state: 'checking' });
+    source.fire('iceerror', { errorCode: 701 });
+    // each kind reports its own suppressed count, untouched by the other kind's breadcrumb in between
+    expect(crumbs.at(-2)?.data).toStrictEqual({ state: 'checking', suppressed: 5 });
+    expect(crumbs.at(-1)?.data).toStrictEqual({ errorCode: 701, suppressed: 2 });
+    // a restart resets both budgets
+    for (let i = 0; i < 25; i++) source.fire('iceerror', { errorCode: 701 });
+    provider.stop();
+    provider.start({} as never);
+    const before = crumbs.length;
+    source.fire('iceerror', { errorCode: 701 });
+    expect(crumbs).toHaveLength(before + 1);
+    expect(crumbs.at(-1)?.data).toStrictEqual({ errorCode: 701 });
   });
 
   it('starts the rate window at the first event, not at clock zero', () => {
